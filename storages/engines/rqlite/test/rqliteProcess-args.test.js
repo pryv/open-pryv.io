@@ -12,11 +12,16 @@ const require = createRequire(import.meta.url);
  * the argv passed to rqlited. Covers TLS flag passthrough + single-core
  * + DNS discovery argv shapes.
  *
- * These tests do NOT spawn rqlited and do not require network / filesystem state.
+ * These tests do NOT spawn rqlited and do not require network state (the
+ * credentials file tests write to a temporary directory).
  */
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { buildArgs, bootWarnings, raftTlsProblem } = require('../src/rqliteProcess.ts');
+const { readAuthConfig, basicAuthHeader, authFilePath, writeAuthFile, removeAuthFile, cleartextCredentialsWarning } = require('../src/auth.ts');
 
 describe('[RQARGS] rqliteProcess.buildArgs', () => {
   const baseOpts = {
@@ -267,6 +272,151 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       assert.equal(raftTlsProblem({ coreIp: '10.0.0.5', tls: null, external: true }), null, 'external');
       assert.equal(raftTlsProblem({ coreIp: '10.0.0.5', tls: null, platformEngine: 'postgresql' }), null, 'postgresql platform');
       assert.equal(raftTlsProblem({ coreIp: '10.0.0.5', tls }), null, 'tls set');
+    });
+  });
+
+  describe('HTTP API credentials', () => {
+    const auth = { username: 'pryv', password: 'a-long-random-password-0123456789', enforce: true };
+    const authFile = '/var/pryv/rqlite-data.auth.json';
+
+    it('[RQAU1] adds -auth <file> and -join-as <username> when enforced, before the data dir, never the password', () => {
+      const args = buildArgs({ ...baseOpts, auth, authFile });
+      assert.equal(args[args.indexOf('-auth') + 1], authFile);
+      assert.equal(args[args.indexOf('-join-as') + 1], 'pryv');
+      assert.equal(args[args.length - 1], '/var/pryv/rqlite-data');
+      assert(!args.join(' ').includes(auth.password), 'the argv never holds the password');
+      // Multi-core with TLS and discovery: same flags, data dir still last.
+      const multi = buildArgs({
+        ...baseOpts,
+        coreIp: '10.0.0.5',
+        dnsDomain: 'mc.example.com',
+        discoveryEnabled: true,
+        tls: { caFile: '/tls/ca.crt', certFile: '/tls/node.crt', keyFile: '/tls/node.key' },
+        auth: { ...auth, username: 'core_user-1' },
+        authFile
+      });
+      assert.equal(multi[multi.indexOf('-join-as') + 1], 'core_user-1');
+      assert.equal(multi[multi.length - 1], '/var/pryv/rqlite-data');
+      assert.throws(() => buildArgs({ ...baseOpts, auth }), /no credentials file path/);
+    });
+
+    it('[RQAU2] no credential flag without a password, with enforce: false, or with auth null', () => {
+      const cases = [
+        { auth: readAuthConfig({ password: '' }), authFile },
+        { auth: readAuthConfig({ password: auth.password, enforce: false }), authFile },
+        { auth: null, authFile },
+        {}
+      ];
+      for (const extra of cases) {
+        const args = buildArgs({ ...baseOpts, ...extra });
+        assert(!args.includes('-auth'), JSON.stringify(extra));
+        assert(!args.includes('-join-as'), JSON.stringify(extra));
+      }
+    });
+
+    it('[RQAU3] the credentials file: content, mode 0600, rewritten on change, removed when off; config shapes', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rqlite-auth-file-'));
+      try {
+        const dataDir = path.join(dir, 'rqlite-data');
+        const file = authFilePath(dataDir + '/');
+        assert.equal(file, dataDir + '.auth.json', 'a sibling of the data dir');
+        writeAuthFile(file, auth);
+        assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), [
+          { username: 'pryv', password: auth.password, perms: ['all'] },
+          { username: '*', perms: ['ready'] }
+        ]);
+        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+        writeAuthFile(file, { username: 'other', password: 'another-password-0123456789abcdef' });
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8'))[0].username, 'other');
+        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+        assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), [], 'no temporary file left');
+        removeAuthFile(file);
+        assert(!fs.existsSync(file));
+        removeAuthFile(file); // absent: no error
+        const blocker = path.join(dir, 'a-file');
+        fs.writeFileSync(blocker, '');
+        assert.throws(() => writeAuthFile(path.join(blocker, 'x.auth.json'), auth),
+          /cannot write the rqlite credentials file .*a-file\/x\.auth\.json/);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+
+      // readAuthConfig
+      assert.equal(readAuthConfig(undefined), null);
+      assert.equal(readAuthConfig(null), null);
+      assert.equal(readAuthConfig({ password: '' }), null);
+      assert.equal(readAuthConfig({ username: 'pryv', enforce: true }), null);
+      assert.deepEqual(readAuthConfig({ password: 'p' }), { username: 'pryv', password: 'p', enforce: true });
+      assert.deepEqual(readAuthConfig({ password: 'p', username: 'a_b-C9', enforce: 'false' }), { username: 'a_b-C9', password: 'p', enforce: false });
+      assert.throws(() => readAuthConfig({ password: 'p', username: 'user:name' }), /auth\.username must match/);
+      assert.throws(() => readAuthConfig({ password: 'p', username: 'x'.repeat(65) }), /auth\.username must match/);
+      assert.throws(() => readAuthConfig({ password: 12345 }), /auth\.password must be a string/);
+      assert.throws(() => readAuthConfig({ password: 'line\nbreak' }), /auth\.password must not contain a control character/);
+      assert.throws(() => readAuthConfig({ password: 'p', enforce: 'yes' }), /auth\.enforce must be true or false/);
+      assert.throws(() => readAuthConfig({ password: 'p', enforce: 1 }), /auth\.enforce must be true or false/);
+      assert.throws(() => readAuthConfig('p'), /storages\.engines\.rqlite\.auth must be an object/);
+      assert.equal(basicAuthHeader({ username: 'pryv', password: 'p:w' }), 'Basic ' + Buffer.from('pryv:p:w').toString('base64'));
+    });
+
+    it('[RQAU3B] boot warning of a non-loopback HTTP API says whether credentials are required', () => {
+      const open = bootWarnings({ httpBindAddr: '0.0.0.0', httpPort: 4001 });
+      assert.match(open[0], /unauthenticated/);
+      const closed = bootWarnings({ httpBindAddr: '0.0.0.0', httpPort: 4001, auth });
+      assert.equal(closed.length, 1);
+      assert.doesNotMatch(closed[0], /unauthenticated/);
+      assert.match(closed[0], /requires credentials, sent in clear text/);
+      const sentOnly = bootWarnings({ httpBindAddr: '0.0.0.0', httpPort: 4001, auth: { ...auth, enforce: false } });
+      assert.match(sentOnly[0], /unauthenticated/);
+    });
+
+    it('[RQAU3C] a wrong shape is reported by its kind, never its value (a password written one level too high)', () => {
+      const secret = 'a-password-written-in-the-wrong-place-0123';
+      const cases = [
+        [secret, /storages\.engines\.rqlite\.auth must be an object with a password \(got a string\)/],
+        [[secret], /auth must be an object with a password \(got an array\)/],
+        [{ password: 'p', username: secret + ':x' }, /auth\.username must match \[A-Za-z0-9_-\]\{1,64\} \(got a string\)/],
+        [{ password: 'p', username: 4242 }, /auth\.username must match .* \(got a number\)/],
+        [{ password: 'p', enforce: secret }, /auth\.enforce must be true or false \(got a string\)/]
+      ];
+      for (const [raw, expected] of cases) {
+        let message = null;
+        try { readAuthConfig(raw); } catch (err) { message = err.message; }
+        assert.match(message, expected);
+        assert(!message.includes(secret) && !message.includes('4242'), message);
+      }
+    });
+
+    it('[RQAU3D] credentials over plain http to another host are warned; loopback, https or no credentials are not', () => {
+      for (const url of ['http://10.0.0.7:4001', 'http://rqlite.internal:4001', 'HTTP://192.0.2.5', 'http://[2001:db8::1]:4001']) {
+        const warning = cleartextCredentialsWarning(url, auth);
+        assert.match(warning, /plain http to a host that is not this machine: the rqlite credentials .* cross the network in clear/, url);
+        assert(!warning.includes(auth.password));
+      }
+      for (const url of ['http://localhost:4001', 'http://127.0.0.1:4001', 'http://127.1.2.3:4001', 'http://[::1]:4001', 'https://rqlite.internal:4001', 'not a url', '', null]) {
+        assert.equal(cleartextCredentialsWarning(url, auth), null, String(url));
+      }
+      assert.equal(cleartextCredentialsWarning('http://10.0.0.7:4001', null), null, 'no credentials, nothing sent');
+      assert.doesNotMatch(cleartextCredentialsWarning('http://user:pw@10.0.0.7:4001', auth), /user|pw@/, 'no URL userinfo in the message');
+    });
+
+    it('[RQAU3E] temporary files of an interrupted write are removed by the next write or removal', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rqlite-auth-tmp-'));
+      try {
+        const file = authFilePath(path.join(dir, 'rqlite-data'));
+        const stale = [file + '.12345.tmp', file + '.99.tmp'];
+        const unrelated = [file + '.bak', file + '.x.tmp', path.join(dir, 'other.json.1.tmp')];
+        for (const f of [...stale, ...unrelated]) fs.writeFileSync(f, 'x');
+        writeAuthFile(file, auth);
+        for (const f of stale) assert(!fs.existsSync(f), f);
+        for (const f of unrelated) assert(fs.existsSync(f), 'kept: ' + f);
+        fs.writeFileSync(stale[0], 'x');
+        assert.equal(removeAuthFile(file), true, 'the file was there');
+        assert(!fs.existsSync(stale[0]));
+        assert(!fs.existsSync(file));
+        assert.equal(removeAuthFile(file), false, 'absent');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 

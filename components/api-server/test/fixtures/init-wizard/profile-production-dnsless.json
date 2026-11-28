@@ -65,7 +65,9 @@
     "cluster": {
       "apiWorkers": 2,
       "hfsWorkers": 1,
-      "previewsWorker": true
+      "previewsWorker": true,
+      "peerKey": "<secret>",
+      "peerAuth": "signed-only"
     },
     "storages": {
       "base": {
@@ -93,7 +95,10 @@
         "rqlite": {
           "url": "http://localhost:4001",
           "raftPort": 4002,
-          "dataDir": "<DIR>/data/rqlite-data"
+          "dataDir": "<DIR>/data/rqlite-data",
+          "auth": {
+            "password": "<secret>"
+          }
         }
       }
     },

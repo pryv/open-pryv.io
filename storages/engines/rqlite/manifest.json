@@ -7,16 +7,26 @@
     "fields": {
       "url":      { "type": "string",  "default": "http://localhost:4001",           "description": "rqlite HTTP API URL" },
       "raftPort": { "type": "number",  "default": 4002,                              "description": "Raft consensus port" },
+      "httpBindAddr": { "type": "string", "default": null, "description": "Address the spawned rqlited's HTTP API listens on; null = loopback only (single- and multi-core). Any other address logs a boot warning" },
       "dataDir":  { "type": "string",  "default": "var-pryv/rqlite-data",            "description": "rqlite data directory" },
       "binPath":  { "type": "string",  "default": "bin-ext/rqlited",                 "description": "rqlited binary path" },
       "external":  { "type": "boolean", "default": false,                          "description": "When true, rqlited is already running at `url` and is not spawned or owned by this process; the master only waits for it to answer /readyz" },
       "readyTimeoutMs": { "type": "number", "default": 30000, "description": "Milliseconds to wait for rqlited's HTTP API (/readyz) at boot before failing the start; applies to the managed process and to external: true" },
       "readWaitMs": { "type": "number", "default": 3000, "description": "Milliseconds a read that gets no answer (no leader, rqlited not reachable) is sent again, every 100 ms, before it fails (an attempt in progress is not cut short); 0 = one attempt. After a read waited in vain, later reads make one attempt until one is answered" },
       "logFile": { "type": "string", "default": null, "description": "File the managed rqlited appends its stdout and stderr to; null = the master's own stdout and stderr (never pipes read by the master)" },
+      "auth": {
+        "type": "object",
+        "description": "Credentials on the HTTP API. With a password, every call carries HTTP basic credentials and, unless enforce is false, the spawned rqlited requires them (-auth, -join-as; /readyz stays open). The same password on every core.",
+        "fields": {
+          "password": { "type": "string",  "default": "",     "description": "Secret, the same on every core; empty = off (no credentials sent or required)" },
+          "username": { "type": "string",  "default": "pryv", "description": "User of the credentials file and of -join-as ([A-Za-z0-9_-]{1,64})" },
+          "enforce":  { "type": "boolean", "default": true,   "description": "The spawned rqlited requires the credentials; false = sent only (first step of a multi-core rollout). Not read with external: true" }
+        }
+      },
       "tls": {
         "type": "object",
         "default": null,
-        "description": "TLS material for the inter-node (Raft) channel. When set, all three of {caFile, certFile, keyFile} are required. Null / absent = plain TCP (legacy / single-core / VPN-protected multi-core).",
+        "description": "TLS material for the inter-node (Raft) channel. When set, all three of {caFile, certFile, keyFile} are required. Null / absent = plain TCP, single-core only: a multi-core node (core.ip set) that spawns its own rqlited refuses to start without it.",
         "fields": {
           "caFile":           { "type": "string",  "default": null, "description": "CA cert used to verify peer certs (maps to rqlited -node-ca-cert)" },
           "certFile":         { "type": "string",  "default": null, "description": "This node's cert (maps to rqlited -node-cert)" },

@@ -107,7 +107,7 @@ async function initPlatform () {
   const { getConfig } = require('@pryv/boiler');
   const config = await getConfig();
   const rqliteUrl = config.get('storages:engines:rqlite:url') || 'http://localhost:4001';
-  await waitForRqlite(rqliteUrl);
+  await waitForRqlite(rqliteUrl, rqliteAuthHeader(config));
   // The storages barrel opens the user-data (baseStorage) connection before it
   // reaches PlatformDB, so this CLI cannot run without user-data credentials
   // even though it only ever touches PlatformDB rows. When that connection is
@@ -132,13 +132,21 @@ async function initPlatform () {
 // Wait until rqlited's HTTP API answers. The CLI is typically run with
 // `dokku enter web` right after a restart, when rqlited is still coming up
 // — without this, the first PlatformDB call surfaces an opaque `fetch failed`.
-async function waitForRqlite (url, timeoutMs = 30000) {
+// The credentials of storages.engines.rqlite.auth, when set: `/readyz` is open
+// on the rqlited the master spawns, an external one may require them.
+function rqliteAuthHeader (config) {
+  const { readAuthConfig, basicAuthHeader } = require('../storages/engines/rqlite/src/auth.ts');
+  const auth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
+  return auth != null ? basicAuthHeader(auth) : null;
+}
+
+async function waitForRqlite (url, authHeader = null, timeoutMs = 30000) {
   const readyzUrl = url.replace(/\/$/, '') + '/readyz';
   const deadline = Date.now() + timeoutMs;
   let notified = false;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(readyzUrl);
+      const res = await fetch(readyzUrl, { headers: authHeader != null ? { Authorization: authHeader } : {} });
       if (res.ok) return;
     } catch (_) { /* not ready — fall through to retry */ }
     if (!notified) {

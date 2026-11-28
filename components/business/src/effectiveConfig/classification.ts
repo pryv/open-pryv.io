@@ -79,6 +79,10 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['storages.engines.rqlite.readWaitMs', P, c],
   ['storages.engines.rqlite.logFile', P, c],
   ['storages.engines.rqlite.tls.**', P, c],
+  // The same credentials on every core; `enforce` differs between cores during a rollout.
+  ['storages.engines.rqlite.auth.password', S, p],
+  ['storages.engines.rqlite.auth.username', P, p],
+  ['storages.engines.rqlite.auth.enforce', P, c],
   ['storages.engines.s3.endpoint', U, c],
   ['storages.engines.s3.region', P, c],
   ['storages.engines.s3.bucket', P, c],
@@ -221,6 +225,9 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['adapterRoutes.*.idleTimeoutMs', P, c],
   ['hostings.**', P, p],
   ['cluster.**', P, c],
+  // The core-to-core credential: the same on every core.
+  ['cluster.peerKey', S, p],
+  ['cluster.peerAuth', P, p],
 
   ['platform.piiMode', P, p],
   ['platform.piiAlgorithm', P, p],
@@ -359,6 +366,8 @@ const NAME_EXCEPTION_TABLE: string[] = [
   'oauth.clientMetadataDocuments.client.refreshTokenTTL',
   'oauth.clientMetadataDocuments.client.refreshTokenAbsoluteTTL',
   'oauth.signingKeys.*.privateKeyFile',
+  'storages.engines.rqlite.auth.username',
+  'storages.engines.rqlite.auth.enforce',
   'cluster.tokens.path',
   'webhooks.allowedPrivateHosts',
   'cmc.allowedPrivateHosts',
