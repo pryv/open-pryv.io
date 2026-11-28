@@ -862,6 +862,43 @@ try {
   }
 }
 
+// storages.engines.rqlite.auth: credentials on the rqlite HTTP API. A set
+// password is a secret held to the optional-secret rule, the shape is read as
+// the engine reads it (mirrors checkOptionalSecrets and checkRqliteAuth in
+// config/plugins/config-validation.js); the rollout steps get a warning.
+{
+  const authRaw = get('storages.engines.rqlite.auth');
+  const password = authRaw != null && typeof authRaw === 'object' ? authRaw.password : undefined;
+  const passwordSet = password != null && password !== '';
+  const platformEngine = get('storages.platform.engine') || 'rqlite';
+  if (platformEngine !== 'rqlite') {
+    if (passwordSet) {
+      warnings.push(`storages.engines.rqlite.auth.password is set but storages.platform.engine is "${platformEngine}": ` +
+        'no rqlited runs, the setting is not used');
+    }
+  } else {
+    checkStateKey('storages.engines.rqlite.auth.password', false, '');
+    let auth = null;
+    if (!passwordSet || typeof password === 'string') {
+      const { readAuthConfig } = require('../storages/engines/rqlite/src/auth.ts');
+      try {
+        auth = readAuthConfig(authRaw);
+      } catch (e) {
+        problems.push(e.message);
+      }
+    }
+    if (auth != null && get('storages.engines.rqlite.external') !== true) {
+      if (!auth.enforce) {
+        warnings.push('storages.engines.rqlite.auth.enforce is false: first phase of the rollout (this core sends the ' +
+          'credentials, its rqlited does not require them); remove the line once every core of the platform has the password');
+      } else if (get('core.ip')) {
+        warnings.push('storages.engines.rqlite.auth: this multi-core node requires the rqlite credentials: every core of ' +
+          'the platform must already send these credentials (auth.enforce: false step done everywhere) before one requires them');
+      }
+    }
+  }
+}
+
 // summary
 if (problems.length > 0) {
   console.error(`✗ ${absPaths.join(' + ')}`);

@@ -129,8 +129,9 @@ storages:
       url: http://localhost:4001
       raftPort: 4002                  # Raft consensus port (common across all cores)
       httpBindAddr: null              # null = the spawned rqlited's HTTP API (port of `url`) listens on
-                                      # loopback only, in single- and multi-core mode: it is unauthenticated,
-                                      # and cores replicate and forward writes over the Raft port.
+                                      # loopback only, in single- and multi-core mode: it is plaintext and,
+                                      # without `auth` below, unauthenticated; cores replicate and forward
+                                      # writes over the Raft port.
                                       # An address (e.g. 0.0.0.0) exposes it there; a boot warning says so.
                                       # With one specific non-loopback address, point `url` at it as well.
       dataDir: var-pryv/rqlite-data   # rqlite data directory (relative to service-core root)
@@ -153,6 +154,21 @@ storages:
                                       # A path (relative to service-core root) = rqlited appends its output
                                       # there instead (rotate with copytruncate). Never piped through the
                                       # master: rqlited must keep logging while it closes, after the master.
+      # Credentials on the HTTP API. With a password, the core sends HTTP basic credentials on every
+      # call to its platform database, and the rqlited it spawns requires them (`/readyz` stays open).
+      # A follower forwards a request, with its credentials, to the leader: the password must be the
+      # same on every core, and every core must send it before any core requires it.
+      auth:
+        password: ''                  # SECRET, the same on every core, 32+ random characters
+                                      # (openssl rand -base64 32). '' = off: no credentials sent,
+                                      # rqlited started without them.
+        username: pryv                # the one user of the credentials file rqlited reads
+        enforce: true                 # true = the spawned rqlited requires the credentials.
+                                      # false = this core sends them, its rqlited does not require them:
+                                      # the first step on a multi-core platform (set the password with
+                                      # enforce: false on every core, restart them one at a time, then
+                                      # remove enforce: false everywhere). Not read with `external: true`
+                                      # (that rqlited is started with its own -auth file).
       # tls: null = plain TCP for Raft, single-core only (Raft on loopback).
       # A multi-core node (core.ip set) refuses to start without it: set all of
       # caFile / certFile / keyFile to PEM files on disk for mutually-authenticated

@@ -461,6 +461,58 @@ describe('[CKRF] bin/check-config.js Raft TLS on a multi-core node', function ()
   });
 });
 
+describe('[RQAUC] bin/check-config.js rqlite HTTP API credentials', function () {
+  this.timeout(0);
+
+  const TLS = '      tls:\n        caFile: /tls/ca.crt\n        certFile: /tls/node.crt\n        keyFile: /tls/node.key\n';
+  const PASSWORD = 'a-long-random-rqlite-password-0123456789';
+  function withRqlite (yamlBody, block) {
+    return yamlBody.replace('    engine: sqlite\n', '    engine: sqlite\n  engines:\n    rqlite:\n' + block);
+  }
+  const ROLLOUT = /every core of the platform must already send these credentials \(auth\.enforce: false step done everywhere\) before one requires them/;
+  const FIRST_PHASE = /auth\.enforce is false: first phase of the rollout.*remove the line once every core of the platform has the password/;
+
+  it('[RQAUC1] a multi-core node that requires the credentials is warned about the rollout order; a single core is not', () => {
+    const multi = withRqlite(BASE + 'core:\n  ip: 203.0.113.7\n', TLS + `      auth:\n        password: ${PASSWORD}\n`);
+    let res = runCheck(multi);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, ROLLOUT);
+    assert.doesNotMatch(res.stdout + res.stderr, new RegExp(PASSWORD), 'the password is never printed');
+    res = runCheck(withRqlite(BASE, `      auth:\n        password: ${PASSWORD}\n`));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.doesNotMatch(res.stdout, ROLLOUT);
+    assert.doesNotMatch(res.stdout, /rqlite\.auth/);
+  });
+
+  it('[RQAUC2] enforce: false is the first phase of the rollout (warning)', () => {
+    const res = runCheck(withRqlite(BASE + 'core:\n  ip: 203.0.113.7\n', TLS + `      auth:\n        password: ${PASSWORD}\n        enforce: false\n`));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, FIRST_PHASE);
+    assert.doesNotMatch(res.stdout, ROLLOUT);
+  });
+
+  it('[RQAUC3] a password with the PostgreSQL platform engine is not used (warning)', () => {
+    const pgPlatform = BASE.replace('  base:\n    engine: sqlite\n  series:\n    engine: sqlite\n',
+      '  base:\n    engine: postgresql\n  series:\n    engine: postgresql\n  platform:\n    engine: postgresql\n  engines:\n    rqlite:\n' +
+      `      auth:\n        password: ${PASSWORD}\n`);
+    assert.notStrictEqual(pgPlatform, BASE);
+    const res = runCheck(pgPlatform);
+    assert.match(res.stdout + res.stderr, /storages\.engines\.rqlite\.auth\.password is set but storages\.platform\.engine is "postgresql".*not used/);
+  });
+
+  it('[RQAUC4] a placeholder password, a bad username or enforce value is a problem (exit 1)', () => {
+    for (const [block, expected] of [
+      ['        password: REPLACE ME\n', /storages\.engines\.rqlite\.auth\.password is a placeholder value/],
+      [`        password: ${PASSWORD}\n        username: "bad:name"\n`, /storages\.engines\.rqlite\.auth\.username must match/],
+      [`        password: ${PASSWORD}\n        enforce: maybe\n`, /storages\.engines\.rqlite\.auth\.enforce must be true or false/]
+    ]) {
+      const res = runCheck(withRqlite(BASE, '      auth:\n' + block));
+      assert.strictEqual(res.status, 1, block + res.stdout + res.stderr);
+      assert.match(res.stderr, expected);
+    }
+  });
+});
+
 describe('[CCIA] bin/check-config.js integrity.algorithm', function () {
   this.timeout(0);
 

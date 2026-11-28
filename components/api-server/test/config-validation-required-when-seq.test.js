@@ -953,6 +953,71 @@ describe('[CVWS] config-validation weak secrets', () => {
   });
 });
 
+describe('[RQAUB] config-validation rqlite HTTP API credentials', () => {
+  let checkOptionalSecrets, checkRqliteAuth;
+  before(() => {
+    ({ checkOptionalSecrets, checkRqliteAuth } = require('../../../config/plugins/config-validation.js'));
+  });
+  function configWith (values) {
+    return { get: (key) => key.split(':').reduce((node, seg) => (node == null ? undefined : node[seg]), values) };
+  }
+  function problemsOf (auth, { production = false, platformEngine } = {}) {
+    const values = { storages: { engines: { rqlite: { auth } }, platform: platformEngine ? { engine: platformEngine } : undefined } };
+    const saved = process.env.NODE_ENV;
+    if (production) process.env.NODE_ENV = 'production';
+    try {
+      const problems = [];
+      checkOptionalSecrets(configWith(values), problems);
+      checkRqliteAuth(configWith(values), problems);
+      return problems;
+    } finally {
+      process.env.NODE_ENV = saved;
+    }
+  }
+  const STRONG = require('node:crypto').randomBytes(24).toString('base64');
+
+  it('[RQAUB1] empty (the default) or absent is accepted, in production too', () => {
+    for (const auth of [undefined, null, { password: '', username: 'pryv', enforce: true }, { password: null }]) {
+      assert.deepStrictEqual(problemsOf(auth, { production: true }), [], JSON.stringify(auth));
+    }
+  });
+
+  it('[RQAUB2] a placeholder refuses the boot everywhere; a short value refuses it in production', () => {
+    // eslint-disable-next-line no-template-curly-in-string
+    for (const password of ['REPLACE ME', 'OVERRIDE ME', '${RQLITE_PASSWORD}']) {
+      const problems = problemsOf({ password });
+      const p = problems.find((p) => p.payload?.path === 'storages:engines:rqlite:auth:password');
+      assert.ok(p && p.payload.weakSecret, password + ' ' + JSON.stringify(problems));
+      assert.ok(!p.message.includes(password), 'the message does not echo the value');
+    }
+    assert.deepStrictEqual(problemsOf({ password: 'short-password' }), []);
+    const prod = problemsOf({ password: 'short-password' }, { production: true });
+    assert.ok(prod.find((p) => p.payload?.weakSecret), JSON.stringify(prod));
+    assert.deepStrictEqual(problemsOf({ password: STRONG }, { production: true }), []);
+  });
+
+  it('[RQAUB3] a bad username, enforce value or password type is refused, naming the setting', () => {
+    const cases = [
+      [{ password: STRONG, username: 'user:name' }, /storages\.engines\.rqlite\.auth\.username must match/],
+      [{ password: STRONG, username: '' + 'x'.repeat(65) }, /auth\.username must match/],
+      [{ password: STRONG, enforce: 'sometimes' }, /storages\.engines\.rqlite\.auth\.enforce must be true or false/],
+      [{ password: STRONG + '\n' }, /auth\.password must not contain a control character/],
+      [{ password: 42 }, /storages:engines:rqlite:auth:password' must be a string/]
+    ];
+    for (const [auth, expected] of cases) {
+      const problems = problemsOf(auth);
+      assert.strictEqual(problems.length, 1, JSON.stringify(problems));
+      assert.match(problems[0].message, expected);
+    }
+    assert.deepStrictEqual(problemsOf({ password: STRONG, username: 'core_1-a', enforce: false }), []);
+    assert.deepStrictEqual(problemsOf({ password: STRONG, enforce: 'false' }), [], 'an environment override');
+  });
+
+  it('[RQAUB4] the shape is not read with the PostgreSQL platform engine', () => {
+    assert.deepStrictEqual(problemsOf({ password: STRONG, enforce: 'sometimes' }, { platformEngine: 'postgresql' }), []);
+  });
+});
+
 describe('[CVRL] revocation-lag settings', () => {
   let collectWarnings;
   before(() => {

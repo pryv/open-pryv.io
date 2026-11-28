@@ -164,7 +164,8 @@ const { weakSecretReason, MIN_SECRET_LENGTH } = require('../../components/busine
 // Secrets that may be left empty while their feature is off (REQUIRED_WHEN
 // makes them required once it is on) but, once set, are held to the same rule
 // as the required ones.
-const OPTIONAL_SECRET_PATHS = ['oauth:stateKey', 'sso:stateKey', 'auth:accessTokensKey'];
+const OPTIONAL_SECRET_PATHS = ['oauth:stateKey', 'sso:stateKey', 'auth:accessTokensKey',
+  'storages:engines:rqlite:auth:password'];
 
 /**
  * An optional secret that is set must be a real secret: a placeholder, an
@@ -727,6 +728,26 @@ function checkRaftTls (config, problems) {
   });
 }
 
+// storages.engines.rqlite.auth: the shape of the credentials on the rqlite HTTP
+// API, read the way the engine and the master read it (the password's
+// strength is checked with the optional secrets). Not read with the PostgreSQL
+// platform engine.
+function checkRqliteAuth (config, problems) {
+  if ((config.get('storages:platform:engine') || 'rqlite') !== 'rqlite') return;
+  const auth = config.get('storages:engines:rqlite:auth');
+  // A password that is not a string is reported by checkOptionalSecrets.
+  if (auth != null && typeof auth === 'object' && auth.password != null && typeof auth.password !== 'string') return;
+  const { readAuthConfig } = require('../../storages/engines/rqlite/src/auth.ts');
+  try {
+    readAuthConfig(auth);
+  } catch (err) {
+    problems.push({
+      message: err.message + '.',
+      path: ['storages', 'engines', 'rqlite', 'auth']
+    });
+  }
+}
+
 // Inside the published image (PRYV_IMAGE_TAG is baked into it), refuse to boot
 // when the user data root (per-user databases, attachments, SQLite audit and
 // series) would sit on the container's own filesystem or on a tmpfs: it would
@@ -825,6 +846,7 @@ async function validate (config) {
   checkUserDataRootPersistence(config, problems);
   checkCoreIdentity(config, problems);
   checkRaftTls(config, problems);
+  checkRqliteAuth(config, problems);
   checkAudienceBoundSessions(config, problems);
   checkPerUserIssuer(config, problems);
   checkClientMetadataDocuments(config, problems);
@@ -1178,6 +1200,7 @@ module.exports = {
   checkUserDataRootPersistence,
   checkCoreIdentity,
   checkRaftTls,
+  checkRqliteAuth,
   isMissingOrSentinel,
   weakSecretReason,
   MIN_SECRET_LENGTH,

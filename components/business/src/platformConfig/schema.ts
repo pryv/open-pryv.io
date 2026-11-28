@@ -98,6 +98,7 @@ const YAML_PER_CORE = 'YAML-only by decision: tied to what each core serves, che
 const YAML_KEY_SCOPE = 'YAML-only by decision: governs the admin key itself, set on each core';
 const YAML_CODE = 'YAML-only by decision: loads code at boot';
 const YAML_SOURCE = 'YAML-only by decision: where the service information is fetched from at boot';
+const YAML_STORE_ACCESS = 'YAML-only by decision: how a core reaches the platform store, read at boot before the platform store';
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
@@ -105,6 +106,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'account.autoDeletion.transfer.identitySecretsKey', 'accountErasure.ledger.hmacKey', 'platform.piiHmacKey',
     'letsEncrypt.atRestKey', 'observability.otlp.headers', 'oauth.extensionOptions', 'custom.dataStores.*.settings'
   ]],
+  [SECRET, ['storages.engines.rqlite.auth.password']],
+  [YAML_STORE_ACCESS, ['storages.engines.rqlite.auth.username']],
   [SERVICE_OTHERS, ['service.**']],
   [BATCH_2, [
     'auth.passwordComplexityMinCharCategories', 'auth.passwordComplexityMinLength', 'auth.passwordAgeMaxDays',
