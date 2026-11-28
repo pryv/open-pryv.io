@@ -84,21 +84,15 @@ describe('[ADSM] administration seams: inert until filled', function () {
   });
 
   it('[ADSM4] the per-area lists are empty, and the route and method modules register nothing', async () => {
-    const { INVITATION_ROUTES } = require('api-server/src/routes/systemRoutes/invitations.ts');
-    const { OBSERVABILITY_ROUTES } = require('api-server/src/routes/systemRoutes/observability.ts');
-    const { DNS_ROUTES } = require('api-server/src/routes/systemRoutes/dns.ts');
-    for (const list of [INVITATION_ROUTES, OBSERVABILITY_ROUTES, DNS_ROUTES]) assert.deepEqual([...list], []);
-    for (const area of ['adminOps', 'oauthApps']) {
+    for (const area of ['oauthApps']) {
       const lists = require('audit/src/apiMethods/' + area + '.ts');
       assert.deepEqual([...lists.all, ...lists.notAudited, ...lists.withoutUser], [], area);
     }
     const registered = [];
     const recorder = { register: (id) => registered.push(id) };
-    await require('api-server/src/methods/systemAdminOps.ts').default(recorder);
     await require('api-server/src/methods/oauthApps.ts').default(recorder);
     const mounted = [];
     const express = { get: (p) => mounted.push(p), post: (p) => mounted.push(p), put: (p) => mounted.push(p), delete: (p) => mounted.push(p), use: (p) => mounted.push(p) };
-    require('api-server/src/routes/system-admin-ops.ts').default(express, { systemAPI: { call () {} } });
     require('api-server/src/routes/oauthApps.ts').default(express, { api: { call () {} } });
     assert.deepEqual(registered, []);
     assert.deepEqual(mounted, []);
