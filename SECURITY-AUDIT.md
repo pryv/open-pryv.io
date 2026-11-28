@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 28 (2026-11-27), covering releases 2.0.0-rc.40 to 2.0.0-rc.91.
+**Report revision:** 29 (2026-11-28), covering releases 2.0.0-rc.40 to 2.0.0-rc.92.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -73,7 +73,7 @@ deployed on the platforms the maintainers operate.
 
 The review and its follow-ups recorded 74 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
-items reported through the public issue tracker, are described but not counted:
+items reported through the public issue tracker or privately, are described but not counted:
 
 | Severity | Fixed | Open | Accepted |
 |---|---|---|---|
@@ -148,6 +148,7 @@ its applicability is stated with it.
 | 2.0.0-rc.89 | 2026-11-26 | none (not an audit release: the erasure ledger, a durable record of each erased account, and a restore that refuses an account erased after its backup was taken); operator action: set the same `accountErasure.ledger.retentionDays` on every core, at least as long as the longest backup retention; scripts that check the exit code of `bin/backup.js --restore` handle the new codes `3` and `4` (see `CHANGELOG-v2.md`), pull the new image, or `npm install` on a native install | yes (with rc.90) |
 | 2.0.0-rc.90 | 2026-11-26 | 1 High, lower-severity fixes (two rated Medium and not counted: a second consent accept on the same scope left the first working; platform writes lost during a leader change), completion steps of earlier findings, and most of the limits and token work planned in section 5 since the first revision (per-account, per-access and per-connection limits; cached routing lookups with a DNS response rate limit; a floor on chosen tokens; keyed store hashes; signed webhook calls; the authenticated at-rest envelope written; feature permission names a closed set); dependency update, not an audit finding: rqlite 10.7.5 (GHSA-f4f3-px5g-gm4x, GHSA-j62w-8865-2h7x, `x/net` 0.63.0); operator action: every core of a platform on 2.0.0-rc.86 or later before deploying this release on any of them, and every process of a core on this release together; deploy an auth page that takes 10-symbol registration codes first; a production core refuses the published development admin key and files-read secret (run `bin/check-config.js` before); upgrade the rqlite followers first and the leader last, native installs replace `bin-ext/rqlited`; audit filters that list methods one by one add the new record names; clients handle the new `429`, `400` and `503` answers (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-26) |
 | 2.0.0-rc.91 | 2026-11-27 | no new finding; new administration surface, reviewed before merge (platform setup with a one-time code, administrator sessions with step-up and roles on every `/system` route, an origin rule on `/system`, an opt-in break-glass scope for the admin key) and OAuth2 client validation levels; hardening: a fresh install keeps registration closed until its setup is finished, MFA confirmation and sign-in sessions are checked by kind, storage engines' interface versions are checked at boot; lower-severity fixes (the reference nginx sample's OAuth2 locations missed other spellings of the routes; the audit trail kept under `audit.onUserDelete: keep` records deletions and restores, keeps no username and is no longer removed by a restore; `bin/migrate-platform.js` copies every platform row; a mail switch that is not a boolean is refused); operator action: replace a `services.email.enabled` object with the flat `services.email.send...` switches before upgrading (the core refuses to start otherwise; `bin/check-config.js` reports it); an existing platform is recorded as set up at its first boot, with nothing to do; update a copy of `docs/nginx-ingress-sample.conf`; update or remove engine folders under `storages/engines/` that this release does not ship; audit filters that list methods one by one add `account.deleted` and `account.restored`; scripts that parse `bin/oauth-client.js list` handle two more columns (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-27) |
+| 2.0.0-rc.92 | 2026-11-28 | no new counted finding; two fixes rated Medium and not counted (the event write methods ignored the read-hiding rule of stream permissions, reported privately by an implementer; a restore on the PostgreSQL audit engine wrote a backup's audit records under the account ids stored in the backup); the hashed token storage planned in section 5 since the first revision (access tokens and personal session ids stored as a keyed hash and an encrypted copy, the stored access `integrity` sealed, audit records of access writes without the integrity hash, no token kept for deleted accesses, pending deletion notices sealed); new administration surface, reviewed before merge (six administrator roles with grant scopes, a per-core local policy, the platform trail of administration acts, platform-wide configuration in the platform store with a per-core lockdown, OAuth2 app review over HTTP, public portal settings); lower-severity fixes (a restore into a running core left its caches stale; audit filters `include: ['all']` with an `exclude` selected nothing; PostgreSQL migrations run one at a time, and a starting process no longer breaks a concurrent index build; hosted-site proxies no longer pass a redirect off the upstream); port 80 bound only for the http-01 challenge; operator action: nothing to configure for the token storage; with `migrations.autoRunOnStart: false` run `node bin/migrate.js up` before starting; before rolling back to an earlier image run `node bin/access-tokens.js unprotect --yes` with this image and the core stopped; changing `auth.accessTokensKey` (or `auth.adminAccessKey` while it is unset) needs `bin/access-tokens.js rekey`; a core that never ran `bin/hfs-author-scrub.js` runs it with this image before the first start; treat earlier dumps and `bin/backup.js` output as credential stores; rename duplicate zone or hosting keys in `hostings`; check hosted sites whose `proxy:` upstream redirects elsewhere; on a large PostgreSQL database allow for the index builds of the first start (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-28) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -234,7 +235,8 @@ accesses; delegated accesses acting for another account; consent and cross-accou
 accesses; capability URLs and bearer keys that are not accesses (access-request poll keys,
 attachment read tokens, shared-secret keys, e-mail and password-reset links); OAuth2 clients and
 tokens; the admin key holder; administrators holding an administrator session, and the holder of a
-platform's one-time setup code (since 2.0.0-rc.91); another core of the same platform; the master
+platform's one-time setup code (since 2.0.0-rc.91; since 2.0.0-rc.92 an administrator's role
+applies at its grant's scope, under each core's local policy); another core of the same platform; the master
 process and its workers; the operator's custom authentication step; and the caller id carried for
 attribution.
 
@@ -244,14 +246,15 @@ attribution.
 |---|---|
 | API server: REST routes per account (events, streams, accesses, account, profile, MFA, webhooks, shared secrets, delegations, consent), batch calls, socket.io | public, access token |
 | Registration and access requests (`/reg/*`, `/users`, `/access/*`) | public, partly unauthenticated |
-| Administration (`/system/*`, `/reg/admin/*`, `/reg/records`, account deletion with the admin key) | admin key; on `/system/*`, since 2.0.0-rc.91, also an administrator session holding the route's permission, and a call carrying a foreign `Origin` without the admin key is refused |
+| Administration (`/system/*`, `/reg/admin/*`, `/reg/records`, account deletion with the admin key) | admin key; on `/system/*`, since 2.0.0-rc.91, also an administrator session holding the route's permission, and a call carrying a foreign `Origin` without the admin key is refused; since 2.0.0-rc.92 a core's `admin.lockdown` can make writes read-only for every caller |
 | Platform setup (`/system/setup/*`, the built-in setup page `GET /system/setup/`, since 2.0.0-rc.91) | public; the setup steps need the one-time setup code while setup is pending, and the page answers `404` once setup is done |
-| OAuth2 authorization server and third-party sign-in callbacks | public |
+| Administration portal settings (`GET /system/portal/settings`, since 2.0.0-rc.92) | public, nothing secret; a call with an `Origin` follows the `/system` origin rule |
+| OAuth2 authorization server and third-party sign-in callbacks | public; the current validation of the apps an account granted (`POST /oauth2/clients/validation`, since 2.0.0-rc.92) needs the account's personal token |
 | HF series server (series reads and writes, batch) | public, access token |
 | Previews server and attachment downloads | public, access token or read token |
 | Hosted sites and proxy sites | public |
 | Embedded DNS (UDP and TCP) | public when enabled |
-| ACME HTTP-01 responder | public when Let's Encrypt is enabled |
+| ACME HTTP-01 responder | public when Let's Encrypt is enabled (since 2.0.0-rc.92, port 80 is bound only when the challenge is http-01) |
 | rqlite platform database: HTTP API (loopback) and Raft (peer cores, mutual TLS) | local / peer cores |
 | Adapter routes (`/adapter/<name>/` on every host, since 2.0.0-rc.73, off unless configured): forwarded to a sidecar on the same host; on a per-user host (`<username>.<dns.domain>`, since 2.0.0-rc.75) the core names the addressed account to the sidecar (`X-Adapter-Name`, `X-Adapter-Base`, set by the core only, client-sent copies dropped) and answers `421` for an account of another core | public, authenticated by the sidecar, not by the core (the two headers are an address, not an identity) |
 | Address aliases (`<alias>.<dns.domain>`, since 2.0.0-rc.76): names of an account minted by the server at its owner's request (`a-` + 8 letters or digits, at most 10), routed to the account's core and answered by the embedded DNS like a username; an OAuth2 consent at one adopts it for that client's grant | public addresses of the account; minted, listed and deleted with the owner's personal token only |
@@ -273,8 +276,9 @@ helpers (`bin/init.js`, `bin/check-config.js`, `bin/config-to-env.js`), DNS reco
 templates (`bin/dns-records.js`, `bin/mail.js`), migrations, PII hashing migration and rotation,
 OAuth2 clients, observability, breach scope, integrity checks and index reconciliation, and since
 2.0.0-rc.91 platform administration (`bin/admin.js`: setup code, claim codes, roles, administrator
-sessions, on the platform database directly). The
-configuration loader, the boot validation, and config-driven code loading were part of the review.
+sessions, on the platform database directly; since 2.0.0-rc.92 also role grants and the platform
+trail), and since 2.0.0-rc.92 platform-wide configuration (`bin/platform-config.js`) and the stored
+form of access tokens (`bin/access-tokens.js`: status, re-key, rollback). The configuration loader, the boot validation, and config-driven code loading were part of the review.
 The Docker image and its entrypoint (user, capabilities, owned directories) were reviewed as well.
 
 ### 3.4 File paths built from input
@@ -300,7 +304,9 @@ These are the main checks that held, summarised:
 - **Access scoping for writes:** moving an event needs contribute rights on every added and removed
   stream; reserved roots (e-mails, shared secrets, consent, delegation) are guarded on create,
   update and delete (for a stream id written with its store prefix, only since 2.0.0-rc.56: see
-  that release below); `create-only` never reads; an explicit `none` wins over a parent grant.
+  that release below); `create-only` never reads; an explicit `none` wins over a parent grant (on
+  the update and delete of an event that also sits in a stream the access may write, only since
+  2.0.0-rc.92: see that release below).
 - **Reads through store-prefixed stream ids** (checked again in the 2.0.0-rc.56 follow-up): query
   stream ids are resolved to their store before the query runs, so the exclusions of internal
   plugin streams and of hidden account fields apply whatever spelling is used; no read path
@@ -319,7 +325,8 @@ These are the main checks that held, summarised:
   accesses only; expiry is capped by the creator; tracking fields are set by the server.
 - **Token lookup** is scoped to the account named in the path; deleted and history rows are never
   matched; expiry is re-checked on every use, including cache hits; the personal session is checked
-  uncached and bound to the account.
+  uncached and bound to the account; since 2.0.0-rc.92 a token is looked up by its keyed hash, never
+  in clear.
 - **DPoP-bound tokens** are enforced at one shared check for every transport and fail closed where
   no proof can be presented.
 - **Wrong-core requests** answer `421` without forwarding, so no credential leaves the core.
@@ -327,7 +334,9 @@ These are the main checks that held, summarised:
   route; system methods are not reachable through batch calls or socket.io. Since 2.0.0-rc.91 the
   same gate accepts an administrator session, checked against the account's role on every request,
   and every `/system` route names the permission it needs (a route without one fails the test
-  suite).
+  suite). Since 2.0.0-rc.92 a grant gives its permissions only on the cores its scope covers, a
+  grant whose scope names no known place gives nothing, and the platform-wide writes (roles, claim
+  codes, setup, platform configuration among them) need a grant at scope `platform`.
 - **Registration e-mail challenge and e-mail verification:** hashed codes and tokens, attempt
   budgets, constant-time comparison, expiry, links built from configuration, never from the `Host`
   header.
@@ -2654,6 +2663,8 @@ erasure ledger) appear in the release table only.
     certificates only, and the names and address given for a node certificate are checked.
 - **Residual:** tokens are still stored and looked up as they are (hashed token storage stays
   planned, section 5); existing CAs and node certificates are unchanged.
+- **Completed in 2.0.0-rc.92:** access tokens and personal session ids are stored and looked up as
+  a keyed hash with an encrypted copy (see that release below).
 - **Operator action:** deploy an auth page that accepts 10-symbol codes before, or with, this
   release (app-web-user-account from its release that takes them, or a custom registration page).
   What is in flight at the upgrade is not found under the new store keys: the budgets start again,
@@ -2944,6 +2955,230 @@ fixes.
   two new platform storage methods and declares version 2. Audit filters that list methods one by
   one add `account.deleted` and `account.restored` (`account.all` and `all` include them).
 
+### Fixed in 2.0.0-rc.92 (deployed)
+
+2.0.0-rc.92 carries no new counted finding. It fixes two defects rated Medium, not counted as they
+were found outside the review (one reported privately by an implementer, one found during the work
+on the platform trail); ships the hashed token storage planned in section 5 since the first
+revision; adds an administration surface (administrator roles with grant scopes, a per-core local
+policy, the platform trail, platform-wide configuration with a per-core lockdown, OAuth2 app
+review over HTTP), reviewed before merge; and carries lower-severity fixes.
+
+#### Event write methods ignored the read-hiding rule of stream permissions
+
+- **Severity:** Medium (app and shared accesses holding `contribute` on one of an event's streams;
+  not counted: reported privately by an implementer). Affected: 2.0.0-rc.91 and earlier releases.
+- **What could happen:** `events.get` and `events.getOne` hide an event from an access when one of
+  its streams is held at `none` or `create-only` (own grant or inherited), or, for an access
+  migrated from v1 that carries forced streams, when the event is outside them. `events.update`,
+  `events.delete` and `events.deleteAttachment` did not apply that rule: they accepted the call as
+  soon as one of the event's streams granted `contribute`. Such an access could read a hidden event
+  through the answer of an update, change it, trash or delete it, and remove its attachments.
+  `events.deleteAttachment` also skipped the refusals of `events.delete` (consent inbox, internal
+  and member-record events, e-mail items, account and delegation events, shared-secret items), and
+  forced streams were judged in the store of the event's first stream only.
+- **What changed:** the three methods refuse an event that `events.getOne` hides from the access,
+  with the error `events.getOne` gives (`403 forbidden`), before the `contribute` rule;
+  `events.deleteAttachment` applies the refusals of `events.delete`; forced streams are judged in
+  every store an event's streams belong to, on reads and writes. Events of the consent and
+  delegation internal subtrees answer `404 unknown-resource` to the write methods for every access,
+  personal included, as `events.getOne` does, and the id of a deleted event answers `404` instead of
+  an internal error. Personal accesses are otherwise unchanged.
+- **Unchanged, by design:** a producer holding `create-only` or `contribute` on one of a series
+  event's streams may append HF points to it without reading the event (no event content is
+  returned); `streams.delete`, which needs `manage` on the whole deleted subtree, still removes
+  those streams from events that also sit in a stream the access cannot read.
+- **Operator action:** none beyond the upgrade. Behaviour change for integrations: an app or shared
+  access that updated, trashed or deleted such an event, or removed one of its attachments, now gets
+  `403 forbidden` and the event is left as it was.
+
+#### A restore wrote a backup's audit records under the wrong account
+
+- **Severity:** Medium (PostgreSQL audit engine; a restore of a crafted or edited backup, or a
+  restore to another account id; not counted: found during the work on the platform trail).
+  Affected: 2.0.0-rc.91 and earlier releases.
+- **What could happen:** on the PostgreSQL audit engine, a restore wrote each audit record of the
+  backup under the account id stored in the backup's row rather than under the account being
+  restored. A crafted or edited backup could so add records to another account's audit trail, and a
+  restore to a different account id wrote its records under the source id. The SQLite audit engine
+  stores one file per account and was not affected.
+- **What changed:** every imported audit record is written under the restored account, in the
+  storage engine and in the restore, with tests on both engines. The platform trail added by this
+  release has a reserved id that a restore refuses, in the backup or as the id an account is
+  remapped to.
+- **Operator action:** none beyond the upgrade. An operator who restored onto a PostgreSQL audit
+  engine a backup of untrusted origin, or one remapped to another account id, can look for audit
+  records written at the time of that restore under accounts other than the restored one.
+
+#### Access tokens and session ids stored as a keyed hash and an encrypted copy
+
+- **Planned in section 5** since the first revision (token hardening); not a counted finding.
+- **What changed:** the core no longer stores an access token (app, shared, personal) or a personal
+  session id in clear. Each is stored as a keyed hash, the only lookup key (HMAC-SHA256; for an
+  access over the account id and the token, so the same token chosen by two accounts gives two
+  hashes), and an encrypted copy (AES-256-GCM in the authenticated at-rest envelope of
+  2.0.0-rc.90, bound to the account and the hash), opened when the access is read. The keys derive
+  from the new optional `auth.accessTokensKey` when set, else from `auth.adminAccessKey`, with a
+  separate key for each purpose; they never enter the database, and there is no unkeyed fallback.
+  Nothing changes for clients. With it:
+  - the stored `integrity` of an access (an unkeyed hash of the access, its token included, which
+    would let a short chosen or legacy token be tested offline) is sealed the same way and opened
+    on read: the API, backups and `bin/integrity-check.js` see the same value as before;
+  - the audit record of an access write names the access by its key only: the integrity hash is no
+    longer copied there, and the first start removes it from the records already stored, in
+    whichever engine holds the audit;
+  - a deleted access, and the earlier versions of a deleted access, keep no token: it is dropped at
+    deletion, and the first start drops it from accesses deleted before the upgrade;
+  - the endpoint of a pending deletion notice to a peer platform (it holds a token of an access on
+    the peer) is sealed while the notice is pending.
+
+  Every stored row is converted in place at the first start, before the workers serve, and again at
+  every start for rows an earlier image wrote in clear. A core that finds rows protected under
+  another key refuses to start rather than reject every token. `bin/access-tokens.js` reports the
+  stored form (`status`), re-keys after a key change (`rekey`) and writes the clear form back for a
+  rollback (`unprotect`). A rollback to 2.0.0-rc.91 after `unprotect`, and the start of this
+  release again afterwards, were exercised on both storage engines before the release.
+- **Residual:** credentials held elsewhere in the stores stay in clear: the credential URLs consent
+  peers keep in an access's `clientData`, the retry queue of an account's consent deliveries (up to
+  about 30 hours), and a token handed over through a one-time shared secret until it is consumed
+  (section 5). Backups written by `bin/backup.js` still hold tokens in clear. Copies made before the
+  upgrade are not reached: database dumps and backups taken earlier, old row versions until vacuum,
+  syslog lines already sent and audit exports taken earlier (these carry the access integrity
+  hash).
+- **Operator action:** nothing to configure. With `migrations.autoRunOnStart: false`, run
+  `node bin/migrate.js up` before starting (the core refuses to start while stored tokens wait for
+  the conversion). A core holding HF series written before 2.0.0-rc.40 that never ran
+  `bin/hfs-author-scrub.js` runs it with this image before the first start (the start drops the
+  tokens of deleted accesses that the tool maps). On PostgreSQL run
+  `VACUUM (FULL) accesses, sessions, cmc_deletion_notices;` once after the upgrade, and
+  `VACUUM (FULL) audit_events;` for the old integrity copies, if the old values must be gone from
+  the data files (both lock their tables while they run); a server that logs statement parameters
+  records the clear tokens bound by the conversion: turn that logging off for the upgrade or purge
+  those logs. Treat earlier dumps and backups as credential stores, and encrypt `bin/backup.js`
+  output. To roll back, with this image and the core stopped, run
+  `node bin/access-tokens.js unprotect --yes`, then start the earlier image without starting this
+  one again. Changing `auth.accessTokensKey` (or `auth.adminAccessKey` while it is unset) needs
+  `node bin/access-tokens.js rekey --previous-key-file <path>`, core stopped. Several cores sharing
+  one PostgreSQL database are upgraded together.
+
+#### Administrator roles, grant scopes, local policy and the platform trail
+
+- **New surface** (sections 3.1 and 3.3); not a counted finding.
+- **What changed:** five roles join `owner` (`operator`, `support`, `auditor`, `app-reviewer`,
+  `viewer`), each a fixed bundle of the existing permission names; only `owner` grants roles, mints
+  claim codes, writes setup and holds the delegation and bootstrap writes. A grant has a scope
+  (`platform`, `region:`, `zone:`, `hosting:` or `core:`) matched against the core's place in the
+  `hostings` hierarchy; a scope naming no known place gives nothing, the platform-wide writes are
+  given only by grants at scope `platform`, and every other permission only by a grant covering the
+  core serving the call. A per-core local policy (`admin.localPolicy`, configuration file only) can
+  refuse the replicated grants on that core, reserve named permissions to its local grants, and
+  give local grants (never the platform-wide writes); it binds administrator sessions, not the admin
+  key. As a session may now hold its permission through a grant covering one core only, the
+  account routes no longer act beyond this core for a session (the admin key keeps the
+  platform-wide behaviour). Role grants (`PUT /system/admin/roles/:userId`) need a recent second
+  factor; the last lasting owner grant cannot be replaced by an expiring one.
+- **Platform trail:** each core stores the audit records of its administration acts (sessions,
+  roles, claim codes, setup, the account, core and status methods of `/system`, the admin-key
+  writes and account reads under `/reg`, account erasures with the admin key, and the acts of
+  `bin/admin.js`) under a reserved id, done or refused, naming who acted (admin key, administrator
+  session with the grant used, setup session, or the shell tool with its OS user), on what, and the
+  result. A stored record holds no username in clear (an account is named by its id and a keyed
+  hash of its username), no request body, address, token or secret value, and no error message.
+  It is read with `GET /system/admin/audit` (`audit:read`) or `bin/admin.js audit tail`; each core
+  answers for its own trail. The trail is outside account erasure and account backups, and has no
+  retention in this release. Before, administration acts reached syslog only, and the account,
+  core and status calls of an administrator session were attributed to `admin`.
+- **Operator action:** before upgrading, rename a zone key that appears in two regions or a
+  hosting key in two zones of `hostings` (the boot refuses them); with unchanged configuration an
+  existing `owner` at `platform` keeps every permission on every core. Audit storage grows with
+  administration traffic. Set `accountErasure.ledger.hmacKey` explicitly to keep the username
+  hashes of the trail stable across an admin key rotation.
+
+#### Platform-wide configuration in the platform store, and lockdown
+
+- **New surface**; not a counted finding.
+- **What changed:** the service information (`service.name`, `home`, `support`, `terms`,
+  `eventTypes` and `assets.definitions`) can be set once for the platform through
+  `/system/admin/platform-config` (`config:read`, `config:write`) or `bin/platform-config.js`; a
+  store value replaces the local one on every core, and a key without one reads the configuration
+  as before (an upgrade writes nothing). The store holds no secret and no `admin.*` or `auth.*`
+  key, and each value is checked against the key's schema. `service.assets.definitions` and
+  `service.eventTypes`, which reach every app's sign-in page and every core's event validation, are
+  https only, and a write needs a recent second factor from an administrator session (the admin key
+  cannot write them); the event types catalogue is not loaded from a private, loopback or
+  link-local host, and no redirect is followed. Writes are audited, a sensitive value by a keyed
+  fingerprint.
+- **Lockdown:** `admin.lockdown` in a core's own configuration file (never in the platform store,
+  no route changes it) makes administration capabilities or platform configuration keys read-only
+  or hidden on that core, for every caller: administrator sessions, the setup session and the admin
+  key, the admin-key writes outside `/system` included. Reads, sessions, setup, roles and claim
+  codes are never locked. A core whose lockdown differs from another registered core's logs it at
+  start.
+- **Administration portal:** `GET /system/portal/settings` is public and carries nothing secret. A
+  portal served from its own address (`portal.url`) is accepted by the `/system` origin rule.
+  `bin/check-config.js` warns when, in dnsLess, the portal shares the platform's origin with other
+  hosted sites (their pages can read the administrator session the portal keeps there), and when a
+  portal origin uses `http:` on a host other than a loopback address.
+- **Operator action:** none for an existing platform. Keep the local `service.*` values in the
+  configuration: a core still checks them at boot. With `serviceInfoUrl`, check that the
+  `assets.definitions` it serves answers (it is now the one served). Under GitOps, put the
+  lockdown block on every core; remove a `platformConfig.readonly` entry naming a key an older
+  release does not know before rolling back. With `portal.url`, add
+  `pryv-platform-portal@<its origin>` to `auth.trustedApps`.
+
+#### OAuth2 app review over HTTP, and the current validation of granted apps
+
+- **New surface**; not a counted finding.
+- **What changed:** `/system/admin/oauth` serves the review acts of `bin/oauth-client.js` and the
+  publisher decisions (permissions `oauthClients:read|review` and `publishers:read|review`, role
+  `app-reviewer`), for an administrator session or the admin key in scope `full` (refused under
+  `break-glass`). These permissions come only from grants at scope `platform` or `region:`; a row
+  out of the reviewer's reach answers `404`, as a missing one. An approval names the review digest
+  the reviewer read (`409` otherwise). Answers never carry a secret hash, and a capability URL's
+  token is masked. Each act is recorded in the platform trail and in the trails of the reviewer and
+  of the client owner or publisher. `POST /oauth2/clients/validation`, with the account's personal
+  token, returns the current validation of up to 50 apps the account granted, counted as granted
+  only through the server's own records; delegated tokens are refused.
+- **Operator action:** none.
+
+#### Lower-severity fixes in 2.0.0-rc.92
+
+- **Restore into a running core:** `bin/backup.js --restore` writes the storage from its own
+  process, and the API workers could serve the pre-restore stream tree and accesses (an access the
+  restore removed still accepted) for up to `caching:accessMaxAgeSeconds`. The restore now sends
+  the workers the cache invalidation of an account deletion for every account it wrote, and warns
+  when the cache broker does not answer.
+- **Audit filters:** `audit.storage.filter` and `audit.syslog.filter` with `include: ['all']` and a
+  non-empty `exclude` selected nothing, so an operator excluding a few methods lost the whole audit;
+  they now select every audited method but the excluded ones.
+- **PostgreSQL migrations:** two processes applying migrations on one database (a starting core and
+  `bin/migrate.js up`, or two cores) could each apply the pending ones; they are now run one at a
+  time under a lock, and the waiting process logs who holds it. A process starting while another
+  session built an index `CONCURRENTLY` held writes back and could make PostgreSQL abort the build,
+  leaving an invalid index; the schema step of every start no longer takes a lock for an index that
+  exists.
+- **Hosted sites with `proxy:`:** an upstream redirect leaving the upstream base (another origin,
+  credentials in the URL, a path outside the base) answers `502` instead of being passed to the
+  visitor, so a site never sends its visitors off the platform's name.
+- **Event types status:** `system.getEventTypesStatus` gives the HTTP status class of a failed
+  download only, not the upstream's own status line.
+- **Let's Encrypt:** the master bound port 80 for the challenge server whatever the challenge,
+  including DNS-01 deployments where it only answered `404`; it now binds it only for the http-01
+  challenge.
+- **PostgreSQL guard against rows of an unindexed account:** inserts no longer take a row lock on
+  the account's `users_index` entry; they take a shared per-account advisory lock that an account
+  erasure takes exclusive, so many writers of one account no longer contend and no row is stored
+  after the index entry is gone.
+- **Operator action:** if a restore warns that the running core's workers were not told, restart
+  the core's API. Do not start a process of the previous release during a by-hand index build (its
+  start still runs the old schema step). Point a `proxy:` whose upstream legitimately redirects
+  elsewhere at the final address. A DNS-01 deployment that relied on the core's `404` on port 80
+  now gets a refused connection there unless something else listens. Run tools that delete from
+  `users_index` with triggers off (`session_replication_role = replica`, `pg_restore
+  --disable-triggers`) with every process stopped; one transaction inserting guarded rows for
+  thousands of accounts with the triggers on can exhaust PostgreSQL's lock table (bulk loads bypass
+  the guard as documented).
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -2994,15 +3229,21 @@ and on the destination's clock being within a minute of the host's.
 - Access requests: a second secret held by the requester, so that the poll key alone no longer
   retrieves the delivered token.
 - Delegation teardown across cores: a peer check of the delegate's identity.
-- Token hardening: hashed token storage (the minimum length for caller-chosen access tokens and
-  signed webhook calls ship in 2.0.0-rc.90). Keys stored at rest are written with authenticated
+- Token hardening: since 2.0.0-rc.92 access tokens and personal session ids are stored as a keyed
+  hash and an encrypted copy, the stored access `integrity` is sealed, deleted accesses keep no
+  token and pending deletion notices are sealed (section 4); the minimum length for caller-chosen
+  access tokens and signed webhook calls ship in 2.0.0-rc.90. Planned: the credentials still held
+  in clear elsewhere in the stores (the credential URLs consent peers keep in an access's
+  `clientData`, the retry queue of an account's consent deliveries, a token handed over through a
+  one-time shared secret until it is consumed). Backups written by `bin/backup.js` hold tokens in
+  clear: encrypt them. Keys stored at rest are written with authenticated
   data since 2.0.0-rc.90 (read since 2.0.0-rc.86); envelopes written by earlier releases (version 1)
   are still read, and a row moves to the new envelope only when it is written again. The new
   envelope binds an authenticator secret to its purpose, not to its account.
 
 **Access deletion records.** A deleted access leaves a deletion record (its name, permissions and
 timestamps) that is kept until the account is erased by default; API answers never return its
-token, and since 2.0.0-rc.53 the stored record of a consent relationship holds none of its
+token, since 2.0.0-rc.92 the stored record keeps none either, and since 2.0.0-rc.53 the stored record of a consent relationship holds none of its
 credentials. Since 2.0.0-rc.53 every consent and delegation teardown leaves such a record too. Since
 2.0.0-rc.56 an operator can set a retention period (`accesses.deletionRecords.retentionDays`, see
 that release).
@@ -3064,3 +3305,4 @@ This report is updated with every release that carries a security fix:
 | 26 | 2026-11-18 | 2.0.0-rc.40 to 2.0.0-rc.87 | Adds 2.0.0-rc.87: no new finding, counts unchanged; two items of the limits work planned in section 5 ship (a time limit on the PostgreSQL work of API requests, a bound on the password checks running at once), and the resource-quotas paragraph of section 5 is updated (the per-account cap on requests in flight stays planned); one lower-severity fix reported through the public issue tracker (the session of a composed OAuth2 re-consent holds the request only). Deployed on the maintainers' platforms (2026-11-18). |
 | 27 | 2026-11-26 | 2.0.0-rc.40 to 2.0.0-rc.90 | Release table adds 2.0.0-rc.88 (Node.js 24.22.3 runtime update, CI actions pinned) and 2.0.0-rc.89 (the erasure ledger, not an audit release); section 4 adds 2.0.0-rc.90: 1 High finding (a consent accept could take over another counterparty's relationship), counts 74 (24 High); two lower-severity fixes rated Medium and not counted (a second consent accept on the same scope left the first working; platform writes lost during a leader change); the limits and token work planned in section 5 ships (per-account, per-access and per-connection limits, cached routing lookups with a DNS response rate limit, a floor on chosen tokens, keyed store hashes, signed webhook calls, feature permission names a closed set), and the at-rest envelope is written; completion steps of the 2.0.0-rc.40 placeholder-secret and 2.0.0-rc.72 erasure items; rqlite 10.7.5 (dependency update); section 5 updated (resource quotas, container image, token hardening; the feature-name item removed). Deployed on the maintainers' platforms (2.0.0-rc.88 on 2026-11-25, 2.0.0-rc.90 with 2.0.0-rc.89 on 2026-11-26). |
 | 28 | 2026-11-27 | 2.0.0-rc.40 to 2.0.0-rc.91 | Adds 2.0.0-rc.91: no new finding, counts unchanged (74, 24 High); new administration surface reviewed before merge (platform setup with a one-time code, administrator sessions with step-up and roles, an origin rule on `/system`, an opt-in break-glass scope for the admin key) and OAuth2 client validation levels; hardening (registration closed on a fresh install until setup, MFA sessions checked by kind, storage engine interface versions checked at boot); lower-severity fixes (reference nginx OAuth2 locations, the audit trail kept under `keep`, `bin/migrate-platform.js` copying every platform row, mail switches that are not booleans refused); sections 3.1, 3.2, 3.3 and 4.1 add the administration surface; section 5 notes the break-glass scope under the core-to-core credential item. Deployed on the maintainers' platforms (2026-11-27). |
+| 29 | 2026-11-28 | 2.0.0-rc.40 to 2.0.0-rc.92 | Adds 2.0.0-rc.92: no new counted finding, counts unchanged (74, 24 High); two fixes rated Medium and not counted, found outside the review (the event write methods ignored the read-hiding rule of stream permissions, reported privately by an implementer; a restore on the PostgreSQL audit engine wrote a backup's audit records under the account ids stored in the backup; section 4.1 qualified); the hashed token storage planned in section 5 ships (access tokens and personal session ids stored as a keyed hash and an encrypted copy, access integrity sealed, audit records of access writes without the integrity hash, no token kept for deleted accesses, pending deletion notices sealed); new administration surface reviewed before merge (administrator roles with grant scopes, a per-core local policy, the platform trail, platform-wide configuration with a per-core lockdown, OAuth2 app review over HTTP, public portal settings); lower-severity fixes (restore cache invalidation, audit filters with `all` and `exclude`, PostgreSQL migrations one at a time and index builds no longer broken by a starting process, hosted-site proxy redirects, port 80 bound for http-01 only); sections 3.1, 3.2, 3.3 and 4.1 updated; section 5 updates the token hardening item and the access deletion records. Deployed on the maintainers' platforms (2026-11-28). |
