@@ -69,7 +69,7 @@ function platformWith (extra = {}) {
  * keeps the snapshot, and the hash, of earlier releases.
  */
 describe('[PCS] cluster credentials in the config snapshot', () => {
-  it('[PCS1] unchanged snapshot and hash without them; a fingerprint of each, and a non-default peerAuth, when set', () => {
+  it('[PCSN1] unchanged snapshot and hash without them; a fingerprint of each, and a non-default peerAuth, when set', () => {
     // The snapshot of earlier releases, rebuilt here independently of the code.
     const adminFp = crypto.createHmac('sha256', 'a-files-read-token-secret-0123456789')
       .update('pryv.io admin access key fingerprint v2\nan-admin-key-for-pcs1-0123456789').digest('hex').slice(0, 16);

@@ -64,7 +64,7 @@
   `[PRAU1]`-`[PRAU8]`, `[SYPM8]`, `[PR2C1]`-`[PR2C8]` (one process plays both cores: the sender's captured call is
   delivered to the real routes under core B's configuration; `[PR2C7]` the admin key on path variants under
   `signed-only` and a signed call with a query string, `[PR2C8]` a non-ASCII account creation through the real
-  sender), `[CV-PK1]`-`[CV-PK6]`, `[CKPA1]`; `[BV41]`-`[BV43]`, `[PCS1]`, `[INWZC]`. `bin/bootstrap.js`
+  sender), `[CV-PK1]`-`[CV-PK6]`, `[CKPA1]`; `[BV41]`-`[BV43]`, `[PCSN1]`, `[INWZC]`. `bin/bootstrap.js`
   `resolveContext` (the bundle's v4 fields from the issuing core's config) has no unit test: the script exports
   nothing, and a test needs a CA directory and a running CLI.
 
