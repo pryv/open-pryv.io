@@ -15,7 +15,9 @@
 
 import type { ChildProcess } from 'child_process';
 import { createRequire } from 'node:module';
+import type { RqliteAuth } from './auth.ts';
 const require = createRequire(import.meta.url);
+const { authFilePath, authRefusedMessage, basicAuthHeader, removeAuthFile, writeAuthFile } = require('./auth.ts');
 
 const { spawn } = require('node:child_process');
 const path = require('node:path');
@@ -59,11 +61,20 @@ interface RqliteOpts {
   coreIp?: string | null;
   /**
    * Address the HTTP API listens on (`storages.engines.rqlite.httpBindAddr`).
-   * Null (default): loopback. The API is unauthenticated: binding it elsewhere
-   * is an explicit opt-in and logs a warning at boot.
+   * Null (default): loopback. Binding it elsewhere is an explicit opt-in and
+   * logs a warning at boot (the API is plaintext, and unauthenticated unless
+   * `auth` is enforced).
    */
   httpBindAddr?: string | null;
   tls?: TlsConfig | null;
+  /**
+   * Credentials on the HTTP API (`storages.engines.rqlite.auth`, read with
+   * `readAuthConfig`). Null: none. Set: sent on this module's own calls; with
+   * `enforce`, rqlited is started with `-auth` and `-join-as`.
+   */
+  auth?: RqliteAuth | null;
+  /** The credentials file passed to `-auth` (computed by `start()`; `buildArgs` stays pure). */
+  authFile?: string | null;
   readyTimeoutMs?: number;
   /**
    * File rqlited appends its stdout and stderr to. Null (default): rqlited
@@ -91,14 +102,17 @@ function buildArgs (opts: RqliteOpts): string[] {
     coreIp = null,
     httpBindAddr = null,
     tls = null,
+    auth = null,
+    authFile = null,
     dataDir
   } = opts;
 
   const advAddr = (coreIp || '127.0.0.1');
-  // The HTTP API is plaintext and unauthenticated (the tls block below only
-  // secures the raft channel), so it listens on loopback in every mode unless
-  // the operator binds it elsewhere explicitly. Peers never need it: they
-  // replicate, forward writes and answer /nodes over the Raft port.
+  // The HTTP API is plaintext (the tls block below only secures the raft
+  // channel) and requires credentials only when `auth` is enforced, so it
+  // listens on loopback in every mode unless the operator binds it elsewhere
+  // explicitly. Peers never need it: they replicate, forward writes and answer
+  // /nodes over the Raft port.
   // Multi-core: advAddr is the core's public IP which is NAT'd on EC2 and
   // most cloud VMs (the network interface doesn't actually hold that IP), so
   // Raft binds 0.0.0.0 and -raft-adv-addr tells peers the public address.
@@ -166,6 +180,17 @@ function buildArgs (opts: RqliteOpts): string[] {
     if (verifyServerName != null) args.push('-node-verify-server-name', verifyServerName);
   }
 
+  // Required credentials: the HTTP API refuses a request without them
+  // (`/readyz` excepted, see the credentials file), and a node joining the
+  // cluster presents them to the node it joins (`-join-as`). The argv holds
+  // the file path and the user name only, never the password.
+  if (auth?.enforce) {
+    if (authFile == null || authFile === '') {
+      throw new Error('rqlite credentials are enforced but no credentials file path was given');
+    }
+    args.push('-auth', authFile, '-join-as', auth.username);
+  }
+
   args.push(dataDir);
   return args;
 }
@@ -202,18 +227,25 @@ function isLoopbackHost (addr: string): boolean {
 
 /**
  * Warnings to log when rqlited starts with `opts`. Pure; exported for tests.
- * - the HTTP API bound to a non-loopback address (unauthenticated read/write
- *   access to the platform database for whoever reaches it).
+ * - the HTTP API bound to a non-loopback address: without enforced
+ *   credentials, unauthenticated read/write access to the platform database
+ *   for whoever reaches it; with them, credentials sent in clear text.
  * A multi-core node without Raft TLS is not a warning but a refusal, see
  * `raftTlsProblem`.
  */
-function bootWarnings (opts: Pick<RqliteOpts, 'httpBindAddr' | 'httpPort'>): string[] {
+function bootWarnings (opts: Pick<RqliteOpts, 'httpBindAddr' | 'httpPort' | 'auth'>): string[] {
   const warnings: string[] = [];
-  const { httpBindAddr = null, httpPort = 4001 } = opts;
+  const { httpBindAddr = null, httpPort = 4001, auth = null } = opts;
   if (httpBindAddr != null && !isLoopbackHost(httpBindAddr)) {
-    warnings.push(`rqlite HTTP API listens on ${httpBindAddr}:${httpPort} (storages.engines.rqlite.httpBindAddr). ` +
-      'It is unauthenticated and gives full read and write access to the platform database: ' +
-      'make sure no host outside this machine can reach that port, or remove the setting to listen on loopback only.');
+    const where = `rqlite HTTP API listens on ${httpBindAddr}:${httpPort} (storages.engines.rqlite.httpBindAddr). `;
+    if (auth?.enforce) {
+      warnings.push(where + 'It is reachable from the network; it requires credentials, sent in clear text ' +
+        '(no TLS on this port): make sure no host outside this machine can reach that port, or remove the setting ' +
+        'to listen on loopback only.');
+    } else {
+      warnings.push(where + 'It is unauthenticated and gives full read and write access to the platform database: ' +
+        'make sure no host outside this machine can reach that port, or remove the setting to listen on loopback only.');
+    }
   }
   return warnings;
 }
@@ -270,6 +302,7 @@ async function start (opts: RqliteOpts): Promise<void> {
     binPath,
     dataDir,
     tls = null,
+    auth = null,
     log = console.log,
     warn = log
   } = opts;
@@ -283,12 +316,28 @@ async function start (opts: RqliteOpts): Promise<void> {
 
   fs.mkdirSync(absDataDir, { recursive: true });
 
-  const args = buildArgs({ ...opts, dataDir: absDataDir });
+  // The credentials file is written at each start (a changed password applies
+  // with a restart) and removed when rqlited is not to require credentials, so
+  // a stale file never outlives its configuration.
+  const authFile = authFilePath(absDataDir);
+  if (auth?.enforce) {
+    writeAuthFile(authFile, auth);
+  } else {
+    removeAuthFile(authFile);
+  }
+  const authHeader: string | null = auth != null ? basicAuthHeader(auth) : null;
+
+  const args = buildArgs({ ...opts, dataDir: absDataDir, authFile });
 
   for (const warning of bootWarnings(opts)) warn(warning);
 
   if (tls != null) {
     log(`rqlited TLS enabled: ca=${tls.caFile} cert=${tls.certFile} verifyClient=${tls.verifyClient !== false}`);
+  }
+  if (auth != null) {
+    log(auth.enforce
+      ? `rqlited HTTP API credentials: required (user ${auth.username})`
+      : 'rqlited HTTP API credentials: sent, not required (auth.enforce: false)');
   }
 
   const httpPort = opts.httpPort || 4001;
@@ -327,8 +376,13 @@ async function start (opts: RqliteOpts): Promise<void> {
   const earlyExit = new Promise<never>((_resolve, reject) => { rejectEarlyExit = reject; });
   earlyExit.catch(() => {}); // settled by the race below; avoid an unhandled rejection
   const onEarlyExit = (code: number | null, signal: string | null) => {
+    // A joining node without credentials is refused by a cluster that
+    // requires them, and rqlited exits.
+    const authHint = auth == null
+      ? ' (a cluster that requires credentials refuses a joiner without them: see storages.engines.rqlite.auth)'
+      : '';
     rejectEarlyExit(new Error(`rqlited exited before becoming ready (code=${code} signal=${signal}); ` +
-      `something else may already hold port ${httpPort} or the data dir ${absDataDir}`));
+      `something else may already hold port ${httpPort} or the data dir ${absDataDir}${authHint}`));
   };
   child.on('error', (err: Error) => {
     log(`rqlited spawn error: ${err.message}`);
@@ -355,7 +409,7 @@ async function start (opts: RqliteOpts): Promise<void> {
   const httpUrl = `http://${probeHost(opts.httpBindAddr ?? null)}:${httpPort}`;
   let elapsedMs: number;
   try {
-    elapsedMs = await Promise.race([waitForReady(httpUrl, readyTimeoutMs, warn), earlyExit]);
+    elapsedMs = await Promise.race([waitForReady(httpUrl, readyTimeoutMs, warn, undefined, authHeader), earlyExit]);
   } finally {
     child.removeListener('exit', onEarlyExit);
     child.removeListener('error', onSpawnError);
@@ -364,7 +418,7 @@ async function start (opts: RqliteOpts): Promise<void> {
   // (an orphan of a previous master, or one started by hand) answers at once,
   // before our child has even failed to bind. Require the answering process to
   // be our own child.
-  const answeringPid = await fetchStatusPid(httpUrl);
+  const answeringPid = await fetchStatusPid(httpUrl, authHeader);
   if (answeringPid !== child.pid) {
     if (child.exitCode == null && child.signalCode == null) {
       try { child.kill('SIGTERM'); } catch { /* already gone */ }
@@ -415,9 +469,9 @@ function isRunning (): boolean {
  * The pid of the rqlited answering at `httpUrl` (`/status` -> `os.pid`), or
  * null when it cannot be read.
  */
-async function fetchStatusPid (httpUrl: string): Promise<number | null> {
+async function fetchStatusPid (httpUrl: string, authHeader: string | null = null): Promise<number | null> {
   try {
-    const res = await fetch(httpUrl + '/status');
+    const res = await fetch(httpUrl + '/status', { headers: authHeaders(authHeader) });
     if (!res.ok) return null;
     const status = await res.json() as { os?: { pid?: unknown } };
     return typeof status?.os?.pid === 'number' ? status.os.pid : null;
@@ -445,23 +499,35 @@ function formatSeconds (ms: number): string {
   return (ms / 1000).toFixed(1) + 's';
 }
 
+/** Request headers carrying `authHeader` when set. */
+function authHeaders (authHeader: string | null | undefined): Record<string, string> {
+  return authHeader != null ? { Authorization: authHeader } : {};
+}
+
 /**
  * Poll rqlite HTTP readyz endpoint until it responds OK.
  * Warns once at 50% and once at 80% of the budget so a slow start is
  * visible in the log before the boot fails. Resolves with the elapsed ms.
+ * `/readyz` is open without credentials on the rqlited this module spawns;
+ * `authHeader` is sent anyway (an external rqlited may require it). A 401
+ * fails at once: waiting does not fix credentials.
  */
-async function waitForReady (httpUrl: string, timeoutMs: number, warn: (msg: string) => void, pollIntervalMs: number = 500): Promise<number> {
+async function waitForReady (httpUrl: string, timeoutMs: number, warn: (msg: string) => void, pollIntervalMs: number = 500,
+  authHeader: string | null = null): Promise<number> {
   const start = Date.now();
   const readyzUrl = httpUrl + '/readyz';
   const thresholds = [0.5, 0.8];
   let nextThreshold = 0;
   while (Date.now() - start < timeoutMs) {
+    let status: number | null = null;
     try {
-      const res = await fetch(readyzUrl);
+      const res = await fetch(readyzUrl, { headers: authHeaders(authHeader) });
       if (res.ok) return Date.now() - start;
+      status = res.status;
     } catch {
       // not ready yet
     }
+    if (status === 401) throw new Error(authRefusedMessage(authHeader != null) + ` (${readyzUrl})`);
     const elapsed = Date.now() - start;
     while (nextThreshold < thresholds.length && elapsed >= timeoutMs * thresholds[nextThreshold]) {
       const pct = Math.round(thresholds[nextThreshold] * 100);
@@ -478,8 +544,9 @@ async function waitForReady (httpUrl: string, timeoutMs: number, warn: (msg: str
  * `timeoutMs` may be undefined (config key absent) and is resolved the
  * same way as for the managed process.
  */
-async function waitForExternal (url: string, timeoutMs: number | undefined, log: (msg: string) => void, warn: (msg: string) => void = log): Promise<void> {
-  const elapsedMs = await waitForReady(url, resolveReadyTimeoutMs(timeoutMs), warn);
+async function waitForExternal (url: string, timeoutMs: number | undefined, log: (msg: string) => void, warn: (msg: string) => void = log,
+  authHeader: string | null = null): Promise<void> {
+  const elapsedMs = await waitForReady(url, resolveReadyTimeoutMs(timeoutMs), warn, undefined, authHeader);
   log(`External rqlited HTTP API ready in ${formatSeconds(elapsedMs)}`);
 }
 
