@@ -889,12 +889,15 @@ try {
     checkStateKey('storages.engines.rqlite.auth.password', false, '');
     let auth = null;
     if (!passwordSet || typeof password === 'string') {
-      const { readAuthConfig } = require('../storages/engines/rqlite/src/auth.ts');
+      const { readAuthConfig, cleartextCredentialsWarning } = require('../storages/engines/rqlite/src/auth.ts');
       try {
         auth = readAuthConfig(authRaw);
       } catch (e) {
         problems.push(e.message);
       }
+      // Same warning as the boot (bin/master.js).
+      const cleartext = cleartextCredentialsWarning(get('storages.engines.rqlite.url') || 'http://localhost:4001', auth);
+      if (cleartext != null) warnings.push(cleartext);
     }
     if (auth != null && get('storages.engines.rqlite.external') !== true) {
       if (!auth.enforce) {

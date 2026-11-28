@@ -21,7 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { buildArgs, bootWarnings, raftTlsProblem } = require('../src/rqliteProcess.ts');
-const { readAuthConfig, basicAuthHeader, authFilePath, writeAuthFile, removeAuthFile } = require('../src/auth.ts');
+const { readAuthConfig, basicAuthHeader, authFilePath, writeAuthFile, removeAuthFile, cleartextCredentialsWarning } = require('../src/auth.ts');
 
 describe('[RQARGS] rqliteProcess.buildArgs', () => {
   const baseOpts = {
@@ -367,6 +367,56 @@ describe('[RQARGS] rqliteProcess.buildArgs', () => {
       assert.match(closed[0], /requires credentials, sent in clear text/);
       const sentOnly = bootWarnings({ httpBindAddr: '0.0.0.0', httpPort: 4001, auth: { ...auth, enforce: false } });
       assert.match(sentOnly[0], /unauthenticated/);
+    });
+
+    it('[RQAU3C] a wrong shape is reported by its kind, never its value (a password written one level too high)', () => {
+      const secret = 'a-password-written-in-the-wrong-place-0123';
+      const cases = [
+        [secret, /storages\.engines\.rqlite\.auth must be an object with a password \(got a string\)/],
+        [[secret], /auth must be an object with a password \(got an array\)/],
+        [{ password: 'p', username: secret + ':x' }, /auth\.username must match \[A-Za-z0-9_-\]\{1,64\} \(got a string\)/],
+        [{ password: 'p', username: 4242 }, /auth\.username must match .* \(got a number\)/],
+        [{ password: 'p', enforce: secret }, /auth\.enforce must be true or false \(got a string\)/]
+      ];
+      for (const [raw, expected] of cases) {
+        let message = null;
+        try { readAuthConfig(raw); } catch (err) { message = err.message; }
+        assert.match(message, expected);
+        assert(!message.includes(secret) && !message.includes('4242'), message);
+      }
+    });
+
+    it('[RQAU3D] credentials over plain http to another host are warned; loopback, https or no credentials are not', () => {
+      for (const url of ['http://10.0.0.7:4001', 'http://rqlite.internal:4001', 'HTTP://192.0.2.5', 'http://[2001:db8::1]:4001']) {
+        const warning = cleartextCredentialsWarning(url, auth);
+        assert.match(warning, /plain http to a host that is not this machine: the rqlite credentials .* cross the network in clear/, url);
+        assert(!warning.includes(auth.password));
+      }
+      for (const url of ['http://localhost:4001', 'http://127.0.0.1:4001', 'http://127.1.2.3:4001', 'http://[::1]:4001', 'https://rqlite.internal:4001', 'not a url', '', null]) {
+        assert.equal(cleartextCredentialsWarning(url, auth), null, String(url));
+      }
+      assert.equal(cleartextCredentialsWarning('http://10.0.0.7:4001', null), null, 'no credentials, nothing sent');
+      assert.doesNotMatch(cleartextCredentialsWarning('http://user:pw@10.0.0.7:4001', auth), /user|pw@/, 'no URL userinfo in the message');
+    });
+
+    it('[RQAU3E] temporary files of an interrupted write are removed by the next write or removal', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rqlite-auth-tmp-'));
+      try {
+        const file = authFilePath(path.join(dir, 'rqlite-data'));
+        const stale = [file + '.12345.tmp', file + '.99.tmp'];
+        const unrelated = [file + '.bak', file + '.x.tmp', path.join(dir, 'other.json.1.tmp')];
+        for (const f of [...stale, ...unrelated]) fs.writeFileSync(f, 'x');
+        writeAuthFile(file, auth);
+        for (const f of stale) assert(!fs.existsSync(f), f);
+        for (const f of unrelated) assert(fs.existsSync(f), 'kept: ' + f);
+        fs.writeFileSync(stale[0], 'x');
+        assert.equal(removeAuthFile(file), true, 'the file was there');
+        assert(!fs.existsSync(stale[0]));
+        assert(!fs.existsSync(file));
+        assert.equal(removeAuthFile(file), false, 'absent');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 

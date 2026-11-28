@@ -105,6 +105,23 @@ describe('[CVCI] config-validation core identity', () => {
       assert.equal(secrets(42).length, 1, 'not a string');
     });
 
+    it('[CV-PK5] the problems carry no configured value, neither in the message nor in the payload (a key written as the mode)', () => {
+      const problems = checkPeer({ 'cluster:peerAuth': PEER_KEY, 'cluster:peerKey': '' });
+      assert.equal(problems.length, 1);
+      assert.match(problems[0].message, /must be one of adminKey, signed, signed-only \(got a string\)/);
+      assert.ok(!JSON.stringify(problems).includes(PEER_KEY), JSON.stringify(problems));
+      assert.deepEqual(problems[0].payload, { path: 'cluster:peerAuth' });
+    });
+
+    it('[CV-PK6] a cluster.peerKey equal to auth.filesReadTokenSecret or to the rqlite password refuses the boot', () => {
+      for (const other of ['auth:filesReadTokenSecret', 'storages:engines:rqlite:auth:password']) {
+        const problems = checkPeer({ 'cluster:peerKey': PEER_KEY, 'auth:adminAccessKey': ADMIN_KEY, [other]: PEER_KEY });
+        assert.equal(problems.length, 1, other);
+        assert.match(problems[0].message, new RegExp('cluster.peerKey must differ from ' + other.replace(/:/g, '\\.')));
+        assert.ok(!JSON.stringify(problems).includes(PEER_KEY));
+      }
+    });
+
     it('[CV-PK4] a multi-core node still sending the admin key is told so at boot', () => {
       const warns = (values) => validation.peerAuthWarnings({ get: (key) => values[key] });
       assert.equal(warns({ 'core:isSingleCore': false }).length, 1);

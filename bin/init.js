@@ -1378,6 +1378,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # gets a generated password. enforce: false = this core sends them but its
 # # rqlited does not require them: the first step when turning them on for a
 # # running multi-core platform (every core sends before any core requires).
+# # The spawned rqlited reads them from <dataDir>.auth.json, beside dataDir:
+# # its parent directory must be writable, and volume copies hold the password.
 # # storages:
 # #   engines:
 # #     rqlite:
@@ -1389,10 +1391,14 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # cluster.peerKey / cluster.peerAuth: the core-to-core credential. With
 # # peerKey (SECRET, the same on every core, distinct from the admin key) the
 # # calls between cores are signed (bound to the destination, the route, the
-# # body and the time); the key itself never travels. peerAuth: adminKey
-# # sends the admin key as earlier releases do, signed sends signed calls and
-# # still accepts the admin key, signed-only also refuses the admin key on the
-# # core-to-core routes. A new install gets a generated key and signed-only.
+# # body and the time; replayable for 60 s against the same core), and the
+# # forwarded registration is signed with the same key over the sender, the
+# # client address, the body and the time; the key itself never travels.
+# # peerAuth: adminKey sends the admin key as earlier releases do, signed
+# # sends signed calls and still accepts the admin key, signed-only also
+# # refuses the admin key on the core-to-core routes (on a running platform:
+# # signed on every core first, signed-only in a separate pass). A new
+# # install gets a generated key and signed-only.
 # # cluster:
 # #   peerKey: ''
 # #   peerAuth: adminKey

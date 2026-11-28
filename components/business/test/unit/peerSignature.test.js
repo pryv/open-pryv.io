@@ -141,4 +141,35 @@ describe('[PRSG] signed core-to-core calls', function () {
     assert.match(problems({ 'cluster:peerAuth': 'sign' })[0], /must be one of adminKey, signed, signed-only/);
     assert.match(problems({ 'cluster:peerKey': ADMIN, 'auth:adminAccessKey': ADMIN })[0], /must differ from auth.adminAccessKey/);
   });
+
+  it('[PRSGA] a field outside the five signed ones, or a time not written as the signer writes it, is refused', () => {
+    const good = signed();
+    const ts = /;ts=([0-9]+)/.exec(good)[1];
+    for (const header of [
+      good + ';nonce=abc',
+      good.replace(';sig=', ';x-extra=1;sig='),
+      good.replace(';ts=' + ts, ';ts=0' + ts),
+      good.replace(';ts=' + ts, ';ts=00' + ts),
+      good.replace(';ts=' + ts, ';ts=%2B' + ts)
+    ]) {
+      assert.deepEqual(verify(header), { refused: 'malformed' }, header.slice(0, 120));
+    }
+    assert.deepEqual(verify(good), { from: 'core-a' });
+  });
+
+  it('[PRSGB] cluster.peerKey must also differ from auth.filesReadTokenSecret and the rqlite password', () => {
+    const problems = (values) => peerAuthConfigProblems((k) => values[k]).map((p) => p.message);
+    assert.match(problems({ 'cluster:peerKey': KEY, 'auth:filesReadTokenSecret': KEY }).join(), /cluster\.peerKey must differ from auth\.filesReadTokenSecret/);
+    assert.match(problems({ 'cluster:peerKey': KEY, 'storages:engines:rqlite:auth:password': KEY }).join(), /cluster\.peerKey must differ from storages\.engines\.rqlite\.auth\.password/);
+    assert.deepEqual(problems({ 'cluster:peerKey': KEY, 'auth:filesReadTokenSecret': 'other', 'storages:engines:rqlite:auth:password': 'other2' }), []);
+  });
+
+  it('[PRSGC] an unknown cluster.peerAuth is reported by its kind, never its value (a key written in its place)', () => {
+    const problems = (values) => peerAuthConfigProblems((k) => values[k]).map((p) => p.message);
+    for (const [value, kind] of [[KEY, 'a string'], [12345, 'a number'], [[KEY], 'an array'], [{ k: KEY }, 'an object']]) {
+      const [message] = problems({ 'cluster:peerAuth': value });
+      assert.match(message, new RegExp('must be one of adminKey, signed, signed-only \\(got ' + kind + '\\)'));
+      assert.ok(!message.includes(KEY) && !message.includes('12345'), message);
+    }
+  });
 });

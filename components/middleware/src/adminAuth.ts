@@ -127,12 +127,19 @@ export function parseAdminAuthorization (header: unknown): Credential {
   return { kind: 'other', raw: header };
 }
 
-/** The hosts a signed call to this core may name: those of `core.url`, `dnsLess.publicUrl` and `extra`. */
+/**
+ * The hosts a signed call to this core may name: those of `core.url`, of
+ * `dnsLess.publicUrl` on a single core and of `extra`. On a multi-core
+ * platform `dnsLess.publicUrl` may be the same on every core: a signature
+ * addressed to it would be valid on all of them, so it is left out.
+ */
 async function ownPeerHosts (config: ConfigReader, extra?: AdminAuthOptions['peerHosts']): Promise<Set<string>> {
   const out = new Set<string>();
   const add = (h: string | null) => { if (h != null) out.add(h); };
   add(hostOfUrl(config.get('core:url')));
-  if (config.get('dnsLess:isActive') === true) add(hostOfUrl(config.get('dnsLess:publicUrl')));
+  if (config.get('dnsLess:isActive') === true && config.get('core:isSingleCore') !== false) {
+    add(hostOfUrl(config.get('dnsLess:publicUrl')));
+  }
   if (extra != null) {
     try {
       for (const h of await extra()) add(typeof h === 'string' ? h.toLowerCase() : null);
@@ -262,6 +269,9 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
         if (rule == null) return refuse('no such route');
         if (rule.auth !== 'admin' || !accepts(rule, 'peer')) return refuse('peer credential not accepted on this route');
         if (req.headers.origin != null) return refuse('peer credential: the request carries an Origin header');
+        // The signature covers the path, not a query string: none is accepted,
+        // so a handler reading one later cannot be fed an unsigned value.
+        if (String(req.originalUrl ?? req.url ?? '').includes('?')) return refuse('peer credential: the request carries a query string');
         const { key } = readPeerAuth(config);
         if (key == null) return refuse('peer credential: no key configured');
         const verdict = verifyPeerCall(credential.value, key, {

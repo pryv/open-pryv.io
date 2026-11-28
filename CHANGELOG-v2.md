@@ -16,14 +16,21 @@ operator sets them; installs created by `bin/init.js` from this release get both
   only sends them.
 - **Signed core-to-core calls.** With `cluster.peerKey` set and `cluster.peerAuth: signed`, the calls one core
   makes to another (`POST /system/delegation/invite`, `POST /system/delegation/create-account`,
-  `POST /system/ext-id/holds`, and the forwarded registration) carry a signature bound to the destination, the
-  route, the body and the time, instead of the admin key: the key itself is never sent. With
-  `cluster.peerAuth: signed-only` the admin key is refused on those three routes. A refused signed call is never
-  retried with the admin key.
+  `POST /system/ext-id/holds`) carry a signature bound to the destination, the route, the body and the time,
+  instead of the admin key: the key itself is never sent. There is no nonce: a captured call is replayable for
+  60 s against the same core. A signed call carrying a query string is refused. The forwarded registration is
+  signed with the same key over the sender, the client address, the body and the time (not bound to the
+  destination or the route). With `cluster.peerAuth: signed-only` the admin key is refused on those three routes
+  and on the forward. A refused signed call is never retried with the admin key. `cluster.peerKey` must differ
+  from `auth.adminAccessKey`, `auth.filesReadTokenSecret` and the rqlite password.
 - The bootstrap bundle (version 4) carries both secrets to a core added later; a version 3 bundle is still read.
   The `[platform-config-snapshot]` line shows a fingerprint of each secret when set (its hash is unchanged
-  otherwise). No API change for clients. `GET /system/admin/effective-config` lists the new keys (secrets
+  otherwise). No API change for clients. `GET /system/admin/config/effective` lists the new keys (secrets
   redacted).
+- The embedded `rqlited` reads the password from `<dataDir>.auth.json` (0600), beside the data directory: its
+  parent must be writable by the core, and copies of that volume hold the password. A plain `http:`
+  `storages.engines.rqlite.url` to another host is warned at boot and by `bin/check-config.js` (the credentials
+  would cross the network in clear).
 
 **Operator steps, single core:** set `storages.engines.rqlite.auth.password` to a long random value
 (`openssl rand -base64 32`), restart. Setting `cluster.peerKey` and `cluster.peerAuth: signed-only` too is

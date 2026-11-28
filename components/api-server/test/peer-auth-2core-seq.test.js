@@ -63,7 +63,8 @@ describe('[PR2C] core-to-core credential across two cores', function () {
     const savedUrl = config.get('core:url');
     config.set('core:url', CORE_B_URL);
     try {
-      let req = coreRequest.post(new URL(url).pathname);
+      const target = new URL(url);
+      let req = coreRequest.post(target.pathname + target.search);
       for (const [k, v] of Object.entries(options.headers ?? {})) req = req.set(k, v);
       const res = await req.send(options.body);
       return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.body };
@@ -305,5 +306,50 @@ describe('[PR2C] core-to-core credential across two cores', function () {
       assert.strictEqual(res.status, 200, JSON.stringify(await res.json()));
       assert.strictEqual((await res.json()).holds, false);
     });
+  });
+
+  it('[PR2C7] signed-only: the admin key on a trailing-slash or other-case path is refused too; a signed call with a query string is refused', async () => {
+    receiver = { peerKey: PEER_KEY, peerAuth: 'signed-only' };
+    const body = JSON.stringify({ username: bob.username, namespace: NS, blindedValue: 'v'.repeat(43) });
+    const json = { 'content-type': 'application/json' };
+    for (const path of ['system/ext-id/holds/', 'System/Ext-Id/Holds', 'SYSTEM/EXT-ID/HOLDS/']) {
+      const byKey = await deliverToCoreB(CORE_B_URL + path, { headers: { ...json, authorization: adminKey }, body });
+      assert.strictEqual(byKey.status, 404, path + ': ' + JSON.stringify(await byKey.json()));
+    }
+    // Under adminKey the same variants reach the route (the matcher sees them as the route).
+    receiver = { peerKey: PEER_KEY, peerAuth: 'adminKey' };
+    for (const path of ['system/ext-id/holds/', 'System/Ext-Id/Holds']) {
+      const byKey = await deliverToCoreB(CORE_B_URL + path, { headers: { ...json, authorization: adminKey }, body });
+      assert.strictEqual(byKey.status, 200, path + ': ' + JSON.stringify(await byKey.json()));
+    }
+    receiver = { peerKey: PEER_KEY, peerAuth: 'signed-only' };
+    const { peerCallAuthorization } = require('business/src/auth/peerSignature.ts');
+    await asCoreA({ peerKey: PEER_KEY, peerAuth: 'signed-only' }, async () => {
+      const signed = peerCallAuthorization(config, { url: CORE_B_URL, method: 'POST', path: '/system/ext-id/holds', body, from: CORE_A });
+      const withQuery = await deliverToCoreB(CORE_B_URL + 'system/ext-id/holds?force=true', { headers: { ...json, authorization: signed.authorization }, body });
+      assert.strictEqual(withQuery.status, 404, JSON.stringify(await withQuery.json()));
+      const without = await deliverToCoreB(CORE_B_URL + 'system/ext-id/holds', { headers: { ...json, authorization: signed.authorization }, body });
+      assert.strictEqual(without.status, 200, JSON.stringify(await without.json()));
+    });
+  });
+
+  it('[PR2C8] a signed account creation with a non-ASCII payload, sent by the real sender, is admitted by core B', async () => {
+    // The name is already taken on the platform (alice, mapped to core B): core B
+    // admits the call and answers 409, nothing is created. A refused call would be
+    // a 404 (a creation failure on core A).
+    const password = 'Pässwörd-ünïcødé-日本語-✓-0123456789';
+    receiver = { peerKey: PEER_KEY, peerAuth: 'signed-only' };
+    await asCoreA({ peerKey: PEER_KEY, peerAuth: 'signed-only' }, async () => {
+      const res = await coreRequest.post(bob.delegationsPath + '/controlled')
+        .set('Authorization', bob.token)
+        .send({ username: alice, password, core: CORE_B, language: 'fr' });
+      assert.strictEqual(res.status, 409, JSON.stringify(res.body));
+      assert.strictEqual(res.body.error.id, 'delegation-username-taken');
+    });
+    const creates = sent('/system/delegation/create-account');
+    assert.strictEqual(creates.length, 1);
+    const { options } = creates[0];
+    assert.match(options.headers.authorization, /^CorePeer v1;from=prac-core-a;to=prac-core-b\./);
+    assert.ok(String(options.body).includes(password), 'the body went as UTF-8 JSON, not escaped');
   });
 });

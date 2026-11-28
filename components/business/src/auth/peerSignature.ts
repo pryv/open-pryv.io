@@ -18,8 +18,10 @@ import { isValidCoreId } from 'platform/src/coreIdentity.ts';
  *
  * where `sig` is an HMAC-SHA256, keyed by `cluster.peerKey`, over the
  * destination host, the method, the path, the time and the SHA-256 of the
- * exact JSON body. The key itself never travels: a wrong or planted core URL
- * receives one signature, bound to that host, route and body, valid for 60 s.
+ * exact JSON body (the query string is not signed: a signed call carrying one
+ * is refused). The key itself never travels: a wrong or planted core URL
+ * receives one signature, bound to that host, route and body. There is no
+ * nonce: a captured call is replayable for 60 s against the same core.
  *
  * The receiver checks the destination against its own configured URLs (never
  * the request's `Host` header), the time window, the signature and the body.
@@ -46,6 +48,9 @@ const VERSION = 'v1';
 const SIGNED_LABEL = 'core-peer-v1';
 const HEADER_RE = /^CorePeer\s+(\S+)\s*$/i;
 const HEX_64 = /^[0-9a-f]{64}$/;
+/** Milliseconds as `String(ts)` writes them: no sign, no leading zero. */
+const CANONICAL_TS = /^(0|[1-9][0-9]{0,15})$/;
+const HEADER_FIELDS: ReadonlySet<string> = new Set(['from', 'to', 'ts', 'bh', 'sig']);
 
 type ConfigReader = { get: (key: string) => unknown };
 
@@ -126,7 +131,8 @@ function parseFields (header: unknown): Record<string, string> | null {
     const at = part.indexOf('=');
     if (at <= 0) return null;
     const name = part.slice(0, at);
-    if (Object.prototype.hasOwnProperty.call(fields, name)) return null;
+    // Only the five signed fields, each once: nothing unsigned rides along.
+    if (!HEADER_FIELDS.has(name) || Object.prototype.hasOwnProperty.call(fields, name)) return null;
     try { fields[name] = decodeURIComponent(part.slice(at + 1)); } catch { return null; }
   }
   return fields;
@@ -147,7 +153,7 @@ export function verifyPeerCall (
   if (fields == null) return { refused: 'malformed' };
   const { from, to, bh, sig } = fields;
   if (from == null || to == null || bh == null || sig == null || fields.ts == null) return { refused: 'malformed' };
-  if (!isValidCoreId(from) || !/^[0-9]{1,16}$/.test(fields.ts) || !HEX_64.test(bh) || !HEX_64.test(sig)) return { refused: 'malformed' };
+  if (!isValidCoreId(from) || !CANONICAL_TS.test(fields.ts) || !HEX_64.test(bh) || !HEX_64.test(sig)) return { refused: 'malformed' };
   const ts = Number(fields.ts);
   const now = req.now ?? Date.now();
   if (Math.abs(now - ts) > PEER_MAX_SKEW_MS) return { refused: 'expired' };
@@ -219,18 +225,24 @@ export function registrationForwardVerifyKeys (config: ConfigReader): string[] {
   return keys;
 }
 
+/** The secrets `cluster.peerKey` must not equal. */
+const DISTINCT_SECRETS = ['auth.adminAccessKey', 'auth.filesReadTokenSecret', 'storages.engines.rqlite.auth.password'];
+
 /**
  * Why the `cluster.peerKey` / `cluster.peerAuth` pair cannot boot, if it
  * cannot (the strength of the key is checked with the other optional
- * secrets). `get` reads colon paths (`cluster:peerAuth`).
+ * secrets). `get` reads colon paths (`cluster:peerAuth`). A message never
+ * carries a configured value.
  */
 export function peerAuthConfigProblems (get: (path: string) => unknown): Array<{ message: string; path: string[] }> {
   const problems: Array<{ message: string; path: string[] }> = [];
   const mode = get('cluster:peerAuth');
   const key = get('cluster:peerKey');
   if (mode != null && !isMode(mode)) {
+    // The kind of value only, never the value: a key written in place of the
+    // mode would otherwise land in the boot log.
     problems.push({
-      message: `cluster.peerAuth must be one of ${PEER_AUTH_MODES.join(', ')} (got ${JSON.stringify(mode)})`,
+      message: `cluster.peerAuth must be one of ${PEER_AUTH_MODES.join(', ')} (got ${kindOfValue(mode)})`,
       path: ['cluster', 'peerAuth']
     });
   }
@@ -241,8 +253,21 @@ export function peerAuthConfigProblems (get: (path: string) => unknown): Array<{
       path: ['cluster', 'peerKey']
     });
   }
-  if (keySet && key === get('auth:adminAccessKey')) {
-    problems.push({ message: 'cluster.peerKey must differ from auth.adminAccessKey', path: ['cluster', 'peerKey'] });
+  // One leaked value must not open two doors.
+  if (keySet) {
+    for (const other of DISTINCT_SECRETS) {
+      if (key === get(other.replace(/\./g, ':'))) {
+        problems.push({ message: `cluster.peerKey must differ from ${other}`, path: ['cluster', 'peerKey'] });
+      }
+    }
   }
   return problems;
+}
+
+/** What kind of value `value` is (`a string`, `a number`, `an array`...), for a message that must not echo it. */
+export function kindOfValue (value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'an array';
+  const type = typeof value;
+  return (type === 'object' || type === 'undefined' ? 'an ' : 'a ') + type;
 }

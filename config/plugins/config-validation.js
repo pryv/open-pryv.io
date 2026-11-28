@@ -715,7 +715,8 @@ function checkCoreIdentity (config, problems) {
 function checkPeerAuth (config, problems) {
   const { peerAuthConfigProblems } = require('../../components/business/src/auth/peerSignature.ts');
   for (const p of peerAuthConfigProblems((k) => config.get(k))) {
-    problems.push({ message: p.message + '.', path: p.path, payload: { peerAuth: config.get('cluster:peerAuth') } });
+    // No configured value in the payload: a misplaced key would be logged.
+    problems.push({ message: p.message + '.', path: p.path, payload: { path: p.path.join(':') } });
   }
 }
 

@@ -511,6 +511,39 @@ describe('[RQAUC] bin/check-config.js rqlite HTTP API credentials', function () 
       assert.match(res.stderr, expected);
     }
   });
+
+  it('[RQAUC5] a secret written in the wrong place is reported by its kind, never printed', () => {
+    const misplaced = runCheck(withRqlite(BASE, `      auth: ${PASSWORD}\n`));
+    assert.strictEqual(misplaced.status, 1, misplaced.stdout + misplaced.stderr);
+    assert.match(misplaced.stderr, /storages\.engines\.rqlite\.auth must be an object with a password \(got a string\)/);
+    assert.doesNotMatch(misplaced.stdout + misplaced.stderr, new RegExp(PASSWORD));
+    const badUser = runCheck(withRqlite(BASE, `      auth:\n        password: ${PASSWORD}\n        username: "${PASSWORD}:x"\n`));
+    assert.strictEqual(badUser.status, 1, badUser.stdout + badUser.stderr);
+    assert.doesNotMatch(badUser.stdout + badUser.stderr, new RegExp(PASSWORD));
+    const swapped = runCheck(BASE + `cluster:\n  peerAuth: ${PASSWORD}\n`);
+    assert.strictEqual(swapped.status, 1, swapped.stdout + swapped.stderr);
+    assert.match(swapped.stderr, /cluster\.peerAuth must be one of adminKey, signed, signed-only \(got a string\)/);
+    assert.doesNotMatch(swapped.stdout + swapped.stderr, new RegExp(PASSWORD));
+  });
+
+  it('[RQAUC6] credentials sent over plain http to another host are warned; https, loopback or no password are not', () => {
+    const CLEAR = /storages\.engines\.rqlite\.url \(10\.0\.0\.7:4001\) is plain http to a host that is not this machine/;
+    for (const extra of ['', '      external: true\n']) {
+      const res = runCheck(withRqlite(BASE, `      url: http://10.0.0.7:4001\n${extra}      auth:\n        password: ${PASSWORD}\n`));
+      assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, CLEAR, extra);
+      assert.doesNotMatch(res.stdout + res.stderr, new RegExp(PASSWORD));
+    }
+    for (const block of [
+      `      url: https://10.0.0.7:4001\n      auth:\n        password: ${PASSWORD}\n`,
+      `      url: http://127.0.0.1:4001\n      auth:\n        password: ${PASSWORD}\n`,
+      '      url: http://10.0.0.7:4001\n'
+    ]) {
+      const res = runCheck(withRqlite(BASE, block));
+      assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+      assert.doesNotMatch(res.stdout, /plain http to a host/, block);
+    }
+  });
 });
 
 describe('[CCIA] bin/check-config.js integrity.algorithm', function () {

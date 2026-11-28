@@ -43,11 +43,30 @@
   not `adminKey`, each only when set. `bin/init.js` generates both secrets (the rqlite password with the rqlite
   platform engine only) and writes `cluster.peerAuth: signed-only`, whether the other secrets are generated or
   typed; its config appendix documents both blocks.
+- Hardening of the above: `parseFields` refuses a header field outside `from`, `to`, `ts`, `bh`, `sig` and a
+  `ts` not written as `String(ts)` writes it (sign, leading zeros); the gate refuses a signed call whose
+  `originalUrl` carries a query string (the query is not signed) and counts `dnsLess.publicUrl` as a destination
+  on a single core only (on a multi-core platform it may be shared). `peerAuthConfigProblems` also refuses
+  `cluster.peerKey` equal to `auth.filesReadTokenSecret` or to the rqlite password, and reports an unknown mode
+  by its kind (`kindOfValue`); `readAuthConfig` reports `auth`, `username` and `enforce` by kind, never by value,
+  and `checkPeerAuth` puts the config path, not the value, in its payload. `auth.ts`
+  `cleartextCredentialsWarning` (credentials set, `storages.engines.rqlite.url` on `http:` to a host that is not
+  loopback), logged by `bin/master.js` and listed by `bin/check-config.js`. `writeAuthFile` / `removeAuthFile`
+  remove the `<file>.<pid>.tmp` siblings an interrupted write left; `bin/master.js` removes a leftover
+  credentials file on the `external: true` and PostgreSQL-platform paths (no rqlited spawned). Docs: the rollout
+  in the config reference is three passes (`signed-only` separate), the rqlite rollback is two passes, the
+  forwarded registration is described as it is signed (sender, client address, body, time; not bound to the
+  destination or the route), "replayable for 60 s against the same core", where the credentials file lives,
+  the effective-config route name.
 - Tests: rqlite engine `[RQAU1]`-`[RQAU9F]` (real one- and two-node runs `[RQAU4]`-`[RQAU7]`, the conformance
-  suite on an rqlited that requires credentials `[RQAU8]`), `[RQAUA]`, `[RQAUB1]`-`[RQAUB4]`,
-  `[RQAUC1]`-`[RQAUC4]`, `[RQAUD1]`; `[PRSG1]`-`[PRSG9]`, `[PRAU1]`-`[PRAU6]`, `[SYPM8]`, `[PR2C1]`-`[PR2C6]`
-  (one process plays both cores: the sender's captured call is delivered to the real routes under core B's
-  configuration), `[CV-PK1]`-`[CV-PK4]`, `[CKPA1]`; `[BV41]`-`[BV43]`, `[PCS1]`, `[INWZC]`.
+  suite on an rqlited that requires credentials `[RQAU8]`), `[RQAU3C]`-`[RQAU3E]`, `[RQAUA]`,
+  `[RQAUB1]`-`[RQAUB5]`, `[RQAUC1]`-`[RQAUC6]`, `[RQAUD1]`; `[PRSG1]`-`[PRSG9]`, `[PRSGA]`-`[PRSGC]`,
+  `[PRAU1]`-`[PRAU8]`, `[SYPM8]`, `[PR2C1]`-`[PR2C8]` (one process plays both cores: the sender's captured call is
+  delivered to the real routes under core B's configuration; `[PR2C7]` the admin key on path variants under
+  `signed-only` and a signed call with a query string, `[PR2C8]` a non-ASCII account creation through the real
+  sender), `[CV-PK1]`-`[CV-PK6]`, `[CKPA1]`; `[BV41]`-`[BV43]`, `[PCS1]`, `[INWZC]`. `bin/bootstrap.js`
+  `resolveContext` (the bundle's v4 fields from the issuing core's config) has no unit test: the script exports
+  nothing, and a test needs a CA directory and a running CLI.
 
 ### Delegation origin, email resend cooldown view
 

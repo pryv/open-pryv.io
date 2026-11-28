@@ -77,8 +77,8 @@ const HOSTINGS = {
   }
 };
 
-function run (gate, { method = 'GET', path, headers = {}, body }) {
-  const req = { method, path, url: path, headers, body, protocol: 'https', context: {} };
+function run (gate, { method = 'GET', path, headers = {}, body, query = '' }) {
+  const req = { method, path, url: path + query, originalUrl: path + query, headers, body, protocol: 'https', context: {} };
   const set = {};
   const res = { header (k, v) { set[k.toLowerCase()] = v; return res; }, vary () { return res; } };
   return new Promise((resolve) => {
@@ -472,5 +472,32 @@ describe('[PRAU] /system gate: signed core-to-core calls', function () {
     const off = peerGate({ 'cluster:peerKey': '' });
     assert.equal((await call(off, '/system/delegation/invite', KEY)).err, undefined);
     assert.equal(parseAdminAuthorization(signedFor(HOLDS)).kind, 'peer');
+  });
+
+  it('[PRAU7] a signed call with a query string is refused (the query is not signed); the admin key is not concerned', async () => {
+    const g = peerGate();
+    for (const query of ['?force=true', '?']) {
+      refusals.length = 0;
+      const r = await run(g, { method: 'POST', path: HOLDS, query, body: BODY, headers: { authorization: signedFor(HOLDS) } });
+      assert.equal(r.err.id, 'unknown-resource', query);
+      assert.equal(r.req.adminSubject, undefined);
+      assert.deepEqual(refusals, ['peer credential: the request carries a query string']);
+    }
+    assert.equal((await call(g, HOLDS, signedFor(HOLDS))).err, undefined, 'without one: admitted');
+    assert.equal((await run(g, { method: 'POST', path: HOLDS, query: '?x=1', body: BODY, headers: { authorization: KEY } })).err, undefined);
+  });
+
+  it('[PRAU8] dnsLess.publicUrl is a destination on a single core only (on a multi-core platform it may be shared by every core)', async () => {
+    const dnsLess = { 'dnsLess:isActive': true, 'dnsLess:publicUrl': 'https://shared.example.org/' };
+    const toShared = signedFor(HOLDS, BODY, { to: 'shared.example.org' });
+    for (const single of [undefined, true]) {
+      const r = await call(peerGate({ ...dnsLess, 'core:isSingleCore': single }), HOLDS, toShared);
+      assert.equal(r.err, undefined, String(single) + ': ' + refusals.join());
+    }
+    const multi = peerGate({ ...dnsLess, 'core:isSingleCore': false });
+    const refused = await call(multi, HOLDS, toShared);
+    assert.equal(refused.err.id, 'unknown-resource');
+    assert.deepEqual(refusals, ['peer credential: other destination']);
+    assert.equal((await call(multi, HOLDS, signedFor(HOLDS))).err, undefined, 'core.url still is a destination');
   });
 });

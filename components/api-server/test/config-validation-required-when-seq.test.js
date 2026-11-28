@@ -1013,6 +1013,15 @@ describe('[RQAUB] config-validation rqlite HTTP API credentials', () => {
     assert.deepStrictEqual(problemsOf({ password: STRONG, enforce: 'false' }), [], 'an environment override');
   });
 
+  it('[RQAUB5] a password written one level too high, or in the user name, is reported by its kind, never echoed', () => {
+    for (const auth of [STRONG, [STRONG], { password: 'x' + STRONG, username: STRONG + ':' }]) {
+      const problems = problemsOf(auth);
+      assert.strictEqual(problems.length, 1, JSON.stringify(problems).length + ' problems');
+      assert.match(problems[0].message, /\(got (a string|an array)\)/);
+      assert.ok(!JSON.stringify(problems).includes(STRONG), 'the value is not in the problem');
+    }
+  });
+
   it('[RQAUB4] the shape is not read with the PostgreSQL platform engine', () => {
     assert.deepStrictEqual(problemsOf({ password: STRONG, enforce: 'sometimes' }, { platformEngine: 'postgresql' }), []);
   });
