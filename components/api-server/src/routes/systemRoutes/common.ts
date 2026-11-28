@@ -24,3 +24,5 @@ export const KEY_ONLY = ['key'] as const;
 export const SESSION_ONLY = ['session'] as const;
 export const SETUP_ONLY = ['setup'] as const;
 export const WITH_SETUP = ['key', 'session', 'setup'] as const;
+/** Core-to-core routes: a signed call of another core, or the admin key (refused with `cluster.peerAuth: signed-only`). */
+export const PEER_OR_KEY = ['peer', 'key'] as const;
