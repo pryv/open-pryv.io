@@ -1,0 +1,414 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * [ODEV] OAuth2 developer space: the registration a developer may set, the
+ * settings (terms, limits, the public policy), and the acts of the developer
+ * API (create, submit, withdraw, delete, rotate the secret, testers, the
+ * publisher request, the account deletion) against an in-memory platform
+ * store and a toy grammar.
+ */
+
+const assert = require('node:assert/strict');
+const extension = require('../src/extension.ts');
+const cv = require('../src/clientValidation.ts');
+const { getClient, persistClient, checkedClientRow } = require('../src/clientRegistry.ts');
+const storage = require('../src/storage.ts');
+const { approveClient, setClientStatus } = require('../src/clientReview.ts');
+const { parseRegistration, applyRegistration } = require('../src/developer/registration.ts');
+const devConfig = require('../src/developer/config.ts');
+const apps = require('../src/developer/apps.ts');
+const pub = require('../src/developer/publisher.ts');
+const { deleteDeveloperAccount, removeTesterEverywhere } = require('../src/developer/lifecycle.ts');
+
+const REDIRECT = 'https://app.example.com/cb';
+const AUD = 'https://resource.example.com/base';
+const OWNER = { userId: 'u-owner', username: 'owner-one' };
+const DELEGATE = { userId: 'u-owner', username: 'owner-one', delegate: { username: 'carer', hostSlug: 'x-pryv-me' } };
+const OTHER = { userId: 'u-other', username: 'other-one' };
+
+const toy = {
+  apiVersion: 1,
+  name: 'toy-dev',
+  scopeGrammar: {
+    parse (s) {
+      const tokens = s.split(/\s+/).filter((t) => t !== '');
+      for (const t of tokens) if (!/^read\/[a-z]+$/.test(t)) return { ok: false, description: 'unknown token ' + t };
+      return { ok: true, tokens, offer: { permissions: tokens.map((t) => ({ streamId: t.slice(5), level: 'read' })) } };
+    },
+    echo: ({ requestedTokens }) => requestedTokens,
+  },
+};
+
+function fakePlatform () {
+  const kv = new Map();
+  const counters = new Map();
+  return {
+    async setPlatformKv (k, v) { kv.set(k, v); },
+    async getPlatformKv (k) { return kv.has(k) ? kv.get(k) : null; },
+    async deletePlatformKv (k) { kv.delete(k); },
+    async listPlatformKvKeys (p) { return [...kv.keys()].filter((k) => k.startsWith(p)); },
+    async listPlatformKvEntries (p) { return [...kv.entries()].filter(([k]) => k.startsWith(p)).map(([key, value]) => ({ key, value })); },
+    async setPlatformKvIfAbsent (k, v) { if (kv.has(k)) return false; kv.set(k, v); return true; },
+    async replacePlatformKvIfValue (k, expected, next) {
+      if (kv.get(k) !== expected) return false;
+      if (next == null) kv.delete(k); else kv.set(k, next);
+      return true;
+    },
+    async bumpWindowedCounter (k, max, windowMs, now) {
+      const c = counters.get(k);
+      if (c == null || c.until <= now) { counters.set(k, { n: 1, until: now + windowMs }); return null; }
+      if (c.n >= max) return c.until;
+      c.n++;
+      return null;
+    },
+    async releaseWindowedCounter (k) { const c = counters.get(k); if (c != null && c.n > 0) c.n--; },
+    _kv: kv,
+  };
+}
+
+function config (values = {}) {
+  const m = { 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount' }, ...values };
+  return { get: (k) => lookup(m, k) };
+}
+function lookup (m, k) {
+  if (k in m) return m[k];
+  // `oauth:clientRegistration:limits` read from the block.
+  const parts = k.split(':');
+  for (let i = parts.length - 1; i > 0; i--) {
+    const head = parts.slice(0, i).join(':');
+    if (head in m) {
+      let v = m[head];
+      for (const p of parts.slice(i)) v = v?.[p];
+      return v;
+    }
+  }
+  return undefined;
+}
+
+const REG = { name: 'My app', redirectUris: [REDIRECT], scope: ['read/a'], allowedAudiences: [AUD] };
+
+describe('[ODEV] developer space', function () {
+  this.timeout(20000);
+  before(() => { extension.setExtension(toy); cv._resetForTests(); });
+  after(() => { extension._resetForTests(); });
+
+  describe('[ODEVR] registration and settings', function () {
+    it('[ODEVR1] a registration: the developer fields only, defaults set, operator exceptions and regions refused', () => {
+      const ok = parseRegistration(REG);
+      assert.deepEqual(ok.problems, []);
+      assert.deepEqual(ok.registration.grantTypes, ['authorization_code', 'refresh_token']);
+      assert.equal(ok.registration.tokenEndpointAuthMethod, 'none');
+      assert.deepEqual(parseRegistration({ ...REG, scope: 'read/a read/b read/a' }).registration.scope, ['read/a', 'read/b']);
+      for (const extra of [{ regions: ['eu'] }, { canIntrospect: true }, { allowFeatures: ['webhooks'] }, { owner: { userId: 'x' } },
+        { clientSecretHash: 'h' }, { status: 'active' }, { validation: {} }, { testers: ['a'] }, { kind: 'app-account' }]) {
+        assert.match(parseRegistration({ ...REG, ...extra }).problems.join(), /not a field a developer sets/, JSON.stringify(extra));
+      }
+      assert.match(parseRegistration({ ...REG, name: undefined }).problems.join(), /name is required/);
+      assert.match(parseRegistration({ ...REG, scope: ['cmc:x'] }).problems.join(), /app-account/);
+      assert.match(parseRegistration({ ...REG, grantTypes: ['client_credentials'] }).problems.join(), /grantTypes/);
+      assert.match(parseRegistration({ ...REG, jwksUri: 'https://k.example.com/jwks' }).problems.join(), /private_key_jwt only/);
+      assert.match(parseRegistration({ ...REG, policyUri: 'http://p.example.com' }).problems.join(), /https/);
+      // Applied over a row: the registration fields replaced, the others kept.
+      const row = applyRegistration({ clientId: 'c', owner: { userId: 'u' }, regions: ['eu'], clientUri: 'https://old.example.com', name: 'Old' }, ok.registration);
+      assert.deepEqual([row.clientId, row.owner, row.regions, row.clientUri, row.name], ['c', { userId: 'u' }, ['eu'], undefined, 'My app']);
+    });
+
+    it('[ODEVR2] terms and limits: checked, read at use; the public view holds the policy only', () => {
+      assert.deepEqual(devConfig.describeDeveloperConfig(config({ 'oauth:developerTerms': { url: null, version: null } })).problems, []);
+      const half = devConfig.describeDeveloperConfig(config({ 'oauth:developerTerms': { url: 'https://t.example.com', version: null } }));
+      assert.match(half.problems.map((p) => p.message).join(), /go together/);
+      const bad = devConfig.describeDeveloperConfig(config({ 'oauth:developerTerms': { url: 'http://t.example.com', version: 'v1' }, 'oauth:clientRegistration': { mode: 'delegated', limits: { appsPerAccount: 0, nope: 1 } } }));
+      assert.deepEqual(bad.problems.map((p) => p.path.join('.')).sort(),
+        ['oauth.clientRegistration.limits.appsPerAccount', 'oauth.clientRegistration.limits.nope', 'oauth.developerTerms.url']);
+      assert.match(devConfig.describeDeveloperConfig(config()).warnings.join(), /developerTerms' is not set/);
+      assert.deepEqual(devConfig.developerLimits(config({ 'oauth:clientRegistration': { mode: 'delegated', limits: { appsPerAccount: 3 } } })), { appsPerAccount: 3, creationsPerDay: 5 });
+      assert.deepEqual(devConfig.developerView(config()), { developer: { registration: 'delegated', whoMayRegister: 'anyAccount' } });
+      assert.deepEqual(devConfig.developerView({ get: () => undefined }), { developer: { registration: 'curated', whoMayRegister: 'validatedPublishers' } });
+      assert.deepEqual(devConfig.developerTerms(config({ 'oauth:developerTerms': { url: 'https://t.example.com/v2', version: 'v2' } })), { url: 'https://t.example.com/v2', version: 'v2' });
+    });
+
+    it('[ODEVR3] the row rules: pending and testers on a developer\'s client only, well formed', () => {
+      const base = { clientId: 'dev-a', kind: 'registry', origin: 'developer', owner: { userId: 'u' }, redirectUris: [REDIRECT], grantTypes: ['authorization_code'], scope: ['read/a'], tokenEndpointAuthMethod: 'none', allowedAudiences: [AUD] };
+      const pending = { digest: 'a'.repeat(43), submittedAt: 1, by: 'u', eventId: 'e1' };
+      checkedClientRow({ ...base, pending, testers: ['tess-one'] }, 1);
+      assert.throws(() => checkedClientRow({ ...base, origin: 'operator', owner: undefined, pending }, 1), /pending: only/);
+      assert.throws(() => checkedClientRow({ ...base, pending: { ...pending, extra: 1 } }, 1), /pending must be/);
+      assert.throws(() => checkedClientRow({ ...base, testers: ['a', 'a'] }, 1), /twice/);
+      assert.throws(() => checkedClientRow({ ...base, testers: Array.from({ length: 51 }, (_, i) => 'u' + i) }, 1), /at most 50/);
+      assert.throws(() => checkedClientRow({ ...base, origin: 'operator', owner: undefined, testers: ['a'] }, 1), /testers: only/);
+    });
+
+    it('[ODEVR4] a listed tester passes a testers policy on any core; another account does not', () => {
+      const row = { kind: 'registry', origin: 'developer', owner: { userId: 'u-owner' }, testers: ['tess-one'] };
+      const policy = { consent: 'testers', scopeTemplate: null, maxGrants: null };
+      assert.equal(cv.testersRefusal(row, policy, 'u-owner'), null);
+      assert.equal(cv.testersRefusal(row, policy, 'u-tess', 'tess-one'), null);
+      assert.equal(cv.testersRefusal(row, policy, 'u-x', 'someone').reason, 'client-testers-only');
+      assert.equal(cv.testersRefusal({ ...row, origin: 'operator' }, policy, 'u-tess', 'tess-one').reason, 'client-testers-only');
+    });
+  });
+
+  describe('[ODEVA] acts', function () {
+    let platform, cfg, deps;
+    const drafts = new Map();
+    const readDraft = async (id) => drafts.get(id) ?? null;
+    beforeEach(() => {
+      platform = fakePlatform();
+      cfg = config();
+      deps = { platform, config: cfg };
+      drafts.clear();
+    });
+
+    function draft (id, clientId, content, extra = {}) {
+      drafts.set(id, { id, type: apps.DRAFT_EVENT_TYPE, streamIds: [apps.appStreamId(clientId)], content, ...extra });
+      return id;
+    }
+
+    it('[ODEVA1] curated: every act is unavailable, nothing written', async () => {
+      const curated = { platform, config: config({ 'oauth:clientRegistration': { mode: 'curated' } }) };
+      for (const act of [
+        () => apps.createApp(curated, OWNER, REG), () => apps.listApps(curated, OWNER), () => apps.getApp(curated, OWNER, 'x'),
+        () => apps.submitApp(curated, OWNER, { clientId: 'x', draftEventId: 'd' }, readDraft), () => apps.withdrawApp(curated, OWNER, 'x'),
+        () => apps.deleteApp(curated, OWNER, 'x'), () => apps.rotateAppSecret(curated, OWNER, 'x'), () => apps.setAppTesters(curated, OWNER, 'x', [], async () => true),
+        () => pub.getPublisherOf(curated, OWNER), () => pub.requestPublisher(curated, OWNER, {}),
+      ]) {
+        await assert.rejects(act(), (e) => e.code === 'unavailable');
+      }
+      assert.equal(platform._kv.size, 0);
+    });
+
+    it('[ODEVA2] create: a registry client of origin developer, active, Non-Validated, its secret answered once and stored as a hash', async () => {
+      const out = await apps.createApp(deps, DELEGATE, { ...REG, tokenEndpointAuthMethod: 'client_secret_basic' });
+      assert.match(out.app.clientId, /^dev-[a-z0-9]+$/);
+      assert.equal(typeof out.clientSecret, 'string');
+      const row = await getClient(platform, out.app.clientId);
+      assert.deepEqual([row.kind, row.origin, row.owner, row.status, row.registeredBy], ['registry', 'developer', { userId: 'u-owner' }, 'active', 'delegate:carer@x-pryv-me']);
+      assert.ok(row.clientSecretHash.startsWith('$2'), 'bcrypt hash');
+      assert.ok(!JSON.stringify(out.app).includes(row.clientSecretHash), 'no hash in the view');
+      assert.ok(!JSON.stringify(row).includes(out.clientSecret), 'no secret in the store');
+      assert.equal(out.app.hasSecret, true);
+      assert.deepEqual(out.app.validation, { level: 'nonValidated' });
+      assert.equal(out.app.appStreamId, ':_cmc:apps:pryv-platform-portal:' + out.app.clientId);
+      assert.deepEqual((await apps.listApps(deps, OWNER)).map((a) => a.clientId), [out.app.clientId]);
+      assert.deepEqual(await apps.listApps(deps, OTHER), []);
+      await assert.rejects(apps.getApp(deps, OTHER, out.app.clientId), (e) => e.code === 'unknown-client');
+      // A scope the grammar refuses, a row the registration rules refuse.
+      await assert.rejects(apps.createApp(deps, OWNER, { ...REG, scope: ['write/a'] }), (e) => e.code === 'invalid-registration' && /unknown token/.test(e.message));
+      await assert.rejects(apps.createApp(deps, OWNER, { ...REG, allowedAudiences: undefined }), (e) => e.code === 'invalid-registration' && /audience/.test(e.message));
+      assert.equal((await apps.listApps(deps, OWNER)).length, 1, 'a refused creation leaves no index entry');
+    });
+
+    it('[ODEVA3] create: validatedPublishers needs a validated publisher; regions from the publisher row; a suspended publisher is refused everywhere', async () => {
+      const strict = { platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'validatedPublishers' } }) };
+      await assert.rejects(apps.createApp(strict, OWNER, REG), (e) => e.code === 'publisher-not-validated');
+      const req = await pub.requestPublisher(strict, OWNER, { displayName: 'Owner Co' });
+      assert.deepEqual([req.publisher.status, req.publisher.displayName], ['pending', 'Owner Co']);
+      await assert.rejects(apps.createApp(strict, OWNER, REG), (e) => e.code === 'publisher-not-validated');
+      await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', regions: ['eu', 'ch'], reason: 'ok', by: 'rev' });
+      const out = await apps.createApp(strict, OWNER, REG);
+      const row = await getClient(platform, out.app.clientId);
+      assert.deepEqual(row.regions, ['eu', 'ch']);
+      assert.equal(out.app.validation.level, 'publisherValidated');
+      // A validated publisher's name is the reviewers'.
+      await assert.rejects(pub.requestPublisher(strict, OWNER, { displayName: 'Other name' }), (e) => e.code === 'publisher-name-locked');
+      assert.equal((await pub.requestPublisher(strict, OWNER, {})).publisher.status, 'validated', 'a request keeps validated');
+      await cv.decidePublisher(platform, OWNER.userId, { status: 'suspended', reason: 'abuse', by: 'rev' });
+      for (const act of [() => apps.createApp(deps, OWNER, REG), () => apps.submitApp(deps, OWNER, { clientId: out.app.clientId, draftEventId: 'd' }, readDraft),
+        () => apps.setAppTesters(deps, OWNER, out.app.clientId, [], async () => true), () => pub.requestPublisher(deps, OWNER, {})]) {
+        await assert.rejects(act(), (e) => e.code === 'publisher-suspended');
+      }
+      // What keeps working: reading, withdrawing, deleting.
+      assert.equal((await apps.listApps(deps, OWNER)).length, 1);
+      assert.equal((await apps.withdrawApp(deps, OWNER, out.app.clientId)).withdrawn, false);
+      assert.equal((await pub.getPublisherOf(deps, OWNER)).publisher.status, 'suspended');
+      assert.ok(!JSON.stringify(await pub.getPublisherOf(deps, OWNER)).includes('"rev"'), 'no reviewer id in the publisher view');
+      await apps.deleteApp(deps, OWNER, out.app.clientId);
+      assert.equal(await getClient(platform, out.app.clientId), null);
+    });
+
+    it('[ODEVA4] developer terms: create and submit refused until the current version is accepted; a new version asks again', async () => {
+      const withTerms = (version) => ({ platform, config: config({ 'oauth:developerTerms': { url: 'https://terms.example.com/' + version, version } }) });
+      await assert.rejects(apps.createApp(withTerms('v1'), OWNER, REG), (e) => e.code === 'developer-terms-not-accepted' && e.data.version === 'v1');
+      await assert.rejects(pub.requestPublisher(withTerms('v1'), OWNER, { termsVersion: 'v0' }), (e) => e.code === 'developer-terms-version-mismatch');
+      const req = await pub.requestPublisher(withTerms('v1'), OWNER, { termsVersion: 'v1' });
+      assert.equal(req.agreement.version, 'v1');
+      assert.equal(req.publisher.agreement.version, 'v1');
+      const out = await apps.createApp(withTerms('v1'), OWNER, REG);
+      draft('d1', out.app.clientId, { ...REG, name: 'Renamed' });
+      await assert.rejects(apps.submitApp(withTerms('v2'), OWNER, { clientId: out.app.clientId, draftEventId: 'd1' }, readDraft), (e) => e.code === 'developer-terms-not-accepted');
+      await pub.requestPublisher(withTerms('v2'), OWNER, { termsVersion: 'v2' });
+      assert.equal((await apps.submitApp(withTerms('v2'), OWNER, { clientId: out.app.clientId, draftEventId: 'd1' }, readDraft)).applied, true);
+      // A reviewer's later decision keeps the agreement.
+      await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', reason: 'ok', by: 'rev' });
+      assert.equal((await cv.readPublisher(platform, OWNER.userId)).agreement.version, 'v2');
+    });
+
+    it('[ODEVA5] limits: apps held and creations a day, 429 past them, a refused creation counts nothing', async () => {
+      const limited = (limits) => ({ platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount', limits } }) });
+      const two = limited({ appsPerAccount: 2, creationsPerDay: 10 });
+      await apps.createApp(two, OWNER, REG);
+      const second = await apps.createApp(two, OWNER, REG);
+      await assert.rejects(apps.createApp(two, OWNER, REG), (e) => e.code === 'too-many-apps' && e.httpStatus === 429);
+      assert.equal((await apps.listApps(two, OWNER)).length, 2);
+      await apps.deleteApp(two, OWNER, second.app.clientId);
+      await apps.createApp(two, OWNER, REG);
+      const perDay = limited({ appsPerAccount: 20, creationsPerDay: 1 });
+      await apps.createApp(perDay, OTHER, REG);
+      await assert.rejects(apps.createApp(perDay, OTHER, REG), (e) => e.code === 'too-many-creations' && e.data.retryAfterSeconds > 0);
+      assert.equal((await apps.listApps(perDay, OTHER)).length, 1);
+    });
+
+    it('[ODEVA6] submit on a client without a standing review: applied at once (status kept), pending set; requestReview false applies only', async () => {
+      const out = await apps.createApp(deps, OWNER, REG);
+      const id = out.app.clientId;
+      draft('d1', id, { ...REG, redirectUris: [REDIRECT, 'https://app.example.com/cb2'] });
+      const s = await apps.submitApp(deps, DELEGATE, { clientId: id, draftEventId: 'd1' }, readDraft);
+      assert.deepEqual([s.applied, s.pending], [true, true]);
+      const row = await getClient(platform, id);
+      assert.deepEqual(row.redirectUris, [REDIRECT, 'https://app.example.com/cb2']);
+      assert.equal(row.status, 'active', 'no review hold');
+      assert.deepEqual([row.pending.digest, row.pending.eventId, row.pending.by], [cv.validationDigest(row), 'd1', 'delegate:carer@x-pryv-me']);
+      draft('d2', id, { ...REG, name: 'Quiet change' });
+      const quiet = await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd2', requestReview: false }, readDraft);
+      assert.deepEqual([quiet.applied, quiet.pending], [true, false]);
+      const after = await getClient(platform, id);
+      assert.equal(after.name, 'Quiet change');
+      assert.equal(after.pending, undefined);
+      // Never from a draft: regions, the credential, another stream, another type.
+      draft('d3', id, { ...REG, regions: ['eu'] });
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd3' }, readDraft), (e) => e.code === 'invalid-draft');
+      draft('d4', id, { ...REG, tokenEndpointAuthMethod: 'client_secret_basic' });
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd4' }, readDraft), (e) => e.code === 'invalid-draft' && /client_secret_basic/.test(e.message));
+      drafts.set('d5', { id: 'd5', type: apps.DRAFT_EVENT_TYPE, streamIds: [apps.appStreamId(id) + ':other'], content: REG });
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd5' }, readDraft), (e) => e.code === 'unknown-draft');
+      draft('d6', id, REG, { type: 'note/txt' });
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd6' }, readDraft), (e) => e.code === 'invalid-draft');
+      draft('d7', id, REG, { trashed: true });
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd7' }, readDraft), (e) => e.code === 'unknown-draft');
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'missing' }, readDraft), (e) => e.code === 'unknown-draft');
+      await assert.rejects(apps.submitApp(deps, OTHER, { clientId: id, draftEventId: 'd1' }, readDraft), (e) => e.code === 'unknown-client');
+      assert.deepEqual(await getClient(platform, id), after, 'refused submits wrote nothing');
+    });
+
+    it('[ODEVA7] submit on an App Validated client: pending only, the live row untouched; a change outside the review applies at once; withdraw clears pending', async () => {
+      const out = await apps.createApp(deps, OWNER, REG);
+      const id = out.app.clientId;
+      await approveClient(platform, id, { digest: cv.validationDigest(await getClient(platform, id)), by: 'rev' });
+      const validated = await getClient(platform, id);
+      assert.equal(cv.reviewStands(validated), true);
+      draft('d1', id, { ...REG, redirectUris: ['https://evil.example.com/cb'] });
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd1', requestReview: false }, readDraft), (e) => e.code === 'not-applicable');
+      const s = await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd1' }, readDraft);
+      assert.deepEqual([s.applied, s.pending], [false, true]);
+      const held = await getClient(platform, id);
+      assert.deepEqual(held.redirectUris, [REDIRECT], 'live users never see the unreviewed change');
+      assert.equal(cv.reviewStands(held), true);
+      assert.equal(held.pending.digest, cv.validationDigest(applyRegistration(held, parseRegistration({ ...REG, redirectUris: ['https://evil.example.com/cb'] }).registration)));
+      // A second submit replaces pending.
+      draft('d2', id, { ...REG, redirectUris: ['https://second.example.com/cb'] });
+      await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd2' }, readDraft);
+      assert.equal((await getClient(platform, id)).pending.eventId, 'd2');
+      // Contacts are outside the review: applied, the badge kept.
+      draft('d3', id, { ...REG, contacts: ['dev@example.com'] });
+      const quiet = await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd3' }, readDraft);
+      assert.equal(quiet.applied, true);
+      assert.equal(quiet.app.validation.level, 'appValidated');
+      assert.deepEqual((await getClient(platform, id)).contacts, ['dev@example.com']);
+      const w = await apps.withdrawApp(deps, OWNER, id);
+      assert.equal(w.withdrawn, true);
+      const after = await getClient(platform, id);
+      assert.equal(after.pending, undefined);
+      assert.equal(cv.reviewStands(after), true, 'nothing rolled back');
+      assert.equal((await apps.withdrawApp(deps, OWNER, id)).withdrawn, false);
+    });
+
+    it('[ODEVA8] submit on a suspended or held client: pending only', async () => {
+      const out = await apps.createApp(deps, OWNER, REG);
+      const id = out.app.clientId;
+      await setClientStatus(platform, id, { status: 'suspended', by: 'rev' });
+      draft('d1', id, { ...REG, name: 'While suspended' });
+      const s = await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd1' }, readDraft);
+      assert.deepEqual([s.applied, s.pending], [false, true]);
+      assert.equal((await getClient(platform, id)).name, 'My app');
+    });
+
+    it('[ODEVA9] rotate the secret: answered once, the previous one kept for the window asked; a client without secret refused', async () => {
+      const out = await apps.createApp(deps, OWNER, { ...REG, tokenEndpointAuthMethod: 'client_secret_basic' });
+      const before = await getClient(platform, out.app.clientId);
+      const r = await apps.rotateAppSecret(deps, OWNER, out.app.clientId, 3600);
+      const row = await getClient(platform, out.app.clientId);
+      assert.notEqual(r.clientSecret, out.clientSecret);
+      assert.equal(row.previousSecretHash, before.clientSecretHash);
+      assert.ok(row.previousSecretExpiresAt > Date.now());
+      assert.equal(r.app.previousSecretExpiresAt, row.previousSecretExpiresAt);
+      await apps.rotateAppSecret(deps, OWNER, out.app.clientId);
+      assert.equal((await getClient(platform, out.app.clientId)).previousSecretHash, undefined);
+      await assert.rejects(apps.rotateAppSecret(deps, OWNER, out.app.clientId, 31 * 24 * 3600), (e) => e.code === 'invalid-parameters');
+      const pub2 = await apps.createApp(deps, OWNER, REG);
+      await assert.rejects(apps.rotateAppSecret(deps, OWNER, pub2.app.clientId), (e) => e.code === 'not-applicable');
+    });
+
+    it('[ODEVA10] testers: replace-all, existing usernames only, the owner dropped, outside the review digest', async () => {
+      const out = await apps.createApp(deps, OWNER, REG);
+      const id = out.app.clientId;
+      const known = new Set(['tess-one', 'tess-two']);
+      const exists = async (u) => known.has(u);
+      const digest = cv.validationDigest(await getClient(platform, id));
+      await assert.rejects(apps.setAppTesters(deps, OWNER, id, ['tess-one', 'ghost'], exists), (e) => e.code === 'unknown-testers' && e.data.usernames[0] === 'ghost');
+      await assert.rejects(apps.setAppTesters(deps, OWNER, id, Array.from({ length: 51 }, (_, i) => 't' + i), async () => true), (e) => e.code === 'invalid-parameters');
+      const s = await apps.setAppTesters(deps, OWNER, id, ['tess-one', 'tess-one', 'owner-one', 'tess-two'], exists);
+      assert.deepEqual(s.app.testers, ['tess-one', 'tess-two']);
+      assert.equal(cv.validationDigest(await getClient(platform, id)), digest);
+      await apps.setAppTesters(deps, OWNER, id, [], exists);
+      assert.equal((await getClient(platform, id)).testers, undefined);
+    });
+
+    it('[ODEVA11] delete: row gone with a revoke tombstone, its index entry and counted grants released', async () => {
+      const out = await apps.createApp(deps, OWNER, REG);
+      const id = out.app.clientId;
+      await cv.recordLevelGrant(platform, id, 'u-x');
+      await apps.deleteApp(deps, OWNER, id);
+      assert.equal(await getClient(platform, id), null);
+      assert.ok(await storage.getRevokedAt(platform, id) != null);
+      assert.equal(await cv.countLevelGrants(platform, id), 0);
+      assert.deepEqual(await apps.listApps(deps, OWNER), []);
+      await assert.rejects(apps.deleteApp(deps, OWNER, id), (e) => e.code === 'unknown-client');
+    });
+
+    it('[ODEVA12] an operator\'s client or another account\'s is out of reach', async () => {
+      await persistClient(platform, { clientId: 'op-app', kind: 'registry', redirectUris: [REDIRECT], grantTypes: ['authorization_code'], scope: ['read/a'], tokenEndpointAuthMethod: 'none', allowedAudiences: [AUD] });
+      await platform.setPlatformKv('oauth-dev-app/u-owner/op-app', '{}');
+      assert.deepEqual(await apps.listApps(deps, OWNER), [], 'an index entry naming a row not its own is skipped');
+      for (const act of [() => apps.getApp(deps, OWNER, 'op-app'), () => apps.deleteApp(deps, OWNER, 'op-app'), () => apps.withdrawApp(deps, OWNER, 'op-app')]) {
+        await assert.rejects(act(), (e) => e.code === 'unknown-client');
+      }
+      assert.ok(await getClient(platform, 'op-app') != null);
+    });
+
+    it('[ODEVA13] account deletion: its clients suspended, grants purged, removed; its publisher row removed; its name out of every tester list', async () => {
+      const mine = await apps.createApp(deps, OWNER, REG);
+      const theirs = await apps.createApp(deps, OTHER, REG);
+      await apps.setAppTesters(deps, OTHER, theirs.app.clientId, ['owner-one', 'tess-one'], async () => true);
+      await pub.requestPublisher(deps, OWNER, {});
+      const purged = [];
+      const report = await deleteDeveloperAccount(platform, { id: OWNER.userId, username: OWNER.username }, async (cid) => {
+        purged.push([cid, (await getClient(platform, cid)).status]);
+      });
+      assert.deepEqual(purged, [[mine.app.clientId, 'suspended']], 'suspended before the purge');
+      assert.deepEqual(report.clients, [mine.app.clientId]);
+      assert.equal(await getClient(platform, mine.app.clientId), null);
+      assert.ok(await storage.getRevokedAt(platform, mine.app.clientId) != null);
+      assert.equal(await cv.readPublisher(platform, OWNER.userId), null);
+      assert.deepEqual((await getClient(platform, theirs.app.clientId)).testers, ['tess-one']);
+      assert.equal(report.testersCleared, 1);
+      assert.equal(await removeTesterEverywhere(platform, 'nobody'), 0);
+    });
+  });
+});

@@ -552,7 +552,7 @@ export function handleAccept (deps: AcceptDeps) {
     if (stateClient != null) {
       const { validation, policy, refused: served } = await clientPolicy(deps.platform, deps.config, stateClient);
       validationLevel = validation.level;
-      const refused = served ?? testersRefusal(stateClient, policy, session.userId);
+      const refused = served ?? testersRefusal(stateClient, policy, session.userId, session.username);
       // The template is checked on the permissions resolved for this client
       // (the ones the consent shows and grants).
       const outsideTemplate = refused == null && synthesised != null

@@ -1,0 +1,180 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * [OAPT] A group account publishes an app: its delegate's token (personal,
+ * with the delegation marker) acts as the owner; a team member (a
+ * membership, `contribute` on the app's stream) writes a draft with the
+ * events API but gets 403 on every developer API method; the delegate
+ * submits the member's draft; once the membership ends the member no longer
+ * reads the stream.
+ */
+
+/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+
+const oauth2 = require('oauth2');
+const storage = require('oauth2/src/storage.ts');
+const { buildFetchShim } = require('./cmc-fetch-shim.cjs');
+
+const APP = 'pryv-platform-portal';
+const APP_ROOT = ':_cmc:apps:' + APP;
+const AUD = 'https://resource.test/teams';
+const REG = { name: 'Team app', redirectUris: ['https://app.teams.test/cb'], scope: ['read/a'], allowedAudiences: [AUD] };
+
+const toyExtension = {
+  apiVersion: 1,
+  name: 'toy-teams',
+  scopeGrammar: {
+    parse (s) {
+      const tokens = [...new Set(s.split(/\s+/).filter((t) => t !== ''))];
+      for (const t of tokens) if (!/^read\/[a-z]+$/.test(t)) return { ok: false, description: 'unknown token ' + t };
+      return { ok: true, tokens, offer: { permissions: tokens.map((t) => ({ streamId: t.slice(5), level: 'read' })) } };
+    },
+    echo: ({ requestedTokens }) => requestedTokens,
+  },
+};
+
+function sleep (ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+async function pollUntil (label, fn, timeoutMs = 10000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const v = await fn();
+    if (v != null && v !== false) return v;
+    await sleep(100);
+  }
+  throw new Error('poll timeout: ' + label);
+}
+async function ensureStream (path, token, params) {
+  const res = await coreRequest.post(path).set('Authorization', token).send(params);
+  if (res.status !== 201 && res.body?.error?.id !== 'item-already-exists') {
+    throw new Error('ensureStream(' + params.id + ') failed: ' + res.status + ' ' + JSON.stringify(res.body));
+  }
+}
+
+describe('[OAPT] developer API with a group account and its team', function () {
+  this.timeout(90000);
+  let group, member, admin, fixtures, originalFetch, restoreConfig;
+  const created = [];
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    await require('api-server/src/methods/delegations.ts').default(global.app.api);
+    await require('api-server/src/methods/oauthApps.ts').default(global.app.api);
+    originalFetch = globalThis.fetch;
+    globalThis.fetch = buildFetchShim(originalFetch, global.coreServer);
+    oauth2.extension.setExtension(toyExtension);
+    restoreConfig = require('test-helpers').injectTestConfigSnapshot({ oauth: { clientRegistration: { mode: 'delegated', whoMayRegister: 'anyAccount' } } });
+    fixtures = getNewFixture();
+    group = await makeActor('grp-' + cuid().slice(-8));
+    member = await makeActor('mem-' + cuid().slice(-8));
+    admin = await makeActor('adm-' + cuid().slice(-8));
+  });
+
+  after(async function () {
+    if (originalFetch != null) globalThis.fetch = originalFetch;
+    oauth2.extension._resetForTests();
+    if (restoreConfig != null) restoreConfig();
+    const platformDB = require('storages').platformDB;
+    for (const id of created) { try { await storage.deleteClient(platformDB, id); } catch (_e) { /* best-effort */ } }
+    if (fixtures != null) { try { await fixtures.clean(); } catch (_e) { /* best-effort */ } }
+  });
+
+  async function makeActor (username) {
+    const token = cuid();
+    const u = await fixtures.user(username);
+    await u.access({ token, type: 'personal' });
+    await u.session(token);
+    return { username, token, fixture: u, base: '/' + username };
+  }
+
+  async function delegateToken () {
+    const reqRes = await coreRequest.post(group.base + '/delegations/attach-request').set('Authorization', group.token).send({ delegateUsername: admin.username });
+    assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
+    const accRes = await coreRequest.post(admin.base + '/delegations/controlled/' + group.username + '/accept').set('Authorization', admin.token).send({});
+    assert.strictEqual(accRes.status, 200, JSON.stringify(accRes.body));
+    const tokRes = await coreRequest.post(admin.base + '/delegations/controlled/' + group.username + '/token').set('Authorization', admin.token).send({});
+    assert.strictEqual(tokRes.status, 200, JSON.stringify(tokRes.body));
+    return tokRes.body.token;
+  }
+
+  async function join (appStream) {
+    await ensureStream(member.base + '/streams', member.token, { id: APP_ROOT, parentId: ':_cmc:apps', name: APP });
+    await ensureStream(member.base + '/streams', member.token, { id: appStream, parentId: APP_ROOT, name: 'app' });
+    const mReq = await coreRequest.post(member.base + '/events').set('Authorization', member.token).send({
+      streamIds: [appStream],
+      type: 'consent/request-cmc',
+      content: {
+        to: null,
+        capabilityRequested: true,
+        request: { title: { en: 'Join the team' }, description: { en: 'd' }, consent: { en: 'c' }, membership: true, permissions: [{ streamId: appStream, level: 'contribute' }], features: { chat: false } },
+        requesterMeta: { username: member.username, appId: APP },
+      },
+    });
+    assert.strictEqual(mReq.status, 201, JSON.stringify(mReq.body));
+    const acc = await coreRequest.post(group.base + '/events').set('Authorization', group.token).send({
+      streamIds: [APP_ROOT], type: 'consent/accept-cmc', content: { capabilityUrl: mReq.body.event.content.capabilityUrl, accessName: 'team-' + Date.now() },
+    });
+    assert.strictEqual(acc.status, 201, JSON.stringify(acc.body));
+    const mirror = await pollUntil('membership in the member inbox', async () => {
+      const r = await coreRequest.get(member.base + '/events').set('Authorization', member.token).query({ streams: [':_cmc:inbox'], types: ['consent/accept-cmc'], limit: 100 });
+      return (r.body?.events || []).find((e) => e.content?.inviteEventId === mReq.body.event.id && typeof e.content?.grantedAccess?.apiEndpoint === 'string' && e.content.grantedAccess.apiEndpoint.includes('@'));
+    });
+    const membershipToken = new URL(mirror.content.grantedAccess.apiEndpoint).username;
+    const membership = await pollUntil('membership access', async () => {
+      const r = await coreRequest.get(group.base + '/accesses').set('Authorization', group.token);
+      return (r.body?.accesses || []).find((a) => a.token === membershipToken && a.clientData?.cmc?.role === 'member');
+    });
+    return { membershipToken, membership };
+  }
+
+  it('[OAPT1] the delegate creates and submits; a member drafts with the events API and is refused the developer API; the membership ended, the member reads nothing', async () => {
+    const pat = await delegateToken();
+    const res = await coreRequest.post(group.base + '/oauth-apps').set('Authorization', pat).send(REG);
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    const cid = res.body.app.clientId;
+    created.push(cid);
+    const platformDB = require('storages').platformDB;
+    assert.match((await storage.getClient(platformDB, cid)).registeredBy, /^delegate:/);
+    const appStream = res.body.app.appStreamId;
+    assert.strictEqual(appStream, APP_ROOT + ':' + cid);
+    await ensureStream(group.base + '/streams', group.token, { id: APP_ROOT, parentId: ':_cmc:apps', name: APP });
+    await ensureStream(group.base + '/streams', group.token, { id: appStream, parentId: APP_ROOT, name: 'app' });
+
+    const { membershipToken, membership } = await join(appStream);
+    const draft = await coreRequest.post(group.base + '/events').set('Authorization', membershipToken)
+      .send({ streamIds: [appStream], type: 'oauth-app/draft', content: { ...REG, name: 'Renamed by the team' } });
+    assert.strictEqual(draft.status, 201, JSON.stringify(draft.body));
+    const proposal = await coreRequest.post(group.base + '/events').set('Authorization', membershipToken)
+      .send({ streamIds: [appStream], type: 'oauth-app/tester-proposal', content: { testers: [member.username] } });
+    assert.strictEqual(proposal.status, 201, JSON.stringify(proposal.body));
+    // The draft alone changes nothing.
+    assert.strictEqual((await storage.getClient(platformDB, cid)).name, 'Team app');
+    for (const [verb, path, body] of [['post', '/oauth-apps', REG], ['get', '/oauth-apps', {}], ['post', '/oauth-apps/' + cid + '/submit', { draftEventId: draft.body.event.id }],
+      ['delete', '/oauth-apps/' + cid, {}], ['post', '/oauth-apps/' + cid + '/rotate-secret', {}], ['put', '/oauth-apps/' + cid + '/testers', { testers: [] }],
+      ['post', '/oauth-publisher/request', {}]]) {
+      const r = await coreRequest[verb](group.base + path).set('Authorization', membershipToken).send(body);
+      assert.strictEqual(r.status, 403, verb + ' ' + path + ' ' + JSON.stringify(r.body));
+    }
+    const sub = await coreRequest.post(group.base + '/oauth-apps/' + cid + '/submit').set('Authorization', pat).send({ draftEventId: draft.body.event.id });
+    assert.strictEqual(sub.status, 200, JSON.stringify(sub.body));
+    assert.strictEqual(sub.body.applied, true);
+    const row = await storage.getClient(platformDB, cid);
+    assert.strictEqual(row.name, 'Renamed by the team');
+    assert.match(row.pending.by, /^delegate:/);
+    // A tester proposal is never acted on by the server: the owner sets the list.
+    assert.strictEqual(row.testers, undefined);
+
+    const del = await coreRequest.delete(group.base + '/accesses/' + membership.id).set('Authorization', group.token);
+    assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+    const read = await coreRequest.get(group.base + '/events').set('Authorization', membershipToken).query({ streams: [appStream] });
+    assert.ok(read.status === 401 || read.status === 403, read.status + ' ' + JSON.stringify(read.body));
+  });
+});

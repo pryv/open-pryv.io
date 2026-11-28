@@ -88,18 +88,16 @@ describe('[ADSM] administration seams: inert until filled', function () {
     const { OBSERVABILITY_ROUTES } = require('api-server/src/routes/systemRoutes/observability.ts');
     const { DNS_ROUTES } = require('api-server/src/routes/systemRoutes/dns.ts');
     for (const list of [INVITATION_ROUTES, OBSERVABILITY_ROUTES, DNS_ROUTES]) assert.deepEqual([...list], []);
-    for (const area of ['adminOps', 'oauthApps']) {
+    for (const area of ['adminOps']) {
       const lists = require('audit/src/apiMethods/' + area + '.ts');
       assert.deepEqual([...lists.all, ...lists.notAudited, ...lists.withoutUser], [], area);
     }
     const registered = [];
     const recorder = { register: (id) => registered.push(id) };
     await require('api-server/src/methods/systemAdminOps.ts').default(recorder);
-    await require('api-server/src/methods/oauthApps.ts').default(recorder);
     const mounted = [];
     const express = { get: (p) => mounted.push(p), post: (p) => mounted.push(p), put: (p) => mounted.push(p), delete: (p) => mounted.push(p), use: (p) => mounted.push(p) };
     require('api-server/src/routes/system-admin-ops.ts').default(express, { systemAPI: { call () {} } });
-    require('api-server/src/routes/oauthApps.ts').default(express, { api: { call () {} } });
     assert.deepEqual(registered, []);
     assert.deepEqual(mounted, []);
   });
@@ -117,14 +115,15 @@ describe('[ADSM] administration seams: inert until filled', function () {
     assert.deepEqual(Object.keys(ctx).filter((k) => !known.includes(k)), []);
   });
 
-  it('[ADSM6] the public portal settings gain no field', async () => {
+  it('[ADSM6] the public portal settings gain the developer registration policy only', async () => {
     const { PORTAL_CONTRACT } = require('business/src/admin/portalDefaults.ts');
     const { developerView } = require('oauth2/src/developer/config.ts');
-    assert.deepEqual(developerView(config), {});
+    const developer = { registration: 'curated', whoMayRegister: 'validatedPublishers' };
+    assert.deepEqual(developerView(config), { developer });
     const res = await coreRequest.get('/system/portal/settings');
     assert.equal(res.status, 200, JSON.stringify(res.body));
     const { meta, ...body } = res.body;
     assert.ok(meta != null);
-    assert.deepEqual(body, { contract: PORTAL_CONTRACT, spaces: ['admin', 'developer'], modules: { disabled: [], order: [] } });
+    assert.deepEqual(body, { contract: PORTAL_CONTRACT, spaces: ['admin', 'developer'], modules: { disabled: [], order: [] }, developer });
   });
 });

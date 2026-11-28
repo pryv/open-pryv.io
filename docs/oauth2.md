@@ -1481,9 +1481,9 @@ any value other than the two below.
 - **`mode: delegated`**: Pryv accounts may also register registry clients
   (`origin: developer`, owned by the registering account), under the
   operator's policy below. The core refuses to boot with it when no OAuth
-  extension is installed (such clients are registry clients). The
-  registration by a developer comes with the developer API; no command of
-  this release creates a developer's client.
+  extension is installed (such clients are registry clients). Accounts
+  register their clients with the developer API (§ 3e); no command of the
+  CLI creates a developer's client.
 - **`whoMayRegister`** (`delegated` only): `validatedPublishers` (the default:
   only accounts whose publisher the operator validated) or `anyAccount` (the
   boot logs a warning). Set under `curated`, it is reported as not used.
@@ -1505,16 +1505,19 @@ vouches for it, and the consent screen shows it as a badge:
 | metadata-document client, otherwise (`mode: any`, or a host no longer listed) | `nonValidated` | Non-Validated |
 
 An app review (`bin/oauth-client.js validate`, § 3b) stores the digest of the
-reviewed fields with the review version (`validation.app.v`, 1 today; a
+reviewed fields with the review version (`validation.app.v`, 2 today; a
 review without one is version 1). Version 1 covers the vetted fields of § 3b
 (redirect URIs, keys, scope, audiences, grant types, roles, lifetimes), the
 display identity (`clientName`, `name`, `description`, `logoUri`,
 `clientUri`, `policyUri`, `tosUri`), and what else changes what the app does
 or who stands behind it: `allowInsecureRedirect`, `subjectType`,
 `maxEntries`, `dpopBoundAccessTokens`, `tokenResponseExtras`,
-`applicationType`, `kind`, `cmcOffers` and the owner. Not covered: the
-regions (where it is served), the status and its trail, the secrets (a
-rotation keeps the badge), contacts and `softwareId`. A row whose reviewed
+`applicationType`, `kind`, `cmcOffers` and the owner. Version 2 adds the
+regions (they decide which reviewers act on the client, § 3d: a client must
+not move to other reviewers without a review); a version 1 review keeps being
+compared without them. Not covered: the status and its trail, the secrets (a
+rotation keeps the badge), contacts, `softwareId`, the testers and a
+submission waiting for review (`pending`, § 3e). A row whose reviewed
 fields no longer match is not App Validated until reviewed again. A later
 release may cover more fields under a new version: a review is always
 compared with the list of its own version, so no reviewed app is downgraded
@@ -1536,8 +1539,10 @@ before, everything allowed):
     unauthorized_client`, same text; the refresh token is not consumed, so it
     works again if the level or the policy changes back). An `unvalidate`
     that drops a client into a refused level stops it at its next refresh.
-  - `testers`: only the client's own testers may consent: for now its owner
-    account; anyone else gets `403 access_denied`, `reason:
+  - `testers`: only the client's own testers may consent: its owner account
+    and the usernames its owner listed (`oauthApps.setTesters`, § 3e, kept
+    on the client row so the consent checks them on whatever core it runs);
+    anyone else gets `403 access_denied`, `reason:
     client-testers-only`. A client without an owner (an operator's or a
     metadata-document client) has no testers: nobody may consent to it.
     `check-config` and the boot warn when `appValidated` is `testers` or
@@ -2322,8 +2327,10 @@ statusLog, updatedAt }` (`status`: `none`, `pending`, `validated`,
 `suspended`; `displayName` and `regions` left out are kept, `null` removes
 them; the trail entry is `{ at, by, from, to, reason }`, the last 50). The
 badge of the publisher's apps follows on every core at its next consent offer
-or refresh (the row is read each time, nothing is cached). Until developer
-requests exist, a reviewer decides about a publisher directly.
+or refresh (the row is read each time, nothing is cached). An account asks
+for its validation with `oauthPublisher.request` (§ 3e): its row becomes
+`pending` and keeps the developer terms it accepted (`agreement`), which a
+decision keeps too.
 
 **Audit.** Every act is recorded in the core's platform trail (method id,
 who acted with the grant that gave the permission, `target` = `{ clientId }`
@@ -2335,6 +2342,152 @@ the client's owner (`oauth.client.reviewed`) or of the publisher
 there gives the act, the statuses and the reviewer's reason (write it for the
 developer to read), and names the actor `platform-administrator`, never the
 administrator's account. The reads are not recorded.
+
+## 3e. Applications registered by accounts (developer API)
+
+With `oauth.clientRegistration.mode: delegated`, a Pryv account registers its
+own OAuth applications: **registry** clients of origin `developer`, owned by
+the account (its publisher). An organisation uses a group account as the
+publisher; its delegates act for it and its team members draft (below).
+
+**Account API** (on the account's home core; the account's personal token or
+a delegate's token of the account only: an app token or a shared token, a
+group membership included, answers `403 forbidden`). Every method answers
+`451 unavailable-method` unless the mode in force is `delegated` (read at each
+call: a change of the setting applies at once).
+
+| Route | Method id | |
+|---|---|---|
+| `GET /<username>/oauth-apps` | `oauthApps.list` | the account's applications |
+| `POST /<username>/oauth-apps` | `oauthApps.create` | `201 { app, clientSecret? }` |
+| `GET /<username>/oauth-apps/<clientId>` | `oauthApps.get` | |
+| `DELETE /<username>/oauth-apps/<clientId>` | `oauthApps.delete` | |
+| `POST /<username>/oauth-apps/<clientId>/submit` `{ draftEventId, requestReview? }` | `oauthApps.submit` | `{ app, applied, pending }` |
+| `POST /<username>/oauth-apps/<clientId>/withdraw` | `oauthApps.withdraw` | `{ app, withdrawn }` |
+| `POST /<username>/oauth-apps/<clientId>/rotate-secret` `{ keepPreviousSeconds? }` | `oauthApps.rotateSecret` | `{ app, clientSecret }` |
+| `PUT /<username>/oauth-apps/<clientId>/testers` `{ testers: [username] }` | `oauthApps.setTesters` | `{ app }` |
+| `GET /<username>/oauth-publisher` | `oauthPublisher.get` | `{ publisher, terms, policy, limits }` |
+| `POST /<username>/oauth-publisher/request` `{ displayName?, termsVersion? }` | `oauthPublisher.request` | |
+
+The acts are recorded in the account's trail (a delegate's act names the
+delegate, from its token's delegation marker); the three reads are not.
+
+**The registration** an account sets: `name` (required), `description`,
+`logoUri`, `clientUri`, `policyUri`, `tosUri`, `contacts`, `softwareId`,
+`redirectUris`, `scope` (the maximum scope set, in the installed extension's
+grammar, checked at once), `allowedAudiences` (at least one), `grantTypes`
+(`authorization_code`, and `refresh_token`: both by default),
+`applicationType`, `subjectType`, `tokenEndpointAuthMethod` (`none` by
+default, `client_secret_basic`, `private_key_jwt` with `jwks` / `jwksUri` and
+`tokenEndpointAuthSigningAlgs`). Any other field is refused (`400
+invalid-registration`): the id (the server's, `dev-<random>`), the kind, the
+owner, the regions (copied at creation from the publisher row: a publisher
+without `regions` gives a client without, reviewed at scope `platform`), the
+status, the review, the testers and every exception the operator grants a
+curated client (features, introspection, token exchange, any audience,
+plain-http redirects, lifetimes, entry ceiling, token response extras, launch
+types). The row then goes through the rules of every client row.
+
+**`create`** writes the client at once, `active`, at the level its publisher
+gives (Non-Validated, or Publisher Validated once the publisher is
+validated), so it is usable under that level's policy (`levels`, § 2). It is
+refused: for a suspended publisher (`403 publisher-suspended`); unless
+`whoMayRegister` admits the account (`validatedPublishers`: `403
+publisher-not-validated` until a reviewer validates its publisher row); when
+the platform sets developer terms the publisher has not accepted in their
+current version (`403 developer-terms-not-accepted`, with the terms' `url`
+and `version`); past the limits (`oauth.clientRegistration.limits`:
+`appsPerAccount`, default 20, and `creationsPerDay`, default 5, a windowed
+counter per account: `429` with `Retry-After`, `data.id` `too-many-apps` or
+`too-many-creations`). A `client_secret_basic` client gets a secret,
+answered **once** in `clientSecret`: the platform store holds its bcrypt hash
+only, and no answer ever shows the hash. `rotateSecret` answers a new one the
+same way; `keepPreviousSeconds` (0 to 30 days, default 0) keeps the replaced
+one accepted meanwhile.
+
+**Drafts and the team.** The application's working records live in the
+publisher account, on the app's stream `:_cmc:apps:pryv-platform-portal:<clientId>`
+(the portal creates it with the publisher's or a delegate's token): drafts
+(type `oauth-app/draft`, content: a registration as above), tester proposals
+and review thread messages, as plain events written with the events API. For
+a group account, a team member holds a membership with `contribute` on that
+stream (the group membership rule: `read` or `contribute`, nothing higher)
+and writes drafts there; the member can call none of the methods above. A
+draft changes nothing by itself: the server reads a draft only when the owner
+or a delegate submits it. These streams are not hidden: an access of the
+publisher account holding `*` (or the stream) reads drafts and threads, as it
+reads the rest of the account. Nothing secret is written there.
+
+**`submit { draftEventId }`** reads that event on this core (it must be an
+`oauth-app/draft` event of the app's own stream, not trashed: else `404
+unknown-draft` or `400 invalid-draft`), validates it as a registration, then:
+
+- **App Validated client** (its review stands): nothing is applied; the row
+  gets `pending: { digest, submittedAt, by, eventId }`, the review digest of
+  the submitted registration, for a reviewer (a second submit replaces it).
+  A draft that leaves the review digest unchanged (only fields the review
+  does not cover, such as `contacts`) is applied at once without `pending`.
+  `requestReview: false` is refused here.
+- **Otherwise** (Non-Validated, Publisher Validated, a withdrawn review): the
+  draft is applied to the row at once, its status unchanged (no `review`
+  hold: the level's policy bounds what such a client does), and `pending` set
+  to the digest of the row as applied, as the request for an app review.
+  `requestReview: false` applies only. A client `suspended` or under
+  `review` is never changed by a submit: it only gets `pending`.
+- Never taken from a draft: the secret, the owner, the origin, the kind, the
+  regions; a draft may not switch to or from `client_secret_basic` (register
+  another application). Refused for a suspended publisher and without the
+  current developer terms.
+
+`pending` is outside the review digest and holds no draft content. **`withdraw`**
+clears it, nothing else (nothing is rolled back; to remove the application,
+`delete`). **`delete`** removes the row and writes the revoke tombstone (every
+code, refresh token and session of the client is void on every core), and
+releases its counted grants; its grants on accounts stay as dead accesses
+until the operator purges them (`purge-grants`, § 3b).
+
+**Testers.** `setTesters` replaces the whole list: at most 50 usernames, each
+an account of the platform (`400 unknown-testers` names the others),
+duplicates and the owner's own name dropped (the owner is always a tester).
+The list is on the client row (outside the review digest), so a consent on
+any core under a level whose policy is `testers` admits the owner and the
+listed usernames. Tester proposals written by team members are never acted on
+by the server. When an account is deleted, its username is removed from every
+list on its home core's deletion; **a renamed account loses its place** (the
+list holds the old name; set it again), and the old name, if another account
+takes it, would be listed until the owner updates the list.
+
+**Publisher.** `oauthPublisher.get` answers the account's publisher row
+(`status`, `displayName`, `regions`, `agreement`, the decisions without the
+reviewers' ids), the developer terms in force (`oauth.developerTerms`), the
+policy and the limits. `oauthPublisher.request` asks for a validation: the
+row becomes `pending` (absent, `none` or `pending`) or stays `validated`; while
+not validated it may set the `displayName` asked for (a validated
+publisher's name is the reviewers', `400 publisher-name-locked`); with
+developer terms set, `termsVersion` must be their current version (`400
+developer-terms-version-mismatch`) and the row records `agreement: { version,
+acceptedAt }`, also written as an event `oauth-publisher/agreement` in the
+account (stream `:_cmc:apps:pryv-platform-portal`). A new version of the terms
+is accepted again before the next `create` or `submit`. Refused for a
+suspended publisher.
+
+**A suspended publisher** (a reviewer's decision, § 3d) can no longer create,
+submit, set testers nor request; it can list, read, withdraw, rotate a secret
+and delete. Nothing is suspended nor purged automatically: its clients
+without a standing app review read Non-Validated at the next offer on every
+core (their level's policy applies, refresh included when it is `refuse`); a
+client whose app review stands stays App Validated (a reviewer suspends it,
+§ 3d). Back to `validated`, everything resumes.
+
+**An account deleted** (on its home core): each client it owns is suspended,
+its grants on that core purged, then removed with the revoke tombstone; its
+publisher row is removed; its username leaves every tester list.
+
+**Settings** (platform-wide, YAML): `oauth.developerTerms: { url, version }`
+(`url` https, `version` 1 to 64 characters; both or neither) and
+`oauth.clientRegistration.limits`. The public portal settings
+(`GET /system/portal/settings`) answer `developer: { registration, whoMayRegister }`
+so the developer space knows the policy without a session.
 
 ---
 

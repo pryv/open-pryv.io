@@ -253,11 +253,32 @@ export interface OAuthClient {
    * operator's client is App Validated by rule).
    */
   validation?: { app?: { v?: number; at: number; by: string; digest: string } };
+  /**
+   * A developer's client: a submission waiting for a reviewer (an app review
+   * request). `digest` is the review digest of the registration submitted,
+   * `eventId` the draft event it was read from (in the owner's account, on its
+   * home core), `by` who submitted it. No draft content is stored here.
+   */
+  pending?: ClientPending;
+  /**
+   * A developer's client: the usernames of its testers (the owner is always
+   * one and is not listed), read at consent when its level's policy is
+   * `testers`. Not part of the review digest.
+   */
+  testers?: string[];
   /** The client's id on the wire (a metadata-document client). */
   metadataUrl?: string;
   /** The document's cache state (a metadata-document client), ms since epoch. */
   metadata?: ClientMetadataState;
   updatedAt: number;
+}
+
+/** A submission of a developer's client waiting for a reviewer (`OAuthClient.pending`). */
+export interface ClientPending {
+  digest: string;
+  submittedAt: number;
+  by: string;
+  eventId: string;
 }
 
 /** The cache state of a metadata-document client row. */

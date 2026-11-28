@@ -126,7 +126,7 @@ function developerClient (extra = {}) {
 }
 
 function reviewed (row) {
-  return { ...row, validation: { app: { v: 1, at: 1700000000000, by: 'operator', digest: cv.validationDigest(row) } } };
+  return { ...row, validation: { app: { v: cv.VALIDATION_DIGEST_VERSION, at: 1700000000000, by: 'operator', digest: cv.validationDigest(row) } } };
 }
 
 const DELEGATED = { 'oauth:clientRegistration': { mode: 'delegated' } };
@@ -310,8 +310,14 @@ describe('[OCVL] OAuth2 client registration modes and validation levels', () => 
         { tokenResponseExtras: { x: 1 } }, { applicationType: 'native' }, { owner: { userId: OTHER } }]) {
         assert.equal(cv.clientValidationLevel({ ...row, ...change }, null, null).level, 'nonValidated', JSON.stringify(change));
       }
-      // Outside the review: where it is served, its version, its trail.
-      assert.equal(cv.clientValidationLevel({ ...row, regions: ['eu'], updatedAt: 99, statusLog: [], contacts: ['a@b.example'] }, null, null).level, 'appValidated');
+      // Outside the review: its version, its trail, its contacts, its testers, a submission waiting.
+      assert.equal(cv.clientValidationLevel({
+        ...row, updatedAt: 99, statusLog: [], contacts: ['a@b.example'], testers: ['tess'], pending: { digest: 'a'.repeat(43), submittedAt: 1, by: 'x', eventId: 'e' }
+      }, null, null).level, 'appValidated');
+      // Version 2 covers the regions (who reviews it); a version 1 review does not.
+      assert.equal(cv.clientValidationLevel({ ...row, regions: ['eu'] }, null, null).level, 'nonValidated');
+      const v1 = { ...row, validation: { app: { ...row.validation.app, v: 1, digest: cv.validationDigest(row, 1) } } };
+      assert.equal(cv.clientValidationLevel({ ...v1, regions: ['eu'] }, null, null).level, 'appValidated');
       // An empty list is the same as none (a row written before a list field existed).
       assert.equal(cv.validationDigest({ ...developerClient(), launchTypes: [] }), cv.validationDigest(developerClient()));
       for (const f of ['redirectUris', 'scope', 'jwks', 'clientName', 'name', 'logoUri', 'policyUri', 'tosUri', 'maxEntries', 'subjectType', 'owner']) {
@@ -322,7 +328,8 @@ describe('[OCVL] OAuth2 client registration modes and validation levels', () => 
       assert.equal(cv.reviewStands({ ...row, validation: { app: unversioned } }), true);
       assert.equal(cv.reviewStands({ ...row, validation: { app: { ...row.validation.app, v: 99 } } }), false);
       assert.equal(cv.validationDigest(row, 99), null);
-      assert.equal(cv.VALIDATION_DIGEST_VERSION, 1);
+      assert.equal(cv.VALIDATION_DIGEST_VERSION, 2);
+      assert.ok(cv.VALIDATION_DIGEST_FIELDS.includes('regions'));
     });
 
     it('[OCVL7] the publisher row is read from the platform store; absent or unreadable reads as not validated', async () => {
@@ -681,7 +688,7 @@ describe('[OCVL] OAuth2 client registration modes and validation levels', () => 
       const row = await getClient(platform, 'dev-app');
       assert.equal(row.validation.app.by, 'cli:' + (process.env.USER ?? 'operator'));
       assert.equal(row.validation.app.by, row.statusLog.at(-1).by);
-      assert.equal(row.validation.app.v, 1);
+      assert.equal(row.validation.app.v, cv.VALIDATION_DIGEST_VERSION);
       assert.equal(row.validation.app.digest, cv.validationDigest(row));
       assert.equal(row.statusLog.at(-1).reason, 'validate');
       const shown = await run((p, a) => cli.runShow(p, a, getClient, () => ''), platform, ['show', 'dev-app']);

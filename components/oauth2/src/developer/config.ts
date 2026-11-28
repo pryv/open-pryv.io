@@ -12,24 +12,124 @@
  *   oauth.developerTerms             PLATFORM-WIDE  { url, version } of the terms a developer accepts (null: none)
  *   oauth.clientRegistration.limits  PLATFORM-WIDE  { appsPerAccount, creationsPerDay }
  *
- * Read by the boot validation (config/plugins/config-validation.js),
- * `bin/check-config.js` and the public portal settings
- * (`GET /system/portal/settings`).
- *
- * Nothing is checked nor published in this release: the validator reports
- * no problem and the portal settings gain no field.
+ * Read at use (never cached at boot): by the developer API, the boot
+ * validation (config/plugins/config-validation.js), `bin/check-config.js`
+ * and the public portal settings (`GET /system/portal/settings`).
  */
+
+import { clientRegistrationSettings, termsVersionProblem } from '../clientValidation.ts';
+import type { RegistrationMode, WhoMayRegister } from '../clientValidation.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
 
 export type DeveloperConfigReport = { problems: Array<{ message: string; path: string[] }>; warnings: string[] };
 
-/** Problems (the boot refuses them) and warnings of the developer space settings. */
-export function describeDeveloperConfig (_config: ConfigReader): DeveloperConfigReport {
-  return { problems: [], warnings: [] };
+/** The terms a developer accepts, or null when the platform sets none. */
+export type DeveloperTerms = { url: string; version: string };
+
+/** What one account may register (`oauth.clientRegistration.limits`). */
+export type DeveloperLimits = { appsPerAccount: number; creationsPerDay: number };
+
+export const DEFAULT_LIMITS: Readonly<DeveloperLimits> = Object.freeze({ appsPerAccount: 20, creationsPerDay: 5 });
+/** Upper bound of each limit. */
+export const MAX_LIMIT = 1000;
+const MAX_TERMS_URL = 2048;
+
+function isPlainObject (v: unknown): v is Record<string, unknown> {
+  return v != null && typeof v === 'object' && !Array.isArray(v);
 }
 
-/** Fields the developer space adds to the public portal settings (none in this release). */
-export function developerView (_config: ConfigReader): Record<string, unknown> {
-  return {};
+function termsUrlProblem (url: unknown): string | null {
+  if (typeof url !== 'string' || url.length === 0 || url.length > MAX_TERMS_URL) return `must be an https URL of at most ${MAX_TERMS_URL} characters`;
+  let u: URL;
+  try { u = new URL(url); } catch { return 'is not a valid URL'; }
+  if (u.protocol !== 'https:') return 'must be an https URL';
+  if (u.username !== '' || u.password !== '') return 'must carry no user information';
+  return null;
+}
+
+function limitProblem (v: unknown): string | null {
+  return Number.isInteger(v) && (v as number) >= 1 && (v as number) <= MAX_LIMIT ? null : `must be an integer from 1 to ${MAX_LIMIT}`;
+}
+
+/** Problems (the boot refuses them) and warnings of the developer space settings. */
+export function describeDeveloperConfig (config: ConfigReader): DeveloperConfigReport {
+  const problems: DeveloperConfigReport['problems'] = [];
+  const warnings: string[] = [];
+  const terms = config.get('oauth:developerTerms');
+  if (terms != null) {
+    if (!isPlainObject(terms)) {
+      problems.push({ message: 'oauth.developerTerms must be an object { url, version } (or null)', path: ['oauth', 'developerTerms'] });
+    } else {
+      for (const k of Object.keys(terms)) {
+        if (k !== 'url' && k !== 'version') problems.push({ message: `oauth.developerTerms.${k} is not a setting (known: url, version)`, path: ['oauth', 'developerTerms', k] });
+      }
+      const url = terms.url ?? null;
+      const version = terms.version ?? null;
+      if ((url == null) !== (version == null)) {
+        problems.push({ message: 'oauth.developerTerms: url and version go together (both set, or both null)', path: ['oauth', 'developerTerms'] });
+      } else if (url != null) {
+        const up = termsUrlProblem(url);
+        if (up != null) problems.push({ message: 'oauth.developerTerms.url ' + up, path: ['oauth', 'developerTerms', 'url'] });
+        const vp = termsVersionProblem(version);
+        if (vp != null) problems.push({ message: 'oauth.developerTerms.version ' + vp, path: ['oauth', 'developerTerms', 'version'] });
+      }
+    }
+  }
+  const limits = config.get('oauth:clientRegistration:limits');
+  if (limits != null) {
+    if (!isPlainObject(limits)) {
+      problems.push({ message: 'oauth.clientRegistration.limits must be an object { appsPerAccount, creationsPerDay }', path: ['oauth', 'clientRegistration', 'limits'] });
+    } else {
+      for (const k of Object.keys(limits)) {
+        if (k !== 'appsPerAccount' && k !== 'creationsPerDay') {
+          problems.push({ message: `oauth.clientRegistration.limits.${k} is not a setting (known: appsPerAccount, creationsPerDay)`, path: ['oauth', 'clientRegistration', 'limits', k] });
+          continue;
+        }
+        const p = limitProblem(limits[k]);
+        if (p != null) problems.push({ message: `oauth.clientRegistration.limits.${k} ` + p, path: ['oauth', 'clientRegistration', 'limits', k] });
+      }
+    }
+  }
+  if (clientRegistrationSettings(config).mode === 'delegated' && developerTerms(config) == null && problems.length === 0) {
+    warnings.push("'oauth.developerTerms' is not set while oauth.clientRegistration.mode is delegated: developers register " +
+      'applications without accepting any terms of this platform.');
+  }
+  return { problems, warnings };
+}
+
+/** The terms in force, or null (none set, or set with a problem: the boot refuses those). */
+export function developerTerms (config: ConfigReader): DeveloperTerms | null {
+  const terms = config.get('oauth:developerTerms');
+  if (!isPlainObject(terms) || terms.url == null || terms.version == null) return null;
+  if (termsUrlProblem(terms.url) != null || termsVersionProblem(terms.version) != null) return null;
+  return { url: terms.url as string, version: terms.version as string };
+}
+
+/** The limits in force (a missing or invalid one: its default). */
+export function developerLimits (config: ConfigReader): DeveloperLimits {
+  const raw = config.get('oauth:clientRegistration:limits');
+  const l = isPlainObject(raw) ? raw : {};
+  return {
+    appsPerAccount: limitProblem(l.appsPerAccount) == null ? l.appsPerAccount as number : DEFAULT_LIMITS.appsPerAccount,
+    creationsPerDay: limitProblem(l.creationsPerDay) == null ? l.creationsPerDay as number : DEFAULT_LIMITS.creationsPerDay,
+  };
+}
+
+/** The registration policy as the developer space shows it. */
+export type DeveloperPolicy = { registration: RegistrationMode; whoMayRegister: WhoMayRegister };
+
+/** The registration policy in force (read at use: follows a change of the settings at once). */
+export function developerPolicy (config: ConfigReader): DeveloperPolicy {
+  const s = clientRegistrationSettings(config);
+  return { registration: s.mode, whoMayRegister: s.whoMayRegister };
+}
+
+/**
+ * Fields the developer space adds to the public portal settings: the
+ * registration policy, non-secret, so the developer modules know whether the
+ * developer API is available without an administrator session.
+ */
+export function developerView (config: ConfigReader): { developer: DeveloperPolicy } {
+  return { developer: developerPolicy(config) };
 }

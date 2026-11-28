@@ -92,7 +92,7 @@ describe('[OCRV] OAuth2 review acts and publisher decisions', () => {
     await assert.rejects(review.approveClient(platform, 'dev-app', { digest, by: 'u1', allow: () => false }), (e) => e.code === 'unknown-client', 'out of reach reads as missing');
     const out = await review.approveClient(platform, 'dev-app', { digest, by: 'u1', note: 'checked the policy page' });
     assert.equal(out.changed, true);
-    assert.deepEqual([out.client.validation.app.by, out.client.validation.app.digest, out.client.validation.app.v], ['u1', digest, 1]);
+    assert.deepEqual([out.client.validation.app.by, out.client.validation.app.digest, out.client.validation.app.v], ['u1', digest, cv.VALIDATION_DIGEST_VERSION]);
     assert.deepEqual(out.client.statusLog.map((e) => [e.from, e.to, e.reason, e.by, e.note]), [['active', 'active', 'validate', 'u1', 'checked the policy page']]);
     assert.equal(cv.reviewStands(await getClient(platform, 'dev-app')), true);
     // Withdrawn, then unchanged when there is nothing to withdraw.

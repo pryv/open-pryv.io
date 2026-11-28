@@ -314,21 +314,28 @@ export const DISPLAY_IDENTITY_FIELDS = ['clientName', 'name', 'description', 'lo
  * what else changes what the app does or who stands behind it: plain-http
  * redirects, the subject type, the entry ceiling, DPoP binding, the token
  * response extras, the application type, the kind, the consent offers and the
- * owning account. Left out on purpose: `regions` (where it is served, not
- * what it does), `status` / `statusLog` (the operator's own trail),
- * `updatedAt` / `registeredAt` / `registeredBy`, the secrets (a rotation must
- * not drop the badge), `contacts`, `softwareId` and the metadata cache state.
+ * owning account. Left out on purpose: `status` / `statusLog` (the
+ * operator's own trail), `updatedAt` / `registeredAt` / `registeredBy`, the
+ * secrets (a rotation must not drop the badge), `contacts`, `softwareId`, the
+ * metadata cache state, a submission waiting for review (`pending`) and the
+ * testers. Version 1 also left out `regions`.
+ *
+ * Version 2: version 1 and `regions` (the regions decide which reviewers act
+ * on the client: a developer must not move its client to other reviewers
+ * without a review).
  */
+const DIGEST_FIELDS_V1: readonly string[] = Object.freeze([
+  ...VETTED_FIELDS, ...DISPLAY_IDENTITY_FIELDS,
+  'allowInsecureRedirect', 'subjectType', 'maxEntries', 'dpopBoundAccessTokens', 'tokenResponseExtras', 'applicationType',
+  'kind', 'cmcOffers', 'owner',
+]);
 const DIGEST_FIELD_LISTS: Readonly<Record<number, readonly string[]>> = Object.freeze({
-  1: Object.freeze([
-    ...VETTED_FIELDS, ...DISPLAY_IDENTITY_FIELDS,
-    'allowInsecureRedirect', 'subjectType', 'maxEntries', 'dpopBoundAccessTokens', 'tokenResponseExtras', 'applicationType',
-    'kind', 'cmcOffers', 'owner',
-  ]),
+  1: DIGEST_FIELDS_V1,
+  2: Object.freeze([...DIGEST_FIELDS_V1, 'regions']),
 });
 
 /** The review version `validate` writes. */
-export const VALIDATION_DIGEST_VERSION = 1;
+export const VALIDATION_DIGEST_VERSION = 2;
 
 /** The fields the current review version covers. */
 export const VALIDATION_DIGEST_FIELDS: readonly string[] = DIGEST_FIELD_LISTS[VALIDATION_DIGEST_VERSION];
@@ -373,7 +380,27 @@ export type PublisherLogEntry = { at: number; by: string; from: PublisherStatus 
  * shown once validated, the regions whose reviewers decide about it (absent:
  * a reviewer at scope `platform`), and the trail of decisions (last 50).
  */
-export type PublisherRecord = PublisherRow & { regions?: string[]; statusLog?: PublisherLogEntry[]; updatedAt?: number };
+export type PublisherRecord = PublisherRow & { regions?: string[]; statusLog?: PublisherLogEntry[]; updatedAt?: number; agreement?: PublisherAgreement };
+
+/**
+ * The developer terms the publisher accepted (`oauth.developerTerms`): their
+ * version and when (ms since epoch). A new version of the terms is accepted
+ * again before the next registration or submission.
+ */
+export type PublisherAgreement = { version: string; acceptedAt: number };
+
+const MAX_TERMS_VERSION = 64;
+
+/** Why a developer terms version is refused, or null: 1 to 64 printable characters. */
+export function termsVersionProblem (v: unknown): string | null {
+  if (typeof v !== 'string') return `must be a text of 1 to ${MAX_TERMS_VERSION} characters`;
+  return localizedTextProblem(v, MAX_TERMS_VERSION, false);
+}
+
+function parseAgreement (v: unknown): PublisherAgreement | null {
+  if (!isPlainObject(v) || termsVersionProblem(v.version) != null || !Number.isFinite(v.acceptedAt)) return null;
+  return { version: v.version as string, acceptedAt: v.acceptedAt as number };
+}
 
 function displayNameProblem (v: unknown): string | null {
   if (typeof v !== 'string') return 'must be a string';
@@ -401,7 +428,8 @@ export function reviewReasonProblem (reason: unknown): string | null {
   return localizedTextProblem(reason, MAX_REASON_LENGTH, false);
 }
 
-function parsePublisher (raw: string | null): PublisherRecord | null {
+/** A stored publisher row as read (null: absent or unreadable; fields breaking the rules dropped). */
+export function parsePublisher (raw: string | null): PublisherRecord | null {
   if (raw == null) return null;
   let v: unknown;
   try { v = JSON.parse(raw); } catch { return null; }
@@ -412,6 +440,7 @@ function parsePublisher (raw: string | null): PublisherRecord | null {
     ...(v.regions != null && publisherRegionsProblem(v.regions) == null ? { regions: v.regions as string[] } : {}),
     ...(Array.isArray(v.statusLog) ? { statusLog: v.statusLog.filter(isPlainObject) as PublisherLogEntry[] } : {}),
     ...(Number.isFinite(v.updatedAt) ? { updatedAt: v.updatedAt as number } : {}),
+    ...(parseAgreement(v.agreement) != null ? { agreement: parseAgreement(v.agreement) as PublisherAgreement } : {}),
   };
 }
 
@@ -446,6 +475,8 @@ export type PublisherDecision = {
   status: string;
   displayName?: string | null;
   regions?: string[] | null;
+  /** The developer terms accepted (the publisher's own request); left out: kept. */
+  agreement?: PublisherAgreement | null;
   reason: string;
   by: string;
   allow?: (row: PublisherRecord | null) => boolean;
@@ -488,6 +519,8 @@ Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean
     if (displayName != null) next.displayName = displayName;
     const regions = decision.regions === undefined ? before?.regions : decision.regions;
     if (regions != null) next.regions = regions;
+    const agreement = decision.agreement === undefined ? before?.agreement : decision.agreement;
+    if (agreement != null) next.agreement = agreement;
     const entry: PublisherLogEntry = { at: now, by: decision.by, from: before?.status ?? 'absent', to: next.status, reason: decision.reason };
     next.statusLog = [...(before?.statusLog ?? []), entry].slice(-MAX_STATUS_LOG);
     next.updatedAt = now;
@@ -627,12 +660,14 @@ Promise<{ validation: ClientValidation; policy: LevelPolicy; refused: PolicyRefu
  * The refusal of a consent by the account rule of the client's level
  * (`testers`), or null. The `maxGrants` cap is `reserveLevelGrant`.
  */
-export function testersRefusal (client: OAuthClient, policy: LevelPolicy, userId: string): PolicyRefusal | null {
+export function testersRefusal (client: OAuthClient, policy: LevelPolicy, userId: string, username?: string): PolicyRefusal | null {
   if (policy.consent !== 'testers') return null;
-  // Testers: the owning account (the app team's tester list comes with the
-  // developer space).
+  // Testers: the owning account, and the usernames its owner listed on the
+  // row (`oauthApps.setTesters`), read here on whatever core the consent runs.
   const owner = client.origin === 'developer' ? client.owner?.userId : undefined;
   if (owner === userId) return null;
+  if (client.origin === 'developer' && typeof username === 'string' && Array.isArray(client.testers) &&
+      client.testers.includes(username)) return null;
   return { status: 403, error: 'access_denied', description: NOT_VALIDATED + ': only its testers may use it', reason: 'client-testers-only' };
 }
 

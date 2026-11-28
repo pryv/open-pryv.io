@@ -14,10 +14,11 @@
  * truth for /oauth2/authorize validation on ANY core (the multi-core
  * discovery-before-session-creation invariant).
  *
- * Write side (called only from the operator CLI, `bin/oauth-client.js`;
- * the HTTP `POST /oauth2/register` endpoint is intentionally deferred)
- * writes the PlatformDB row only: this module validates it and forwards
- * it to storage. No App-account stream is written.
+ * Write side (the operator CLI, `bin/oauth-client.js`, and, for the clients
+ * accounts register in mode `delegated`, the developer API in `developer/`;
+ * there is no anonymous `POST /oauth2/register`) writes the PlatformDB row
+ * only: this module validates it and forwards it to storage. No App-account
+ * stream is written.
  *
  * Operator policy: `oauth.clientRegistration` (`curated` or `delegated`,
  * see clientValidation.ts); anonymous registration is never offered.
@@ -224,6 +225,35 @@ function validateOriginAndOwner (client: OAuthClient): void {
       throw new Error('validation.app must be { v, at, by, digest }');
     }
   }
+  if (client.pending != null) {
+    if (origin !== 'developer') throw new Error('pending: only on a developer\'s client (origin developer)');
+    const p = client.pending as unknown;
+    if (!isPlainRecord(p) || Object.keys(p).some((k) => !['digest', 'submittedAt', 'by', 'eventId'].includes(k)) ||
+        typeof p.digest !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(p.digest) || !Number.isFinite(p.submittedAt) ||
+        typeof p.by !== 'string' || p.by.length === 0 || p.by.length > 128 ||
+        typeof p.eventId !== 'string' || p.eventId.length === 0 || p.eventId.length > 128) {
+      throw new Error('pending must be { digest, submittedAt, by, eventId }');
+    }
+  }
+  if (client.testers != null) {
+    if (origin !== 'developer') throw new Error('testers: only on a developer\'s client (origin developer)');
+    const problem = testersProblem(client.testers);
+    if (problem != null) throw new Error('testers ' + problem);
+  }
+}
+
+/** How many testers a developer's client may list (its owner not counted). */
+export const MAX_TESTERS = 50;
+const TESTER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,99}$/;
+
+/** Why a tester list is refused, or null: at most 50 distinct usernames. */
+export function testersProblem (testers: unknown): string | null {
+  if (!Array.isArray(testers) || testers.length > MAX_TESTERS ||
+      testers.some((t) => typeof t !== 'string' || !TESTER_NAME_RE.test(t))) {
+    return `must be a list of at most ${MAX_TESTERS} usernames`;
+  }
+  if (new Set(testers).size !== testers.length) return 'lists a username twice';
+  return null;
 }
 
 function isPlainRecord (v: unknown): v is Record<string, unknown> {
