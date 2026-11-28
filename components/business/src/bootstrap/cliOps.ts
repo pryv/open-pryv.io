@@ -424,7 +424,14 @@ interface PromoteCoreOpts {
   force?: boolean;
   /** The target's applied Raft index, read ON the target (`applied-index`). */
   targetAppliedIndex?: number | null;
+  /** `Authorization` header for the leader's HTTP API (`storages.engines.rqlite.auth`); null: none. */
+  authHeader?: string | null;
   fetchImpl?: typeof fetch;
+}
+
+/** Request headers carrying `authHeader` when set. */
+function rqliteHeaders (authHeader: string | null | undefined, extra: Record<string, string> = {}): Record<string, string> {
+  return authHeader != null ? { ...extra, authorization: authHeader } : extra;
 }
 
 /**
@@ -450,14 +457,19 @@ interface PromoteCoreOpts {
  * @param opts.coreId               - id of the non-voter to promote
  * @param [opts.force]              - override the reachability/lag/2-voter guards
  * @param [opts.targetAppliedIndex] - the target's applied index (read on the target)
+ * @param [opts.authHeader]         - credentials for the leader's HTTP API, when it requires them
  * @param [opts.fetchImpl]          - injectable fetch (tests)
  */
 async function promoteCore (opts: PromoteCoreOpts) {
   requireOpts(opts, ['rqliteBaseUrl', 'coreId']);
-  const { rqliteBaseUrl, coreId, force = false, targetAppliedIndex = null, fetchImpl = fetch } = opts;
+  const { rqliteBaseUrl, coreId, force = false, targetAppliedIndex = null, authHeader = null, fetchImpl = fetch } = opts;
   const base = rqliteBaseUrl.replace(/\/$/, '');
 
-  const res = await fetchImpl(`${base}/nodes?nonvoters`);
+  const res = await fetchImpl(`${base}/nodes?nonvoters`, { headers: rqliteHeaders(authHeader) });
+  if (res.status === 401) {
+    throw new Error(`cannot read cluster nodes from ${base}: HTTP 401, the rqlite HTTP API refused the credentials ` +
+      `(${authHeader != null ? 'check' : 'set'} storages.engines.rqlite.auth on this core)`);
+  }
   if (!res.ok) throw new Error(`cannot read cluster nodes from ${base}: HTTP ${res.status}`);
   const nodes = await res.json() as Record<string, NodeInfo>;
 
@@ -484,7 +496,7 @@ async function promoteCore (opts: PromoteCoreOpts) {
     if (!Number.isInteger(targetAppliedIndex) || targetAppliedIndex < 0) {
       throw new Error(`target applied index must be a non-negative integer (got ${JSON.stringify(targetAppliedIndex)})`);
     }
-    const lApplied = await readAppliedIndex(base, fetchImpl);
+    const lApplied = await readAppliedIndex(base, fetchImpl, authHeader);
     if (lApplied != null) lag = lApplied - targetAppliedIndex;
   }
   if (lag == null && !force) {
@@ -497,7 +509,7 @@ async function promoteCore (opts: PromoteCoreOpts) {
 
   const del = await fetchImpl(`${base}/remove`, {
     method: 'DELETE',
-    headers: { 'content-type': 'application/json' },
+    headers: rqliteHeaders(authHeader, { 'content-type': 'application/json' }),
     body: JSON.stringify({ id: coreId })
   });
   if (!del.ok) throw new Error(`leader /remove failed for "${coreId}": HTTP ${del.status}`);
@@ -507,10 +519,13 @@ async function promoteCore (opts: PromoteCoreOpts) {
 
 interface RaftStatus { store?: { raft?: { applied_index?: number } } }
 
-/** Applied Raft index of the rqlite answering at `base` (`/status`), or null. */
-async function readAppliedIndex (base: string, fetchImpl: typeof fetch = fetch): Promise<number | null> {
+/**
+ * Applied Raft index of the rqlite answering at `base` (`/status`), or null.
+ * `authHeader`: credentials for its HTTP API, when it requires them.
+ */
+async function readAppliedIndex (base: string, fetchImpl: typeof fetch = fetch, authHeader: string | null = null): Promise<number | null> {
   try {
-    const res = await fetchImpl(`${base.replace(/\/$/, '')}/status`);
+    const res = await fetchImpl(`${base.replace(/\/$/, '')}/status`, { headers: rqliteHeaders(authHeader) });
     if (!res.ok) return null;
     const applied = ((await res.json()) as RaftStatus)?.store?.raft?.applied_index;
     return Number.isFinite(applied) ? applied as number : null;
