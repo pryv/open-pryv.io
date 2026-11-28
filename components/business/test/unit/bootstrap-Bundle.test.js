@@ -195,7 +195,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       const input = validInput();
       input.platformSecrets.platform = { piiHmacKey: 'cGVwcGVy' };
       const b = Bundle.assemble(input);
-      assert.equal(b.version, 3);
+      assert.equal(b.version, Bundle.BUNDLE_VERSION);
       assert.equal(Bundle.validate(b), b);
       assert.equal(b.platformSecrets.platform.piiHmacKey, 'cGVwcGVy');
     });
@@ -254,6 +254,69 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       const b = Bundle.assemble(validInput());
       delete b.rqlite.raftPort;
       assert.throws(() => Bundle.validate(b), /raftPort/);
+    });
+  });
+
+  describe('[BV4] version 4: cluster credentials', () => {
+    const PEER = { peerKey: 'a-core-to-core-key-0123456789abcdef', peerAuth: 'signed-only' };
+    const RQLITE_AUTH = { username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: true };
+
+    it('[BV41] carries platformSecrets.cluster and platformSecrets.rqlite.auth when given, and validates', () => {
+      const input = validInput();
+      input.platformSecrets.cluster = PEER;
+      input.platformSecrets.rqlite = { auth: RQLITE_AUTH };
+      const b = Bundle.assemble(input);
+      assert.equal(b.version, 4);
+      assert.deepEqual(b.platformSecrets.cluster, PEER);
+      assert.deepEqual(b.platformSecrets.rqlite, { auth: RQLITE_AUTH });
+      assert.equal(Bundle.validate(b), b);
+      // enforce: false (the first rollout phase of the issuing core) is carried as is
+      input.platformSecrets.rqlite = { auth: { ...RQLITE_AUTH, enforce: false } };
+      assert.equal(Bundle.assemble(input).platformSecrets.rqlite.auth.enforce, false);
+      // a key without a mode carries the default mode
+      input.platformSecrets.cluster = { peerKey: PEER.peerKey };
+      assert.equal(Bundle.assemble(input).platformSecrets.cluster.peerAuth, 'adminKey');
+    });
+
+    it('[BV42] omits both fields when the issuing core has neither; a v3 bundle still validates', () => {
+      const input = validInput();
+      input.platformSecrets.cluster = null;
+      input.platformSecrets.rqlite = null;
+      const b = Bundle.assemble(input);
+      assert.equal(b.version, 4);
+      assert.equal('cluster' in b.platformSecrets, false);
+      assert.equal('rqlite' in b.platformSecrets, false);
+      assert.equal(Bundle.validate(b), b);
+      const v3 = Bundle.assemble(validInput());
+      v3.version = 3;
+      v3.platformSecrets.platform = { piiHmacKey: 'cGVwcGVy' };
+      assert.equal(Bundle.validate(v3), v3);
+    });
+
+    it('[BV43] refuses malformed optional fields', () => {
+      const withField = (field, value) => {
+        const b = Bundle.assemble(validInput());
+        b.platformSecrets[field] = value;
+        return b;
+      };
+      const cases = [
+        ['cluster', 'a-string', /platformSecrets\.cluster must be an object/],
+        ['cluster', [], /platformSecrets\.cluster must be an object/],
+        ['cluster', { peerAuth: 'signed' }, /cluster\.peerKey must be a non-empty string/],
+        ['cluster', { peerKey: '', peerAuth: 'signed' }, /cluster\.peerKey must be a non-empty string/],
+        ['cluster', { peerKey: PEER.peerKey }, /cluster\.peerAuth must be one of/],
+        ['cluster', { peerKey: PEER.peerKey, peerAuth: 'none' }, /cluster\.peerAuth must be one of/],
+        ['rqlite', 'a-string', /platformSecrets\.rqlite must be an object/],
+        ['rqlite', {}, /platformSecrets\.rqlite\.auth must be an object/],
+        ['rqlite', { auth: { ...RQLITE_AUTH, username: 'a:b' } }, /auth\.username must match/],
+        ['rqlite', { auth: { ...RQLITE_AUTH, username: undefined } }, /auth\.username must match/],
+        ['rqlite', { auth: { ...RQLITE_AUTH, password: '' } }, /auth\.password must be a non-empty string/],
+        ['rqlite', { auth: { ...RQLITE_AUTH, password: 42 } }, /auth\.password must be a non-empty string/],
+        ['rqlite', { auth: { ...RQLITE_AUTH, enforce: 'true' } }, /auth\.enforce must be a boolean/]
+      ];
+      for (const [field, value, expected] of cases) {
+        assert.throws(() => Bundle.validate(withField(field, value)), expected, JSON.stringify(value));
+      }
     });
   });
 });

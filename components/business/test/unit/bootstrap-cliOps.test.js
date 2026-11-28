@@ -157,6 +157,26 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(active[0].coreId, 'core-b');
     });
 
+    it('[BV41] puts the issuing core\'s core-to-core key and rqlite credentials in the bundle; none when it has none', async () => {
+      const peer = { peerKey: 'a-core-to-core-key-0123456789abcdef', peerAuth: 'signed' };
+      const rqliteAuth = { username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: false };
+      const opts = optsIn(tmp, makeFakeDB(), {});
+      opts.secrets = Object.assign({}, opts.secrets, { peer, rqliteAuth });
+      const result = await cliOps.newCore(opts);
+      const decoded = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts.outPath, 'utf8'), result.passphrase));
+      assert.equal(decoded.version, 4);
+      assert.deepEqual(decoded.platformSecrets.cluster, peer);
+      assert.deepEqual(decoded.platformSecrets.rqlite, { auth: rqliteAuth });
+
+      const dir2 = path.join(tmp, 'second');
+      const opts2 = optsIn(dir2, makeFakeDB(), {});
+      opts2.secrets = Object.assign({}, opts2.secrets, { peer: null, rqliteAuth: null });
+      const result2 = await cliOps.newCore(opts2);
+      const decoded2 = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts2.outPath, 'utf8'), result2.passphrase));
+      assert.equal(decoded2.platformSecrets.cluster, undefined);
+      assert.equal(decoded2.platformSecrets.rqlite, undefined);
+    });
+
     it('reuses an existing CA on the second call and reports caCreated:false', async () => {
       const out1 = path.join(tmp, 'b.age');
       const out2 = path.join(tmp, 'c.age');

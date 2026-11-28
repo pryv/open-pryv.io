@@ -360,6 +360,18 @@ function resolveContext (config, args) {
     ? config.get('platform:piiHmacKey')
     : null;
 
+  // Bundle v4: the core-to-core signing key and mode, and the platform
+  // database credentials, when set on the issuing core. A joiner then signs
+  // and accepts the same core-to-core calls, and its rqlited presents the
+  // credentials when it joins a cluster that requires them.
+  const peerKey = config.get('cluster:peerKey');
+  const peer = isUsableSecret(peerKey)
+    ? { peerKey, peerAuth: require('business/src/auth/peerSignature.ts').readPeerAuth(config).mode }
+    : null;
+  const { readAuthConfig } = require('../storages/engines/rqlite/src/auth.ts');
+  const auth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
+  const rqliteAuth = auth != null && isUsableSecret(auth.password) ? auth : null;
+
   const raftPort = config.get('storages:engines:rqlite:raftPort') ?? 4002;
   const httpPort = httpPortFromUrl(config.get('storages:engines:rqlite:url')) ?? 4001;
 
@@ -368,7 +380,7 @@ function resolveContext (config, args) {
     tokensPath,
     dnsDomain,
     ackUrlBase,
-    secrets: { adminAccessKey, filesReadTokenSecret, letsEncryptAtRestKey, piiHmacKey },
+    secrets: { adminAccessKey, filesReadTokenSecret, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth },
     rqlite: { raftPort, httpPort }
   };
 }
