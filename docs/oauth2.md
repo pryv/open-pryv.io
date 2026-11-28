@@ -2327,7 +2327,10 @@ statusLog, updatedAt }` (`status`: `none`, `pending`, `validated`,
 `suspended`; `displayName` and `regions` left out are kept, `null` removes
 them; the trail entry is `{ at, by, from, to, reason }`, the last 50). The
 badge of the publisher's apps follows on every core at its next consent offer
-or refresh (the row is read each time, nothing is cached). An account asks
+or refresh (the row is read each time, nothing is cached). Setting a
+publisher to `suspended` does not un-validate its reviewed apps: a client
+whose app review stands stays App Validated; suspend each such client to stop
+it. An account asks
 for its validation with `oauthPublisher.request` (§ 3e): its row becomes
 `pending` and keeps the developer terms it accepted (`agreement`), which a
 decision keeps too.
@@ -2475,9 +2478,11 @@ suspended publisher.
 submit, set testers nor request; it can list, read, withdraw, rotate a secret
 and delete. Nothing is suspended nor purged automatically: its clients
 without a standing app review read Non-Validated at the next offer on every
-core (their level's policy applies, refresh included when it is `refuse`); a
-client whose app review stands stays App Validated (a reviewer suspends it,
-§ 3d). Back to `validated`, everything resumes.
+core (their level's policy applies, refresh included when it is `refuse`).
+**A publisher suspension does not un-validate reviewed apps:** a client whose
+app review stands stays App Validated, with its full policy; to stop such a
+client, a reviewer suspends it (`suspend`, § 3d), one act per client. Back to
+`validated`, everything resumes.
 
 **An account deleted** (on its home core): each client it owns is suspended,
 its grants on that core purged, then removed with the revoke tombstone; its

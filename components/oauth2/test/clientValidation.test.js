@@ -324,8 +324,9 @@ describe('[OCVL] OAuth2 client registration modes and validation levels', () => 
         assert.ok(cv.VALIDATION_DIGEST_FIELDS.includes(f), f);
       }
       // Versioned: a review without a version is version 1; an unknown version never stands.
-      const { v: _v, ...unversioned } = row.validation.app;
+      const { v: _v, ...unversioned } = v1.validation.app;
       assert.equal(cv.reviewStands({ ...row, validation: { app: unversioned } }), true);
+      assert.equal(cv.reviewStands({ ...row, validation: { app: { ...row.validation.app, v: undefined } } }), false, 'a version 2 digest read as version 1');
       assert.equal(cv.reviewStands({ ...row, validation: { app: { ...row.validation.app, v: 99 } } }), false);
       assert.equal(cv.validationDigest(row, 99), null);
       assert.equal(cv.VALIDATION_DIGEST_VERSION, 2);

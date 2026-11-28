@@ -36,7 +36,7 @@
  */
 
 import crypto from 'node:crypto';
-import { createRequire } from 'node:module';
+import { createId } from '@paralleldrive/cuid2';
 
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { OAuthClient, ClientPending } from '../storage.ts';
@@ -54,8 +54,6 @@ import type { AdminStore } from 'business/src/admin/store.ts';
 import { parseRegistration, applyRegistration, REGISTRATION_FIELDS } from './registration.ts';
 import { developerTerms, developerLimits } from './config.ts';
 import { DeveloperError } from './errors.ts';
-const require = createRequire(import.meta.url);
-const { createId } = require('@paralleldrive/cuid2');
 
 type ConfigReader = { get: (key: string) => unknown };
 

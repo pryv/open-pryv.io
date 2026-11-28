@@ -45,8 +45,11 @@ import { getPublisherOf, requestPublisher } from 'oauth2/src/developer/publisher
 import { deleteDeveloperAccount } from 'oauth2/src/developer/lifecycle.ts';
 import { DeveloperError } from 'oauth2/src/developer/errors.ts';
 import { developerTerms } from 'oauth2/src/developer/config.ts';
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
+import { getMall } from 'mall';
+import { getUsersRepository } from 'business/src/users/index.ts';
+import { setDeletionTeardownStep } from 'business/src/auth/deletionTeardown.ts';
+import { createId } from '@paralleldrive/cuid2';
+import { purgeClientGrants } from './helpers/oauthGrantPurge.ts';
 
 type Api = { register: (...args: unknown[]) => void };
 type MethodContext = BaseMethodContext & {
@@ -87,7 +90,6 @@ export default async function (api: Api): Promise<void> {
   const logger = getLogger('methods:oauthApps');
   const platform = (): PlatformDB => storages.platformDB as PlatformDB;
   const deps = () => ({ platform: platform(), config });
-  const { getMall } = require('mall');
 
   /** A draft event of the account, read on this core (never through another account's access). */
   async function readDraft (userId: string, eventId: string): Promise<DraftEvent | null> {
@@ -101,10 +103,9 @@ export default async function (api: Api): Promise<void> {
   }
 
   async function usernameExists (username: string): Promise<boolean> {
-    const { getPlatform } = require('platform');
-    const p = await getPlatform();
+    // On this core, or (multi-core) on any core of the platform.
     try {
-      return (await p.getUserCore(username)) != null;
+      return await (await getUsersRepository()).usernameExistsOnPlatform(username);
     } catch {
       return false;
     }
@@ -130,7 +131,7 @@ export default async function (api: Api): Promise<void> {
       } catch { /* already there */ }
       const terms = developerTerms(config);
       await mall.events.create(userId, {
-        id: require('@paralleldrive/cuid2').createId(),
+        id: createId(),
         streamIds: [PUBLISHER_STREAM_ID],
         type: AGREEMENT_EVENT_TYPE,
         time: seconds,
@@ -218,9 +219,7 @@ export default async function (api: Api): Promise<void> {
   });
 
   // The account's applications go with it (see oauth2/src/developer/lifecycle.ts).
-  const { setDeletionTeardownStep } = require('business/src/auth/deletionTeardown.ts');
   setDeletionTeardownStep('oauth-developer-apps', async (account: { id: string; username: string }) => {
-    const { purgeClientGrants } = require('./helpers/oauthGrantPurge.ts');
     const report = await deleteDeveloperAccount(platform(), account, purgeClientGrants);
     if (report.failed.length > 0) {
       logger.warn('account deletion: some of its OAuth applications could not be removed', { userId: account.id, failed: report.failed });
