@@ -474,7 +474,12 @@ describe('[ADMS] setup, administrator sessions, roles and claim codes', function
     assert.equal(res.headers['cache-control'], 'no-store');
     const { meta, ...body } = res.body;
     assert.ok(meta != null);
-    assert.deepEqual(body, { contract: PORTAL_CONTRACT, spaces: ['admin', 'developer'], modules: { disabled: [], order: [] } });
+    assert.deepEqual(body, {
+      contract: PORTAL_CONTRACT,
+      spaces: ['admin', 'developer'],
+      modules: { disabled: [], order: [] },
+      developer: { registration: 'curated', whoMayRegister: 'validatedPublishers' }
+    });
     await withInjectedConfig({ portal: { spaces: ['admin'], modules: { disabled: ['users'], order: ['overview', 'roles'] } } }, async () => {
       const set = await coreRequest.get('/system/portal/settings');
       assert.equal(set.status, 200);
