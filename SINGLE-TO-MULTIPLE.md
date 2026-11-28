@@ -233,7 +233,9 @@ per-user OAuth address). These are per-core names, so they are not in the snapsh
 - **The cluster CA private key lives only on the issuing core**, in `/etc/pryv/ca/ca.key` (mode 0600). Only this host can issue new node certs. Back up this directory off-host.
 - **Join tokens are one-shot.** A token verifies exactly once at the ack endpoint and is then burned; replays return 401. Default TTL 24h. The token is bound to the node certificate issued with it: an ack presenting another certificate fingerprint is refused (bundles issued by earlier versions carry no recorded fingerprint and are not checked).
 - **Bundles are AES-256-GCM encrypted** with a passphrase derived via scrypt. Tampering breaks GCM auth at decrypt time.
-- **A bundle plus its passphrase is a credential, not a request to join.** It carries `auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey` (when set) and a node certificate + key valid for a year. Whoever decrypts it holds admin access to every core over the public API, and, with network access to the Raft port, a cluster node identity. The join token and the ack only decide whether the issuing core marks the new core `available`; they protect none of what the bundle carries. Keep the two halves on separate channels and delete both after the join.
+- **Credentials on the rqlite HTTP API.** With `storages.engines.rqlite.auth.password` set (the same on every core), each core sends HTTP basic credentials to its platform database and its `rqlited` refuses a request (`/readyz` excepted) or a joining node without them. A follower forwards a request, with its credentials, to the leader, which checks them: the password must be identical everywhere. A core added with a bundle receives the password (and `enforce`) from the issuing core, so its `rqlited` presents it from its first boot.
+- **Signed core-to-core calls.** With `cluster.peerKey` set (the same on every core) and `cluster.peerAuth: signed`, the calls between cores (delegation invite and account creation, the external-id holder check, the forwarded registration) carry a signature bound to the destination, the route, the body and the time instead of the admin key; with `signed-only` the admin key is refused on those routes. A core added with a bundle receives `peerKey` and `peerAuth` from the issuing core. Installs created by `bin/init.js` have both settings on; an existing platform turns them on with the rolling restarts of "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md), and does not add a core while doing so.
+- **A bundle plus its passphrase is a credential, not a request to join.** It carries `auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth` and `cluster.peerKey` (each when set) and a node certificate + key valid for a year. Whoever decrypts it holds admin access to every core over the public API, and, with network access to the Raft port, a cluster node identity. The join token and the ack only decide whether the issuing core marks the new core `available`; they protect none of what the bundle carries. Keep the two halves on separate channels and delete both after the join.
 - **The ack endpoint bypasses admin-key auth.** It is gated by the join token (and the certificate fingerprint) instead, because the new core only installs the admin key it received once the ack is accepted. Once acked, every subsequent admin call uses the standard `auth.adminAccessKey`.
 - **No certificate revocation.** rqlite has no revocation list: a node certificate stays valid until it expires (one year) or the cluster CA changes. Restrict the Raft port to the known peer IPs in your firewall.
 - **The Raft port (default 4002) is no longer required to be VPN-protected** between cores by default. Plain TCP between cores is rejected by `verifyClient: true`.
@@ -280,6 +282,7 @@ The documented procedure, the one `node bin/bootstrap.js promote-core` starts, d
 
 ```bash
 # On the leader: remove the core from the Raft configuration
+# (add -u pryv:<password> when storages.engines.rqlite.auth is set)
 curl -s -XDELETE "http://127.0.0.1:4001/remove" -d '{"id":"core-b"}'
 
 # On core-b: set core.nonVoter (true to become a non-voter, remove/false for voter),
@@ -330,8 +333,9 @@ A bundle plus its passphrase is equivalent to the platform admin key plus a clus
 2. **`auth.filesReadTokenSecret`**: set a new value on every core (outstanding file-read tokens stop working).
 3. **`letsEncrypt.atRestKey`**: set a new value on every core. The certificate and ACME account rows stored in the platform DB were encrypted with the old key, and their private keys were readable with it: re-issue those certificates under the new key.
 4. **`platform.piiHmacKey`** (when set): rotate it with `bin/platform-pii-rotate.js` (see [INSTALL.md](INSTALL.md), "Pepper rotation").
-5. **Raft membership**: remove any node you do not run from the Raft configuration (on the leader: `curl -s -XDELETE http://127.0.0.1:4001/remove -d '{"id":"<core-id>"}'`) and check `GET /nodes?nonvoters` on the leader. Restrict the Raft port (default 4002) in your firewall to the IPs of the cores you run.
-6. **Cluster CA and node certificates**: rqlite has no certificate revocation, so a node certificate stays valid until it expires (one year) unless the CA changes. Generate a new cluster CA and give every core a new node certificate: on the CA holder, move `/etc/pryv/ca/` and its TLS directory aside and run `node bin/bootstrap.js init-ca-holder`; then re-join each other core with a fresh bundle (`new-core --id <id> --ip <ip> --replace`, transferred and consumed as in the step-by-step above, after the secrets above were rotated). `--bootstrap` replaces that core's `bootstrap-config.yml` (your `override-config.yml` is kept; on a core that joined with an earlier version, the `override-config.yml` that version wrote is moved to `override-config.yml.bootstrap-<date>.bak`: copy back any setting you added there). Restart every core so all Raft connections use the new CA.
+5. **The platform database password (`storages.engines.rqlite.auth.password`) and the core-to-core key (`cluster.peerKey`)**, when set: change both on every core, without interruption. For the password: `enforce: false` everywhere (rolling), the new password everywhere (rolling), then remove `enforce: false` (rolling). For the key: `cluster.peerAuth: signed` then `adminKey` everywhere (rolling each), the new key everywhere (rolling), then `signed` and `signed-only` again (rolling each). See "Turning on the cluster credentials" in [INSTALL.md](INSTALL.md).
+6. **Raft membership**: remove any node you do not run from the Raft configuration (on the leader: `curl -s -XDELETE http://127.0.0.1:4001/remove -d '{"id":"<core-id>"}'`, with `-u pryv:<password>` when the rqlite credentials are on) and check `GET /nodes?nonvoters` on the leader. Restrict the Raft port (default 4002) in your firewall to the IPs of the cores you run.
+7. **Cluster CA and node certificates**: rqlite has no certificate revocation, so a node certificate stays valid until it expires (one year) unless the CA changes. Generate a new cluster CA and give every core a new node certificate: on the CA holder, move `/etc/pryv/ca/` and its TLS directory aside and run `node bin/bootstrap.js init-ca-holder`; then re-join each other core with a fresh bundle (`new-core --id <id> --ip <ip> --replace`, transferred and consumed as in the step-by-step above, after the secrets above were rotated). `--bootstrap` replaces that core's `bootstrap-config.yml` (your `override-config.yml` is kept; on a core that joined with an earlier version, the `override-config.yml` that version wrote is moved to `override-config.yml.bootstrap-<date>.bak`: copy back any setting you added there). Restart every core so all Raft connections use the new CA.
 
 Rotate in that order where you can: the new bundles then carry the new secrets.
 
@@ -343,9 +347,9 @@ When running behind nginx (including Dokku), each core needs:
 2. **Socket.IO** — WebSocket upgrade location for `/socket.io/`.
 3. **Upload size** — `client_max_body_size` matching `uploads.maxSizeMb`.
 
-The rqlite Raft port (default 4002) does **not** go through nginx: it's a peer-to-peer mTLS connection between cores. Open it in any firewall between cores, and only to the other cores. rqlite's HTTP port (default 4001) listens on loopback only, also on multi-core: it is unauthenticated, and cores replicate, forward writes and answer `/nodes` over the Raft port. Keep 4001 closed in your firewall as well. Only `storages.engines.rqlite.httpBindAddr` binds it elsewhere (with a boot warning); no step in this guide needs that.
+The rqlite Raft port (default 4002) does **not** go through nginx: it's a peer-to-peer mTLS connection between cores. Open it in any firewall between cores, and only to the other cores. rqlite's HTTP port (default 4001) listens on loopback only, also on multi-core: it is plaintext and, without `storages.engines.rqlite.auth.password`, unauthenticated, and cores replicate, forward writes and answer `/nodes` over the Raft port. Keep 4001 closed in your firewall as well. Only `storages.engines.rqlite.httpBindAddr` binds it elsewhere (with a boot warning); no step in this guide needs that.
 
-Core ids (`core.id`, `--id`) are 1 to 63 lowercase letters, digits or `-`. A `core.url` (and `new-core --url`) must be an `https://host[:port]` origin with no path, credentials, query or fragment; `cluster.allowInsecurePeerUrl: true` accepts `http:` on a development or test cluster only. Core-to-core calls carry the admin key, time out after 10 s and never follow a redirect.
+Core ids (`core.id`, `--id`) are 1 to 63 lowercase letters, digits or `-`. A `core.url` (and `new-core --url`) must be an `https://host[:port]` origin with no path, credentials, query or fragment; `cluster.allowInsecurePeerUrl: true` accepts `http:` on a development or test cluster only. Core-to-core calls carry the admin key (or, with `cluster.peerAuth: signed` or `signed-only`, a signature made with `cluster.peerKey`), time out after 10 s and never follow a redirect.
 
 ## Rollback
 
@@ -468,7 +472,7 @@ Then merge `1.2.3.4` into the `lsc.mc.example.com` record (read it first, append
 
 ### A.4 Hand-write `override-config.yml` on the new core
 
-Copy the platform-wide secrets from the existing core (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`) and write:
+Copy the platform-wide secrets from the existing core (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, and when core-a sets them `storages.engines.rqlite.auth` and `cluster.peerKey` / `cluster.peerAuth`) and write:
 
 ```yaml
 core:
@@ -488,11 +492,20 @@ auth:
 platform:
   # Required while PII is hashed (the default); the same value as core-a.
   piiHmacKey: '<copy from core-a>'
+cluster:
+  # When core-a sets them: the same key and mode (else the core-to-core calls
+  # between the two cores are refused).
+  peerKey: '<copy from core-a>'
+  peerAuth: '<copy from core-a>'
 storages:
   engines:
     rqlite:
       raftPort: 4002
       url: http://localhost:4001
+      # When core-a sets it: the same password (and enforce). A cluster that
+      # requires the credentials refuses a joining node without them.
+      auth:
+        password: '<copy from core-a>'
       tls:
         caFile: /etc/pryv/tls/ca.crt
         certFile: /etc/pryv/tls/node.crt
@@ -503,7 +516,7 @@ storages:
 If core-a runs with `platform.piiMode: cleartext`, set the same mode here: every core must agree on it,
 and neither the bootstrap bundle nor this recipe carries the mode, only the key.
 
-`chmod 600 override-config.yml` — it carries the admin key.
+`chmod 600 override-config.yml`: it carries the admin key and the other platform secrets.
 
 ### A.5 Start the new core
 
