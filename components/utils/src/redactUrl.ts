@@ -13,8 +13,9 @@
  *   key and its poll URL, as the auth page receives them), and `code` /
  *   `state` (an authorization-code callback, e.g. single sign-on), and
  *   `blindedValue` (an external id: no route takes it in a query, this only
- *   keeps a mistaken client's value out of the log), and `targetUsername`
- *   (the account an administrator searches the platform trail for);
+ *   keeps a mistaken client's value out of the log), `targetUsername`
+ *   (the account an administrator searches the platform trail for) and
+ *   `search` (the username prefix of the administrators' account list);
  * - the access-request key in the poll path (`/reg/access/<key>`, or
  *   `/access/<key>` behind the register host): the key alone fetches the
  *   granted token;
@@ -32,7 +33,7 @@ function redactUrl (url: string | undefined | null): string {
     .replace(/(\/access\/)(?!invitationtoken(?:\/|$))[^/]+/i, '$1***')
     .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+)?(?:\/reg)?\/admin\/users\/)[^/]+/i, '$1***')
     .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+)?\/system\/user-info\/)[^/]+/i, '$1***');
-  return shownPath + rest.replace(/([?&](?:auth|readToken|resetToken|verifyToken|mfaToken|token|key|poll|code|state|blindedValue|targetUsername)=)[^&#]*/gi, '$1***');
+  return shownPath + rest.replace(/([?&](?:auth|readToken|resetToken|verifyToken|mfaToken|token|key|poll|code|state|blindedValue|targetUsername|search)=)[^&#]*/gi, '$1***');
 }
 
 export { redactUrl };

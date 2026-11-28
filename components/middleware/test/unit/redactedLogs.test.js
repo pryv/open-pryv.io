@@ -146,6 +146,20 @@ describe('[RDLG] access tokens kept out of request logs', function () {
     assert.ok(!text.includes('rdlb-alice') && text.includes('targetUsername=***'), text);
   });
 
+  it('[RDLB3] the request trace and the error log hide the username prefix of the administrators\' account list', function () {
+    require('../../src/requestTrace.ts');
+    const morgan = require('morgan');
+    assert.strictEqual(morgan['redacted-url']({ originalUrl: '/system/admin/users?limit=20&search=rdlb-dav&skip=0' }),
+      '/system/admin/users?limit=20&search=***&skip=0');
+    const { errorHandling } = require('errors/src/errorHandling.ts');
+    const logged = [];
+    const capture = (msg, meta) => logged.push(meta);
+    const logger = { debug: capture, info: capture, warn: capture, error: capture };
+    errorHandling.logError(new Error('boom'), { url: '/system/admin/users?search=rdlb-dav', method: 'GET' }, logger);
+    const text = JSON.stringify(logged);
+    assert.ok(!text.includes('rdlb-dav') && text.includes('search=***'), text);
+  });
+
   it('[RDLB2] the request trace and the error log hide the account name of an administrator\'s read of an account', function () {
     require('../../src/requestTrace.ts');
     const morgan = require('morgan');
