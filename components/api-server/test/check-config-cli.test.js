@@ -848,7 +848,7 @@ describe('[CCMC] bin/check-config.js on a multi-core member without a DNS of its
     // did not read the merged dnsLess.isActive (true by default).
     const http = runCheck(withTopology('core:\n  id: core-b\n  url: http://core-b.example.org\n'));
     assert.strictEqual(http.status, 1, http.stdout + http.stderr);
-    assert.match(http.stderr, /uses http: \(core-to-core calls carry the admin key\)/);
+    assert.match(http.stderr, /uses http: \(core-to-core calls carry the core-to-core credential\)/);
   });
 
   it('[CCMC2] a single core with neither dnsLess nor the embedded DNS is still a problem', () => {
