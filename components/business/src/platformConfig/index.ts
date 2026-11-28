@@ -10,9 +10,13 @@ import { createValidator } from 'utils/src/jsonValidator.ts';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import { SCHEMA, isValidKeyName } from './schema.ts';
 import type { KeyDef, SchemaMap } from './schema.ts';
+import { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
+import type { ConfigStoreSettings } from './localSwitch.ts';
 
 export { SCHEMA, NOT_IN_STORE, isValidKeyName } from './schema.ts';
 export type { KeyDef, SchemaMap } from './schema.ts';
+export { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
+export type { ConfigStoreSettings } from './localSwitch.ts';
 
 /**
  * Platform-wide configuration held in the platform store.
@@ -36,6 +40,15 @@ export type { KeyDef, SchemaMap } from './schema.ts';
  * Propagation: the process that writes reloads at once and tells the other
  * workers of its core (IPC, see `boot.ts`); every process polls the revision
  * each `platform.configPollSeconds` and reloads on a change.
+ *
+ * A row is not loaded on a core that ignores the store or pins the key to
+ * its files (`platform.configStore`, see `localSwitch.ts`), nor where the
+ * key's `localCheck` says the value cannot apply: that core keeps its local
+ * value, the others load the row.
+ *
+ * `core-config-rev/<coreId>` is the last record any process of the core
+ * wrote: it says which cores to restart (a core that never loaded the
+ * current revision), not that every process of a core reloaded.
  */
 
 export const ROW_PREFIX = 'platform-config/';
@@ -82,6 +95,16 @@ export class InvalidValueError extends Error {
     this.name = 'InvalidValueError';
     this.key = key;
     this.errors = errors;
+  }
+}
+
+/** A write made with `ifRev` while the platform revision (or the key's row) moved since. */
+export class RevisionMovedError extends Error {
+  rev: number;
+  constructor (rev: number) {
+    super(`the platform configuration changed since revision given (now ${rev}): reload and retry`);
+    this.name = 'RevisionMovedError';
+    this.rev = rev;
   }
 }
 
@@ -198,6 +221,28 @@ async function casUpdate (db: KvStore, key: string, next: (raw: string | null) =
   throw new ConcurrentChangeError(key);
 }
 
+/**
+ * One row update made on what the writer saw: without `ifRev`, the
+ * compare-and-set loop; with it, the row is read, then the revision: a
+ * revision other than `ifRev`, or a row that changes before the single
+ * compare-and-set, throws RevisionMovedError. (A writer whose row landed
+ * but whose bump did not yet can pass unnoticed: the window of one store
+ * write.)
+ */
+async function updateRow (db: KvStore, key: string, next: (raw: string | null) => string | null, ifRev?: number): Promise<{ before: string | null; after: string | null }> {
+  if (ifRev == null) return await casUpdate(db, key, next);
+  const raw = await db.getPlatformKv(key);
+  const rev = await currentRev(db);
+  if (rev !== ifRev) throw new RevisionMovedError(rev);
+  const out = next(raw);
+  if (out === raw) return { before: raw, after: raw };
+  const written = raw == null
+    ? (out == null ? true : await db.setPlatformKvIfAbsent(key, out))
+    : await db.replacePlatformKvIfValue(key, raw, out);
+  if (!written) throw new RevisionMovedError(await currentRev(db));
+  return { before: raw, after: out };
+}
+
 async function bumpRev (db: KvStore): Promise<number> {
   const { after } = await casUpdate(db, REV_KEY, (raw) => {
     const n = raw == null ? 0 : Number.parseInt(raw, 10);
@@ -235,14 +280,16 @@ async function bumpRevAfterWrite (db: KvStore, what: string): Promise<{ rev: num
  * bumps the revision. Throws UnknownKeyError, InvalidValueError, or a store
  * error when the row itself was not written; once the row is written it
  * answers (`revBumped: false` when the revision could not be bumped).
+ * `ifRev`: written only while the platform revision is that one
+ * (RevisionMovedError otherwise).
  */
-export async function setEntry (db: KvStore, key: string, value: unknown, by: UpdatedBy): Promise<{ before: Entry | null; after: Entry; rev: number; revBumped: boolean }> {
+export async function setEntry (db: KvStore, key: string, value: unknown, by: UpdatedBy, opts: { ifRev?: number } = {}): Promise<{ before: Entry | null; after: Entry; rev: number; revBumped: boolean }> {
   if (!isValidKeyName(key) || keyDef(key) == null) throw new UnknownKeyError(key);
   const errors = valueErrors(key, value);
   if (errors != null) throw new InvalidValueError(key, errors);
   const after: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkUpdatedBy(by) };
   const raw = serialize(after);
-  const done = await casUpdate(db, ROW_PREFIX + key, () => raw);
+  const done = await updateRow(db, ROW_PREFIX + key, () => raw, opts.ifRev);
   const bumped = await bumpRevAfterWrite(db, `row "${key}"`);
   return { before: parseRow(key, done.before), after, ...bumped };
 }
@@ -251,13 +298,14 @@ export async function setEntry (db: KvStore, key: string, value: unknown, by: Up
  * Deletes the row of a key (the key reads the configuration files again) and
  * bumps the revision when there was one. A key outside the schema can be
  * deleted while a row of it is left in the store; otherwise UnknownKeyError.
+ * `ifRev` as for `setEntry`.
  */
-export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy): Promise<{ before: Entry | null; rev: number; revBumped: boolean }> {
+export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts: { ifRev?: number } = {}): Promise<{ before: Entry | null; rev: number; revBumped: boolean }> {
   checkUpdatedBy(by);
   if (!isValidKeyName(key)) throw new UnknownKeyError(key);
   const rowKey = ROW_PREFIX + key;
   if (keyDef(key) == null && await db.getPlatformKv(rowKey) == null) throw new UnknownKeyError(key);
-  const done = await casUpdate(db, rowKey, () => null);
+  const done = await updateRow(db, rowKey, () => null, opts.ifRev);
   if (done.before == null) return { before: null, rev: await currentRev(db), revBumped: false };
   return { before: parseRow(key, done.before), ...await bumpRevAfterWrite(db, `deletion of row "${key}"`) };
 }
@@ -308,6 +356,53 @@ function setPath (tree: Record<string, unknown>, key: string, value: unknown): v
 /** Skipped rows already reported by this process (`<key>|<reason>`): once each. */
 const reportedRows = new Set<string>();
 
+export type NotApplied = { reason: 'ignored' | 'pinned' | 'not-applicable'; detail: string };
+
+/**
+ * Why a row the schema accepts is not loaded on this core, or null: the core
+ * ignores the store, pins the key to its files, or the key's `localCheck`
+ * refuses the value here.
+ */
+export function rowNotApplied (config: Pick<ScopedConfig, 'get' | 'getLocal'>, entry: Pick<Entry, 'key' | 'value'>,
+  settings: ConfigStoreSettings = configStoreSettings(config)): NotApplied | null {
+  if (settings.ignore) return { reason: 'ignored', detail: 'this core loads no value from the platform store (platform.configStore.ignore)' };
+  if (isPinnedLocal(settings, entry.key)) return { reason: 'pinned', detail: 'this core takes the key from its own files (platform.configStore.localOnly)' };
+  const check = keyDef(entry.key)?.localCheck;
+  let why: string | null = null;
+  try {
+    why = check == null ? null : check(config, entry.value);
+  } catch (err) {
+    why = 'the check of this core failed (' + (err as Error).message + ')';
+  }
+  return why == null ? null : { reason: 'not-applicable', detail: why };
+}
+
+const NOT_APPLIED_TAG: Record<NotApplied['reason'], string> = {
+  ignored: 'platform-config-ignored',
+  pinned: 'platform-config-pinned',
+  'not-applicable': 'platform-config-not-applicable'
+};
+
+/** The loadable rows this core applies (ignored, pinned and not-applicable rows left out, warned once each). */
+async function appliedEntries (config: Pick<ScopedConfig, 'get' | 'getLocal'>, db: KvStore, warn: boolean): Promise<Entry[]> {
+  const settings = configStoreSettings(config);
+  if (settings.ignore) return [];
+  const out: Entry[] = [];
+  for (const entry of await loadableEntries(db, warn)) {
+    const notApplied = rowNotApplied(config, entry, settings);
+    if (notApplied != null) {
+      const seen = entry.key + '|' + notApplied.reason + '|' + JSON.stringify(entry.value);
+      if (warn && !reportedRows.has(seen)) {
+        reportedRows.add(seen);
+        logger.warn(`[${NOT_APPLIED_TAG[notApplied.reason]}] row "${entry.key}" not applied on this core (${notApplied.detail}): the local value stays`);
+      }
+      continue;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
 /** The rows of the schema keys whose value the schema accepts. */
 async function loadableEntries (db: KvStore, warn: boolean): Promise<Entry[]> {
   const out: Entry[] = [];
@@ -346,7 +441,8 @@ export function loadedState (): { rev: number; keys: string[] } | null {
 
 /**
  * Fills the `platform-store` scope of the configuration with the valid rows
- * (an unknown or invalid row is skipped with a warning) and records the
+ * this core applies (an unknown or invalid row is skipped with a warning,
+ * and so is a row this core ignores, pins or cannot apply) and records the
  * revision this core runs (`core-config-rev/<coreId>`) when the recorded one
  * differs; nothing is written while the store holds no row and was never
  * written (an upgrade writes nothing). Loads run one at a time in a process.
@@ -357,7 +453,7 @@ export async function loadScope (config: ScopedConfig, db: KvStore, coreId: stri
     const rev = await currentRev(db);
     const tree: Record<string, unknown> = {};
     const keys: string[] = [];
-    for (const entry of await loadableEntries(db, true)) {
+    for (const entry of await appliedEntries(config, db, true)) {
       setPath(tree, entry.key, entry.value);
       keys.push(entry.key);
     }
@@ -441,10 +537,10 @@ export function eventTypesSources (config: Pick<ScopedConfig, 'get' | 'getLocal'
   return out;
 }
 
-/** Rows that hide a different local value (files, environment) on this core. */
+/** Rows that hide a different local value (files, environment) on this core (rows it does not apply hide nothing). */
 export async function localOverrides (config: ScopedConfig, db: KvStore): Promise<Array<{ key: string; local: unknown }>> {
   const out: Array<{ key: string; local: unknown }> = [];
-  for (const entry of await loadableEntries(db, false)) {
+  for (const entry of await appliedEntries(config, db, false)) {
     const local = config.getLocal(configPath(entry.key));
     if (local !== undefined && !isDeepStrictEqual(local, entry.value)) out.push({ key: entry.key, local });
   }

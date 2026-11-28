@@ -1114,7 +1114,9 @@ hostedSites: {}
 # so the portal can sign in). Service info publishes `portal: { contract, url }` when either
 # gives an address.
 # `spaces`, `modules`: what the portal shows on this platform, published without
-# authentication at GET /system/portal/settings (no rebuild of the portal needed).
+# authentication at GET /system/portal/settings (no rebuild of the portal needed). A value
+# written to the platform store (portal.spaces, portal.modules.disabled, portal.modules.order)
+# replaces this one on every core at once.
 portal:
   site: null
   # url: null                       # e.g. https://portal.example.com/
@@ -1282,9 +1284,14 @@ platform:
   configPollSeconds: 15
   # PER-CORE: how this core uses the platform-wide configuration held in the platform store
   # (read from this core's files only, never from the store).
-  # - `ignore`: true: this core loads no value from the store and keeps its files' values.
-  # - `localOnly`: configuration keys this core always takes from its own files.
-  # Not acted on in this release: the defaults below change nothing.
+  # - `ignore`: true: this core loads no value from the store and keeps its files' values
+  #   (one warning at boot). The escape hatch for a harmful store value: the platform
+  #   configuration routes of this core still work, so the value can be removed through it.
+  # - `localOnly`: configuration keys this core always takes from its own files (a core
+  #   under a stricter regulation keeps its own policy), e.g. [oauth.clientRegistration]:
+  #   a key the store may hold, or a prefix of such keys. Store values of those keys are not
+  #   loaded here and cannot be written through this core. A name that is no such key stops
+  #   the boot.
   configStore:
     ignore: false
     localOnly: []
@@ -1481,6 +1488,11 @@ oauth:
     # publisher; a metadata-document client under allowList), nonValidated.
     # What a client of each level may do (absent: consent allow, no template,
     # no cap). Platform-wide: the same on every core.
+    # `mode`, `whoMayRegister` and each `levels.<level>.<setting>` can also be written to the
+    # platform store (PUT /system/admin/platform-config/<key>, owner role, recent second
+    # factor): a value there replaces this one on every core, except a core that pins it
+    # (platform.configStore.localOnly). `delegated` from the store does not apply on a core
+    # without an OAuth extension (it stays curated).
     # whoMayRegister: validatedPublishers   # delegated only: anyAccount | validatedPublishers
     # levels:
     #   nonValidated:       { consent: testers, scopeTemplate: '<scope>', maxGrants: 100 }   # allow | testers | refuse

@@ -105,11 +105,139 @@ describe('[PLCS] platform configuration schema', function () {
     for (const key of Object.keys(SCHEMA)) assert.ok(!/^(admin|auth)\./.test(key), key);
   });
 
-  it('[PLCS8] every key is of capability `config` until the write checks the caller holds the key\'s own capability', () => {
-    // The /system gate admits a write on `config:write`: a key of another
-    // capability (dns, mail, ...) needs `<capability>:write` checked in the
-    // method first, then this guard can go.
-    for (const [key, def] of Object.entries(SCHEMA)) assert.equal(def.capability, 'config', key);
+  it('[PLCS8] a key of another capability than `config` names one whose `<capability>:write` permission exists (the write checks it)', () => {
+    // The /system gate admits a write on `config:write`; the method then asks
+    // `<capability>:write` at scope platform (api-server [SYPC13]).
+    const { isPermission } = require('business/src/admin/permissions.ts');
+    for (const [key, def] of Object.entries(SCHEMA)) {
+      if (def.capability === 'config') continue;
+      assert.ok(isPermission(def.capability + ':write'), key + ': ' + def.capability + ':write');
+    }
+    assert.ok(Object.values(SCHEMA).some((d) => d.capability === 'oauthClients'), 'the registration policy is of capability oauthClients');
+  });
+
+  it('[PLCS10] the registration policy keys: one per leaf, step-up, live, and every value they accept is accepted by the OAuth policy check', () => {
+    const cv = require('oauth2/src/clientValidation.ts');
+    const { CLIENT_REGISTRATION_LEVELS, MAX_GRANTS_LIMIT } = require('business/src/platformConfig/schema.ts');
+    assert.deepEqual([...CLIENT_REGISTRATION_LEVELS], [...cv.VALIDATION_LEVELS]);
+    assert.equal(MAX_GRANTS_LIMIT, cv.MAX_GRANTS_LIMIT);
+    const keys = Object.keys(SCHEMA).filter((k) => k.startsWith('oauth.'));
+    const expected = ['oauth.clientRegistration.mode', 'oauth.clientRegistration.whoMayRegister'];
+    for (const level of cv.VALIDATION_LEVELS) for (const s of ['consent', 'scopeTemplate', 'maxGrants']) expected.push(`oauth.clientRegistration.levels.${level}.${s}`);
+    assert.deepEqual(keys.sort(), expected.sort());
+    const v = createValidator();
+    const samples = {
+      mode: ['curated', 'delegated'],
+      whoMayRegister: ['anyAccount', 'validatedPublishers'],
+      consent: ['allow', 'testers', 'refuse'],
+      scopeTemplate: ['openid', 'openid profile pryv:read:diary', 'a:b/c-d.e~f'],
+      maxGrants: [1, 50, MAX_GRANTS_LIMIT]
+    };
+    const refused = {
+      mode: ['open', 'Curated', '', null],
+      whoMayRegister: ['everyone', null],
+      consent: ['deny', null],
+      scopeTemplate: ['', ' openid', 'openid  profile', 'a\nb', 'a"b', 'a\\b', 'x'.repeat(2001), ['openid']],
+      maxGrants: [0, -1, 1.5, MAX_GRANTS_LIMIT + 1, '10', null]
+    };
+    for (const key of keys) {
+      const def = SCHEMA[key];
+      assert.equal(def.capability, 'oauthClients', key);
+      assert.equal(def.stepUp, true, key + ' needs a recent second factor');
+      assert.equal(def.sensitive, false, key + ': the value stays shown');
+      assert.equal(def.appliesAt, 'live', key + ' is read at use');
+      const leaf = key.split('.').pop();
+      for (const value of samples[leaf]) {
+        assert.equal(v.validate(value, def.schema), true, key + ' accepts ' + JSON.stringify(value));
+        // As the merged configuration then reads it, on a core with an extension (no problem, never fail closed).
+        const block = {};
+        const path = key.split('.').slice(2);
+        let node = block;
+        for (const seg of path.slice(0, -1)) node = node[seg] = {};
+        node[path[path.length - 1]] = value;
+        assert.deepEqual(cv.describeClientRegistrationConfig(block, { extensionInstalled: true }).problems, [], key + ' = ' + JSON.stringify(value));
+      }
+      for (const value of refused[leaf]) assert.equal(v.validate(value, def.schema), false, key + ' refuses ' + JSON.stringify(value));
+    }
+  });
+
+  it('[PLCS11] `delegated` does not apply on a core without an OAuth extension (local check); other values apply everywhere', () => {
+    const def = SCHEMA['oauth.clientRegistration.mode'];
+    const reader = (local) => ({ get: () => { throw new Error('reads the local value only'); }, getLocal: (p) => p === 'customExtensions:oauthExtension' ? local : undefined });
+    assert.match(def.localCheck(reader(''), 'delegated'), /no OAuth extension/);
+    assert.match(def.localCheck(reader(null), 'delegated'), /stays curated/);
+    assert.equal(def.localCheck(reader('/opt/ext/oauth.js'), 'delegated'), null);
+    assert.equal(def.localCheck(reader(''), 'curated'), null);
+    for (const [key, d] of Object.entries(SCHEMA)) if (key !== 'oauth.clientRegistration.mode') assert.equal(d.localCheck, undefined, key);
+  });
+
+  it('[PLCS12] the portal keys: what the schema accepts the administration configuration accepts', () => {
+    const { describeAdminConfig } = require('business/src/admin/config.ts');
+    const { PORTAL_SPACES } = require('business/src/admin/portalDefaults.ts');
+    const v = createValidator();
+    const reader = (tree) => ({ get: (p) => p.split(':').reduce((n, s) => (n == null ? undefined : n[s]), tree) });
+    const accepted = {
+      'portal.spaces': [['admin'], ['developer'], ['admin', 'developer'], ['developer', 'admin']],
+      'portal.modules.disabled': [[], ['users'], ['x-example', 'a.b_c-1']],
+      'portal.modules.order': [[], ['config', 'users']]
+    };
+    const refused = {
+      'portal.spaces': [[], ['admin', 'admin'], ['other'], 'admin', null],
+      'portal.modules.disabled': [['-x'], ['a b'], [''], ['a'.repeat(101)], 'users', [3], Array.from({ length: 101 }, (_, i) => 'm' + i)],
+      'portal.modules.order': [['users', 'users'], [null]]
+    };
+    assert.deepEqual(SCHEMA['portal.spaces'].schema.items.enum, [...PORTAL_SPACES]);
+    for (const [key, values] of Object.entries(accepted)) {
+      assert.equal(SCHEMA[key].appliesAt, 'live', key);
+      assert.equal(SCHEMA[key].capability, 'config', key);
+      for (const value of values) {
+        assert.equal(v.validate(value, SCHEMA[key].schema), true, key + ' accepts ' + JSON.stringify(value));
+        const tree = {};
+        const path = key.split('.');
+        let node = tree;
+        for (const seg of path.slice(0, -1)) node = node[seg] = {};
+        node[path[path.length - 1]] = value;
+        assert.deepEqual(describeAdminConfig(reader(tree)).problems, [], key + ' = ' + JSON.stringify(value));
+      }
+      for (const value of refused[key]) assert.equal(v.validate(value, SCHEMA[key].schema), false, key + ' refuses ' + JSON.stringify(value));
+    }
+  });
+
+  it('[PLCS13] no schema key is read by bin/master.js (it does not load the platform store values)', () => {
+    // The configuration paths bin/master.js reads (its own process loads no
+    // value of the store): a key under one would apply in the workers and
+    // not in the master of the same core.
+    const MASTER_PATHS = [
+      'accessState', 'account.emailVerification', 'cluster', 'core', 'dns', 'http.ssl', 'letsEncrypt', 'migrations',
+      'oauth.refreshTokenAbsoluteTTL', 'services.email', 'services.mfa', 'storages'
+    ];
+    const text = require('node:fs').readFileSync(require('node:path').resolve(require.resolve('business/package.json'), '../../../bin/master.js'), 'utf8');
+    const read = [...text.matchAll(/config\.get\(['"]([A-Za-z][^'"]*)['"]/g)].map((m) => m[1].split(':').join('.'));
+    for (const p of read) assert.ok(MASTER_PATHS.some((m) => p === m || p.startsWith(m + '.')), 'bin/master.js reads ' + p + ': add it to the list');
+    for (const key of Object.keys(SCHEMA)) {
+      for (const m of MASTER_PATHS) assert.ok(!(key === m || key.startsWith(m + '.') || m.startsWith(key + '.')), key + ' is read by bin/master.js (' + m + ')');
+    }
+  });
+
+  it('[PLCS14] platform.configStore: validated from the files; localOnly names keys or prefixes of keys', () => {
+    const { describeConfigStore, configStoreSettings, isPinnedLocal } = require('business/src/platformConfig/localSwitch.ts');
+    const reader = (cs) => ({ get: () => { throw new Error('reads the local value only'); }, getLocal: (p) => p === 'platform:configStore:ignore' ? cs.ignore : p === 'platform:configStore:localOnly' ? cs.localOnly : undefined });
+    assert.deepEqual(describeConfigStore(reader({})), { problems: [], warnings: [] });
+    assert.deepEqual(configStoreSettings(reader({})), { ignore: false, localOnly: [] });
+    const ok = reader({ ignore: false, localOnly: ['oauth.clientRegistration', 'portal.spaces', 'portal.spaces'] });
+    assert.deepEqual(describeConfigStore(ok).problems, []);
+    const settings = configStoreSettings(ok);
+    assert.deepEqual(settings.localOnly, ['oauth.clientRegistration', 'portal.spaces']);
+    assert.equal(isPinnedLocal(settings, 'oauth.clientRegistration.levels.nonValidated.consent'), true);
+    assert.equal(isPinnedLocal(settings, 'portal.spaces'), true);
+    assert.equal(isPinnedLocal(settings, 'portal.modules.order'), false);
+    assert.equal(isPinnedLocal(settings, 'oauth.clientRegistrationX'), false);
+    for (const bad of [{ ignore: 'yes' }, { localOnly: 'service.name' }, { localOnly: ['service.nope'] }, { localOnly: ['oauth.client'] }, { localOnly: [3] },
+      { localOnly: Array.from({ length: 201 }, () => 'service.name') }]) {
+      assert.equal(describeConfigStore(reader(bad)).problems.length, 1, JSON.stringify(bad));
+    }
+    assert.equal(configStoreSettings(reader({ ignore: true })).ignore, true);
+    assert.equal(describeConfigStore(reader({ ignore: true, localOnly: ['service.name'] })).warnings.length, 1, 'localOnly is moot under ignore');
   });
 
   it('[PLCS9] the values the schema refuses', () => {

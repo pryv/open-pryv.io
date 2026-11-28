@@ -76,6 +76,43 @@ describe('[ETSR] event types sources', function () {
     assert.match(fallbacks[0].message, /private, loopback or link-local/);
   });
 
+  it('[ETSR5] the guarded lookup refuses a name with any private, loopback or link-local address, and answers both lookup forms', async () => {
+    const { guardedLookup, _setGuardedResolverForTests } = require('business/src/types.ts');
+    const answer = (addresses) => (host, opts, cb) => { assert.equal(opts.all, true); cb(null, addresses); };
+    const run = (options) => new Promise((resolve) => guardedLookup('types.example.com', options, (err, address, family) => resolve({ err, address, family })));
+    try {
+      _setGuardedResolverForTests(answer([{ address: '93.184.216.34', family: 4 }]));
+      assert.deepEqual(await run({}), { err: null, address: '93.184.216.34', family: 4 });
+      assert.deepEqual((await run({ all: true })).address, [{ address: '93.184.216.34', family: 4 }]);
+      for (const bad of [[{ address: '93.184.216.34', family: 4 }, { address: '10.0.0.7', family: 4 }], [{ address: '::1', family: 6 }],
+        [{ address: '169.254.169.254', family: 4 }], [{ address: '::ffff:127.0.0.1', family: 6 }], []]) {
+        _setGuardedResolverForTests(answer(bad));
+        assert.match((await run({})).err?.message ?? '', /^refused: /, JSON.stringify(bad));
+      }
+    } finally {
+      _setGuardedResolverForTests(null);
+    }
+  });
+
+  it('[ETSR6] a store URL whose name resolves to a refused address at connection time never connects (no second resolution)', async () => {
+    const { _setGuardedResolverForTests } = require('business/src/types.ts');
+    let connections = 0;
+    let resolutions = 0;
+    const server = http.createServer((req, res) => res.end('{}'));
+    server.on('connection', () => { connections++; });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    _setGuardedResolverForTests((host, opts, cb) => { resolutions++; cb(null, [{ address: '127.0.0.1', family: 4 }]); });
+    try {
+      const url = 'https://rebind.example.com:' + server.address().port + '/types.json';
+      await assert.rejects(new TypeRepository().tryUpdate(url, '0', { guarded: true }), /private, loopback or link-local/);
+      assert.equal(resolutions, 1, 'one resolution, made by the connection');
+      assert.equal(connections, 0);
+    } finally {
+      _setGuardedResolverForTests(null);
+      server.close();
+    }
+  });
+
   it('[ETSR4] an upstream failure is shown by its status class only', async () => {
     const server = http.createServer((req, res) => { res.statusMessage = 'Internal Detail 42'; res.statusCode = 404; res.end('<html>secret page</html>'); });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

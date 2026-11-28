@@ -139,8 +139,10 @@ const http = require('node:http');
   config.set('service:register', `http://127.0.0.1:${port}/reg/`);
   // The event-types dictionary of the test runs (this process does not load
   // the service-info file): without it the core boots degraded, on the
-  // embedded fallback, refusing every type that is not in it.
-  config.set('service:eventTypes', require('../../../../test/service-info.json').eventTypes);
+  // embedded fallback, refusing every type that is not in it. Set in the
+  // test scope, below the platform store as a file value is in production
+  // (a store row of the key then behaves as it does there).
+  config.injectTestConfig({ service: { eventTypes: require('../../../../test/service-info.json').eventTypes } });
   // CMC retry loop timings, so a queued notice goes out within a test.
   if (process.env.CMC_RETRY_INTERVAL_MS) config.set('cmc:retryLoop:intervalMs', Number(process.env.CMC_RETRY_INTERVAL_MS));
   if (process.env.CMC_DELIVERY_BACKOFF_BASE_MS) {

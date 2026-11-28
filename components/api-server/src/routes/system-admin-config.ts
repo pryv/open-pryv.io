@@ -17,8 +17,12 @@ import { contentType, setMethodId } from 'middleware';
  *
  *   GET    /system/admin/platform-config         config:read
  *   GET    /system/admin/platform-config/:key    config:read
- *   PUT    /system/admin/platform-config/:key    config:write, body { value } (step-up for a sensitive key)
- *   DELETE /system/admin/platform-config/:key    config:write (step-up for a sensitive key)
+ *   PUT    /system/admin/platform-config/:key    config:write, body { value, ifRev? }
+ *   DELETE /system/admin/platform-config/:key    config:write, query ?ifRev=
+ *
+ * A write of a key marked sensitive or stepUp needs a recent second factor;
+ * a key of another capability than `config` needs `<capability>:write` too
+ * (see methods/systemPlatformConfig.ts).
  */
 export default function systemAdminConfig (expressApp: Application, app: { systemAPI: { call: (...args: unknown[]) => unknown } }): void {
   const systemAPI = app.systemAPI;
@@ -41,6 +45,7 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
     call(req, res, next, Object.assign({}, body(req), { key: req.params.key }));
   });
   expressApp.delete(base + '/:key', setMethodId('system.platformConfig.delete'), (req: PryvRequest, res: Response, next: NextFunction) => {
-    call(req, res, next, { key: req.params.key });
+    const ifRev = (req.query as Record<string, unknown> | undefined)?.ifRev;
+    call(req, res, next, ifRev === undefined ? { key: req.params.key } : { key: req.params.key, ifRev });
   });
 }

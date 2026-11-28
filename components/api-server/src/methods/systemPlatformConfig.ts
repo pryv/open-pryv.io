@@ -10,15 +10,17 @@ import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
-  UnknownKeyError, InvalidValueError, SOURCE_LABEL
+  rowNotApplied, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL
 } from 'business/src/platformConfig/index.ts';
 import type { ScopedConfig, Entry, KeyDef, KvStore, UpdatedBy } from 'business/src/platformConfig/index.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { readAdminConfig } from 'business/src/admin/config.ts';
 import { isStepUpFresh } from 'business/src/admin/sessions.ts';
+import { permissionsOf } from 'business/src/admin/roles.ts';
+import { isPermission } from 'business/src/admin/permissions.ts';
 import { lockdownView, lockdownRefusal } from 'business/src/admin/lockdown.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
-import { factory as errors } from 'errors';
+import { factory as errors, APIError } from 'errors';
 import { ready, getLogger } from '@pryv/boiler';
 import * as storages from 'storages';
 import { platform } from 'platform';
@@ -27,8 +29,22 @@ import { platform } from 'platform';
  * Methods of the platform-wide configuration held in the platform store
  * (routes in routes/system-admin-config.ts, method ids declared in
  * audit/src/apiMethods/platformConfig.ts). The /system gate checked
- * `config:read` / `config:write`; a write of a key marked sensitive also
- * needs a recent second factor from an administrator session.
+ * `config:read` / `config:write`; a write of a key marked sensitive or
+ * stepUp also needs a recent second factor from an administrator session,
+ * and a write of a key of another capability than `config` needs
+ * `<capability>:write` from a grant at scope `platform` (a key's reach is
+ * the whole platform).
+ *
+ * This core's switch (`platform.configStore`): a key it pins to its files
+ * (`localOnly`) cannot be written through it (403 `platform-config-pinned`;
+ * removing the row stays possible); a core that ignores the store still
+ * writes it for the others. `ifRev` (PUT body, DELETE query): the write is
+ * made only while the platform revision is that one, else 409
+ * `platform-config-rev-moved`.
+ *
+ * `coresBehind`: the cores whose last record is an older revision, the
+ * cores to restart for a key read at boot; the record is the last any
+ * process of a core wrote, not a proof that every process reloaded.
  *
  * Audit: each write is recorded without a user, with the key and the values
  * before and after (fingerprints for a sensitive key). Reads are not audited.
@@ -57,27 +73,77 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return view.platformConfig.readonly.includes(key) || view.capabilities[def.capability] != null;
   }
 
+  /**
+   * One key as this core sees it. A row the schema accepts but this core
+   * does not apply (ignored, pinned, or refused by the key's local check)
+   * shows its `value` with `source: local` and `notApplied` (why).
+   */
   function entryView (key: string, def: KeyDef, entry: Entry | null): Record<string, unknown> {
     const path = configPath(key);
     const loadable = entry != null && entryLoadable(key, entry);
+    const settings = configStoreSettings(config);
+    const notApplied = entry != null && loadable ? rowNotApplied(config, entry, settings) : null;
+    const applied = loadable && notApplied == null;
     const out: Record<string, unknown> = {
       key,
       effective: config.get(path),
-      source: loadable ? SOURCE_LABEL : 'local',
+      source: applied ? SOURCE_LABEL : 'local',
       appliesAt: def.appliesAt,
       sensitive: def.sensitive,
       stepUp: def.sensitive || def.stepUp === true,
       capability: def.capability,
-      locked: lockedOf(key, def)
+      locked: lockedOf(key, def),
+      pinnedLocal: isPinnedLocal(settings, key)
     };
     if (entry != null && loadable) {
       out.value = entry.value;
       out.updatedAt = entry.updatedAt;
       out.updatedBy = entry.updatedBy;
-      const local = config.getLocal(path);
-      if (local !== undefined && !isDeepStrictEqual(local, entry.value)) out.localOverride = { value: local };
+      if (notApplied != null) {
+        out.notApplied = notApplied.detail;
+      } else {
+        const local = config.getLocal(path);
+        if (local !== undefined && !isDeepStrictEqual(local, entry.value)) out.localOverride = { value: local };
+      }
     }
     return out;
+  }
+
+  /**
+   * A key of another capability than `config` also needs `<capability>:write`,
+   * from a grant at scope `platform` (the row reaches every core; a grant
+   * scoped to a region gives `oauthClients:write` for that region's clients
+   * only). The admin key and the setup session hold every permission.
+   */
+  function capabilityRefusal (key: string, def: KeyDef, subject: AdminSubject | undefined) {
+    if (def.capability === 'config') return null;
+    const permission = def.capability + ':write';
+    const message = `Writing "${key}" also needs the permission "${permission}" from a role granted at scope platform.`;
+    if (!isPermission(permission) || subject == null || !subject.permissions.has(permission)) return errors.forbidden(message, { permission });
+    if (subject.kind === 'session' && !permissionsOf(subject.role ?? null, Date.now()).has(permission)) return errors.forbidden(message, { permission });
+    return null;
+  }
+
+  function pinnedRefusal (key: string) {
+    if (!isPinnedLocal(configStoreSettings(config), key)) return null;
+    return new APIError('platform-config-pinned',
+      `This core takes "${key}" from its own files (platform.configStore.localOnly): it is not written through this core. ` +
+      'Write it through another core, or remove the row.',
+      { httpStatus: 403, data: { key } });
+  }
+
+  /** `ifRev` of the request: absent, or a revision (a non-negative integer, also as text from a query string). */
+  function ifRevParam (params: Record<string, unknown>): { ok: true; ifRev?: number } | { ok: false } {
+    const raw = params.ifRev;
+    if (raw === undefined) return { ok: true };
+    const n = typeof raw === 'string' && /^\d{1,15}$/.test(raw) ? Number(raw) : raw;
+    return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? { ok: true, ifRev: n } : { ok: false };
+  }
+
+  function revMoved (err: RevisionMovedError) {
+    return new APIError('platform-config-rev-moved',
+      `The platform configuration changed since the revision given (now ${err.rev}): read it again, then repeat the request.`,
+      { httpStatus: 409, data: { rev: err.rev } });
   }
 
   /** Whether the scope load takes the row (same check as business/src/platformConfig). */
@@ -163,6 +229,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.rev = await currentRev(db());
       result.entries = entries;
       result.coresBehind = await coresBehind(db(), await coreIds());
+      // This core's own switch (its files): what it takes from the store.
+      const { ignore, localOnly } = configStoreSettings(config);
+      result.configStore = { ignore, localOnly: [...localOnly] };
     }));
 
   systemAPI.register('system.platformConfig.get',
@@ -177,7 +246,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.platformConfig.set',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['key', 'value']);
+      const extra = extraParams(params, ['key', 'value', 'ifRev']);
       if (extra != null) return extra;
       const key = keyParam(params);
       const def = key == null ? null : keyDef(key);
@@ -185,16 +254,23 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (!Object.prototype.hasOwnProperty.call(params, 'value')) {
         return errors.invalidParametersFormat('The body must be `{ "value": ... }`.', { key });
       }
+      const rev = ifRevParam(params);
+      if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
       // The key's own capability (the lockdown step checked `config` and the read-only keys).
       const locked = lockdownRefusal(config, def.capability);
       if (locked != null) return locked;
+      const notHeld = capabilityRefusal(key, def, context.adminSubject);
+      if (notHeld != null) return notHeld;
+      const pinned = pinnedRefusal(key);
+      if (pinned != null) return pinned;
       if (stepUpMissing(def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let written;
       try {
-        written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject));
+        written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), { ifRev: rev.ifRev });
       } catch (err) {
         if (err instanceof InvalidValueError) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: err.errors });
         if (err instanceof UnknownKeyError) return unknownKey(key);
+        if (err instanceof RevisionMovedError) return revMoved(err);
         throw err;
       }
       // The row landed: record it first, nothing after this fails the call.
@@ -208,19 +284,27 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.platformConfig.delete',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, ['key', 'ifRev']);
+      if (extra != null) return extra;
       const key = keyParam(params);
       if (key == null) return unknownKey(params.key);
       const def = keyDef(key);
+      const rev = ifRevParam(params);
+      if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
       // A key this release does not know (a stale row, or a key of a newer
-      // release during an upgrade) is treated as sensitive.
+      // release during an upgrade) is treated as sensitive. A key this core
+      // pins to its files can still be removed (every core reads its files again).
       const locked = lockdownRefusal(config, (def ?? UNKNOWN_KEY_DEF).capability);
       if (locked != null) return locked;
+      const notHeld = capabilityRefusal(key, def ?? UNKNOWN_KEY_DEF, context.adminSubject);
+      if (notHeld != null) return notHeld;
       if (stepUpMissing(def ?? UNKNOWN_KEY_DEF, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let removed;
       try {
-        removed = await unsetEntry(db(), key, updatedByOf(context.adminSubject));
+        removed = await unsetEntry(db(), key, updatedByOf(context.adminSubject), { ifRev: rev.ifRev });
       } catch (err) {
         if (err instanceof UnknownKeyError) return unknownKey(key);
+        if (err instanceof RevisionMovedError) return revMoved(err);
         throw err;
       }
       if (removed.before != null) {
