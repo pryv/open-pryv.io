@@ -153,9 +153,16 @@ if (cluster.isPrimary) {
     if (platformEngine === 'rqlite') {
       const rqliteConfig = config.get('storages:engines:rqlite') || {};
       const httpPort = new URL(rqliteConfig.url || 'http://localhost:4001').port || 4001;
+      // Credentials on the HTTP API (storages.engines.rqlite.auth): sent on
+      // every call when a password is set; required by the spawned rqlited
+      // unless auth.enforce is false. An external rqlited gets them sent only.
+      const { readAuthConfig, basicAuthHeader } = require('../storages/engines/rqlite/src/auth.ts');
+      const rqliteAuth = readAuthConfig(rqliteConfig.auth);
       if (rqliteConfig.external) {
-        log(`Connecting to external rqlited at ${rqliteConfig.url || 'http://localhost:4001'}`);
-        await rqliteProcess.waitForExternal(rqliteConfig.url || 'http://localhost:4001', rqliteConfig.readyTimeoutMs, log, warn);
+        log(`Connecting to external rqlited at ${rqliteConfig.url || 'http://localhost:4001'}` +
+          (rqliteAuth != null ? ' (sending HTTP API credentials)' : ''));
+        await rqliteProcess.waitForExternal(rqliteConfig.url || 'http://localhost:4001', rqliteConfig.readyTimeoutMs, log, warn,
+          rqliteAuth != null ? basicAuthHeader(rqliteAuth) : null);
       } else {
         await rqliteProcess.start({
           coreId: config.get('core:id') || 'single',
@@ -180,6 +187,7 @@ if (cluster.isPrimary) {
           // The HTTP API listens on loopback unless explicitly bound elsewhere.
           httpBindAddr: rqliteConfig.httpBindAddr || null,
           tls: rqliteConfig.tls || null,
+          auth: rqliteAuth,
           // How long to wait for rqlited's HTTP API at boot. Nodes with a
           // large platform dataset or slow disks can need more than the
           // default; the boot fails (and the supervisor restarts the

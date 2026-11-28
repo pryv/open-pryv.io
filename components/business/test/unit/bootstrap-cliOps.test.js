@@ -413,6 +413,27 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(await cliOps.readAppliedIndex('http://elsewhere:4001', fetchImpl), null);
     });
 
+    it('[RQAUA] sends the rqlite credentials on /nodes, /status and /remove when given, none otherwise', async () => {
+      const authHeader = 'Basic ' + Buffer.from('pryv:a-long-random-password-0123456789').toString('base64');
+      for (const given of [authHeader, null, undefined]) {
+        const seen = [];
+        const { fetchImpl: inner } = makeFetch({ nodes: threeVoterNodes });
+        const fetchImpl = async (url, opts) => {
+          seen.push({ url, authorization: opts?.headers?.authorization });
+          return inner(url, opts);
+        };
+        await cliOps.promoteCore({ rqliteBaseUrl: LEADER, coreId: 'core-b', targetAppliedIndex: 98, authHeader: given, fetchImpl });
+        assert.equal(await cliOps.readAppliedIndex(LEADER, fetchImpl, given), 100);
+        const routes = seen.map((s) => new URL(s.url).pathname);
+        assert.deepEqual(routes, ['/nodes', '/status', '/remove', '/status']);
+        for (const s of seen) assert.equal(s.authorization, given ?? undefined, `${s.url} with ${given}`);
+      }
+      // A refused credential names the setting.
+      const refusing = async () => ({ ok: false, status: 401, json: async () => ({}) });
+      await assert.rejects(cliOps.promoteCore({ rqliteBaseUrl: LEADER, coreId: 'core-b', force: true, fetchImpl: refusing }),
+        /HTTP 401.*storages\.engines\.rqlite\.auth/);
+    });
+
     it('refuses when the target is already a voter (no remove)', async () => {
       const nodes = { 'core-a': { voter: true, reachable: true, api_addr: LEADER }, 'core-b': { voter: true, reachable: true } };
       const { fetchImpl, calls } = makeFetch({ nodes });

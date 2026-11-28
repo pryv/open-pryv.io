@@ -99,6 +99,7 @@ const YAML_KEY_SCOPE = 'YAML-only by decision: governs the admin key itself, set
 const YAML_CODE = 'YAML-only by decision: loads code at boot';
 const YAML_SOURCE = 'YAML-only by decision: where the service information is fetched from at boot';
 const YAML_PEER_AUTH = 'YAML-only by decision: governs core-to-core authentication, read at boot';
+const YAML_STORE_ACCESS = 'YAML-only by decision: how a core reaches the platform store, read at boot before the platform store';
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
@@ -108,6 +109,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   ]],
   [SECRET, ['cluster.peerKey']],
   [YAML_PEER_AUTH, ['cluster.peerAuth']],
+  [SECRET, ['storages.engines.rqlite.auth.password']],
+  [YAML_STORE_ACCESS, ['storages.engines.rqlite.auth.username']],
   [SERVICE_OTHERS, ['service.**']],
   [BATCH_2, [
     'auth.passwordComplexityMinCharCategories', 'auth.passwordComplexityMinLength', 'auth.passwordAgeMaxDays',

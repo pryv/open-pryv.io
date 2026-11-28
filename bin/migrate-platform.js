@@ -83,8 +83,9 @@ function main () {
 async function buildPlatformDB (engine, config) {
   if (engine === 'rqlite') {
     const { DBrqlite } = require('../storages/engines/rqlite/src/DBrqlite.ts');
+    const { readAuthConfig } = require('../storages/engines/rqlite/src/auth.ts');
     const url = config.get('storages:engines:rqlite:url') || undefined;
-    const db = new DBrqlite(url);
+    const db = new DBrqlite(url, { auth: readAuthConfig(config.get('storages:engines:rqlite:auth')) });
     await db.init();
     return db;
   }
@@ -244,7 +245,7 @@ function familyOf (key) {
   return slash > 0 ? key.slice(0, slash + 1) : '(other keys)';
 }
 
-module.exports = { migrate };
+module.exports = { migrate, buildPlatformDB };
 
 // Run as a command; required (tests), it only exports `migrate`.
 if (require.main === module) main();

@@ -265,7 +265,8 @@ async function runPromoteCore (args) {
     rqliteBaseUrl,
     coreId: args.coreId,
     force: args.force === true,
-    targetAppliedIndex
+    targetAppliedIndex,
+    authHeader: rqliteAuthHeader(config)
   });
 
   console.log(
@@ -285,9 +286,16 @@ async function runAppliedIndex () {
   const { cliOps } = require('business/src/bootstrap/index.ts');
   const config = await getConfig();
   const rqliteBaseUrl = config.get('storages:engines:rqlite:url') || 'http://localhost:4001';
-  const applied = await cliOps.readAppliedIndex(rqliteBaseUrl);
+  const applied = await cliOps.readAppliedIndex(rqliteBaseUrl, fetch, rqliteAuthHeader(config));
   if (applied == null) throw new Error(`applied-index: could not read the Raft status of the local rqlite at ${rqliteBaseUrl}`);
   console.log(String(applied));
+}
+
+/** The `Authorization` header for the local rqlite HTTP API (storages.engines.rqlite.auth), or null. */
+function rqliteAuthHeader (config) {
+  const { readAuthConfig, basicAuthHeader } = require('../storages/engines/rqlite/src/auth.ts');
+  const auth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
+  return auth != null ? basicAuthHeader(auth) : null;
 }
 
 // ---------------------------------------------------------------------------
