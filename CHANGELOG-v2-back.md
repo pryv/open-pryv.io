@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Administration trail hardening, install wizard
+
+- The refusal counter of administrator session requests lives in the core-local key-value store
+  (compare-and-set, with a time to live, at most 100000 accounts per core; fail closed past it): no
+  platform-store write per refusal. The old platform counter rows (`counter/admin-session-refusals/*`) are no
+  longer written; existing ones are inert.
+- `settleAuditTarget()`: the error answer waits at most 1.5 s for the account id of a refusal's target, then the
+  record is final (a late lookup no longer changes it).
+- `trailWriteProblem()` (`methods/systemAdminAudit.ts`) and `trailRecordPlan()` / `refusedUnrecorded()`
+  (`bin/admin.js`).
+- `redactUrl` redacts `targetUsername` and `search` (on any URL: no other route takes a `search` query today)
+  and the account-name path segment of the administration reads and acts on an account.
+- Audit storage conformance: the platform-trail row an import test may leave is removed in `after()`.
+- `bin/init.js`: the lockdown block copied at install goes through the boot validator (`describeLockdown`) in
+  the wizard's validation step; the appendix no longer repeats the admin key scope or, when a lockdown block is
+  written, the commented lockdown keys. Init test snapshots carry the written scope.
+
 ### Delegation origin, email resend cooldown view
 
 - delegation: anchors and mirrors store `origin` (`constants.ORIGIN`, model `DelegationOrigin`), written by

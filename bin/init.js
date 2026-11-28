@@ -758,9 +758,9 @@ function section (yaml, title, doc, obj) {
  * operator typically tunes (email, MFA, hostings, observability, custom
  * extensions, multi-core CLI paths, …) should land here as commented-out
  * blocks. Field-level changes to existing sections (added keys,
- * renamed keys, default-value flips) need a mirror edit here. Unit
- * coverage for the appendix is at `bin/test/init-appendix.test.js` (TODO
- * — currently exercised only by manual smoke tests).
+ * renamed keys, default-value flips) need a mirror edit here. The
+ * appendix is exercised by the init wizard tests
+ * (`components/api-server/test/init-wizard-cli.test.js`).
  */
 function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite', fileEngine = 'filesystem', authUiUrl = 'https://account.example.com', hasHostedSites = false, hasLockdown = false }) {
   // Diskless platform storage — only meaningful for single-core dnsLess in

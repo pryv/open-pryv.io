@@ -51,7 +51,11 @@ docker run -it --rm \
   pryvio/open-pryv.io:2.0.0-rc.2 init
 ```
 
-After the wizard finishes, `$PWD` contains `pryv-config.yml` + `run-pryv.sh` + a `data/` folder for user data. Start the server with `./run-pryv.sh`.
+After the wizard finishes, `$PWD` contains `pryv-config.yml` + `run-pryv.sh` + a `data/` folder for user data. Then:
+
+1. `./run-pryv.sh` starts the core. Its first boot prints a **one-time setup code** in its log (`docker logs pryvio`) and writes it to `setup-code.txt` next to the config file.
+2. Open the administration portal (`<publicUrl>/admin/` in dnsLess, `https://admin.<domain>/` with subdomains) or the built-in setup page of the core (`http://<host IP>:3000/system/setup/`, or `https://<host IP>/system/setup/` with TLS), which works without DNS or outbound access.
+3. Enter the setup code, read the checks, sign in with an account of the platform (or create one), finish. That account is the first administrator (role `owner`). See **First boot** below.
 
 The mount **target** (right of the `:`) must not be `/app/config` — that directory is owned by the image and holds the bundled config plugins (`systemStreams`, `paths-config`, …); a directory mount over it would mask them and master.js would refuse to boot. `/app/pryv` is the conventional non-conflicting choice and is hardcoded in the wizard; no path argument is needed.
 
@@ -81,7 +85,9 @@ If you prefer hand-crafting the YAML (or already have one), skip to **Minimal pr
 - `--profile=<name>`: canned answers for a common install, read from `bin/init.profiles/<name>.yml` (`dev`, `ci`, `production-dnsless`, `production-subdomains`; add your own file there). An answer from `--config-from=<file>` or a `PRYV_INIT_<KEY>` variable wins over the profile; what the profile leaves out is prompted, or defaulted under `--non-interactive`. Example: `docker run --rm -v "$(pwd):/app/pryv" pryvio/open-pryv.io init --profile=ci --non-interactive`.
 - `--diagnose`: checks the host only and writes nothing: the config and data folders, whether the ports the core needs are free (DNS port, HTTPS / HTTP ports), the NS delegation of the domain at its parent zone and UDP/53 reachability. It reads the existing `pryv-config.yml` when there is one, else the answers. Exit 1 when a problem is found. Inside a container the port tests see the container's own ports: add `--network host` to test the host's.
 - **Cluster** (subdomain topology only; dnsLess is single-core and asks nothing): `new` starts a new platform and makes this core the holder of the cluster CA, as `bin/bootstrap.js init-ca-holder` does: the CA, the join-token store and this core's Raft node certificate are written under `data/cluster/` and named in the config (`cluster.ca.path`, `cluster.tokens.path`, `storages.engines.rqlite.tls`). Back up `data/cluster/ca/`: without its private key no further core can join. `join` writes nothing and prints the procedure: a bundle issued with `bin/bootstrap.js new-core` on the CA holder, then `bin/master.js --bootstrap` on this host (see `SINGLE-TO-MULTIPLE.md`).
-- `--inside-paas`, for Dokku and similar platforms that run the container and terminate TLS: dnsLess and TLS `none` (HTTP on port 3000) are imposed (an answer saying otherwise is refused), and when the platform sets `DATABASE_URL` the wizard offers PostgreSQL and writes no connection settings: the core reads `DATABASE_URL` at boot (see **Dokku**). To run with no config file mounted, convert the result with `./config-to-env.sh`.
+- `--inside-paas`, for Dokku and similar platforms that run the container and terminate TLS: dnsLess and TLS `none` (HTTP on port 3000) are imposed (an answer saying otherwise is refused), and when the platform sets `DATABASE_URL` the wizard offers PostgreSQL and writes no connection settings: the core reads `DATABASE_URL` at boot (see **Dokku**). To run with no config file mounted, convert the result with `./config-to-env.sh`. It also writes the `dokku` lockdown profile (below) unless `--lockdown-profile=none`.
+- `--lockdown-profile=<name>` (answer key `lockdown.profile`): copies the `admin.lockdown` block of `config/lockdown-profiles/<name>.yml` (`dokku`, `gitops`, `behind-cloudflare`, `air-gap`) into the config, under a comment naming the profile: what this core keeps out of the API (see **Lockdown**). Lockdown is per core: put the same block on every core managed the same way. `none` writes nothing; an unknown name is refused before any prompt.
+- **Admin key scope** (answer key `auth.adminAccessKeyScope`): the wizard writes `full` or `break-glass`. With `break-glass` the admin key keeps only the recovery and status routes (setup code, claim codes, role listing and revocation, core-to-core and status routes): creating or deleting accounts, DNS records and configuration need an administrator session. Two defaults: an **interactive** run asks "Restrict the admin key to break-glass use?", default yes when the administration portal entry is written (`portal.mode` `pages` or `static`), no with `none`; a **scripted** run (`--non-interactive`, `--config-from`, `--profile`) writes `full` without asking, so CI rigs, images and scripts that provision accounts with the key keep working; set the answer key to `break-glass` there to restrict it. `--dry-run` shows the value. Change it later in `pryv-config.yml` and restart (every core of a platform carries the same value).
 - **Administration portal** (answer key `portal.mode`): `pages` (default) exposes the portal published on GitHub Pages, in the version matching the core, through this core on a reserved name (`portal.site`, default `admin`): `<publicUrl>/admin/` in dnsLess, `https://admin.<domain>/` with subdomains. It writes a `hostedSites.<name>` entry (`proxy:` to the Pages build, plus a Content-Security-Policy the core adds to every answer of the site), `portal.site`, and `pryv-platform-portal@<portal origin>` in `auth.trustedApps` (the portal signs in with that app id). The published build works under any site name. The core then needs outbound HTTPS to `pryv.github.io`. `static` serves a portal build unpacked in a folder (`portal.static`) for custom builds and air-gapped platforms; `none` writes nothing. The site name becomes a reserved username, so on an existing platform add the entry by hand only after making sure no account holds the name.
 - `--setup-code-hash=<sha256>` (answer key `setup.codeHash`): for images and CI that generate the setup code themselves (`node bin/admin.js setup-code --hash` prints a code and its hash). Only the hash is written; the first boot accepts that code and prints none.
 
@@ -93,6 +99,20 @@ A fresh platform waits for its first administrator. Its first core prints a **on
 - The code lives 24 hours (`setup.codeTtlHours`) and survives restarts; it cannot be printed again. A lost or expired code is replaced with `docker exec pryvio node bin/admin.js setup-code --new` (or `POST /system/admin/setup/code` with the admin key).
 - An existing platform upgraded to this release is recorded as set up at its first boot: no code is printed, and the admin key works as before. Its first administrator comes from a claim code: `node bin/admin.js claim-code --role owner`, then sign in and claim it (`POST /system/admin/roles/claim`).
 - Details, the administrator sessions and `bin/admin.js`: [docs/setup-and-administrators.md](docs/setup-and-administrators.md).
+
+#### Scripted installs (CI, images, marketplace)
+
+Answers come from a file (`--config-from=<file>`), `PRYV_INIT_<KEY>` variables or a profile, and `--non-interactive` never prompts (a missing required answer is an error naming its variable). Run `init --dry-run` once interactively: every prompt shows its variable name. Example:
+
+```bash
+docker run --rm -v "$(pwd):/app/pryv" pryvio/open-pryv.io init \
+  --profile=production-dnsless --non-interactive \
+  --config-from=/app/pryv/answers.yml --setup-code-hash=<sha256 of your setup code>
+```
+
+- The setup code: let the first boot print it (read it from `setup-code.txt`), or generate it yourself with `node bin/admin.js setup-code --hash` and pass only its hash (`--setup-code-hash` / `setup.codeHash`): the core then prints none. An install that never opens the setup page finishes setup with `docker exec pryvio node bin/admin.js setup finish` and gives the first administrator a claim code later.
+- The admin key stays `full` unless `auth.adminAccessKeyScope: break-glass` is in the answers.
+- Prefer the answers file for secrets: container environment variables are visible to `docker inspect`.
 
 ### Validating an existing config
 
@@ -1073,6 +1093,22 @@ naming the pending migrations), but the methods that need the new schema fail un
 ```bash
 curl -fsS -H "Authorization: $ADMIN_KEY" https://core.example.com/system/migrations-status | jq -e '.migrations.upToDate'
 ```
+
+**Adding the administration portal to an existing platform.** `init` writes the portal entry on new installs only. On an existing platform:
+
+1. Make sure no account holds the name (default `admin`): the core refuses to boot when an account holds a hosted site's name (`bin/master.js` checks the usernames at boot; `check-config` checks the shape only).
+2. Add to every core's configuration (same entry everywhere):
+   ```yaml
+   hostedSites:
+     admin:
+       proxy: https://pryv.github.io/app-web-platform-portal/<portal version of this core release>/
+       headers:
+         content-security-policy: "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+   portal:
+     site: admin
+   ```
+   With subdomains, the `connect-src` part is `connect-src 'self' https://*.<domain>`. Add `pryv-platform-portal@<portal origin>` to `auth.trustedApps` (the `<publicUrl>` origin in dnsLess, `https://admin.<domain>` with subdomains).
+3. Restart. An upgraded platform is recorded as set up: its first administrator comes from a claim code (`node bin/admin.js claim-code --role owner`). Its admin key stays `full`; set `auth.adminAccessKeyScope: break-glass` once administrators are in place and no script needs the key.
 
 `GET /system/migrations-status` answers 200 with `{ migrations: { autoRunOnStart, upToDate, pending, engines: [{ id,
 currentVersion, targetVersion, pending: [filenames] }] } }`; the state is read on every call, so it follows a

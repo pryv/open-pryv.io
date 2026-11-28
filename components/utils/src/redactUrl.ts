@@ -22,7 +22,10 @@
  * - the account name an administrator reads: `/reg/admin/users/<username>`
  *   (or `/admin/users/<username>` behind the register host) and
  *   `/system/user-info/<username>` (the administration records name an account
- *   by its keyed hash only; the request log must not name it in clear).
+ *   by its keyed hash only; the request log must not name it in clear), and the
+ *   account name of the administration acts on an account:
+ *   `/system/users/<username>[/mfa]`, `/system/admin/roles/by-username/<username>`
+ *   and `/users/<username>` (account deletion).
  */
 function redactUrl (url: string | undefined | null): string {
   if (url == null) return '';
@@ -32,7 +35,10 @@ function redactUrl (url: string | undefined | null): string {
   const shownPath = path
     .replace(/(\/access\/)(?!invitationtoken(?:\/|$))[^/]+/i, '$1***')
     .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+)?(?:\/reg)?\/admin\/users\/)[^/]+/i, '$1***')
-    .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+)?\/system\/user-info\/)[^/]+/i, '$1***');
+    .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+)?\/system\/user-info\/)[^/]+/i, '$1***')
+    .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+)?\/system\/users\/)[^/]+/i, '$1***')
+    .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+)?\/system\/admin\/roles\/by-username\/)[^/]+/i, '$1***')
+    .replace(/^((?:[a-z][a-z0-9+.-]*:\/\/[^/]+)?\/users\/)[^/]+/i, '$1***');
   return shownPath + rest.replace(/([?&](?:auth|readToken|resetToken|verifyToken|mfaToken|token|key|poll|code|state|blindedValue|targetUsername|search)=)[^&#]*/gi, '$1***');
 }
 

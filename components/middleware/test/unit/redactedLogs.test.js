@@ -182,6 +182,23 @@ describe('[RDLG] access tokens kept out of request logs', function () {
     assert.ok(!text.includes('rdlb-carol'), text);
   });
 
+  it('[RDLB4] the request trace hides the account name of the administration acts on an account', function () {
+    require('../../src/requestTrace.ts');
+    const morgan = require('morgan');
+    const shown = (originalUrl) => morgan['redacted-url']({ originalUrl });
+    assert.strictEqual(shown('/system/users/rdlb-erin'), '/system/users/***');
+    assert.strictEqual(shown('/system/users/rdlb-erin/mfa'), '/system/users/***/mfa');
+    assert.strictEqual(shown('/system/users/rdlb-erin?onlyReg=true'), '/system/users/***?onlyReg=true');
+    assert.strictEqual(shown('/system/admin/roles/by-username/rdlb-erin'), '/system/admin/roles/by-username/***');
+    assert.strictEqual(shown('/users/rdlb-erin'), '/users/***');
+    assert.strictEqual(shown('https://core.example.com/users/rdlb-erin'), 'https://core.example.com/users/***');
+    // the routes without an account name stay readable
+    assert.strictEqual(shown('/system/users'), '/system/users');
+    assert.strictEqual(shown('/users'), '/users');
+    assert.strictEqual(shown('/system/admin/roles'), '/system/admin/roles');
+    assert.strictEqual(shown('/alice/events'), '/alice/events');
+  });
+
   it('[RDLA] error logs keep where a validation error points, never the rejected value', function () {
     const { errorHandling } = require('errors/src/errorHandling.ts');
     const { factory } = require('errors');

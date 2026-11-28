@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Administration: platform trail and session hardening
+
+- `GET /system/admin/audit`: the `targetUsername` filter now needs the `users:read` permission on this core
+  besides `audit:read`; without it the call answers 403 `forbidden` (`data.permission: "users:read"`). Search by
+  the account id with `target` instead. The stock roles that hold `audit:read` (owner, auditor) also hold
+  `users:read`; the change bites where a local policy withholds `users:read`
+  (`admin.localPolicy.requireLocalScope`).
+- `POST /system/admin/session`: only the refused requests of an account that holds no administrator grant are
+  counted (10 per 15 minutes, then 429 with `Retry-After`). An account with a grant is never counted: refused for
+  its second factor or while setup is pending, it always gets that answer (403 `mfaRequired`, 400), then its
+  session.
+- Request logs no longer print the `targetUsername` and `search` query values, nor the account name in the path
+  of the administration reads and acts on an account (`/reg/admin/users/<username>`,
+  `/system/user-info/<username>`, `/system/users/<username>[/mfa]`,
+  `/system/admin/roles/by-username/<username>`, `/users/<username>`).
+- `bin/admin.js`: an act whose platform-trail record the tool cannot write (the trail belongs to another OS user
+  or is not writable, e.g. `docker exec` as root) is refused before it is done, with a message naming the fix
+  (run as the server's user). `audit tail` takes `--account <userId>` and `--username -` (the name read from the
+  standard input, out of the shell history).
+
+### Install wizard: lockdown profile, admin key scope
+
+- `bin/init.js`: `--lockdown-profile=<name>` (answer key `lockdown.profile`) copies a ready-made `admin.lockdown`
+  block from `config/lockdown-profiles/` into the written config, under a section naming the profile;
+  `--inside-paas` now writes the `dokku` profile unless `--lockdown-profile=none`. An unknown name is refused
+  before any prompt.
+- `bin/init.js` writes `auth.adminAccessKeyScope`. An interactive run asks "Restrict the admin key to
+  break-glass use?", default yes when the administration portal entry is written, no without one. Scripted runs
+  (`--non-interactive`, `--config-from`, `--profile`) write `full` unless the answer key
+  `auth.adminAccessKeyScope` says `break-glass`, so scripts that provision with the admin key keep working.
+
 ### Delegation: how a relationship was made (`origin`)
 
 - Each item of `GET /{username}/delegations/controlled` (`delegations.listControlled`, the accounts a delegate
