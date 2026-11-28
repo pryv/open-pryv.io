@@ -53,8 +53,11 @@ function runWizard (configDir, extraArgs = [], answers = ANSWERS, extraEnv = {})
   return runCli(configDir, args, extraEnv);
 }
 
-/** Runs bin/init.js with exactly these arguments, PRYV_INIT_* variables cleared. */
-function runCli (configDir, args, extraEnv = {}) {
+/**
+ * Runs bin/init.js with exactly these arguments, PRYV_INIT_* variables cleared.
+ * `input`: what the prompts read on stdin (none: stdin closed).
+ */
+function runCli (configDir, args, extraEnv = {}, input = '') {
   const env = { ...process.env, PRYV_CONFIG_DIR: configDir };
   for (const k of Object.keys(env)) if (k.startsWith('PRYV_INIT_')) delete env[k];
   delete env.PRYV_IMAGE_TAG;
@@ -63,6 +66,7 @@ function runCli (configDir, args, extraEnv = {}) {
   const res = spawnSync('node', [CLI, ...args], {
     cwd: REPO_ROOT,
     env,
+    input,
     encoding: 'utf8',
     timeout: CLI_SPAWN_TIMEOUT_MS
   });
@@ -123,8 +127,10 @@ function snapshotOf (configDir) {
   return { files, config: mask(readConfig(configDir), null), launchers };
 }
 
-function assertSnapshot (name, configDir) {
+/** `adjust(snapshot)`: changes the actual snapshot before the comparison. */
+function assertSnapshot (name, configDir, adjust) {
   const actual = snapshotOf(configDir);
+  adjust?.(actual);
   const file = path.join(SNAPSHOT_DIR, name + '.json');
   if (process.env.UPDATE_INIT_SNAPSHOTS === '1') {
     fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
@@ -370,12 +376,16 @@ describe('[INWP] bin/init.js profiles, diagnostics, cluster gating, PaaS mode an
       }
     });
 
-    it('[INWP6] with no portal, the default answers give the same files as before the portal step', () => {
+    it('[INWP6] with no portal, the default answers give the same files as before the portal step, plus the admin key scope written as full', () => {
       // The snapshot was recorded with the wizard as it was before the portal,
-      // cluster and profile steps existed, from these same answers.
+      // cluster and profile steps existed, from these same answers. The admin
+      // key scope is written since: `full`, the value boot took without it.
       const res = runWizard(configDir, [], ANSWERS + 'portal.mode: none\n');
       assert.strictEqual(res.status, 0, res.output);
-      assertSnapshot('default-dnsless-before-portal', configDir);
+      assertSnapshot('default-dnsless-before-portal', configDir, (s) => {
+        assert.strictEqual(s.config.auth.adminAccessKeyScope, 'full');
+        delete s.config.auth.adminAccessKeyScope;
+      });
     });
   });
 
@@ -627,6 +637,147 @@ describe('[INWP] bin/init.js profiles, diagnostics, cluster gating, PaaS mode an
       res = runWizard(configDir, ['--force', '--setup-code-hash=abc']);
       assert.strictEqual(res.status, 2, res.output);
       assert.match(res.output, /setup\.codeHash/);
+    });
+  });
+});
+
+describe('[INWL] bin/init.js lockdown profile and admin key scope', function () {
+  this.timeout(CLI_TEST_TIMEOUT_MS);
+  let configDir;
+
+  before(function () {
+    if (process.platform === 'win32') this.skip();
+  });
+
+  beforeEach(() => {
+    configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(configDir, { recursive: true, force: true });
+  });
+
+  /** The `admin.lockdown` block a shipped profile holds (read now: profiles change). */
+  function profileBlock (name) {
+    return yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/lockdown-profiles', name + '.yml'), 'utf8')).admin.lockdown;
+  }
+
+  /** The ANSWERS as PRYV_INIT_* variables, for an interactive run. */
+  function answersAsEnv (answers) {
+    const env = {};
+    for (const line of answers.split('\n')) {
+      const m = /^([a-z.]+): (.*)$/.exec(line.trim());
+      if (m) env['PRYV_INIT_' + m[1].toUpperCase().replace(/[.]/g, '_')] = m[2];
+    }
+    return env;
+  }
+
+  describe('--lockdown-profile', () => {
+    it('[INWL1] copies the profile\'s admin.lockdown block under a comment naming it; the result passes check-config', () => {
+      const res = runWizard(configDir, ['--lockdown-profile=gitops']);
+      assert.strictEqual(res.status, 0, res.output);
+      assert.deepStrictEqual(readConfig(configDir).admin, { lockdown: profileBlock('gitops') });
+      const raw = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
+      assert.match(raw, /^# ── Lockdown \(profile gitops\) ─+\n(#.*\n)*# Copied by the install wizard from config\/lockdown-profiles\/gitops\.yml\.\n(#.*\n)*admin:\n {2}lockdown:\n/m);
+      assert.doesNotMatch(raw, /Copy the `admin\.lockdown` block/, 'the profile\'s copy instructions are left out');
+      // The appendix no longer offers a second, commented lockdown block.
+      assert.doesNotMatch(raw, /^# # {3}lockdown:/m);
+      assert.match(res.output, /profile gitops: bootstrap hidden/);
+      const check = checkConfig(configDir);
+      assert.strictEqual(check.status, 0, check.output);
+    });
+
+    it('[INWL2] --inside-paas implies dokku, --lockdown-profile=none writes no block, the answer key lockdown.profile works and the flag wins over it', () => {
+      const paas = 'publicurl: https://pryv.example.com\nportal.mode: none\n';
+      let res = runWizard(configDir, ['--inside-paas'], paas);
+      assert.strictEqual(res.status, 0, res.output);
+      assert.deepStrictEqual(readConfig(configDir).admin, { lockdown: profileBlock('dokku') });
+      assert.match(res.output, /profile dokku \(implied by --inside-paas/);
+
+      res = runWizard(configDir, ['--inside-paas', '--force', '--lockdown-profile=none'], paas);
+      assert.strictEqual(res.status, 0, res.output);
+      assert.strictEqual(readConfig(configDir).admin, undefined);
+      assert.doesNotMatch(fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8'), /Lockdown \(profile/);
+
+      res = runWizard(configDir, ['--force'], ANSWERS + 'lockdown.profile: air-gap\n');
+      assert.strictEqual(res.status, 0, res.output);
+      assert.deepStrictEqual(readConfig(configDir).admin, { lockdown: profileBlock('air-gap') });
+      assert.doesNotMatch(res.output, /keys no prompt asked for/);
+
+      res = runWizard(configDir, ['--force', '--lockdown-profile=behind-cloudflare'], ANSWERS + 'lockdown.profile: air-gap\n');
+      assert.strictEqual(res.status, 0, res.output);
+      assert.deepStrictEqual(readConfig(configDir).admin, { lockdown: profileBlock('behind-cloudflare') });
+
+      // No profile asked for: no block (the default flow is unchanged).
+      res = runWizard(configDir, ['--force']);
+      assert.strictEqual(res.status, 0, res.output);
+      assert.strictEqual(readConfig(configDir).admin, undefined);
+    });
+
+    it('[INWL3] an unknown profile, from the flag or the answer key, is refused before any prompt and nothing is written', () => {
+      let res = runWizard(configDir, ['--lockdown-profile=nope']);
+      assert.strictEqual(res.status, 2, res.output);
+      assert.match(res.output, /unknown lockdown profile "nope"/);
+      assert.match(res.output, /Available: none, air-gap, behind-cloudflare, dokku, gitops/);
+      assert.doesNotMatch(res.output, /DNS topology/, 'refused before the first prompt');
+      assert.deepStrictEqual(fs.readdirSync(configDir), ['answers.yml']);
+
+      res = runWizard(configDir, [], ANSWERS + 'lockdown.profile: ../dokku\n');
+      assert.strictEqual(res.status, 2, res.output);
+      assert.match(res.output, /unknown lockdown profile "\.\.\/dokku"/);
+      assert.deepStrictEqual(fs.readdirSync(configDir), ['answers.yml']);
+
+      res = runCli(configDir, ['--lockdown-profile']);
+      assert.strictEqual(res.status, 2, res.output);
+      assert.match(res.output, /--lockdown-profile needs a value/);
+    });
+  });
+
+  describe('auth.adminAccessKeyScope', () => {
+    it('[INWL4] scripted runs write full even with a portal entry; the answer key gives break-glass; another value is refused', () => {
+      let res = runWizard(configDir);
+      assert.strictEqual(res.status, 0, res.output);
+      let config = readConfig(configDir);
+      assert.ok(config.hostedSites.admin, 'a portal entry is written');
+      assert.strictEqual(config.auth.adminAccessKeyScope, 'full');
+      assert.doesNotMatch(res.output, /Restrict the admin key/, 'not asked');
+      assert.match(res.output, /auth\.adminAccessKeyScope: full/);
+
+      res = runCli(configDir, ['--profile=dev', '--non-interactive', '--force']);
+      assert.strictEqual(res.status, 0, res.output);
+      assert.strictEqual(readConfig(configDir).auth.adminAccessKeyScope, 'full');
+
+      res = runWizard(configDir, ['--force'], ANSWERS + 'auth.adminAccessKeyScope: break-glass\n');
+      assert.strictEqual(res.status, 0, res.output);
+      config = readConfig(configDir);
+      assert.strictEqual(config.auth.adminAccessKeyScope, 'break-glass');
+      assert.match(res.output, /restricted to break-glass use/);
+      const check = checkConfig(configDir);
+      assert.strictEqual(check.status, 0, check.output);
+
+      res = runWizard(configDir, ['--force'], ANSWERS, { PRYV_INIT_AUTH_ADMINACCESSKEYSCOPE: 'break-glass' });
+      assert.strictEqual(res.status, 0, res.output);
+      assert.strictEqual(readConfig(configDir).auth.adminAccessKeyScope, 'break-glass');
+
+      res = runWizard(configDir, ['--force'], ANSWERS + 'auth.adminAccessKeyScope: yes\n');
+      assert.strictEqual(res.status, 2, res.output);
+      assert.match(res.output, /invalid value "yes" for "auth\.adminAccessKeyScope".*full or break-glass/);
+    });
+
+    it('[INWL5] an interactive run asks, break-glass by default with a portal entry and full without; --dry-run shows the prompt, its answer key and the value', () => {
+      const env = answersAsEnv(ANSWERS);
+      // Every other prompt takes its default on an empty line.
+      const enter = '\n'.repeat(80);
+      let res = runCli(configDir, ['--dry-run'], env, enter);
+      assert.strictEqual(res.status, 0, res.output);
+      assert.match(res.output, /Restrict the admin key to break-glass use\? \[Y\/n\] \(PRYV_INIT_AUTH_ADMINACCESSKEYSCOPE\): /);
+      assert.match(res.output, /auth\.adminAccessKeyScope: break-glass/);
+      assert.deepStrictEqual(fs.readdirSync(configDir), [], 'nothing written');
+
+      res = runCli(configDir, ['--dry-run'], { ...env, PRYV_INIT_PORTAL_MODE: 'none' }, enter);
+      assert.strictEqual(res.status, 0, res.output);
+      assert.match(res.output, /Restrict the admin key to break-glass use\? \[y\/N\]/);
+      assert.match(res.output, /auth\.adminAccessKeyScope: full/);
     });
   });
 });

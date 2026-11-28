@@ -64,6 +64,7 @@
     },
     "auth": {
       "adminAccessKey": "<secret>",
+      "adminAccessKeyScope": "full",
       "filesReadTokenSecret": "<secret>",
       "passwordResetPageURL": "https://account.pryv.me/reset-password",
       "emailVerificationPageURL": "https://account.pryv.me/verify-email",

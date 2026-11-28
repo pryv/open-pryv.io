@@ -68,18 +68,29 @@ process.on('SIGINT', () => {
 // flags). `dryRun` runs the full wizard but writes nothing — it previews
 // every file it would produce. `force` overwrites an existing config +
 // launcher scripts without prompting.
-const OPTS = { dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null };
+const OPTS = { dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null, lockdownProfile: null };
 
 // Canned answer sets, one YAML file per profile (an implementer adds one by
 // dropping a file there). Same format as a --config-from file.
 const PROFILES_DIR = path.resolve(__dirname, 'init.profiles');
 
-function profileNames () {
+// Ready-made `admin.lockdown` blocks, one YAML file per profile.
+const LOCKDOWN_PROFILES_DIR = path.resolve(__dirname, '../config/lockdown-profiles');
+
+function ymlNames (dir) {
   try {
-    return fs.readdirSync(PROFILES_DIR).filter(f => f.endsWith('.yml')).map(f => f.slice(0, -4)).sort();
+    return fs.readdirSync(dir).filter(f => f.endsWith('.yml')).map(f => f.slice(0, -4)).sort();
   } catch (_) {
     return [];
   }
+}
+
+function profileNames () {
+  return ymlNames(PROFILES_DIR);
+}
+
+function lockdownProfileNames () {
+  return ymlNames(LOCKDOWN_PROFILES_DIR);
 }
 
 function printUsage () {
@@ -117,7 +128,18 @@ Options:
                         key setup.codeHash; \`node bin/admin.js setup-code --hash\`
                         makes one): written as setup.codeHash, so the first boot
                         accepts that code and prints none.
+  --lockdown-profile=<name>
+                        Copy a ready-made admin.lockdown block (${lockdownProfileNames().join(', ') || 'none found'},
+                        from config/lockdown-profiles/<name>.yml) into the config:
+                        what this core keeps out of the API. Answer key
+                        lockdown.profile. --inside-paas implies dokku; "none"
+                        writes no block.
   -h, --help            Show this help and exit.
+
+The admin key scope (auth.adminAccessKeyScope): an interactive run asks
+whether to restrict the admin key to break-glass use (default yes when a
+portal entry is written, no without one). --non-interactive, --config-from
+and --profile runs write "full" unless the answer key says break-glass.
 
 Answer keys use the env form PRYV_INIT_<KEY> (dots → underscores), e.g.
 PRYV_INIT_DNSLESS, PRYV_INIT_DB_ENGINE, PRYV_INIT_SERVICE_NAME. Run --dry-run
@@ -129,10 +151,11 @@ file keys are reported.
 }
 
 function parseArgs (argv) {
-  const opts = { help: false, dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null };
+  const opts = { help: false, dryRun: false, force: false, nonInteractive: false, configFrom: null, profile: null, diagnose: false, insidePaas: false, setupCodeHash: null, lockdownProfile: null };
   for (const a of argv) {
     if (a === '-h' || a === '--help') opts.help = true;
     else if (a.startsWith('--setup-code-hash=')) opts.setupCodeHash = a.slice('--setup-code-hash='.length);
+    else if (a.startsWith('--lockdown-profile=')) opts.lockdownProfile = a.slice('--lockdown-profile='.length);
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--force') opts.force = true;
     else if (a === '--non-interactive') opts.nonInteractive = true;
@@ -140,8 +163,8 @@ function parseArgs (argv) {
     else if (a === '--inside-paas') opts.insidePaas = true;
     else if (a.startsWith('--config-from=')) opts.configFrom = a.slice('--config-from='.length);
     else if (a.startsWith('--profile=')) opts.profile = a.slice('--profile='.length);
-    else if (a === '--config-from' || a === '--profile' || a === '--setup-code-hash') {
-      process.stderr.write(`init: ${a} needs a value: ${a}=<${a === '--profile' ? 'name' : a === '--setup-code-hash' ? 'sha256' : 'file'}>. Try --help.\n`);
+    else if (a === '--config-from' || a === '--profile' || a === '--setup-code-hash' || a === '--lockdown-profile') {
+      process.stderr.write(`init: ${a} needs a value: ${a}=<${a === '--profile' || a === '--lockdown-profile' ? 'name' : a === '--setup-code-hash' ? 'sha256' : 'file'}>. Try --help.\n`);
       process.exit(2);
     } else if (a.startsWith('-')) {
       process.stderr.write(`init: unknown option "${a}". Try --help.\n`);
@@ -309,6 +332,71 @@ function resolveSetupCodeHash () {
     throw invalidAnswer('setup.codeHash', raw, 'the SHA-256 of a setup code, 64 hex characters (node bin/admin.js setup-code --hash)');
   }
   return value;
+}
+
+/**
+ * The lockdown profile to copy into the config, from --lockdown-profile or
+ * the answer key `lockdown.profile` (never prompted). --inside-paas implies
+ * `dokku`; `none` (or no answer otherwise) gives null. Returns the profile's
+ * name, its `admin.lockdown` block and the comment lines that explain it.
+ */
+function resolveLockdownProfile () {
+  const supplied = OPTS.lockdownProfile != null ? OPTS.lockdownProfile : autoAnswer('lockdown.profile');
+  const raw = supplied == null ? '' : String(supplied).trim();
+  const implied = raw === '' && OPTS.insidePaas;
+  const name = raw === '' ? (OPTS.insidePaas ? 'dokku' : 'none') : raw.toLowerCase();
+  if (name === 'none') return null;
+  const names = lockdownProfileNames();
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(name) || !names.includes(name)) {
+    throw usageError(`init: unknown lockdown profile "${raw}" (--lockdown-profile, answer key lockdown.profile, ${envVarFor('lockdown.profile')}). ` +
+      `Available: none, ${names.join(', ') || '(no file)'} (files in ${LOCKDOWN_PROFILES_DIR}).`);
+  }
+  const file = path.join(LOCKDOWN_PROFILES_DIR, name + '.yml');
+  const text = fs.readFileSync(file, 'utf8');
+  const block = yaml.load(text)?.admin?.lockdown;
+  if (block == null || typeof block !== 'object' || Array.isArray(block)) {
+    throw usageError(`init: lockdown profile "${name}" (${file}) holds no admin.lockdown block.`);
+  }
+  // The profile's leading comment, without its "copy this block" paragraph
+  // (the wizard does the copying).
+  const paragraphs = [[]];
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('#')) break;
+    const l = line.replace(/^# ?/, '');
+    if (l.trim() === '') paragraphs.push([]);
+    else paragraphs[paragraphs.length - 1].push(l);
+  }
+  const about = paragraphs.filter(p => p.length > 0 && !p[0].startsWith('Copy the')).flat();
+  return { name, implied, block, about };
+}
+
+const ADMIN_KEY_SCOPES = ['full', 'break-glass'];
+
+/**
+ * `auth.adminAccessKeyScope`. A programmatic answer (answer key, env) wins.
+ * Scripted runs (--non-interactive, --config-from, --profile) write `full`:
+ * scripts that provision with the admin key keep working. An interactive run
+ * asks, with `break-glass` as the default when a portal entry is written.
+ */
+async function resolveAdminKeyScope (portalWritten) {
+  const key = 'auth.adminaccesskeyscope';
+  const scripted = OPTS.nonInteractive || OPTS.configFrom != null || OPTS.profile != null;
+  const interactiveDefault = portalWritten ? 'break-glass' : 'full';
+  const supplied = autoAnswer(key);
+  if (supplied !== undefined) {
+    const v = String(supplied).trim().toLowerCase();
+    if (v === '') return scripted ? 'full' : interactiveDefault;
+    if (!ADMIN_KEY_SCOPES.includes(v)) throw invalidAnswer('auth.adminAccessKeyScope', supplied, ADMIN_KEY_SCOPES.join(' or '));
+    return v;
+  }
+  if (scripted) return 'full';
+  console.log('  break-glass → the admin key keeps only the recovery and status routes (setup code, claim');
+  console.log('                codes, role listing and revocation); creating or deleting accounts, DNS');
+  console.log('                records and configuration need an administrator session');
+  console.log('  full        → the admin key opens every route that takes it (scripts that provision');
+  console.log('                with the key keep working)');
+  console.log(`  (answer key auth.adminAccessKeyScope: ${ADMIN_KEY_SCOPES.join(' or ')})`);
+  return (await askYesNo('Restrict the admin key to break-glass use?', portalWritten, key)) ? 'break-glass' : 'full';
 }
 
 /**
@@ -674,7 +762,7 @@ function section (yaml, title, doc, obj) {
  * coverage for the appendix is at `bin/test/init-appendix.test.js` (TODO
  * — currently exercised only by manual smoke tests).
  */
-function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite', fileEngine = 'filesystem', authUiUrl = 'https://account.example.com', hasHostedSites = false }) {
+function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite', fileEngine = 'filesystem', authUiUrl = 'https://account.example.com', hasHostedSites = false, hasLockdown = false }) {
   // Diskless platform storage — only meaningful for single-core dnsLess in
   // full PG mode; omitted entirely when the wizard already enabled it.
   const PLATFORM_DISKLESS_BLOCK = (dnsLess && platformEngine === 'rqlite')
@@ -977,9 +1065,8 @@ ${hasHostedSites ? '# # The hostedSites: block above already holds the administr
 # #   codeHash: null
 # #   printCode: true
 # #   registrationWhilePending: closed   # closed | open
-# # auth:
-# #   adminAccessKeyScope: full   # break-glass: the admin key reaches only the break-glass routes
-# # admin:
+# # (auth.adminAccessKeyScope, full or break-glass, is written in the auth: block above.)
+${hasLockdown ? '# # The admin: block above already holds this core\'s lockdown: merge these keys into it.\n' : ''}# # admin:
 # #   session:
 # #     ttlMinutes: 60
 # #     stepUpMinutes: 5
@@ -988,11 +1075,14 @@ ${hasHostedSites ? '# # The hostedSites: block above already holds the administr
 # #     acceptReplicatedGrants: true   # false: only localGrants count here
 # #     requireLocalScope: []          # permissions only localGrants give here
 # #     localGrants: []                # [{ userId, role }]
-# #   lockdown:      # this core only: managed elsewhere, not editable through the API
+${hasLockdown
+  ? ''
+  : `# #   lockdown:      # this core only: managed elsewhere, not editable through the API
 # #     capabilities: {}               # <capability>: editable | readonly | hidden
 # #     platformConfig:
 # #       readonly: []                 # platform configuration keys
-
+# #   # ready-made blocks: config/lockdown-profiles/ (init --lockdown-profile=<name>)
+`}
 # # Applications registered by developers (oauth.clientRegistration.mode:
 # # delegated): what one account may register, and the terms it accepts first
 # # (url and version; null: no terms). Merge these keys into the oauth: block.
@@ -1605,6 +1695,7 @@ async function main () {
   OPTS.diagnose = parsed.diagnose;
   OPTS.insidePaas = parsed.insidePaas;
   OPTS.setupCodeHash = parsed.setupCodeHash;
+  OPTS.lockdownProfile = parsed.lockdownProfile;
   if (OPTS.configFrom) ANSWERS = loadAnswersFile(OPTS.configFrom);
   if (OPTS.profile) PROFILE = loadProfile(OPTS.profile);
 
@@ -1628,6 +1719,9 @@ async function main () {
     process.exitCode = code;
     return;
   }
+
+  // Resolved before any prompt: an unknown profile name fails at once.
+  const lockdownProfile = resolveLockdownProfile();
 
   // Refuse to run without an interactive TTY — UNLESS answers are being fed
   // programmatically (piped/scripted). Without `-it` on docker run, stdin is
@@ -2075,6 +2169,25 @@ async function main () {
   }
   console.log();
 
+  // 15b. What the admin key opens. With named administrators (the setup's
+  // first administrator, through the portal or the built-in setup page), the
+  // shared key can be kept for recovery only.
+  console.log('▸ Admin key');
+  const adminKeyScope = await resolveAdminKeyScope(portalMode !== 'none');
+  console.log(`  auth.adminAccessKeyScope: ${adminKeyScope}`);
+  console.log();
+
+  // 15c. Lockdown profile (resolved at start: --lockdown-profile, the answer
+  // key lockdown.profile, or dokku implied by --inside-paas).
+  if (lockdownProfile) {
+    console.log('▸ Lockdown');
+    const locked = Object.entries(lockdownProfile.block.capabilities || {}).map(([c, s]) => `${c} ${s}`);
+    const readonlyKeys = lockdownProfile.block.platformConfig?.readonly || [];
+    if (readonlyKeys.length > 0) locked.push(`${readonlyKeys.length} platform configuration key(s) readonly`);
+    console.log(`  profile ${lockdownProfile.name}${lockdownProfile.implied ? ' (implied by --inside-paas; --lockdown-profile=none for no lockdown)' : ''}: ${locked.join(', ') || 'nothing locked'}`);
+    console.log();
+  }
+
   // 16. Setup code: minted and printed at the first boot, unless the deployer
   // chose it and gives only its SHA-256 (no prompt: --setup-code-hash or the
   // answer key setup.codeHash).
@@ -2134,6 +2247,13 @@ async function main () {
     });
     report.problems.forEach(p => problems.push(`Administration portal: ${p}`));
     report.warnings.forEach(w => warnings.push(`Administration portal: ${w}`));
+  }
+  // The copied lockdown block, checked by the same validator as boot.
+  if (lockdownProfile) {
+    const { describeLockdown } = require('../components/business/src/admin/lockdown.ts');
+    const report = describeLockdown({ get: (k) => (k === 'admin:lockdown' ? lockdownProfile.block : undefined) });
+    report.problems.forEach(p => problems.push(`Lockdown profile ${lockdownProfile.name}: ${p.message}`));
+    report.warnings.forEach(w => warnings.push(`Lockdown profile ${lockdownProfile.name}: ${w}`));
   }
 
   if (tlsStrategy === 'none' && !OPTS.insidePaas) {
@@ -2248,6 +2368,7 @@ async function main () {
   const config = {
     auth: {
       adminAccessKey,
+      adminAccessKeyScope: adminKeyScope,
       filesReadTokenSecret,
       passwordResetPageURL,
       emailVerificationPageURL,
@@ -2409,6 +2530,10 @@ async function main () {
     config.setup = { codeHash: setupCodeHash };
   }
 
+  if (lockdownProfile) {
+    config.admin = { lockdown: lockdownProfile.block };
+  }
+
   // New platform with subdomains: this core holds the cluster CA. The CA, the
   // join-token store and this core's Raft node certificate live on the data
   // volume (the defaults under /etc and /var/lib are not persisted in a
@@ -2495,7 +2620,9 @@ async function main () {
   yamlBody += section(yaml, 'Auth secrets + trusted apps',
     ['adminAccessKey + filesReadTokenSecret MUST be backed up — losing them locks',
       'you out of audit + cert decryption. trustedApps controls which origins',
-      'can use /reg/access (the auth-UI popup flow).'],
+      'can use /reg/access (the auth-UI popup flow).',
+      'adminAccessKeyScope: full (the admin key opens every route that takes it) or',
+      'break-glass (recovery and status routes only; the rest needs an administrator session).'],
     { auth: config.auth });
 
   yamlBody += section(yaml, 'app-web-user-account integration',
@@ -2568,13 +2695,23 @@ async function main () {
       { setup: config.setup });
   }
 
+  if (config.admin) {
+    yamlBody += section(yaml, `Lockdown (profile ${lockdownProfile.name})`,
+      [...lockdownProfile.about,
+        `Copied by the install wizard from config/lockdown-profiles/${lockdownProfile.name}.yml.`,
+        'Per core, read at boot, never edited through the API: change it here and restart the core.',
+        'Setup, administrator roles and claim codes stay reachable whatever the profile.'],
+      { admin: config.admin });
+  }
+
   const appendix = buildOptionalAppendix({
     dnsLess,
     dataFolder,
     platformEngine,
     fileEngine,
     authUiUrl,
-    hasHostedSites: !!config.hostedSites
+    hasHostedSites: !!config.hostedSites,
+    hasLockdown: !!config.admin
   });
   console.log();
   // Overwriting (--force): close the file before the new secrets go in
@@ -2895,7 +3032,17 @@ async function main () {
     console.log('  (docker logs pryvio) and in setup-code.txt next to the config file (mode 0600).');
   }
   console.log('  Lost or expired: docker exec pryvio node bin/admin.js setup-code --new');
+  if (adminKeyScope === 'break-glass') {
+    console.log('  The admin key is restricted to break-glass use (auth.adminAccessKeyScope): create accounts and');
+    console.log('  administer with the first administrator\'s session. Set it to full (and restart) for scripts');
+    console.log('  that provision with the key.');
+  }
   console.log();
+  if (lockdownProfile) {
+    console.log(`Lockdown (profile ${lockdownProfile.name}): admin.lockdown is in the config; it is per core,`);
+    console.log('  so add the same block to every core managed the same way.');
+    console.log();
+  }
   if (caHolder) {
     console.log('Cluster CA (this core is the CA holder):');
     console.log(`  BACK UP ${caHolder.caDir}: losing its private key prevents adding any further cores.`);
