@@ -19,12 +19,13 @@ const { childStorageEngineEnv } = require('test-helpers');
 const CLI = path.resolve(__dirname, '../../../bin/admin.js');
 const CODE_RE = /[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{6}/;
 
-function runCli (args) {
+function runCli (args, input) {
   const res = spawnSync('node', [CLI, ...args], {
     cwd: path.resolve(__dirname, '../../../'),
     env: { ...process.env, ...childStorageEngineEnv() },
     encoding: 'utf8',
-    timeout: 60000
+    timeout: 60000,
+    ...(input != null ? { input } : {})
   });
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
 }
@@ -239,6 +240,15 @@ describe('[ADMC] bin/admin.js', function () {
       const none = runCli(['audit', 'tail', '--username', username + 'x', '--method', 'system.getUserInfo']);
       assert.strictEqual(none.status, 0, none.stderr);
       assert.match(none.stdout, /No record of system\.getUserInfo on that account/);
+      // Kept out of the shell history: the name from the standard input, or the account id.
+      const fromStdin = runCli(['audit', 'tail', '--username', '-', '--method', 'system.getUserInfo', '--since', '10m'], username + '\n');
+      assert.strictEqual(fromStdin.status, 0, fromStdin.stderr);
+      assert.match(fromStdin.stdout, /system\.getUserInfo {2}done {2}by admin-key/);
+      const byId = runCli(['audit', 'tail', '--account', fu.attrs.id, '--method', 'system.getUserInfo', '--since', '10m']);
+      assert.strictEqual(byId.status, 0, byId.stderr);
+      assert.match(byId.stdout, /system\.getUserInfo {2}done {2}by admin-key/);
+      assert.strictEqual(runCli(['audit', 'tail', '--account', 'bad id']).status, 1);
+      assert.match(runCli(['--help']).stdout, /lands in your shell history/);
     } finally {
       await (await require('business/src/users/index.ts').getUsersRepository()).deleteOne(fu.attrs.id).catch(() => {});
     }
@@ -276,5 +286,42 @@ describe('[ADMC] bin/admin.js', function () {
     assert.ok(!JSON.stringify(minted).includes(code) && !JSON.stringify(minted).includes(code.replace(/-/g, '')), 'never the code');
     const tail = runCli(['audit', 'tail', '--method', 'admin.cli.role.granted', '--since', '10m']);
     assert.match(tail.stdout, /admin\.cli\.role\.granted {2}done {2}by cli/);
+  });
+
+  it('[ADMCW1] an act whose platform-trail record this process cannot write is refused before it is done', async function () {
+    const config = await require('@pryv/boiler').getConfig();
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    if (typeof storage.existingPathForUser !== 'function' || process.getuid?.() === 0) return this.skip(); // a file per account, not run as root
+    const fs = require('fs');
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    await storage.forUser(PLATFORM_TRAIL_USER_ID); // the trail file exists
+    const file = storage.existingPathForUser(PLATFORM_TRAIL_USER_ID);
+    const mode = fs.statSync(file).mode & 0o777;
+    const id = 'adcl-ro-' + Date.now();
+    fs.chmodSync(file, 0o444);
+    try {
+      const granted = runCli(['roles', 'grant', id, '--role', 'viewer', '--scope', 'platform']);
+      assert.strictEqual(granted.status, 1, granted.stdout);
+      assert.match(granted.stderr, /refused, nothing done/);
+      assert.strictEqual(await roles.readRoleRow(db, id), null, 'the act is not done');
+      const minted = runCli(['claim-code', '--role', 'support']);
+      assert.strictEqual(minted.status, 1);
+      assert.ok(!CODE_RE.test(minted.stdout), 'no code minted');
+    } finally {
+      fs.chmodSync(file, mode);
+    }
+    const ok = runCli(['roles', 'grant', id, '--role', 'viewer', '--scope', 'platform']);
+    assert.strictEqual(ok.status, 0, ok.stderr);
+  });
+
+  it('[ADMCW2] a trail file of another OS user is a reason not to write it from this process', function () {
+    if (typeof process.getuid !== 'function' || process.getuid() === 0) return this.skip();
+    const fs = require('fs');
+    const rootOwned = ['/etc/hosts', '/etc/passwd'].find((p) => { try { return fs.statSync(p).uid === 0; } catch { return false; } });
+    if (rootOwned == null) return this.skip();
+    const { trailWriteProblem } = require('api-server/src/methods/systemAdminAudit.ts');
+    assert.match(trailWriteProblem({ existingPathForUser: () => rootOwned }), /belongs to the OS user with uid 0/);
+    assert.strictEqual(trailWriteProblem({}), null, 'a database server: nothing to check');
   });
 });

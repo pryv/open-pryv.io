@@ -494,6 +494,54 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.ok(!JSON.stringify(res.body).includes('x'.repeat(257)), 'a refused name is not echoed');
   });
 
+  it('[SYAU18] GET /system/admin/audit?targetUsername needs users:read besides audit:read: without it 403, and the search by account id still answers', async () => {
+    const target = await freshUser('syauup');
+    const since = now();
+    await coreRequest.get('/system/user-info/' + target.username).set('authorization', adminKey);
+    await trail(PLATFORM_TRAIL_USER_ID, 'system.getUserInfo', since);
+    const auditor = await freshUser('syauupa');
+    await roles.grantRole(db, auditor.userId, { role: 'auditor', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() });
+    roleRows.push(auditor.userId);
+    const token = (await sessions.createAdminSession(db, { userId: auditor.userId, homeCore: coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 60 * MIN })).token;
+    const read = (query) => coreRequest.get('/system/admin/audit').set(asSession(token)).query({ methodId: 'system.getUserInfo', fromTime: since, ...query });
+    // users:read given on this core by a local grant only: the replicated auditor grant keeps audit:read alone.
+    await withInjectedConfig({ admin: { localPolicy: { requireLocalScope: ['users:read'] } } }, async () => {
+      let res = await read({ targetUsername: target.username });
+      assert.equal(res.status, 403, JSON.stringify(res.body));
+      assert.equal(res.body.error.data.permission, 'users:read');
+      assert.ok(!JSON.stringify(res.body).includes(target.username), 'the name is not echoed');
+      res = await read({ target: target.userId });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.ok(res.body.auditEvents.length >= 1, 'the search by account id finds the act');
+    });
+    // With users:read (the stock auditor role holds it): the search by name answers.
+    const res = await read({ targetUsername: target.username });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.auditEvents.length, 1);
+  });
+
+  it('[SYAU19] a refusal waits a bounded time for its target\'s account id; once it stopped waiting, a late answer no longer changes the record', async () => {
+    const { settleAuditTarget, setAuditDetails } = require('api-server/src/methods/helpers/adminAudit.ts');
+    const stuck = { auditTargetPending: new Promise(() => {}) };
+    const started = Date.now();
+    await settleAuditTarget(stuck, 50);
+    assert.ok(Date.now() - started < 1000, 'the wait is bounded');
+    assert.equal(stuck.auditTargetSettled, true);
+    const target = await freshUser('syauts');
+    // In time: the account id joins the record.
+    const inTime = { auditIntegrityPayload: { subject: {} } };
+    setAuditDetails(inTime, { target: { username: target.username } });
+    await settleAuditTarget(inTime, 5000);
+    assert.equal(inTime.auditIntegrityPayload.target.userId, target.userId);
+    // Too late (the wait ended before the lookup answered): the record stays as it was.
+    const late = { auditIntegrityPayload: { subject: {} } };
+    setAuditDetails(late, { target: { username: target.username } });
+    late.auditTargetSettled = true;
+    await late.auditTargetPending;
+    assert.equal(late.auditIntegrityPayload.target.userId, undefined, JSON.stringify(late.auditIntegrityPayload.target));
+    assert.equal(late.auditIntegrityPayload.target.usernameHash, nameHashOf(target.username));
+  });
+
   it('[SYAU16] a handler route refused through the error answer names its account by id too, as a done act does', async () => {
     const target = await freshUser('syaurf');
     const since = now();

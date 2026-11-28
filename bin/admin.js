@@ -20,13 +20,14 @@
 //   node bin/admin.js roles grant <userId | username> --role <r> --scope <s> [--expires 30d] [--force]
 //   node bin/admin.js roles revoke <userId | username> [--role <r>] [--scope <s>] [--force]
 //   node bin/admin.js sessions revoke <userId | username>
-//   node bin/admin.js audit tail [--method <id>] [--username <name>] [--since 1h] [--limit 50]
+//   node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since 1h] [--limit 50]
 //
 // A multi-core joiner that layers a host-config file passes it with
 // `--config <file>`, as for bin/master.js. A code is printed once and never
 // stored (only its SHA-256 is): keep the output out of shared logs. Each act
 // leaves one line (never a code) in the audit syslog channel when it is on,
-// and one record in this core's platform trail (ids `admin.cli.*`).
+// and one record in this core's platform trail (ids `admin.cli.*`); an act
+// whose record this process cannot write there is refused before it is done.
 
 const path = require('path');
 const fs = require('fs');
@@ -153,6 +154,7 @@ async function setupCodeCommand ({ config, db }, a) {
     console.error('admin: setup is ' + state.state + ': there is no setup code to replace. An administrator role is given with `claim-code`.');
     return 1;
   }
+  if (refusedUnrecorded(config, 'setup-code.replaced')) return 1;
   const coreId = String(config.get('core:id') ?? 'single');
   const minted = await setup.mintSetupCode(db, { coreId, ttlMs: readAdminConfig(config).setup.codeTtlMs, now: Date.now() });
   if (minted == null) {
@@ -177,6 +179,7 @@ async function setupFinishCommand ({ config, db }) {
     console.log('Setup is already ' + state.state + '.');
     return 0;
   }
+  if (refusedUnrecorded(config, 'setup.finished')) return 1;
   await setup.markReady(db, { by: 'cli', now: Date.now() });
   removeSetupCodeFile();
   await recordAct(config, 'setup.finished', {});
@@ -192,6 +195,7 @@ async function claimCodeCommand ({ config, db }, a) {
   if (!roles.isRole(role)) throw new Error('--role must be one of: ' + roles.ROLES.join(', '));
   if (!roles.isScope(scope)) throw new Error('--scope must be ' + SCOPE_GRAMMAR);
   const ttlMs = a.ttl != null ? parseTtl(a.ttl, roles.CLAIM_TTL_MAX_MS) : undefined;
+  if (refusedUnrecorded(config, 'claim-code.created')) return 1;
   const minted = await roles.mintClaimCode(db, { role, scope, mintedBy: 'cli', now: Date.now(), ttlMs });
   const rule = '='.repeat(72);
   process.stdout.write([
@@ -240,6 +244,7 @@ async function rolesCommand (ctx, a) {
   if (a.sub === 'grant') return await grantCommand(ctx, a, roles);
   // revoke
   const userId = await resolveUserId(a.target);
+  if (refusedUnrecorded(ctx.config, 'role.deleted')) return 1;
   let revoked;
   try {
     revoked = await roles.revokeRole(ctx.db, userId, { role: a.role, scope: a.scope, now: Date.now(), force: a.force });
@@ -267,6 +272,7 @@ async function grantCommand (ctx, a, roles) {
   const now = Date.now();
   const expiresAt = a.expires != null ? parseExpiry(a.expires, now) : null;
   const userId = await resolveUserId(a.target);
+  if (refusedUnrecorded(ctx.config, 'role.granted')) return 1;
   try {
     await roles.grantRole(ctx.db, userId, { role: a.role, scope: a.scope, grantedBy: 'cli', via: 'grant', now, expiresAt, force: a.force });
   } catch (err) {
@@ -286,7 +292,7 @@ async function grantCommand (ctx, a, roles) {
 }
 
 /**
- * `audit tail [--method <id>] [--username <name>] [--since <when>] [--limit <n>]`:
+ * `audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]`:
  * the last records of this core's platform trail (the administration acts),
  * read from the audit storage as GET /system/admin/audit reads it, oldest
  * first. With a storage of one file per account, a trail never written is not
@@ -297,13 +303,16 @@ async function auditTailCommand ({ config, storages }, a) {
   const limit = a.limit != null ? Number(a.limit) : 20;
   if (!Number.isInteger(limit) || limit < 1 || limit > trail.AUDIT_READ_MAX_LIMIT) throw new Error('--limit must be a whole number from 1 to ' + trail.AUDIT_READ_MAX_LIMIT);
   if (a.method != null && !/^[A-Za-z0-9._-]{1,128}$/.test(a.method)) throw new Error('--method must be a method id (letters, digits, ., _, -)');
+  // `--username -`: the name is read from the standard input (kept out of the shell history).
+  if (a.username === '-') a.username = fs.readFileSync(0, 'utf8').split(/\r?\n/)[0].trim();
   if (a.username != null && (a.username.length === 0 || a.username.length > 256)) throw new Error('--username must be a text of 1 to 256 characters');
+  if (a.account != null && !/^[A-Za-z0-9._-]{1,128}$/.test(a.account)) throw new Error('--account must be an account id (letters, digits, ., _, -)');
   const fromTime = a.since != null ? parseSince(a.since, Date.now()) / 1000 : null;
   if (config.get('audit:active') !== true || !trail.keepsPlatformTrail(storages.auditStorage)) {
     console.error('admin: this core keeps no platform trail: audit is off, or its audit storage does not keep the trail.');
     return 1;
   }
-  const noRecord = () => console.log('No record' + (a.method != null ? ' of ' + a.method : '') + (a.username != null ? ' on that account' : '') +
+  const noRecord = () => console.log('No record' + (a.method != null ? ' of ' + a.method : '') + (a.username != null || a.account != null ? ' on that account' : '') +
     (a.since != null ? ' since ' + iso(fromTime * 1000) : '') + ' in the platform trail of this core.');
   // Never create the trail's file (nor its journal) as another user than the server's.
   const fileProblem = trail.trailFileProblem(storages.auditStorage);
@@ -323,7 +332,7 @@ async function auditTailCommand ({ config, storages }, a) {
       return 1;
     }
   }
-  const page = await trail.readPlatformTrail(storages.auditStorage, { fromTime, methodId: a.method ?? undefined, targetUsername: a.username ?? undefined, limit, skip: 0 });
+  const page = await trail.readPlatformTrail(storages.auditStorage, { fromTime, methodId: a.method ?? undefined, target: a.account ?? undefined, targetUsername: a.username ?? undefined, limit, skip: 0 });
   const events = page.events;
   if (events.length === 0) noRecord();
   for (const e of events.reverse()) console.log(trailLine(e));
@@ -361,6 +370,7 @@ function parseSince (raw, now) {
 async function sessionsCommand (ctx, a) {
   const roles = require('../components/business/src/admin/roles.ts');
   const userId = await resolveUserId(a.target);
+  if (refusedUnrecorded(ctx.config, 'sessions.revoked')) return 1;
   if (!await roles.revokeSessionsOf(ctx.db, userId, Date.now())) {
     console.error('admin: ' + userId + ' holds no administrator role (no session to revoke)');
     return 1;
@@ -489,34 +499,64 @@ async function recordAct (config, act, fields) {
 }
 
 /**
- * The record of an act of this tool in the platform trail, when audit is on,
+ * Where the record of `act` goes: `{ storage, methodId }` when audit is on,
  * the audit storage keeps the trail and `audit.platformTrail.filter` selects
- * its id (`admin-acts` does): `{ subject: { via: 'cli', osUser }, target?:
- * { userId }, diff? }`, never a code. A record that cannot be written is
- * reported; the act itself is done.
+ * the act's id (`admin-acts` does); `{ problem }` when it should go there but
+ * this process cannot write it (never create the trail's file, nor its
+ * journal, as another user than the server's); null when no record is kept.
+ */
+function trailRecordPlan (config, act) {
+  const methodId = ACT_METHOD_IDS[act];
+  if (methodId == null || config.get('audit:active') !== true) return null;
+  const storage = require('storages').auditStorage;
+  if (storage == null || storage.acceptsPlatformTrail?.() !== true) return null;
+  const AuditFilter = require('../components/audit/src/AuditFilter.ts').default;
+  const filter = new AuditFilter({
+    syslogFilter: config.get('audit:syslog:filter'),
+    storageFilter: config.get('audit:storage:filter'),
+    platformTrailFilter: config.get('audit:platformTrail:filter') ?? null
+  });
+  const channels = filter.isAudited(methodId);
+  if (!channels || channels.platformTrail !== true) return null;
+  const problem = require('../components/api-server/src/methods/systemAdminAudit.ts').trailWriteProblem(storage);
+  return problem != null ? { problem } : { storage, methodId };
+}
+
+/**
+ * Before an act: refuse it (true) when its record should go to the platform
+ * trail and this process cannot write it there, so that no act is done
+ * without its record (typically the tool run as root, e.g. `docker exec`
+ * without `--user`, while the server runs as another user).
+ */
+function refusedUnrecorded (config, act) {
+  let plan;
+  try {
+    plan = trailRecordPlan(config, act);
+  } catch (err) {
+    plan = { problem: (err && err.message) || String(err) };
+  }
+  if (plan?.problem == null) return false;
+  console.error('admin: refused, nothing done: this act is recorded in the platform trail of this core and this process cannot write it: ' +
+    plan.problem + '. Run this tool as the OS user the server runs as (with docker: docker exec --user <that user> ...).');
+  return true;
+}
+
+/**
+ * The record of an act of this tool in the platform trail (`trailRecordPlan`):
+ * `{ subject: { via: 'cli', osUser }, target?: { userId }, diff? }`, never a
+ * code. The act was refused beforehand when the record could not be written
+ * (`refusedUnrecorded`); a record that still fails is reported.
  */
 async function storeAct (config, act, fields) {
-  const methodId = ACT_METHOD_IDS[act];
   try {
-    if (methodId == null || config.get('audit:active') !== true) return;
-    const storage = require('storages').auditStorage;
-    if (storage == null || storage.acceptsPlatformTrail?.() !== true) return;
-    const AuditFilter = require('../components/audit/src/AuditFilter.ts').default;
-    const filter = new AuditFilter({
-      syslogFilter: config.get('audit:syslog:filter'),
-      storageFilter: config.get('audit:storage:filter'),
-      platformTrailFilter: config.get('audit:platformTrail:filter') ?? null
-    });
-    const channels = filter.isAudited(methodId);
-    if (!channels || channels.platformTrail !== true) return;
-    // Never create the trail's file (nor its journal) as another user than the server's.
-    const fileProblem = require('../components/api-server/src/methods/systemAdminAudit.ts').trailFileProblem(storage);
-    if (fileProblem?.otherOwner != null || (fileProblem?.absent === true && !fileProblem.creatable)) {
-      console.error('admin: the platform-trail record of this act was not written: the trail ' +
-        (fileProblem.otherOwner != null ? 'belongs to the OS user with uid ' + fileProblem.otherOwner : 'does not exist yet and its directory belongs to another OS user') +
+    const plan = trailRecordPlan(config, act);
+    if (plan == null) return;
+    if (plan.problem != null) {
+      console.error('admin: the platform-trail record of this act was not written: ' + plan.problem +
         ' (run this tool as the server\'s user); the act is in the log line.');
       return;
     }
+    const { storage, methodId } = plan;
     const C = require('../components/audit/src/Constants.ts').default;
     let osUser = 'unknown';
     try { osUser = require('os').userInfo().username; } catch (_e) { /* no passwd entry in some containers */ }
@@ -550,7 +590,7 @@ async function storeAct (config, act, fields) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, limit: null, username: null, config: null };
+  const out = { command: null, sub: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, limit: null, username: null, account: null, config: null };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -570,6 +610,7 @@ function parseArgs (list) {
     else if (a === '--since') out.since = value();
     else if (a === '--limit') out.limit = value();
     else if (a === '--username') out.username = value();
+    else if (a === '--account') out.account = value();
     else if (a === '--config') out.config = value();
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
@@ -600,7 +641,7 @@ function parseArgs (list) {
     case 'audit':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'tail' && rest.length === 0) break;
-      throw new Error('audit tail [--method <id>] [--username <name>] [--since <when>] [--limit <n>]');
+      throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]');
     default:
       throw new Error('unknown command ' + JSON.stringify(out.command));
   }
@@ -630,11 +671,14 @@ function printUsage (stream) {
     '                                                remove grants; the last owner grant needs --force',
     '  node bin/admin.js sessions revoke <userId|username>',
     '                                                refuse every administrator session opened until now',
-    '  node bin/admin.js audit tail [--method <id>] [--username <name>] [--since <when>] [--limit <n>]',
+    '  node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]',
     '                                                the last records of this core\'s platform trail (default',
     '                                                20, at most 1000); <when>: 90m, 12h, 30d or an ISO date-time;',
-    '                                                --username: the acts on that account (matched by the keyed',
-    '                                                hash of its name: the trail never holds the name)',
+    '                                                --account: the acts on that account, by its id;',
+    '                                                --username: the same by its name (matched by the keyed',
+    '                                                hash of its name: the trail never holds the name); a name',
+    '                                                given here lands in your shell history: prefer --account,',
+    '                                                or --username - to read the name from the standard input',
     '',
     'Roles: owner, operator, support, auditor, app-reviewer, viewer.',
     'Scopes: platform, region:<id>, zone:<id>, hosting:<id>, core:<id>.',

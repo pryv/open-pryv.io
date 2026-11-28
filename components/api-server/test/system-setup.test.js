@@ -285,6 +285,39 @@ describe('[ADMS] setup, administrator sessions, roles and claim codes', function
     });
   });
 
+  it('[ADSRF1] a grant holder refused for its second factor (or for setup) is never counted: past the budget of refused requests it still gets the answer that says what to do, then its session', async () => {
+    await pending();
+    const user = await freshUser();
+    await roles.grantRole(db, user.userId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() });
+    const ask = () => coreRequest.post('/system/admin/session').set('authorization', user.token).send({ username: user.username });
+    for (let i = 0; i < 3; i++) assert.equal((await ask()).status, 400, 'setup pending ' + (i + 1));
+    await setup.markReady(db, { by: 'admin-key', now: Date.now() });
+    await withInjectedConfig(MFA_ON, async () => {
+      for (let i = 0; i < sessions.SESSION_REFUSALS_MAX + 2; i++) {
+        const refused = await ask();
+        assert.equal(refused.status, 403, 'refusal ' + (i + 1) + ': ' + JSON.stringify(refused.body));
+        assert.equal(refused.body.error.data.mfaRequired, true);
+      }
+      const kv = require('messages/src/cluster_kv.ts').clientFor();
+      await sessions.recordMfaSignIn(kv, { token: user.token, userId: user.userId, now: Date.now(), ttlMs: 60 * MIN });
+      const ok = await ask();
+      assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    });
+  });
+
+  it('[ADSRF2] the refusals of an account without a grant are counted on this core, never in the platform store', async () => {
+    await ready();
+    const user = await freshUser();
+    for (let i = 0; i < 3; i++) {
+      assert.equal((await coreRequest.post('/system/admin/session').set('authorization', user.token).send({ username: user.username })).status, 404);
+    }
+    const rows = await db.listAllPlatformKvEntries();
+    const mine = rows.filter(({ key }) => key.includes('admin-session-refusals/' + user.userId));
+    assert.deepEqual(mine.map((r) => r.key), [], 'no platform row for the account');
+    const local = await require('messages/src/cluster_kv.ts').clientFor().get('admin-session-refusals/' + user.userId);
+    assert.equal(local?.count, 3, 'counted on this core: ' + JSON.stringify(local));
+  });
+
   it('[ADMS10] step-up: a sensitive act with an old second factor answers 403 step-up; a fresh sign-in renews it', async () => {
     await ready();
     const user = await freshUser();
