@@ -217,6 +217,11 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn, engi
           });
 
           after(async () => {
+            // A row the mutation wrote into the platform trail goes, whichever assertion stopped the test.
+            if (storage.acceptsPlatformTrail?.() === true && typeof engineHooks.removePlatformTrailRows === 'function') {
+              const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+              if (await trail.getOneEvent('aaimu-trail') != null) await engineHooks.removePlatformTrailRows(storage, ['aaimu-trail']);
+            }
             if (cleanupFn) { await cleanupFn(ownUserId); await cleanupFn(otherUserId); }
           });
 
@@ -236,9 +241,7 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn, engi
             assert.strictEqual(await otherDb.getOneEvent('aaimu-other'), null, 'nothing in the other account\'s trail');
             if (storage.acceptsPlatformTrail?.() === true) {
               const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
-              const leaked = await trail.getOneEvent('aaimu-trail');
-              if (leaked != null && engineHooks.removePlatformTrailRows) await engineHooks.removePlatformTrailRows(storage, ['aaimu-trail']);
-              assert.strictEqual(leaked, null, 'nothing in the platform trail');
+              assert.strictEqual(await trail.getOneEvent('aaimu-trail'), null, 'nothing in the platform trail');
             }
           });
         });

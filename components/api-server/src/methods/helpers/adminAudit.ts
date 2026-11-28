@@ -47,7 +47,27 @@ export type AdminAuditContext = {
   auditErrorRecorded?: boolean;
   /** The account id of the recorded target, being looked up (see `setAuditDetails`). */
   auditTargetPending?: Promise<void>;
+  /** Set once the error answer stopped waiting for that lookup: a later answer no longer changes the record. */
+  auditTargetSettled?: boolean;
 };
+
+/** How long the error answer waits for the account id of the recorded target. */
+export const AUDIT_TARGET_WAIT_MS = 1500;
+
+/**
+ * Before a refusal is recorded: wait for the account id of its target, at
+ * most `waitMs`. From then on the record no longer changes, whether the
+ * lookup answered in time or not (the record written is the one recorded).
+ */
+export async function settleAuditTarget (context: AdminAuditContext, waitMs: number = AUDIT_TARGET_WAIT_MS): Promise<void> {
+  const pending = context.auditTargetPending;
+  if (pending != null) {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([pending, new Promise<void>((resolve) => { timer = setTimeout(resolve, waitMs); })]);
+    clearTimeout(timer);
+  }
+  context.auditTargetSettled = true;
+}
 
 /** What a record names as the object of an act: an account, an access, a namespace, a core... (never a secret). */
 export type AdminTarget = Record<string, string | number | boolean | null>;
@@ -146,8 +166,9 @@ export function auditAs (kind: 'subject' | 'personal' | 'public') {
 /**
  * Adds to the record prepared by `auditAs` (or `adminRoute`) what the act was
  * on, and what it changed. A target naming a username without its account id
- * gets the id once looked up (`auditTargetPending`, awaited by the error
- * middleware before it records a refusal), as `auditTarget` gives it.
+ * gets the id once looked up (`auditTargetPending`, awaited at most
+ * AUDIT_TARGET_WAIT_MS by the error middleware before it records a refusal:
+ * `settleAuditTarget`), as `auditTarget` gives it.
  */
 export function setAuditDetails (context: AdminAuditContext, details: { target?: AdminTarget; diff?: Record<string, unknown>; result?: Record<string, unknown> }, opts: { lookUpAccount?: boolean } = {}): void {
   const payload = context.auditIntegrityPayload;
@@ -160,7 +181,7 @@ export function setAuditDetails (context: AdminAuditContext, details: { target?:
     const name = details.target.username;
     if (opts.lookUpAccount !== false && details.target.userId == null && typeof name === 'string' && name !== '') {
       context.auditTargetPending = withAccountId(details.target).then((t) => {
-        if (t?.userId != null && record.target === scrubbed) record.target = scrubAccountNames(t);
+        if (context.auditTargetSettled !== true && t?.userId != null && record.target === scrubbed) record.target = scrubAccountNames(t);
       }, () => {});
     }
   }
