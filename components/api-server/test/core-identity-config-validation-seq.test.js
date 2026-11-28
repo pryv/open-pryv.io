@@ -60,4 +60,57 @@ describe('[CVCI] config-validation core identity', () => {
       'core:id': 'core-a', 'core:isSingleCore': false, 'core:url': 'http://127.0.0.1:3001', 'cluster:allowInsecurePeerUrl': true
     }), []);
   });
+
+  describe('the core-to-core credential (cluster.peerKey, cluster.peerAuth)', () => {
+    const PEER_KEY = 'cvpk-peer-key-0123456789-abcdefghijkl';
+    const ADMIN_KEY = 'cvpk-admin-key-0123456789-abcdefghijk';
+    function checkPeer (values) {
+      const problems = [];
+      validation.checkPeerAuth({ get: (key) => values[key] }, problems);
+      return problems;
+    }
+
+    it('[CV-PK1] a signing mode without cluster.peerKey refuses the boot; the default and a key alone do not', () => {
+      assert.deepEqual(checkPeer({}), []);
+      assert.deepEqual(checkPeer({ 'cluster:peerAuth': 'adminKey', 'cluster:peerKey': '' }), []);
+      assert.deepEqual(checkPeer({ 'cluster:peerKey': PEER_KEY, 'auth:adminAccessKey': ADMIN_KEY }), []);
+      for (const mode of ['signed', 'signed-only']) {
+        assert.deepEqual(checkPeer({ 'cluster:peerAuth': mode, 'cluster:peerKey': PEER_KEY, 'auth:adminAccessKey': ADMIN_KEY }), [], mode);
+        const problems = checkPeer({ 'cluster:peerAuth': mode, 'cluster:peerKey': '' });
+        assert.equal(problems.length, 1, mode);
+        assert.deepEqual(problems[0].path, ['cluster', 'peerKey']);
+        assert.match(problems[0].message, /cluster.peerKey is not set: set the same random key on every core/);
+      }
+    });
+
+    it('[CV-PK2] a cluster.peerKey equal to the admin key refuses the boot', () => {
+      const problems = checkPeer({ 'cluster:peerKey': ADMIN_KEY, 'auth:adminAccessKey': ADMIN_KEY, 'cluster:peerAuth': 'signed' });
+      assert.equal(problems.length, 1);
+      assert.match(problems[0].message, /cluster.peerKey must differ from auth.adminAccessKey/);
+    });
+
+    it('[CV-PK3] an unknown cluster.peerAuth refuses the boot; a weak or placeholder key too', () => {
+      const problems = checkPeer({ 'cluster:peerAuth': 'signed_only', 'cluster:peerKey': PEER_KEY });
+      assert.equal(problems.length, 1);
+      assert.deepEqual(problems[0].path, ['cluster', 'peerAuth']);
+      assert.match(problems[0].message, /must be one of adminKey, signed, signed-only/);
+      const secrets = (value) => {
+        const out = [];
+        validation.checkOptionalSecrets({ get: (key) => (key === 'cluster:peerKey' ? value : undefined) }, out);
+        return out.filter((p) => p.payload.path === 'cluster:peerKey');
+      };
+      assert.deepEqual(secrets(''), [], 'empty: off');
+      assert.deepEqual(secrets(PEER_KEY), []);
+      assert.equal(secrets('REPLACE_ME').length, 1, 'placeholder');
+      assert.equal(secrets(42).length, 1, 'not a string');
+    });
+
+    it('[CV-PK4] a multi-core node still sending the admin key is told so at boot', () => {
+      const warns = (values) => validation.peerAuthWarnings({ get: (key) => values[key] });
+      assert.equal(warns({ 'core:isSingleCore': false }).length, 1);
+      assert.match(warns({ 'core:isSingleCore': false })[0], /cluster.peerAuth: adminKey/);
+      assert.deepEqual(warns({ 'core:isSingleCore': false, 'cluster:peerAuth': 'signed', 'cluster:peerKey': PEER_KEY }), []);
+      assert.deepEqual(warns({ 'core:isSingleCore': true }), []);
+    });
+  });
 });

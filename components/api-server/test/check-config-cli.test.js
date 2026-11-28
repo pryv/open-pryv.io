@@ -464,6 +464,25 @@ describe('[CKRF] bin/check-config.js Raft TLS on a multi-core node', function ()
 describe('[CCIA] bin/check-config.js integrity.algorithm', function () {
   this.timeout(0);
 
+  it('[CKPA1] cluster.peerAuth: a signing mode without cluster.peerKey, a key equal to the admin key, an unknown mode or a placeholder key are problems; a key with signed-only passes', () => {
+    const cluster = (lines) => BASE + 'cluster:\n' + lines.map((l) => '  ' + l + '\n').join('');
+    const missing = runCheck(cluster(['peerAuth: signed']));
+    assert.strictEqual(missing.status, 1, missing.stdout + missing.stderr);
+    assert.match(missing.stdout + missing.stderr, /cluster.peerAuth is "signed" but cluster.peerKey is not set/);
+    const same = runCheck(cluster(['peerKey: an-admin-key', 'peerAuth: signed']));
+    assert.strictEqual(same.status, 1, same.stdout + same.stderr);
+    assert.match(same.stdout + same.stderr, /cluster.peerKey must differ from auth.adminAccessKey/);
+    const unknown = runCheck(cluster(['peerAuth: signedOnly']));
+    assert.strictEqual(unknown.status, 1, unknown.stdout + unknown.stderr);
+    assert.match(unknown.stdout + unknown.stderr, /cluster.peerAuth must be one of adminKey, signed, signed-only/);
+    const placeholder = runCheck(cluster(['peerKey: REPLACE_ME']));
+    assert.strictEqual(placeholder.status, 1, placeholder.stdout + placeholder.stderr);
+    assert.match(placeholder.stdout + placeholder.stderr, /cluster.peerKey is a placeholder value/);
+    const ok = runCheck(cluster(['peerKey: Zp8tQm3vR6wYk2Ls9dFh4Jn7Bc1Xe5Ga0Ui', 'peerAuth: signed-only']));
+    assert.strictEqual(ok.status, 0, ok.stdout + ok.stderr);
+    assert.doesNotMatch(ok.stdout, /peerKey|peerAuth/);
+  });
+
   it('[CCIA1] md5 and sha1 are problems; sha512 and the default pass', () => {
     for (const algorithm of ['md5', 'sha1']) {
       const res = runCheck(BASE + `

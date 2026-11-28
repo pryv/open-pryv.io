@@ -256,6 +256,15 @@ checkStateKey('sso.stateKey',
   get('sso.enabled') === true,
   'set sso.enabled: false');
 
+// cluster.peerKey, cluster.peerAuth: the core-to-core credential. The key is an
+// optional secret; a signing mode needs it, and it must not be the admin key
+// (mirrors checkOptionalSecrets and checkPeerAuth in config-validation.js).
+checkStateKey('cluster.peerKey', false, '');
+{
+  const { peerAuthConfigProblems } = require('../components/business/src/auth/peerSignature.ts');
+  for (const p of peerAuthConfigProblems((k) => get(k.replace(/:/g, '.')))) problems.push(p.message);
+}
+
 // auth.trustedApps — required at boot, every entry must parse (same parser as
 // the server).
 {

@@ -221,6 +221,9 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['adapterRoutes.*.idleTimeoutMs', P, c],
   ['hostings.**', P, p],
   ['cluster.**', P, c],
+  // The core-to-core credential: the same on every core.
+  ['cluster.peerKey', S, p],
+  ['cluster.peerAuth', P, p],
 
   ['platform.piiMode', P, p],
   ['platform.piiAlgorithm', P, p],
