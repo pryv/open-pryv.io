@@ -1363,12 +1363,39 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 
 # # storages.engines.rqlite.httpBindAddr: the embedded rqlited's HTTP API
 # # listens on loopback only (default null), also on multi-core: it is
-# # unauthenticated, and cores replicate over the Raft port. Setting an
-# # address exposes it there (a boot warning says so).
+# # plaintext and, without auth.password, unauthenticated; cores replicate
+# # over the Raft port. Setting an address exposes it there (a boot warning
+# # says so).
 # # storages:
 # #   engines:
 # #     rqlite:
 # #       httpBindAddr: null
+
+# # storages.engines.rqlite.auth: credentials on the rqlite HTTP API. With a
+# # password (SECRET, the same on every core, 32+ random characters) the core
+# # sends HTTP basic credentials on every call to its platform database and
+# # the rqlited it spawns requires them (/readyz stays open). A new install
+# # gets a generated password. enforce: false = this core sends them but its
+# # rqlited does not require them: the first step when turning them on for a
+# # running multi-core platform (every core sends before any core requires).
+# # storages:
+# #   engines:
+# #     rqlite:
+# #       auth:
+# #         password: ''
+# #         username: pryv
+# #         enforce: true
+
+# # cluster.peerKey / cluster.peerAuth: the core-to-core credential. With
+# # peerKey (SECRET, the same on every core, distinct from the admin key) the
+# # calls between cores are signed (bound to the destination, the route, the
+# # body and the time); the key itself never travels. peerAuth: adminKey
+# # sends the admin key as earlier releases do, signed sends signed calls and
+# # still accepts the admin key, signed-only also refuses the admin key on the
+# # core-to-core routes. A new install gets a generated key and signed-only.
+# # cluster:
+# #   peerKey: ''
+# #   peerAuth: adminKey
 
 # # core.url — pin this core's externally-reachable URL when 'dns.active'
 # # is false but you still want a stable identity (DNSless multi-core).
@@ -1906,6 +1933,13 @@ async function main () {
     adminAccessKey = await askNonEmpty('  auth.adminAccessKey (32+ chars)', undefined, 'auth.adminaccesskey');
     filesReadTokenSecret = await askNonEmpty('  auth.filesReadTokenSecret (32+ chars)', undefined, 'auth.filesreadtokensecret');
   }
+  // Cluster credentials, generated whatever the answer above: no human types
+  // them anywhere else (a joining core receives them in its bootstrap bundle).
+  // The rqlite HTTP API requires the password from the first boot (a new node
+  // has no peer to wait for); calls between cores are signed with the peer key
+  // and the admin key is refused on the core-to-core routes.
+  const clusterPeerKey = genSecret(32);
+  const rqlitePassword = platformEngine === 'rqlite' ? genSecret(32) : null;
   console.log();
 
   // 7. app-web-user-account deployment URL.
@@ -2275,7 +2309,9 @@ async function main () {
     cluster: {
       apiWorkers: 2,
       hfsWorkers,
-      previewsWorker: true
+      previewsWorker: true,
+      peerKey: clusterPeerKey,
+      peerAuth: 'signed-only'
     },
     http: {
       ip: '0.0.0.0',
@@ -2321,7 +2357,8 @@ async function main () {
               rqlite: {
                 url: 'http://localhost:4001',
                 raftPort: 4002,
-                dataDir: `${dataFolder}/rqlite-data`
+                dataDir: `${dataFolder}/rqlite-data`,
+                auth: { password: rqlitePassword }
               }
             }
           : {})
@@ -2514,7 +2551,10 @@ async function main () {
     { sso: config.sso });
 
   const clusterDoc = ['apiWorkers + hfsWorkers + previewsWorker each fork a worker process.',
-    'Tune for your CPU count; defaults are conservative.'];
+    'Tune for your CPU count; defaults are conservative.',
+    'peerKey (SECRET, identical on every core; a joining core receives it in its bootstrap',
+    'bundle): calls between cores are signed with it, the admin key is never sent to',
+    'another core; peerAuth signed-only also refuses the admin key on the core-to-core routes.'];
   if (caHolder) {
     clusterDoc.push('This core holds the cluster CA (ca.path: BACK IT UP, losing its private key',
       'prevents adding cores) and the join-token store (tokens.path), both on the data volume.',
@@ -2523,13 +2563,16 @@ async function main () {
   }
   yamlBody += section(yaml, 'Cluster sizing', clusterDoc, { cluster: config.cluster });
 
-  yamlBody += section(yaml, 'Storage engines',
-    ['Per-area engine selection + per-engine connection params.',
-      'Wizard picked: base + series = ' + dbEngine +
-      '; platform = ' + platformEngine +
-      '; audit = ' + config.storages.audit.engine +
-      '; file = ' + config.storages.file.engine + '.'],
-    { storages: config.storages });
+  const storageDoc = ['Per-area engine selection + per-engine connection params.',
+    'Wizard picked: base + series = ' + dbEngine +
+    '; platform = ' + platformEngine +
+    '; audit = ' + config.storages.audit.engine +
+    '; file = ' + config.storages.file.engine + '.'];
+  if (rqlitePassword != null) {
+    storageDoc.push('rqlite.auth.password (SECRET, identical on every core; a joining core receives it',
+      'in its bootstrap bundle): the embedded rqlited requires it on its HTTP API.');
+  }
+  yamlBody += section(yaml, 'Storage engines', storageDoc, { storages: config.storages });
 
   yamlBody += section(yaml, 'Logs',
     ['console: every process (master + workers), kept by the journal or',
@@ -2813,22 +2856,29 @@ async function main () {
   }
   // Never print secret values that are throwaway (--dry-run) or that would land
   // in a CI log (--non-interactive); point at the file that holds them instead.
-  if (genSecrets && (OPTS.dryRun || OPTS.nonInteractive)) {
-    const names = `auth.adminAccessKey, auth.filesReadTokenSecret, platform.piiHmacKey${leConfig ? ', letsEncrypt.atRestKey' : ''}`;
+  // The cluster credentials are generated whatever the secrets answer.
+  const generated = [];
+  if (genSecrets) {
+    generated.push(['auth.adminAccessKey', adminAccessKey], ['auth.filesReadTokenSecret', filesReadTokenSecret],
+      ['platform.piiHmacKey', config.platform.piiHmacKey]);
+    if (leConfig) generated.push(['letsEncrypt.atRestKey', leConfig.atRestKey]);
+  }
+  if (rqlitePassword != null) generated.push(['storages.engines.rqlite.auth.password', rqlitePassword]);
+  generated.push(['cluster.peerKey', clusterPeerKey]);
+  if (OPTS.dryRun || OPTS.nonInteractive) {
+    const names = generated.map(([name]) => name).join(', ');
     if (OPTS.dryRun) {
       console.log(`Secrets (${names}) are generated on the real run and written to ${absConfigPath}; back that file up.`);
     } else {
       console.log(`Generated secrets (${names}) were written to ${absConfigPath}; back that file up.`);
     }
     console.log();
-  } else if (genSecrets) {
-    console.log('Generated secrets (BACK THESE UP — losing them locks you out of audit + cert decryption + the PlatformDB routing index):');
-    console.log(`  auth.adminAccessKey       = ${adminAccessKey}`);
-    console.log(`  auth.filesReadTokenSecret = ${filesReadTokenSecret}`);
-    console.log(`  platform.piiHmacKey       = ${config.platform.piiHmacKey}`);
-    if (leConfig) {
-      console.log(`  letsEncrypt.atRestKey     = ${leConfig.atRestKey}`);
-    }
+  } else {
+    console.log(genSecrets
+      ? 'Generated secrets (BACK THESE UP: losing them locks you out of audit + cert decryption + the PlatformDB routing index):'
+      : 'Generated secrets (BACK THESE UP: every core of the platform needs the same values):');
+    const width = Math.max(...generated.map(([name]) => name.length));
+    for (const [name, value] of generated) console.log(`  ${name.padEnd(width)} = ${value}`);
     console.log();
   }
   // The hint paths below quote the launcher RELATIVELY (./foo.sh) — the
