@@ -949,7 +949,13 @@ dokku storage:mount open-pryv-io \
   /var/lib/dokku/data/storage/open-pryv-io/rqlite-data:/app/var-pryv/rqlite-data
 dokku storage:mount open-pryv-io \
   /var/lib/dokku/data/storage/open-pryv-io/config/override-config.yml:/app/config/override-config.yml
+
+# Deploy the published image (no build on the host)
+dokku git:from-image open-pryv-io pryvio/open-pryv.io:<version>
 ```
+
+To upgrade, run `dokku git:from-image` again with the new version tag: the same tag a second time is a no-op. Pin a
+version tag rather than the rolling `2.0.0-pre` pointer, so every host runs the same image.
 
 The image sets `NODE_ENV=production`; the override must point the data paths at `/app/data` with the snippet shown under "Docker (plain)" above.
 
