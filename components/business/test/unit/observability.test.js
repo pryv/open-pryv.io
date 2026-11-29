@@ -770,6 +770,25 @@ describe('[OBSU] observability choke point', function () {
       }
     });
 
+    it('[OBSF5] a redirect from the telemetry endpoint is refused: the credential headers never reach its target', async function () {
+      const http = require('node:http');
+      const reached = [];
+      const target = http.createServer((req, res) => { reached.push(req.headers); res.end(); });
+      await new Promise((resolve) => target.listen(0, '127.0.0.1', resolve));
+      const redirecting = http.createServer((req, res) => {
+        res.writeHead(307, { location: 'http://127.0.0.1:' + target.address().port + '/v1/metrics' });
+        res.end();
+      });
+      await new Promise((resolve) => redirecting.listen(0, '127.0.0.1', resolve));
+      try {
+        await assert.rejects(emitter._defaultSend('http://127.0.0.1:' + redirecting.address().port + '/v1/metrics', {}, { 'x-obsf-key': 'credential' }, 2000));
+        assert.deepStrictEqual(reached, [], 'the redirect target was never called');
+      } finally {
+        await new Promise((resolve) => redirecting.close(resolve));
+        await new Promise((resolve) => target.close(resolve));
+      }
+    });
+
     it('[OBSF3] shutdown of an inactive emitter sends nothing', async function () {
       await observability.shutdown();
       assert.deepStrictEqual(emitter._buffered().counters, {});

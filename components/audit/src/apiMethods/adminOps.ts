@@ -13,8 +13,28 @@
  * - notAudited: ids of all that are never recorded (reads);
  * - withoutUser: recorded ids whose call has no account of this core in its context.
  *
- * Empty in this release: no method yet.
+ * The writes are recorded in the platform trail (the `admin-acts` group),
+ * done or refused, never with a token, a header or a record value.
  */
-export const all: readonly string[] = Object.freeze([]);
-export const notAudited: readonly string[] = Object.freeze([]);
-export const withoutUser: readonly string[] = Object.freeze([]);
+export const all: readonly string[] = Object.freeze([
+  'system.invitations.list',
+  'system.invitations.create',
+  'system.invitations.delete',
+  'system.observability.get',
+  'system.observability.set',
+  'system.dnsRecords.list',
+  'system.dnsRecords.set',
+  'system.dnsRecords.delete'
+]);
+export const notAudited: readonly string[] = Object.freeze([
+  'system.invitations.list',
+  'system.observability.get',
+  'system.dnsRecords.list'
+]);
+export const withoutUser: readonly string[] = Object.freeze([
+  'system.invitations.create',
+  'system.invitations.delete',
+  'system.observability.set',
+  'system.dnsRecords.set',
+  'system.dnsRecords.delete'
+]);

@@ -59,17 +59,61 @@ export function offeredCapabilities (config: ConfigReader): string[] {
 export type CustomCapabilitiesReport = { problems: Array<{ message: string; path: string[] }>; warnings: string[] };
 
 /**
- * The capability names of `portal.customCapabilities`, offered to the
- * platform's own portal modules. None in this release: the key is not read.
+ * A capability name of the platform's own: `x-` then 1 to 40 of lowercase
+ * letters, digits and `-` (never a built-in name, which has no `x-` prefix).
  */
-export function customCapabilities (_config: ConfigReader): string[] {
-  return [];
+export const CUSTOM_CAPABILITY_RE = /^x-[a-z0-9-]{1,40}$/;
+/** Most names `portal.customCapabilities` may list. */
+export const MAX_CUSTOM_CAPABILITIES = 50;
+
+const KEY = 'portal.customCapabilities';
+
+/**
+ * The capability names of `portal.customCapabilities` (per platform, YAML
+ * only), offered to the platform's own portal modules: the valid names, in
+ * the listed order, each once. They gate portal modules only; no server
+ * route reads them.
+ */
+export function customCapabilities (config: ConfigReader): string[] {
+  const raw = config.get('portal:customCapabilities');
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const name of raw) {
+    if (typeof name === 'string' && CUSTOM_CAPABILITY_RE.test(name) && !out.includes(name)) out.push(name);
+    if (out.length === MAX_CUSTOM_CAPABILITIES) break;
+  }
+  return out;
 }
 
 /**
  * Problems (the boot refuses them) and warnings of `portal.customCapabilities`
- * (read by `describeAdminConfig`). Nothing is checked in this release.
+ * (read by `describeAdminConfig`): a list of at most 50 names matching
+ * `x-<name>`; a name listed twice is a warning.
  */
-export function describeCustomCapabilities (_config: ConfigReader): CustomCapabilitiesReport {
-  return { problems: [], warnings: [] };
+export function describeCustomCapabilities (config: ConfigReader): CustomCapabilitiesReport {
+  const problems: CustomCapabilitiesReport['problems'] = [];
+  const warnings: string[] = [];
+  const raw = config.get('portal:customCapabilities');
+  if (raw == null) return { problems, warnings };
+  if (!Array.isArray(raw)) {
+    problems.push({ message: `${KEY} must be a list of capability names (x-<name>), or absent`, path: ['portal', 'customCapabilities'] });
+    return { problems, warnings };
+  }
+  if (raw.length > MAX_CUSTOM_CAPABILITIES) {
+    problems.push({ message: `${KEY} lists ${raw.length} names: at most ${MAX_CUSTOM_CAPABILITIES}`, path: ['portal', 'customCapabilities'] });
+  }
+  const seen = new Set<string>();
+  raw.forEach((name: unknown, i: number) => {
+    if (typeof name !== 'string' || !CUSTOM_CAPABILITY_RE.test(name)) {
+      problems.push({
+        message: `${KEY}[${i}] holds ${JSON.stringify(name)}: a name is x- then 1 to 40 of a-z 0-9 - (e.g. x-reports)`,
+        path: ['portal', 'customCapabilities', String(i)]
+      });
+    } else if (seen.has(name)) {
+      warnings.push(`${KEY} lists "${name}" more than once`);
+    } else {
+      seen.add(name);
+    }
+  });
+  return { problems, warnings };
 }
