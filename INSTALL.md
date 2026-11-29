@@ -259,6 +259,23 @@ node bin/platform-config.js seed
 - Keep the `service.*` values in the configuration file anyway: a core checks them at boot, before it reads the
   store.
 - `bin/platform-config.js` talks to the store directly: lockdown (below) does not apply to it.
+- A core can refuse the store with `platform.configStore`: `ignore: true` (escape hatch for a harmful value) or
+  `localOnly: [keys or key prefixes]`, e.g. `oauth.clientRegistration` for a core under a stricter regulation.
+  Removing a value stays possible through any core, the pinning one included: it gives no added power, and the pin
+  still protects what that core reads. A removal sends the other cores back to their own files, which may be laxer
+  than the removed value.
+- The registration-policy keys (`oauth.clientRegistration.*`) need an owner (or `oauthClients:write` +
+  `config:write` from grants at scope platform; a region grant does not count) and a recent second factor.
+  `delegated` applies only on cores with an OAuth extension.
+- `coresBehind` says which cores to restart for a key read at boot (`service.eventTypes`), from the last record any
+  process of each core wrote; not proof that every process reloaded. A core with `ignore` or `localOnly` is not
+  listed behind although it does not apply those keys: read that core's own list route (`configStore`,
+  `pinnedLocal`, `notApplied`).
+- Observability settings (enabled, endpoint, reporting interval, application name, log level) can also be changed
+  from the administration portal (platform scope, recent second factor); the OTLP headers only from
+  `bin/observability.js set-header`. A new endpoint is used by every core at its next restart with the headers that
+  core resolves. If a core sets OTLP headers in its own files without an endpoint, set the endpoint there too:
+  otherwise its headers go to whatever endpoint the platform store holds.
 
 ### Lockdown: administration managed outside the API
 
@@ -1304,6 +1321,10 @@ If `dns.publicIp` is unset on boot, master logs `FATAL: dns.publicIp is unset â€
 ## Managing persistent DNS records
 
 When the embedded DNS server is active (`dns.active: true`), runtime DNS entries (ACME challenges, admin-managed subdomains) are persisted in PlatformDB so they survive restart and replicate across cores. Two ways to manage them:
+
+From the administration portal (`/system/admin/dns/records`), records under names the platform answers itself (core
+ids, service and hosted-site names, static entries, the issuer label) and ACME challenge records cannot be written;
+use `bin/dns-records.js` or `/reg/records` with the admin key.
 
 ### HTTP (admin-key)
 

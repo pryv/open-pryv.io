@@ -19,6 +19,27 @@
   the wizard's validation step; the appendix no longer repeats the admin key scope or, when a lockdown block is
   written, the commented lockdown keys. Init test snapshots carry the written scope.
 
+### Administration: operations routes, platform configuration policy keys
+
+- DNS record checks and writes shared by `/reg/records` and the administrator-session routes
+  (`api-server/src/methods/helpers/dnsRecords.ts`); `/reg/records` answers unchanged.
+- New audited method ids (platform trail, `admin-acts`): `system.invitations.create`, `system.invitations.delete`,
+  `system.observability.set`, `system.dnsRecords.set`, `system.dnsRecords.delete`; reads `system.invitations.list`,
+  `system.observability.get`, `system.dnsRecords.list` not audited.
+- Telemetry emitter: OTLP sends refuse redirects (`redirect: 'error'`), so the backend's credential headers never
+  follow a redirect to an unchecked host.
+- New per-core `platform.configStore`: `ignore: true` (the core loads no value from the platform store, one warning
+  at boot; escape hatch for a harmful value) and `localOnly: [keys or key prefixes]` (the core always takes those
+  keys from its own files). A name that is no store key stops the boot (`bin/check-config.js` reports it).
+- Event types from a platform-store URL: the private / loopback / link-local refusal is made by the connection's own
+  name resolution (no second resolution between the check and the connection), on its own socket, redirects
+  refused, the server certificate verified, a 32 MiB cap; a host that does not resolve and one that resolves to a
+  refused address give the same load-state text. Tested end to end against a local TLS server.
+- The schema test holds the configuration paths `bin/master.js` reads and checks the modules it loads from
+  `components/` and `storages/` for reads of a store key (it loads no store value); the two-core test helper sets
+  the event types URL in the test scope.
+- `gitops` lockdown profile: the new keys are read-only.
+
 ### Docker entrypoint: data-ownership mode
 
 - `scripts/docker-entrypoint.sh` reads `PRYV_DATA_OWNERSHIP` (`walk` default, `root-only`, `off`; an unknown

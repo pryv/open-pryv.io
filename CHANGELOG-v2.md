@@ -33,6 +33,61 @@
   (`--non-interactive`, `--config-from`, `--profile`) write `full` unless the answer key
   `auth.adminAccessKeyScope` says `break-glass`, so scripts that provision with the admin key keep working.
 
+### Administration: invitations, observability and DNS records from an administrator session
+
+- Administrator-session routes for operations the portal needs (an administrator session, or the admin key in full
+  scope; never under `auth.adminAccessKeyScope: break-glass`):
+  - `GET /system/admin/invitations` (`invitations:read`): `{ id, createdAt, createdBy, description, consumed,
+    consumedAt, consumedBy? }`. `consumedBy` is answered only with the admin key or a grant at scope `platform`. A
+    still unused token seeded from `invitationTokens` is listed under a keyed id (`null` when the core has no key),
+    never its SHA-256.
+  - `POST /system/admin/invitations` `{ count (1 to 100), description? }` and
+    `DELETE /system/admin/invitations/:id` (`invitations:write`, scope `platform` only): the new tokens are answered
+    once, with their id. The last stored token cannot be deleted unless `invitationTokens` is `[]` (409
+    `invitations-last-token`: registration would fall back to the configuration). `/reg/admin/invitations*`
+    unchanged.
+  - `GET /system/admin/observability` (`observability:read`) and `PUT /system/admin/observability`
+    (`observability:write`, scope `platform`, recent second factor): `enabled`, `endpoint`, `flushIntervalSeconds`,
+    `appName`, `logLevel` (`null` removes the stored value). The OTLP headers are never answered (`headersSet`) nor
+    accepted (`bin/observability.js set-header`). A new endpoint while headers are stored in the platform store
+    needs `clearHeaders: true` (409 `observability-headers-bound`); it is refused while this core's files set
+    headers without an endpoint (409 `observability-headers-local`). Another core whose files set headers without an
+    endpoint would send them to the new endpoint after its restart: set the endpoint in that core's files too.
+    Changes apply at the next restart of each core.
+  - `GET /system/admin/dns/records` (`dns:read`), `POST /system/admin/dns/records` `{ subdomain, records }` and
+    `DELETE /system/admin/dns/records/:subdomain` (`dns:write`, scope `platform`, recent second factor). A new
+    record under a name the platform answers itself (a core id, `reg` / `access` / `mfa` / `lsc`, a hosted-site
+    name, a static entry, the OAuth issuer label) is refused, and so is any ACME challenge record
+    (`_acme-challenge[.<name>]`), written or deleted (409 `dns-name-reserved`). Use `bin/dns-records.js` or
+    `/reg/records` for those. `/reg/records` stays admin-key only and unchanged.
+- `invitations:write` is now a platform-only write: a grant scoped to a region, zone, hosting or core, and a local
+  grant, no longer give it.
+- `portal.customCapabilities`: the platform's own capability names (`x-<name>`, 1 to 40 of a-z 0-9 -, at most 50),
+  offered in `GET /system/admin/portal/context` after the built-in ones; an invalid list stops the boot
+  (`bin/check-config.js` reports it).
+- Telemetry sends no longer follow HTTP redirects: before, a configured endpoint answering 307 could relay the OTLP
+  credential headers to another host.
+
+### Platform configuration: registration policy and portal keys, `ifRev`, per-core pins
+
+- Platform configuration (`/system/admin/platform-config`): new keys the platform store can hold:
+  `oauth.clientRegistration.mode`, `oauth.clientRegistration.whoMayRegister`,
+  `oauth.clientRegistration.levels.<nonValidated|publisherValidated|appValidated>.<consent|scopeTemplate|maxGrants>`
+  (capability `oauthClients`: a write needs `oauthClients:write` from a role at scope `platform`, so an owner, plus a
+  recent second factor; a grant at a region does not count; applies at once) and `portal.spaces`,
+  `portal.modules.disabled`, `portal.modules.order` (applies at once).
+- `PUT` (body) and `DELETE` (query) accept `ifRev`: the write is made only while the platform revision is that one,
+  else 409 `platform-config-rev-moved` with the current `rev`.
+- List and get entries gain `pinnedLocal` and, for a stored value this core does not apply, `notApplied` (why); the
+  list gains `configStore: { ignore, localOnly }` (this core's switch). A write of a key this core pins answers 403
+  `platform-config-pinned` (removing the row stays possible); a key of another capability than `config` without its
+  permission answers 403 with `data.permission`. A row of a key this release does not know is removed with
+  `config:write` and a recent second factor.
+- `coresBehind` lists the cores whose last record is an older revision: a core that ignores the store or pins a key
+  still reads as up to date, ask its own list route to know what it applies.
+- `oauth.clientRegistration.mode: delegated` from the platform store does not apply on a core without an OAuth
+  extension: that core stays curated and lists the value as not applied.
+
 ### Docker image: `PRYV_DATA_OWNERSHIP` skips the data-directory walk at start
 
 Each start of the image walks the data directories (`/app/data`, `/app/var-pryv`, …) to hand to `node` what

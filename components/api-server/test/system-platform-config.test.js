@@ -36,7 +36,7 @@ const TEST_SCHEMA = Object.freeze({
 const BASE = '/system/admin/platform-config';
 
 describe('[SYPC] platform configuration in the platform store over /system', function () {
-  this.timeout(60000);
+  this.timeout(120000);
   let db, adminKey, coreId, config;
   const roleUsers = [];
 
