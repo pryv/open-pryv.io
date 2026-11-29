@@ -47,7 +47,13 @@ function fakeMall (items) {
       }
     },
     events: {
-      async get (_u, params) { calls.get.push(params); return [...events.values()].filter((e) => params.state !== 'default' || !e.trashed); },
+      async get (_u, params) {
+        calls.get.push(params);
+        const all = [...events.values()].filter((e) => params.state !== 'default' || !e.trashed)
+          .filter((e) => params.toTime == null || e.time <= params.toTime)
+          .sort((a, b) => (params.sortAscending ? a.time - b.time : b.time - a.time));
+        return all.slice(params.skip ?? 0, (params.skip ?? 0) + (params.limit ?? all.length));
+      },
       async getOne (_u, id) { const e = events.get(id); return e == null ? null : structuredClone(e); },
       async update (_u, ev, _t, opts) {
         calls.updates.push({ ev, opts });
@@ -97,11 +103,28 @@ describe('[SSXP] shared secrets: the scrub of expired items', function () {
     assert.equal(mall.events_.get('forged').content.status, 'pending', 'type alone is not identity');
     assert.equal(mall.events_.get('consumed').content.status, 'consumed');
     assert.deepEqual(mall.calls.streams, { id: ':_shared-secrets:', childrenDepth: 1, includeTrashed: true });
-    assert.deepEqual(mall.calls.get[0], { streams: [{ any: [':_shared-secrets:', ':_shared-secrets:acc-1'] }], types: ['shared-secret/item'], state: 'default' });
+    assert.deepEqual(mall.calls.get[0], { streams: [{ any: [':_shared-secrets:', ':_shared-secrets:acc-1'] }], types: ['shared-secret/item'], state: 'default', toTime: 5000, sortAscending: true, skip: 0, limit: 100 });
     // An account without the namespace: no event read at all.
     const empty = fakeMall([]);
     assert.deepEqual(await scrubExpiredItems({ mall: empty, userId: 'u2', now: 5000, limit: 2, modifiedBy: 'system' }), { scrubbed: 0 });
     assert.equal(empty.calls.get.length, 0);
+  });
+
+  it('[SSXP4] items are read oldest first in pages; every expired one is reached across the pages, the live ones are left', async function () {
+    // 250 items, one minute apart, all in the past: the first 180 expired, the last 70 live for long.
+    const items = [];
+    for (let i = 0; i < 250; i++) items.push(item('i' + i, { time: 1000 + i * 60, duration: i < 180 ? 1 : 1e6 }));
+    const now = 1000 + 250 * 60;
+    const mall = fakeMall(items);
+    const r = await scrubExpiredItems({ mall, userId: 'u1', now, limit: 1000, modifiedBy: 'system' });
+    assert.deepEqual(r, { scrubbed: 180 });
+    for (let i = 0; i < 250; i++) assert.equal(mall.events_.get('i' + i).content.status, i < 180 ? 'discarded' : 'pending', 'i' + i);
+    assert.ok(mall.calls.get.every((p) => p.sortAscending === true && p.limit === 100), 'oldest first, paged');
+    assert.deepEqual(mall.calls.get.map((p) => p.skip), [0, 0, 20], 'the next page starts after the items left pending, not after the scrubbed ones');
+    // A limit stops at the oldest ones.
+    const mall2 = fakeMall(items.map((e) => structuredClone(e)));
+    await scrubExpiredItems({ mall: mall2, userId: 'u1', now, limit: 5, modifiedBy: 'system' });
+    assert.deepEqual([...mall2.events_.values()].filter((e) => e.content.status === 'discarded').map((e) => e.id), ['i0', 'i1', 'i2', 'i3', 'i4']);
   });
 
   it('[SSXP3] a retrieval that won the race first: the scrub writes nothing and counts nothing', async function () {

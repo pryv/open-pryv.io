@@ -9,8 +9,8 @@ import timestamp from 'unix-timestamp';
 import { getMall } from 'mall';
 import * as S from 'shared-secrets';
 import type { ItemsMall } from 'shared-secrets/src/expiry.ts';
-import { getUsersRepository } from 'business/src/users/index.ts';
 import { SYSTEM_USER_ACCESS_ID } from 'business/src/users/UserRepositoryOptions.ts';
+import { cmcLoopUserIds } from './cmcMall.ts';
 
 /**
  * The scrub of expired shared secrets on this core. Expiry is decided when an
@@ -27,22 +27,23 @@ export const MAX_SCRUBBED_PER_PASS = 1000;
 export async function scrubExpiredSharedSecrets (options: { now?: number; limit?: number; userIds?: string[] } = {}): Promise<{ accounts: number; scrubbed: number; failed: number }> {
   const logger = getLogger('shared-secrets');
   const mall = await getMall() as unknown as ItemsMall;
-  const now = options.now ?? timestamp.now();
   const limit = options.limit ?? MAX_SCRUBBED_PER_PASS;
-  const userIds = options.userIds ??
-    ((await (await getUsersRepository()).getAllUsersIdAndName()) as Array<{ id: string }>).map((u) => u.id);
+  // Accounts whose erasure is under way (or stopped half way) are left to it.
+  const userIds = options.userIds ?? await cmcLoopUserIds();
   let scrubbed = 0;
   let accounts = 0;
   let failed = 0;
   for (const userId of userIds) {
     if (scrubbed >= limit) break;
     try {
+      const now = options.now ?? timestamp.now();
       const r = await S.scrubExpiredItems({ mall, userId, now, limit: limit - scrubbed, modifiedBy: SYSTEM_USER_ACCESS_ID });
       if (r.scrubbed > 0) accounts++;
       scrubbed += r.scrubbed;
-    } catch (_err) {
-      // Read again at the next pass; the line below counts it (no id, no content).
+    } catch (err: unknown) {
+      // Read again at the next pass; the line below counts it.
       failed++;
+      logger.debug(`expired shared secrets: account ${userId} not read: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   if (scrubbed > 0 || failed > 0) {

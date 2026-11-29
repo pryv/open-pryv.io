@@ -16,14 +16,19 @@
   a seal. One writer, `writeRecord`: a pending record has every credential string sealed, a terminal one goes
   through `terminalDelivery` and `withoutCredentialUrls`. One reader, `openRecord` (exported): `processRetryEvent`
   opens the record first and retires one that does not open (`cmc-retry-credential-unreadable`, non-retryable,
-  the failed accept's data grant released). The foreign-record retirement writes through the same writer. Tests
-  `[PCRQ1-8]`; the cmc suites load `test/_seal.js` (a seal under a test key); the tests that read a queued record
+  the failed accept's data grant released). Without a configured seal, a sealed pending record throws and stays
+  pending (never retired as unreadable). The loop also scrubs, once, a kept terminal record that still holds a
+  clear credential (`hasClearCredential`, records of earlier releases). The foreign-record retirement opens the
+  record and writes through the same writer. `createRecord` throws when the store does not keep the minted id;
+  the unreadable paths are capped (20 paths, 200 characters). Tests `[PCRQ1-12]`; the cmc suites load `test/_seal.js` (a seal under a test key); the tests that read a queued record
   raw now open it (`cmc` unit suites, `cmc-handshake` `[CN85]`).
 - `shared-secrets/src/expiry.ts`: `transitionItem` (the compare-and-set move out of `pending`, now also used by
   `methods/shared-secrets.ts`) and `scrubExpiredItems` (the namespace streams read first, then the untrashed
-  items, at most `limit` scrubbed). `api-server/src/methods/helpers/sharedSecretsExpiry.ts`
-  (`scrubExpiredSharedSecrets`, a counts-only log line) runs after each auto-deletion sweep pass, under
-  `runMaintenance`. `toPublicView` reports `expired: true` for an item discarded for expiry. Tests `[SSXP1-3]`
+  items oldest first, `toTime` the pass time, pages of 100, at most 100 pages, at most `limit` scrubbed).
+  `api-server/src/methods/helpers/sharedSecretsExpiry.ts` (`scrubExpiredSharedSecrets`: the accounts of
+  `cmcLoopUserIds`, so none whose erasure is under way; a counts-only info line, a debug line per account not
+  read) runs after each auto-deletion sweep pass, under `runMaintenance`. `toPublicView` reports `expired: true`
+  for an item discarded for expiry. Tests `[SSXP1-4]`
   (shared-secrets unit) and `[SSXS1-2]` (api-server).
 
 ### Administration trail hardening, install wizard

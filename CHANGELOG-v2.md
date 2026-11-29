@@ -9,14 +9,20 @@
   stored sealed under the core's token key (`auth.accessTokensKey`, else `auth.adminAccessKey`, the key of the
   access tokens), and a record that ends (delivered, settled, failed for good, retired) keeps no credential URL: a
   trigger record that failed for good, kept 30 days, no longer keeps the capability URL. Records written by an
-  earlier release are processed as they are and sealed at their next write. No API change.
+  earlier release are processed as they are and sealed at their next write, and an ended record an earlier
+  release kept with a credential in clear is scrubbed at the first pass of the loop. With the retry loop off
+  (`cmc.retryLoop.enabled: false`, or `cmc.retryLoop.startScheduler: false` with no loop elsewhere) nothing
+  rewrites the queue: records of an earlier release keep their clear credentials until a loop runs. No API change.
 - **Pending records are retired unsent if the key changes, or after a rollback.** A pending record whose stored
   credential does not open (the key was changed, the core ran an earlier release and came back, a backup restored
   on another core) is retired as `failed-permanent`, reason `cmc-retry-credential-unreadable`, and logged; the
   counterparty never gets that notice. `bin/access-tokens.js rekey` and `unprotect` do not rewrite these records.
-  An earlier release reading a sealed record fails that delivery and logs it as never delivered. The loss is
-  bounded to the records pending at that moment (at most about 30 h old): **roll back, or change the key, when
-  the queue is quiet** when that matters.
+  An earlier release reading a sealed record cannot call the sealed endpoint: the attempt fails and is logged.
+  Every text of a pending record that carries a URL user part is sealed, the user's own content included: an
+  earlier release that re-dispatches a pending chat trigger whose message quotes such a URL (or a text starting
+  with `sealed:`) sends the sealed text to the counterparty in place of the user's words. The loss is bounded to
+  the records pending at that moment (at most about 30 h old): **roll back, or change the key, when the queue is
+  quiet** when that matters.
 - **Expired shared secrets.** A shared secret nobody retrieves before its `ttl` no longer keeps its payload at
   rest. After each pass of the account auto-deletion sweep (every `account.autoDeletion.sweepIntervalMs`, 6 h by
   default, whatever `account.autoDeletion.enabled` says) the core moves every pending item past its expiry to

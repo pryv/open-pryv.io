@@ -62,7 +62,8 @@ Expiry scrub (`src/expiry.ts`, run by `api-server/src/methods/helpers/sharedSecr
 after each pass of the account auto-deletion sweep, in the core's loop worker): an
 item nobody reads again would keep its payload past its expiry, so every pending
 item past `time + duration` is moved to `discarded/expired` through the same
-compare-and-set (`transitionItem`) a retrieval uses, at most 1000 per pass. The log
+compare-and-set (`transitionItem`) a retrieval uses, at most 1000 per pass, read
+oldest first in pages. Accounts whose erasure is under way are skipped. The info
 line carries counts only.
 
 ## Guard seams

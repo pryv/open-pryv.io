@@ -21,6 +21,10 @@ import { applyTransition, isPending } from './item.ts';
 import type { ItemContent } from './item.ts';
 import { isExpired } from './key.ts';
 
+const SCRUB_PAGE_SIZE = 100;
+// At most 10 000 pending items read per account and pass; the rest at the next pass.
+const SCRUB_MAX_PAGES = 100;
+
 type ItemEvent = {
   id: string;
   type?: string;
@@ -100,19 +104,32 @@ async function scrubExpiredItems (params: {
   const streamIds = (roots ?? []).flatMap((s) => [s.id, ...(s.children ?? []).map((child) => child.id)])
     .filter((id) => C.isSharedSecretStreamId(id));
   if (streamIds.length === 0) return { scrubbed: 0 };
-  // Pending items are the untrashed ones (every transition trashes).
-  const items = await mall.events.get(userId, {
-    streams: [{ any: streamIds }],
-    types: [C.EVENT_TYPE],
-    state: 'default'
-  });
+  // Pending items are the untrashed ones (every transition trashes), read
+  // oldest first (the first to expire) in pages. A scrubbed item leaves the
+  // untrashed set, so the next page starts that many items earlier.
   let scrubbed = 0;
-  for (const item of Array.isArray(items) ? items : []) {
-    if (scrubbed >= limit) break;
-    if (!isNamespaceItem(item) || !isPending(item.content as ItemContent)) continue;
-    if (!isExpired({ time: item.time ?? 0, duration: item.duration }, now)) continue;
-    const done = await transitionItem({ mall, userId, eventId: item.id, status: C.STATUS_DISCARDED, info: C.INFO_EXPIRED, now, modifiedBy });
-    if (done) scrubbed++;
+  let skip = 0;
+  for (let page = 0; page < SCRUB_MAX_PAGES && scrubbed < limit; page++) {
+    const items = await mall.events.get(userId, {
+      streams: [{ any: streamIds }],
+      types: [C.EVENT_TYPE],
+      state: 'default',
+      toTime: now,
+      sortAscending: true,
+      skip,
+      limit: SCRUB_PAGE_SIZE
+    });
+    const list = Array.isArray(items) ? items : [];
+    let scrubbedHere = 0;
+    for (const item of list) {
+      if (scrubbed >= limit) break;
+      if (!isNamespaceItem(item) || !isPending(item.content as ItemContent)) continue;
+      if (!isExpired({ time: item.time ?? 0, duration: item.duration }, now)) continue;
+      const done = await transitionItem({ mall, userId, eventId: item.id, status: C.STATUS_DISCARDED, info: C.INFO_EXPIRED, now, modifiedBy });
+      if (done) { scrubbed++; scrubbedHere++; }
+    }
+    if (list.length < SCRUB_PAGE_SIZE) break;
+    skip += list.length - scrubbedHere;
   }
   return { scrubbed };
 }
