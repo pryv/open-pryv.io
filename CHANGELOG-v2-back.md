@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### CMC retry queue sealed at rest; expired shared secrets scrubbed
+
+- `storages/interfaces/_shared/credentialStrings.ts`: the one definition of a credential string (a URL user part:
+  `withoutUrlUserinfo` / `hasUrlUserinfo`, moved from `business/src/accesses/credentialUrls.ts`, which re-exports
+  them) and the walks over a stored value: `needsSeal`, `sealStrings` (a `sealed:` text from above is sealed too),
+  `openStrings` (an envelope that does not open reads `null` and its path is listed, never its value; a `sealed:`
+  text without the envelope shape is returned as stored), `hasClearCredential`, `hasSealedString`. Unit test
+  `business/test/unit/credentialStrings.test.js` ([PCST]).
+- `cmc/src/retryQueue.ts`: `configureCredentialSeal` (set once by `methods/events.ts` from
+  `resolveTokenProtection(config)`; the cmc index re-exports it as `configureRetryCredentialSeal`); enqueueing mints
+  the record id first (the envelope context is `cmc-retry:<userId>:<eventId>`) and throws, writing nothing, without
+  a seal. One writer, `writeRecord`: a pending record has every credential string sealed, a terminal one goes
+  through `terminalDelivery` and `withoutCredentialUrls`. One reader, `openRecord` (exported): `processRetryEvent`
+  opens the record first and retires one that does not open (`cmc-retry-credential-unreadable`, non-retryable,
+  the failed accept's data grant released). The foreign-record retirement writes through the same writer. Tests
+  `[PCRQ1-8]`; the cmc suites load `test/_seal.js` (a seal under a test key); the tests that read a queued record
+  raw now open it (`cmc` unit suites, `cmc-handshake` `[CN85]`).
+- `shared-secrets/src/expiry.ts`: `transitionItem` (the compare-and-set move out of `pending`, now also used by
+  `methods/shared-secrets.ts`) and `scrubExpiredItems` (the namespace streams read first, then the untrashed
+  items, at most `limit` scrubbed). `api-server/src/methods/helpers/sharedSecretsExpiry.ts`
+  (`scrubExpiredSharedSecrets`, a counts-only log line) runs after each auto-deletion sweep pass, under
+  `runMaintenance`. `toPublicView` reports `expired: true` for an item discarded for expiry. Tests `[SSXP1-3]`
+  (shared-secrets unit) and `[SSXS1-2]` (api-server).
+
 ### Administration trail hardening, install wizard
 
 - The refusal counter of administrator session requests lives in the core-local key-value store

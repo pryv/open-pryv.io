@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### CMC retry queue: credentials stored sealed; expired shared secrets scrubbed
+
+- **CMC retry queue.** A record waiting in an account's CMC retry queue holds credentials: a counterparty's
+  endpoint with its token, this account's own back-channel endpoint, an invite's capability URL. They are now
+  stored sealed under the core's token key (`auth.accessTokensKey`, else `auth.adminAccessKey`, the key of the
+  access tokens), and a record that ends (delivered, settled, failed for good, retired) keeps no credential URL: a
+  trigger record that failed for good, kept 30 days, no longer keeps the capability URL. Records written by an
+  earlier release are processed as they are and sealed at their next write. No API change.
+- **Pending records are retired unsent if the key changes, or after a rollback.** A pending record whose stored
+  credential does not open (the key was changed, the core ran an earlier release and came back, a backup restored
+  on another core) is retired as `failed-permanent`, reason `cmc-retry-credential-unreadable`, and logged; the
+  counterparty never gets that notice. `bin/access-tokens.js rekey` and `unprotect` do not rewrite these records.
+  An earlier release reading a sealed record fails that delivery and logs it as never delivered. The loss is
+  bounded to the records pending at that moment (at most about 30 h old): **roll back, or change the key, when
+  the queue is quiet** when that matters.
+- **Expired shared secrets.** A shared secret nobody retrieves before its `ttl` no longer keeps its payload at
+  rest. After each pass of the account auto-deletion sweep (every `account.autoDeletion.sweepIntervalMs`, 6 h by
+  default, whatever `account.autoDeletion.enabled` says) the core moves every pending item past its expiry to
+  `discarded` (info `expired`), as a retrieval of it would, dropping the secret and the signature value (at most
+  1000 items per pass, the rest at the next one). A status read of such an item reports `expired: true`, like a
+  status read of a pending item past its expiry. Nothing to configure.
+
 ### Administration: platform trail and session hardening
 
 - `GET /system/admin/audit`: the `targetUsername` filter now needs the `users:read` permission on this core
