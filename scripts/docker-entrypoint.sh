@@ -17,20 +17,39 @@
 #   /app/var-pryv /app/data /app/pryv/data /etc/pryv/tls /var/lib/pryv
 #   + PRYV_OWNED_DIRS (space-separated, for data roots configured elsewhere)
 # Only entries not already owned by `node` change, so boots after the first
-# one only walk the trees. A container started with `--user` skips all of
-# this. PRYV_RUN_AS_ROOT=true keeps the server on root (not recommended).
+# one only walk the trees. PRYV_DATA_OWNERSHIP picks how much is walked:
+#   walk       (default) every boot walks each tree and re-owns what is not node's
+#   root-only  a tree is walked only when its root directory is not node's
+#              (first boot of a volume written by root); files a root
+#              `docker exec` left deeper in a tree are then not handed back
+#   off        nothing is walked or re-owned
+# A container started with `--user` skips all of this.
+# PRYV_RUN_AS_ROOT=true keeps the server on root (not recommended).
 # The wizard modes and other pass-through commands keep running as the user
 # the container was started with, because they write into operator mounts.
 set -e
 
 run_server () {
   if [ "$(id -u)" = "0" ] && [ "$PRYV_RUN_AS_ROOT" != "true" ]; then
+    ownership="${PRYV_DATA_OWNERSHIP:-walk}"
+    case "$ownership" in
+      walk) ;;
+      root-only|off) echo "docker-entrypoint: PRYV_DATA_OWNERSHIP=$ownership" ;;
+      *)
+        echo "docker-entrypoint: PRYV_DATA_OWNERSHIP='$ownership' is not walk, root-only or off; using walk"
+        ownership=walk
+        ;;
+    esac
     for dir in /app/var-pryv /app/data /app/pryv/data /etc/pryv/tls /var/lib/pryv $PRYV_OWNED_DIRS; do
+      [ "$ownership" != "off" ] || break
       [ -d "$dir" ] || continue
       # Resolve a symlinked root so its target is handed over, then work
       # from inside each directory (-execdir) with `chown -h`: a link that
       # the server planted in its own data is changed, never followed.
       real=$(readlink -f "$dir")
+      if [ "$ownership" = "root-only" ] && [ -n "$(find "$real" -maxdepth 0 -user node)" ]; then
+        continue
+      fi
       changed=$(find "$real" ! -user node -execdir chown -h node:node {} + -print | wc -l)
       [ "$changed" = "0" ] || echo "docker-entrypoint: $changed path(s) under $dir handed to user node"
     done
