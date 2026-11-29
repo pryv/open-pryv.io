@@ -24,7 +24,7 @@ import type { WebhooksSQLite } from './user/WebhooksSQLite.ts';
 import { foreignKeyError } from '../../../interfaces/_shared/tokenProtection.ts';
 import { _internals } from './_internals.ts';
 import {
-  protectAccessTokensOnce, eachUserAccessesDb, tokenMarkerKid, tokenMarkerVersion, writeTokenMarker, removeTokenMarker,
+  protectAccessTokensOnce, eachUserAccessesDb, eachUserDbWithTable, tokenMarkerKid, tokenMarkerVersion, writeTokenMarker, removeTokenMarker,
   tokensUnprotected, writeUnprotectedMarker, removeUnprotectedMarker
 } from './user/AccessesSQLite.ts';
 import { DeletionNoticesLocalSQLite } from './deletionNoticesLocal.ts';
@@ -91,7 +91,7 @@ async function protectTokensAtRest (): Promise<Record<string, number>> {
   const { accesses, sessions, webhooks } = layer();
   if (sessions.hasForeignKeyRows()) throw foreignKeyError('sessions');
   removeUnprotectedMarker();
-  const a = await protectAccessTokensOnce(accesses, (udb) => webhooks.protectClearSecretsOfUser(udb));
+  const a = await protectAccessTokensOnce(accesses, { table: 'webhooks', visit: (udb) => webhooks.protectClearSecretsOfUser(udb) });
   const s = sessions.hasClearRows() ? await sessions.protectClearRows() : { rows: 0, expired: 0 };
   const n = await (await notices(accesses.tokenProtection)).protectClearRows();
   // The audit copies of the access hash are scrubbed by the barrel, for the
@@ -134,8 +134,10 @@ async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
     for (const r of accesses.tokenStatusOfUser(udb)) addStatus(status, kid, r.k, r.n);
     for (const r of accesses.integrityStatusOfUser(udb)) addIntegrityStatus(integrity, kid, r.k, r.n);
     for (const r of accesses.peerEndpointsStatusOfUser(udb)) addIntegrityStatus(peerEndpoints, kid, r.k, r.n);
-    for (const r of webhooks.secretStatusOfUser(udb)) addIntegrityStatus(webhookSecrets, kid, r.k, r.n);
   });
+  failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
+    for (const r of webhooks.secretStatusOfUser(udb)) addIntegrityStatus(webhookSecrets, kid, r.k, r.n);
+  }));
   return {
     kid,
     marker: tokenMarkerKid(),
@@ -167,8 +169,10 @@ async function unprotectTokensAtRest (): Promise<Record<string, number>> {
   const failed = await eachUserAccessesDb(async (udb: UserDbHandle) => {
     if (accesses.hasForeignKeyRowsOfUser(udb)) throw foreignKeyError('access rows');
     rows += await accesses.unprotectRowsOfUser(udb);
-    secrets += (await webhooks.unprotectSecretsOfUser(udb)).rows;
   });
+  failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
+    secrets += (await webhooks.unprotectSecretsOfUser(udb)).rows;
+  }));
   if (failed.length > 0) throw new Error('access tokens at rest: unprotect failed for ' + failed.length + ' user database(s), see above');
   removeTokenMarker();
   if (sessions.hasForeignKeyRows()) throw foreignKeyError('sessions');
@@ -191,10 +195,12 @@ async function rekeyTokensAtRest (previous: TokenProtection[]): Promise<Record<s
     const r = await accesses.rekeyRowsOfUser(udb, previous);
     rows += r.rows;
     skipped += r.skipped;
+  });
+  failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
     const w = await webhooks.rekeySecretsOfUser(udb, previous);
     secrets += w.rows;
     skipped += w.skipped;
-  });
+  }));
   const s = await sessions.rekeyRows(previous);
   const n = await (await notices(accesses.tokenProtection)).rekeyRows(previous);
   const remaining = skipped > 0 || failed.length > 0 || sessions.hasForeignKeyRows();

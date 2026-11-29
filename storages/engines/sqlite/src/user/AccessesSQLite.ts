@@ -403,12 +403,6 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   }
 
   /**
-   * Convert, in one write transaction, every row of a user's database holding
-   * a clear token or a clear `integrity` (live, deleted, history); the clear
-   * token is authoritative over a pair already there. Throws when rows are
-   * under another key. Idempotent.
-   */
-  /**
    * The stored data of `row` (a row of an earlier version) with the
    * token-bearing peer endpoints of its `clientData.cmc` moved to
    * `peerEndpointsEnc` (sealed; not kept on a deletion record), their
@@ -457,6 +451,13 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     return isSealedValue(data.integrity) ? this.tokenProtection.sealAccessIntegrity(userId, after.integrity) : after.integrity;
   }
 
+  /**
+   * Convert, in one write transaction, every row of a user's database holding
+   * a clear token, a clear `integrity` or a token-bearing peer endpoint in
+   * `clientData` (live, deleted, history); the clear token is authoritative
+   * over a pair already there. Throws when rows are under another key.
+   * Idempotent.
+   */
   async protectClearRowsOfUser (udb: UserDbHandle): Promise<number> {
     const userId = requireUserId(udb.userId);
     if (this.hasForeignKeyRowsOfUser(udb)) throw foreignKeyError('access rows of user ' + userId);
@@ -1050,12 +1051,17 @@ type UserDbVisitor = (udb: UserDbHandle, userId: string) => Promise<void>;
 
 /** Visit every user database holding an accesses table; returns the users whose visit failed. */
 async function eachUserAccessesDb (visit: UserDbVisitor): Promise<string[]> {
+  return await eachUserDbWithTable('accesses', visit);
+}
+
+/** Visit every user database holding `table`; returns the users whose visit failed. */
+async function eachUserDbWithTable (table: string, visit: UserDbVisitor): Promise<string[]> {
   const failed: string[] = [];
   for (const userId of await _internals.userLocalDirectory.listUserIds() as string[]) {
     if (!fs.existsSync(UserBaseStorageDb.existingPathForUser(userId))) continue;
     try {
       const udb: UserDbHandle = await UserBaseStorageDb.forUser(userId);
-      const hasTable = udb.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = ?').get('accesses') != null;
+      const hasTable = udb.db.prepare('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = ?').get(table) != null;
       if (!hasTable) continue;
       await visit(udb, userId);
     } catch (err) {
@@ -1167,7 +1173,9 @@ function removeTokenMarker (): void {
  * the next walk (`bin/hfs-author-scrub.js`, run before the first start, still
  * maps it). Returns null when skipped (marker of this walk for this key).
  */
-async function protectAccessTokensOnce (accesses: AccessesSQLite, alsoOfUser?: (udb: UserDbHandle) => Promise<number>): Promise<{ rows: number; deletedTokens: number; failedUsers: number; also: number } | null> {
+async function protectAccessTokensOnce (
+  accesses: AccessesSQLite, alsoConvert?: { table: string; visit: (udb: UserDbHandle) => Promise<number> }
+): Promise<{ rows: number; deletedTokens: number; failedUsers: number; also: number } | null> {
   const markerKid = tokenMarkerKid();
   if (markerKid === accesses.tokenProtection.kid && tokenMarkerVersion() === TOKEN_WALK_VERSION) return null;
   if (markerKid != null && markerKid !== accesses.tokenProtection.kid) throw foreignKeyError('access rows (walk marker under key id ' + markerKid + ')');
@@ -1177,13 +1185,18 @@ async function protectAccessTokensOnce (accesses: AccessesSQLite, alsoOfUser?: (
   const failed = await eachUserAccessesDb(async (udb, userId) => {
     const n = await accesses.protectClearRowsOfUser(udb);
     const d = await accesses.dropTokensOfDeletedRowsOfUser(udb);
-    // The other stored values of the same database the walk converts (webhook secrets).
-    const o = alsoOfUser != null ? await alsoOfUser(udb) : 0;
     rows += n;
     deletedTokens += d;
-    also += o;
-    if (n > 0 || d > 0 || o > 0) vacuumQuietly(udb.db, 'user ' + userId);
+    if (n > 0 || d > 0) vacuumQuietly(udb.db, 'user ' + userId);
   });
+  // The other stored values the walk converts (webhook secrets), in every database holding their table.
+  if (alsoConvert != null) {
+    failed.push(...await eachUserDbWithTable(alsoConvert.table, async (udb, userId) => {
+      const o = await alsoConvert.visit(udb);
+      also += o;
+      if (o > 0) vacuumQuietly(udb.db, 'user ' + userId);
+    }));
+  }
   if (failed.length === 0) writeTokenMarker(accesses.tokenProtection.kid);
   else {
     logger.warn('access tokens at rest: the walk runs again at every start until every user database succeeds; failed: ' +
@@ -1194,7 +1207,7 @@ async function protectAccessTokensOnce (accesses: AccessesSQLite, alsoOfUser?: (
 
 export {
   AccessesSQLite, duplicateIndexError, recomputeAccessesIntegrityOnce, INTEGRITY_WIRE_FORM_MARKER,
-  TOKEN_PROTECTED_MARKER, protectAccessTokensOnce, eachUserAccessesDb, tokenMarkerKid, tokenMarkerVersion, writeTokenMarker, removeTokenMarker,
+  TOKEN_PROTECTED_MARKER, protectAccessTokensOnce, eachUserAccessesDb, eachUserDbWithTable, tokenMarkerKid, tokenMarkerVersion, writeTokenMarker, removeTokenMarker,
   TOKEN_WALK_VERSION,
   TOKEN_UNPROTECTED_MARKER, tokensUnprotected, writeUnprotectedMarker, removeUnprotectedMarker,
   vacuumQuietly

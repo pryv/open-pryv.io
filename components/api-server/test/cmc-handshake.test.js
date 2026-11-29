@@ -39,6 +39,18 @@ const POLL_TIMEOUT_MS = 10_000;
 
 function sleep (ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
+/**
+ * The token-bearing endpoint a relationship access calls its peer with: a
+ * server-only property of the stored access (never in an API result; its
+ * `clientData.cmc` names the endpoint without the token).
+ */
+async function storedPeerEndpointOf (actor, accessId) {
+  const storageLayer = await require('storage').getStorageLayer();
+  const a = await new Promise((resolve, reject) => storageLayer.accesses.findOne({ id: actor.id, username: actor.username }, { id: accessId }, null,
+    (err, r) => (err ? reject(err) : resolve(r))));
+  return a?.peerEndpoints?.counterparty ?? a?.peerEndpoints?.backChannel;
+}
+
 async function ensureStream (path, token, params) {
   const res = await coreRequest.post(path).set('Authorization', token).send(params);
   // 201 created, or 400 item-already-exists — both fine.
@@ -2459,13 +2471,13 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       const dataGrant = await pollCounterpartyAccessForScope(bob, alice.username, h.triggerStreamId);
 
       // The token the ACCEPTER holds on the requester account. Read it where
-      // the plugin itself reads it, off the data-grant access's clientData:
-      // it arrived in a back-channel event, but that event's stored copy is
-      // scrubbed of its token once the delivery completes (`:_cmc:inbox` is
-      // app-readable and in every export), so the event is not a source of a
-      // usable token. `pollCounterpartyAccessForScope` above already waited
-      // for the back-channel to land on this access.
-      const bcEndpoint = dataGrant?.clientData?.cmc?.counterparty?.apiEndpoint;
+      // the plugin itself reads it, off the stored data-grant access (its
+      // server-only peer endpoints): it arrived in a back-channel event, but
+      // that event's stored copy is scrubbed of its token once the delivery
+      // completes (`:_cmc:inbox` is app-readable and in every export), so the
+      // event is not a source of a usable token. `pollCounterpartyAccessForScope`
+      // above already waited for the back-channel to land on this access.
+      const bcEndpoint = await storedPeerEndpointOf(bob, dataGrant.id);
       assert.strictEqual(typeof bcEndpoint, 'string',
         'CN35 premise: the data-grant access must carry the back-channel endpoint: ' +
         JSON.stringify(dataGrant?.clientData));
@@ -3538,7 +3550,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         }
       })();
       assert.ok(secondGrant != null, 'the re-accept minted a fresh grant with the back-channel stamped');
-      const bobToken = decodeURIComponent(new URL(secondGrant.clientData.cmc.counterparty.apiEndpoint).username);
+      const bobToken = decodeURIComponent(new URL(await storedPeerEndpointOf(bob, secondGrant.id)).username);
       assert.strictEqual((await coreRequest.get('/' + alice.username + '/access-info').set('Authorization', bobToken)).status, 200, 'premise: bob can reach alice through the new relationship');
 
       // The late notice is re-sent now.
@@ -3723,7 +3735,8 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       const h = await runFreshHandshake('study-guard-d', 'guard-app-d');
       const dataGrant = await pollCounterpartyAccessForScope(bob, alice.username, h.triggerStreamId);
       const live = await new Promise((resolve, reject) => storageLayer.accesses.findOne(bob.username, { id: dataGrant.id }, {}, (err, row) => err ? reject(err) : resolve(row)));
-      assert.ok(live?.clientData?.cmc?.counterparty?.apiEndpoint?.includes('@'), 'the live row holds the peer endpoint with its token: ' + JSON.stringify(live?.clientData));
+      assert.ok(live?.peerEndpoints?.counterparty?.includes('@'), 'the live row holds the peer endpoint with its token (server-only)');
+      assert.equal(JSON.stringify(live?.clientData).includes('@'), false, 'its clientData names the endpoint without the token: ' + JSON.stringify(live?.clientData));
       // An update through the route snapshots the head, endpoint included, into a history row
       // (addressed by the id the API returns now: the back-channel stamp bumped its serial).
       const base = dataGrant.id.split(':')[0];
@@ -3733,7 +3746,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
       const historyBefore = await storageLayer.accesses.findHistory(bob.username, base);
       assert.ok(historyBefore.length >= 1, 'premise: a history row exists');
-      assert.ok(JSON.stringify(historyBefore.map((r) => r.clientData)).includes('@'), 'premise: the history row holds the token');
+      assert.ok(JSON.stringify(historyBefore.map((r) => r.peerEndpoints)).includes('@'), 'premise: the history row holds the token');
       // The delete is addressed by the id the update answered (its new serial).
       const del = await coreRequest.delete(bob.accessesPath + '/' + upd.body.access.id).set('Authorization', bob.token);
       assert.strictEqual(del.status, 200, JSON.stringify(del.body));
@@ -3743,9 +3756,10 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       assert.equal(stored.includes('@'), false, 'the deletion record still holds a credential: ' + stored);
       assert.ok(records[0].clientData?.cmc?.counterparty?.apiEndpoint?.startsWith('http'), 'the host and path stay: ' + stored);
       assert.equal(records[0].token == null, true, 'the deletion row keeps no token');
+      assert.ok(!('peerEndpoints' in records[0]), 'the deletion row keeps no peer endpoint');
       const historyAfter = await storageLayer.accesses.findHistory(bob.username, dataGrant.id);
       assert.equal(historyAfter.length, historyBefore.length);
-      assert.equal(JSON.stringify(historyAfter.map((r) => r.clientData)).includes('@'), false, 'the history rows are scrubbed too');
+      assert.equal(JSON.stringify(historyAfter.map((r) => [r.clientData, r.peerEndpoints ?? null])).includes('@'), false, 'the history rows are scrubbed too');
       const wire = await coreRequest.get(bob.accessesPath).set('Authorization', bob.token).query({ includeDeletions: true });
       assert.ok((wire.body.accessDeletions || []).some((d) => d.id.split(':')[0] === base), 'still listed with includeDeletions');
     });
@@ -3854,14 +3868,15 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       const mall = await buildMallForCmc();
       const ownerId = await (await getUsersRepository()).getUserIdForUsername(owner.username);
       const rels = ((await mall.accesses.get(ownerId, {})) || [])
-        .filter((a) => a?.deleted == null && a?.clientData?.cmc?.counterparty?.apiEndpoint != null);
+        .filter((a) => a?.deleted == null && a?.peerEndpoints?.counterparty != null);
       for (const a of rels) {
         const cp = a.clientData.cmc.counterparty;
-        const token = new URL(cp.apiEndpoint).username;
+        // The token-bearing endpoint is the access's server-only peer endpoints.
+        const token = new URL(a.peerEndpoints.counterparty).username;
         const foreign = apiFormat.includes('127.0.0.1')
           ? `https://${token}@${cp.username}.pryv.me/`
           : `http://${token}@127.0.0.1:3000/${cp.username}/`;
-        await mall.accesses.update(ownerId, { id: a.id, update: { clientData: { cmc: { ...a.clientData.cmc, counterparty: { ...cp, apiEndpoint: foreign } } } } });
+        await mall.accesses.update(ownerId, { id: a.id, update: { peerEndpoints: { ...a.peerEndpoints, counterparty: foreign } } });
       }
       return { ownerId, count: rels.length };
     }
@@ -4206,7 +4221,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       let grantForMallory;
       const t0 = Date.now();
       while (Date.now() - t0 < POLL_TIMEOUT_MS * 4) {
-        grantForMallory = relationshipWith(await rawAccesses(mallory), bob.username, mScope)?.clientData?.cmc?.counterparty?.apiEndpoint;
+        grantForMallory = relationshipWith(await rawAccesses(mallory), bob.username, mScope)?.peerEndpoints?.counterparty;
         if (typeof grantForMallory === 'string') break;
         await sleep(POLL_INTERVAL_MS);
       }
@@ -4353,9 +4368,19 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       if (!integrity().accesses.isActive) this.skip();
       const rel = relationshipOf((await coreRequest.get(alice.accessesPath).set('Authorization', alice.token)).body.accesses, bob, h.triggerStreamId);
       assert.strictEqual(integrity().accesses.hash(rel), rel.integrity, 'the owner');
-      const self = (await coreRequest.get(alice.accessesPath + '/' + rel.id).set('Authorization', backChannelToken)).body.access;
+      // An app-type data grant reading itself (its clientData passes the
+      // credential removal, which now finds nothing to remove).
+      const h2 = await runFreshHandshake('peer-app-' + cuid().slice(-6), 'my-app', { accessType: 'app' });
+      const aliceRel2 = relationshipOf(await storedAccesses(alice), bob, h2.triggerStreamId);
+      const appGrantToken = new URL(aliceRel2.peerEndpoints.counterparty).username;
+      const info = await coreRequest.get('/' + bob.username + '/access-info').set('Authorization', appGrantToken);
+      assert.strictEqual(info.body.type, 'app', JSON.stringify(info.body));
+      const self = (await coreRequest.get(bob.accessesPath + '/' + info.body.id).set('Authorization', appGrantToken)).body.access;
       assert.ok(self?.integrity != null, JSON.stringify(self));
-      assert.strictEqual(integrity().accesses.hash(self), self.integrity, 'the access reading itself (its clientData redacted, nothing removed)');
+      assert.ok(!JSON.stringify(self.clientData).includes('@'), JSON.stringify(self.clientData));
+      assert.strictEqual(integrity().accesses.hash(self), self.integrity, 'the access reading itself');
+      const asOwner = (await coreRequest.get(bob.accessesPath + '/' + info.body.id).set('Authorization', bob.token)).body.access;
+      assert.strictEqual(integrity().accesses.hash(asOwner), asOwner.integrity, 'the owner of the grant');
     });
   });
 });
