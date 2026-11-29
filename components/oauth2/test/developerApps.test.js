@@ -25,7 +25,7 @@ const { parseRegistration, applyRegistration } = require('../src/developer/regis
 const devConfig = require('../src/developer/config.ts');
 const apps = require('../src/developer/apps.ts');
 const pub = require('../src/developer/publisher.ts');
-const { deleteDeveloperAccount, removeTesterEverywhere } = require('../src/developer/lifecycle.ts');
+const { deleteDeveloperAccount, removeTesterEverywhere, renameTesterEverywhere } = require('../src/developer/lifecycle.ts');
 
 const REDIRECT = 'https://app.example.com/cb';
 const AUD = 'https://resource.example.com/base';
@@ -70,11 +70,12 @@ function fakePlatform () {
     },
     async releaseWindowedCounter (k) { const c = counters.get(k); if (c != null && c.n > 0) c.n--; },
     _kv: kv,
+    _counters: counters,
   };
 }
 
 function config (values = {}) {
-  const m = { 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount' }, ...values };
+  const m = { 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount', audiences: [AUD] }, ...values };
   return { get: (k) => lookup(m, k) };
 }
 function lookup (m, k) {
@@ -153,6 +154,30 @@ describe('[ODEV] developer space', function () {
       assert.equal(cv.testersRefusal(row, policy, 'u-x', 'someone').reason, 'client-testers-only');
       assert.equal(cv.testersRefusal({ ...row, origin: 'operator' }, policy, 'u-tess', 'tess-one').reason, 'client-testers-only');
     });
+
+    it('[ODEVR5] redirect URIs: web addresses only (https, plain http on a loopback host), the metadata-document rules', () => {
+      for (const bad of ["javascript:fetch('https://evil.example/')//", 'data:text/html,x', 'file:///etc/passwd', '/relative/cb',
+        'com.example.app:/cb', 'https://user:pw@app.example.com/cb', 'http://app.example.com/cb', 'https://app.example.com/cb#f',
+        'vbscript:x', 'blob:https://app.example.com/x', 'https://app.example.com/' + 'a'.repeat(2048)]) {
+        assert.match(parseRegistration({ ...REG, redirectUris: [bad] }).problems.join(), /redirectUris: /, bad);
+      }
+      assert.match(parseRegistration({ ...REG, redirectUris: [REDIRECT, REDIRECT] }).problems.join(), /listed twice/);
+      assert.match(parseRegistration({ ...REG, redirectUris: [] }).problems.join(), /1 to 20 URIs/);
+      assert.deepEqual(parseRegistration({ ...REG, redirectUris: [REDIRECT, 'http://127.0.0.1:8080/cb', 'http://localhost/cb'] }).problems, []);
+    });
+
+    it('[ODEVR6] the audiences offered to developers: checked at boot, empty by default (none), compared as written', () => {
+      const delegated = (audiences) => config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount', audiences } });
+      assert.deepEqual(devConfig.describeDeveloperConfig(delegated([AUD, 'https://{username}.pryv.test/'])).problems, []);
+      const bad = devConfig.describeDeveloperConfig(delegated(['http://r.example.com', 'https://{username}x.pryv.test/', 3]));
+      assert.equal(bad.problems.length, 3);
+      assert.ok(bad.problems.every((p) => p.path.join('.') === 'oauth.clientRegistration.audiences'));
+      assert.match(devConfig.describeDeveloperConfig(delegated([])).warnings.join(), /audiences' is empty/);
+      assert.deepEqual(devConfig.developerAudiences({ get: () => undefined }), []);
+      assert.deepEqual(devConfig.developerAudiences(delegated(['http://r.example.com'])), [], 'an invalid list offers none');
+      assert.deepEqual(devConfig.audiencesOutsideBound(delegated([AUD]), [AUD, AUD + '/more']), [AUD + '/more']);
+      assert.deepEqual(cv.describeClientRegistrationConfig({ mode: 'delegated', audiences: [AUD] }).problems, [], 'a known key');
+    });
   });
 
   describe('[ODEVA] acts', function () {
@@ -167,7 +192,7 @@ describe('[ODEV] developer space', function () {
     });
 
     function draft (id, clientId, content, extra = {}) {
-      drafts.set(id, { id, type: apps.DRAFT_EVENT_TYPE, streamIds: [apps.appStreamId(clientId)], content, ...extra });
+      drafts.set(id, { id, type: apps.DRAFT_EVENT_TYPE, streamIds: [apps.appStreamId(clientId)], content, modified: 1, ...extra });
       return id;
     }
 
@@ -175,7 +200,7 @@ describe('[ODEV] developer space', function () {
       const curated = { platform, config: config({ 'oauth:clientRegistration': { mode: 'curated' } }) };
       for (const act of [
         () => apps.createApp(curated, OWNER, REG), () => apps.listApps(curated, OWNER), () => apps.getApp(curated, OWNER, 'x'),
-        () => apps.submitApp(curated, OWNER, { clientId: 'x', draftEventId: 'd' }, readDraft), () => apps.withdrawApp(curated, OWNER, 'x'),
+        () => apps.submitApp(curated, OWNER, { clientId: 'x', draftModified: 1, draftEventId: 'd' }, readDraft), () => apps.withdrawApp(curated, OWNER, 'x'),
         () => apps.deleteApp(curated, OWNER, 'x'), () => apps.rotateAppSecret(curated, OWNER, 'x'), () => apps.setAppTesters(curated, OWNER, 'x', [], async () => true),
         () => pub.getPublisherOf(curated, OWNER), () => pub.requestPublisher(curated, OWNER, {}),
       ]) {
@@ -206,12 +231,12 @@ describe('[ODEV] developer space', function () {
     });
 
     it('[ODEVA3] create: validatedPublishers needs a validated publisher; regions from the publisher row; a suspended publisher is refused everywhere', async () => {
-      const strict = { platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'validatedPublishers' } }) };
+      const strict = { platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'validatedPublishers', audiences: [AUD] } }) };
       await assert.rejects(apps.createApp(strict, OWNER, REG), (e) => e.code === 'publisher-not-validated');
       const req = await pub.requestPublisher(strict, OWNER, { displayName: 'Owner Co' });
       assert.deepEqual([req.publisher.status, req.publisher.displayName], ['pending', 'Owner Co']);
       await assert.rejects(apps.createApp(strict, OWNER, REG), (e) => e.code === 'publisher-not-validated');
-      await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', regions: ['eu', 'ch'], reason: 'ok', by: 'rev' });
+      await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', displayName: 'Owner Co', regions: ['eu', 'ch'], reason: 'ok', by: 'rev' });
       const out = await apps.createApp(strict, OWNER, REG);
       const row = await getClient(platform, out.app.clientId);
       assert.deepEqual(row.regions, ['eu', 'ch']);
@@ -220,7 +245,7 @@ describe('[ODEV] developer space', function () {
       await assert.rejects(pub.requestPublisher(strict, OWNER, { displayName: 'Other name' }), (e) => e.code === 'publisher-name-locked');
       assert.equal((await pub.requestPublisher(strict, OWNER, {})).publisher.status, 'validated', 'a request keeps validated');
       await cv.decidePublisher(platform, OWNER.userId, { status: 'suspended', reason: 'abuse', by: 'rev' });
-      for (const act of [() => apps.createApp(deps, OWNER, REG), () => apps.submitApp(deps, OWNER, { clientId: out.app.clientId, draftEventId: 'd' }, readDraft),
+      for (const act of [() => apps.createApp(deps, OWNER, REG), () => apps.submitApp(deps, OWNER, { clientId: out.app.clientId, draftModified: 1, draftEventId: 'd' }, readDraft),
         () => apps.setAppTesters(deps, OWNER, out.app.clientId, [], async () => true), () => pub.requestPublisher(deps, OWNER, {})]) {
         await assert.rejects(act(), (e) => e.code === 'publisher-suspended');
       }
@@ -242,16 +267,20 @@ describe('[ODEV] developer space', function () {
       assert.equal(req.publisher.agreement.version, 'v1');
       const out = await apps.createApp(withTerms('v1'), OWNER, REG);
       draft('d1', out.app.clientId, { ...REG, name: 'Renamed' });
-      await assert.rejects(apps.submitApp(withTerms('v2'), OWNER, { clientId: out.app.clientId, draftEventId: 'd1' }, readDraft), (e) => e.code === 'developer-terms-not-accepted');
+      await assert.rejects(apps.submitApp(withTerms('v2'), OWNER, { clientId: out.app.clientId, draftModified: 1, draftEventId: 'd1' }, readDraft), (e) => e.code === 'developer-terms-not-accepted');
       await pub.requestPublisher(withTerms('v2'), OWNER, { termsVersion: 'v2' });
-      assert.equal((await apps.submitApp(withTerms('v2'), OWNER, { clientId: out.app.clientId, draftEventId: 'd1' }, readDraft)).applied, true);
+      assert.equal((await apps.submitApp(withTerms('v2'), OWNER, { clientId: out.app.clientId, draftModified: 1, draftEventId: 'd1' }, readDraft)).applied, true);
       // A reviewer's later decision keeps the agreement.
-      await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', reason: 'ok', by: 'rev' });
+      const read = await cv.readPublisher(platform, OWNER.userId);
+      await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', ifUpdatedAt: read.updatedAt, reason: 'ok', by: 'rev' });
       assert.equal((await cv.readPublisher(platform, OWNER.userId)).agreement.version, 'v2');
+      // The same version accepted again: nothing written, no new acceptance to record.
+      const again = await pub.requestPublisher(withTerms('v2'), OWNER, { termsVersion: 'v2' });
+      assert.equal(again.agreement, null);
     });
 
     it('[ODEVA5] limits: apps held and creations a day, 429 past them, a refused creation counts nothing', async () => {
-      const limited = (limits) => ({ platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount', limits } }) });
+      const limited = (limits) => ({ platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount', limits, audiences: [AUD] } }) });
       const two = limited({ appsPerAccount: 2, creationsPerDay: 10 });
       await apps.createApp(two, OWNER, REG);
       const second = await apps.createApp(two, OWNER, REG);
@@ -263,37 +292,161 @@ describe('[ODEV] developer space', function () {
       await apps.createApp(perDay, OTHER, REG);
       await assert.rejects(apps.createApp(perDay, OTHER, REG), (e) => e.code === 'too-many-creations' && e.data.retryAfterSeconds > 0);
       assert.equal((await apps.listApps(perDay, OTHER)).length, 1);
+      // A creation refused after the count gives it back.
+      const counter = () => platform._counters.get(apps.PREFIX_CREATIONS + 'u-third')?.n ?? 0;
+      const third = { userId: 'u-third', username: 'third-one' };
+      await apps.createApp(two, third, REG);
+      assert.equal(counter(), 1);
+      const takenId = platform.setPlatformKvIfAbsent;
+      platform.setPlatformKvIfAbsent = async () => false;
+      await assert.rejects(apps.createApp(two, third, REG), /is taken/);
+      platform.setPlatformKvIfAbsent = takenId;
+      assert.equal(counter(), 1, 'the refused creation was given back');
+      assert.equal((await apps.indexedClientIds(deps, 'u-third')).length, 1, 'its index entry removed');
+    });
+
+    it('[ODEVA14] an index entry left without a row (a creation or deletion that stopped) stops counting after a minute', async () => {
+      const one = { platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount', limits: { appsPerAccount: 1, creationsPerDay: 10 }, audiences: [AUD] } }) };
+      await platform.setPlatformKv('oauth-dev-app/u-owner/dev-gone', JSON.stringify({ createdAt: Date.now() }));
+      await assert.rejects(apps.createApp(one, OWNER, REG), (e) => e.code === 'too-many-apps', 'a young entry is a creation in progress');
+      await platform.setPlatformKv('oauth-dev-app/u-owner/dev-gone', JSON.stringify({ createdAt: Date.now() - 120000 }));
+      await apps.createApp(one, OWNER, REG);
+      assert.equal(await platform.getPlatformKv('oauth-dev-app/u-owner/dev-gone'), null, 'the stale entry removed');
+    });
+
+    it('[ODEVA15] audiences: a registration or a draft names only the audiences the platform offers to developers; none offered, none registered', async () => {
+      await assert.rejects(apps.createApp(deps, OWNER, { ...REG, allowedAudiences: [AUD, 'https://other.example.com/'] }),
+        (e) => e.code === 'invalid-registration' && /other\.example\.com/.test(e.message));
+      const none = { platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount' } }) };
+      await assert.rejects(apps.createApp(none, OWNER, REG), (e) => e.code === 'invalid-registration' && /audiences/.test(e.message));
+      const out = await apps.createApp(deps, OWNER, REG);
+      draft('d1', out.app.clientId, { ...REG, allowedAudiences: ['https://other.example.com/'] });
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: out.app.clientId, draftModified: 1, draftEventId: 'd1' }, readDraft), (e) => e.code === 'invalid-draft');
+      assert.deepEqual((await getClient(platform, out.app.clientId)).allowedAudiences, [AUD]);
+    });
+
+    it('[ODEVA16] submit applies what the submitter read: a draft changed since is refused; a redirect URI that is not a web address is refused', async () => {
+      const out = await apps.createApp(deps, OWNER, REG);
+      const id = out.app.clientId;
+      const before = await getClient(platform, id);
+      // The owner read the draft at modified 1; a team member then updates it.
+      draft('d1', id, { ...REG, redirectUris: [REDIRECT, 'https://member-controlled.example/cb'] }, { modified: 2 });
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd1' }, readDraft),
+        (e) => e.code === 'draft-changed' && e.httpStatus === 409 && e.data.modified === 2);
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd1' }, readDraft), (e) => e.code === 'invalid-parameters');
+      assert.deepEqual(await getClient(platform, id), before, 'the row untouched');
+      for (const uri of ['javascript:alert(1)//', 'data:text/html,x', 'file:///x', 'cb']) {
+        draft('d2', id, { ...REG, redirectUris: [uri] });
+        await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd2' }, readDraft), (e) => e.code === 'invalid-draft', uri);
+        await assert.rejects(apps.createApp(deps, OWNER, { ...REG, redirectUris: [uri] }), (e) => e.code === 'invalid-registration', uri);
+      }
+      assert.deepEqual(await getClient(platform, id), before, 'the row untouched');
+    });
+
+    it('[ODEVA17] an applied submit leaves a trail entry (who, the vetted fields changed); the developer\'s entries never push the reviewers\' out', async () => {
+      const out = await apps.createApp(deps, OWNER, REG);
+      const id = out.app.clientId;
+      await setClientStatus(platform, id, { status: 'suspended', by: 'rev' });
+      await setClientStatus(platform, id, { status: 'active', by: 'rev' });
+      draft('d1', id, { ...REG, redirectUris: [REDIRECT, 'https://app.example.com/cb2'] });
+      await apps.submitApp(deps, DELEGATE, { clientId: id, draftModified: 1, draftEventId: 'd1' }, readDraft);
+      const entry = (await getClient(platform, id)).statusLog.at(-1);
+      assert.deepEqual([entry.reason, entry.by, entry.from, entry.to, entry.fields], ['developer-submit', 'delegate:carer@x-pryv-me', 'active', 'active', ['redirectUris']]);
+      assert.deepEqual((await apps.getApp(deps, OWNER, id)).statusLog.at(-1).fields, ['redirectUris'], 'the owner sees it');
+      for (let i = 0; i < 15; i++) {
+        draft('d' + (i + 2), id, { ...REG, name: 'Name ' + i });
+        await apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd' + (i + 2), requestReview: false }, readDraft);
+      }
+      const log = (await getClient(platform, id)).statusLog;
+      assert.equal(log.filter((e) => e.reason === 'developer-submit').length, apps.MAX_SUBMIT_LOG_ENTRIES);
+      assert.deepEqual(log.filter((e) => e.reason !== 'developer-submit').map((e) => e.reason), ['suspend', 'resume'], 'the reviewers\' entries kept');
+    });
+
+    it('[ODEVA18] publisher requests: one that changes nothing writes nothing; at most 10 a day; they never push the reviewers\' decisions out', async () => {
+      await pub.requestPublisher(deps, OWNER, { displayName: 'Owner Co' });
+      await cv.decidePublisher(platform, OWNER.userId, { status: 'none', reason: 'incomplete', by: 'rev' });
+      const raw = await platform.getPlatformKv('dev-publisher/' + OWNER.userId);
+      await pub.requestPublisher(deps, OWNER, { displayName: 'Owner Co' });
+      const raw2 = await platform.getPlatformKv('dev-publisher/' + OWNER.userId);
+      assert.notEqual(raw2, raw, 'none to pending is a change');
+      for (let i = 0; i < 5; i++) await pub.requestPublisher(deps, OWNER, { displayName: 'Owner Co' });
+      assert.equal(await platform.getPlatformKv('dev-publisher/' + OWNER.userId), raw2, 'the same request again writes nothing');
+      for (let i = 0; i < 8; i++) await pub.requestPublisher(deps, OWNER, { displayName: 'Name ' + i });
+      await assert.rejects(pub.requestPublisher(deps, OWNER, { displayName: 'One more' }), (e) => e.code === 'too-many-requests' && e.httpStatus === 429);
+      const log = (await cv.readPublisher(platform, OWNER.userId)).statusLog;
+      assert.ok(log.some((e) => e.reason === 'incomplete'), 'the reviewer\'s decision kept');
+      // Many requests over time: at most MAX_REQUEST_LOG_ENTRIES of them stay, beside the decisions.
+      let logged = log;
+      for (let i = 0; i < 60; i++) logged = cv.appendPublisherLog(logged, { at: i, by: 'u', from: 'pending', to: 'pending', reason: 'request' });
+      assert.equal(logged.filter((e) => e.reason === 'request').length, cv.MAX_REQUEST_LOG_ENTRIES);
+      assert.ok(logged.some((e) => e.reason === 'incomplete'));
+    });
+
+    it('[ODEVA19] validating a publisher names what the reviewer saw: the name, or the row as read', async () => {
+      await pub.requestPublisher(deps, OWNER, { displayName: 'Acme Tools' });
+      const seen = await cv.readPublisher(platform, OWNER.userId);
+      // The account changes the name after the reviewer read the row.
+      await pub.requestPublisher({ ...deps, now: () => seen.updatedAt + 1000 }, OWNER, { displayName: 'City Hospital' });
+      await assert.rejects(cv.decidePublisher(platform, OWNER.userId, { status: 'validated', reason: 'ok', by: 'rev' }), (e) => e.code === 'invalid');
+      await assert.rejects(cv.decidePublisher(platform, OWNER.userId, { status: 'validated', ifUpdatedAt: seen.updatedAt, reason: 'ok', by: 'rev' }), (e) => e.code === 'changed');
+      assert.equal((await cv.readPublisher(platform, OWNER.userId)).status, 'pending', 'nothing written');
+      const d = await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', displayName: 'Acme Tools', reason: 'ok', by: 'rev' });
+      assert.deepEqual([d.row.status, d.row.displayName], ['validated', 'Acme Tools']);
+      // A validated row decided again needs neither.
+      await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', regions: ['eu'], reason: 'regions', by: 'rev' });
+    });
+
+    it('[ODEVA20] rotations: at most 10 a day per client', async () => {
+      const out = await apps.createApp(deps, OWNER, { ...REG, tokenEndpointAuthMethod: 'client_secret_basic' });
+      for (let i = 0; i < apps.MAX_ROTATIONS_PER_DAY; i++) await apps.rotateAppSecret(deps, OWNER, out.app.clientId);
+      const hash = (await getClient(platform, out.app.clientId)).clientSecretHash;
+      await assert.rejects(apps.rotateAppSecret(deps, OWNER, out.app.clientId), (e) => e.code === 'too-many-rotations' && e.data.retryAfterSeconds > 0);
+      assert.equal((await getClient(platform, out.app.clientId)).clientSecretHash, hash);
+    });
+
+    it('[ODEVA21] account deletion: a client is removed even when its suspension or its purge fails; a rename moves the name in tester lists', async () => {
+      const mine = await apps.createApp(deps, OWNER, REG);
+      const report = await deleteDeveloperAccount(platform, { id: OWNER.userId, username: OWNER.username }, async () => { throw new Error('purge down'); });
+      assert.equal(await getClient(platform, mine.app.clientId), null, 'removed anyway');
+      assert.ok(await storage.getRevokedAt(platform, mine.app.clientId) != null);
+      assert.deepEqual(report.clients, [mine.app.clientId]);
+      assert.match(report.failed[0].error, /purge: purge down/);
+      const theirs = await apps.createApp(deps, OTHER, REG);
+      await apps.setAppTesters(deps, OTHER, theirs.app.clientId, ['Tess-One', 'tess-two'], async () => true);
+      assert.deepEqual((await getClient(platform, theirs.app.clientId)).testers, ['tess-one', 'tess-two'], 'lower case');
+      assert.equal(await renameTesterEverywhere(platform, 'tess-one', 'tess-new'), 1);
+      assert.deepEqual((await getClient(platform, theirs.app.clientId)).testers, ['tess-two', 'tess-new']);
     });
 
     it('[ODEVA6] submit on a client without a standing review: applied at once (status kept), pending set; requestReview false applies only', async () => {
       const out = await apps.createApp(deps, OWNER, REG);
       const id = out.app.clientId;
       draft('d1', id, { ...REG, redirectUris: [REDIRECT, 'https://app.example.com/cb2'] });
-      const s = await apps.submitApp(deps, DELEGATE, { clientId: id, draftEventId: 'd1' }, readDraft);
+      const s = await apps.submitApp(deps, DELEGATE, { clientId: id, draftModified: 1, draftEventId: 'd1' }, readDraft);
       assert.deepEqual([s.applied, s.pending], [true, true]);
       const row = await getClient(platform, id);
       assert.deepEqual(row.redirectUris, [REDIRECT, 'https://app.example.com/cb2']);
       assert.equal(row.status, 'active', 'no review hold');
       assert.deepEqual([row.pending.digest, row.pending.eventId, row.pending.by], [cv.validationDigest(row), 'd1', 'delegate:carer@x-pryv-me']);
       draft('d2', id, { ...REG, name: 'Quiet change' });
-      const quiet = await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd2', requestReview: false }, readDraft);
+      const quiet = await apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd2', requestReview: false }, readDraft);
       assert.deepEqual([quiet.applied, quiet.pending], [true, false]);
       const after = await getClient(platform, id);
       assert.equal(after.name, 'Quiet change');
       assert.equal(after.pending, undefined);
       // Never from a draft: regions, the credential, another stream, another type.
       draft('d3', id, { ...REG, regions: ['eu'] });
-      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd3' }, readDraft), (e) => e.code === 'invalid-draft');
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd3' }, readDraft), (e) => e.code === 'invalid-draft');
       draft('d4', id, { ...REG, tokenEndpointAuthMethod: 'client_secret_basic' });
-      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd4' }, readDraft), (e) => e.code === 'invalid-draft' && /client_secret_basic/.test(e.message));
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd4' }, readDraft), (e) => e.code === 'invalid-draft' && /client_secret_basic/.test(e.message));
       drafts.set('d5', { id: 'd5', type: apps.DRAFT_EVENT_TYPE, streamIds: [apps.appStreamId(id) + ':other'], content: REG });
-      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd5' }, readDraft), (e) => e.code === 'unknown-draft');
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd5' }, readDraft), (e) => e.code === 'unknown-draft');
       draft('d6', id, REG, { type: 'note/txt' });
-      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd6' }, readDraft), (e) => e.code === 'invalid-draft');
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd6' }, readDraft), (e) => e.code === 'invalid-draft');
       draft('d7', id, REG, { trashed: true });
-      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd7' }, readDraft), (e) => e.code === 'unknown-draft');
-      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'missing' }, readDraft), (e) => e.code === 'unknown-draft');
-      await assert.rejects(apps.submitApp(deps, OTHER, { clientId: id, draftEventId: 'd1' }, readDraft), (e) => e.code === 'unknown-client');
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd7' }, readDraft), (e) => e.code === 'unknown-draft');
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'missing' }, readDraft), (e) => e.code === 'unknown-draft');
+      await assert.rejects(apps.submitApp(deps, OTHER, { clientId: id, draftModified: 1, draftEventId: 'd1' }, readDraft), (e) => e.code === 'unknown-client');
       assert.deepEqual(await getClient(platform, id), after, 'refused submits wrote nothing');
     });
 
@@ -304,8 +457,8 @@ describe('[ODEV] developer space', function () {
       const validated = await getClient(platform, id);
       assert.equal(cv.reviewStands(validated), true);
       draft('d1', id, { ...REG, redirectUris: ['https://evil.example.com/cb'] });
-      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd1', requestReview: false }, readDraft), (e) => e.code === 'not-applicable');
-      const s = await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd1' }, readDraft);
+      await assert.rejects(apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd1', requestReview: false }, readDraft), (e) => e.code === 'not-applicable');
+      const s = await apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd1' }, readDraft);
       assert.deepEqual([s.applied, s.pending], [false, true]);
       const held = await getClient(platform, id);
       assert.deepEqual(held.redirectUris, [REDIRECT], 'live users never see the unreviewed change');
@@ -313,11 +466,11 @@ describe('[ODEV] developer space', function () {
       assert.equal(held.pending.digest, cv.validationDigest(applyRegistration(held, parseRegistration({ ...REG, redirectUris: ['https://evil.example.com/cb'] }).registration)));
       // A second submit replaces pending.
       draft('d2', id, { ...REG, redirectUris: ['https://second.example.com/cb'] });
-      await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd2' }, readDraft);
+      await apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd2' }, readDraft);
       assert.equal((await getClient(platform, id)).pending.eventId, 'd2');
       // Contacts are outside the review: applied, the badge kept.
       draft('d3', id, { ...REG, contacts: ['dev@example.com'] });
-      const quiet = await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd3' }, readDraft);
+      const quiet = await apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd3' }, readDraft);
       assert.equal(quiet.applied, true);
       assert.equal(quiet.app.validation.level, 'appValidated');
       assert.deepEqual((await getClient(platform, id)).contacts, ['dev@example.com']);
@@ -334,7 +487,7 @@ describe('[ODEV] developer space', function () {
       const id = out.app.clientId;
       await setClientStatus(platform, id, { status: 'suspended', by: 'rev' });
       draft('d1', id, { ...REG, name: 'While suspended' });
-      const s = await apps.submitApp(deps, OWNER, { clientId: id, draftEventId: 'd1' }, readDraft);
+      const s = await apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd1' }, readDraft);
       assert.deepEqual([s.applied, s.pending], [false, true]);
       assert.equal((await getClient(platform, id)).name, 'My app');
     });

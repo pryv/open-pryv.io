@@ -994,13 +994,17 @@ ${hasHostedSites ? '# # The hostedSites: block above already holds the administr
 # #       readonly: []                 # platform configuration keys
 
 # # Applications registered by developers (oauth.clientRegistration.mode:
-# # delegated): what one account may register, and the terms it accepts first
-# # (url and version; null: no terms). Merge these keys into the oauth: block.
+# # delegated): what one account may register, the audiences their
+# # applications may list (exact entries, https or 'https://{username}.<host>/...';
+# # empty: none, so no application can be registered), and the terms a
+# # developer accepts first (url and version; null: no terms). Merge these
+# # keys into the oauth: block.
 # # oauth:
 # #   clientRegistration:
 # #     limits:
 # #       appsPerAccount: 20
 # #       creationsPerDay: 5
+# #     audiences: []
 # #   developerTerms:
 # #     url: null
 # #     version: null

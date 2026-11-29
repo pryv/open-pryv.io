@@ -20,7 +20,7 @@
  * client row (`clientRegistry.checkedClientRow`).
  */
 
-import { localizedTextProblem, logoUriProblem } from '../clientRegistry.ts';
+import { localizedTextProblem, logoUriProblem, untrustedRedirectUrisProblem } from '../clientRegistry.ts';
 import { CLIENT_ASSERTION_ALGS } from '../jwks.ts';
 import type { OAuthClient } from '../storage.ts';
 
@@ -104,11 +104,14 @@ export function parseRegistration (input: unknown): { problems: string[]; regist
     } else reg.softwareId = v.softwareId;
   }
 
-  const redirectUris = stringList(v.redirectUris, MAX_REDIRECT_URIS, MAX_URI_LENGTH);
-  if (redirectUris == null || redirectUris.length === 0) {
-    problems.push(`redirectUris must be a list of 1 to ${MAX_REDIRECT_URIS} URIs`);
+  // The rules of every client the operator did not register: a consent UI
+  // hands the user-agent to this URI, so web addresses only (https, plain
+  // http on a loopback host).
+  const redirectProblem = untrustedRedirectUrisProblem(v.redirectUris, MAX_REDIRECT_URIS);
+  if (redirectProblem != null) {
+    problems.push('redirectUris: ' + redirectProblem);
   } else {
-    reg.redirectUris = redirectUris;
+    reg.redirectUris = [...v.redirectUris as string[]];
   }
 
   const scope = typeof v.scope === 'string'

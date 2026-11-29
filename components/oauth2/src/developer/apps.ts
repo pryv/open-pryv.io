@@ -27,6 +27,13 @@
  * | `oauth-client/<clientId>`           | the client row (existing family)                 |
  * | `oauth-dev-app/<userId>/<clientId>` | the account's index of its clients `{ createdAt }` |
  * | `oauth-dev-creations/<userId>`      | windowed counter of creations (one day)          |
+ * | `oauth-dev-rotations/<clientId>`    | windowed counter of secret rotations (one day)   |
+ * | `oauth-dev-requests/<userId>`       | windowed counter of publisher requests (one day) |
+ *
+ * A deleted client leaves a revoke tombstone (read by every core's revoke
+ * cache), as an operator's revoke does: their
+ * number grows with the deletions (at most `creationsPerDay` a day per
+ * account).
  *
  * Drafts, tester proposals and thread messages are plain events of the app's
  * stream in the owner's account (`appStreamId`), written by the team with the
@@ -41,7 +48,7 @@ import { createId } from '@paralleldrive/cuid2';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { OAuthClient, ClientPending } from '../storage.ts';
 import { getClient, deleteClient } from '../storage.ts';
-import { checkedClientRow, testersProblem, MAX_TESTERS } from '../clientRegistry.ts';
+import { checkedClientRow, testersProblem, changedVettedFields, MAX_TESTERS, MAX_STATUS_LOG } from '../clientRegistry.ts';
 import {
   readPublisher, resolveClientValidation, validationDigest, reviewStands, releaseLevelGrants,
   clientRegistrationSettings, VALIDATION_DIGEST_VERSION
@@ -52,7 +59,7 @@ import { checkMaxSet, canonicalJson } from '../scopeGrammar.ts';
 import { updatePlatformKv } from 'business/src/admin/store.ts';
 import type { AdminStore } from 'business/src/admin/store.ts';
 import { parseRegistration, applyRegistration, REGISTRATION_FIELDS } from './registration.ts';
-import { developerTerms, developerLimits } from './config.ts';
+import { developerTerms, developerLimits, audiencesOutsideBound } from './config.ts';
 import { DeveloperError } from './errors.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -60,7 +67,17 @@ type ConfigReader = { get: (key: string) => unknown };
 export const PREFIX_CLIENT = 'oauth-client/';
 export const PREFIX_APP_INDEX = 'oauth-dev-app/';
 export const PREFIX_CREATIONS = 'oauth-dev-creations/';
-const DAY_MS = 24 * 3600 * 1000;
+export const PREFIX_ROTATIONS = 'oauth-dev-rotations/';
+export const PREFIX_REQUESTS = 'oauth-dev-requests/';
+/** Secret rotations a day, per client. */
+export const MAX_ROTATIONS_PER_DAY = 10;
+/** Publisher requests that change the row, a day, per account. */
+export const MAX_PUBLISHER_REQUESTS_PER_DAY = 10;
+/** How many `developer-submit` entries a client trail keeps (the reviewers' entries are never pushed out by them). */
+export const MAX_SUBMIT_LOG_ENTRIES = 10;
+export const DAY_MS = 24 * 3600 * 1000;
+/** An index entry whose row never came (or is gone) is dropped once this old. */
+const STALE_INDEX_MS = 60 * 1000;
 
 /** The app id under which the portal keeps the app streams (`:_cmc:apps:<this>:<clientId>`). */
 export const PORTAL_APP_ID = 'pryv-platform-portal';
@@ -94,7 +111,7 @@ export type DeveloperDeps = {
 };
 
 /** A draft event as the method layer reads it on this core. */
-export type DraftEvent = { id: string; type?: string; streamIds?: string[]; content?: unknown; trashed?: boolean; deleted?: unknown };
+export type DraftEvent = { id: string; type?: string; streamIds?: string[]; content?: unknown; trashed?: boolean; deleted?: unknown; modified?: number };
 
 function nowOf (deps: DeveloperDeps): number {
   return deps.now != null ? deps.now() : Date.now();
@@ -177,8 +194,15 @@ export async function appView (deps: DeveloperDeps, row: OAuthClient): Promise<A
   if (Array.isArray(row.regions)) out.regions = row.regions;
   out.status = row.status ?? 'active';
   out.statusLog = (Array.isArray(row.statusLog) ? row.statusLog : []).map((e) => {
-    const note = (e as { note?: unknown }).note;
-    return { at: e.at, from: e.from, to: e.to, reason: e.reason, ...(typeof note === 'string' ? { note } : {}) };
+    const { note, fields } = e as { note?: unknown; fields?: unknown };
+    return {
+      at: e.at,
+      from: e.from,
+      to: e.to,
+      reason: e.reason,
+      ...(typeof note === 'string' ? { note } : {}),
+      ...(Array.isArray(fields) ? { fields } : {}),
+    };
   });
   out.testers = Array.isArray(row.testers) ? row.testers : [];
   if (row.pending != null) out.pending = row.pending;
@@ -215,6 +239,46 @@ export async function getApp (deps: DeveloperDeps, actor: DeveloperActor, client
 export async function indexedClientIds (deps: { platform: PlatformDB }, userId: string): Promise<string[]> {
   const prefix = PREFIX_APP_INDEX + userId + '/';
   return (await deps.platform.listPlatformKvKeys(prefix)).map((k) => k.slice(prefix.length)).sort();
+}
+
+/**
+ * The applications the account holds, for its limit: the index entries,
+ * less (and removed) those whose row is absent and that are older than a
+ * minute (a creation that stopped between the index write and the row
+ * write, a deletion that stopped before the index delete). A younger entry
+ * without a row is a creation in progress: it counts.
+ */
+async function heldClientCount (deps: DeveloperDeps, userId: string, now: number): Promise<number> {
+  let count = 0;
+  for (const clientId of await indexedClientIds(deps, userId)) {
+    if (await deps.platform.getPlatformKv(PREFIX_CLIENT + clientId) != null) { count++; continue; }
+    const key = PREFIX_APP_INDEX + userId + '/' + clientId;
+    let createdAt = 0;
+    try { createdAt = Number(JSON.parse((await deps.platform.getPlatformKv(key)) ?? '{}').createdAt) || 0; } catch { createdAt = 0; }
+    if (now - createdAt < STALE_INDEX_MS) { count++; continue; }
+    await deps.platform.deletePlatformKv(key).catch(() => {});
+  }
+  return count;
+}
+
+/** Refused (`code`) when the registration lists an audience the platform does not offer to developers' clients. */
+function assertAudiencesAllowed (config: ConfigReader, audiences: unknown, code: 'invalid-registration' | 'invalid-draft'): void {
+  const outside = audiencesOutsideBound(config, audiences);
+  if (outside.length === 0) return;
+  const problem = 'allowedAudiences: not an audience this platform offers to developers\' applications: ' + outside.join(', ') +
+    ' (oauth.clientRegistration.audiences)';
+  throw new DeveloperError(code, problem, { problems: [problem] });
+}
+
+/** A client trail with one more entry of the developer's own acts: at most MAX_SUBMIT_LOG_ENTRIES of them are kept, never pushing out another. */
+function appendDeveloperEntry (log: OAuthClient['statusLog'], entry: NonNullable<OAuthClient['statusLog']>[number]): NonNullable<OAuthClient['statusLog']> {
+  const all = [...(Array.isArray(log) ? log : []), entry];
+  let drop = Math.max(0, all.filter((e) => e.reason === 'developer-submit').length - MAX_SUBMIT_LOG_ENTRIES);
+  return all.filter((e) => {
+    if (e.reason !== 'developer-submit' || drop === 0) return true;
+    drop--;
+    return false;
+  }).slice(-MAX_STATUS_LOG);
 }
 
 // --- Checks on a row built from a registration --- //
@@ -285,10 +349,13 @@ export async function createApp (deps: DeveloperDeps, actor: DeveloperActor, inp
   }
   assertTermsAccepted(deps.config, publisher);
   const registration = registrationOrThrow(input, 'invalid-registration');
+  assertAudiencesAllowed(deps.config, registration.allowedAudiences, 'invalid-registration');
   const now = nowOf(deps);
   const clientId = 'dev-' + createId();
-  const secret = registration.tokenEndpointAuthMethod === 'client_secret_basic' ? await mintSecret() : null;
-  const row = checkRow({
+  const withSecret = registration.tokenEndpointAuthMethod === 'client_secret_basic';
+  // The row is checked with a stand-in hash: the secret is minted (a
+  // password-hashing slot) only once the limits let the creation through.
+  const checked = checkRow({
     clientId,
     kind: 'registry',
     origin: 'developer',
@@ -298,7 +365,7 @@ export async function createApp (deps: DeveloperDeps, actor: DeveloperActor, inp
     status: 'active',
     registeredAt: now,
     registeredBy: actorTag(actor),
-    ...(secret != null ? { clientSecretHash: secret.hash } : {}),
+    ...(withSecret ? { clientSecretHash: 'not-minted-yet' } : {}),
     updatedAt: now,
   } as OAuthClient, now, 'invalid-registration');
 
@@ -308,8 +375,10 @@ export async function createApp (deps: DeveloperDeps, actor: DeveloperActor, inp
   const indexKey = PREFIX_APP_INDEX + actor.userId + '/' + clientId;
   await deps.platform.setPlatformKv(indexKey, JSON.stringify({ createdAt: now }));
   let counted = false;
+  let secret: Awaited<ReturnType<typeof mintSecret>> | null = null;
+  let row: OAuthClient = checked;
   try {
-    if ((await indexedClientIds(deps, actor.userId)).length > limits.appsPerAccount) {
+    if (await heldClientCount(deps, actor.userId, now) > limits.appsPerAccount) {
       throw new DeveloperError('too-many-apps', `This account holds ${limits.appsPerAccount} applications, the most it may hold on this platform.`,
         { limit: limits.appsPerAccount });
     }
@@ -319,6 +388,8 @@ export async function createApp (deps: DeveloperDeps, actor: DeveloperActor, inp
         { limit: limits.creationsPerDay, retryAfterSeconds: Math.max(1, Math.ceil((refusedUntil - now) / 1000)) });
     }
     counted = true;
+    if (withSecret) secret = await mintSecret();
+    if (secret != null) row = { ...checked, clientSecretHash: secret.hash };
     const written = await deps.platform.setPlatformKvIfAbsent(PREFIX_CLIENT + clientId, JSON.stringify(row));
     if (!written) throw new Error('createApp: the client id ' + clientId + ' is taken');
   } catch (err) {
@@ -331,7 +402,7 @@ export async function createApp (deps: DeveloperDeps, actor: DeveloperActor, inp
 
 // --- Submit --- //
 
-export type SubmitParams = { clientId: unknown; draftEventId: unknown; requestReview?: unknown };
+export type SubmitParams = { clientId: unknown; draftEventId: unknown; draftModified?: unknown; requestReview?: unknown };
 export type SubmitOutcome = { app: AppView; applied: boolean; pending: boolean };
 
 /**
@@ -349,10 +420,19 @@ export type SubmitOutcome = { app: AppView; applied: boolean; pending: boolean }
  *   applies only (and drops a `pending` the change made out of date). A row
  *   `suspended` or under `review` is never changed: it only gets `pending`.
  *
+ * `draftModified` (required) is the `modified` time of the draft event as
+ * the submitter read it: a draft changed since (a team member may update it
+ * with the events API at any time) is refused with `draft-changed`, so what
+ * is applied is what the owner or delegate saw. A change applied to the row
+ * gets a trail entry (`reason: developer-submit`, who, the vetted fields
+ * changed).
+ *
  * Never from a draft: the secret, `owner`, `origin`, `kind`, `regions`; a
  * draft may not switch the client to or from `client_secret_basic` (the
- * credential its holder keeps). Refused while the publisher is suspended or
- * has not accepted the current developer terms. A compare-and-set update.
+ * credential its holder keeps); its audiences must be offered by the
+ * platform (`oauth.clientRegistration.audiences`). Refused while the
+ * publisher is suspended or has not accepted the current developer terms.
+ * A compare-and-set update.
  */
 export async function submitApp (deps: DeveloperDeps, actor: DeveloperActor, params: SubmitParams,
   readDraft: (eventId: string) => Promise<DraftEvent | null>): Promise<SubmitOutcome> {
@@ -368,6 +448,10 @@ export async function submitApp (deps: DeveloperDeps, actor: DeveloperActor, par
   if (typeof params.draftEventId !== 'string' || params.draftEventId.length === 0 || params.draftEventId.length > 128) {
     throw new DeveloperError('invalid-parameters', 'draftEventId must be the id of a draft event of the application\'s stream');
   }
+  if (typeof params.draftModified !== 'number' || !Number.isFinite(params.draftModified)) {
+    throw new DeveloperError('invalid-parameters', 'draftModified must be the `modified` time of the draft event as read ' +
+      '(what is applied is what was read)');
+  }
   const eventId = params.draftEventId;
   const event = await readDraft(eventId);
   const stream = appStreamId(live.clientId);
@@ -377,7 +461,12 @@ export async function submitApp (deps: DeveloperDeps, actor: DeveloperActor, par
   if (event.type !== DRAFT_EVENT_TYPE) {
     throw new DeveloperError('invalid-draft', 'A draft is an event of type ' + DRAFT_EVENT_TYPE + ' (got ' + JSON.stringify(event.type) + ').');
   }
-  registrationOrThrow(event.content, 'invalid-draft');
+  if (event.modified !== params.draftModified) {
+    throw new DeveloperError('draft-changed', 'The draft changed since it was read (modified ' + JSON.stringify(event.modified ?? null) +
+      '): read it again before submitting it.', { modified: event.modified ?? null });
+  }
+  const registration = registrationOrThrow(event.content, 'invalid-draft');
+  assertAudiencesAllowed(deps.config, registration.allowedAudiences, 'invalid-draft');
   const now = nowOf(deps);
   const by = actorTag(actor);
 
@@ -413,6 +502,16 @@ export async function submitApp (deps: DeveloperDeps, actor: DeveloperActor, par
       const { pending: _dropped, ...rest } = candidate;
       next = rest as OAuthClient;
       outcome = { applied: true, pending: false };
+    }
+    if (outcome.applied) {
+      // Who changed what the users of the client see (the status is unchanged).
+      const status = stored.status ?? 'active';
+      const fields = changedVettedFields(stored, next);
+      next = {
+        ...next,
+        statusLog: appendDeveloperEntry(stored.statusLog,
+          { at: now, by, from: status, to: status, reason: 'developer-submit', ...(fields.length > 0 ? { fields } : {}) }),
+      };
     }
     const row = { ...next, updatedAt: now };
     return { next: JSON.stringify(row), result: row };
@@ -464,7 +563,8 @@ export async function removeDeveloperClient (deps: { platform: PlatformDB }, use
 /**
  * A new secret for a `client_secret_basic` client, answered once (only its
  * hash is stored). `keepPreviousSeconds` (0 to 30 days, default 0): how long
- * the replaced secret is still accepted.
+ * the replaced secret is still accepted. At most MAX_ROTATIONS_PER_DAY a day
+ * per client (`too-many-rotations`).
  */
 export async function rotateAppSecret (deps: DeveloperDeps, actor: DeveloperActor, clientId: unknown, keepPreviousSeconds: unknown):
 Promise<{ app: AppView; clientSecret: string }> {
@@ -478,8 +578,21 @@ Promise<{ app: AppView; clientSecret: string }> {
   if (!Number.isInteger(keep) || (keep as number) < 0 || (keep as number) * 1000 > MAX_PREVIOUS_SECRET_WINDOW_MS) {
     throw new DeveloperError('invalid-parameters', 'keepPreviousSeconds must be an integer from 0 to ' + (MAX_PREVIOUS_SECRET_WINDOW_MS / 1000));
   }
-  const secret = await mintSecret();
   const now = nowOf(deps);
+  // A limit per client before the secret is minted (a password-hashing slot).
+  const counter = PREFIX_ROTATIONS + live.clientId;
+  const refusedUntil = await deps.platform.bumpWindowedCounter(counter, MAX_ROTATIONS_PER_DAY, DAY_MS, now);
+  if (refusedUntil != null) {
+    throw new DeveloperError('too-many-rotations', `The secret of this application was replaced ${MAX_ROTATIONS_PER_DAY} times in a day, the most it may.`,
+      { limit: MAX_ROTATIONS_PER_DAY, retryAfterSeconds: Math.max(1, Math.ceil((refusedUntil - now) / 1000)) });
+  }
+  let secret: Awaited<ReturnType<typeof mintSecret>>;
+  try {
+    secret = await mintSecret();
+  } catch (err) {
+    await deps.platform.releaseWindowedCounter(counter).catch(() => {});
+    throw err;
+  }
   const done = await updatePlatformKv(store(deps), PREFIX_CLIENT + live.clientId, (raw) => {
     const stored = parseRow(raw);
     if (!owned(stored, actor.userId) || stored.tokenEndpointAuthMethod !== 'client_secret_basic') throw unknownClient(live.clientId);
@@ -512,7 +625,8 @@ export async function setAppTesters (deps: DeveloperDeps, actor: DeveloperActor,
   if (!Array.isArray(testers) || testers.some((t) => typeof t !== 'string')) {
     throw new DeveloperError('invalid-parameters', `testers must be a list of at most ${MAX_TESTERS} usernames`);
   }
-  const list = [...new Set(testers as string[])].filter((t) => t !== actor.username);
+  // Usernames are lower case (a name in another case is the same account).
+  const list = [...new Set((testers as string[]).map((t) => t.toLowerCase()))].filter((t) => t !== actor.username);
   const problem = testersProblem(list);
   if (problem != null) throw new DeveloperError('invalid-parameters', 'testers ' + problem);
   const unknown: string[] = [];

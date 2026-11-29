@@ -41,7 +41,7 @@ import * as storage from './storage.ts';
 import { peerFetch, platformHostMatcher, type PeerSettings } from 'business/src/outbound/peerFetch.ts';
 import { clientMetadataSettings, hostListed, type ClientMetadataSettings } from './clientMetadataConfig.ts';
 import { clientIdUrlSyntaxProblem, metadataClientKey, isMetadataClientKey, isMetadataClientUrl, METADATA_KEY_PREFIX } from './clientMetadataId.ts';
-import { localizedTextProblem, logoUriProblem, insecureRedirectUris, persistMetadataClient } from './clientRegistry.ts';
+import { localizedTextProblem, logoUriProblem, persistMetadataClient, untrustedRedirectUrisProblem } from './clientRegistry.ts';
 import { validatePublicJwkSet, keyMatchesAlg, CLIENT_ASSERTION_ALGS, type PublicJwkSet } from './jwks.ts';
 import { jwksUriProblem } from './jwksUri.ts';
 import { canonicalJson } from './scopeGrammar.ts';
@@ -78,6 +78,7 @@ const READ_MEMBERS = new Set(['client_id', 'redirect_uris', 'token_endpoint_auth
 /** `application/json`, or a more specific `application/<subtype>+json` (RFC 6838 restricted name); lower-cased, no parameters. */
 const JSON_MEDIA_TYPE_RE = /^application\/(?:json|[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\+json)$/;
 /** The redirect URI schemes a metadata document may list (http on a loopback host only, checked apart). */
+// (The same list as clientRegistry's UNTRUSTED_REDIRECT_SCHEMES, which the check uses.)
 export const REDIRECT_SCHEMES: readonly string[] = Object.freeze(['https:', 'http:']);
 // Read for a `private_key_jwt` document only (ignored with `none`).
 const KEY_MEMBERS = ['jwks_uri', 'jwks', 'token_endpoint_auth_signing_alg'];
@@ -171,32 +172,11 @@ export function clientMetadataProblem (doc: unknown, url: string, settings: Clie
   if (doc.client_id !== url) return { ok: false, detail: 'client-id-mismatch: client_id does not equal the document URL' };
 
   // redirect_uris: the registry rules (plain http on a loopback host only).
+  // The document is not the operator's: the rules of every client the
+  // operator did not register (web addresses only, see REDIRECT_SCHEMES).
   const uris = doc.redirect_uris;
-  if (!Array.isArray(uris) || uris.length === 0 || uris.length > MAX_REDIRECT_URIS) {
-    return { ok: false, detail: `redirect_uris: 1 to ${MAX_REDIRECT_URIS} URIs are required` };
-  }
-  for (const uri of uris) {
-    if (typeof uri !== 'string' || uri.length === 0 || uri.length > MAX_URI_LENGTH) {
-      return { ok: false, detail: `redirect_uris: each entry must be a string of 1 to ${MAX_URI_LENGTH} characters` };
-    }
-    if (uri.includes('#')) return { ok: false, detail: 'redirect_uris: a redirect URI must not carry a fragment' };
-    for (let i = 0; i < uri.length; i++) {
-      const c = uri.charCodeAt(i);
-      if (c < 0x20 || c === 0x7f) return { ok: false, detail: 'redirect_uris: a redirect URI carries a control character' };
-    }
-    let parsed: URL;
-    try { parsed = new URL(uri); } catch { return { ok: false, detail: 'redirect_uris: a redirect URI is not an absolute URI' }; }
-    // The document is not the operator's: a consent UI hands the user-agent
-    // to this URI, so only a web address may be one (no javascript:, data:,
-    // file:, a private-use scheme, ...).
-    if (!REDIRECT_SCHEMES.includes(parsed.protocol)) {
-      return { ok: false, detail: 'redirect_uris: only https (and plain http on a loopback host) redirect URIs are accepted' };
-    }
-  }
-  if (new Set(uris).size !== uris.length) return { ok: false, detail: 'redirect_uris: a URI is listed twice' };
-  if (insecureRedirectUris(uris).length > 0) {
-    return { ok: false, detail: 'redirect_uris: plain http is allowed on a loopback host only (localhost, 127.0.0.1, [::1])' };
-  }
+  const redirectProblem = untrustedRedirectUrisProblem(uris, MAX_REDIRECT_URIS);
+  if (redirectProblem != null) return { ok: false, detail: 'redirect_uris: ' + redirectProblem };
 
   const selected = selectAuthMethod(doc, settings);
   if (!selected.ok) return selected;

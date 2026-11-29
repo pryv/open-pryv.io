@@ -1530,13 +1530,20 @@ oauth:
     #   publisherValidated: { consent: allow }
     #   appValidated:       { consent: allow }
     # Limits on what one account registers in mode delegated (per account: applications held,
-    # applications created per day). Not acted on in this release.
+    # applications created per day).
     limits:
       appsPerAccount: 20
       creationsPerDay: 5
+    # The audiences (resource URLs) an application registered by a developer
+    # may list, each named exactly as an entry here: an absolute https URL, or
+    # the per-user form 'https://{username}.<host>/...'. Empty: none, so no
+    # developer can register an application (every one names an audience).
+    # Clients the operator registers and metadata-document clients are not
+    # concerned. Platform-wide.
+    audiences: []
   # Terms a developer accepts before registering applications in mode delegated: the page
   # (`url`) and its `version` (a new version is accepted again). null: no terms.
-  # Platform-wide. Not acted on in this release.
+  # Platform-wide.
   developerTerms:
     url: null
     version: null

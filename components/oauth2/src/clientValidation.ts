@@ -62,8 +62,8 @@ export type WhoMayRegister = 'anyAccount' | 'validatedPublishers';
 
 export const VALIDATION_LEVELS: readonly ValidationLevel[] = Object.freeze(['nonValidated', 'publisherValidated', 'appValidated']);
 const CONSENT_POLICIES: readonly string[] = ['allow', 'testers', 'refuse'];
-// `limits` is checked with the developer space settings (developer/config.ts).
-const TOP_KEYS = ['mode', 'whoMayRegister', 'levels', 'limits'];
+// `limits` and `audiences` are checked with the developer space settings (developer/config.ts).
+const TOP_KEYS = ['mode', 'whoMayRegister', 'levels', 'limits', 'audiences'];
 const LEVEL_KEYS = ['consent', 'scopeTemplate', 'maxGrants'];
 /** Upper bound of `maxGrants` (the count lists the client's rows). */
 export const MAX_GRANTS_LIMIT = 100_000;
@@ -113,7 +113,7 @@ export function describeClientRegistrationConfig (raw: unknown, opts: { extensio
   const at = 'oauth.clientRegistration';
   if (raw == null) return { problems, warnings };
   if (!isPlainObject(raw)) {
-    problems.push(`${at} must be an object (mode, whoMayRegister, levels, limits)`);
+    problems.push(`${at} must be an object (mode, whoMayRegister, levels, limits, audiences)`);
     return { problems, warnings };
   }
   for (const k of Object.keys(raw)) {
@@ -460,10 +460,31 @@ export async function listPublishers (platform: PlatformDB): Promise<Array<{ use
   return out.sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
 }
 
+/** How many entries of the account's own requests (`reason: request`) a publisher trail keeps. */
+export const MAX_REQUEST_LOG_ENTRIES = 10;
+
+/**
+ * A publisher trail with one more entry, at most MAX_STATUS_LOG long: the
+ * account's own requests (`reason: request`) never push the reviewers'
+ * decisions out; at most MAX_REQUEST_LOG_ENTRIES of them are kept (the
+ * oldest dropped first), then the oldest entries go.
+ */
+export function appendPublisherLog (log: PublisherLogEntry[] | undefined, entry: PublisherLogEntry): PublisherLogEntry[] {
+  const all = [...(log ?? []), entry];
+  const requests = all.filter((e) => e.reason === 'request').length;
+  let dropRequests = Math.max(0, requests - MAX_REQUEST_LOG_ENTRIES);
+  const kept = all.filter((e) => {
+    if (e.reason !== 'request' || dropRequests === 0) return true;
+    dropRequests--;
+    return false;
+  });
+  return kept.slice(-MAX_STATUS_LOG);
+}
+
 /** Why a publisher decision was refused (nothing was written). */
 export class PublisherDecisionError extends Error {
-  code: 'unknown-publisher' | 'invalid';
-  constructor (code: 'unknown-publisher' | 'invalid', message: string) {
+  code: 'unknown-publisher' | 'invalid' | 'changed';
+  constructor (code: 'unknown-publisher' | 'invalid' | 'changed', message: string) {
     super(message);
     this.name = 'PublisherDecisionError';
     this.code = code;
@@ -480,6 +501,8 @@ export type PublisherDecision = {
   reason: string;
   by: string;
   allow?: (row: PublisherRecord | null) => boolean;
+  /** The `updatedAt` of the row the reviewer read: the decision is refused (`changed`) when the row changed since. */
+  ifUpdatedAt?: number;
   now?: number;
 };
 
@@ -492,6 +515,12 @@ export type PublisherDecision = {
  * as for a row the caller may not see). The badge of the publisher's apps
  * follows at the next read on every core (`resolveClientValidation` reads the
  * row at each offer).
+ *
+ * The account writes its own row too (`oauthPublisher.request`: the name it
+ * asks for), so validating a publisher not validated yet names what the
+ * reviewer saw: `displayName` (the name validated), or `ifUpdatedAt` (the
+ * row as read: refused with `changed` when the account changed it since).
+ * A row that does not exist yet needs neither.
  */
 export async function decidePublisher (platform: PlatformDB, userId: string, decision: PublisherDecision):
 Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean }> {
@@ -509,11 +538,23 @@ Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean
   const reasonProblem = reviewReasonProblem(decision.reason);
   if (reasonProblem != null) throw new PublisherDecisionError('invalid', 'reason ' + reasonProblem);
   if (typeof decision.by !== 'string' || decision.by.length === 0 || decision.by.length > 128) throw new Error('decidePublisher: by must be 1 to 128 characters');
+  if (decision.ifUpdatedAt !== undefined && !Number.isFinite(decision.ifUpdatedAt)) {
+    throw new PublisherDecisionError('invalid', 'ifUpdatedAt must be the updatedAt of the publisher row read');
+  }
   const now = decision.now ?? Date.now();
   let before: PublisherRecord | null = null;
   const done = await updatePlatformKv(platform as unknown as AdminStore, PREFIX_PUBLISHER + userId, (raw) => {
     before = parsePublisher(raw);
     if (decision.allow != null && !decision.allow(before)) throw new PublisherDecisionError('unknown-publisher', 'no publisher ' + userId);
+    if (decision.ifUpdatedAt !== undefined && (before?.updatedAt ?? null) !== decision.ifUpdatedAt) {
+      throw new PublisherDecisionError('changed', 'the publisher row changed since it was read (updatedAt ' +
+        JSON.stringify(before?.updatedAt ?? null) + '): read it again');
+    }
+    if (decision.status === 'validated' && before != null && before.status !== 'validated' &&
+        decision.displayName === undefined && decision.ifUpdatedAt === undefined) {
+      throw new PublisherDecisionError('invalid', 'validating a publisher names it: send displayName (the name validated) ' +
+        'or ifUpdatedAt (the updatedAt of the row read)');
+    }
     const next: PublisherRecord = { status: decision.status as PublisherStatus };
     const displayName = decision.displayName === undefined ? before?.displayName : decision.displayName;
     if (displayName != null) next.displayName = displayName;
@@ -522,7 +563,7 @@ Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean
     const agreement = decision.agreement === undefined ? before?.agreement : decision.agreement;
     if (agreement != null) next.agreement = agreement;
     const entry: PublisherLogEntry = { at: now, by: decision.by, from: before?.status ?? 'absent', to: next.status, reason: decision.reason };
-    next.statusLog = [...(before?.statusLog ?? []), entry].slice(-MAX_STATUS_LOG);
+    next.statusLog = appendPublisherLog(before?.statusLog, entry);
     next.updatedAt = now;
     return { next: JSON.stringify(next), result: next };
   });

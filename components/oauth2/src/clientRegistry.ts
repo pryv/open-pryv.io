@@ -722,6 +722,46 @@ export function insecureRedirectUris (uris: string[] | undefined): string[] {
   });
 }
 
+/**
+ * The schemes a redirect URI may use on a client the operator did not
+ * register (a metadata document, a developer's registration): a consent UI
+ * hands the user-agent to that URI, so only a web address may be one (no
+ * javascript:, data:, file:, a private-use scheme, ...).
+ */
+export const UNTRUSTED_REDIRECT_SCHEMES: readonly string[] = Object.freeze(['https:', 'http:']);
+const MAX_REDIRECT_URI_LENGTH = 2048;
+
+/**
+ * Why a list of redirect URIs of a client the operator did not register is
+ * refused, or null: 1 to `max` URIs, each at most 2048 characters, absolute,
+ * https (plain http on a loopback host only), without fragment, user
+ * information nor control character, none listed twice.
+ */
+export function untrustedRedirectUrisProblem (uris: unknown, max: number): string | null {
+  if (!Array.isArray(uris) || uris.length === 0 || uris.length > max) return `1 to ${max} URIs are required`;
+  for (const uri of uris) {
+    if (typeof uri !== 'string' || uri.length === 0 || uri.length > MAX_REDIRECT_URI_LENGTH) {
+      return `each entry must be a string of 1 to ${MAX_REDIRECT_URI_LENGTH} characters`;
+    }
+    if (uri.includes('#')) return 'a redirect URI must not carry a fragment';
+    for (let i = 0; i < uri.length; i++) {
+      const c = uri.charCodeAt(i);
+      if (c < 0x20 || c === 0x7f) return 'a redirect URI carries a control character';
+    }
+    let parsed: URL;
+    try { parsed = new URL(uri); } catch { return 'a redirect URI is not an absolute URI'; }
+    if (!UNTRUSTED_REDIRECT_SCHEMES.includes(parsed.protocol)) {
+      return 'only https (and plain http on a loopback host) redirect URIs are accepted';
+    }
+    if (parsed.username !== '' || parsed.password !== '') return 'a redirect URI must not carry user information';
+  }
+  if (new Set(uris).size !== uris.length) return 'a URI is listed twice';
+  if (insecureRedirectUris(uris as string[]).length > 0) {
+    return 'plain http is allowed on a loopback host only (localhost, 127.0.0.1, [::1])';
+  }
+  return null;
+}
+
 /** Whether a client is registered without an app account. */
 export function isRegistryClient (client: OAuthClient | null | undefined): boolean {
   return client?.kind === 'registry';

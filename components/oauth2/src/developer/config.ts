@@ -9,8 +9,16 @@
  * Settings of the developer space (applications registered by accounts in
  * `oauth.clientRegistration.mode: delegated`):
  *
- *   oauth.developerTerms             PLATFORM-WIDE  { url, version } of the terms a developer accepts (null: none)
- *   oauth.clientRegistration.limits  PLATFORM-WIDE  { appsPerAccount, creationsPerDay }
+ *   oauth.developerTerms                PLATFORM-WIDE  { url, version } of the terms a developer accepts (null: none)
+ *   oauth.clientRegistration.limits     PLATFORM-WIDE  { appsPerAccount, creationsPerDay }
+ *   oauth.clientRegistration.audiences  PLATFORM-WIDE  the audiences a developer's client may list (empty: none)
+ *
+ * A developer's client names each audience it lists exactly as an entry of
+ * `audiences` (an absolute https URL, or the per-user form
+ * `https://{username}.<host>/...`). Empty or absent: a developer's client may
+ * list none, so none can be registered (every registry client names at
+ * least one audience). Clients the operator registers and metadata-document
+ * clients are not concerned.
  *
  * Read at use (never cached at boot): by the developer API, the boot
  * validation (config/plugins/config-validation.js), `bin/check-config.js`
@@ -19,6 +27,7 @@
 
 import { clientRegistrationSettings, termsVersionProblem } from '../clientValidation.ts';
 import type { RegistrationMode, WhoMayRegister } from '../clientValidation.ts';
+import { audienceProbe } from '../audienceTemplate.ts';
 
 type ConfigReader = { get: (key: string) => unknown };
 
@@ -91,11 +100,55 @@ export function describeDeveloperConfig (config: ConfigReader): DeveloperConfigR
       }
     }
   }
-  if (clientRegistrationSettings(config).mode === 'delegated' && developerTerms(config) == null && problems.length === 0) {
+  const audiences = config.get('oauth:clientRegistration:audiences');
+  if (audiences != null) {
+    if (!Array.isArray(audiences) || audiences.length > MAX_AUDIENCES) {
+      problems.push({ message: `oauth.clientRegistration.audiences must be a list of at most ${MAX_AUDIENCES} audiences`, path: ['oauth', 'clientRegistration', 'audiences'] });
+    } else {
+      for (const a of audiences) {
+        const p = audienceEntryProblem(a);
+        if (p != null) problems.push({ message: 'oauth.clientRegistration.audiences: ' + p, path: ['oauth', 'clientRegistration', 'audiences'] });
+      }
+    }
+  }
+  const delegated = clientRegistrationSettings(config).mode === 'delegated';
+  if (delegated && developerTerms(config) == null && problems.length === 0) {
     warnings.push("'oauth.developerTerms' is not set while oauth.clientRegistration.mode is delegated: developers register " +
       'applications without accepting any terms of this platform.');
   }
+  if (delegated && problems.length === 0 && developerAudiences(config).length === 0) {
+    warnings.push("'oauth.clientRegistration.audiences' is empty while oauth.clientRegistration.mode is delegated: a developer's " +
+      'application may name no audience, so none can be registered. List the resource URLs developers may ask tokens for.');
+  }
   return { problems, warnings };
+}
+
+const MAX_AUDIENCES = 100;
+
+/** Why an entry of `oauth.clientRegistration.audiences` is refused, or null. */
+function audienceEntryProblem (a: unknown): string | null {
+  if (typeof a !== 'string' || a.length === 0 || a.length > 2048) return JSON.stringify(a) + ' must be a text of 1 to 2048 characters';
+  const checked = audienceProbe(a);
+  if ('problem' in checked) return checked.problem;
+  let u: URL | null = null;
+  try { u = new URL(checked.probe); } catch { u = null; }
+  if (u == null || u.protocol !== 'https:' || u.hash !== '' || u.username !== '' || u.password !== '') {
+    return JSON.stringify(a) + ' must be an absolute https URL without fragment or user information';
+  }
+  return null;
+}
+
+/** The audiences a developer's client may list (read at use; an invalid list: none). */
+export function developerAudiences (config: ConfigReader): string[] {
+  const raw = config.get('oauth:clientRegistration:audiences');
+  if (!Array.isArray(raw) || raw.length > MAX_AUDIENCES || raw.some((a) => audienceEntryProblem(a) != null)) return [];
+  return [...raw as string[]];
+}
+
+/** The audiences of a registration the platform list does not hold (compared as written). */
+export function audiencesOutsideBound (config: ConfigReader, audiences: unknown): string[] {
+  const allowed = new Set(developerAudiences(config));
+  return (Array.isArray(audiences) ? audiences : []).filter((a) => !allowed.has(a as string)).map(String);
 }
 
 /** The terms in force, or null (none set, or set with a problem: the boot refuses those). */

@@ -292,6 +292,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['oauth.clientRegistration.**', P, p],
   ['oauth.clientRegistration.limits.appsPerAccount', P, p],
   ['oauth.clientRegistration.limits.creationsPerDay', P, p],
+  ['oauth.clientRegistration.audiences', P, p],
   ['oauth.developerTerms.url', P, p],
   ['oauth.developerTerms.version', P, p],
   ['oauth.logoHosts', P, p],

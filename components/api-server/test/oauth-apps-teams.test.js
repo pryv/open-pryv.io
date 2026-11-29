@@ -71,7 +71,7 @@ describe('[OAPT] developer API with a group account and its team', function () {
     originalFetch = globalThis.fetch;
     globalThis.fetch = buildFetchShim(originalFetch, global.coreServer);
     oauth2.extension.setExtension(toyExtension);
-    restoreConfig = require('test-helpers').injectTestConfigSnapshot({ oauth: { clientRegistration: { mode: 'delegated', whoMayRegister: 'anyAccount' } } });
+    restoreConfig = require('test-helpers').injectTestConfigSnapshot({ oauth: { clientRegistration: { mode: 'delegated', whoMayRegister: 'anyAccount', audiences: [AUD] } } });
     fixtures = getNewFixture();
     group = await makeActor('grp-' + cuid().slice(-8));
     member = await makeActor('mem-' + cuid().slice(-8));
@@ -157,17 +157,43 @@ describe('[OAPT] developer API with a group account and its team', function () {
     assert.strictEqual(proposal.status, 201, JSON.stringify(proposal.body));
     // The draft alone changes nothing.
     assert.strictEqual((await storage.getClient(platformDB, cid)).name, 'Team app');
-    for (const [verb, path, body] of [['post', '/oauth-apps', REG], ['get', '/oauth-apps', {}], ['post', '/oauth-apps/' + cid + '/submit', { draftEventId: draft.body.event.id }],
-      ['delete', '/oauth-apps/' + cid, {}], ['post', '/oauth-apps/' + cid + '/rotate-secret', {}], ['put', '/oauth-apps/' + cid + '/testers', { testers: [] }],
-      ['post', '/oauth-publisher/request', {}]]) {
+    // Every method of the developer API (the audit list), with the member's token: 403.
+    const ROUTES = {
+      'oauthApps.list': ['get', '/oauth-apps', {}],
+      'oauthApps.get': ['get', '/oauth-apps/' + cid, {}],
+      'oauthApps.create': ['post', '/oauth-apps', REG],
+      'oauthApps.submit': ['post', '/oauth-apps/' + cid + '/submit', { draftEventId: draft.body.event.id, draftModified: draft.body.event.modified }],
+      'oauthApps.withdraw': ['post', '/oauth-apps/' + cid + '/withdraw', {}],
+      'oauthApps.delete': ['delete', '/oauth-apps/' + cid, {}],
+      'oauthApps.rotateSecret': ['post', '/oauth-apps/' + cid + '/rotate-secret', {}],
+      'oauthApps.setTesters': ['put', '/oauth-apps/' + cid + '/testers', { testers: [] }],
+      'oauthPublisher.get': ['get', '/oauth-publisher', {}],
+      'oauthPublisher.request': ['post', '/oauth-publisher/request', {}],
+    };
+    assert.deepStrictEqual(Object.keys(ROUTES).sort(), [...require('audit/src/apiMethods/oauthApps.ts').all].sort());
+    for (const [verb, path, body] of Object.values(ROUTES)) {
       const r = await coreRequest[verb](group.base + path).set('Authorization', membershipToken).send(body);
       assert.strictEqual(r.status, 403, verb + ' ' + path + ' ' + JSON.stringify(r.body));
     }
-    const sub = await coreRequest.post(group.base + '/oauth-apps/' + cid + '/submit').set('Authorization', pat).send({ draftEventId: draft.body.event.id });
+    // The delegate read the draft; the member changes it before the submit: refused, nothing applied.
+    const seen = draft.body.event;
+    const changed = await coreRequest.put(group.base + '/events/' + seen.id).set('Authorization', membershipToken)
+      .send({ content: { ...REG, name: 'Renamed by the team', redirectUris: ['https://app.teams.test/cb', 'https://member.teams.test/cb'] } });
+    assert.strictEqual(changed.status, 200, JSON.stringify(changed.body));
+    const stale = await coreRequest.post(group.base + '/oauth-apps/' + cid + '/submit').set('Authorization', pat).send({ draftEventId: seen.id, draftModified: seen.modified });
+    assert.deepStrictEqual([stale.status, stale.body.error?.id], [409, 'draft-changed'], JSON.stringify(stale.body));
+    assert.deepStrictEqual((await storage.getClient(platformDB, cid)).redirectUris, ['https://app.teams.test/cb'], 'the member\'s change not applied');
+    // Read again (as the portal does) and submitted: what was read is applied.
+    const reread = await coreRequest.get(group.base + '/events/' + seen.id).set('Authorization', pat);
+    assert.strictEqual(reread.status, 200, JSON.stringify(reread.body));
+    const sub = await coreRequest.post(group.base + '/oauth-apps/' + cid + '/submit').set('Authorization', pat)
+      .send({ draftEventId: seen.id, draftModified: reread.body.event.modified });
     assert.strictEqual(sub.status, 200, JSON.stringify(sub.body));
     assert.strictEqual(sub.body.applied, true);
     const row = await storage.getClient(platformDB, cid);
     assert.strictEqual(row.name, 'Renamed by the team');
+    assert.deepStrictEqual(row.redirectUris, reread.body.event.content.redirectUris);
+    assert.match(row.statusLog.at(-1).by, /^delegate:/);
     assert.match(row.pending.by, /^delegate:/);
     // A tester proposal is never acted on by the server: the owner sets the list.
     assert.strictEqual(row.testers, undefined);

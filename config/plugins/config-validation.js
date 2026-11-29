@@ -597,7 +597,7 @@ function checkClientMetadataDocuments (config, problems) {
   }
 }
 
-// The developer space settings: oauth.developerTerms, oauth.clientRegistration.limits.
+// The developer space settings: oauth.developerTerms, oauth.clientRegistration.limits / audiences.
 function checkDeveloperConfig (config, problems) {
   const { describeDeveloperConfig } = require('../../components/oauth2/src/developer/config.ts');
   for (const p of describeDeveloperConfig(config).problems) {

@@ -381,7 +381,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.publishers.set',
     auditAs('subject'),
     wrap(async (context: OauthContext, params, result: ResultBag) => {
-      const bad = unknownParams(params, ['userId', 'status', 'displayName', 'regions', 'reason']);
+      const bad = unknownParams(params, ['userId', 'status', 'displayName', 'regions', 'reason', 'ifUpdatedAt']);
       if (bad != null) return bad;
       const userId = params.userId as string;
       const idProblem = publisherIdProblem(userId);
@@ -410,6 +410,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }
       const reason = reasonParam(params, true);
       if (!reason.ok) return reason.error;
+      if (params.ifUpdatedAt !== undefined && !Number.isFinite(params.ifUpdatedAt)) {
+        return errors.invalidParametersFormat('`ifUpdatedAt` must be the `updatedAt` of the publisher row read.', { ifUpdatedAt: params.ifUpdatedAt });
+      }
       let decided: Awaited<ReturnType<typeof decidePublisher>>;
       try {
         decided = await decidePublisher(platform(), userId, {
@@ -418,14 +421,19 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           regions: params.regions as string[] | null | undefined,
           reason: reason.reason as string,
           by: actorOf(context.adminSubject),
+          ...(params.ifUpdatedAt !== undefined ? { ifUpdatedAt: params.ifUpdatedAt as number } : {}),
           allow
         });
       } catch (err) {
         if (!(err instanceof PublisherDecisionError)) throw err;
         if (err.code === 'unknown-publisher') return errors.unknownResource('publisher', userId);
+        if (err.code === 'changed') return errors.staleResource('publisher', { userId, reason: err.message });
         return errors.invalidParametersFormat(err.message + '.', { userId });
       }
-      const diff = { from: { status: decided.before?.status ?? 'absent' }, to: { status: decided.row.status }, reason: reason.reason };
+      // The name the decision leaves (the account writes the name it asks
+      // for, so the trail says which name a validation covered).
+      const named = (row: PublisherRecord | null) => ({ status: row?.status ?? 'absent', ...(row?.displayName != null ? { displayName: row.displayName } : {}) });
+      const diff = { from: named(decided.before), to: named(decided.row), reason: reason.reason };
       setAuditDetails(context, { target: { publisherUserId: userId }, diff });
       // The publisher's trail: the decision and its reason, never who decided.
       await auditAdminAct(userId, 'oauth.publisher.reviewed', { publisherUserId: userId, by: REVIEWED_BY, ...diff });

@@ -205,7 +205,7 @@ const __ex_changeUsername = {
     usernameChangesRemaining: helpers.number(),
     // Steps that did not complete; the change stands. Empty when none.
     warnings: helpers.array(helpers.object({
-      step: helpers.string({ enum: ['access-index', 'hf-series', 'webhooks'] }),
+      step: helpers.string({ enum: ['access-index', 'hf-series', 'webhooks', 'oauth-testers'] }),
       message: helpers.string()
     }, { required: ['step', 'message'], additionalProperties: false }))
   }, {

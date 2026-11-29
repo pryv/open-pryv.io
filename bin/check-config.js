@@ -709,7 +709,7 @@ if (!isMissingOrSentinel(get('access.defaultAuthUrl')) && isMissingOrSentinel(ge
 }
 
 // The developer space settings (oauth.developerTerms,
-// oauth.clientRegistration.limits): the same check as the boot.
+// oauth.clientRegistration.limits / audiences): the same check as the boot.
 {
   const { describeDeveloperConfig } = require('../components/oauth2/src/developer/config.ts');
   const report = describeDeveloperConfig(configReader);

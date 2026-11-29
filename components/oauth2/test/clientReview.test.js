@@ -247,7 +247,7 @@ describe('[OCRV] OAuth2 review acts and publisher decisions', () => {
     // A publisher row moved out of reach the same way.
     await platform.setPlatformKv('dev-publisher/' + OWNER, JSON.stringify({ status: 'pending', regions: ['eu'] }));
     platform.beforeReplace = moveToUs('dev-publisher/' + OWNER);
-    await assert.rejects(cv.decidePublisher(platform, OWNER, { status: 'validated', reason: 'ok', by: 'u1', allow: inEu }), (e) => e.code === 'unknown-publisher');
+    await assert.rejects(cv.decidePublisher(platform, OWNER, { status: 'validated', displayName: 'Acme', reason: 'ok', by: 'u1', allow: inEu }), (e) => e.code === 'unknown-publisher');
     assert.deepEqual(await cv.readPublisher(platform, OWNER), { status: 'pending', regions: ['us'] });
   });
 

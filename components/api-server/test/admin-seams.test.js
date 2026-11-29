@@ -44,6 +44,7 @@ describe('[ADSM] administration seams: inert until filled', function () {
     assert.deepEqual(defaults.portal.customCapabilities, []);
     assert.deepEqual(defaults.oauth.developerTerms, { url: null, version: null });
     assert.deepEqual(defaults.oauth.clientRegistration.limits, { appsPerAccount: 20, creationsPerDay: 5 });
+    assert.deepEqual(defaults.oauth.clientRegistration.audiences, [], 'no audience offered to developers by default');
     assert.equal(defaults.oauth.clientRegistration.mode, 'curated', 'registration stays curated');
   });
 
@@ -57,7 +58,8 @@ describe('[ADSM] administration seams: inert until filled', function () {
       'oauth.developerTerms.url': 'platform',
       'oauth.developerTerms.version': 'platform',
       'oauth.clientRegistration.limits.appsPerAccount': 'platform',
-      'oauth.clientRegistration.limits.creationsPerDay': 'platform'
+      'oauth.clientRegistration.limits.creationsPerDay': 'platform',
+      'oauth.clientRegistration.audiences': 'platform'
     };
     for (const [key, scope] of Object.entries(expected)) {
       assert.equal(findRule(key.split('.'))?.scope, scope, key);

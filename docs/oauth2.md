@@ -1059,7 +1059,7 @@ fetch. The body never reaches a log or an audit row.
 | Member | Rule |
 |---|---|
 | `client_id` | required, exactly the document URL (string equality: a trailing slash or another case is a mismatch) |
-| `redirect_uris` | required, 1 to 32 absolute URIs without fragment; `https`, or plain `http` on a loopback host only (`http://localhost/callback` then matches any port, § 3); any other scheme (`javascript:`, `data:`, `file:`, a private-use scheme) makes the document invalid: the consent UI sends the user-agent there |
+| `redirect_uris` | required, 1 to 32 absolute URIs without fragment nor user information, none listed twice; `https`, or plain `http` on a loopback host only (`http://localhost/callback` then matches any port, § 3); any other scheme (`javascript:`, `data:`, `file:`, a private-use scheme) makes the document invalid: the consent UI sends the user-agent there |
 | `token_endpoint_auth_method`, `token_endpoint_auth_methods_supported` | the client authentication method, `none` or `private_key_jwt` (a confidential client, below), each only when listed in `oauth.clientMetadataDocuments.authMethods`. The plural member, when present, is a list of 1 to 8 distinct strings. The singular member, when present, decides (and must then be listed in the plural one when both are given). Without it, the server picks the first of `private_key_jwt`, `none` that the plural member lists and the operator accepts (unknown values ignored). Both absent: `none` (RFC 7591's default, `client_secret_basic`, cannot apply: a document carries no secret). Anything else makes the document invalid. `check-metadata` and `show` say which member the method came from |
 | `jwks_uri` | with `private_key_jwt`: https, without fragment or credentials, **on the document's own host** (same host and port); ignored with `none` |
 | `jwks` | with `private_key_jwt` and no `jwks_uri`: an inline public JWK Set (as for a registered client: no private member, a distinct `kid` per key when there are several); when both are given `jwks_uri` wins and the inline set is ignored |
@@ -2333,7 +2333,12 @@ whose app review stands stays App Validated; suspend each such client to stop
 it. An account asks
 for its validation with `oauthPublisher.request` (§ 3e): its row becomes
 `pending` and keeps the developer terms it accepted (`agreement`), which a
-decision keeps too.
+decision keeps too. Since the account writes the name it asks for, a decision
+`validated` on a row not validated yet names what the reviewer saw: either
+`displayName` (the name validated, written by the decision) or `ifUpdatedAt`
+(the `updatedAt` of the row as read; `409 stale-resource` when the account
+changed the row since); with neither it is refused (`400`). Any decision may
+carry `ifUpdatedAt`. The audit `diff` records the name before and after.
 
 **Audit.** Every act is recorded in the core's platform trail (method id,
 who acted with the grant that gave the permission, `target` = `{ clientId }`
@@ -2365,7 +2370,7 @@ call: a change of the setting applies at once).
 | `POST /<username>/oauth-apps` | `oauthApps.create` | `201 { app, clientSecret? }` |
 | `GET /<username>/oauth-apps/<clientId>` | `oauthApps.get` | |
 | `DELETE /<username>/oauth-apps/<clientId>` | `oauthApps.delete` | |
-| `POST /<username>/oauth-apps/<clientId>/submit` `{ draftEventId, requestReview? }` | `oauthApps.submit` | `{ app, applied, pending }` |
+| `POST /<username>/oauth-apps/<clientId>/submit` `{ draftEventId, draftModified, requestReview? }` | `oauthApps.submit` | `{ app, applied, pending }` |
 | `POST /<username>/oauth-apps/<clientId>/withdraw` | `oauthApps.withdraw` | `{ app, withdrawn }` |
 | `POST /<username>/oauth-apps/<clientId>/rotate-secret` `{ keepPreviousSeconds? }` | `oauthApps.rotateSecret` | `{ app, clientSecret }` |
 | `PUT /<username>/oauth-apps/<clientId>/testers` `{ testers: [username] }` | `oauthApps.setTesters` | `{ app }` |
@@ -2373,12 +2378,22 @@ call: a change of the setting applies at once).
 | `POST /<username>/oauth-publisher/request` `{ displayName?, termsVersion? }` | `oauthPublisher.request` | |
 
 The acts are recorded in the account's trail (a delegate's act names the
-delegate, from its token's delegation marker); the three reads are not.
+delegate, from its token's delegation marker); the three reads are not. Each
+record names its target in `query`: `clientId` (the created one for `create`),
+and for `submit` the `draftEventId`, `draftModified` and `requestReview`; for
+`rotateSecret` `keepPreviousSeconds`; for `setTesters` the `testerCount`.
+Never a registration, a draft's content nor a secret. In the per-access usage
+counters, `submit` and `withdraw` count as writes.
 
 **The registration** an account sets: `name` (required), `description`,
 `logoUri`, `clientUri`, `policyUri`, `tosUri`, `contacts`, `softwareId`,
-`redirectUris`, `scope` (the maximum scope set, in the installed extension's
-grammar, checked at once), `allowedAudiences` (at least one), `grantTypes`
+`redirectUris` (1 to 20 web addresses, as for metadata-document clients: an
+absolute `https` URL, or plain `http` on a loopback host, without fragment nor
+user information, none listed twice; a consent UI hands the user-agent to it,
+so `javascript:`, `data:`, `file:` and private-use schemes are refused),
+`scope` (the maximum scope set, in the installed extension's grammar, checked
+at once), `allowedAudiences` (at least one, each an entry of
+`oauth.clientRegistration.audiences` as written, below), `grantTypes`
 (`authorization_code`, and `refresh_token`: both by default),
 `applicationType`, `subjectType`, `tokenEndpointAuthMethod` (`none` by
 default, `client_secret_basic`, `private_key_jwt` with `jwks` / `jwksUri` and
@@ -2390,6 +2405,16 @@ status, the review, the testers and every exception the operator grants a
 curated client (features, introspection, token exchange, any audience,
 plain-http redirects, lifetimes, entry ceiling, token response extras, launch
 types). The row then goes through the rules of every client row.
+
+**Audiences offered to developers** (`oauth.clientRegistration.audiences`,
+platform-wide, default `[]`): the resource URLs a developer's application may
+list, each an absolute `https` URL or the per-user form
+`https://{username}.<host>/...`, compared as written. Empty (the default):
+no developer's application can be registered, since every client names an
+audience; the boot warns about it in mode `delegated`. A registration or a
+draft naming another audience is refused (`400 invalid-registration` /
+`invalid-draft`). Clients the operator registers and metadata-document
+clients are not concerned.
 
 **`create`** writes the client at once, `active`, at the level its publisher
 gives (Non-Validated, or Publisher Validated once the publisher is
@@ -2404,9 +2429,13 @@ and `version`); past the limits (`oauth.clientRegistration.limits`:
 counter per account: `429` with `Retry-After`, `data.id` `too-many-apps` or
 `too-many-creations`). A `client_secret_basic` client gets a secret,
 answered **once** in `clientSecret`: the platform store holds its bcrypt hash
-only, and no answer ever shows the hash. `rotateSecret` answers a new one the
-same way; `keepPreviousSeconds` (0 to 30 days, default 0) keeps the replaced
-one accepted meanwhile.
+only, and no answer ever shows the hash (it is minted only once the limits
+let the creation through). `rotateSecret` answers a new one the same way;
+`keepPreviousSeconds` (0 to 30 days, default 0) keeps the replaced one
+accepted meanwhile; at most 10 rotations a day per client (`429`, `data.id`
+`too-many-rotations`). A creation that stopped between its index entry and
+its row leaves an entry that stops counting against `appsPerAccount` after a
+minute.
 
 **Drafts and the team.** The application's working records live in the
 publisher account, on the app's stream `:_cmc:apps:pryv-platform-portal:<clientId>`
@@ -2421,9 +2450,14 @@ or a delegate submits it. These streams are not hidden: an access of the
 publisher account holding `*` (or the stream) reads drafts and threads, as it
 reads the rest of the account. Nothing secret is written there.
 
-**`submit { draftEventId }`** reads that event on this core (it must be an
-`oauth-app/draft` event of the app's own stream, not trashed: else `404
-unknown-draft` or `400 invalid-draft`), validates it as a registration, then:
+**`submit { draftEventId, draftModified }`** reads that event on this core
+(it must be an `oauth-app/draft` event of the app's own stream, not trashed:
+else `404 unknown-draft` or `400 invalid-draft`). `draftModified` (required)
+is the event's `modified` time as the submitter read it: a team member may
+update a draft at any time, so a draft changed since is refused (`409
+draft-changed`, `data.modified` the current value; read it again) and what is
+applied is what the owner or delegate saw. The draft is then validated as a
+registration, then:
 
 - **App Validated client** (its review stands): nothing is applied; the row
   gets `pending: { digest, submittedAt, by, eventId }`, the review digest of
@@ -2437,28 +2471,38 @@ unknown-draft` or `400 invalid-draft`), validates it as a registration, then:
   to the digest of the row as applied, as the request for an app review.
   `requestReview: false` applies only. A client `suspended` or under
   `review` is never changed by a submit: it only gets `pending`.
+- A change applied to the row adds a `statusLog` entry `{ at, by, from, to,
+  reason: 'developer-submit', fields }` (`fields`: the reviewed fields it
+  changed); the last 10 of these are kept, never pushing a reviewer's entry
+  out.
 - Never taken from a draft: the secret, the owner, the origin, the kind, the
   regions; a draft may not switch to or from `client_secret_basic` (register
   another application). Refused for a suspended publisher and without the
-  current developer terms.
+  current developer terms. Under `whoMayRegister: validatedPublishers`, a
+  publisher set back to `none` keeps submitting to its existing applications
+  (only `create` checks the validation; a suspension stops both).
 
 `pending` is outside the review digest and holds no draft content. **`withdraw`**
 clears it, nothing else (nothing is rolled back; to remove the application,
 `delete`). **`delete`** removes the row and writes the revoke tombstone (every
 code, refresh token and session of the client is void on every core), and
 releases its counted grants; its grants on accounts stay as dead accesses
-until the operator purges them (`purge-grants`, § 3b).
+until the operator purges them (`purge-grants`, § 3b). The tombstones are kept
+(every core's revoke cache reads them): their number grows with deletions, at
+most `creationsPerDay` a day per account.
 
-**Testers.** `setTesters` replaces the whole list: at most 50 usernames, each
-an account of the platform (`400 unknown-testers` names the others),
+**Testers.** `setTesters` replaces the whole list: at most 50 usernames
+(lower-cased), each an account of the platform (`400 unknown-testers` names
+the others; a lookup that fails answers an error, never `unknown-testers`),
 duplicates and the owner's own name dropped (the owner is always a tester).
 The list is on the client row (outside the review digest), so a consent on
 any core under a level whose policy is `testers` admits the owner and the
 listed usernames. Tester proposals written by team members are never acted on
 by the server. When an account is deleted, its username is removed from every
-list on its home core's deletion; **a renamed account loses its place** (the
-list holds the old name; set it again), and the old name, if another account
-takes it, would be listed until the owner updates the list.
+list on its home core's deletion; when an account changes its username, the
+new name replaces the old one in every list (a failure is reported in the
+change's `warnings`, step `oauth-testers`; the former name stays an alias of
+the account, so no other account can take it).
 
 **Publisher.** `oauthPublisher.get` answers the account's publisher row
 (`status`, `displayName`, `regions`, `agreement`, the decisions without the
@@ -2470,9 +2514,13 @@ publisher's name is the reviewers', `400 publisher-name-locked`); with
 developer terms set, `termsVersion` must be their current version (`400
 developer-terms-version-mismatch`) and the row records `agreement: { version,
 acceptedAt }`, also written as an event `oauth-publisher/agreement` in the
-account (stream `:_cmc:apps:pryv-platform-portal`). A new version of the terms
-is accepted again before the next `create` or `submit`. Refused for a
-suspended publisher.
+account (stream `:_cmc:apps:pryv-platform-portal`) when that version was not
+accepted yet. A new version of the terms is accepted again before the next
+`create` or `submit`. Refused for a suspended publisher. A request that
+changes nothing (same status, name and terms version) writes nothing; at most
+10 requests a day change the row (`429`, `data.id` `too-many-requests`); the
+row's trail keeps the last 10 of the account's own requests, never pushing a
+reviewer's decision out.
 
 **A suspended publisher** (a reviewer's decision, § 3d) can no longer create,
 submit, set testers nor request; it can list, read, withdraw, rotate a secret
@@ -2485,8 +2533,10 @@ client, a reviewer suspends it (`suspend`, § 3d), one act per client. Back to
 `validated`, everything resumes.
 
 **An account deleted** (on its home core): each client it owns is suspended,
-its grants on that core purged, then removed with the revoke tombstone; its
-publisher row is removed; its username leaves every tester list.
+its grants on that core purged, then removed with the revoke tombstone (also
+when the suspension or the purge fails: the failure is logged, the client
+never keeps serving without an owner); its publisher row is removed; its
+username leaves every tester list.
 
 **Settings** (platform-wide, YAML): `oauth.developerTerms: { url, version }`
 (`url` https, `version` 1 to 64 characters; both or neither) and

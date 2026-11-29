@@ -47,6 +47,21 @@ const toyExtension = {
 
 const REG = { name: 'Developer app', redirectUris: [REDIRECT_URI], scope: ['read/a'], allowedAudiences: [AUD], subjectType: 'public' };
 
+// Every method of the developer API and its route: a method added to the
+// audit list without a route here fails [OAPP0].
+const ROUTES = {
+  'oauthApps.list': ['get', '/oauth-apps'],
+  'oauthApps.get': ['get', '/oauth-apps/x'],
+  'oauthApps.create': ['post', '/oauth-apps'],
+  'oauthApps.submit': ['post', '/oauth-apps/x/submit'],
+  'oauthApps.withdraw': ['post', '/oauth-apps/x/withdraw'],
+  'oauthApps.delete': ['delete', '/oauth-apps/x'],
+  'oauthApps.rotateSecret': ['post', '/oauth-apps/x/rotate-secret'],
+  'oauthApps.setTesters': ['put', '/oauth-apps/x/testers'],
+  'oauthPublisher.get': ['get', '/oauth-publisher'],
+  'oauthPublisher.request': ['post', '/oauth-publisher/request'],
+};
+
 function pkce () {
   const verifier = crypto.randomBytes(32).toString('base64url');
   return { verifier, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') };
@@ -61,7 +76,7 @@ describe('[OAPP] developer API', function () {
   function setMode (clientRegistration, extra = {}) {
     if (restoreConfig != null) restoreConfig();
     restoreConfig = require('test-helpers').injectTestConfigSnapshot({
-      oauth: { consentUrl: CONSENT_URL, stateKey: STATE_KEY, audienceBoundSessions: false, clientRegistration, ...extra },
+      oauth: { consentUrl: CONSENT_URL, stateKey: STATE_KEY, audienceBoundSessions: false, clientRegistration: { audiences: [AUD], ...clientRegistration }, ...extra },
     });
   }
 
@@ -115,16 +130,18 @@ describe('[OAPP] developer API', function () {
     const res = await coreRequest.post(who.base + '/events').set('Authorization', token)
       .send({ streamIds: [APP_ROOT + ':' + clientId], type: 'oauth-app/draft', content });
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    return res.body.event.id;
+    return res.body.event;
   }
+
+  it('[OAPP0] every method of the developer API has a route the tests below reach', () => {
+    assert.deepEqual(Object.keys(ROUTES).sort(), [...require('audit/src/apiMethods/oauthApps.ts').all].sort());
+  });
 
   it('[OAPP1] mode curated: every method answers unavailable', async () => {
     setMode({ mode: 'curated' });
     try {
       const who = await newUser();
-      for (const [verb, path] of [['get', '/oauth-apps'], ['post', '/oauth-apps'], ['get', '/oauth-apps/x'], ['delete', '/oauth-apps/x'],
-        ['post', '/oauth-apps/x/submit'], ['post', '/oauth-apps/x/withdraw'], ['post', '/oauth-apps/x/rotate-secret'], ['put', '/oauth-apps/x/testers'],
-        ['get', '/oauth-publisher'], ['post', '/oauth-publisher/request']]) {
+      for (const [verb, path] of Object.values(ROUTES)) {
         const res = await coreRequest[verb](who.base + path).set('Authorization', who.token).send({});
         assert.equal(res.status, 451, verb + ' ' + path + ' ' + JSON.stringify(res.body));
         assert.equal(res.body.error.id, 'unavailable-method');
@@ -143,12 +160,9 @@ describe('[OAPP] developer API', function () {
     const sharedToken = cuid();
     await who.user.access({ token: sharedToken, type: 'shared', permissions: [{ streamId: '*', level: 'read' }] });
     for (const token of [appToken, sharedToken]) {
-      for (const res of [
-        await create(who, REG, token),
-        await coreRequest.get(who.base + '/oauth-apps').set('Authorization', token),
-        await coreRequest.get(who.base + '/oauth-publisher').set('Authorization', token),
-      ]) {
-        assert.equal(res.status, 403, JSON.stringify(res.body));
+      for (const [verb, path] of Object.values(ROUTES)) {
+        const res = await coreRequest[verb](who.base + path).set('Authorization', token).send(verb === 'post' && path === '/oauth-apps' ? REG : {});
+        assert.equal(res.status, 403, verb + ' ' + path + ' ' + JSON.stringify(res.body));
         assert.equal(res.body.error.id, 'forbidden');
       }
     }
@@ -175,15 +189,30 @@ describe('[OAPP] developer API', function () {
 
     // A draft is a plain event of the app's stream: it changes nothing by itself.
     await ensureAppStream(who, app.clientId);
-    const draftId = await writeDraft(who, app.clientId, { ...REG, tokenEndpointAuthMethod: 'client_secret_basic', redirectUris: [REDIRECT_URI, REDIRECT_URI + '2'] });
+    const draft = await writeDraft(who, app.clientId, { ...REG, tokenEndpointAuthMethod: 'client_secret_basic', redirectUris: [REDIRECT_URI, REDIRECT_URI + '2'] });
+    const draftId = draft.id;
     assert.deepEqual((await storage.getClient(platformDB, app.clientId)).redirectUris, [REDIRECT_URI]);
-    const sub = await coreRequest.post(who.base + '/oauth-apps/' + app.clientId + '/submit').set('Authorization', who.token).send({ draftEventId: draftId });
+    // Changed after it was read: the submit of what was read is refused.
+    const upd = await coreRequest.put(who.base + '/events/' + draftId).set('Authorization', who.token)
+      .send({ content: { ...REG, tokenEndpointAuthMethod: 'client_secret_basic', redirectUris: [REDIRECT_URI, REDIRECT_URI + '2', REDIRECT_URI + '3'] } });
+    assert.equal(upd.status, 200, JSON.stringify(upd.body));
+    const stale = await coreRequest.post(who.base + '/oauth-apps/' + app.clientId + '/submit').set('Authorization', who.token)
+      .send({ draftEventId: draftId, draftModified: draft.modified });
+    assert.deepEqual([stale.status, stale.body.error?.id], [409, 'draft-changed'], JSON.stringify(stale.body));
+    assert.deepEqual((await storage.getClient(platformDB, app.clientId)).redirectUris, [REDIRECT_URI], 'nothing applied');
+    const back = await coreRequest.put(who.base + '/events/' + draftId).set('Authorization', who.token).send({ content: draft.content });
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    const sub = await coreRequest.post(who.base + '/oauth-apps/' + app.clientId + '/submit').set('Authorization', who.token)
+      .send({ draftEventId: draftId, draftModified: back.body.event.modified });
     assert.equal(sub.status, 200, JSON.stringify(sub.body));
     assert.deepEqual([sub.body.applied, sub.body.pending], [true, true]);
     const row = await storage.getClient(platformDB, app.clientId);
     assert.deepEqual([row.redirectUris, row.status, row.pending.eventId], [[REDIRECT_URI, REDIRECT_URI + '2'], 'active', draftId]);
-    const bad = await coreRequest.post(who.base + '/oauth-apps/' + app.clientId + '/submit').set('Authorization', who.token).send({ draftEventId: 'nope' + cuid() });
+    const bad = await coreRequest.post(who.base + '/oauth-apps/' + app.clientId + '/submit').set('Authorization', who.token).send({ draftEventId: 'nope' + cuid(), draftModified: 1 });
     assert.deepEqual([bad.status, bad.body.error.id], [404, 'unknown-draft']);
+    // A redirect URI that is not a web address: refused at creation.
+    const js = await create(tester, { ...REG, redirectUris: ['javascript:fetch(1)//'] });
+    assert.deepEqual([js.status, js.body.error?.id], [400, 'invalid-registration'], JSON.stringify(js.body));
     const w = await coreRequest.post(who.base + '/oauth-apps/' + app.clientId + '/withdraw').set('Authorization', who.token).send({});
     assert.deepEqual([w.status, w.body.withdrawn, w.body.app.pending], [200, true, undefined]);
 
@@ -219,6 +248,13 @@ describe('[OAPP] developer API', function () {
       assert.ok(actions.includes(id), id + ' in ' + JSON.stringify(actions));
     }
     for (const id of ['oauthApps.list', 'oauthApps.get']) assert.ok(!actions.includes(id), id);
+    // Each act names its application (and a submit its draft); nothing of a body or result.
+    for (const e of trail.filter((r) => typeof r.content?.action === 'string' && r.content.action.startsWith('oauthApps.'))) {
+      assert.equal(e.content.query?.clientId, app.clientId, JSON.stringify(e.content));
+      if (e.content.action === 'oauthApps.submit') assert.equal(typeof e.content.query.draftEventId, 'string');
+      assert.equal(e.content.query.redirectUris, undefined);
+    }
+    assert.ok(trail.some((e) => e.content?.action === 'oauthApps.submit' && e.content.query?.draftEventId === draftId), 'the submit names its draft');
     const text = JSON.stringify(trail);
     assert.ok(!text.includes(clientSecret) && !text.includes(rot.body.clientSecret), 'no secret in the trail');
   });

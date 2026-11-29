@@ -7,6 +7,9 @@
 import { createRequire } from 'node:module';
 import type { MethodNext as Next, ResultBag } from './_types.ts';
 import type { MethodContext as BaseMethodContext } from 'business/src/MethodContext.ts';
+import * as storages from 'storages';
+import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
+import { renameTesterEverywhere } from 'oauth2/src/developer/lifecycle.ts';
 
 const require = createRequire(import.meta.url);
 const { fromCallback } = require('utils');
@@ -375,6 +378,13 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         // The rename stands; the service picks the new name up at its next start.
         logger.warn('Could not move the webhooks of a renamed account', err);
         warnings.push({ step: 'webhooks', message: 'The webhooks of the account could not be moved to the new username: they run again under it at the next start of the webhooks service.' });
+      }
+      // The tester lists of developers' OAuth applications name usernames: move it there.
+      try {
+        await renameTesterEverywhere(storages.platformDB as PlatformDB, oldUsername, newUsername);
+      } catch (err) {
+        logger.warn('Could not move a renamed account in the testers of OAuth applications', err);
+        warnings.push({ step: 'oauth-testers', message: 'The account could not be moved to its new username in the tester lists of OAuth applications: their owners list it again.' });
       }
       result.usernameChangesRemaining = Math.max(0, limit - (used + 1));
       result.warnings = warnings;

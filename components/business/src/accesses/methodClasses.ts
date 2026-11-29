@@ -19,7 +19,7 @@
  * 4. `write` when `last` starts with create / update / delete / set / replace /
  *    claim / release / change / accept / refuse / cancel / detach / dismiss /
  *    issue / notify / request / reset / verify / test / transfer / deactivate /
- *    erase / rotate, or is adminRelease or extIdRelease;
+ *    erase / rotate / submit / withdraw, or is adminRelease or extIdRelease;
  * 5. else `other`.
  */
 
@@ -34,7 +34,7 @@ const READ_NAMES = new Set(['info', 'usernameChanges', 'controlledStatus', 'extI
 const WRITE_PREFIXES = [
   'create', 'update', 'delete', 'set', 'replace', 'claim', 'release', 'change', 'accept', 'refuse',
   'cancel', 'detach', 'dismiss', 'issue', 'notify', 'request', 'reset', 'verify', 'test', 'transfer',
-  'deactivate', 'erase', 'rotate'
+  'deactivate', 'erase', 'rotate', 'submit', 'withdraw'
 ];
 const WRITE_NAMES = new Set(['adminRelease', 'extIdRelease']);
 

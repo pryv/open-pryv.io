@@ -32,7 +32,8 @@
 
 import type { MethodNext as Next, ResultBag } from './_types.ts';
 import type { MethodContext as BaseMethodContext } from 'business/src/MethodContext.ts';
-import { factory as errors, APIError } from 'errors';
+import { factory as errors, APIError, ErrorIds } from 'errors';
+import { ConcurrentUpdateError } from 'business/src/admin/store.ts';
 import { ready, getLogger } from '@pryv/boiler';
 import * as storages from 'storages';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
@@ -43,7 +44,7 @@ import {
 import type { DeveloperActor, DraftEvent } from 'oauth2/src/developer/apps.ts';
 import { getPublisherOf, requestPublisher } from 'oauth2/src/developer/publisher.ts';
 import { deleteDeveloperAccount } from 'oauth2/src/developer/lifecycle.ts';
-import { DeveloperError } from 'oauth2/src/developer/errors.ts';
+import { DeveloperError, LIMIT_CODES } from 'oauth2/src/developer/errors.ts';
 import { developerTerms } from 'oauth2/src/developer/config.ts';
 import { getMall } from 'mall';
 import { getUsersRepository } from 'business/src/users/index.ts';
@@ -67,13 +68,45 @@ function toApiError (err: unknown): Error {
   if (err instanceof DeveloperError) {
     if (err.code === 'unavailable') return errors.unavailableMethod(err.message);
     if (err.code === 'unknown-client') return errors.unknownResource('application', undefined);
-    if (err.code === 'too-many-apps' || err.code === 'too-many-creations') {
+    if (LIMIT_CODES.includes(err.code)) {
       const retry = typeof err.data.retryAfterSeconds === 'number' ? err.data.retryAfterSeconds : 24 * 3600;
       return errors.tooManyAttempts(retry, { message: err.message, data: { id: err.code, ...err.data } });
     }
     return new APIError(err.code, err.message, { httpStatus: err.httpStatus, data: err.data });
   }
+  // The row kept changing under a compare-and-set update: nothing was
+  // written, a retry is correct. (A capacity refusal of the password-hashing
+  // slots is answered 429 by unexpectedError.)
+  if (err instanceof ConcurrentUpdateError) {
+    return new APIError('concurrent-update', 'The application changed while this request ran: retry.', { httpStatus: 409 });
+  }
   return errors.unexpectedError(err);
+}
+
+/**
+ * What the account's trail records of a call (`content.query`): the target
+ * and the parameters that are not content, never a registration, a draft's
+ * content nor a result (a secret). Set from the method's parameters, so a
+ * call through callBatch or socket.io is recorded the same way.
+ */
+const TRAIL_PARAMS: Record<string, readonly string[]> = {
+  'oauthApps.get': ['clientId'],
+  'oauthApps.submit': ['clientId', 'draftEventId', 'draftModified', 'requestReview'],
+  'oauthApps.withdraw': ['clientId'],
+  'oauthApps.delete': ['clientId'],
+  'oauthApps.rotateSecret': ['clientId', 'keepPreviousSeconds'],
+  'oauthApps.setTesters': ['clientId'],
+};
+
+function trailQuery (id: string, params: Params, result: ResultBag): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of TRAIL_PARAMS[id] ?? []) if (params[k] !== undefined) out[k] = params[k];
+  if (id === 'oauthApps.setTesters' && Array.isArray(params.testers)) out.testerCount = params.testers.length;
+  if (id === 'oauthApps.create') {
+    const created = (result as { app?: { clientId?: unknown } }).app?.clientId;
+    if (typeof created === 'string') out.clientId = created;
+  }
+  return out;
 }
 
 /** The account acting, and the delegate when the token is a delegate's (its marker, forge-protected). */
@@ -103,12 +136,9 @@ export default async function (api: Api): Promise<void> {
   }
 
   async function usernameExists (username: string): Promise<boolean> {
-    // On this core, or (multi-core) on any core of the platform.
-    try {
-      return await (await getUsersRepository()).usernameExistsOnPlatform(username);
-    } catch {
-      return false;
-    }
+    // On this core, or (multi-core) on any core of the platform. A lookup
+    // error goes through (never read as "no such account").
+    return await (await getUsersRepository()).usernameExistsOnPlatform(username);
   }
 
   /** The acceptance of the terms, as an event of the publisher account (best effort: logged when it fails). */
@@ -128,7 +158,11 @@ export default async function (api: Api): Promise<void> {
           modified: seconds,
           modifiedBy: accessId,
         });
-      } catch { /* already there */ }
+      } catch (err) {
+        // Already there is the usual case; anything else (no `:_cmc:apps`
+        // parent, ...) stops the record, logged below.
+        if ((err as { id?: string } | null)?.id !== ErrorIds.ItemAlreadyExists) throw err;
+      }
       const terms = developerTerms(config);
       await mall.events.create(userId, {
         id: createId(),
@@ -150,8 +184,12 @@ export default async function (api: Api): Promise<void> {
     api.register(id,
       requirePersonalAccess,
       async function (context: MethodContext, params: Params, result: ResultBag, next: Next) {
+        const p = params ?? {};
+        // The trail names the target (the URL query of these routes is empty).
+        context.originalQuery = trailQuery(id, p, result);
         try {
-          await run(context, params ?? {}, result);
+          await run(context, p, result);
+          context.originalQuery = trailQuery(id, p, result);
           next();
         } catch (err) {
           next(toApiError(err));

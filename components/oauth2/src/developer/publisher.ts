@@ -14,18 +14,23 @@
  * keeps it `validated`, records the developer terms accepted (their current
  * version, `oauth.developerTerms`) and, while the publisher is not validated,
  * the name it asks to be shown under. Refused for a suspended publisher. A
- * compare-and-set update with a trail entry (`reason: request`).
+ * compare-and-set update with a trail entry (`reason: request`; at most 10
+ * of them are kept, never pushing the reviewers' decisions out). A request
+ * that changes nothing (same status, name and terms version) writes
+ * nothing; at most MAX_PUBLISHER_REQUESTS_PER_DAY a day change the row
+ * (`too-many-requests`). The acceptance of the terms is recorded when a
+ * version not accepted yet is accepted (`agreement`, else null).
  */
 
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
-import { parsePublisher, PREFIX_PUBLISHER } from '../clientValidation.ts';
+import { parsePublisher, appendPublisherLog, PREFIX_PUBLISHER } from '../clientValidation.ts';
 import type { PublisherRecord, PublisherStatus, PublisherLogEntry, PublisherAgreement } from '../clientValidation.ts';
-import { localizedTextProblem, MAX_STATUS_LOG } from '../clientRegistry.ts';
+import { localizedTextProblem } from '../clientRegistry.ts';
 import { updatePlatformKv } from 'business/src/admin/store.ts';
 import type { AdminStore } from 'business/src/admin/store.ts';
 import { developerTerms, developerPolicy, developerLimits } from './config.ts';
 import type { DeveloperTerms, DeveloperPolicy, DeveloperLimits } from './config.ts';
-import { assertAvailable, actorTag } from './apps.ts';
+import { assertAvailable, actorTag, PREFIX_REQUESTS, MAX_PUBLISHER_REQUESTS_PER_DAY, DAY_MS } from './apps.ts';
 import type { DeveloperActor } from './apps.ts';
 import { DeveloperError } from './errors.ts';
 
@@ -93,28 +98,54 @@ export async function requestPublisher (deps: Deps, actor: DeveloperActor, param
   }
   const displayName = params.displayName as string | undefined;
   const now = deps.now != null ? deps.now() : Date.now();
-  const agreement: PublisherAgreement | null = terms != null ? { version: terms.version, acceptedAt: now } : null;
-  const done = await updatePlatformKv(deps.platform as unknown as AdminStore, PREFIX_PUBLISHER + actor.userId, (raw) => {
-    const before = parsePublisher(raw);
-    if (raw != null && before == null) {
-      throw new DeveloperError('publisher-row-unreadable', 'The publisher row of this account cannot be read: a reviewer must set it again.');
-    }
-    if (before?.status === 'suspended') throw new DeveloperError('publisher-suspended', 'This publisher is suspended on this platform.');
-    const validated = before?.status === 'validated';
-    if (validated && displayName != null && displayName !== before.displayName) {
-      throw new DeveloperError('publisher-name-locked', 'The name of a validated publisher is changed by a reviewer only.');
-    }
-    const status: PublisherStatus = validated ? 'validated' : 'pending';
-    const next: PublisherRecord = { status };
-    const name = displayName ?? before?.displayName;
-    if (name != null) next.displayName = name;
-    if (before?.regions != null) next.regions = before.regions;
-    const kept = agreement ?? before?.agreement;
-    if (kept != null) next.agreement = kept;
-    const entry: PublisherLogEntry = { at: now, by: actorTag(actor), from: before?.status ?? 'absent', to: status, reason: 'request' };
-    next.statusLog = [...(before?.statusLog ?? []), entry].slice(-MAX_STATUS_LOG);
-    next.updatedAt = now;
-    return { next: JSON.stringify(next), result: next };
-  });
+  const key = PREFIX_PUBLISHER + actor.userId;
+  const counter = PREFIX_REQUESTS + actor.userId;
+  // A new acceptance is recorded only for a version not accepted yet.
+  let agreement: PublisherAgreement | null = null;
+  let counted = false;
+  let done: { result: PublisherRecord; before: string | null; after: string | null } | null;
+  try {
+    done = await updatePlatformKv(deps.platform as unknown as AdminStore, key, async (raw) => {
+      const before = parsePublisher(raw);
+      if (raw != null && before == null) {
+        throw new DeveloperError('publisher-row-unreadable', 'The publisher row of this account cannot be read: a reviewer must set it again.');
+      }
+      if (before?.status === 'suspended') throw new DeveloperError('publisher-suspended', 'This publisher is suspended on this platform.');
+      const validated = before?.status === 'validated';
+      if (validated && displayName != null && displayName !== before.displayName) {
+        throw new DeveloperError('publisher-name-locked', 'The name of a validated publisher is changed by a reviewer only.');
+      }
+      const status: PublisherStatus = validated ? 'validated' : 'pending';
+      const name = displayName ?? before?.displayName;
+      const newVersion = terms != null && before?.agreement?.version !== terms.version;
+      agreement = newVersion ? { version: terms!.version, acceptedAt: now } : null;
+      // Nothing to change (same status, name and terms): nothing written, nothing counted.
+      if (before != null && before.status === status && before.displayName === name && !newVersion) {
+        return { next: raw, result: before };
+      }
+      if (!counted) {
+        const refusedUntil = await deps.platform.bumpWindowedCounter(counter, MAX_PUBLISHER_REQUESTS_PER_DAY, DAY_MS, now);
+        if (refusedUntil != null) {
+          throw new DeveloperError('too-many-requests', `This account sent ${MAX_PUBLISHER_REQUESTS_PER_DAY} publisher requests in a day, the most it may.`,
+            { limit: MAX_PUBLISHER_REQUESTS_PER_DAY, retryAfterSeconds: Math.max(1, Math.ceil((refusedUntil - now) / 1000)) });
+        }
+        counted = true;
+      }
+      const next: PublisherRecord = { status };
+      if (name != null) next.displayName = name;
+      if (before?.regions != null) next.regions = before.regions;
+      const kept = agreement ?? before?.agreement;
+      if (kept != null) next.agreement = kept;
+      const entry: PublisherLogEntry = { at: now, by: actorTag(actor), from: before?.status ?? 'absent', to: status, reason: 'request' };
+      // The account's own requests never push the reviewers' decisions out of the trail.
+      next.statusLog = appendPublisherLog(before?.statusLog, entry);
+      next.updatedAt = now;
+      return { next: JSON.stringify(next), result: next };
+    });
+  } catch (err) {
+    if (counted) await deps.platform.releaseWindowedCounter(counter).catch(() => {});
+    throw err;
+  }
+  if (counted && done!.before === done!.after) await deps.platform.releaseWindowedCounter(counter).catch(() => {});
   return { ...answer(deps, done!.result), agreement };
 }
