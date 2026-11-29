@@ -255,7 +255,8 @@ describe('[ADAU] /system gate', function () {
       const auth = await sessionWith('sup-1', [['support', 'core:core-b']]);
       const onB = await users(coreGate('core-b', 'ch-zrh'), auth);
       assert.equal(onB.err, undefined);
-      assert.deepEqual(onB.req.adminSubject.denied, []);
+      // Sending invitations is a platform-wide act: a core-scoped grant does not carry it.
+      assert.deepEqual(onB.req.adminSubject.denied, [{ permission: 'invitations:write', reason: 'scope' }]);
       const gateA = coreGate('core-a', 'ch-gva');
       const onA = await users(gateA, auth);
       assert.equal(onA.err.id, 'unknown-resource');
