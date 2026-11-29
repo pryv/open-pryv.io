@@ -2333,8 +2333,8 @@ whose app review stands stays App Validated; suspend each such client to stop
 it. An account asks
 for its validation with `oauthPublisher.request` (§ 3e): its row becomes
 `pending` and keeps the developer terms it accepted (`agreement`), which a
-decision keeps too. Since the account writes the name it asks for, a decision
-`validated` on a row not validated yet names what the reviewer saw: either
+decision keeps too. Since the account writes the name it asks for (on a row `none` or
+`pending`), a decision `validated` on such a row names what the reviewer saw: either
 `displayName` (the name validated, written by the decision) or `ifUpdatedAt`
 (the `updatedAt` of the row as read; `409 stale-resource` when the account
 changed the row since); with neither it is refused (`400`). Any decision may

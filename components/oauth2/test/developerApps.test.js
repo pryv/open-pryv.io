@@ -392,8 +392,11 @@ describe('[ODEV] developer space', function () {
       assert.equal((await cv.readPublisher(platform, OWNER.userId)).status, 'pending', 'nothing written');
       const d = await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', displayName: 'Acme Tools', reason: 'ok', by: 'rev' });
       assert.deepEqual([d.row.status, d.row.displayName], ['validated', 'Acme Tools']);
-      // A validated row decided again needs neither.
+      // A validated row decided again needs neither; nor a suspended one (the account cannot write it).
       await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', regions: ['eu'], reason: 'regions', by: 'rev' });
+      await cv.decidePublisher(platform, OWNER.userId, { status: 'suspended', reason: 'complaints', by: 'rev' });
+      const back = await cv.decidePublisher(platform, OWNER.userId, { status: 'validated', reason: 'answered', by: 'rev' });
+      assert.deepEqual([back.row.status, back.row.displayName], ['validated', 'Acme Tools']);
     });
 
     it('[ODEVA20] rotations: at most 10 a day per client', async () => {

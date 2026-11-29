@@ -460,6 +460,9 @@ export async function listPublishers (platform: PlatformDB): Promise<Array<{ use
   return out.sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
 }
 
+/** The publisher statuses under which the account itself writes its row (and the name it asks for). */
+const ACCOUNT_WRITTEN_STATUSES: readonly string[] = ['none', 'pending'];
+
 /** How many entries of the account's own requests (`reason: request`) a publisher trail keeps. */
 export const MAX_REQUEST_LOG_ENTRIES = 10;
 
@@ -517,10 +520,11 @@ export type PublisherDecision = {
  * row at each offer).
  *
  * The account writes its own row too (`oauthPublisher.request`: the name it
- * asks for), so validating a publisher not validated yet names what the
- * reviewer saw: `displayName` (the name validated), or `ifUpdatedAt` (the
- * row as read: refused with `changed` when the account changed it since).
- * A row that does not exist yet needs neither.
+ * asks for, on a row `none` or `pending`), so validating such a row names
+ * what the reviewer saw: `displayName` (the name validated), or
+ * `ifUpdatedAt` (the row as read: refused with `changed` when the account
+ * changed it since). A row that does not exist yet, or a suspended one (the
+ * account cannot write it), needs neither.
  */
 export async function decidePublisher (platform: PlatformDB, userId: string, decision: PublisherDecision):
 Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean }> {
@@ -550,7 +554,7 @@ Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean
       throw new PublisherDecisionError('changed', 'the publisher row changed since it was read (updatedAt ' +
         JSON.stringify(before?.updatedAt ?? null) + '): read it again');
     }
-    if (decision.status === 'validated' && before != null && before.status !== 'validated' &&
+    if (decision.status === 'validated' && before != null && ACCOUNT_WRITTEN_STATUSES.includes(before.status) &&
         decision.displayName === undefined && decision.ifUpdatedAt === undefined) {
       throw new PublisherDecisionError('invalid', 'validating a publisher names it: send displayName (the name validated) ' +
         'or ifUpdatedAt (the updatedAt of the row read)');
