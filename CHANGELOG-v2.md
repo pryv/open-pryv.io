@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Docker image: `PRYV_DATA_OWNERSHIP` skips the data-directory walk at start
+
+Each start of the image walks the data directories (`/app/data`, `/app/var-pryv`, …) to hand to `node` what
+it does not own. On a large data directory that walk is one inode read per file and adds directly to every
+restart (19 s to about 52 s measured on about 187 000 entries). `PRYV_DATA_OWNERSHIP` chooses how much is
+walked: `walk` (default, unchanged), `root-only` (a tree is walked only when its root directory does not belong
+to `node`, as on the first start over a volume written by root) or `off`. With `root-only`, a file that a
+root `docker exec` leaves deep in a data directory is no longer handed back at the next start: run one-shot
+tools with `docker exec -u node …`, or start once with `walk`. See `INSTALL.md` § Container user. Reported in
+issue 175.
+
 ### Cluster credentials: platform database authentication and signed core-to-core calls (opt-in)
 
 Two opt-in settings close the cluster items planned in `SECURITY-AUDIT.md` section 5. Nothing changes until an

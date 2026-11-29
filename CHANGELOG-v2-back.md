@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Docker entrypoint: data-ownership mode
+
+- `scripts/docker-entrypoint.sh` reads `PRYV_DATA_OWNERSHIP` (`walk` default, `root-only`, `off`; an unknown
+  value logs a line and falls back to `walk`). Checked in a container with a stubbed `setpriv`: default walk of a
+  root-written volume and of one deep root-owned file, `root-only` over a node-owned root (deep file left) and
+  over a root-written volume (walked), `off`, and an unknown value.
+
+### Consumed single-use invite links: contract locked by tests, adapter update hardened
+
+- Storage `accessTokensAtRest.test.js` `[ATCV]`: a capability access stored in the clear form of an image before
+  tokens at rest, then converted and consumed (`[ATCV1]`), consumed while in clear and converted (`[ATCV2]`), and
+  on PostgreSQL through the upgrade migrations then consumed (`[ATCV3]`): its token still finds it, with the
+  consumed state and a verifying integrity, on PostgreSQL and SQLite.
+- `cmc-handshake.test.js` `[CN111]` / `[CN112]`: once a single-use link is consumed, its token still answers
+  `access-info` with `clientData.cmc.capability.state: 'consumed'`, reads the offer (plain `events.get` and the
+  batch call a client makes), and the stored row still authenticates it (issue 176).
+- CMC `mallAccessesAdapter.update` drops `token`, `id` and `integrity` from an update (top level, `$set`,
+  `$unset`) with a warning: the plugin never rotates the token of a link it handed out. Unit test `[CAPK1]`.
+
 ### Bootstrap: join-bundle secrets selection is unit-tested
 
 - `bin/bootstrap.js new-core`: the config reading that picks the secrets of a join bundle (`resolveContext`,
