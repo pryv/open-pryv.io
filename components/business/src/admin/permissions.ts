@@ -83,6 +83,8 @@ export const PLATFORM_ONLY_WRITES: ReadonlySet<AdminPermission> = new Set<AdminP
   'dns:write',
   'mail:write',
   'observability:write',
+  // Invitation tokens are platform-wide rows: a token registers on any core.
+  'invitations:write',
   'extId:write',
   'cores:write',
   'bootstrap:issue',

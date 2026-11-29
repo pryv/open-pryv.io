@@ -51,7 +51,11 @@ docker run -it --rm \
   pryvio/open-pryv.io:2.0.0-rc.2 init
 ```
 
-After the wizard finishes, `$PWD` contains `pryv-config.yml` + `run-pryv.sh` + a `data/` folder for user data. Start the server with `./run-pryv.sh`.
+After the wizard finishes, `$PWD` contains `pryv-config.yml` + `run-pryv.sh` + a `data/` folder for user data. Then:
+
+1. `./run-pryv.sh` starts the core. Its first boot prints a **one-time setup code** in its log (`docker logs pryvio`) and writes it to `setup-code.txt` next to the config file.
+2. Open the administration portal (`<publicUrl>/admin/` in dnsLess, `https://admin.<domain>/` with subdomains) or the built-in setup page of the core (`http://<host IP>:3000/system/setup/`, or `https://<host IP>/system/setup/` with TLS), which works without DNS or outbound access.
+3. Enter the setup code, read the checks, sign in with an account of the platform (or create one), finish. That account is the first administrator (role `owner`). See **First boot** below.
 
 The mount **target** (right of the `:`) must not be `/app/config` — that directory is owned by the image and holds the bundled config plugins (`systemStreams`, `paths-config`, …); a directory mount over it would mask them and master.js would refuse to boot. `/app/pryv` is the conventional non-conflicting choice and is hardcoded in the wizard; no path argument is needed.
 
@@ -82,7 +86,9 @@ If you prefer hand-crafting the YAML (or already have one), skip to **Minimal pr
 - `--profile=<name>`: canned answers for a common install, read from `bin/init.profiles/<name>.yml` (`dev`, `ci`, `production-dnsless`, `production-subdomains`; add your own file there). An answer from `--config-from=<file>` or a `PRYV_INIT_<KEY>` variable wins over the profile; what the profile leaves out is prompted, or defaulted under `--non-interactive`. Example: `docker run --rm -v "$(pwd):/app/pryv" pryvio/open-pryv.io init --profile=ci --non-interactive`.
 - `--diagnose`: checks the host only and writes nothing: the config and data folders, whether the ports the core needs are free (DNS port, HTTPS / HTTP ports), the NS delegation of the domain at its parent zone and UDP/53 reachability. It reads the existing `pryv-config.yml` when there is one, else the answers. Exit 1 when a problem is found. Inside a container the port tests see the container's own ports: add `--network host` to test the host's.
 - **Cluster** (subdomain topology only; dnsLess is single-core and asks nothing): `new` starts a new platform and makes this core the holder of the cluster CA, as `bin/bootstrap.js init-ca-holder` does: the CA, the join-token store and this core's Raft node certificate are written under `data/cluster/` and named in the config (`cluster.ca.path`, `cluster.tokens.path`, `storages.engines.rqlite.tls`). Back up `data/cluster/ca/`: without its private key no further core can join. `join` writes nothing and prints the procedure: a bundle issued with `bin/bootstrap.js new-core` on the CA holder, then `bin/master.js --bootstrap` on this host (see `SINGLE-TO-MULTIPLE.md`).
-- `--inside-paas`, for Dokku and similar platforms that run the container and terminate TLS: dnsLess and TLS `none` (HTTP on port 3000) are imposed (an answer saying otherwise is refused), and when the platform sets `DATABASE_URL` the wizard offers PostgreSQL and writes no connection settings: the core reads `DATABASE_URL` at boot (see **Dokku**). To run with no config file mounted, convert the result with `./config-to-env.sh`.
+- `--inside-paas`, for Dokku and similar platforms that run the container and terminate TLS: dnsLess and TLS `none` (HTTP on port 3000) are imposed (an answer saying otherwise is refused), and when the platform sets `DATABASE_URL` the wizard offers PostgreSQL and writes no connection settings: the core reads `DATABASE_URL` at boot (see **Dokku**). To run with no config file mounted, convert the result with `./config-to-env.sh`. It also writes the `dokku` lockdown profile (below) unless `--lockdown-profile=none`.
+- `--lockdown-profile=<name>` (answer key `lockdown.profile`): copies the `admin.lockdown` block of `config/lockdown-profiles/<name>.yml` (`dokku`, `gitops`, `behind-cloudflare`, `air-gap`) into the config, under a comment naming the profile: what this core keeps out of the API (see **Lockdown**). Lockdown is per core: put the same block on every core managed the same way. `none` writes nothing; an unknown name is refused before any prompt.
+- **Admin key scope** (answer key `auth.adminAccessKeyScope`): the wizard writes `full` or `break-glass`. With `break-glass` the admin key keeps only the recovery and status routes (setup code, claim codes, role listing and revocation, core-to-core and status routes): creating or deleting accounts, DNS records and configuration need an administrator session. Two defaults: an **interactive** run asks "Restrict the admin key to break-glass use?", default yes when the administration portal entry is written (`portal.mode` `pages` or `static`), no with `none`; a **scripted** run (`--non-interactive`, `--config-from`, `--profile`) writes `full` without asking, so CI rigs, images and scripts that provision accounts with the key keep working; set the answer key to `break-glass` there to restrict it. `--dry-run` shows the value. Change it later in `pryv-config.yml` and restart (every core of a platform carries the same value).
 - **Administration portal** (answer key `portal.mode`): `pages` (default) exposes the portal published on GitHub Pages, in the version matching the core, through this core on a reserved name (`portal.site`, default `admin`): `<publicUrl>/admin/` in dnsLess, `https://admin.<domain>/` with subdomains. It writes a `hostedSites.<name>` entry (`proxy:` to the Pages build, plus a Content-Security-Policy the core adds to every answer of the site), `portal.site`, and `pryv-platform-portal@<portal origin>` in `auth.trustedApps` (the portal signs in with that app id). The published build works under any site name. The core then needs outbound HTTPS to `pryv.github.io`. `static` serves a portal build unpacked in a folder (`portal.static`) for custom builds and air-gapped platforms; `none` writes nothing. The site name becomes a reserved username, so on an existing platform add the entry by hand only after making sure no account holds the name.
 - `--setup-code-hash=<sha256>` (answer key `setup.codeHash`): for images and CI that generate the setup code themselves (`node bin/admin.js setup-code --hash` prints a code and its hash). Only the hash is written; the first boot accepts that code and prints none.
 
@@ -94,6 +100,20 @@ A fresh platform waits for its first administrator. Its first core prints a **on
 - The code lives 24 hours (`setup.codeTtlHours`) and survives restarts; it cannot be printed again. A lost or expired code is replaced with `docker exec pryvio node bin/admin.js setup-code --new` (or `POST /system/admin/setup/code` with the admin key).
 - An existing platform upgraded to this release is recorded as set up at its first boot: no code is printed, and the admin key works as before. Its first administrator comes from a claim code: `node bin/admin.js claim-code --role owner`, then sign in and claim it (`POST /system/admin/roles/claim`).
 - Details, the administrator sessions and `bin/admin.js`: [docs/setup-and-administrators.md](docs/setup-and-administrators.md).
+
+#### Scripted installs (CI, images, marketplace)
+
+Answers come from a file (`--config-from=<file>`), `PRYV_INIT_<KEY>` variables or a profile, and `--non-interactive` never prompts (a missing required answer is an error naming its variable). Run `init --dry-run` once interactively: every prompt shows its variable name. Example:
+
+```bash
+docker run --rm -v "$(pwd):/app/pryv" pryvio/open-pryv.io init \
+  --profile=production-dnsless --non-interactive \
+  --config-from=/app/pryv/answers.yml --setup-code-hash=<sha256 of your setup code>
+```
+
+- The setup code: let the first boot print it (read it from `setup-code.txt`), or generate it yourself with `node bin/admin.js setup-code --hash` and pass only its hash (`--setup-code-hash` / `setup.codeHash`): the core then prints none. An install that never opens the setup page finishes setup with `docker exec pryvio node bin/admin.js setup finish` and gives the first administrator a claim code later.
+- The admin key stays `full` unless `auth.adminAccessKeyScope: break-glass` is in the answers.
+- Prefer the answers file for secrets: container environment variables are visible to `docker inspect`.
 
 ### Validating an existing config
 
@@ -239,6 +259,23 @@ node bin/platform-config.js seed
 - Keep the `service.*` values in the configuration file anyway: a core checks them at boot, before it reads the
   store.
 - `bin/platform-config.js` talks to the store directly: lockdown (below) does not apply to it.
+- A core can refuse the store with `platform.configStore`: `ignore: true` (escape hatch for a harmful value) or
+  `localOnly: [keys or key prefixes]`, e.g. `oauth.clientRegistration` for a core under a stricter regulation.
+  Removing a value stays possible through any core, the pinning one included: it gives no added power, and the pin
+  still protects what that core reads. A removal sends the other cores back to their own files, which may be laxer
+  than the removed value.
+- The registration-policy keys (`oauth.clientRegistration.*`) need an owner (or `oauthClients:write` +
+  `config:write` from grants at scope platform; a region grant does not count) and a recent second factor.
+  `delegated` applies only on cores with an OAuth extension.
+- `coresBehind` says which cores to restart for a key read at boot (`service.eventTypes`), from the last record any
+  process of each core wrote; not proof that every process reloaded. A core with `ignore` or `localOnly` is not
+  listed behind although it does not apply those keys: read that core's own list route (`configStore`,
+  `pinnedLocal`, `notApplied`).
+- Observability settings (enabled, endpoint, reporting interval, application name, log level) can also be changed
+  from the administration portal (platform scope, recent second factor); the OTLP headers only from
+  `bin/observability.js set-header`. A new endpoint is used by every core at its next restart with the headers that
+  core resolves. If a core sets OTLP headers in its own files without an endpoint, set the endpoint there too:
+  otherwise its headers go to whatever endpoint the platform store holds.
 
 ### Lockdown: administration managed outside the API
 
@@ -908,10 +945,11 @@ The image is published for `linux/amd64` and `linux/arm64` under the same tag; `
 
 The server runs as the image's unprivileged `node` user (uid/gid 1000), not as root. The container still starts as root: the entrypoint first hands the data directories to `node`, then drops to `node`, keeping only `CAP_NET_BIND_SERVICE` so ports 53, 80 and 443 still bind. This covers the normal boot (no arguments) and `node bin/master.js …` (the form the wizard's `run-pryv.sh` uses); `init`, `check-config`, `config-to-env` and other pass-through commands keep running as root, because they write into operator mounts.
 
-- **Data directories handed to `node`** at each start: `/app/var-pryv`, `/app/data`, `/app/pryv/data`, `/etc/pryv/tls` and `/var/lib/pryv` (each only if present), plus any directory listed in `PRYV_OWNED_DIRS` (space-separated). Only entries not already owned by `node` change, so after the first start this is a walk of the trees (an inode walk, proportional to the number of files; start with `--user 1000:1000` to skip it once everything belongs to uid 1000). Symbolic links inside them are changed, never followed. Set `PRYV_OWNED_DIRS` (directories holding only Pryv data: never `/` or a system directory) when `override-config.yml` puts data (`storages.engines.*` paths, `letsEncrypt.tlsDir`, `http.ssl.*`, `logs.*.path`, `cluster.tokens.path`) anywhere else. The cluster CA (`/etc/pryv/ca`) is not handed over: only `bin/bootstrap.js` uses it.
+- **Data directories handed to `node`** at each start: `/app/var-pryv`, `/app/data`, `/app/pryv/data`, `/etc/pryv/tls` and `/var/lib/pryv` (each only if present), plus any directory listed in `PRYV_OWNED_DIRS` (space-separated). Only entries not already owned by `node` change, so after the first start this is a walk of the trees (an inode walk, proportional to the number of files; start with `--user 1000:1000` to skip it once everything belongs to uid 1000, or see `PRYV_DATA_OWNERSHIP` below). Symbolic links inside them are changed, never followed. Set `PRYV_OWNED_DIRS` (directories holding only Pryv data: never `/` or a system directory) when `override-config.yml` puts data (`storages.engines.*` paths, `letsEncrypt.tlsDir`, `http.ssl.*`, `logs.*.path`, `cluster.tokens.path`) anywhere else. The cluster CA (`/etc/pryv/ca`) is not handed over: only `bin/bootstrap.js` uses it.
 - **Files the server only reads** must be readable by uid 1000: `override-config.yml` and a custom `http.ssl.keyFile` mounted from the host with mode 0600 and a root owner are not. Make them readable (or list their directory in `PRYV_OWNED_DIRS`). The `pryv-config.yml` written by the `init` wizard already belongs to uid 1000 (mode 0600).
 - **Upgrading** from an image that ran as root needs no action for the layouts above: files written by the earlier image are root-owned, and the first start of the new image hands them to `node` (the boot log reports `docker-entrypoint: N path(s) under <dir> handed to user node`). Back up the data directories before the upgrade as usual. On the host, the files then belong to uid 1000. `letsEncrypt.onRotateScript` now runs as `node` too.
 - **One-shot tools in a running container** (`docker exec … node bin/backup.js`, `bin/hfs-author-scrub.js`, `bin/hfs-duration-repair.js`, …): run them as `node` (`docker exec -u node …`) so the files they write stay readable by the server. A file a root `docker exec` leaves in a data directory is handed back to `node` at the next start. `bin/bootstrap.js` is the exception: it writes the cluster CA, so it runs as root; the join tokens it writes are handed to the owner of their directory, so the running server can consume them.
+- **`PRYV_DATA_OWNERSHIP`** sets how much of the data directories each start walks. `walk` (default) walks every tree, as described above. `root-only` walks a tree only when its root directory does not belong to `node` (the first start on a volume written by root), so a start no longer pays one inode walk per file: use it on large data directories once the first start has handed them over, and run one-shot tools as `node` (`docker exec -u node …`), because a file a root `docker exec` leaves deeper in a tree is then not handed back (start once with `walk` to repair). `off` walks nothing. The boot log names the mode when it is not `walk`.
 - **Joining a cluster** (`node bin/master.js --bootstrap …`): the entrypoint prepares `/app/config/bootstrap-config.yml` for the server to write (your `override-config.yml` is never written; the join is refused while it sets a key the bundle provides, unless `--bootstrap-force`). With `--bootstrap-config-dir` or `--bootstrap-tls-dir` pointing elsewhere, that directory must be writable by uid 1000.
 - **Started through a shell** (`sh -c "node bin/master.js …"`, as some PaaS start commands do), the entrypoint cannot recognise the server and it keeps running as root; the boot log then shows `docker-entrypoint: WARNING …`. Start it as `node bin/master.js …`.
 - **Kubernetes:** `runAsNonRoot: true` refuses the image (it starts as root); either set `runAsUser: 1000`, `runAsGroup: 1000` and `fsGroup: 1000` (the entrypoint then changes nothing), or keep the default user with `allowPrivilegeEscalation: false`, which works with the drop.
@@ -1074,6 +1112,22 @@ naming the pending migrations), but the methods that need the new schema fail un
 ```bash
 curl -fsS -H "Authorization: $ADMIN_KEY" https://core.example.com/system/migrations-status | jq -e '.migrations.upToDate'
 ```
+
+**Adding the administration portal to an existing platform.** `init` writes the portal entry on new installs only. On an existing platform:
+
+1. Make sure no account holds the name (default `admin`): the core refuses to boot when an account holds a hosted site's name (`bin/master.js` checks the usernames at boot; `check-config` checks the shape only).
+2. Add to every core's configuration (same entry everywhere):
+   ```yaml
+   hostedSites:
+     admin:
+       proxy: https://pryv.github.io/app-web-platform-portal/<portal version of this core release>/
+       headers:
+         content-security-policy: "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+   portal:
+     site: admin
+   ```
+   With subdomains, the `connect-src` part is `connect-src 'self' https://*.<domain>`. Add `pryv-platform-portal@<portal origin>` to `auth.trustedApps` (the `<publicUrl>` origin in dnsLess, `https://admin.<domain>` with subdomains).
+3. Restart. An upgraded platform is recorded as set up: its first administrator comes from a claim code (`node bin/admin.js claim-code --role owner`). Its admin key stays `full`; set `auth.adminAccessKeyScope: break-glass` once administrators are in place and no script needs the key.
 
 `GET /system/migrations-status` answers 200 with `{ migrations: { autoRunOnStart, upToDate, pending, engines: [{ id,
 currentVersion, targetVersion, pending: [filenames] }] } }`; the state is read on every call, so it follows a
@@ -1267,6 +1321,10 @@ If `dns.publicIp` is unset on boot, master logs `FATAL: dns.publicIp is unset �
 ## Managing persistent DNS records
 
 When the embedded DNS server is active (`dns.active: true`), runtime DNS entries (ACME challenges, admin-managed subdomains) are persisted in PlatformDB so they survive restart and replicate across cores. Two ways to manage them:
+
+From the administration portal (`/system/admin/dns/records`), records under names the platform answers itself (core
+ids, service and hosted-site names, static entries, the issuer label) and ACME challenge records cannot be written;
+use `bin/dns-records.js` or `/reg/records` with the admin key.
 
 ### HTTP (admin-key)
 

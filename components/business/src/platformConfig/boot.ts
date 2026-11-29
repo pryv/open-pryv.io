@@ -4,7 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { loadScope, startPolling } from './index.ts';
+import { loadScope, startPolling, configStoreSettings } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
 
 /**
@@ -40,6 +40,10 @@ export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logge
   const { config, logger } = opts;
   const db = opts.db ?? await platformDB();
   const coreId = coreIdOf(config);
+  if (configStoreSettings(config).ignore) {
+    logger.warn('[platform-config-ignored] platform.configStore.ignore is true: this core loads no value from the platform store ' +
+      'and keeps its files\' values (the platform configuration routes still write the store for the other cores)');
+  }
   try {
     const state = await loadScope(config, db, coreId);
     if (state.keys.length > 0) logger.info(`[platform-config] revision ${state.rev}: ${state.keys.join(', ')} from the platform store`);

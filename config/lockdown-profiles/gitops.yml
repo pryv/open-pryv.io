@@ -18,6 +18,20 @@ admin:
       bootstrap: hidden
     platformConfig:
       readonly:
+        - oauth.clientRegistration.levels.appValidated.consent
+        - oauth.clientRegistration.levels.appValidated.maxGrants
+        - oauth.clientRegistration.levels.appValidated.scopeTemplate
+        - oauth.clientRegistration.levels.nonValidated.consent
+        - oauth.clientRegistration.levels.nonValidated.maxGrants
+        - oauth.clientRegistration.levels.nonValidated.scopeTemplate
+        - oauth.clientRegistration.levels.publisherValidated.consent
+        - oauth.clientRegistration.levels.publisherValidated.maxGrants
+        - oauth.clientRegistration.levels.publisherValidated.scopeTemplate
+        - oauth.clientRegistration.mode
+        - oauth.clientRegistration.whoMayRegister
+        - portal.modules.disabled
+        - portal.modules.order
+        - portal.spaces
         - service.assets.definitions
         - service.eventTypes
         - service.home

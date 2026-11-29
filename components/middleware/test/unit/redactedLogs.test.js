@@ -130,6 +130,75 @@ describe('[RDLG] access tokens kept out of request logs', function () {
     assert.ok(none.includes('"-"'), none);
   });
 
+  // The administration records name an account by the keyed hash of its name:
+  // the request log of an administrator's read or trail search must not name it.
+  it('[RDLB1] the request trace and the error log hide the username an administrator searches the trail for', function () {
+    require('../../src/requestTrace.ts');
+    const morgan = require('morgan');
+    assert.strictEqual(morgan['redacted-url']({ originalUrl: '/system/admin/audit?methodId=system.getUserInfo&targetUsername=rdlb-alice&limit=5' }),
+      '/system/admin/audit?methodId=system.getUserInfo&targetUsername=***&limit=5');
+    const { errorHandling } = require('errors/src/errorHandling.ts');
+    const logged = [];
+    const capture = (msg, meta) => logged.push(meta);
+    const logger = { debug: capture, info: capture, warn: capture, error: capture };
+    errorHandling.logError(new Error('boom'), { url: '/system/admin/audit?targetUsername=rdlb-alice', method: 'GET' }, logger);
+    const text = JSON.stringify(logged);
+    assert.ok(!text.includes('rdlb-alice') && text.includes('targetUsername=***'), text);
+  });
+
+  it('[RDLB3] the request trace and the error log hide the username prefix of the administrators\' account list', function () {
+    require('../../src/requestTrace.ts');
+    const morgan = require('morgan');
+    assert.strictEqual(morgan['redacted-url']({ originalUrl: '/system/admin/users?limit=20&search=rdlb-dav&skip=0' }),
+      '/system/admin/users?limit=20&search=***&skip=0');
+    const { errorHandling } = require('errors/src/errorHandling.ts');
+    const logged = [];
+    const capture = (msg, meta) => logged.push(meta);
+    const logger = { debug: capture, info: capture, warn: capture, error: capture };
+    errorHandling.logError(new Error('boom'), { url: '/system/admin/users?search=rdlb-dav', method: 'GET' }, logger);
+    const text = JSON.stringify(logged);
+    assert.ok(!text.includes('rdlb-dav') && text.includes('search=***'), text);
+  });
+
+  it('[RDLB2] the request trace and the error log hide the account name of an administrator\'s read of an account', function () {
+    require('../../src/requestTrace.ts');
+    const morgan = require('morgan');
+    const shown = (originalUrl) => morgan['redacted-url']({ originalUrl });
+    assert.strictEqual(shown('/reg/admin/users/rdlb-bob'), '/reg/admin/users/***');
+    assert.strictEqual(shown('/admin/users/rdlb-bob?x=1'), '/admin/users/***?x=1');
+    assert.strictEqual(shown('/system/user-info/rdlb-bob'), '/system/user-info/***');
+    assert.strictEqual(shown('https://reg.example.com/reg/admin/users/rdlb-bob'), 'https://reg.example.com/reg/admin/users/***');
+    // the routes without an account name stay readable
+    assert.strictEqual(shown('/reg/admin/users'), '/reg/admin/users');
+    assert.strictEqual(shown('/system/admin/users?limit=5'), '/system/admin/users?limit=5');
+    assert.strictEqual(shown('/reg/admin/servers/core-1/users'), '/reg/admin/servers/core-1/users');
+    const { errorHandling } = require('errors/src/errorHandling.ts');
+    const logged = [];
+    const capture = (msg, meta) => logged.push(meta);
+    const logger = { debug: capture, info: capture, warn: capture, error: capture };
+    errorHandling.logError(new Error('boom'), { url: '/system/user-info/rdlb-carol', method: 'GET' }, logger);
+    errorHandling.logError(new Error('boom'), { url: '/reg/admin/users/rdlb-carol', method: 'GET' }, logger);
+    const text = JSON.stringify(logged);
+    assert.ok(!text.includes('rdlb-carol'), text);
+  });
+
+  it('[RDLB4] the request trace hides the account name of the administration acts on an account', function () {
+    require('../../src/requestTrace.ts');
+    const morgan = require('morgan');
+    const shown = (originalUrl) => morgan['redacted-url']({ originalUrl });
+    assert.strictEqual(shown('/system/users/rdlb-erin'), '/system/users/***');
+    assert.strictEqual(shown('/system/users/rdlb-erin/mfa'), '/system/users/***/mfa');
+    assert.strictEqual(shown('/system/users/rdlb-erin?onlyReg=true'), '/system/users/***?onlyReg=true');
+    assert.strictEqual(shown('/system/admin/roles/by-username/rdlb-erin'), '/system/admin/roles/by-username/***');
+    assert.strictEqual(shown('/users/rdlb-erin'), '/users/***');
+    assert.strictEqual(shown('https://core.example.com/users/rdlb-erin'), 'https://core.example.com/users/***');
+    // the routes without an account name stay readable
+    assert.strictEqual(shown('/system/users'), '/system/users');
+    assert.strictEqual(shown('/users'), '/users');
+    assert.strictEqual(shown('/system/admin/roles'), '/system/admin/roles');
+    assert.strictEqual(shown('/alice/events'), '/alice/events');
+  });
+
   it('[RDLA] error logs keep where a validation error points, never the rejected value', function () {
     const { errorHandling } = require('errors/src/errorHandling.ts');
     const { factory } = require('errors');

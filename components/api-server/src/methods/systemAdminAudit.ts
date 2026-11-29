@@ -14,6 +14,8 @@ import { localStorePrepareOptions, localStorePrepareQuery } from 'storage/src/lo
 import { PLATFORM_TRAIL_USER_ID } from 'storages/interfaces/auditStorage/AuditStorage.ts';
 import { accountNameHash } from 'business/src/admin/accountNames.ts';
 import { wrap } from './helpers/adminAudit.ts';
+import type { AdminSubject } from 'middleware/src/adminAuth.ts';
+import type { AdminPermission } from 'business/src/admin/permissions.ts';
 
 /**
  * Methods of the administration audit trail (routes in routes/system-admin-audit.ts, method ids declared in
@@ -24,7 +26,8 @@ import { wrap } from './helpers/adminAudit.ts';
  * most recent first. Filters: `fromTime` / `toTime` (seconds), `methodId`
  * (read by the storage), `subject` (an administrator's user id, `admin-key`,
  * `setup` or `cli`), `target` (a value the act names) and `targetUsername`
- * (an account name, matched by its keyed hash, never echoed) applied before the page is
+ * (an account name, matched by its keyed hash, never echoed; it needs
+ * `users:read` besides the route's `audit:read`) applied before the page is
  * cut (`readPlatformTrail`); `hasMore` says whether matching records may
  * follow; `skip` is bounded (a deeper read narrows `toTime`). No aggregation across cores:
  * each core answers for its own trail. Not itself audited.
@@ -40,6 +43,8 @@ const AUDIT_READ_SCAN_BATCH = 1000;
 const PARAMS = new Set(['fromTime', 'toTime', 'methodId', 'subject', 'target', 'targetUsername', 'limit', 'skip']);
 const METHOD_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const FILTER_MAX = 256;
+/** What a `targetUsername` search needs besides the route's `audit:read`. */
+export const TARGET_USERNAME_PERMISSION: AdminPermission = 'users:read';
 
 type TrailEvent = { id?: string; time?: number; content?: { record?: { subject?: { userId?: unknown; via?: unknown }; target?: unknown } } };
 
@@ -113,6 +118,30 @@ export function trailFileProblem (storage: unknown): { absent: true; creatable: 
   return { absent: true, creatable: uid == null || dirOwner === uid };
 }
 
+/**
+ * For a tool that writes a record in the trail from a shell (bin/admin.js):
+ * why this process could not write it, or should not (a message), or null
+ * when it can. Besides `trailFileProblem`: an existing file, or the directory
+ * that holds it and its journal files, this process cannot write.
+ */
+export function trailWriteProblem (storage: unknown): string | null {
+  const problem = trailFileProblem(storage);
+  if (problem != null && 'otherOwner' in problem) return `the trail ${problem.path} belongs to the OS user with uid ${problem.otherOwner}`;
+  if (problem != null && !problem.creatable) return 'the trail does not exist yet and its directory belongs to another OS user';
+  if (problem != null) return null;
+  const pathOf = (storage as { existingPathForUser?: (id: string) => string }).existingPathForUser;
+  if (typeof pathOf !== 'function') return null;
+  const file = pathOf.call(storage, PLATFORM_TRAIL_USER_ID);
+  for (const p of [file, nodePath.dirname(file)]) {
+    try {
+      nodeFs.accessSync(p, nodeFs.constants.W_OK);
+    } catch {
+      return `this OS user cannot write ${p}`;
+    }
+  }
+  return null;
+}
+
 export type TrailPage = { events: TrailEvent[]; hasMore: boolean; scanLimitReached?: true; scannedToTime?: number };
 
 /**
@@ -177,7 +206,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   const config = await ready();
 
   systemAPI.register('system.audit.get',
-    wrap(async function getPlatformTrail (_context: unknown, params: Record<string, unknown>, result: ResultBag) {
+    wrap(async function getPlatformTrail (context: { adminSubject?: AdminSubject }, params: Record<string, unknown>, result: ResultBag) {
       const unknownParams = Object.keys(params).filter((k) => !PARAMS.has(k));
       if (unknownParams.length > 0) return errors.invalidParametersFormat('Unknown parameter(s): ' + unknownParams.join(', ') + '.', { parameters: unknownParams });
       const fromTime = numberParam(params.fromTime);
@@ -202,6 +231,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const targetUsername = params.targetUsername;
       if (targetUsername != null && (typeof targetUsername !== 'string' || targetUsername.length === 0 || targetUsername.length > FILTER_MAX)) {
         return errors.invalidParametersFormat(`\`targetUsername\` must be a text of 1 to ${FILTER_MAX} characters.`);
+      }
+      // A search by name tells whether an account of that name was acted on:
+      // it needs the permission to read accounts too (the route needs `audit:read`).
+      if (targetUsername != null && context.adminSubject?.permissions.has(TARGET_USERNAME_PERMISSION) !== true) {
+        return errors.forbidden(`Searching the trail by \`targetUsername\` needs the \`${TARGET_USERNAME_PERMISSION}\` permission on this core: search by the account id with \`target\` instead.`,
+          { permission: TARGET_USERNAME_PERMISSION });
       }
 
       const storage = storages.auditStorage;

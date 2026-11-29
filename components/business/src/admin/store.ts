@@ -82,8 +82,7 @@ export const KEYS = Object.freeze({
   adminSessionPrefix: 'admin-session/',
   adminSessionEndedPrefix: 'admin-session-ended/',
   setupAttemptsPrefix: 'setup-attempts/',
-  claimAttemptsPrefix: 'admin-claim-attempts/',
-  sessionRefusalsPrefix: 'admin-session-refusals/'
+  claimAttemptsPrefix: 'admin-claim-attempts/'
 });
 
 /** Ids used in keys: a user id or a core id (letters, digits, `-`, `_`, `.`). */

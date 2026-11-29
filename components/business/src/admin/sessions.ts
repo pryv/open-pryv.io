@@ -101,16 +101,52 @@ export async function createAdminSession (db: AdminStore, opts: {
 
 export const SESSION_REFUSALS_MAX = 10;
 export const SESSION_REFUSALS_WINDOW_MS = 15 * 60 * 1000;
+const SESSION_REFUSALS_PREFIX = 'admin-session-refusals/';
+/** Most accounts counted at once on a core (one entry per account, for its window). */
+const SESSION_REFUSALS_ACCOUNTS_MAX = 100000;
+const SESSION_REFUSALS_CAS_TRIES = 5;
+
+type RefusalWindow = { count: number; windowEndsAt: number };
+
+function liveWindow (value: unknown, now: number): RefusalWindow | null {
+  if (!isPlainObject(value) || typeof value.count !== 'number' || typeof value.windowEndsAt !== 'number') return null;
+  return value.windowEndsAt > now ? { count: value.count, windowEndsAt: value.windowEndsAt } : null;
+}
 
 /**
- * Count one refused administrator session request of an account (10 per 15
- * min): past it the request answers 429. Accepted requests are not counted, so
- * an administrator is never held back by this counter.
+ * Count one refused administrator session request of an account that holds
+ * no active grant (10 per 15 min, per account): past it the request answers
+ * 429. Only such accounts are counted (the caller never counts a grant
+ * holder), so an administrator is never held back by this counter, and the
+ * answer it needs (sign in with the second factor, setup not finished) is
+ * never replaced by a 429.
+ *
+ * The count lives in the core-local key-value store, not in the platform
+ * store: a refusal makes no replicated write. A session is only opened on the
+ * account's home core (its personal token is verified there), so a count per
+ * core is a count per account. It is lost when the core restarts. Past
+ * SESSION_REFUSALS_ACCOUNTS_MAX counted accounts, a refusal of an account not
+ * counted yet answers 429 (it holds no grant: nothing is withheld from it).
  */
-export async function countSessionRefusal (db: AdminStore, opts: { userId: string; now: number }): Promise<{ allowed: true } | { allowed: false; retryAt: number }> {
-  const key = KEYS.sessionRefusalsPrefix + checkKeyId('user id', opts.userId);
-  const refusedUntil = await db.bumpWindowedCounter(key, SESSION_REFUSALS_MAX, SESSION_REFUSALS_WINDOW_MS, opts.now);
-  return refusedUntil == null ? { allowed: true } : { allowed: false, retryAt: refusedUntil };
+export async function countSessionRefusal (kv: LocalKv, opts: { userId: string; now: number }): Promise<{ allowed: true } | { allowed: false; retryAt: number }> {
+  const key = SESSION_REFUSALS_PREFIX + checkKeyId('user id', opts.userId);
+  for (let i = 0; i < SESSION_REFUSALS_CAS_TRIES; i++) {
+    const current = await kv.get(key);
+    const live = liveWindow(current, opts.now);
+    if (live != null && live.count >= SESSION_REFUSALS_MAX) return { allowed: false, retryAt: live.windowEndsAt };
+    const next: RefusalWindow = live == null
+      ? { count: 1, windowEndsAt: opts.now + SESSION_REFUSALS_WINDOW_MS }
+      : { count: live.count + 1, windowEndsAt: live.windowEndsAt };
+    const written = await kv.set(key, next, {
+      ttlMs: next.windowEndsAt - opts.now,
+      ifEquals: current ?? null,
+      ifUnderPrefix: { prefix: SESSION_REFUSALS_PREFIX, max: SESSION_REFUSALS_ACCOUNTS_MAX }
+    });
+    if (written) return { allowed: true };
+    // Another request of the account counted meanwhile (retry), or the store holds no room for a new account.
+    if (current == null && (await kv.get(key)) == null) return { allowed: false, retryAt: opts.now + SESSION_REFUSALS_WINDOW_MS };
+  }
+  return { allowed: false, retryAt: opts.now + 1000 };
 }
 
 /** How long the end marker of a session lives: past the longest session a renewal can make. */
@@ -206,7 +242,7 @@ export function isStepUpFresh (session: Pick<AdminSessionRow, 'mfaAt'>, now: num
 /** The core-local key-value store (`messages/src/cluster_kv.ts` client). */
 export type LocalKv = {
   get (key: string): Promise<unknown>;
-  set (key: string, value: unknown, opts?: { ttlMs?: number; ifUnderPrefix?: { prefix: string; max: number } }): Promise<boolean>;
+  set (key: string, value: unknown, opts?: { ttlMs?: number; ifUnderPrefix?: { prefix: string; max: number }; ifEquals?: unknown }): Promise<boolean>;
 };
 
 const MFA_SIGN_IN_PREFIX = 'admin-mfa-sign-in/';

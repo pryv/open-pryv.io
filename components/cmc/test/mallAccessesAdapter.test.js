@@ -95,6 +95,39 @@ describe('[MAAD] cmc mall-accesses adapter cache invalidation', () => {
     assert.equal(one.apiEndpoint, 'https://tok-1@u1.test/');
     assert.equal(await adapter.getOne('user-1', { id: 'no-such' }), null);
   });
+
+  it('[CAPK1] update never passes a token, an id or an integrity to the storage, top level or under $set / $unset; the rest is written', async () => {
+    const written = [];
+    const warnings = [];
+    const storage = fakeStorageAccesses(rows);
+    const recording = { ...storage, updateOne (userOrId, query, update, cb) { written.push(update); storage.updateOne(userOrId, query, update, cb); } };
+    const a = createMallAccessesAdapter({
+      storageAccesses: recording,
+      apiEndpointBuild: (username, token) => `https://${token}@${username}.test/`,
+      resolveUsername: async () => 'u1',
+      logger: { warn: (msg, ctx) => warnings.push(ctx) }
+    });
+    const clientData = { cmc: { capability: { state: 'consumed' } } };
+    const after = await a.update('user-1', {
+      id: 'acc-1',
+      update: { clientData, token: 'rotated', id: 'acc-2', integrity: 'ACCESS:0:x', $set: { token: 'rotated-too', name: 'n' }, $unset: { token: 1 } }
+    });
+    assert.equal(written.length, 1);
+    const [update] = written;
+    assert.ok(!('token' in update) && !('id' in update) && !('integrity' in update), JSON.stringify(update));
+    assert.deepEqual(update.$set, { name: 'n' });
+    assert.ok(!('$unset' in update), 'an operator left empty is not sent');
+    assert.deepEqual(update.clientData, clientData);
+    assert.equal(typeof update.modified, 'number');
+    assert.equal(rows['acc-1'].token, 'tok-1', 'the stored token is unchanged');
+    assert.equal(after.token, 'tok-1');
+    assert.equal(warnings.length, 1);
+    assert.deepEqual(warnings[0].fields.sort(), ['$set.token', '$unset.token', 'id', 'integrity', 'token']);
+    // an update without such fields is written as given, without warning
+    await a.update('user-1', { id: 'acc-1', update: { clientData } });
+    assert.deepEqual(Object.keys(written[1]).sort(), ['clientData', 'modified']);
+    assert.equal(warnings.length, 1);
+  });
 });
 
 /**

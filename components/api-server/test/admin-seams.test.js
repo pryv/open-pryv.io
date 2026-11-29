@@ -85,25 +85,6 @@ describe('[ADSM] administration seams: inert until filled', function () {
     assert.ok(describeClientRegistrationConfig({ mode: 'curated', nope: 1 }).problems.some((p) => /nope is not a setting/.test(p)));
   });
 
-  it('[ADSM4] the per-area lists are empty, and the route and method modules register nothing', async () => {
-    const { INVITATION_ROUTES } = require('api-server/src/routes/systemRoutes/invitations.ts');
-    const { OBSERVABILITY_ROUTES } = require('api-server/src/routes/systemRoutes/observability.ts');
-    const { DNS_ROUTES } = require('api-server/src/routes/systemRoutes/dns.ts');
-    for (const list of [INVITATION_ROUTES, OBSERVABILITY_ROUTES, DNS_ROUTES]) assert.deepEqual([...list], []);
-    for (const area of ['adminOps']) {
-      const lists = require('audit/src/apiMethods/' + area + '.ts');
-      assert.deepEqual([...lists.all, ...lists.notAudited, ...lists.withoutUser], [], area);
-    }
-    const registered = [];
-    const recorder = { register: (id) => registered.push(id) };
-    await require('api-server/src/methods/systemAdminOps.ts').default(recorder);
-    const mounted = [];
-    const express = { get: (p) => mounted.push(p), post: (p) => mounted.push(p), put: (p) => mounted.push(p), delete: (p) => mounted.push(p), use: (p) => mounted.push(p) };
-    require('api-server/src/routes/system-admin-ops.ts').default(express, { systemAPI: { call () {} } });
-    assert.deepEqual(registered, []);
-    assert.deepEqual(mounted, []);
-  });
-
   it('[ADSM5] the portal context offers the built-in capabilities only, with its usual fields', async () => {
     const { CAPABILITY_NAMES, offeredCapabilities, customCapabilities } = require('business/src/admin/capabilities.ts');
     const { withoutHiddenCapabilities } = require('business/src/admin/lockdown.ts');

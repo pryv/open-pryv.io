@@ -15,6 +15,9 @@
  * the configuration files (a unit test checks it).
  */
 
+/** What a key's `localCheck` reads: this core's own values (files, environment). */
+export type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
+
 export type KeyDef = {
   /** JSON schema of the value (draft-04). */
   schema: Record<string, unknown>;
@@ -30,8 +33,18 @@ export type KeyDef = {
    * stays shown (a key with platform-wide reach whose value is public).
    */
   stepUp?: boolean;
-  /** The administration capability the key belongs to (business/src/admin/capabilities.ts). */
+  /**
+   * The administration capability the key belongs to
+   * (business/src/admin/capabilities.ts). A write needs `config:write` and,
+   * for another capability, `<capability>:write` held at scope `platform`.
+   */
   capability: string;
+  /**
+   * Why a value the schema accepts cannot apply on this core (null: it can).
+   * A row failing it is not loaded on that core, which keeps its local value;
+   * the other cores load it. Reads this core's own values only.
+   */
+  localCheck?: (config: LocalReader, value: unknown) => string | null;
 };
 
 export type SchemaMap = Readonly<Record<string, KeyDef>>;
@@ -55,7 +68,7 @@ const HTTPS_URL_VALUE = Object.freeze({ type: 'string', maxLength: 2048, pattern
  * events with) reach the whole platform: https only, and a write needs a
  * recent second factor.
  */
-export const SCHEMA: SchemaMap = Object.freeze({
+const SERVICE_KEYS: Record<string, KeyDef> = {
   // No control character (line breaks included).
   'service.name': { schema: { type: 'string', minLength: 1, maxLength: 100, pattern: '^[^\\u0000-\\u001f\\u007f]+$' }, appliesAt: 'live', sensitive: false, capability: 'config' },
   'service.home': { schema: URL_VALUE, appliesAt: 'live', sensitive: false, capability: 'config' },
@@ -65,7 +78,78 @@ export const SCHEMA: SchemaMap = Object.freeze({
   // /service/info shows a new value at once, the cores validate with it after a restart.
   'service.eventTypes': { schema: HTTPS_URL_VALUE, appliesAt: 'restart', sensitive: false, stepUp: true, capability: 'config' },
   'service.assets.definitions': { schema: HTTPS_URL_VALUE, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config' }
+};
+
+/**
+ * The OAuth client registration policy (`oauth.clientRegistration`), one
+ * key per leaf, so a row replaces one setting and leaves the others to the
+ * files. Read at use (oauth2 `clientRegistrationSettings`, at each
+ * authorization and consent): a change applies at once. The policy decides
+ * who may register clients and what a client of each level may obtain:
+ * capability `oauthClients`, a write needs a recent second factor. Values
+ * are the ones `describeClientRegistrationConfig` accepts (a unit test
+ * checks it), so a row never makes the policy fail closed.
+ *
+ * Limits (`oauth.clientRegistration.limits`) stay in the files.
+ */
+export const CLIENT_REGISTRATION_LEVELS: readonly string[] = Object.freeze(['nonValidated', 'publisherValidated', 'appValidated']);
+/** Highest `maxGrants` (oauth2 clientValidation.ts MAX_GRANTS_LIMIT, checked by a unit test). */
+export const MAX_GRANTS_LIMIT = 100000;
+// Scope tokens of RFC 6749 section 3.3 (no space, `"` nor `\`), one space between tokens.
+const SCOPE_TOKEN = '[!#-\\[\\]-~]+';
+const SCOPE_TEMPLATE_VALUE = Object.freeze({ type: 'string', minLength: 1, maxLength: 2000, pattern: '^' + SCOPE_TOKEN + '( ' + SCOPE_TOKEN + ')*$' });
+
+/** Whether an OAuth extension serves registry clients on this core (its own files). */
+function oauthExtensionConfigured (config: LocalReader): boolean {
+  const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
+  const path = read('customExtensions:oauthExtension');
+  return typeof path === 'string' && path.trim() !== '';
+}
+
+const OAUTH = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'oauthClients', ...extra });
+
+const OAUTH_KEYS: Record<string, KeyDef> = {
+  'oauth.clientRegistration.mode': OAUTH({ enum: ['curated', 'delegated'] }, {
+    // Developers register registry clients, which need an OAuth extension:
+    // a core without one stays curated (it would refuse to boot with it in its files).
+    localCheck: (config, value) => value === 'delegated' && !oauthExtensionConfigured(config)
+      ? 'no OAuth extension serves registry clients on this core (customExtensions.oauthExtension): it stays curated'
+      : null
+  }),
+  'oauth.clientRegistration.whoMayRegister': OAUTH({ enum: ['anyAccount', 'validatedPublishers'] }),
+  ...Object.fromEntries(CLIENT_REGISTRATION_LEVELS.flatMap((level) => [
+    ['oauth.clientRegistration.levels.' + level + '.consent', OAUTH({ enum: ['allow', 'testers', 'refuse'] })],
+    ['oauth.clientRegistration.levels.' + level + '.scopeTemplate', OAUTH(SCOPE_TEMPLATE_VALUE)],
+    ['oauth.clientRegistration.levels.' + level + '.maxGrants', OAUTH({ type: 'integer', minimum: 1, maximum: MAX_GRANTS_LIMIT })]
+  ]))
+};
+
+/**
+ * What the portal shows (`GET /system/portal/settings`, read at each call:
+ * a change applies at once). Presentation only: every route still checks its
+ * permission. Values are the ones `describeAdminConfig` accepts.
+ */
+// admin/portalDefaults.ts PORTAL_SPACES, admin/config.ts MODULE_ID_RE (checked by a unit test).
+const PORTAL_SPACE_NAMES: readonly string[] = Object.freeze(['admin', 'developer']);
+const MODULE_IDS_VALUE = Object.freeze({
+  type: 'array',
+  maxItems: 100,
+  uniqueItems: true,
+  items: { type: 'string', maxLength: 100, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$' }
 });
+const PORTAL_KEYS: Record<string, KeyDef> = {
+  'portal.spaces': {
+    schema: { type: 'array', minItems: 1, maxItems: PORTAL_SPACE_NAMES.length, uniqueItems: true, items: { enum: [...PORTAL_SPACE_NAMES] } },
+    appliesAt: 'live',
+    sensitive: false,
+    capability: 'config'
+  },
+  'portal.modules.disabled': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config' },
+  'portal.modules.order': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config' }
+};
+
+export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS });
 
 /**
  * Key names: dotted segments of letters, digits and `-`. No `_` nor `%`
@@ -83,12 +167,12 @@ export function isValidKeyName (key: unknown): key is string {
 
 const SECRET = 'secret: stays in the configuration files (no credential in the platform store)';
 const SERVICE_OTHERS = 'not scheduled: the other service.* values (derived at boot, per core, or not editable yet)';
-const BATCH_2 = 'later batch 2 (account policy, OAuth registration): sensitive, step-up on write';
+const BATCH_2 = 'later batch 2 (account policy): needs a per-core floor rule first';
+const LEAF_KEYS = 'held by its leaf keys in the schema (an object row would merge with the local value); its other leaves stay in the files';
 const BATCH_3 = 'later batch 3 (bulk policy)';
 const BATCH_4 = 'later batch 4 (dns): decided with its batch';
 const BATCH_5 = 'later batch 5 (custom.systemStreams): own decision';
 const HOSTINGS = 'later: hostings, once the role scopes computed on it are released';
-const NEW_KEYS = 'added to the schema by the change that introduces the key';
 const UNSCHEDULED = 'not scheduled: no batch decided yet';
 const DEVELOPER = 'not scheduled: developer space policy (terms, registration limits, audiences), in the configuration files for now';
 const YAML_TOPOLOGY = 'YAML-only by decision: topology, read at boot before the platform store';
@@ -115,8 +199,9 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [BATCH_2, [
     'auth.passwordComplexityMinCharCategories', 'auth.passwordComplexityMinLength', 'auth.passwordAgeMaxDays',
     'auth.passwordAgeMinDays', 'auth.passwordPreventReuseHistoryLength', 'auth.passwordAttempts.**',
-    'auth.sessionMaxAge', 'services.mfa.mode', 'oauth.clientRegistration.mode', 'oauth.clientRegistration.**'
+    'auth.sessionMaxAge', 'services.mfa.mode'
   ]],
+  [LEAF_KEYS, ['oauth.clientRegistration.**']],
   [BATCH_3, [
     'versioning.**', 'integrity.**', 'uploads.**', 'webhooks.**', 'accessTracking.**', 'user-account.**', 'updates.**',
     'audit.active', 'services.email.*', 'services.email.from.**',
@@ -125,7 +210,6 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [BATCH_4, ['dns.domain', 'dns.staticEntries.**']],
   [BATCH_5, ['custom.systemStreams.**']],
   [HOSTINGS, ['hostings.**']],
-  [NEW_KEYS, ['portal.spaces', 'portal.modules.disabled', 'portal.modules.order']],
   [YAML_TOPOLOGY, ['dnsLess.**', 'portal.site', 'portal.url', 'portal.cors.allowedOrigins']],
   [YAML_PII, ['platform.piiMode', 'platform.piiAlgorithm']],
   [YAML_OWN_ROWS, [

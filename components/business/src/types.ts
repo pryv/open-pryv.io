@@ -20,7 +20,8 @@ const BasicType = require('./types/basic_type.ts').default;
 const ComplexType = require('./types/complex_type.ts').default;
 const SERIES_PREFIX = 'series:';
 const { isIP } = require('node:net');
-const { lookup: dnsLookup } = require('node:dns/promises');
+const { lookup: dnsLookupCallback } = require('node:dns');
+const { request: httpsRequest } = require('node:https');
 const { isRefusedAddress, stripBrackets } = require('./webhooks/destination.ts');
 
 // The version baked into the repo. Captured before any remote merge so we can
@@ -78,8 +79,15 @@ function _resetEventTypesLoadStateForTests (): void {
   loadState.lastError = null;
 }
 
-// Why a URL from the platform store is not fetched, or null (see `tryUpdate`).
-async function guardedUrlRefusal (rawUrl: string): Promise<string | null> {
+const REFUSED_HOST = 'the host is a private, loopback or link-local address';
+// One text for a name that does not resolve and one that resolves to a
+// refused address: the load state does not tell which internal names exist.
+const REFUSED_NAME = 'the host does not resolve, or resolves to a private, loopback or link-local address';
+
+// Why a URL from the platform store is not fetched, as far as the URL alone
+// tells (scheme, credentials, an IP literal), or null. A host name is checked
+// by `guardedLookup`, on the addresses the connection then uses.
+function guardedUrlRefusal (rawUrl: string): string | null {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -89,14 +97,104 @@ async function guardedUrlRefusal (rawUrl: string): Promise<string | null> {
   if (url.protocol !== 'https:') return 'only https is fetched';
   if (url.username !== '' || url.password !== '') return 'credentials in the URL';
   const host = stripBrackets(url.hostname);
-  let addresses: string[];
-  try {
-    addresses = isIP(host) !== 0 ? [host] : (await dnsLookup(host, { all: true })).map((a: { address: string }) => a.address);
-  } catch {
-    return 'the host does not resolve';
-  }
-  if (addresses.some((a) => isRefusedAddress(a))) return 'the host is a private, loopback or link-local address';
+  if (isIP(host) !== 0 && isRefusedAddress(host)) return REFUSED_HOST;
   return null;
+}
+
+type LookupEntry = { address: string; family: number };
+type Resolver = (hostname: string, options: { family?: number; hints?: number; all: true },
+  callback: (err: NodeJS.ErrnoException | null, addresses: LookupEntry[]) => void) => void;
+let guardedResolver: Resolver = dnsLookupCallback as unknown as Resolver;
+
+// Test-only: the name resolution of guarded fetches (null: the system's).
+function _setGuardedResolverForTests (fn: Resolver | null): void {
+  guardedResolver = fn ?? (dnsLookupCallback as unknown as Resolver);
+}
+
+// Largest catalogue a guarded fetch reads.
+const GUARDED_MAX_BYTES = 32 * 1024 * 1024;
+
+type GuardedFetchTestOptions = {
+  /** Replaces the refused-address check (a local test server listens on a loopback address). */
+  isRefused?: (address: string) => boolean;
+  /** A certificate authority the test server's certificate is checked against. */
+  ca?: string;
+  maxBytes?: number;
+};
+let guardedTestOptions: GuardedFetchTestOptions = {};
+
+// Test-only: what a guarded fetch to a local test server needs (null: the production behaviour).
+function _setGuardedFetchForTests (opts: GuardedFetchTestOptions | null): void {
+  guardedTestOptions = opts ?? {};
+}
+
+// The connection's own name resolution for a guarded fetch: resolves, then
+// refuses the host when any of its addresses is private, loopback or
+// link-local, before the socket connects. The check and the connection see
+// the same addresses (no second resolution in between).
+function guardedLookup (hostname: string, options: { family?: number; hints?: number; all?: boolean },
+  callback: (err: NodeJS.ErrnoException | null, address: string | LookupEntry[], family?: number) => void): void {
+  const refused = guardedTestOptions.isRefused ?? isRefusedAddress;
+  guardedResolver(hostname, { family: options?.family, hints: options?.hints, all: true }, (err, addresses) => {
+    const list = err == null && Array.isArray(addresses) ? addresses : [];
+    if (list.length === 0 || list.some((a) => refused(a.address))) return callback(new Error('refused: ' + REFUSED_NAME), '');
+    if (options?.all === true) return callback(null, list);
+    callback(null, list[0].address, list[0].family);
+  });
+}
+
+// GET of a guarded URL (already checked by `guardedUrlRefusal`): its own
+// socket (no pooled connection made without the check), the pinned lookup,
+// no redirect followed (a 3xx is a failure), the answer's status class only.
+function guardedGetJson (rawUrl: string, userAgent: string, signal: AbortSignal): Promise<unknown> {
+  const url = new URL(rawUrl);
+  const maxBytes = guardedTestOptions.maxBytes ?? GUARDED_MAX_BYTES;
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest({
+      hostname: stripBrackets(url.hostname),
+      port: url.port === '' ? undefined : Number(url.port),
+      path: url.pathname + url.search,
+      method: 'GET',
+      headers: { 'User-Agent': userAgent, Accept: 'application/json' },
+      lookup: guardedLookup,
+      agent: false,
+      signal,
+      ...(guardedTestOptions.ca != null ? { ca: guardedTestOptions.ca } : {})
+    }, (res: import('node:http').IncomingMessage) => {
+      const status = res.statusCode ?? 0;
+      if (status < 200 || status >= 300) {
+        res.resume();
+        return reject(new Error(`Event types fetch failed: HTTP ${Math.floor(status / 100)}xx`));
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let tooLarge = false;
+      res.on('data', (chunk: Buffer) => {
+        if (tooLarge) return;
+        size += chunk.length;
+        if (size > maxBytes) {
+          // Rejected with this reason first: the destroy may also surface as an abort.
+          tooLarge = true;
+          const err = new Error('the answer is larger than ' + maxBytes + ' bytes');
+          reject(err);
+          req.destroy(err);
+          return;
+        }
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        if (tooLarge) return;
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (err) {
+          reject(err);
+        }
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 type EventLike = { type: string; content?: unknown; [k: string]: unknown };
@@ -306,7 +404,8 @@ class TypeRepository {
   // `options.guarded` (a URL from the platform store that is not the core's
   // local value): https only, no credentials, no host resolving to a private,
   // loopback or link-local address (no exception: a catalogue on a private
-  // network is set in the core's own configuration), and no redirect followed.
+  // network is set in the core's own configuration), checked on the addresses
+  // the connection uses, and no redirect followed.
   async tryUpdate (sourceURL: string, apiVersion?: string, options: { guarded?: boolean } = {}) {
     function unavailableError (err: unknown): never {
       const e = new Error('Could not update event types from ' +
@@ -335,7 +434,7 @@ class TypeRepository {
     let eventTypesDefinition: Record<string, unknown> | undefined;
     try {
       if (options.guarded === true) {
-        const refusal = await guardedUrlRefusal(sourceURL);
+        const refusal = guardedUrlRefusal(sourceURL);
         if (refusal != null) throw new Error('refused: ' + refusal);
       }
       if (isFileUrl(sourceURL)) {
@@ -359,17 +458,21 @@ class TypeRepository {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
         try {
-          const res = await fetch(sourceURL, {
-            headers: { 'User-Agent': USER_AGENT_PREFIX + apiVersion },
-            signal: controller.signal,
-            redirect: options.guarded === true ? 'error' : 'follow'
-          });
-          if (!res.ok) {
-            // The status class only: the state is shown to administrators, the
-            // upstream's own words are not.
-            throw new Error(`Event types fetch failed: HTTP ${Math.floor(res.status / 100)}xx`);
+          if (options.guarded === true) {
+            eventTypesDefinition = await guardedGetJson(sourceURL, USER_AGENT_PREFIX + apiVersion, controller.signal) as Record<string, unknown>;
+          } else {
+            const res = await fetch(sourceURL, {
+              headers: { 'User-Agent': USER_AGENT_PREFIX + apiVersion },
+              signal: controller.signal,
+              redirect: 'follow'
+            });
+            if (!res.ok) {
+              // The status class only: the state is shown to administrators, the
+              // upstream's own words are not.
+              throw new Error(`Event types fetch failed: HTTP ${Math.floor(res.status / 100)}xx`);
+            }
+            eventTypesDefinition = await res.json();
           }
-          eventTypesDefinition = await res.json();
         } finally {
           clearTimeout(timer);
         }
@@ -430,4 +533,4 @@ class TypeRepository {
     return getEventTypesLoadState();
   }
 }
-export { TypeRepository, SeriesRowType, isSeriesType, errors, getEventTypesLoadState, _resetEventTypesLoadStateForTests };
+export { TypeRepository, SeriesRowType, isSeriesType, errors, getEventTypesLoadState, _resetEventTypesLoadStateForTests, _setGuardedResolverForTests, _setGuardedFetchForTests, guardedLookup, guardedGetJson };

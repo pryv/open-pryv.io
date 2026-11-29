@@ -25,6 +25,17 @@ export default function platformConfigConformance (getDB) {
     'service.home': { schema: { type: 'string', pattern: '^https?://' }, appliesAt: 'live', sensitive: false, capability: 'config' },
     'auth.passwordComplexityMinLength': { schema: { type: 'integer', minimum: 4, maximum: 64 }, appliesAt: 'live', sensitive: true, capability: 'config' }
   });
+  // The same, plus a key whose value cannot apply on a core without `feature.enabled` in its files.
+  const CHECKED_SCHEMA = Object.freeze({
+    ...TEST_SCHEMA,
+    'service.support': {
+      schema: { type: 'string', maxLength: 80 },
+      appliesAt: 'live',
+      sensitive: false,
+      capability: 'config',
+      localCheck: (config, value) => value === 'needs-feature' && config.getLocal('feature:enabled') !== true ? 'no feature on this core' : null
+    }
+  });
   const BY = Object.freeze({ kind: 'cli', coreId: 'core-a' });
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -216,6 +227,63 @@ export default function platformConfigConformance (getDB) {
       await sleep(5);
       await pc.loadScope(config, db, 'core-a');
       assert.equal(await db.getPlatformKv('core-config-rev/core-a'), recorded, 'same revision: not written again');
+    });
+
+    it('[PLATCFG12] this core\'s switch: ignore loads nothing, localOnly skips its keys, a failing local check skips the row; overrides follow', async () => {
+      pc.setSchemaForTests(CHECKED_SCHEMA);
+      try {
+        await pc.setEntry(db, 'service.name', 'Stored', BY);
+        await pc.setEntry(db, 'service.home', 'https://stored.example', BY);
+        await pc.setEntry(db, 'service.support', 'needs-feature', BY);
+        const local = { service: { name: 'Local', home: 'https://local.example', support: 'local support' } };
+        const plain = fakeConfig(local);
+        assert.deepEqual((await pc.loadScope(plain, db, 'core-a')).keys, ['service.home', 'service.name'], 'the checked row is not applied');
+        assert.equal(plain.get('service:support'), 'local support');
+        assert.deepEqual(pc.rowNotApplied(plain, { key: 'service.support', value: 'needs-feature' }).reason, 'not-applicable');
+        assert.equal(pc.rowNotApplied(plain, { key: 'service.support', value: 'other' }), null);
+        const withFeature = fakeConfig({ ...local, feature: { enabled: true } });
+        assert.deepEqual((await pc.loadScope(withFeature, db, 'core-a')).keys, ['service.home', 'service.name', 'service.support']);
+        const pinned = fakeConfig({ ...local, platform: { configStore: { localOnly: ['service.name'] } } });
+        assert.deepEqual((await pc.loadScope(pinned, db, 'core-a')).keys, ['service.home']);
+        assert.equal(pinned.get('service:name'), 'Local');
+        assert.deepEqual((await pc.localOverrides(pinned, db)).map((o) => o.key), ['service.home'], 'a pinned row hides nothing');
+        const ignoring = fakeConfig({ ...local, platform: { configStore: { ignore: true } } });
+        const state = await pc.loadScope(ignoring, db, 'core-b');
+        assert.deepEqual(state, { rev: 3, keys: [] });
+        assert.deepEqual(ignoring.storeTree(), {});
+        assert.equal(ignoring.get('service:name'), 'Local');
+        assert.deepEqual(await pc.localOverrides(ignoring, db), []);
+        assert.equal(JSON.parse(await db.getPlatformKv('core-config-rev/core-b')).rev, 3, 'an ignoring core is not reported behind');
+      } finally {
+        pc.setSchemaForTests(TEST_SCHEMA);
+      }
+    });
+
+    it('[PLATCFG13] ifRev: written only on the revision given; a moved revision or a row changed in between throws, nothing written', async () => {
+      const first = await pc.setEntry(db, 'service.name', 'A', BY, { ifRev: 0 });
+      assert.equal(first.rev, 1);
+      await assert.rejects(pc.setEntry(db, 'service.name', 'B', BY, { ifRev: 0 }), (err) => err instanceof pc.RevisionMovedError && err.rev === 1);
+      assert.equal((await pc.getEntry(db, 'service.name')).value, 'A');
+      const second = await pc.setEntry(db, 'service.home', 'https://h.example', BY, { ifRev: 1 });
+      assert.equal(second.rev, 2);
+      await assert.rejects(pc.unsetEntry(db, 'service.name', BY, { ifRev: 1 }), pc.RevisionMovedError);
+      assert.notEqual(await pc.getEntry(db, 'service.name'), null);
+      assert.equal((await pc.unsetEntry(db, 'service.name', BY, { ifRev: 2 })).before.value, 'A');
+      assert.equal(await pc.currentRev(db), 3);
+      // The row changes between the reads and the write (a writer whose bump did not land yet).
+      const racing = {
+        getPlatformKv: (k) => db.getPlatformKv(k),
+        setPlatformKv: (k, v) => db.setPlatformKv(k, v),
+        setPlatformKvIfAbsent: async (k, v) => {
+          if (k === pc.ROW_PREFIX + 'service.name') await db.setPlatformKv(k, JSON.stringify({ value: 'Other', updatedAt: 1, updatedBy: BY }));
+          return await db.setPlatformKvIfAbsent(k, v);
+        },
+        replacePlatformKvIfValue: (k, e, n) => db.replacePlatformKvIfValue(k, e, n),
+        listPlatformKvEntries: (p) => db.listPlatformKvEntries(p)
+      };
+      await assert.rejects(pc.setEntry(racing, 'service.name', 'Mine', BY, { ifRev: 3 }), pc.RevisionMovedError);
+      assert.equal((await pc.getEntry(db, 'service.name')).value, 'Other', 'the other writer is kept');
+      assert.equal(await pc.currentRev(db), 3, 'no bump for a write that did not land');
     });
 
     it('[PLATCFG11] a write whose revision bump fails still answers; the periodic full reload loads the row', async () => {

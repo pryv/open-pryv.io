@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+### Administration trail hardening, install wizard
+
+- The refusal counter of administrator session requests lives in the core-local key-value store
+  (compare-and-set, with a time to live, at most 100000 accounts per core; fail closed past it): no
+  platform-store write per refusal. The old platform counter rows (`counter/admin-session-refusals/*`) are no
+  longer written; existing ones are inert.
+- `settleAuditTarget()`: the error answer waits at most 1.5 s for the account id of a refusal's target, then the
+  record is final (a late lookup no longer changes it).
+- `trailWriteProblem()` (`methods/systemAdminAudit.ts`) and `trailRecordPlan()` / `refusedUnrecorded()`
+  (`bin/admin.js`).
+- `redactUrl` redacts `targetUsername` and `search` (on any URL: no other route takes a `search` query today)
+  and the account-name path segment of the administration reads and acts on an account.
+- Audit storage conformance: the platform-trail row an import test may leave is removed in `after()`.
+- `bin/init.js`: the lockdown block copied at install goes through the boot validator (`describeLockdown`) in
+  the wizard's validation step; the appendix no longer repeats the admin key scope or, when a lockdown block is
+  written, the commented lockdown keys. Init test snapshots carry the written scope.
+
+### Administration: operations routes, platform configuration policy keys
+
+- DNS record checks and writes shared by `/reg/records` and the administrator-session routes
+  (`api-server/src/methods/helpers/dnsRecords.ts`); `/reg/records` answers unchanged.
+- New audited method ids (platform trail, `admin-acts`): `system.invitations.create`, `system.invitations.delete`,
+  `system.observability.set`, `system.dnsRecords.set`, `system.dnsRecords.delete`; reads `system.invitations.list`,
+  `system.observability.get`, `system.dnsRecords.list` not audited.
+- Telemetry emitter: OTLP sends refuse redirects (`redirect: 'error'`), so the backend's credential headers never
+  follow a redirect to an unchecked host.
+- New per-core `platform.configStore`: `ignore: true` (the core loads no value from the platform store, one warning
+  at boot; escape hatch for a harmful value) and `localOnly: [keys or key prefixes]` (the core always takes those
+  keys from its own files). A name that is no store key stops the boot (`bin/check-config.js` reports it).
+- Event types from a platform-store URL: the private / loopback / link-local refusal is made by the connection's own
+  name resolution (no second resolution between the check and the connection), on its own socket, redirects
+  refused, the server certificate verified, a 32 MiB cap; a host that does not resolve and one that resolves to a
+  refused address give the same load-state text. Tested end to end against a local TLS server.
+- The schema test holds the configuration paths `bin/master.js` reads and checks the modules it loads from
+  `components/` and `storages/` for reads of a store key (it loads no store value); the two-core test helper sets
+  the event types URL in the test scope.
+- `gitops` lockdown profile: the new keys are read-only.
+
+### Docker entrypoint: data-ownership mode
+
+- `scripts/docker-entrypoint.sh` reads `PRYV_DATA_OWNERSHIP` (`walk` default, `root-only`, `off`; an unknown
+  value logs a line and falls back to `walk`). Checked in a container with a stubbed `setpriv`: default walk of a
+  root-written volume and of one deep root-owned file, `root-only` over a node-owned root (deep file left) and
+  over a root-written volume (walked), `off`, and an unknown value.
+
+### Consumed single-use invite links: contract locked by tests, adapter update hardened
+
+- Storage `accessTokensAtRest.test.js` `[ATCV]`: a capability access stored in the clear form of an image before
+  tokens at rest, then converted and consumed (`[ATCV1]`), consumed while in clear and converted (`[ATCV2]`), and
+  on PostgreSQL through the upgrade migrations then consumed (`[ATCV3]`): its token still finds it, with the
+  consumed state and a verifying integrity, on PostgreSQL and SQLite.
+- `cmc-handshake.test.js` `[CN111]` / `[CN112]`: once a single-use link is consumed, its token still answers
+  `access-info` with `clientData.cmc.capability.state: 'consumed'`, reads the offer (plain `events.get` and the
+  batch call a client makes), and the stored row still authenticates it (issue 176).
+- CMC `mallAccessesAdapter.update` drops `token`, `id` and `integrity` from an update (top level, `$set`,
+  `$unset`) with a warning: the plugin never rotates the token of a link it handed out. Unit test `[CAPK1]`.
+
 ### Bootstrap: join-bundle secrets selection is unit-tested
 
 - `bin/bootstrap.js new-core`: the config reading that picks the secrets of a join bundle (`resolveContext`,

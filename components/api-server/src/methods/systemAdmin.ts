@@ -239,25 +239,34 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const personal = personalOf(context);
       const db = store();
       const now = Date.now();
-      // Any account's personal token reaches this method: its refusals are
-      // counted per account (429 past the budget), accepted calls are not.
-      const refused = async (err: unknown) => {
-        const counted = await countSessionRefusal(db, { userId: personal.userId, now });
-        if (counted.allowed) return err;
-        return errors.tooManyRequests('Too many refused administrator session requests for this account: retry later.', Math.max(1, Math.ceil((counted.retryAt - now) / 1000)));
-      };
-      if ((await readSetupState(db))?.state === 'pending') {
-        return await refused(errors.invalidOperation('Setup is not finished: administrator sessions open once it is (use the setup session meanwhile).'));
-      }
+      const setupPending = () => errors.invalidOperation('Setup is not finished: administrator sessions open once it is (use the setup session meanwhile).');
+      // The role row is read first, so that a grant holder is never held back.
       const role = await readRoleRow(db, personal.userId);
       // Any active grant opens a session, whatever it gives on this core (a
       // grant scoped to another core, a local policy refusing it); the answer
       // lists what it gives here and what it does not.
-      if (!hasActiveGrant(role, now)) return await refused(errors.unknownResource());
+      if (!hasActiveGrant(role, now)) {
+        // Any account's personal token reaches this method. The refusals of an
+        // account without a grant are counted on this core (no platform write):
+        // past the budget the call ends here, one read and no write, with 429.
+        // A grant holder is never counted: its refusals below (setup not
+        // finished, second factor missing) always say what to do.
+        let counted: Awaited<ReturnType<typeof countSessionRefusal>> = { allowed: true };
+        try {
+          counted = await countSessionRefusal(localKv(), { userId: personal.userId, now });
+        } catch (err) {
+          logger.warn('administrator session refusals not counted: ' + (err as Error).message);
+        }
+        if (!counted.allowed) {
+          return errors.tooManyRequests('Too many refused administrator session requests for this account: retry later.', Math.max(1, Math.ceil((counted.retryAt - now) / 1000)));
+        }
+        return (await readSetupState(db))?.state === 'pending' ? setupPending() : errors.unknownResource();
+      }
+      if ((await readSetupState(db))?.state === 'pending') return setupPending();
       const { permissions, denied } = effectivePermissions(role, now,
         { core: coreContext(config), policy: readLocalPolicy(config), userId: personal.userId });
       const factorAt = await factorTimeOf(personal);
-      if (adminMfaRequired(config) && factorAt == null) return await refused(mfaMissing());
+      if (adminMfaRequired(config) && factorAt == null) return mfaMissing();
       const cfg = readAdminConfig(config);
       const session = await createAdminSession(db, { userId: personal.userId, homeCore: coreId(), mfaAt: factorAt, now, ttlMs: cfg.session.ttlMs });
       result.adminSession = {

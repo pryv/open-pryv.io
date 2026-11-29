@@ -36,7 +36,7 @@ const TEST_SCHEMA = Object.freeze({
 const BASE = '/system/admin/platform-config';
 
 describe('[SYPC] platform configuration in the platform store over /system', function () {
-  this.timeout(60000);
+  this.timeout(120000);
   let db, adminKey, coreId, config;
   const roleUsers = [];
 
@@ -46,6 +46,8 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     const app = globalThis.app;
     if (!app.systemAPI.has('system.listUsers')) await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
     if (!app.systemAPI.has('system.platformConfig.list')) await require('api-server/src/methods/systemPlatformConfig.ts').default(app.systemAPI);
+    // The portal settings route ([SYPC13]), also when this file runs alone.
+    if (!app.systemAPI.has('system.setup.getStatus')) await require('api-server/src/methods/systemAdmin.ts').default(app.systemAPI);
     config = await require('@pryv/boiler').getConfig();
     adminKey = config.get('auth:adminAccessKey');
     db = require('storages').platformDB;
@@ -68,12 +70,16 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     for (const id of roleUsers) await db.deletePlatformKv('admin-role/' + id);
   });
 
-  async function ownerSession (mfaAt) {
+  async function roleSession (role, mfaAt) {
     const userId = 'sypc' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
     roleUsers.push(userId);
-    await roles.grantRole(db, userId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+    await roles.grantRole(db, userId, { role, scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
     return (await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN })).token;
   }
+  const ownerSession = (mfaAt) => roleSession('owner', mfaAt);
+  const MODE = 'oauth.clientRegistration.mode';
+  const CONSENT = 'oauth.clientRegistration.levels.nonValidated.consent';
+  const registration = () => require('oauth2/src/clientValidation.ts').clientRegistrationSettings(config);
 
   const put = (key, body, authorization = adminKey) => coreRequest.put(BASE + '/' + key).set('authorization', authorization).send(body);
 
@@ -83,14 +89,20 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(typeof res.body.rev, 'number');
     assert.ok(Array.isArray(res.body.coresBehind));
     assert.deepEqual(res.body.entries.map((e) => e.key), Object.keys(TEST_SCHEMA).sort());
-    assert.deepEqual(Object.keys(platformConfig.SCHEMA).sort(),
-      ['service.assets.definitions', 'service.eventTypes', 'service.home', 'service.name', 'service.support', 'service.terms']);
+    const keys = Object.keys(platformConfig.SCHEMA);
+    for (const k of ['service.assets.definitions', 'service.eventTypes', 'service.home', 'service.name', 'service.support', 'service.terms',
+      'oauth.clientRegistration.mode', 'oauth.clientRegistration.whoMayRegister', 'oauth.clientRegistration.levels.nonValidated.consent',
+      'portal.spaces', 'portal.modules.disabled', 'portal.modules.order']) assert.ok(keys.includes(k), k);
     const name = res.body.entries.find((e) => e.key === 'service.name');
     assert.equal(name.source, 'local');
     assert.equal('value' in name, false);
     assert.deepEqual(name.effective, config.get('service:name'));
-    assert.deepEqual({ appliesAt: name.appliesAt, sensitive: name.sensitive, capability: name.capability, locked: name.locked },
-      { appliesAt: 'live', sensitive: false, capability: 'config', locked: false });
+    assert.deepEqual({ appliesAt: name.appliesAt, sensitive: name.sensitive, capability: name.capability, locked: name.locked, pinnedLocal: name.pinnedLocal },
+      { appliesAt: 'live', sensitive: false, capability: 'config', locked: false, pinnedLocal: false });
+    const mode = res.body.entries.find((e) => e.key === 'oauth.clientRegistration.mode');
+    assert.deepEqual({ capability: mode.capability, stepUp: mode.stepUp, sensitive: mode.sensitive, appliesAt: mode.appliesAt },
+      { capability: 'oauthClients', stepUp: true, sensitive: false, appliesAt: 'live' });
+    assert.deepEqual(res.body.configStore, { ignore: false, localOnly: [] });
     assert.equal(res.headers['cache-control'], 'no-store');
   });
 
@@ -283,6 +295,146 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.deepEqual({ value: ok.body.entry.value, sensitive: ok.body.entry.sensitive, stepUp: ok.body.entry.stepUp },
       { value: 'https://assets.example.com/index.json', sensitive: false, stepUp: true });
     assert.equal((await put('service.home', { value: 'https://home.example.com' }, 'AdminSession ' + stale)).status, 200, 'other keys: no step-up');
+  });
+
+  it('[SYPC13] the registration policy: `oauthClients:write` at scope platform besides `config:write`, a recent second factor; it applies at once', async () => {
+    const operator = 'AdminSession ' + await roleSession('operator', Date.now());
+    const refused = await put(CONSENT, { value: 'refuse' }, operator);
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.data.permission, 'oauthClients:write');
+    assert.equal((await coreRequest.delete(BASE + '/' + CONSENT).set('authorization', operator)).status, 403, 'delete too');
+    assert.equal((await put('portal.spaces', { value: ['admin'] }, operator)).status, 200, 'a config key: config:write is enough');
+    const stale = 'AdminSession ' + await ownerSession(Date.now() - 60 * MIN);
+    const noStepUp = await put(CONSENT, { value: 'refuse' }, stale);
+    assert.equal(noStepUp.status, 403, JSON.stringify(noStepUp.body));
+    assert.equal(noStepUp.body.error.data.stepUp, true);
+    assert.equal(await platformConfig.getEntry(db, CONSENT), null);
+    assert.equal(registration().levels.nonValidated.consent, 'allow');
+    const owner = 'AdminSession ' + await ownerSession(Date.now());
+    const ok = await put(CONSENT, { value: 'refuse' }, owner);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.entry.value, 'refuse', 'the value is shown (not sensitive)');
+    assert.equal(ok.body.appliesAt, 'live');
+    assert.equal(registration().levels.nonValidated.consent, 'refuse', 'read at use: applies at once');
+    assert.equal((await put(CONSENT, { value: 'deny' }, owner)).status, 400);
+    assert.equal((await put('oauth.clientRegistration.levels.nonValidated', { value: { consent: 'allow' } }, owner)).status, 404, 'leaf keys only');
+    assert.equal((await put('oauth.clientRegistration.limits.appsPerAccount', { value: 3 }, owner)).status, 404, 'limits stay in the files');
+    assert.equal((await coreRequest.delete(BASE + '/' + CONSENT).set('authorization', owner)).status, 200);
+    assert.equal(registration().levels.nonValidated.consent, 'allow');
+    // The portal settings read at use too.
+    assert.deepEqual((await coreRequest.get('/system/portal/settings')).body.spaces, ['admin']);
+  });
+
+  it('[SYPC18] `oauthClients:write` held on this core from a region grant only (operator at platform, app reviewer at the region): refused', async () => {
+    const scopes = require('business/src/admin/scopes.ts');
+    const hosting = scopes.hostingOf(config);
+    await withInjectedConfig({ hostings: { regions: { 'sypc-eu': { zones: { 'sypc-eu-1': { hostings: { [hosting]: {} } } } } } } }, async () => {
+      const userId = 'sypcreg' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+      roleUsers.push(userId);
+      const now = Date.now() - 1000;
+      await roles.grantRole(db, userId, { role: 'operator', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+      await roles.grantRole(db, userId, { role: 'app-reviewer', scope: 'region:sypc-eu', grantedBy: 'test', via: 'grant', now });
+      // On this core the account holds both permissions: only the platform-scope check refuses.
+      const row = await roles.readRoleRow(db, userId);
+      const onCore = roles.permissionsOf(row, Date.now(), { core: scopes.coreContext(config) });
+      assert.ok(onCore.has('config:write') && onCore.has('oauthClients:write'), 'both held on this core');
+      assert.equal(roles.permissionsOf(row, Date.now()).has('oauthClients:write'), false, 'not from a platform grant');
+      const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 60 * MIN });
+      const auth = 'AdminSession ' + token;
+      const refused = await put(CONSENT, { value: 'refuse' }, auth);
+      assert.equal(refused.status, 403, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.data.permission, 'oauthClients:write');
+      await platformConfig.setEntry(db, CONSENT, 'refuse', { kind: 'cli', coreId: 'other-core' });
+      const del = await coreRequest.delete(BASE + '/' + CONSENT).set('authorization', auth);
+      assert.equal(del.status, 403, JSON.stringify(del.body));
+      assert.equal(del.body.error.data.permission, 'oauthClients:write');
+      assert.equal((await platformConfig.getEntry(db, CONSENT)).value, 'refuse', 'kept');
+      assert.equal((await put('portal.spaces', { value: ['admin'] }, auth)).status, 200, 'a config key: config:write is enough');
+    });
+  });
+
+  it('[SYPC14] a key this core pins to its files: its row is not applied here, it is not written through this core, its row can be removed', async () => {
+    await withInjectedConfig({ platform: { configStore: { ignore: false, localOnly: ['oauth.clientRegistration', 'portal.spaces'] } } }, async () => {
+      const owner = 'AdminSession ' + await ownerSession(Date.now());
+      const refused = await put(CONSENT, { value: 'refuse' }, owner);
+      assert.equal(refused.status, 403, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'platform-config-pinned');
+      assert.equal((await put('portal.spaces', { value: ['admin'] })).status, 403, 'the admin key too');
+      // A row written through another core.
+      await platformConfig.setEntry(db, CONSENT, 'refuse', { kind: 'cli', coreId: 'other-core' });
+      await platformConfig.loadScope(config, db, coreId);
+      assert.equal(registration().levels.nonValidated.consent, 'allow', 'this core keeps its files\' value');
+      const list = await coreRequest.get(BASE).set('authorization', adminKey);
+      assert.equal(list.status, 200);
+      assert.deepEqual(list.body.configStore, { ignore: false, localOnly: ['oauth.clientRegistration', 'portal.spaces'] });
+      const entry = list.body.entries.find((e) => e.key === CONSENT);
+      assert.deepEqual({ pinnedLocal: entry.pinnedLocal, source: entry.source, value: entry.value }, { pinnedLocal: true, source: 'local', value: 'refuse' });
+      assert.match(entry.notApplied, /localOnly/);
+      assert.equal(list.body.entries.find((e) => e.key === 'portal.modules.order').pinnedLocal, false);
+      assert.equal((await put('portal.modules.order', { value: ['users'] })).status, 200, 'another key stays writable');
+      const del = await coreRequest.delete(BASE + '/' + CONSENT).set('authorization', owner);
+      assert.equal(del.status, 200, JSON.stringify(del.body));
+      assert.equal(del.body.deleted, true);
+    });
+  });
+
+  it('[SYPC15] a value that cannot apply on this core (`delegated` without an OAuth extension): not loaded here, shown as not applied', async () => {
+    await platformConfig.setEntry(db, MODE, 'delegated', { kind: 'cli', coreId: 'other-core' });
+    await platformConfig.loadScope(config, db, coreId);
+    assert.equal(config.get('oauth:clientRegistration:mode'), 'curated', 'this core stays curated');
+    assert.equal(registration().mode, 'curated');
+    const got = await coreRequest.get(BASE + '/' + MODE).set('authorization', adminKey);
+    assert.equal(got.status, 200);
+    assert.deepEqual({ source: got.body.entry.source, value: got.body.entry.value, effective: got.body.entry.effective },
+      { source: 'local', value: 'delegated', effective: 'curated' });
+    assert.match(got.body.entry.notApplied, /no OAuth extension/);
+    // On a core with an extension the row applies.
+    await withInjectedConfig({ customExtensions: { oauthExtension: '/opt/example/oauth-extension.js' } }, async () => {
+      await platformConfig.loadScope(config, db, coreId);
+      assert.equal(config.get('oauth:clientRegistration:mode'), 'delegated');
+      const applied = await coreRequest.get(BASE + '/' + MODE).set('authorization', adminKey);
+      assert.equal(applied.body.entry.source, 'platform-db');
+      assert.equal('notApplied' in applied.body.entry, false);
+    });
+    await platformConfig.loadScope(config, db, coreId);
+    assert.equal(config.get('oauth:clientRegistration:mode'), 'curated');
+  });
+
+  it('[SYPC16] `ifRev`: a write made on a revision that moved since answers 409, with the current revision', async () => {
+    const rev0 = (await coreRequest.get(BASE).set('authorization', adminKey)).body.rev;
+    const first = await put('service.name', { value: 'First', ifRev: rev0 });
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    const stale = await put('service.name', { value: 'Second', ifRev: rev0 });
+    assert.equal(stale.status, 409, JSON.stringify(stale.body));
+    assert.equal(stale.body.error.id, 'platform-config-rev-moved');
+    assert.equal(stale.body.error.data.rev, first.body.rev);
+    assert.equal((await platformConfig.getEntry(db, 'service.name')).value, 'First', 'not written');
+    assert.equal((await coreRequest.delete(BASE + '/service.name?ifRev=' + rev0).set('authorization', adminKey)).status, 409);
+    assert.equal((await put('service.name', { value: 'x', ifRev: 'one' })).status, 400);
+    assert.equal((await put('service.name', { value: 'x', ifRev: -1 })).status, 400);
+    assert.equal((await coreRequest.delete(BASE + '/service.name?ifRev=x').set('authorization', adminKey)).status, 400);
+    const del = await coreRequest.delete(BASE + '/service.name?ifRev=' + first.body.rev).set('authorization', adminKey);
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    assert.equal(del.body.deleted, true);
+    assert.equal((await put('service.name', { value: 'No ifRev' })).status, 200, 'without ifRev: last writer wins, as before');
+  });
+
+  it('[SYPC17] a core that ignores the store keeps its files\' values and still writes the store for the other cores', async () => {
+    await platformConfig.setEntry(db, 'service.name', 'From the store', { kind: 'cli', coreId: 'other-core' });
+    await withInjectedConfig({ service: { name: 'Local name' }, platform: { configStore: { ignore: true, localOnly: [] } } }, async () => {
+      await platformConfig.loadScope(config, db, coreId);
+      assert.equal(config.get('service:name'), 'Local name');
+      const list = await coreRequest.get(BASE).set('authorization', adminKey);
+      assert.equal(list.body.configStore.ignore, true);
+      const entry = list.body.entries.find((e) => e.key === 'service.name');
+      assert.deepEqual({ source: entry.source, value: entry.value, pinnedLocal: entry.pinnedLocal }, { source: 'local', value: 'From the store', pinnedLocal: false });
+      assert.match(entry.notApplied, /ignore/);
+      assert.equal((await put('service.home', { value: 'https://written-through.example.com' })).status, 200);
+      assert.equal((await platformConfig.getEntry(db, 'service.home')).value, 'https://written-through.example.com');
+      assert.notEqual(config.get('service:home'), 'https://written-through.example.com');
+      assert.equal((await coreRequest.delete(BASE + '/service.name').set('authorization', adminKey)).status, 200, 'the escape hatch: remove the row');
+    });
+    await platformConfig.loadScope(config, db, coreId);
   });
 
   // The command-line tool runs in its own process, with the release's schema
