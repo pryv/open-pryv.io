@@ -940,6 +940,71 @@ describe('[CMCRQ] cmc/retryQueue', () => {
         configureTestSeal();
       }
     });
+
+    it('[PCRQ9] a process without a configured seal leaves a sealed pending record pending and sealed, never retires it', async () => {
+      const mall = fakeMall();
+      const ev = await enqueueDelivery({ userId: 'u1', delivery: { apiEndpoint: ENDPOINT, path: 'events', body: BODY }, originalType: 'consent/revoke-cmc', failureReason: 'network', deps: { mall, now: () => 0 } });
+      const before = rawOf(mall, ev.id);
+      const p = peer(201);
+      const warns = [];
+      configureCredentialSeal(null);
+      try {
+        await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async () => { throw new Error('never'); }, dispatchDeps: { fetch: p.fetch }, now: () => 120_000, logger: { warn: (m, d) => warns.push(JSON.stringify([m, d])), info () {}, debug () {} } } });
+      } finally {
+        configureTestSeal();
+      }
+      const c = mall._events.get(ev.id).content;
+      assert.equal(c.status, 'pending');
+      assert.equal(rawOf(mall, ev.id), before, 'untouched, still sealed');
+      assert.equal(p.calls.length, 0);
+      assert.ok(warns.some((w) => w.includes('no credential seal')), warns.join('\n'));
+      // The seal back, the record goes out.
+      await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async () => { throw new Error('never'); }, dispatchDeps: { fetch: p.fetch }, now: () => 120_000 } });
+      assert.equal(mall._events.get(ev.id).content.status, 'succeeded');
+      assert.equal(p.calls.length, 1);
+    });
+
+    it('[PCRQ10] a terminal record an earlier release kept with a clear credential is scrubbed once by the loop', async () => {
+      const mall = fakeMall();
+      const now = 100 * 24 * 60 * 60 * 1000;
+      const updates = [];
+      const update = mall.events.update.bind(mall.events);
+      mall.events.update = async (u, params, t, o) => { updates.push(params.id); return update(u, params, t, o); };
+      mall._events.set('legacy-f', { id: 'legacy-f', time: (now - 24 * 3600_000) / 1000, content: { originalEventId: 'orig-1', originalType: 'consent/accept-cmc', originalContent: { capabilityUrl: 'https://t@peer.example.com/' }, attempts: 6, status: 'failed-permanent' } });
+      mall._events.set('clean-f', { id: 'clean-f', time: (now - 24 * 3600_000) / 1000, content: { originalType: 'message/chat-cmc', attempts: 6, status: 'failed-permanent' } });
+      await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async () => { throw new Error('never'); }, dispatchDeps: {}, now: () => now } });
+      const c = mall._events.get('legacy-f').content;
+      assert.equal(c.status, 'failed-permanent');
+      assert.equal(c.originalContent.capabilityUrl, 'https://peer.example.com/', 'the host is kept');
+      assert.equal(/t@peer|sealed:/.test(JSON.stringify(c)), false, JSON.stringify(c));
+      assert.deepEqual(updates, ['legacy-f'], 'only the record that held a credential is written');
+      await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async () => { throw new Error('never'); }, dispatchDeps: {}, now: () => now } });
+      assert.deepEqual(updates, ['legacy-f'], 'the second pass writes nothing');
+    });
+
+    it('[PCRQ11] a foreign pending record is retired with no credential left: one in clear, one whose envelope does not open', async () => {
+      const mall = fakeMall();
+      const sealedElsewhere = testProtection.sealSecret('cmc-retry:u1:another-id', 'https://env-tok@peer.example.com/');
+      const base = { originalType: 'consent/accept-cmc', originalStreamIds: [':_cmc:apps:x'], attempts: 1, nextAttemptAfter: 0, status: 'pending' };
+      mall._events.set('f-clear', { id: 'f-clear', createdBy: 'acc-attacker', type: 'cmc-internal/retry-cmc', streamIds: [':_cmc:_internal:retries'], time: 0, content: { ...base, originalContent: { capabilityUrl: 'https://clear-tok@peer.example.com/' } } });
+      mall._events.set('f-sealed', { id: 'f-sealed', createdBy: 'acc-attacker', type: 'cmc-internal/retry-cmc', streamIds: [':_cmc:_internal:retries'], time: 0, content: { ...base, originalContent: { capabilityUrl: sealedElsewhere } } });
+      const dispatched = [];
+      await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async ({ event }) => { dispatched.push(event); return { handled: true, status: 'completed' }; }, dispatchDeps: {}, now: () => 10_000 } });
+      assert.equal(dispatched.length, 0, 'never dispatched');
+      for (const id of ['f-clear', 'f-sealed']) {
+        const c = mall._events.get(id).content;
+        assert.equal(c.status, 'failed-permanent', id);
+        assert.equal(c.lastFailureReason, 'cmc-retry-foreign-record', id);
+        assert.equal(/tok@|sealed:/.test(JSON.stringify(c)), false, id + ': ' + JSON.stringify(c));
+      }
+    });
+
+    it('[PCRQ12] a store that does not keep the minted id: enqueueing throws (the record could never be opened)', async () => {
+      const mall = fakeMall();
+      const create = mall.events.create.bind(mall.events);
+      mall.events.create = async (u, params) => create(u, { ...params, id: 'store-chosen' });
+      await assert.rejects(enqueueDelivery({ userId: 'u1', delivery: { apiEndpoint: ENDPOINT, path: 'events', body: BODY }, originalType: 'consent/revoke-cmc', failureReason: 'network', deps: { mall, now: () => 0 } }), /did not keep the minted record id/);
+    });
   });
 
   describe('[CRL1] a peer asking to come back later (408 / 429) is retried, no earlier than its Retry-After', () => {

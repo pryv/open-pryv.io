@@ -1443,7 +1443,7 @@ class UsersRepository {
    * CMC retry rows (`cmc-internal/retry-cmc`) left under an id the users index
    * lacks: written for an account after its erasure by a release that did not
    * yet refuse such writes. Each holds a counterparty's invite URL with its
-   * token. Lists them; with `apply`, deletes the rows of an id that holds
+   * token (sealed by later releases while the row is pending). Lists them; with `apply`, deletes the rows of an id that holds
    * nothing else (no account field, password, other event, stream, access,
    * profile or webhook) and has no erasure record (an erasure under way or
    * stopped owns its rows). The delete re-checks the index, the erasure record

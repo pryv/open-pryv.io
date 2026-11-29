@@ -82,7 +82,7 @@ const C = require('./constants.ts');
 const { isRetryableFailure, isPeerAccessGone, postToPeer, stripCredentials, retryAfterOf } = require('./outbound.ts');
 const credentialStrings: typeof import('storages/interfaces/_shared/credentialStrings.ts') = require('storages/interfaces/_shared/credentialStrings.ts');
 const credentialUrls: typeof import('business/src/accesses/credentialUrls.ts') = require('business/src/accesses/credentialUrls.ts');
-const { sealStrings, openStrings, hasSealedString } = credentialStrings;
+const { sealStrings, openStrings, hasSealedString, hasClearCredential } = credentialStrings;
 const { withoutCredentialUrls } = credentialUrls;
 const { CAPABILITY_REFUSAL_IDS, CmcErrorIds } = require('./errorIds.ts');
 const { findDataGrantByAcceptEventId, hasBackChannel } = require('./handleAccept.ts');
@@ -224,6 +224,8 @@ type CredentialSeal = {
 };
 
 let credentialSeal: CredentialSeal | null = null;
+const MAX_UNREADABLE_PATHS = 20;
+const MAX_UNREADABLE_PATH_LENGTH = 200;
 
 /**
  * Set by the host once, at start (the core's token protection: its
@@ -285,7 +287,9 @@ function openRecord (userId: string, event: RetryEvent): { record: RetryEvent; u
     if (s == null) throw new Error('no credential seal is configured');
     return s.open(context, stored);
   });
-  return { record: { ...event, content: value as RetryContent }, unreadable };
+  // The paths name client-chosen keys too: bounded before they reach a record or a log line.
+  const listed = unreadable.slice(0, MAX_UNREADABLE_PATHS).map((p) => p.slice(0, MAX_UNREADABLE_PATH_LENGTH));
+  return { record: { ...event, content: value as RetryContent }, unreadable: listed };
 }
 
 /**
@@ -389,6 +393,9 @@ async function createRecord (userId: string, content: RetryContent, now: number,
     time: now / 1000,
     content: stored,
   });
+  // The envelopes name this id: a store that kept another one would make
+  // every record unreadable at its first read.
+  if (event?.id !== id) throw new Error('cmc/retry: the store did not keep the minted record id');
   return { ...event, content };
 }
 
@@ -814,6 +821,11 @@ async function processRetryEvent (params: {
   if (typeof storedContent.nextAttemptAfter === 'number' && storedContent.nextAttemptAfter > now) {
     return { outcome: 'skipped-not-due', retryEventId: stored?.id };
   }
+  // A process without a seal cannot tell a record that does not open from
+  // its own wiring fault: the record is left pending, never retired.
+  if (credentialSeal == null && hasSealedString(storedContent)) {
+    throw new Error('cmc/retry: no credential seal is configured, the sealed record is left pending');
+  }
   // Its credentials opened; a record whose stored credential does not open
   // is retired, never sent (its peer, or its capability, is unknown).
   const opened = openRecord(userId, stored);
@@ -1048,6 +1060,7 @@ async function runRetryLoop (params: {
   const pending: RetryEvent[] = [];
   const toPrune: RetryEvent[] = [];
   const toRetire: RetryEvent[] = [];
+  const toScrub: RetryEvent[] = [];
   const seen = new Set<string>();
   for (let page = 0; page < MAX_PAGES && pending.length < limit; page++) {
     let events: RetryEvent[];
@@ -1090,6 +1103,9 @@ async function runRetryLoop (params: {
       const retired = status === 'succeeded' ||
         (status === 'failed-permanent' && typeof ev?.time === 'number' && now - ev.time * 1000 > FAILED_RETENTION_MS);
       if (retired && ev?.id != null) toPrune.push(ev);
+      // A terminal record kept by an earlier release with its credential in
+      // clear (a trigger's capability URL): scrubbed once.
+      else if (ev?.id != null && hasClearCredential(ev.content)) toScrub.push(ev);
     }
     if (list.length < PAGE_SIZE) break;
   }
@@ -1097,6 +1113,12 @@ async function runRetryLoop (params: {
     for (const ev of toPrune) {
       try { await deps.mall.events.delete(userId, ev); } catch (_e) { /* pruned on a later pass */ }
     }
+  }
+  for (const ev of toScrub) {
+    try {
+      await writeRecord(userId, ev, ev.content, deps);
+      deps.logger?.info?.('cmc/retry: a terminal record that still held a credential was scrubbed', { retryEventId: ev.id, status: ev.content?.status });
+    } catch (_e) { /* scrubbed on a later pass */ }
   }
   // Retire foreign pending records once (so they are not re-scanned every pass),
   // without ever dispatching them.
