@@ -18,6 +18,7 @@ import { readSetupState } from 'business/src/admin/setupState.ts';
 import { readAdminConfig, portalUrl } from 'business/src/admin/config.ts';
 import { hashToken } from 'business/src/admin/codes.ts';
 import type { AdminStore } from 'business/src/admin/store.ts';
+import { readPeerAuth, verifyPeerCall, isPeerAuthorization, hostOfUrl } from 'business/src/auth/peerSignature.ts';
 
 /**
  * The authentication gate of the `/system/*` routes.
@@ -31,7 +32,11 @@ import type { AdminStore } from 'business/src/admin/store.ts';
  *   `admin.localPolicy`), checked against the route's; a step-up permission
  *   also needs a recent second factor;
  * - a setup session (`Authorization: SetupSession <token>`), while setup is
- *   pending, on the routes that accept one.
+ *   pending, on the routes that accept one;
+ * - a signed core-to-core call (`Authorization: CorePeer ...`, see
+ *   `business/src/auth/peerSignature.ts`), on the routes that accept `peer`:
+ *   it holds that route's permission only. With `cluster.peerAuth:
+ *   signed-only` the admin key is refused on those routes.
  * Some routes check their own credential (a personal token of the account, a
  * one-time join token) or need none: the gate lets them through.
  *
@@ -48,7 +53,7 @@ import type { AdminStore } from 'business/src/admin/store.ts';
  * Admin-key calls and requests without `Origin` keep the API-wide behaviour.
  */
 
-export type AdminSubjectKind = 'key' | 'session' | 'setup';
+export type AdminSubjectKind = 'key' | 'session' | 'setup' | 'peer';
 
 export type AdminSubject = {
   kind: AdminSubjectKind;
@@ -62,6 +67,8 @@ export type AdminSubject = {
   role?: RoleRow;
   sessionId?: string;
   setupSession?: SetupSession;
+  /** Signed core-to-core call: the core id the caller names (informative, see peerSignature.ts). */
+  peerFrom?: string;
   /** The bearer of a session (to end or renew it). Never logged. */
   token?: string;
 };
@@ -91,6 +98,12 @@ export type AdminAuthOptions = {
   /** Called on each refusal (no header, no body: a near-miss credential must not land in a log). */
   onRefused?: (req: Request, reason: string) => void;
   now?: () => number;
+  /**
+   * Hosts of this core's configured URLs besides `core.url` and
+   * `dnsLess.publicUrl` (the URL the platform maps this core to): the
+   * destinations a signed core-to-core call may name.
+   */
+  peerHosts?: () => Iterable<string> | Promise<Iterable<string>>;
 };
 
 type AdminRequest = Request & { adminSubject?: AdminSubject; context?: { adminSubject?: AdminSubject } };
@@ -101,6 +114,7 @@ const DEFAULT_ACCEPTS: readonly AdminSubjectKind[] = ['key', 'session'];
 type Credential =
   | { kind: 'session'; token: string }
   | { kind: 'setup'; token: string }
+  | { kind: 'peer'; value: string }
   | { kind: 'other'; raw: unknown };
 
 /** The credential an `Authorization` header carries (schemes compare case-insensitively). */
@@ -108,8 +122,32 @@ export function parseAdminAuthorization (header: unknown): Credential {
   if (typeof header === 'string') {
     const m = /^(AdminSession|SetupSession)\s+(\S+)\s*$/i.exec(header);
     if (m != null) return { kind: m[1].toLowerCase() === 'adminsession' ? 'session' : 'setup', token: m[2] };
+    if (isPeerAuthorization(header)) return { kind: 'peer', value: header };
   }
   return { kind: 'other', raw: header };
+}
+
+/**
+ * The hosts a signed call to this core may name: those of `core.url`, of
+ * `dnsLess.publicUrl` on a single core and of `extra`. On a multi-core
+ * platform `dnsLess.publicUrl` may be the same on every core: a signature
+ * addressed to it would be valid on all of them, so it is left out.
+ */
+async function ownPeerHosts (config: ConfigReader, extra?: AdminAuthOptions['peerHosts']): Promise<Set<string>> {
+  const out = new Set<string>();
+  const add = (h: string | null) => { if (h != null) out.add(h); };
+  add(hostOfUrl(config.get('core:url')));
+  if (config.get('dnsLess:isActive') === true && config.get('core:isSingleCore') !== false) {
+    add(hostOfUrl(config.get('dnsLess:publicUrl')));
+  }
+  if (extra != null) {
+    try {
+      for (const h of await extra()) add(typeof h === 'string' ? h.toLowerCase() : null);
+    } catch {
+      // No platform mapping yet: the configured URLs only.
+    }
+  }
+  return out;
 }
 
 function originOf (url: unknown): string | null {
@@ -216,10 +254,42 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
         if (rule == null) return breakGlass ? refuse('admin key outside its break-glass scope') : next();
         if (rule.auth !== 'admin') return next();
         if (!accepts(rule, 'key')) return refuse('admin key not accepted on this route');
+        if (accepts(rule, 'peer') && readPeerAuth(config).mode === 'signed-only') {
+          return refuse('admin key refused on a core-to-core route (cluster.peerAuth: signed-only)');
+        }
         if (breakGlass && rule.breakGlass !== true) {
           return refuse('admin key outside its break-glass scope');
         }
         return admit({ kind: 'key', permissions: ALL_PERMISSIONS, denied: [] });
+      }
+
+      // A signed core-to-core call: never a browser call, so no origin rule
+      // and no CORS; one carrying an Origin is refused.
+      if (credential.kind === 'peer') {
+        if (rule == null) return refuse('no such route');
+        if (rule.auth !== 'admin' || !accepts(rule, 'peer')) return refuse('peer credential not accepted on this route');
+        if (req.headers.origin != null) return refuse('peer credential: the request carries an Origin header');
+        // The signature covers the path, not a query string: none is accepted,
+        // so a handler reading one later cannot be fed an unsigned value.
+        if (String(req.originalUrl ?? req.url ?? '').includes('?')) return refuse('peer credential: the request carries a query string');
+        const { key } = readPeerAuth(config);
+        if (key == null) return refuse('peer credential: no key configured');
+        const verdict = verifyPeerCall(credential.value, key, {
+          method: req.method,
+          path: req.path,
+          ownHosts: await ownPeerHosts(config, opts.peerHosts),
+          // The JSON parser runs before this gate (expressApp.ts): the body
+          // as parsed, serialized as the caller serialized it.
+          body: JSON.stringify(req.body ?? {}),
+          now: now()
+        });
+        if ('refused' in verdict) return refuse('peer credential: ' + verdict.refused);
+        return admit({
+          kind: 'peer',
+          permissions: new Set(rule.permission != null ? [rule.permission] : []),
+          denied: [],
+          peerFrom: verdict.from
+        });
       }
 
       if (rule == null) return refuse('no such route');

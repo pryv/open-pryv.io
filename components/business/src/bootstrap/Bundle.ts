@@ -35,9 +35,21 @@ import type {} from 'node:fs';
  *     config has `platform.piiHmacKey` set, joiner copies it into
  *     override-config.yml so every core in the cluster derives the same
  *     HMAC tokens. Bundle stays v3-shaped even when the field is absent.
+ * v4: optional `platformSecrets.cluster` (`peerKey`, `peerAuth`: the
+ *     core-to-core signing key and mode) and `platformSecrets.rqlite.auth`
+ *     (`username`, `password`, `enforce`: the platform database HTTP
+ *     credentials). Issuing core embeds each when its own config has the
+ *     secret set; joiner copies them into its bootstrap config, so it signs
+ *     and accepts the same core-to-core calls and its rqlited presents the
+ *     credentials when it joins a cluster that requires them.
  */
 
-const BUNDLE_VERSION = 3;
+const BUNDLE_VERSION = 4;
+
+// The values of `cluster.peerAuth` and the rule of `storages.engines.rqlite.auth.username`
+// (kept here so this module stays free of dependencies).
+const PEER_AUTH_MODES = ['adminKey', 'signed', 'signed-only'];
+const RQLITE_USERNAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 const REQUIRED_TOP_LEVEL = ['version', 'issuedAt', 'cluster', 'node', 'platformSecrets', 'rqlite'];
 const REQUIRED_CLUSTER = ['domain', 'ackUrl', 'joinToken', 'ca'];
@@ -67,10 +79,15 @@ const REQUIRED_RQLITE = ['raftPort', 'httpPort'];
  * @param input.platformSecrets.auth.filesReadTokenSecret
  * @param [input.platformSecrets.letsEncrypt]
  * @param [input.platformSecrets.letsEncrypt.atRestKey] - base64 32-byte key; omitted when issuing core has no LE atRestKey set
+ * @param [input.platformSecrets.cluster] - core-to-core signing key and mode; omitted when the issuing core has no peerKey
+ * @param [input.platformSecrets.rqlite] - `{ auth: { username, password, enforce } }`; omitted when the issuing core sends no rqlite credentials
  * @param [input.rqlite]
  * @param [input.rqlite.raftPort=4002]
  * @param [input.rqlite.httpPort=4001]
  */
+type PeerSecrets = { peerKey: string; peerAuth: string };
+type RqliteAuthSecrets = { username: string; password: string; enforce: boolean };
+
 type AssembleInput = {
   cluster: { domain: string; ackUrl: string; joinToken: string; caCertPem: string };
   node: { id: string; ip?: string | null; hosting?: string | null; url?: string | null; certPem: string; keyPem: string };
@@ -78,6 +95,8 @@ type AssembleInput = {
     auth: { adminAccessKey: string; filesReadTokenSecret: string };
     letsEncrypt?: { atRestKey?: string };
     platform?: { piiHmacKey?: string };
+    cluster?: PeerSecrets | null;
+    rqlite?: { auth?: RqliteAuthSecrets | null } | null;
   };
   rqlite?: { raftPort?: number; httpPort?: number };
 };
@@ -86,6 +105,8 @@ type PlatformSecretsAssembled = {
   auth: { adminAccessKey: string; filesReadTokenSecret: string };
   letsEncrypt?: { atRestKey: string };
   platform?: { piiHmacKey: string };
+  cluster?: PeerSecrets;
+  rqlite?: { auth: RqliteAuthSecrets };
 };
 
 type BundleShape = {
@@ -121,6 +142,16 @@ function assemble (input: AssembleInput): BundleShape {
   const piiHmacKey = input.platformSecrets.platform?.piiHmacKey;
   if (piiHmacKey != null) {
     platformSecrets.platform = { piiHmacKey };
+  }
+  const peer = input.platformSecrets.cluster;
+  if (peer?.peerKey != null) {
+    platformSecrets.cluster = { peerKey: peer.peerKey, peerAuth: peer.peerAuth ?? 'adminKey' };
+  }
+  const rqliteAuth = input.platformSecrets.rqlite?.auth;
+  if (rqliteAuth?.password != null) {
+    platformSecrets.rqlite = {
+      auth: { username: rqliteAuth.username, password: rqliteAuth.password, enforce: rqliteAuth.enforce !== false }
+    };
   }
   return {
     version: BUNDLE_VERSION,
@@ -194,8 +225,47 @@ function validate (bundleIn: unknown): BundleShape {
       throw new Error('Bundle.validate: bundle.platformSecrets.platform.piiHmacKey must be a non-empty string');
     }
   }
+  validatePeerSecrets(bundle.platformSecrets.cluster);
+  validateRqliteAuthSecrets(bundle.platformSecrets.rqlite);
   requireAll(bundle.rqlite, REQUIRED_RQLITE, 'bundle.rqlite');
   return bundle;
+}
+
+/** v4 `platformSecrets.cluster`, when present: a key and a known mode. */
+function validatePeerSecrets (peer: unknown): void {
+  if (peer == null) return;
+  if (typeof peer !== 'object' || Array.isArray(peer)) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.cluster must be an object');
+  }
+  const { peerKey, peerAuth } = peer as Record<string, unknown>;
+  if (typeof peerKey !== 'string' || peerKey.length === 0) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.cluster.peerKey must be a non-empty string');
+  }
+  if (typeof peerAuth !== 'string' || !PEER_AUTH_MODES.includes(peerAuth)) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.cluster.peerAuth must be one of ' + PEER_AUTH_MODES.join(', '));
+  }
+}
+
+/** v4 `platformSecrets.rqlite`, when present: `auth` with a username, a password and a boolean `enforce`. */
+function validateRqliteAuthSecrets (rqlite: unknown): void {
+  if (rqlite == null) return;
+  if (typeof rqlite !== 'object' || Array.isArray(rqlite)) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite must be an object');
+  }
+  const auth = (rqlite as Record<string, unknown>).auth;
+  if (auth == null || typeof auth !== 'object' || Array.isArray(auth)) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite.auth must be an object');
+  }
+  const { username, password, enforce } = auth as Record<string, unknown>;
+  if (typeof username !== 'string' || !RQLITE_USERNAME_RE.test(username)) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite.auth.username must match [A-Za-z0-9_-]{1,64}');
+  }
+  if (typeof password !== 'string' || password.length === 0) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite.auth.password must be a non-empty string');
+  }
+  if (typeof enforce !== 'boolean') {
+    throw new Error('Bundle.validate: bundle.platformSecrets.rqlite.auth.enforce must be a boolean');
+  }
 }
 
 function requireAll (obj: unknown, keys: readonly string[], context: string): void {

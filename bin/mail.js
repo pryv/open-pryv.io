@@ -85,18 +85,26 @@ async function initPlatformDB () {
   const { getConfig } = require('@pryv/boiler');
   const config = await getConfig();
   const rqliteUrl = config.get('storages:engines:rqlite:url') || 'http://localhost:4001';
-  await waitForRqlite(rqliteUrl);
+  await waitForRqlite(rqliteUrl, rqliteAuthHeader(config));
   await require('storages').init(config);
   return require('storages').platformDB;
 }
 
-async function waitForRqlite (url, timeoutMs = 30000) {
+// The credentials of storages.engines.rqlite.auth, when set: `/readyz` is open
+// on the rqlited the master spawns, an external one may require them.
+function rqliteAuthHeader (config) {
+  const { readAuthConfig, basicAuthHeader } = require('../storages/engines/rqlite/src/auth.ts');
+  const auth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
+  return auth != null ? basicAuthHeader(auth) : null;
+}
+
+async function waitForRqlite (url, authHeader = null, timeoutMs = 30000) {
   const readyzUrl = url.replace(/\/$/, '') + '/readyz';
   const deadline = Date.now() + timeoutMs;
   let notified = false;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(readyzUrl);
+      const res = await fetch(readyzUrl, { headers: authHeader != null ? { Authorization: authHeader } : {} });
       if (res.ok) return;
     } catch (_) { /* retry */ }
     if (!notified) {

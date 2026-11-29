@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+### Bootstrap: join-bundle secrets selection is unit-tested
+
+- `bin/bootstrap.js new-core`: the config reading that picks the secrets of a join bundle (`resolveContext`,
+  `isUsableSecret`, `httpPortFromUrl`, the default CA and token paths) moved to
+  `business/src/bootstrap/resolveContext.ts`, exported by the bootstrap index; no behaviour change, except that a
+  non-string flag or config value no longer stands in for a path and a digit-string `raftPort` override reads as a
+  number. New unit test `bootstrap-resolveContext.test.js` ([BRCX]): required secrets refused on their placeholder,
+  the v4 `cluster.peerKey` / `peerAuth` and `storages.engines.rqlite.auth` carried only when usable, the optional
+  at-rest key and PII pepper, flags over config.
+- `Webhook.test.js` `[FYOR]`: the reference runs are taken once the throttled sends of the setup have landed (an
+  intermittent failure when the scheduled run came after the snapshot).
+
+### rqlite HTTP credentials, signed core-to-core calls
+
+- rqlite engine: `src/auth.ts` (`readAuthConfig`, `basicAuthHeader`, the authentication file written 0600 through
+  a temporary file and a rename, next to the data directory, at each start, removed when off or with
+  `enforce: false`; `enforce` also accepts the strings `true` / `false` of an environment override);
+  `rqliteProcess` adds `-auth` / `-join-as` when enforced, sends the header on `/readyz` and `/status`
+  (`waitForReady`, `fetchStatusPid`, `waitForExternal`), words the non-loopback boot warning by whether
+  credentials are required, and names the credentials when a joiner exits early; `DBrqlite` sends it on
+  `/db/execute` and `/db/query` and raises `RqliteAuthError` on 401, never retried, with one message when
+  credentials were sent and another when this core sends none. `bin/master.js`, `bin/bootstrap.js`
+  (promote-core, applied-index: `cliOps.promoteCore` / `readAppliedIndex` take `authHeader`),
+  `bin/migrate-platform.js` (exports `buildPlatformDB`), `bin/observability.js`, `bin/mail.js` send it too;
+  `bin/integrity-check.js` goes through the storage barrel. With `external: true` the core only sends the
+  credentials. `manifest.json` gains the `auth` and `httpBindAddr` fields; its `tls` description no longer
+  allows an unencrypted multi-core Raft.
+- `business/src/auth/peerSignature.ts`: `Authorization: CorePeer v1;from;to;ts;bh;sig` (HMAC-SHA256 with
+  `cluster.peerKey` over destination host, method, path, time and body hash; 60 s window; the destination is
+  checked against `core.url`, the URL the platform maps this core to and `dnsLess.publicUrl`, never the `Host`
+  header; `verifyPeerCall` never throws). `peerCallAuthorization` builds the header of both senders
+  (`delegations.ts` `postToCore`, `externalIdCheck.ts` `askHomeCore`), signed or the admin key, never a fallback
+  from one to the other; `postToCore` refuses to send without a credential. The `/system` gate
+  (`middleware/src/adminAuth.ts`) admits it as a `peer` subject holding only the permission of the route, on
+  routes that accept `peer` (`PEER_OR_KEY`), refuses it with an `Origin` header; the three core-to-core routes
+  accept `peer` and `key` (break-glass kept), and `key` is refused there with `cluster.peerAuth: signed-only`.
+  The admin audit names the subject `core-peer` with its `from`. The cross-core registration forward is signed
+  with `cluster.peerKey` when signing is on; the receiver checks `peerKey`, then the admin key unless
+  `signed-only`. A multi-core boot with `cluster.peerAuth: adminKey` logs a warning.
+- Bootstrap bundle version 4: optional `platformSecrets.cluster` (`peerKey`, `peerAuth`) and
+  `platformSecrets.rqlite.auth` (`username`, `password`, `enforce`), embedded by `bin/bootstrap.js new-core` when
+  the issuing core has a usable value, checked by `Bundle.validate` when present, written by `applyBundle` into
+  the joiner's `bootstrap-config.yml`; version 3 bundles are still read.
+- Config: `storages.engines.rqlite.auth.{password,username,enforce}`, `cluster.peerKey`, `cluster.peerAuth`
+  (defaults off, `adminKey`); boot checks (`checkRqliteAuth`, `checkPeerAuth`: unknown mode, a signing mode
+  without a key, a key equal to the admin key; both secrets under the optional-secret rule) and
+  `bin/check-config.js` checks and rollout warnings; classification and platform-config schema rows (the
+  secrets as secrets, `username` and `peerAuth` YAML-only). `Platform.getPlatformConfigSnapshot` adds
+  `storages.engines.rqlite.auth.fingerprint`, `cluster.peerKey.fingerprint` (keyed like the admin key's, through
+  the generalised `secretFingerprint`, whose output for the admin key is unchanged) and `cluster.peerAuth` when
+  not `adminKey`, each only when set. `bin/init.js` generates both secrets (the rqlite password with the rqlite
+  platform engine only) and writes `cluster.peerAuth: signed-only`, whether the other secrets are generated or
+  typed; its config appendix documents both blocks.
+- Hardening of the above: `parseFields` refuses a header field outside `from`, `to`, `ts`, `bh`, `sig` and a
+  `ts` not written as `String(ts)` writes it (sign, leading zeros); the gate refuses a signed call whose
+  `originalUrl` carries a query string (the query is not signed) and counts `dnsLess.publicUrl` as a destination
+  on a single core only (on a multi-core platform it may be shared). `peerAuthConfigProblems` also refuses
+  `cluster.peerKey` equal to `auth.filesReadTokenSecret` or to the rqlite password, and reports an unknown mode
+  by its kind (`kindOfValue`); `readAuthConfig` reports `auth`, `username` and `enforce` by kind, never by value,
+  and `checkPeerAuth` puts the config path, not the value, in its payload. `auth.ts`
+  `cleartextCredentialsWarning` (credentials set, `storages.engines.rqlite.url` on `http:` to a host that is not
+  loopback), logged by `bin/master.js` and listed by `bin/check-config.js`. `writeAuthFile` / `removeAuthFile`
+  remove the `<file>.<pid>.tmp` siblings an interrupted write left; `bin/master.js` removes a leftover
+  credentials file on the `external: true` and PostgreSQL-platform paths (no rqlited spawned). Docs: the rollout
+  in the config reference is three passes (`signed-only` separate), the rqlite rollback is two passes, the
+  forwarded registration is described as it is signed (sender, client address, body, time; not bound to the
+  destination or the route), "replayable for 60 s against the same core", where the credentials file lives,
+  the effective-config route name.
+- Tests: rqlite engine `[RQAU1]`-`[RQAU9F]` (real one- and two-node runs `[RQAU4]`-`[RQAU7]`, the conformance
+  suite on an rqlited that requires credentials `[RQAU8]`), `[RQAU3C]`-`[RQAU3E]`, `[RQAUA]`,
+  `[RQAUB1]`-`[RQAUB5]`, `[RQAUC1]`-`[RQAUC6]`, `[RQAUD1]`; `[PRSG1]`-`[PRSG9]`, `[PRSGA]`-`[PRSGC]`,
+  `[PRAU1]`-`[PRAU8]`, `[SYPM8]`, `[PR2C1]`-`[PR2C8]` (one process plays both cores: the sender's captured call is
+  delivered to the real routes under core B's configuration; `[PR2C7]` the admin key on path variants under
+  `signed-only` and a signed call with a query string, `[PR2C8]` a non-ASCII account creation through the real
+  sender), `[CV-PK1]`-`[CV-PK6]`, `[CKPA1]`; `[BV41]`-`[BV43]`, `[PCSN1]`, `[INWZC]`. `bin/bootstrap.js`
+  `resolveContext` (the bundle's v4 fields from the issuing core's config) has no unit test: the script exports
+  nothing, and a test needs a CA directory and a running CLI.
+
 ### Delegation origin, email resend cooldown view
 
 - delegation: anchors and mirrors store `origin` (`constants.ORIGIN`, model `DelegationOrigin`), written by

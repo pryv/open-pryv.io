@@ -61,6 +61,7 @@ The wizard:
 - Auto-derives the user-data folder to `<pwd>/data` (sibling to the config). No prompt.
 - Pins `letsEncrypt.tlsDir: <pwd>/data/tls` so the ACME-issued cert lives on the same operator-mounted volume as the workers' `http.ssl.{certFile,keyFile}` paths — survives container restarts cleanly.
 - Generates random secrets (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`) — *back these up before discarding the container output, losing them locks you out of audit + cert decryption*. `pryv-config.yml` is written with mode 0600 and, when the wizard runs in the image, owned by uid 1000 (the server's `node` user, see **Container user**). Editing it on the host then needs root (or uid 1000).
+- Turns the cluster credentials on (see **Cluster security**), whether the other secrets are generated or typed: a generated `storages.engines.rqlite.auth.password` (the embedded rqlite platform database requires it on its HTTP API) and a generated `cluster.peerKey` with `cluster.peerAuth: signed-only` (calls between cores are signed, the admin key is never sent to another core). Back them up with the others; a core added later receives both in its bootstrap bundle.
 - For `dnsLess: false` (multi-core / subdomain-per-user), prints a host pre-flight block with the commands to free UDP/53 on the host (disable `systemd-resolved` on Ubuntu 24+ / Fedora / modern Debian).
 - Refuses to overwrite an existing `pryv-config.yml`: move the file aside to re-run. `--force` overwrites it and generates every secret anew: never on a live install.
 - Writes a sibling `run-pryv.sh` launcher that pins the image, self-locates via `cd "$(dirname "$0")" && pwd`, mounts config + data, publishes the right ports for the configuration you chose, restarts the container after a crash or a host reboot (`--restart unless-stopped`) and gives it 30 s to stop (`--stop-timeout 30`, see the stop note under **Minimal production config**):
@@ -949,7 +950,13 @@ dokku storage:mount open-pryv-io \
   /var/lib/dokku/data/storage/open-pryv-io/rqlite-data:/app/var-pryv/rqlite-data
 dokku storage:mount open-pryv-io \
   /var/lib/dokku/data/storage/open-pryv-io/config/override-config.yml:/app/config/override-config.yml
+
+# Deploy the published image (no build on the host)
+dokku git:from-image open-pryv-io pryvio/open-pryv.io:<version>
 ```
+
+To upgrade, run `dokku git:from-image` again with the new version tag: the same tag a second time is a no-op. Pin a
+version tag rather than the rolling `2.0.0-pre` pointer, so every host runs the same image.
 
 The image sets `NODE_ENV=production`; the override must point the data paths at `/app/data` with the snippet shown under "Docker (plain)" above.
 
@@ -1075,6 +1082,73 @@ route. A roll with `autoRunOnStart: false`: start the new code, run `node bin/mi
 is `true`, then switch traffic. With `autoRunOnStart: true`, `upToDate: false` means the boot-time run failed or was
 interrupted: check the master log.
 
+### Turning on the cluster credentials (existing platforms)
+
+Two settings close the remaining cluster trust gaps (see **Cluster security**): credentials on the rqlite HTTP API
+(`storages.engines.rqlite.auth`) and signed core-to-core calls (`cluster.peerKey`, `cluster.peerAuth`). Installs
+created by `bin/init.js` have both; on a platform created earlier nothing changes until you set them.
+
+**Single core:** set `storages.engines.rqlite.auth.password` to a long random value (`openssl rand -base64 32`),
+restart. Setting `cluster.peerKey` (another random value) and `cluster.peerAuth: signed-only` too costs nothing and
+is carried to a core added later. With `storages.engines.rqlite.external: true`, start your own `rqlited` with a
+matching `-auth` file: the core only sends the credentials.
+
+**Multi-core (rolling restarts, no interruption):**
+
+1. Upgrade every core to this release.
+2. On every core, set the same two secrets and keep rqlite enforcement off, then restart the cores one at a time:
+
+   ```yaml
+   storages:
+     engines:
+       rqlite:
+         auth:
+           password: <the same long random value on every core>
+           enforce: false
+   cluster:
+     peerKey: <another long random value, the same on every core>
+   ```
+
+3. Compare the `[platform-config-snapshot]` log line of each core: `storages.engines.rqlite.auth.fingerprint` and
+   `cluster.peerKey.fingerprint` must be equal everywhere (the snapshot hashes differ while the cores are restarted
+   one by one; that is the drift signal working).
+4. On every core, remove `enforce: false` and set `cluster.peerAuth: signed`, then restart the cores one at a time.
+   From here the admin key is no longer sent to another core.
+5. Recommended: on every core, set `cluster.peerAuth: signed-only`, then restart the cores one at a time. The admin
+   key is then refused on the core-to-core routes. Not in the same pass as step 4: a core already on `signed-only`
+   would refuse the admin key that a core not yet restarted still sends.
+6. Do not add a core between steps 2 and 5. A core added afterwards receives both secrets in its bootstrap bundle
+   (version 4), which must be issued and consumed with this release or a later one.
+
+Why several passes: a follower forwards a request, with its credentials, to the leader, which checks them; a core
+that sends signed calls needs every target to hold the key; a core that refuses the admin key needs every caller to
+sign. Every core therefore sends before any core requires. Skipping step 2 on a core makes it fail once another core
+requires the credentials: its platform reads and writes are refused (`rqlite refused the credentials`, HTTP 401, in
+its log; the API answers 500 on those calls), and its core-to-core calls get `404`. `node bin/check-config.js` warns
+on a multi-core node that enforces credentials, and on `enforce: false` left in place.
+
+**Rollback:** set `enforce: false` on every core (rolling); only then, if wanted, empty the password on every core
+(rolling, a separate pass: a core that sends no credentials while another still requires them gets its platform reads
+and writes refused). For the core-to-core calls, back the same steps: `signed` on every core (rolling), then
+`adminKey` (rolling). Nothing is stored in the database.
+**Changing the rqlite password:** `enforce: false` on every core (rolling), the new password on every core
+(rolling), then remove `enforce: false` (rolling). **Changing `cluster.peerKey`:** `cluster.peerAuth: signed` then
+`adminKey` on every core (rolling each), the new key on every core (rolling), then `signed` and `signed-only` again
+(rolling each).
+
+With credentials on, a `curl` to the rqlite HTTP port in this guide takes `-u pryv:<password>` (the `username`
+and `password` of `storages.engines.rqlite.auth`); only `/readyz` answers without them.
+
+**Where the password is on disk.** The embedded `rqlited` reads the credentials from `<dataDir>.auth.json` (mode
+0600), a sibling of `storages.engines.rqlite.dataDir` (default `var-pryv/rqlite-data.auth.json`), rewritten at each
+start. Its parent directory must be writable by the core: a deployment that mounts a volume exactly at the data
+directory, with a parent the core cannot write, fails at boot (`cannot write the rqlite credentials file`); mount the
+parent instead, as the layout of `bin/init.js` does (`<data>/rqlite-data`). That file sits on the data volume, so
+volume snapshots and copies hold the password: protect them as the configuration itself. The core removes it when
+it spawns no `rqlited` (`external: true`, PostgreSQL platform engine): an external `rqlited` reads its own `-auth`
+file, kept elsewhere. With `storages.engines.rqlite.url` on plain `http:` to a host that is not this machine, the
+credentials cross the network in clear on every platform call: the core and `bin/check-config.js` warn.
+
 ### Mail switches: from `services.email.enabled.*` to `services.email.send*`
 
 The per-mail switches that were sub-keys of `services.email.enabled` (`welcome`, `resetPassword`, `verifyEmail`, ...)
@@ -1162,7 +1236,7 @@ Re-running the setup script after removing `bin-ext/rqlited` also installs the p
 - **Verify every node** after its restart, each on its own copy (`level=none`, see "Platform DB integrity"): `PRAGMA integrity_check` returns `ok`, the same `keyValue` row count on every node, and `/status` reports the new version.
 - **Native installs:** `scripts/setup` never replaces an existing `bin-ext/rqlited` (it warns when the version differs from the pinned one). Replace the binary while the core is stopped, after the backup and the check above, and keep the old one next to it for a rollback. The release tarballs are at `https://github.com/rqlite/rqlite/releases/tag/v10.7.5` (Linux only; on macOS `scripts/setup` uses Homebrew's `rqlite`); `scripts/setup` checks the tarball's sha256 before installing it.
 - **Rollback:** stop the core, restore the archived data directory and the previous binary (writes made since the upgrade are lost; compare with a `/db/backup` taken from the upgraded node before stopping it), or start a fresh 9.x node and `/db/load` a backup taken from the upgraded node. In a cluster, once the leader is back on 9, wipe and rejoin every follower with the old binary: a follower holds log entries the restored leader never had, no snapshot crosses the two majors, and rqlite 9 never opens a converted directory.
-- **The HTTP port (default 4001) listens on loopback only**, on single-core and multi-core alike. It is unauthenticated (rqlite 10 also serves a web console there), and no peer needs it: cores replicate, forward writes and report cluster membership (`/nodes`) over the Raft port (4002, mutual TLS). Run admin tools (`curl`, `bin/bootstrap.js`, `bin/mail.js`) on the core whose rqlite they address. `storages.engines.rqlite.httpBindAddr` binds it to another address (e.g. `0.0.0.0`) when something off the host must reach it; the core logs a warning at every boot, and that port must then be firewalled to the hosts that need it. Keep 4001 closed in your firewall or security group in any case. A node with `core.ip` set and without `storages.engines.rqlite.tls` refuses to start, single-core included (with `core.ip` set its Raft port listens on all interfaces): on a multi-core platform run `node bin/bootstrap.js init-ca-holder` on the CA-holder core, see [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md); on a single-core dns-active node that set `core.ip` for its A record, remove `core.ip` and set `dns.publicIp` instead (the core's A record falls back to it). `bin/check-config.js` reports it as a problem (exit 1): run it on every core before restarting on a new version.
+- **The HTTP port (default 4001) listens on loopback only**, on single-core and multi-core alike. Without `storages.engines.rqlite.auth.password` it is unauthenticated (rqlite 10 also serves a web console there); with it, every request but `/readyz` needs the credentials (see "Turning on the cluster credentials"). No peer needs it: cores replicate, forward writes and report cluster membership (`/nodes`) over the Raft port (4002, mutual TLS). Run admin tools (`curl`, `bin/bootstrap.js`, `bin/mail.js`) on the core whose rqlite they address. `storages.engines.rqlite.httpBindAddr` binds it to another address (e.g. `0.0.0.0`) when something off the host must reach it; the core logs a warning at every boot, and that port must then be firewalled to the hosts that need it. Keep 4001 closed in your firewall or security group in any case. A node with `core.ip` set and without `storages.engines.rqlite.tls` refuses to start, single-core included (with `core.ip` set its Raft port listens on all interfaces): on a multi-core platform run `node bin/bootstrap.js init-ca-holder` on the CA-holder core, see [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md); on a single-core dns-active node that set `core.ip` for its A record, remove `core.ip` and set `dns.publicIp` instead (the core's A record falls back to it). `bin/check-config.js` reports it as a problem (exit 1): run it on every core before restarting on a new version.
 
 ## First-boot DNS chain (dns-active mode)
 
@@ -1246,11 +1320,13 @@ The first-boot bootstrap (above) also writes through `bin/dns-records.js`-equiva
 When you go multi-core, the Raft channel between cores carries replicated PlatformDB writes (registrations, DNS records, core-info). It must be authenticated. Open Pryv.io ships with a self-managed cluster CA model and bootstrap CLI that automates the setup — see [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md) for the operator walkthrough. The security guarantees:
 
 - **mTLS on Raft.** With `storages.engines.rqlite.tls.{caFile,certFile,keyFile,verifyClient}` set, both ends of every Raft connection verify the peer's cert against the cluster CA. Unauthenticated TCP on port 4002 is rejected.
+- **Credentials on the rqlite HTTP API.** With `storages.engines.rqlite.auth.password` set (the same on every core), the core sends HTTP basic credentials on every call to its platform database and starts the embedded `rqlited` with an authentication file (`-auth`, written 0600 next to the data directory at each start, and `-join-as`): a request without the credentials gets `401`, `/readyz` stays open, and a node without them cannot join. This stops other local users and requests a server-side bug could aim at the loopback port. The credentials travel in clear on that port (no TLS on the HTTP API): keep it on loopback (a plain `http:` `storages.engines.rqlite.url` to another host is warned at boot and by `bin/check-config.js`). The file is on the data volume: its copies hold the password (see "Where the password is on disk"). Installs created by `bin/init.js` have it; existing platforms turn it on as described in "Turning on the cluster credentials".
+- **Signed core-to-core calls.** The calls one core makes to another (`POST /system/delegation/invite`, `POST /system/delegation/create-account`, `POST /system/ext-id/holds`, and the forwarded registration) authenticate with the admin key by default. With `cluster.peerKey` set (the same random key on every core, distinct from the admin key, `auth.filesReadTokenSecret` and the rqlite password: the boot refuses an equal one) and `cluster.peerAuth: signed`, the calls to the three routes carry instead a signature (`Authorization: CorePeer v1;...`, HMAC-SHA256) bound to the destination host, the route, the body and the time: the key itself never travels, so a wrong or planted core URL receives one signature useless against any real core. There is no nonce: a captured call is replayable for 60 s against the same core (the invite is idempotent, the account creation conflicts on the name, the holder check is a read). The receiver checks the destination against its own configured URLs, never the `Host` header (`dnsLess.publicUrl` counts on a single core only), refuses a call with a query string, and admits the call on those routes only. The forwarded registration is signed with the same key over the sender, the client address, the body and the time; it is not bound to the destination or the route (a forward that reached a wrong core URL can be replayed to a real core for 60 s; its body had already reached that host). With `cluster.peerAuth: signed-only` the admin key is refused there. A refused signed call is never retried with the admin key. Installs created by `bin/init.js` use `signed-only`.
 - **CA-holder model.** The cluster CA's private key (`/etc/pryv/ca/ca.key`, mode 0600) lives on **exactly one** host — the core that runs `bin/bootstrap.js new-core`. Only this host can issue node certs. Back up `/etc/pryv/ca/` off-host: losing the key means you cannot add or rotate cores without standing up a new cluster.
 - **Sealed bundles.** The CLI emits a passphrase-encrypted file (AES-256-GCM, scrypt KDF) carrying identity + platform secrets + node cert/key + CA cert + a one-time join token. The new core consumes it via `bin/master.js --bootstrap <file> --bootstrap-passphrase-file <pass>`.
 - **One-shot join tokens.** Each bundle contains a token that verifies exactly once at the issuing core's `/system/admin/cores/ack` endpoint and is then burned. Default TTL 24h. Replays return HTTP 401. The token is bound to the fingerprint of the node certificate issued with it. The ack endpoint deliberately bypasses admin-key auth — the new core authenticates via the token, not the admin key. The joining core keeps the bundle's files in a staging directory until the ack is accepted; a refused or failed ack leaves no secret and no node key on disk.
-- **A bundle is a credential.** A bundle plus its passphrase is equivalent to the platform admin key (with `filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`) plus a cluster node identity valid for a year. The join token only gates the ack, which marks the new core available; revoking the token (`bin/bootstrap.js revoke-token`) does not invalidate anything the bundle carries, and rqlite has no certificate revocation.
-- **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (TOTP secrets are encrypted with a key derived from it when `services.mfa.methods.totp.secretsKey` is unset: enrolled users fall back to recovery codes), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey` and `platform.piiHmacKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
+- **A bundle is a credential.** A bundle plus its passphrase is equivalent to the platform admin key (with `filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, and when set the rqlite HTTP API password and `cluster.peerKey`) plus a cluster node identity valid for a year. The join token only gates the ack, which marks the new core available; revoking the token (`bin/bootstrap.js revoke-token`) does not invalidate anything the bundle carries, and rqlite has no certificate revocation.
+- **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (TOTP secrets are encrypted with a key derived from it when `services.mfa.methods.totp.secretsKey` is unset: enrolled users fall back to recovery codes), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth.password` and `cluster.peerKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
 
 Single-core deployments do not need any of this — `tls: null` (the default) leaves the Raft setup at plain loopback TCP, which is fine for a single host. A node with `core.ip` set (multi-core) and `tls: null` refuses to start.
 

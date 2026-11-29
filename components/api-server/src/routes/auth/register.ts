@@ -15,6 +15,7 @@ const errors = require('errors').factory;
 const { setMinimalMethodContext, setMethodId } = require('middleware');
 const { getConfigSync } = require('@pryv/boiler');
 const { REGISTRATION_FORWARD_HEADER, verifyRegistrationForward } = require('business/src/auth/registrationForward.ts');
+const { registrationForwardVerifyKeys } = require('business/src/auth/peerSignature.ts');
 const { countEmailLookup } = require('../reg/emailLookupBudget.ts');
 const { parseAdminAuthorization } = require('middleware/src/adminAuth.ts');
 
@@ -41,7 +42,14 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     // also vouches for the client address the landing core saw.
     const forwardHeader = req.headers[REGISTRATION_FORWARD_HEADER];
     if (forwardHeader != null) {
-      const forward = verifyRegistrationForward(forwardHeader, getConfigSync().get('auth:adminAccessKey'), JSON.stringify(req.body ?? {}));
+      // Signed with cluster.peerKey when set, or with the admin key unless
+      // cluster.peerAuth is signed-only.
+      const forwardBody = JSON.stringify(req.body ?? {});
+      let forward = null;
+      for (const key of registrationForwardVerifyKeys(getConfigSync())) {
+        forward = verifyRegistrationForward(forwardHeader, key, forwardBody);
+        if (forward != null) break;
+      }
       if (forward == null) return next(errors.forbidden('Invalid registration forward.'));
       const context = req.context as { registrationForwardedFrom?: string; registrationForwardClient?: string; source?: { ip?: string } };
       context.registrationForwardedFrom = forward.from;
