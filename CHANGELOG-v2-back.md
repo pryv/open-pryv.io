@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Docker entrypoint: data-ownership mode
+
+- `scripts/docker-entrypoint.sh` reads `PRYV_DATA_OWNERSHIP` (`walk` default, `root-only`, `off`; an unknown
+  value logs a line and falls back to `walk`). Checked in a container with a stubbed `setpriv`: default walk of a
+  root-written volume and of one deep root-owned file, `root-only` over a node-owned root (deep file left) and
+  over a root-written volume (walked), `off`, and an unknown value.
+
 ### Bootstrap: join-bundle secrets selection is unit-tested
 
 - `bin/bootstrap.js new-core`: the config reading that picks the secrets of a join bundle (`resolveContext`,
