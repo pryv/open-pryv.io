@@ -129,8 +129,9 @@ storages:
       url: http://localhost:4001
       raftPort: 4002                  # Raft consensus port (common across all cores)
       httpBindAddr: null              # null = the spawned rqlited's HTTP API (port of `url`) listens on
-                                      # loopback only, in single- and multi-core mode: it is unauthenticated,
-                                      # and cores replicate and forward writes over the Raft port.
+                                      # loopback only, in single- and multi-core mode: it is plaintext and,
+                                      # without `auth` below, unauthenticated; cores replicate and forward
+                                      # writes over the Raft port.
                                       # An address (e.g. 0.0.0.0) exposes it there; a boot warning says so.
                                       # With one specific non-loopback address, point `url` at it as well.
       dataDir: var-pryv/rqlite-data   # rqlite data directory (relative to service-core root)
@@ -153,6 +154,25 @@ storages:
                                       # A path (relative to service-core root) = rqlited appends its output
                                       # there instead (rotate with copytruncate). Never piped through the
                                       # master: rqlited must keep logging while it closes, after the master.
+      # Credentials on the HTTP API. With a password, the core sends HTTP basic credentials on every
+      # call to its platform database, and the rqlited it spawns requires them (`/readyz` stays open).
+      # A follower forwards a request, with its credentials, to the leader: the password must be the
+      # same on every core, and every core must send it before any core requires it.
+      # The spawned rqlited reads it from `<dataDir>.auth.json` (0600), a sibling of dataDir
+      # written at each start: the parent directory of dataDir must be writable by the core,
+      # and copies of that volume hold the password. A plain http `url` to another host sends
+      # the credentials in clear: a boot warning says so.
+      auth:
+        password: ''                  # SECRET, the same on every core, 32+ random characters
+                                      # (openssl rand -base64 32). '' = off: no credentials sent,
+                                      # rqlited started without them.
+        username: pryv                # the one user of the credentials file rqlited reads
+        enforce: true                 # true = the spawned rqlited requires the credentials.
+                                      # false = this core sends them, its rqlited does not require them:
+                                      # the first step on a multi-core platform (set the password with
+                                      # enforce: false on every core, restart them one at a time, then
+                                      # remove enforce: false everywhere). Not read with `external: true`
+                                      # (that rqlited is started with its own -auth file).
       # tls: null = plain TCP for Raft, single-core only (Raft on loopback).
       # A multi-core node (core.ip set) refuses to start without it: set all of
       # caFile / certFile / keyFile to PEM files on disk for mutually-authenticated
@@ -1223,9 +1243,32 @@ cluster:
   # Clock synchronization itself (chronyd / ntpd) stays the host's job.
   clockSkewSeconds: 30
   # Core URLs (`core.url`, the URL a core advertises to its peers) receive the
-  # admin key on core-to-core calls, so they must be https origins. true also
-  # accepts http: for local development and test clusters only.
+  # core-to-core credential (see peerKey below), so they must be https origins.
+  # true also accepts http: for local development and test clusters only.
   allowInsecurePeerUrl: false
+  # SECRET, PLATFORM-WIDE: the core-to-core key, the same on every core (32+
+  # random characters, e.g. `openssl rand -base64 32`), distinct from
+  # auth.adminAccessKey, auth.filesReadTokenSecret and the rqlite password.
+  # '' = off. Set: this core accepts the core-to-core calls of other cores
+  # signed with it (delegation invite and account creation, external-id holder
+  # check), and the registration forwards signed with it. The key itself never
+  # travels: a call carries a signature bound to the destination, the route,
+  # the body and the time (replayable for 60 s against the same core); a
+  # forwarded registration is signed with the same key over the sender, the
+  # client address, the body and the time (not bound to the destination).
+  peerKey: ''
+  # What this core SENDS to other cores, and whether it still accepts the admin
+  # key from them on the core-to-core routes:
+  #   adminKey     sends the admin key, as earlier releases do (default)
+  #   signed       sends signed calls (needs peerKey); still accepts the admin key
+  #   signed-only  sends signed calls (needs peerKey); refuses the admin key on
+  #                the core-to-core routes
+  # Multi-core rollout: set peerKey on every core (rolling restart), then
+  # peerAuth: signed on every core (rolling restart), then, in a separate pass,
+  # signed-only (a core on signed-only refuses the admin key that a core not
+  # yet restarted still sends). Calls are never retried with the admin key when
+  # the target refuses a signed one.
+  peerAuth: adminKey
   # Multi-core routing cache, per process: which core hosts a username, for the
   # wrong-core check of every /{username}/* request and the embedded DNS. A found
   # mapping is kept positiveTtlMs, no mapping negativeTtlMs, so requests for

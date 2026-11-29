@@ -212,3 +212,35 @@ describe('[MPKV] bin/migrate-platform.js: every platform row family', function (
     assert.strictEqual(await pg.getPlatformKv('oauth-client/x-' + suffix), '"already there"');
   });
 });
+
+// The rqlite side of the tool, on a private rqlited that requires HTTP API
+// credentials: it reads them from storages.engines.rqlite.auth. No PostgreSQL.
+describe('[RQAUD] bin/migrate-platform.js with rqlite HTTP API credentials', function () {
+  this.timeout(60000);
+  const { buildPlatformDB } = require(path.resolve(__dirname, '../../bin/migrate-platform.js'));
+  const { RqliteAuthError } = require('../engines/rqlite/src/DBrqlite.ts');
+  const auth = { username: 'pryv', password: 'migrate-password-0123456789abcdef', enforce: true };
+  let privateRqlite;
+
+  before(async function () {
+    privateRqlite = await startPrivateRqlite(this, '[RQAUD] bin/migrate-platform.js with credentials', { auth });
+  });
+
+  after(async function () {
+    if (privateRqlite != null) await privateRqlite.stop();
+  });
+
+  function configWith (rqlite) {
+    const values = { storages: { engines: { rqlite } } };
+    return { get: (key) => key.split(':').reduce((node, seg) => (node == null ? undefined : node[seg]), values) };
+  }
+
+  it('[RQAUD1] opens the rqlite store with the configured credentials, and is refused without them', async () => {
+    const db = await buildPlatformDB('rqlite', configWith({ url: privateRqlite.url, auth: { password: auth.password } }));
+    await db.setPlatformKv('rqaud/k', 'v');
+    assert.strictEqual(await db.getPlatformKv('rqaud/k'), 'v');
+    await assert.rejects(buildPlatformDB('rqlite', configWith({ url: privateRqlite.url })), RqliteAuthError);
+    await assert.rejects(buildPlatformDB('rqlite', configWith({ url: privateRqlite.url, auth: { password: 'another-password-0123456789' } })),
+      RqliteAuthError);
+  });
+});

@@ -23,6 +23,7 @@ const { isMailKindSwitchedOn } = require('business/src/emails/mailCapability.ts'
 const { User } = require('business/src/users/index.ts');
 const { getLogger, getConfigSync } = require('@pryv/boiler');
 const { REGISTRATION_FORWARD_HEADER, signRegistrationForward } = require('business/src/auth/registrationForward.ts');
+const { registrationForwardSigningKey } = require('business/src/auth/peerSignature.ts');
 const { peerUrlProblem, peerFetchOptions, insecurePeerUrlAllowed } = require('platform/src/coreIdentity.ts');
 const { ApiEndpoint } = require('utils');
 
@@ -189,8 +190,9 @@ class Registration {
       // landing core saw and creates the account itself.
       const forwardedBody = JSON.stringify(params);
       const client = String((context.source as { ip?: string } | undefined)?.ip ?? '');
-      const key = config.get('auth:adminAccessKey');
-      if (typeof key !== 'string' || key.length === 0) throw new Error('Cross-core registration forward refused: auth.adminAccessKey is not set');
+      // cluster.peerKey when this core sends signed core-to-core calls, else the admin key.
+      const key = registrationForwardSigningKey(config);
+      if (key == null) throw new Error('Cross-core registration forward refused: no core-to-core key is set (auth.adminAccessKey, or cluster.peerKey with cluster.peerAuth: signed)');
       const forward = signRegistrationForward(key, this.platform.coreId, client, forwardedBody);
       // 30 s timeout: a hung target must not wedge the landing worker (leaves
       // headroom for password-hashing cost on the target); redirects refused.
@@ -215,7 +217,7 @@ class Registration {
         // A refusal of the registration (a 4xx carrying an API error id)
         // reaches the client as the target answered it: its body is already
         // the public error data. A 401/403 is the target refusing the forward
-        // itself (cores not sharing the admin key), a 4xx with no API error
+        // itself (cores not sharing the forward key), a 4xx with no API error
         // id is not the target answering (e.g. a proxy's HTML 404 for a wrong
         // core URL), and a 5xx is the target's own fault: none is the
         // client's, and none is relayed. Always an APIError: a plain Error

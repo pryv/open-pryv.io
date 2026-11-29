@@ -43,8 +43,10 @@ function freePort () {
 /**
  * Call from a `before` hook with its mocha context. Answers the URL of the
  * private rqlited and a `stop()` to call from the matching `after` hook.
+ * `options.auth`: credentials on its HTTP API (`{ username, password,
+ * enforce }`, as `readAuthConfig` gives them), answered back as `auth`.
  */
-export async function startPrivateRqlite (ctx, suite) {
+export async function startPrivateRqlite (ctx, suite, { auth = null } = {}) {
   requireRqlited(RQLITE_BIN, ctx, suite);
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rqlite-private-'));
   const httpPort = await freePort();
@@ -59,13 +61,17 @@ export async function startPrivateRqlite (ctx, suite) {
     dnsDomain: null,
     coreIp: null,
     logFile: path.join(dataDir, 'rqlited.log'),
+    auth,
     log: quiet
   });
   return {
     url: 'http://127.0.0.1:' + httpPort,
+    auth,
     async stop () {
       await rqliteProcess.stop(quiet);
       fs.rmSync(dataDir, { recursive: true, force: true });
+      // The credentials file sits next to the data directory.
+      fs.rmSync(dataDir + '.auth.json', { force: true });
     }
   };
 }

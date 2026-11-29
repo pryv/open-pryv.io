@@ -87,6 +87,14 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     rule: ruleOf,
     config,
     store: () => require('storages').platformDB,
+    // The URL the platform maps this core to: a destination a signed
+    // core-to-core call may name (besides core.url and dnsLess.publicUrl).
+    peerHosts: () => {
+      const { platform } = require('platform');
+      const { hostOfUrl } = require('business/src/auth/peerSignature.ts');
+      const host = hostOfUrl(platform.coreIdToUrl(platform.coreId));
+      return host == null ? [] : [host];
+    },
     onRefused: (req: PryvRequest, reason: string) => {
       // No headers nor body in the log: a near-miss admin key or a client's
       // own token sent here by mistake would land in it.
@@ -690,8 +698,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     }
   });
   // --------------------- account delegation (cross-core invite) ----------------- //
-  // B's core delivers (or cancels) a delegation invite to A's core. Admin-key
-  // gated by the /system/* guard above. Writes the A-side mirror through the
+  // B's core delivers (or cancels) a delegation invite to A's core. Gated by
+  // the core-to-core credential (/system/* guard above). Writes the A-side mirror through the
   // plugin's data-access layer (never the guarded routes). Idempotent per relId.
   expressApp.post(Paths.System + '/delegation/invite', contentType.json, setMethodId('system.delegation.invite'), adminRoute(), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
@@ -725,8 +733,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   });
   // --------------------- account delegation (cross-core create) ----------------- //
   // A's core → the target core: create a brand-new controlled account, active at
-  // birth (optional email, optional password → random hash). Admin-key gated by
-  // the /system/* guard above. Claims the username platform-wide + creates the
+  // birth (optional email, optional password → random hash). Gated by the
+  // core-to-core credential (/system/* guard above). Claims the username platform-wide + creates the
   // user through the repository path, then writes the active anchor + mints the
   // control access; any failure after the claim rolls the whole account back.
   expressApp.post(Paths.System + '/delegation/create-account', contentType.json, setMethodId('system.delegation.createAccount'), adminRoute(), async (req: PryvRequest, res: Response, next: NextFunction) => {

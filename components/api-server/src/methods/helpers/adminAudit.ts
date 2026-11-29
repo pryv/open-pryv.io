@@ -133,8 +133,10 @@ function attribution (kind: 'subject' | 'personal' | 'public', context: AdminAud
     record.userId = context.adminPersonal.userId;
   }
   if (kind !== 'public' && subject != null) {
-    accessId = subject.kind === 'key' ? 'admin' : subject.kind === 'session' ? 'admin-session' : 'setup-session';
+    accessId = subject.kind === 'key' ? 'admin' : subject.kind === 'session' ? 'admin-session' : subject.kind === 'peer' ? 'core-peer' : 'setup-session';
     record.via = subject.kind === 'key' ? 'admin-key' : subject.kind;
+    // A signed core-to-core call: the core it names (informative, the key is shared).
+    if (subject.peerFrom != null) record.from = subject.peerFrom;
     if (subject.userId != null) record.userId = subject.userId;
     if (subject.sessionId != null) record.sessionId = subject.sessionId.slice(0, SESSION_ID_LENGTH);
     const grant = grantGiving(subject, methodId == null ? undefined : permissionOfMethod.get(methodId));
@@ -381,6 +383,7 @@ export function digestOf (text: string): { length: number; sha256: string } {
 /** The id an act is attributed to in the rows it writes. */
 export function actorOf (subject: AdminSubject | undefined): string {
   if (subject?.kind === 'session' && subject.userId != null) return subject.userId;
+  if (subject?.kind === 'peer') return 'core-peer';
   return subject?.kind === 'setup' ? 'setup' : 'admin-key';
 }
 

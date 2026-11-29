@@ -16,6 +16,7 @@ import type {
 } from '../../../interfaces/platformStorage/PlatformDB.ts';
 import { anyCaseLikePattern, TRIMMED_CHARS } from '../../../interfaces/platformStorage/anyCase.ts';
 import { parseUserRowEntry } from '../../../interfaces/platformStorage/userRowKey.ts';
+import { authRefusedMessage, basicAuthHeader } from './auth.ts';
 
 // All queries here hit the `keyValue` table (key TEXT, value TEXT).
 type Row = Record<string, string>;
@@ -47,6 +48,18 @@ class RqliteNoAnswerError extends Error {
 }
 
 /**
+ * rqlite refused the request for its credentials (HTTP 401, from the node
+ * itself or forwarded from the leader): a configuration problem of this core
+ * or of the platform, never sent again.
+ */
+class RqliteAuthError extends Error {
+  constructor (message: string) {
+    super(message);
+    this.name = 'RqliteAuthError';
+  }
+}
+
+/**
  * PlatformDB implementation backed by rqlite (distributed SQLite via Raft).
  * Same SQL as the local SQLite backend (DBsqlite.js) but accessed over HTTP.
  * Single-node: use SQLite engine. Multi-core: use this engine with rqlite sidecar.
@@ -66,10 +79,17 @@ class DBrqlite {
    * one attempt only, until a read is answered again (a long outage fails fast).
    */
   #readsFailFast: boolean = false;
+  /** `Authorization` header sent on every request, null when no credentials are configured. */
+  #authHeader: string | null = null;
 
-  constructor (url?: string, options?: { readWaitMs?: number }) {
+  /**
+   * @param [options.auth] credentials on the HTTP API (`readAuthConfig` of
+   *   `storages.engines.rqlite.auth`); null or absent: none sent.
+   */
+  constructor (url?: string, options?: { readWaitMs?: number, auth?: { username: string, password: string } | null }) {
     this.url = url || 'http://localhost:4001';
     this.closed = false;
+    if (options?.auth != null) this.#authHeader = basicAuthHeader(options.auth);
     if (options?.readWaitMs != null) {
       const readWaitMs = options.readWaitMs;
       if (typeof readWaitMs !== 'number' || !Number.isFinite(readWaitMs) || readWaitMs < 0) {
@@ -98,6 +118,17 @@ class DBrqlite {
 
   // --- Low-level HTTP methods --- //
 
+  #headers (): Record<string, string> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.#authHeader != null) headers.Authorization = this.#authHeader;
+    return headers;
+  }
+
+  /** A 401: rqlite refused this core's credentials (or their absence). */
+  #authError (): RqliteAuthError {
+    return new RqliteAuthError(authRefusedMessage(this.#authHeader != null));
+  }
+
   /**
    * Execute a write statement (INSERT, UPDATE, DELETE, CREATE).
    * A follower that cannot reach its leader answers 200 with an error and no
@@ -109,10 +140,11 @@ class DBrqlite {
     const body = params ? [[sql, ...params]] : [[sql]];
     const res = await fetch(this.url + '/db/execute?timings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: this.#headers(),
       body: JSON.stringify(body)
     });
     if (!res.ok) {
+      if (res.status === 401) throw this.#authError();
       const message = `rqlite execute failed (${res.status}): ${await res.text()}`;
       throw res.status === 503 ? new RqliteNoAnswerError(message) : new Error(message);
     }
@@ -176,7 +208,7 @@ class DBrqlite {
     try {
       res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.#headers(),
         body: JSON.stringify(body)
       });
     } catch (err) {
@@ -186,6 +218,8 @@ class DBrqlite {
       throw noAnswer(`connection failed (${cause?.code ?? (err as Error).message})`);
     }
     if (!res.ok) {
+      // Not a "no answer": a read sent again gets the same refusal.
+      if (res.status === 401) throw this.#authError();
       const text = await res.text();
       if (res.status === 503) throw noAnswer(`HTTP 503: ${text}`);
       throw new Error(`rqlite query failed (${res.status}): ${text}`);
@@ -986,4 +1020,4 @@ function getAccessStateKey (key: string) {
   return 'access-state/' + key;
 }
 
-export { DBrqlite, RqliteNoAnswerError };
+export { DBrqlite, RqliteNoAnswerError, RqliteAuthError };

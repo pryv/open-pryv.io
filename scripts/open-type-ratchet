@@ -43,7 +43,8 @@ cd "$(dirname "$0")/.."
 # 223->222: the login route no longer reads the login result's token, so its
 # open result type is gone.
 # 222->221: measured 221 on master; lowered to lock it in.
-MAX=221
+# 221->214: measured 214 (open signatures removed elsewhere); lowered to lock it in.
+MAX=214
 
 COUNT=$(grep -rE --include='*.ts' \
   --exclude-dir=node_modules --exclude-dir=test --exclude-dir=test-helpers \

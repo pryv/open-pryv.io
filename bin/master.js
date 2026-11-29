@@ -150,12 +150,33 @@ if (cluster.isPrimary) {
     // With `storages.platform.engine: postgresql` (single-core diskless shape)
     // no rqlited runs at all — platform data lives in PostgreSQL.
     const platformEngine = config.get('storages:platform:engine') || 'rqlite';
+    const rqliteConfig = config.get('storages:engines:rqlite') || {};
+    const rqliteAuthModule = require('../storages/engines/rqlite/src/auth.ts');
+    // The credentials file the spawned rqlited reads is written by
+    // rqliteProcess.start() only; when this core spawns none (external rqlited,
+    // PostgreSQL platform engine), a file left by an earlier configuration
+    // would keep the password on disk for nothing: removed.
+    const removeLeftoverRqliteAuthFile = () => {
+      const dataDir = rqliteConfig.dataDir || 'var-pryv/rqlite-data';
+      const absDataDir = path.isAbsolute(dataDir) ? dataDir : path.resolve(process.cwd(), dataDir);
+      const authFile = rqliteAuthModule.authFilePath(absDataDir);
+      if (rqliteAuthModule.removeAuthFile(authFile)) log(`Removed the rqlite credentials file ${authFile}: this core spawns no rqlited`);
+    };
     if (platformEngine === 'rqlite') {
-      const rqliteConfig = config.get('storages:engines:rqlite') || {};
       const httpPort = new URL(rqliteConfig.url || 'http://localhost:4001').port || 4001;
+      // Credentials on the HTTP API (storages.engines.rqlite.auth): sent on
+      // every call when a password is set; required by the spawned rqlited
+      // unless auth.enforce is false. An external rqlited gets them sent only.
+      const { readAuthConfig, basicAuthHeader, cleartextCredentialsWarning } = rqliteAuthModule;
+      const rqliteAuth = readAuthConfig(rqliteConfig.auth);
+      const cleartext = cleartextCredentialsWarning(rqliteConfig.url || 'http://localhost:4001', rqliteAuth);
+      if (cleartext != null) warn(cleartext);
       if (rqliteConfig.external) {
-        log(`Connecting to external rqlited at ${rqliteConfig.url || 'http://localhost:4001'}`);
-        await rqliteProcess.waitForExternal(rqliteConfig.url || 'http://localhost:4001', rqliteConfig.readyTimeoutMs, log, warn);
+        removeLeftoverRqliteAuthFile();
+        log(`Connecting to external rqlited at ${rqliteConfig.url || 'http://localhost:4001'}` +
+          (rqliteAuth != null ? ' (sending HTTP API credentials)' : ''));
+        await rqliteProcess.waitForExternal(rqliteConfig.url || 'http://localhost:4001', rqliteConfig.readyTimeoutMs, log, warn,
+          rqliteAuth != null ? basicAuthHeader(rqliteAuth) : null);
       } else {
         await rqliteProcess.start({
           coreId: config.get('core:id') || 'single',
@@ -180,6 +201,7 @@ if (cluster.isPrimary) {
           // The HTTP API listens on loopback unless explicitly bound elsewhere.
           httpBindAddr: rqliteConfig.httpBindAddr || null,
           tls: rqliteConfig.tls || null,
+          auth: rqliteAuth,
           // How long to wait for rqlited's HTTP API at boot. Nodes with a
           // large platform dataset or slow disks can need more than the
           // default; the boot fails (and the supervisor restarts the
@@ -194,6 +216,7 @@ if (cluster.isPrimary) {
       }
     } else {
       log(`Platform engine '${platformEngine}' — not starting rqlited`);
+      removeLeftoverRqliteAuthFile();
     }
 
     // Initialise the storages barrel once, unconditionally. Every

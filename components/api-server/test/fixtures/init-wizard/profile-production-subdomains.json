@@ -84,6 +84,8 @@
       "apiWorkers": 2,
       "hfsWorkers": 1,
       "previewsWorker": true,
+      "peerKey": "<secret>",
+      "peerAuth": "signed-only",
       "ca": {
         "path": "<DIR>/data/cluster/ca"
       },
@@ -118,6 +120,9 @@
           "url": "http://localhost:4001",
           "raftPort": 4002,
           "dataDir": "<DIR>/data/rqlite-data",
+          "auth": {
+            "password": "<secret>"
+          },
           "tls": {
             "caFile": "<DIR>/data/cluster/tls/ca.crt",
             "certFile": "<DIR>/data/cluster/tls/node.crt",

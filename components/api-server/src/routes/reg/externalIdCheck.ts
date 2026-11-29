@@ -20,7 +20,8 @@
  *    non-holder could name the holder and post a token of their own account.
  * 2. **Holder:** the username's home core says whether that account holds the
  *    id: in-process when the account is local, else through the home core's
- *    admin-key `POST /system/ext-id/holds`, which answers a boolean only.
+ *    core-to-core `POST /system/ext-id/holds` (a signed call or the admin
+ *    key, see business/src/auth/peerSignature.ts), which answers a boolean only.
  *
  * A check that cannot be performed is never a pass (503). Only a "not the
  * holder" answer counts in the per-address budget: a bad token is not a probe
@@ -28,6 +29,7 @@
  */
 
 import { peerUrlProblem, insecurePeerUrlAllowed, peerFetchOptions } from 'platform/src/coreIdentity.ts';
+import { peerCallAuthorization, peerRefusalHint } from 'business/src/auth/peerSignature.ts';
 import { getExternalIdsService } from 'business/src/external-ids/service.ts';
 import { loadAccessForUser, REMOTE_TIMEOUT_MS, type AppLike, type AccessLoaderDeps, type UnavailableReason } from './accessLoader.ts';
 import { extIdLookupBudget } from './extIdLookupBudget.ts';
@@ -95,24 +97,27 @@ async function askHomeCore (
   config: ConfigLike, coreUrl: string, username: string,
   externalId: { namespace: string; blindedValue: string }, fetchFn: typeof globalThis.fetch
 ): Promise<{ holds: boolean } | { failure: string }> {
-  // The target receives the admin key: check it is a core URL first.
+  // The target receives the core-to-core credential: check it is a core URL first.
   const problem = peerUrlProblem(coreUrl, { allowInsecure: insecurePeerUrlAllowed(config) });
   if (problem != null) return { failure: 'refusing the core-to-core call: ' + problem };
-  const adminKey = config.get('auth:adminAccessKey');
-  if (typeof adminKey !== 'string' || adminKey.length === 0) return { failure: 'auth.adminAccessKey is not set' };
+  const base = coreUrl.replace(/\/$/, '');
+  const path = '/system/ext-id/holds';
+  const body = JSON.stringify({ username, namespace: externalId.namespace, blindedValue: externalId.blindedValue });
+  const credential = peerCallAuthorization(config, { url: base, method: 'POST', path, body });
+  if ('failure' in credential) return { failure: credential.failure };
   let response;
   try {
-    response = await fetchFn(coreUrl.replace(/\/$/, '') + '/system/ext-id/holds', peerFetchOptions({
+    response = await fetchFn(base + path, peerFetchOptions({
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: adminKey, accept: 'application/json' },
-      body: JSON.stringify({ username, namespace: externalId.namespace, blindedValue: externalId.blindedValue })
+      headers: { 'content-type': 'application/json', authorization: credential.authorization, accept: 'application/json' },
+      body
     }, REMOTE_TIMEOUT_MS));
   } catch (err: unknown) {
     return { failure: (err as Error)?.message ?? String(err) };
   }
   // A 404 means the account is not on that core: a misrouted call, never a
-  // refusal of a legitimate holder.
-  if (!response.ok) return { failure: 'the home core answered ' + response.status };
+  // refusal of a legitimate holder (or, with signed calls, a refused one).
+  if (!response.ok) return { failure: 'the home core answered ' + response.status + peerRefusalHint(config, response.status) };
   try {
     const body = await response.json() as { holds?: unknown };
     if (typeof body?.holds !== 'boolean') return { failure: 'the home core answered without a holds boolean' };
