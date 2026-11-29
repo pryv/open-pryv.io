@@ -1133,4 +1133,45 @@ describe('[SHS] shared secrets', function () {
       assert.strictEqual(ok.status, 200, 'the owner\'s secret must survive the attempt');
     });
   });
+
+  describe('[SSXS] expired items nobody retrieved are scrubbed by the background pass', function () {
+    const { scrubExpiredSharedSecrets } = require('../src/methods/helpers/sharedSecretsExpiry.ts');
+
+    it('[SSXS1] one pass scrubs an expired unread item, leaves a live one; a retrieval after it answers as expired', async function () {
+      const expired = await createOk(personalToken, validBody({ ttl: 1, secret: { apiEndpoint: 'https://ssxs-tok@user.pryv.me/' } }));
+      const live = await createOk(personalToken, validBody({ ttl: 600 }));
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+
+      const r = await scrubExpiredSharedSecrets({ userIds: [user.attrs.id] });
+      // Earlier tests of this suite may have left expired items of their own.
+      assert.ok(r.scrubbed >= 1, JSON.stringify(r));
+      assert.strictEqual(r.failed, 0, JSON.stringify(r));
+
+      const stored = await coreRequest.get(eventsPath + '/' + expired.id).set('Authorization', personalToken);
+      assert.strictEqual(stored.status, 200, JSON.stringify(stored.body));
+      const c = stored.body.event.content;
+      assert.strictEqual(c.secret, undefined, 'the payload is gone at rest');
+      assert.strictEqual(c.status, 'discarded');
+      assert.strictEqual(c.statusHistory.at(-1).info, 'expired');
+      assert.strictEqual(JSON.stringify(stored.body.event).includes('ssxs-tok'), false);
+      assert.strictEqual(stored.body.event.trashed, true);
+
+      const res = await retrieve(expired.key);
+      assert.strictEqual(res.status, 403, JSON.stringify(res.body));
+      assert.strictEqual(res.body?.secret, undefined);
+      assert.strictEqual(res.body?.error?.data?.id, 'shared-secret-unavailable');
+      const status = await coreRequest.post(secretsPath + '/status').set('Authorization', personalToken).send({ key: expired.key });
+      assert.strictEqual(status.status, 200, JSON.stringify(status.body));
+      assert.strictEqual(status.body.sharedSecret.expired, true);
+
+      const ok = await retrieve(live.key);
+      assert.strictEqual(ok.status, 200, 'the live item is untouched: ' + JSON.stringify(ok.body));
+    });
+
+    it('[SSXS2] an account that never created a shared secret is read without error', async function () {
+      const fresh = await fixtures.user(cuid());
+      const r = await scrubExpiredSharedSecrets({ userIds: [fresh.attrs.id] });
+      assert.deepStrictEqual(r, { accounts: 0, scrubbed: 0, failed: 0 });
+    });
+  });
 });

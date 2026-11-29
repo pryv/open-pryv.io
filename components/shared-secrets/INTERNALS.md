@@ -58,6 +58,13 @@ identity: a forged event elsewhere must not redeem) → constant-time hash compa
 → pending? → expired? (lazy, transitions to `discarded/expired`) → signature? →
 atomic consume → return secret.
 
+Expiry scrub (`src/expiry.ts`, run by `api-server/src/methods/helpers/sharedSecretsExpiry.ts`
+after each pass of the account auto-deletion sweep, in the core's loop worker): an
+item nobody reads again would keep its payload past its expiry, so every pending
+item past `time + duration` is moved to `discarded/expired` through the same
+compare-and-set (`transitionItem`) a retrieval uses, at most 1000 per pass. The log
+line carries counts only.
+
 ## Guard seams
 
 The items are ordinary events, so the ordinary API can reach them; guards keep

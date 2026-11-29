@@ -23,3 +23,4 @@ export * as key from './key.ts';
 export * from './item.ts';
 export * from './provisioning.ts';
 export * from './guards.ts';
+export * from './expiry.ts';

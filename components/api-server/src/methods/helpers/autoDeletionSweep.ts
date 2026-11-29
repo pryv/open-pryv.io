@@ -28,6 +28,7 @@ import type { EmailRowsIndex } from 'business/src/emails/heldAddress.ts';
 import { defaultIsLoopWorker } from 'cmc/src/bootRetryLoop.ts';
 import { erasureLedgerConfig } from 'business/src/erasureLedger/config.ts';
 import { purgeExpiredErasureRecords } from 'business/src/erasureLedger/index.ts';
+import { scrubExpiredSharedSecrets } from './sharedSecretsExpiry.ts';
 
 /**
  * The auto-deletion sweep of this core, wired to storage, mail, the deletion
@@ -196,6 +197,8 @@ export async function purgeErasureLedger (config: ConfigLike, now: number = Date
  * `sweepIntervalMs` after the previous one ended (passes never overlap).
  * With the feature off (`account.autoDeletion.enabled: false`) a pass only
  * completes the account erasures left unfinished (by `auth.delete` too).
+ * Each pass is followed by the erasure ledger retention and the scrub of
+ * expired shared secrets (both run whatever the feature setting).
  */
 export async function startAccountAutoDeletionSweep (config: ConfigLike, options: { firstPassDelayMs?: number } = {}): Promise<{ stop: () => void; sweep: AutoDeletionSweep }> {
   const logger = getLogger('account-auto-deletion');
@@ -214,6 +217,9 @@ export async function startAccountAutoDeletionSweep (config: ConfigLike, options
         .catch((err: unknown) => logger.error('account auto-deletion sweep failed: ' + (err instanceof Error ? err.message : String(err))))
         .then(() => purgeErasureLedger(config))
         .catch((err: unknown) => logger.error('erasure ledger retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
+        // Expired shared secrets nobody retrieved: their payload is dropped.
+        .then(() => runMaintenance(() => scrubExpiredSharedSecrets()))
+        .catch((err: unknown) => logger.error('expired shared secrets pass failed: ' + (err instanceof Error ? err.message : String(err))))
         .finally(() => schedule(adConfig.sweepIntervalMs));
     }, delayMs);
     timer.unref();
