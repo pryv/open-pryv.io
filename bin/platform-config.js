@@ -96,16 +96,22 @@ function by (config) {
   return { kind: 'cli', coreId: String(config.get('core:id') || 'single') };
 }
 
-/** What a core reads for a key: the row's value when the schema accepts it, else the local value. */
+/**
+ * What this core reads for a key: the row's value when the schema accepts it
+ * and this core applies it (platform.configStore, the key's local check),
+ * else the local value.
+ */
 function describe ({ config, pc }, key, entry) {
   const def = pc.keyDef(key);
   const local = config.getLocal(pc.configPath(key));
-  const loadable = entry != null && def != null && pc.valueErrors(key, entry.value) == null;
-  return { def, local, loadable, effective: loadable ? entry.value : local };
+  const valid = entry != null && def != null && pc.valueErrors(key, entry.value) == null;
+  const notApplied = valid ? pc.rowNotApplied(config, entry) : null;
+  const loadable = valid && notApplied == null;
+  return { def, local, loadable, notApplied, effective: loadable ? entry.value : local };
 }
 
 async function listCommand (ctx) {
-  const { db, pc } = ctx;
+  const { config, db, pc } = ctx;
   const rows = new Map((await pc.listEntries(db)).map((e) => [e.key, e]));
   const keys = Object.keys(pc.schema()).sort();
   console.log('revision ' + await pc.currentRev(db));
@@ -113,7 +119,13 @@ async function listCommand (ctx) {
   for (const key of keys) {
     const entry = rows.get(key) ?? null;
     const d = describe(ctx, key, entry);
-    const flags = [d.def.appliesAt, d.def.sensitive ? 'sensitive' : null].filter(Boolean).join(', ');
+    const flags = [d.def.appliesAt, d.def.sensitive ? 'sensitive' : null, pc.isPinnedLocal(pc.configStoreSettings(config), key) ? 'pinned to this core\'s files' : null]
+      .filter(Boolean).join(', ');
+    if (d.notApplied != null) {
+      console.log(key + ' = ' + JSON.stringify(d.local) + '  [local, ' + flags + ']  (the store holds ' + JSON.stringify(entry.value) +
+        ', not applied on this core: ' + d.notApplied.detail + ')');
+      continue;
+    }
     if (d.loadable) {
       console.log(key + ' = ' + JSON.stringify(entry.value) + '  [platform store, ' + flags + '] by ' + entry.updatedBy.kind +
         (entry.updatedBy.userId != null ? ' ' + entry.updatedBy.userId : '') + ' on ' + entry.updatedBy.coreId + ' at ' + iso(entry.updatedAt));
@@ -141,6 +153,7 @@ async function getCommand (ctx, key) {
     source: d.loadable ? 'platform-db' : 'local',
     effective: d.effective,
     value: entry?.value,
+    notApplied: d.notApplied?.detail,
     local: d.local,
     updatedAt: entry?.updatedAt,
     updatedBy: entry?.updatedBy

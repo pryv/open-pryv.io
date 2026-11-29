@@ -1149,8 +1149,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   piiMode: cleartext   # opt-out; default is hashed
 # #   configPollSeconds: 15   # checks of the platform store for a configuration change
 # #   configStore:            # this core only: its use of the platform store
-# #     ignore: false         # true: load no value from the platform store
-# #     localOnly: []         # configuration keys always taken from this core's files
+# #     ignore: false         # true: load no value from the platform store (escape hatch, one warning at boot)
+# #     localOnly: []         # keys, or key prefixes such as oauth.clientRegistration, always taken from this core's files
 
 # # eventFiles — attachments + previews size limits.
 # # previewsMaxInputPixels: an image declaring more pixels is not decoded
