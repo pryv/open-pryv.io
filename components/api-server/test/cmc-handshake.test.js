@@ -2166,6 +2166,56 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         'the offer event is still readable through the link: ' + JSON.stringify(offerRead.body.events?.map((e) => e.type)));
     });
 
+    /** The single-use capability once its accept consumed it, with the link's token. */
+    async function consumedLink (studyId) {
+      const h = await runFreshHandshake(studyId);
+      await pollTrigger(alice, h.requestEventId, (c) => c.status === 'accepted', studyId + ' accepted');
+      let cap;
+      for (const deadline = Date.now() + POLL_TIMEOUT_MS; Date.now() < deadline;) {
+        cap = await capabilityAccessOf(alice, h.capabilityId);
+        if (cap?.clientData?.cmc?.capability?.state === 'consumed') break;
+        await sleep(POLL_INTERVAL_MS);
+      }
+      assert.strictEqual(cap?.clientData?.cmc?.capability?.state, 'consumed', JSON.stringify(cap?.clientData));
+      return { h, cap, capToken: new URL(h.capabilityUrl).username };
+    }
+
+    it('[CN111] a consumed single-use link still answers: access-info names it consumed, the offer reads, the stored token authenticates', async function () {
+      const { h, cap, capToken } = await consumedLink('consumed-read');
+      assert.strictEqual(cap.token, capToken, 'the capability access keeps the token of the link');
+      const info = await coreRequest.get('/' + alice.username + '/access-info').set('Authorization', capToken);
+      assert.strictEqual(info.status, 200, JSON.stringify(info.body));
+      assert.strictEqual(info.body.id, cap.id);
+      assert.strictEqual(info.body.clientData?.cmc?.capability?.state, 'consumed', JSON.stringify(info.body.clientData));
+      const offer = await coreRequest.get('/' + alice.username + '/events').set('Authorization', capToken)
+        .query({ types: ['consent/request-cmc'], limit: 1 });
+      assert.strictEqual(offer.status, 200, JSON.stringify(offer.body));
+      assert.strictEqual(offer.body.events?.length, 1, JSON.stringify(offer.body.events));
+      assert.strictEqual(offer.body.events[0].type, 'consent/request-cmc');
+      assert.strictEqual(offer.body.events[0].content?.request?.title?.en, 'consumed-read');
+      // the stored row, read through storage, still holds that token
+      const storageLayer = await require('storage').getStorageLayer();
+      const stored = await new Promise((resolve, reject) => storageLayer.accesses.findOne({ id: alice.id }, { token: capToken }, null,
+        (err, res) => err != null ? reject(err) : resolve(res)));
+      assert.strictEqual(stored?.id, cap.id);
+      assert.strictEqual(stored.clientData?.cmc?.capabilityId, h.capabilityId);
+    });
+
+    it('[CN112] the reads a client makes to open a consumed link (a batch events.get, then access-info) return the offer and the consumed state', async function () {
+      const { capToken } = await consumedLink('consumed-offer');
+      const batch = await coreRequest.post('/' + alice.username + '/').set('Authorization', capToken)
+        .send([{ method: 'events.get', params: { types: ['consent/request-cmc'], limit: 1 } }]);
+      assert.strictEqual(batch.status, 200, JSON.stringify(batch.body));
+      const [result] = batch.body.results || [];
+      assert.ok(result?.error == null, JSON.stringify(result));
+      assert.strictEqual(result.events?.length, 1, JSON.stringify(result));
+      assert.strictEqual(result.events[0].content?.request?.title?.en, 'consumed-offer');
+      const info = await coreRequest.get('/' + alice.username + '/access-info').set('Authorization', capToken);
+      assert.strictEqual(info.status, 200, JSON.stringify(info.body));
+      const capabilityState = info.body?.clientData?.cmc?.capability?.state;
+      assert.strictEqual(typeof capabilityState === 'string' ? capabilityState : null, 'consumed');
+    });
+
     it('[CN55] withdrawing a single-use relationship marks the invite revoked, from either side', async function () {
       // The accepter withdraws.
       const a = await runFreshHandshake('inv-d');

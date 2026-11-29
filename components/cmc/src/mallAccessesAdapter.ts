@@ -90,6 +90,33 @@ const { fromCallback } = require('utils');
 const { managedAccessesOf } = require('business/src/accesses/refs.ts');
 
 /**
+ * Fields an update through this adapter never writes: the plugin never
+ * rotates a token (a link already handed out must keep answering), never
+ * renames a row, and the storage computes `integrity` itself.
+ */
+const UPDATE_FORBIDDEN_FIELDS = ['token', 'id', 'integrity'];
+
+/** `update` without the forbidden fields, top level and under `$set` / `$unset`; the names dropped. */
+function withoutForbiddenFields (update: AccessUpdate): { update: AccessUpdate; dropped: string[] } {
+  const dropped: string[] = [];
+  const strip = (obj: Record<string, unknown>, prefix: string): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (UPDATE_FORBIDDEN_FIELDS.includes(k)) { dropped.push(prefix + k); continue; }
+      out[k] = v;
+    }
+    return out;
+  };
+  const out = strip(update ?? {}, '');
+  for (const op of ['$set', '$unset']) {
+    if (out[op] == null || typeof out[op] !== 'object') continue;
+    const kept = strip(out[op] as Record<string, unknown>, op + '.');
+    if (Object.keys(kept).length > 0) out[op] = kept; else delete out[op];
+  }
+  return { update: out, dropped };
+}
+
+/**
  * Build a `mall.accesses`-shaped object backed by storageLayer.accesses.
  *
  * Returns an object with `create / get / update / delete` matching the
@@ -179,7 +206,13 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
         throw new Error('cmc-mall-accesses-adapter: storageAccesses.updateOne not available');
       }
       const username = await Promise.resolve(resolveUsername(userId));
-      const update: AccessUpdate = { ...params.update, modified: Date.now() / 1000 };
+      const allowed = withoutForbiddenFields(params.update);
+      if (allowed.dropped.length > 0) {
+        deps.logger?.warn?.('cmc/mall-accesses-adapter: update fields dropped (never written through this path)', {
+          userId, accessId: params.id, fields: allowed.dropped,
+        });
+      }
+      const update: AccessUpdate = { ...allowed.update, modified: Date.now() / 1000 };
       await fromCallback((cb: Cb<unknown>) =>
         storageAccesses.updateOne!({ id: userId }, { id: params.id }, update, cb));
       // Re-read the updated access for the caller (also provides the
