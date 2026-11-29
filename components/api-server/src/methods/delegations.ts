@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
  *
  * Wires the plugin's pure handshake orchestration (components/delegation) to
  * the api-server: mall access, identity resolution through the platform layer,
- * and cross-core delivery (admin-key system endpoint for the invite; bearer
+ * and cross-core delivery (core-to-core system endpoint for the invite; bearer
  * marker-access method calls for everything after it — see the delivery note in
  * components/delegation/src/attach.ts).
  *
@@ -34,6 +34,7 @@ const { getUsersRepository } = require('business/src/users/index.ts');
 const emailsContainer = require('business/src/emails/container.ts');
 const { getPlatform } = require('platform');
 const { peerUrlProblem, insecurePeerUrlAllowed, peerFetchOptions } = require('platform/src/coreIdentity.ts');
+const { peerCallAuthorization, peerRefusalHint } = require('business/src/auth/peerSignature.ts');
 const { getStorageLayer } = require('storage');
 const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { fromCallback } = require('utils');
@@ -90,7 +91,6 @@ export default async function produceDelegationsApiMethods (api: { register (...
   const platform = await getPlatform();
   const storageLayer = await getStorageLayer();
   const sessionsStorage = storageLayer.sessions;
-  const adminAccessKey = config.get('auth:adminAccessKey');
   const slugifyHost: (h: string) => string = cmc.slug.slugifyHost;
   const postToPeer = cmc.postToPeer;
   const thisCoreId = config.get('core:id');
@@ -250,17 +250,18 @@ export default async function produceDelegationsApiMethods (api: { register (...
           throw err;
         }
       }
-      // cross-core: admin-key gated system endpoint.
-      return await postAsAdminToCore(target.coreBaseUrl, '/system/delegation/invite', payload);
+      // cross-core: system endpoint gated by the core-to-core credential.
+      return await postToCore(target.coreBaseUrl, '/system/delegation/invite', payload);
     };
   }
 
   /**
-   * POST to another core's admin-key gated system endpoint. The target URL is
-   * checked first (it receives the admin key); the call is time-bounded and
-   * never follows a redirect.
+   * POST to another core's core-to-core system endpoint, with the
+   * core-to-core credential (a signed call, or the admin key: see
+   * business/src/auth/peerSignature.ts). The target URL is checked first; the
+   * call is time-bounded and never follows a redirect.
    */
-  async function postAsAdminToCore (coreBaseUrl: string | undefined, path: string, payload: Record<string, unknown>) {
+  async function postToCore (coreBaseUrl: string | undefined, path: string, payload: Record<string, unknown>) {
     const problem = peerUrlProblem(coreBaseUrl, { allowInsecure: insecurePeerUrlAllowed(config) });
     if (problem != null) {
       logger.warn('refusing a core-to-core call: ' + problem);
@@ -269,14 +270,24 @@ export default async function produceDelegationsApiMethods (api: { register (...
         'Could not resolve the target core endpoint', 400);
     }
     const base = String(coreBaseUrl).replace(/\/$/, '');
+    const body = JSON.stringify(payload);
+    const credential = peerCallAuthorization(config, { url: base, method: 'POST', path, body, from: thisCoreId });
+    if ('failure' in credential) {
+      logger.warn('refusing a core-to-core call: ' + credential.failure);
+      throw errors.unexpectedError(new Error('core-to-core call to ' + path + ' not sent: ' + credential.failure));
+    }
     const res = await fetch(base + path, peerFetchOptions({
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: String(adminAccessKey) },
-      body: JSON.stringify(payload),
+      headers: { 'content-type': 'application/json', authorization: credential.authorization },
+      body,
     }));
-    let body: unknown = null;
-    try { body = await res.json(); } catch (_e) { body = null; }
-    return { ok: res.ok, status: res.status, body };
+    let answer: unknown = null;
+    try { answer = await res.json(); } catch (_e) { answer = null; }
+    if (!res.ok) {
+      const hint = peerRefusalHint(config, res.status);
+      if (hint !== '') logger.warn('core-to-core call to ' + base + path + ' answered ' + res.status + hint);
+    }
+    return { ok: res.ok, status: res.status, body: answer };
   }
 
   /**
@@ -317,7 +328,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
   /**
    * Build the create-account deliverer. Same-core dispatches directly to the
    * plugin's target-core handler (no HTTP), reusing this core's provision/rollback
-   * deps; cross-core posts to the admin-key-gated system endpoint.
+   * deps; cross-core posts to the core-to-core system endpoint.
    */
   function makeCallCreateAccount () {
     return async function callCreateAccount (target: { isSelf: boolean; coreBaseUrl?: string }, payload: Record<string, unknown>) {
@@ -331,7 +342,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
           throw err;
         }
       }
-      return await postAsAdminToCore(target.coreBaseUrl, '/system/delegation/create-account', payload);
+      return await postToCore(target.coreBaseUrl, '/system/delegation/create-account', payload);
     };
   }
 

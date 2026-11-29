@@ -164,7 +164,8 @@ const { weakSecretReason, MIN_SECRET_LENGTH } = require('../../components/busine
 // Secrets that may be left empty while their feature is off (REQUIRED_WHEN
 // makes them required once it is on) but, once set, are held to the same rule
 // as the required ones.
-const OPTIONAL_SECRET_PATHS = ['oauth:stateKey', 'sso:stateKey', 'auth:accessTokensKey'];
+const OPTIONAL_SECRET_PATHS = ['oauth:stateKey', 'sso:stateKey', 'auth:accessTokensKey', 'cluster:peerKey',
+  'storages:engines:rqlite:auth:password'];
 
 /**
  * An optional secret that is set must be a real secret: a placeholder, an
@@ -708,6 +709,26 @@ function checkCoreIdentity (config, problems) {
   if (problem != null) problems.push({ message: problem + '.', path: ['core', 'url'], payload: { coreUrl } });
 }
 
+// The core-to-core credential: cluster.peerAuth is a known mode, a signing
+// mode has its cluster.peerKey, and that key is not the admin key (its
+// strength is checked with the optional secrets).
+function checkPeerAuth (config, problems) {
+  const { peerAuthConfigProblems } = require('../../components/business/src/auth/peerSignature.ts');
+  for (const p of peerAuthConfigProblems((k) => config.get(k))) {
+    // No configured value in the payload: a misplaced key would be logged.
+    problems.push({ message: p.message + '.', path: p.path, payload: { path: p.path.join(':') } });
+  }
+}
+
+// A multi-core node that still authenticates its core-to-core calls with the
+// admin key: said once at boot, until the platform switches to signed calls.
+function peerAuthWarnings (config) {
+  if (config.get('core:isSingleCore') !== false) return [];
+  const { readPeerAuth } = require('../../components/business/src/auth/peerSignature.ts');
+  if (readPeerAuth(config).mode !== 'adminKey') return [];
+  return ['core-to-core calls authenticate with the admin key (cluster.peerAuth: adminKey); see cluster.peerKey to stop sending it.'];
+}
+
 // A multi-core node (core.ip set) that spawns its own rqlited needs Raft TLS:
 // its Raft port listens on all interfaces. Same rule as rqliteProcess.start(),
 // checked here too so the boot fails at config time, naming the config path.
@@ -725,6 +746,26 @@ function checkRaftTls (config, problems) {
     path: ['storages', 'engines', 'rqlite', 'tls'],
     payload: { 'core.ip': config.get('core:ip') }
   });
+}
+
+// storages.engines.rqlite.auth: the shape of the credentials on the rqlite HTTP
+// API, read the way the engine and the master read it (the password's
+// strength is checked with the optional secrets). Not read with the PostgreSQL
+// platform engine.
+function checkRqliteAuth (config, problems) {
+  if ((config.get('storages:platform:engine') || 'rqlite') !== 'rqlite') return;
+  const auth = config.get('storages:engines:rqlite:auth');
+  // A password that is not a string is reported by checkOptionalSecrets.
+  if (auth != null && typeof auth === 'object' && auth.password != null && typeof auth.password !== 'string') return;
+  const { readAuthConfig } = require('../../storages/engines/rqlite/src/auth.ts');
+  try {
+    readAuthConfig(auth);
+  } catch (err) {
+    problems.push({
+      message: err.message + '.',
+      path: ['storages', 'engines', 'rqlite', 'auth']
+    });
+  }
 }
 
 // Inside the published image (PRYV_IMAGE_TAG is baked into it), refuse to boot
@@ -824,7 +865,9 @@ async function validate (config) {
   checkPgTimeLimits(config, problems);
   checkUserDataRootPersistence(config, problems);
   checkCoreIdentity(config, problems);
+  checkPeerAuth(config, problems);
   checkRaftTls(config, problems);
+  checkRqliteAuth(config, problems);
   checkAudienceBoundSessions(config, problems);
   checkPerUserIssuer(config, problems);
   checkClientMetadataDocuments(config, problems);
@@ -1001,6 +1044,7 @@ function collectWarnings (config) {
   const { describeDeveloperConfig } = require('../../components/oauth2/src/developer/config.ts');
   warnings.push(...describeDeveloperConfig(config).warnings);
   warnings.push(...ssoWarnings(config));
+  warnings.push(...peerAuthWarnings(config));
   const { describePasswordCheckLimit } = require('../../components/business/src/auth/passwordCheckLimit.ts');
   warnings.push(...describePasswordCheckLimit(config.get('auth')).warnings);
   return warnings;
@@ -1177,7 +1221,10 @@ module.exports = {
   checkPgTimeLimits,
   checkUserDataRootPersistence,
   checkCoreIdentity,
+  checkPeerAuth,
+  peerAuthWarnings,
   checkRaftTls,
+  checkRqliteAuth,
   isMissingOrSentinel,
   weakSecretReason,
   MIN_SECRET_LENGTH,

@@ -9,7 +9,8 @@
  * Rules for core ids and core-to-core URLs.
  *
  * A core id becomes a DNS label (`<id>.<domain>`) and the host of derived core
- * URLs, and core URLs receive the admin key on cross-core calls. Both come
+ * URLs, and core URLs receive the core-to-core credential on cross-core calls
+ * (the admin key, or a signed call with `cluster.peerAuth: signed`). Both come
  * from config and from platform rows, so they are checked when written and
  * again before use.
  */
@@ -51,7 +52,7 @@ export function peerUrlProblem (url: unknown, opts: PeerUrlOptions = {}): string
   const label = `core URL ${JSON.stringify(url)}`;
   if (parsed.protocol === 'http:') {
     if (opts.allowInsecure !== true) {
-      return `${label} uses http: (core-to-core calls carry the admin key); use https:, or set cluster.allowInsecurePeerUrl: true on a development or test cluster`;
+      return `${label} uses http: (core-to-core calls carry the core-to-core credential); use https:, or set cluster.allowInsecurePeerUrl: true on a development or test cluster`;
     }
   } else if (parsed.protocol !== 'https:') {
     return `${label} must use https:`;

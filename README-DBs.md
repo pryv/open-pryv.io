@@ -81,8 +81,13 @@ cluster via DNS discovery on `lsc.{dns.domain}`).
 
 - Data lives in `var-pryv/rqlite-data/` (Raft log + SQLite snapshot)
 - HTTP API: `http://localhost:4001` (default), listening on loopback only
-  in every mode (unauthenticated; peers use the Raft port). See
+  in every mode (peers use the Raft port). See
   `storages.engines.rqlite.httpBindAddr` in `config/default-config.yml`.
+  Unauthenticated unless `storages.engines.rqlite.auth.password` is set
+  (the same on every core): the core then sends HTTP basic credentials
+  and the spawned `rqlited` requires them, `/readyz` excepted (installs
+  created by `bin/init.js` set it). With credentials on, a manual `curl`
+  to the port takes `-u pryv:<password>`.
 
 **Single-core dnsLess deployments in full PG mode** may set
 `storages.platform.engine: postgresql` instead: platform data lives in

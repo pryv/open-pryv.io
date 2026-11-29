@@ -256,6 +256,15 @@ checkStateKey('sso.stateKey',
   get('sso.enabled') === true,
   'set sso.enabled: false');
 
+// cluster.peerKey, cluster.peerAuth: the core-to-core credential. The key is an
+// optional secret; a signing mode needs it, and it must not be the admin key
+// (mirrors checkOptionalSecrets and checkPeerAuth in config-validation.js).
+checkStateKey('cluster.peerKey', false, '');
+{
+  const { peerAuthConfigProblems } = require('../components/business/src/auth/peerSignature.ts');
+  for (const p of peerAuthConfigProblems((k) => get(k.replace(/:/g, '.')))) problems.push(p.message);
+}
+
 // auth.trustedApps — required at boot, every entry must parse (same parser as
 // the server).
 {
@@ -858,6 +867,46 @@ try {
     if (host !== '127.0.0.1' && host !== 'localhost') {
       warnings.push(`storages.engines.rqlite.url="${url}" is not a loopback address, but rqlite's HTTP API listens on 127.0.0.1 ` +
         `unless storages.engines.rqlite.httpBindAddr is set: the core would not reach its platform database. Use http://127.0.0.1:${port}.`);
+    }
+  }
+}
+
+// storages.engines.rqlite.auth: credentials on the rqlite HTTP API. A set
+// password is a secret held to the optional-secret rule, the shape is read as
+// the engine reads it (mirrors checkOptionalSecrets and checkRqliteAuth in
+// config/plugins/config-validation.js); the rollout steps get a warning.
+{
+  const authRaw = get('storages.engines.rqlite.auth');
+  const password = authRaw != null && typeof authRaw === 'object' ? authRaw.password : undefined;
+  const passwordSet = password != null && password !== '';
+  const platformEngine = get('storages.platform.engine') || 'rqlite';
+  if (platformEngine !== 'rqlite') {
+    if (passwordSet) {
+      warnings.push(`storages.engines.rqlite.auth.password is set but storages.platform.engine is "${platformEngine}": ` +
+        'no rqlited runs, the setting is not used');
+    }
+  } else {
+    checkStateKey('storages.engines.rqlite.auth.password', false, '');
+    let auth = null;
+    if (!passwordSet || typeof password === 'string') {
+      const { readAuthConfig, cleartextCredentialsWarning } = require('../storages/engines/rqlite/src/auth.ts');
+      try {
+        auth = readAuthConfig(authRaw);
+      } catch (e) {
+        problems.push(e.message);
+      }
+      // Same warning as the boot (bin/master.js).
+      const cleartext = cleartextCredentialsWarning(get('storages.engines.rqlite.url') || 'http://localhost:4001', auth);
+      if (cleartext != null) warnings.push(cleartext);
+    }
+    if (auth != null && get('storages.engines.rqlite.external') !== true) {
+      if (!auth.enforce) {
+        warnings.push('storages.engines.rqlite.auth.enforce is false: first phase of the rollout (this core sends the ' +
+          'credentials, its rqlited does not require them); remove the line once every core of the platform has the password');
+      } else if (get('core.ip')) {
+        warnings.push('storages.engines.rqlite.auth: this multi-core node requires the rqlite credentials: every core of ' +
+          'the platform must already send these credentials (auth.enforce: false step done everywhere) before one requires them');
+      }
     }
   }
 }

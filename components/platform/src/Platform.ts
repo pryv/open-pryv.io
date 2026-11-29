@@ -934,9 +934,10 @@ class Platform {
    * observes. Mirrors the boot log so operators can cross-reference a
    * CLI read (e.g. `bin/observability.js show`) against the value
    * each core logs at startup. `auth.adminAccessKey` is surfaced only
-   * as a short keyed fingerprint (see adminKeyFingerprint), null when the
-   * second secret is unset — the secret
-   * itself never leaves config.
+   * as a short keyed fingerprint (see secretFingerprint), null when the
+   * second secret is unset: the secret itself never leaves config. The
+   * rqlite HTTP API password and `cluster.peerKey` get one each, only when
+   * set (the hash of a platform without them is unchanged).
    *
    */
   getPlatformConfigSnapshot () {
@@ -953,7 +954,25 @@ class Platform {
     // label): they are per core by design, the snapshot must match across cores.
     const adminKey = this.#config.get('auth:adminAccessKey');
     const secondSecret = this.#config.get('auth:filesReadTokenSecret');
-    snapshot['auth.adminAccessKey.fingerprint'] = adminKey && secondSecret ? adminKeyFingerprint(String(adminKey), String(secondSecret)) : null;
+    snapshot['auth.adminAccessKey.fingerprint'] = adminKey && secondSecret ? secretFingerprint(ADMIN_KEY_FINGERPRINT_LABEL, String(adminKey), String(secondSecret)) : null;
+    // The cluster credentials, only when set, so the hash of a platform
+    // without them is unchanged. The rqlite fingerprint covers the username
+    // too: the leader checks both. `enforce` is per core (rollout), not here.
+    const rqlitePassword = this.#config.get('storages:engines:rqlite:auth:password');
+    if (typeof rqlitePassword === 'string' && rqlitePassword.length > 0) {
+      const username = this.#config.get('storages:engines:rqlite:auth:username') || 'pryv';
+      snapshot['storages.engines.rqlite.auth.fingerprint'] = secondSecret
+        ? secretFingerprint(RQLITE_AUTH_FINGERPRINT_LABEL, String(username) + ':' + rqlitePassword, String(secondSecret))
+        : null;
+    }
+    const peerKey = this.#config.get('cluster:peerKey');
+    if (typeof peerKey === 'string' && peerKey.length > 0) {
+      snapshot['cluster.peerKey.fingerprint'] = secondSecret
+        ? secretFingerprint(PEER_KEY_FINGERPRINT_LABEL, peerKey, String(secondSecret))
+        : null;
+    }
+    const peerAuth = this.#config.get('cluster:peerAuth');
+    if (peerAuth != null && peerAuth !== '' && peerAuth !== 'adminKey') snapshot['cluster.peerAuth'] = String(peerAuth);
     const hash = crypto
       .createHash('sha256')
       .update(JSON.stringify(snapshot))
@@ -2088,14 +2107,17 @@ function parseHeaders (stored: string): Record<string, string> {
   }
 }
 
-// Fingerprint of the admin key for the config snapshot: an HMAC-SHA256 keyed
-// by `auth.filesReadTokenSecret` (a second secret, required and identical on
-// every core, never logged) over a fixed label and the admin key, truncated.
-// The same keys give the same value on every core; a reader of the log line
-// cannot test candidate admin keys against it without that second secret.
+// Fingerprint of a platform secret for the config snapshot: an HMAC-SHA256
+// keyed by `auth.filesReadTokenSecret` (a second secret, required and
+// identical on every core, never logged) over a fixed label per secret and
+// the secret, truncated. The same keys give the same value on every core; a
+// reader of the log line cannot test candidate values against it without that
+// second secret. The admin key's label and output are those of earlier releases.
 const ADMIN_KEY_FINGERPRINT_LABEL = 'pryv.io admin access key fingerprint v2';
-function adminKeyFingerprint (adminKey: string, secondSecret: string): string {
-  return crypto.createHmac('sha256', secondSecret).update(ADMIN_KEY_FINGERPRINT_LABEL + '\n' + adminKey).digest('hex').slice(0, 16);
+const RQLITE_AUTH_FINGERPRINT_LABEL = 'pryv.io rqlite credentials fingerprint v1';
+const PEER_KEY_FINGERPRINT_LABEL = 'pryv.io core-to-core key fingerprint v1';
+function secretFingerprint (label: string, secret: string, secondSecret: string): string {
+  return crypto.createHmac('sha256', secondSecret).update(label + '\n' + secret).digest('hex').slice(0, 16);
 }
 
 // A user-core row names a core: refuse a value that is not a core id.

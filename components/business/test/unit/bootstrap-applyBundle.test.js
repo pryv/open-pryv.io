@@ -294,6 +294,55 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     assert.equal(parsed.letsEncrypt, undefined);
   });
 
+  it('[BV41] writes cluster.peerKey, cluster.peerAuth and storages.engines.rqlite.auth.* when the bundle ships them (v4 bundle)', async () => {
+    const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-v4'), {
+      platformSecrets: {
+        auth: {
+          adminAccessKey: 'admin-key-0123456789abcdef0123',
+          filesReadTokenSecret: 'files-secret-0123456789abcdef0'
+        },
+        cluster: { peerKey: 'a-core-to-core-key-0123456789abcdef', peerAuth: 'signed-only' },
+        rqlite: { auth: { username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: true } }
+      }
+    });
+    const result = await applyBundleMod.applyBundle({
+      armoredBundle: armored, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v4'), tlsDir: path.join(tmp, 'tls-v4')
+    });
+    const parsed = yaml.load(fs.readFileSync(result.configPath, 'utf8'));
+    assert.deepEqual(parsed.cluster, {
+      discoveryEnabled: true,
+      peerKey: 'a-core-to-core-key-0123456789abcdef',
+      peerAuth: 'signed-only'
+    });
+    assert.deepEqual(parsed.storages.engines.rqlite.auth, {
+      username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: true
+    });
+    // the rest of the rqlite block is unchanged
+    assert.equal(parsed.storages.engines.rqlite.url, 'http://localhost:4001');
+    assert.equal(parsed.storages.engines.rqlite.tls.verifyClient, true);
+    assert.equal(fs.statSync(result.configPath).mode & 0o777, 0o600);
+
+    // An operator override that sets one of them is reported (it would keep winning).
+    const configDir = path.join(tmp, 'config-v4-conflict');
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(path.join(configDir, 'override-config.yml'), 'cluster:\n  peerKey: mine-0123456789abcdef0123456789\n');
+    await assert.rejects(applyBundleMod.applyBundle({
+      armoredBundle: armored, passphrase: PASSPHRASE, configDir, tlsDir: path.join(tmp, 'tls-v4-conflict')
+    }), /cluster\.peerKey/);
+  });
+
+  it('[BV42] writes no cluster credentials when the bundle has none (DNSless: no cluster block at all)', async () => {
+    const ca = new ClusterCA({ dir: path.join(tmp, 'issuer-ca-v4-none') });
+    ca.ensure();
+    const armored = makeArmoredBundleWithDomain(ca, '');
+    const result = await applyBundleMod.applyBundle({
+      armoredBundle: armored, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v4-none'), tlsDir: path.join(tmp, 'tls-v4-none')
+    });
+    const parsed = yaml.load(fs.readFileSync(result.configPath, 'utf8'));
+    assert.equal(parsed.cluster, undefined);
+    assert.equal(parsed.storages.engines.rqlite.auth, undefined);
+  });
+
   it('omits dnsLess override when bundle has no domain (DNSless multi-core)', async () => {
     const armored = makeArmoredBundle(path.join(tmp, 'ca'), {
       cluster: {

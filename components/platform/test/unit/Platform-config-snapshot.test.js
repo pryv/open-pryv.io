@@ -48,3 +48,78 @@ describe('[PLFP] admin key fingerprint in the config snapshot', () => {
     assert.notEqual(fingerprint, keyOnly);
   });
 });
+
+function platformWith (extra = {}) {
+  const values = Object.assign({
+    'core:id': 'core-a',
+    'dns:domain': 'pcs.example.com',
+    'auth:adminAccessKey': 'an-admin-key-for-pcs1-0123456789',
+    'auth:filesReadTokenSecret': 'a-files-read-token-secret-0123456789',
+    'integrity:algorithm': 'sha256'
+  }, extra);
+  const platform = new Platform();
+  platform._setDependenciesForTests({}, null, { get: (key) => values[key] });
+  return platform;
+}
+
+/**
+ * The cluster credentials (rqlite HTTP API password, core-to-core key) are
+ * platform-wide: the snapshot shows a keyed fingerprint of each when set, so
+ * operators see a core that holds another value. A platform that sets neither
+ * keeps the snapshot, and the hash, of earlier releases.
+ */
+describe('[PCS] cluster credentials in the config snapshot', () => {
+  it('[PCSN1] unchanged snapshot and hash without them; a fingerprint of each, and a non-default peerAuth, when set', () => {
+    // The snapshot of earlier releases, rebuilt here independently of the code.
+    const adminFp = crypto.createHmac('sha256', 'a-files-read-token-secret-0123456789')
+      .update('pryv.io admin access key fingerprint v2\nan-admin-key-for-pcs1-0123456789').digest('hex').slice(0, 16);
+    const legacy = {
+      'dns.domain': 'pcs.example.com',
+      'integrity.algorithm': 'sha256',
+      'versioning.deletionMode': null,
+      'uploads.maxSizeMb': null,
+      'auth.adminAccessKey.fingerprint': adminFp
+    };
+    const legacyHash = crypto.createHash('sha256').update(JSON.stringify(legacy)).digest('hex').slice(0, 16);
+    for (const extra of [{}, { 'cluster:peerKey': '', 'storages:engines:rqlite:auth:password': '' }, { 'cluster:peerAuth': 'adminKey' }]) {
+      const { snapshot, hash } = platformWith(extra).getPlatformConfigSnapshot();
+      assert.deepEqual(snapshot, legacy, JSON.stringify(extra));
+      assert.equal(hash, legacyHash, JSON.stringify(extra));
+    }
+
+    const password = 'an-rqlite-password-for-pcs1-0123456789';
+    const peerKey = 'a-core-to-core-key-for-pcs1-0123456789';
+    const set = platformWith({
+      'storages:engines:rqlite:auth:password': password,
+      'cluster:peerKey': peerKey,
+      'cluster:peerAuth': 'signed-only'
+    }).getPlatformConfigSnapshot();
+    const rqliteFp = set.snapshot['storages.engines.rqlite.auth.fingerprint'];
+    const peerFp = set.snapshot['cluster.peerKey.fingerprint'];
+    assert.match(rqliteFp, /^[0-9a-f]{16}$/);
+    assert.match(peerFp, /^[0-9a-f]{16}$/);
+    assert.notEqual(rqliteFp, peerFp);
+    assert.equal(set.snapshot['cluster.peerAuth'], 'signed-only');
+    assert.equal(set.snapshot['auth.adminAccessKey.fingerprint'], adminFp, 'admin key fingerprint unchanged');
+    assert.notEqual(set.hash, legacyHash);
+    const text = JSON.stringify(set.snapshot);
+    assert.ok(!text.includes(password) && !text.includes(peerKey), 'no secret in the snapshot');
+    for (const secret of [password, peerKey]) {
+      assert.ok(!text.includes(crypto.createHash('sha256').update(secret).digest('hex').slice(0, 16)), 'not a SHA-256 prefix');
+    }
+
+    // Another value on another core shows; the username is part of the rqlite fingerprint.
+    const other = (extra) => platformWith(Object.assign({
+      'storages:engines:rqlite:auth:password': password, 'cluster:peerKey': peerKey
+    }, extra)).getPlatformConfigSnapshot().snapshot;
+    assert.equal(other({})['storages.engines.rqlite.auth.fingerprint'], rqliteFp);
+    assert.equal(other({})['cluster.peerKey.fingerprint'], peerFp);
+    assert.equal('cluster.peerAuth' in other({}), false, 'adminKey (the default) is not listed');
+    assert.notEqual(other({ 'storages:engines:rqlite:auth:password': password + 'x' })['storages.engines.rqlite.auth.fingerprint'], rqliteFp);
+    assert.notEqual(other({ 'storages:engines:rqlite:auth:username': 'other' })['storages.engines.rqlite.auth.fingerprint'], rqliteFp);
+    assert.equal(other({ 'storages:engines:rqlite:auth:username': 'pryv' })['storages.engines.rqlite.auth.fingerprint'], rqliteFp, 'pryv is the default username');
+    assert.notEqual(other({ 'cluster:peerKey': peerKey + 'x' })['cluster.peerKey.fingerprint'], peerFp);
+    // Keyed by the second secret, like the admin key's.
+    assert.notEqual(other({ 'auth:filesReadTokenSecret': 'another-files-read-secret-0123456789' })['cluster.peerKey.fingerprint'], peerFp);
+  });
+});

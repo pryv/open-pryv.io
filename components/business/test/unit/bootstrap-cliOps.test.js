@@ -157,6 +157,26 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       assert.equal(active[0].coreId, 'core-b');
     });
 
+    it('[BV41] puts the issuing core\'s core-to-core key and rqlite credentials in the bundle; none when it has none', async () => {
+      const peer = { peerKey: 'a-core-to-core-key-0123456789abcdef', peerAuth: 'signed' };
+      const rqliteAuth = { username: 'pryv', password: 'an-rqlite-password-0123456789abcdef', enforce: false };
+      const opts = optsIn(tmp, makeFakeDB(), {});
+      opts.secrets = Object.assign({}, opts.secrets, { peer, rqliteAuth });
+      const result = await cliOps.newCore(opts);
+      const decoded = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts.outPath, 'utf8'), result.passphrase));
+      assert.equal(decoded.version, 4);
+      assert.deepEqual(decoded.platformSecrets.cluster, peer);
+      assert.deepEqual(decoded.platformSecrets.rqlite, { auth: rqliteAuth });
+
+      const dir2 = path.join(tmp, 'second');
+      const opts2 = optsIn(dir2, makeFakeDB(), {});
+      opts2.secrets = Object.assign({}, opts2.secrets, { peer: null, rqliteAuth: null });
+      const result2 = await cliOps.newCore(opts2);
+      const decoded2 = Bundle.validate(BundleEncryption.decrypt(fs.readFileSync(opts2.outPath, 'utf8'), result2.passphrase));
+      assert.equal(decoded2.platformSecrets.cluster, undefined);
+      assert.equal(decoded2.platformSecrets.rqlite, undefined);
+    });
+
     it('reuses an existing CA on the second call and reports caCreated:false', async () => {
       const out1 = path.join(tmp, 'b.age');
       const out2 = path.join(tmp, 'c.age');
@@ -411,6 +431,27 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       const { fetchImpl } = makeFetch({ nodes: threeVoterNodes, leaderApplied: 42 });
       assert.equal(await cliOps.readAppliedIndex(LEADER, fetchImpl), 42);
       assert.equal(await cliOps.readAppliedIndex('http://elsewhere:4001', fetchImpl), null);
+    });
+
+    it('[RQAUA] sends the rqlite credentials on /nodes, /status and /remove when given, none otherwise', async () => {
+      const authHeader = 'Basic ' + Buffer.from('pryv:a-long-random-password-0123456789').toString('base64');
+      for (const given of [authHeader, null, undefined]) {
+        const seen = [];
+        const { fetchImpl: inner } = makeFetch({ nodes: threeVoterNodes });
+        const fetchImpl = async (url, opts) => {
+          seen.push({ url, authorization: opts?.headers?.authorization });
+          return inner(url, opts);
+        };
+        await cliOps.promoteCore({ rqliteBaseUrl: LEADER, coreId: 'core-b', targetAppliedIndex: 98, authHeader: given, fetchImpl });
+        assert.equal(await cliOps.readAppliedIndex(LEADER, fetchImpl, given), 100);
+        const routes = seen.map((s) => new URL(s.url).pathname);
+        assert.deepEqual(routes, ['/nodes', '/status', '/remove', '/status']);
+        for (const s of seen) assert.equal(s.authorization, given ?? undefined, `${s.url} with ${given}`);
+      }
+      // A refused credential names the setting.
+      const refusing = async () => ({ ok: false, status: 401, json: async () => ({}) });
+      await assert.rejects(cliOps.promoteCore({ rqliteBaseUrl: LEADER, coreId: 'core-b', force: true, fetchImpl: refusing }),
+        /HTTP 401.*storages\.engines\.rqlite\.auth/);
     });
 
     it('refuses when the target is already a voter (no remove)', async () => {
