@@ -482,6 +482,9 @@ describe('[WHBK] Webhook', () => {
         await webhook.send(message);
         await webhook.send(message);
         await webhook.send(message);
+        // The 2nd and 3rd sends come too soon and are throttled into one
+        // scheduled run: let it land before taking the reference runs.
+        await sleep(500);
         runs1 = structuredClone(webhook.runs);
       });
 
