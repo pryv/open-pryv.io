@@ -121,6 +121,30 @@
 - CMC `mallAccessesAdapter.update` drops `token`, `id` and `integrity` from an update (top level, `$set`,
   `$unset`) with a warning: the plugin never rotates the token of a link it handed out. Unit test `[CAPK1]`.
 
+### Peer endpoints of consent relationships, webhook secrets: sealed at rest
+
+- `storages/interfaces/_shared/peerEndpoints.ts`: the server-only access property `peerEndpoints`
+  (`counterparty`, `backChannel`), sealed as one value (`sealSecret('access-peer-endpoints:' + userId, ...)`, label
+  `outbound-credential-enc-v1`, no new key), and the move out of / back into `clientData.cmc`. `AccessesPG`
+  (column `peer_endpoints`, migration `20261128_120000_access_peer_endpoints.js`, `SCHEMA_SQL`) and
+  `AccessesSQLite` (`data.peerEndpointsEnc`) seal it at every write, open it at every read (one that does not open
+  is left out, logged once), refuse a query on it, drop it on deletion and from the history of a deleted access,
+  and move a token-bearing endpoint still in `clientData` out at write time (restore of an earlier backup) and in
+  the conversion pass (integrity re-hashed when it verifies, compare-and-set). `tokensAtRest.ts` of both engines:
+  conversion, `unprotect` (reverse move), `rekey`, status. `composeWireAccess` and the access integrity drop the
+  property.
+- CMC: `src/peerEndpoints.ts` (`peerEndpointOf`, `peerApiEndpointOf`, `withPeerEndpoints`, `clientDataEndpoint`)
+  replaces every direct read and write of the token-bearing endpoint (accept, back-channel, revoke, delete and
+  update hooks, chat, system, member access / revoke / sweep, replaced grants, withdrawal, the OAuth refresh-reuse
+  revoke). The update hook reads the endpoint from the stored access (`before`), not from the API result.
+- `WebhooksPG` / `WebhooksSQLite` take the token protection and seal `secret` (`webhook-secret:<userId>`); passes
+  in both `tokensAtRest.ts`; PostgreSQL migration `20261128_120100_webhook_secret_sealed.js`; SQLite converts at
+  the walk and at the first use of a user database.
+- `bin/access-tokens.js`: status, rekey and unprotect report both; help text.
+- Tests: `components/storage/test/unit/accessPeerEndpointsAtRest.test.js` ([PCCD1]-[PCCD5], [PCCD7]-[PCCD10],
+  [PCCD13]), `webhookSecretsAtRest.test.js` ([PCWH1]-[PCWH4]), `cmc-handshake.test.js` [CMCHS-PEER] ([PCHS1],
+  [PCCD11], [PCCD12]); CMC unit tests assert the new placement.
+
 ### Bootstrap: join-bundle secrets selection is unit-tested
 
 - `bin/bootstrap.js new-core`: the config reading that picks the secrets of a join bundle (`resolveContext`,

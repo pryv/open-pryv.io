@@ -245,6 +245,43 @@ root `docker exec` leaves deep in a data directory is no longer handed back at t
 tools with `docker exec -u node …`, or start once with `walk`. See `INSTALL.md` § Container user. Reported in
 issue 175.
 
+### Consent relationships: the peer credentials leave `clientData` (BREAKING on paper); webhook secrets sealed at rest
+
+- **BREAKING (no published reader known):** on a consent (CMC) relationship access,
+  `clientData.cmc.counterparty.apiEndpoint` and `clientData.cmc.backChannelApiEndpoint` no longer carry the
+  other account's token, for any caller, the account owner and the managing app included: they name the endpoint
+  (scheme, host, path) without its user part. The token-bearing URLs the core calls the other account with are
+  now a server-only property of the access: stored as one value sealed with the access-token protection, never
+  returned by any API result, not covered by the access integrity, dropped when the access is deleted (with its
+  history rows). `lib-js` reads only identity and features from `clientData.cmc`; the requester's app still gets
+  the data-grant endpoint, token included, from the accept in its `:_cmc:inbox` (unchanged). An app that read the
+  token from `clientData.cmc` must take it from there instead.
+- **Integrity:** the integrity of every relationship access (and of its history rows) is recomputed once, in
+  place, without changing `modified`. Afterwards it verifies on the object any caller receives, a delegate and an
+  access reading itself included.
+- **App-written `clientData`** is stored and returned as given: the core seals only what it wrote itself. A URL
+  user part there is still removed on output for the callers shown no credentials.
+- **Webhook signing secrets** are stored sealed (bound to the account) instead of in clear. Nothing changes for
+  clients: `webhooks.create` and `webhooks.rotateSecret` return the secret as before. A stored secret that does
+  not open (a damaged value, a database copied under another key) makes the webhook read `inactive`, unsigned
+  (`signed: false`), and logs one error line: its calls are not sent unsigned. `webhooks.rotateSecret` makes it
+  active again.
+- **Conversion:** existing rows are converted by the migration of this release (PostgreSQL: column
+  `accesses.peer_endpoints`) or by the start-up walk (SQLite: walk marker `v3`), and again at any start that finds
+  access tokens in clear (after a run of an earlier image). `node bin/access-tokens.js status` reports
+  `accessPeerEndpoints` and `webhookSecrets`; `rekey` re-seals both and lists the values that do not open under
+  their previous key (exit code 2).
+- **Rollback to the previous release:** run `node bin/access-tokens.js unprotect --yes` first, as for the access
+  tokens: it writes the peer endpoints back into `clientData.cmc` (their integrity re-hashed) and the webhook
+  secrets back in clear. Without it the previous release cannot call the peers and every webhook receiver refuses
+  its signatures.
+- **Still in clear at rest (residuals):** the payload of a shared secret (`sharedSecrets`, including the sign-in
+  hand-off) until it is retrieved or expires; the accept mirrored to the requester's `:_cmc:inbox`
+  (`grantedAccess.apiEndpoint`, delivered to the requester's app by contract); the invite's `capabilityUrl` on the
+  request event (the account's own capability, read back by its app); the endpoints kept on delegation records
+  (a later release). Dumps and backups taken before the upgrade, and an unencrypted backup taken after it, still
+  hold these values; free database pages hold them until vacuum.
+
 ### Cluster credentials: platform database authentication and signed core-to-core calls (opt-in)
 
 Two opt-in settings close the cluster items planned in `SECURITY-AUDIT.md` section 5. Nothing changes until an
