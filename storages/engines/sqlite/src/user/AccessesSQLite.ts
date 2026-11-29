@@ -1120,7 +1120,8 @@ function removeUnprotectedMarker (): void {
 /**
  * The walk the marker's first line records after the key id. `v3`: tokens
  * protected, `integrity` sealed, deleted accesses without their token, the
- * peer endpoints of consent relationships moved out of `clientData` (sealed).
+ * peer endpoints of consent relationships moved out of `clientData` (sealed),
+ * the webhook signing secrets sealed.
  * A marker without it (written by an earlier build) is a walk to do again, not
  * a marker of another key.
  */
@@ -1166,25 +1167,29 @@ function removeTokenMarker (): void {
  * the next walk (`bin/hfs-author-scrub.js`, run before the first start, still
  * maps it). Returns null when skipped (marker of this walk for this key).
  */
-async function protectAccessTokensOnce (accesses: AccessesSQLite): Promise<{ rows: number; deletedTokens: number; failedUsers: number } | null> {
+async function protectAccessTokensOnce (accesses: AccessesSQLite, alsoOfUser?: (udb: UserDbHandle) => Promise<number>): Promise<{ rows: number; deletedTokens: number; failedUsers: number; also: number } | null> {
   const markerKid = tokenMarkerKid();
   if (markerKid === accesses.tokenProtection.kid && tokenMarkerVersion() === TOKEN_WALK_VERSION) return null;
   if (markerKid != null && markerKid !== accesses.tokenProtection.kid) throw foreignKeyError('access rows (walk marker under key id ' + markerKid + ')');
   let rows = 0;
   let deletedTokens = 0;
+  let also = 0;
   const failed = await eachUserAccessesDb(async (udb, userId) => {
     const n = await accesses.protectClearRowsOfUser(udb);
     const d = await accesses.dropTokensOfDeletedRowsOfUser(udb);
+    // The other stored values of the same database the walk converts (webhook secrets).
+    const o = alsoOfUser != null ? await alsoOfUser(udb) : 0;
     rows += n;
     deletedTokens += d;
-    if (n > 0 || d > 0) vacuumQuietly(udb.db, 'user ' + userId);
+    also += o;
+    if (n > 0 || d > 0 || o > 0) vacuumQuietly(udb.db, 'user ' + userId);
   });
   if (failed.length === 0) writeTokenMarker(accesses.tokenProtection.kid);
   else {
     logger.warn('access tokens at rest: the walk runs again at every start until every user database succeeds; failed: ' +
       failed.slice(0, MAX_FAILED_USERS_LISTED).join(', ') + (failed.length > MAX_FAILED_USERS_LISTED ? ' and ' + (failed.length - MAX_FAILED_USERS_LISTED) + ' more' : ''));
   }
-  return { rows, deletedTokens, failedUsers: failed.length };
+  return { rows, deletedTokens, failedUsers: failed.length, also };
 }
 
 export {

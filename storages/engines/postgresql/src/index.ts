@@ -98,7 +98,7 @@ function initStorageLayer (storageLayer: StorageLayer, connection: PgConnection,
   storageLayer.accesses = new AccessesPG(connection, options.integrityAccesses, options.tokenProtection);
   storageLayer.profile = new ProfilePG(connection);
   storageLayer.streams = new StreamsPG(connection);
-  storageLayer.webhooks = new WebhooksPG(connection);
+  storageLayer.webhooks = new WebhooksPG(connection, options.tokenProtection);
 
   // Events export/import/clear for backup + restore (not used in normal
   // operation — normal event CRUD goes through the DataStore/Mall layer).
