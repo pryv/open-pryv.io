@@ -1,0 +1,124 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+/**
+ * What `bin/bootstrap.js new-core` reads from the issuing core's config and
+ * flags: the paths, the ack URL and the platform secrets a join bundle
+ * carries. Kept apart from the CLI so the choice of secrets is unit-tested.
+ */
+
+import { weakSecretReason } from '../secretValues.ts';
+import { readPeerAuth } from '../auth/peerSignature.ts';
+import { readAuthConfig } from 'storages/engines/rqlite/src/auth.ts';
+
+export const DEFAULT_CA_DIR = '/etc/pryv/ca';
+export const DEFAULT_TOKENS_PATH = '/var/lib/pryv/bootstrap-tokens.json';
+
+type ConfigReader = { get: (key: string) => unknown };
+type CliArgs = Record<string, unknown>;
+
+export interface BootstrapContext {
+  caDir: string;
+  tokensPath: string;
+  dnsDomain: string | null;
+  ackUrlBase: string;
+  secrets: {
+    adminAccessKey: string;
+    filesReadTokenSecret: string;
+    letsEncryptAtRestKey: string | null;
+    piiHmacKey: string | null;
+    peer: { peerKey: string; peerAuth: string } | null;
+    rqliteAuth: { username: string; password: string; enforce: boolean } | null;
+  };
+  rqlite: { raftPort: number; httpPort: number };
+}
+
+/**
+ * Pull everything new-core needs out of config + flags into a single object.
+ * Fails loudly when a required platform secret is still on its placeholder;
+ * an optional secret on its placeholder (or unset) is left out of the bundle.
+ */
+export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapContext {
+  const caDir = firstString(args['ca-dir'], config.get('cluster:ca:path')) ?? DEFAULT_CA_DIR;
+  const tokensPath = firstString(args['tokens-path'], config.get('cluster:tokens:path')) ?? DEFAULT_TOKENS_PATH;
+
+  const dnsDomain = firstString(config.get('dns:domain'));
+  const ackUrlBase = firstString(config.get('core:url'), config.get('dnsLess:publicUrl'));
+  if (ackUrlBase == null) {
+    throw new Error('Cannot derive ack URL: set core.url or dnsLess.publicUrl in config');
+  }
+
+  const adminAccessKey = config.get('auth:adminAccessKey');
+  const filesReadTokenSecret = config.get('auth:filesReadTokenSecret');
+  if (!isUsableSecret(adminAccessKey)) {
+    throw new Error('auth.adminAccessKey is not set (still on placeholder); cannot ship a bundle.');
+  }
+  if (!isUsableSecret(filesReadTokenSecret)) {
+    throw new Error('auth.filesReadTokenSecret is not set (still on placeholder); cannot ship a bundle.');
+  }
+
+  // letsEncrypt.atRestKey: joiners share the AES-GCM key that encrypts certs
+  // and ACME account keys at rest in rqlite.
+  const atRestKey = config.get('letsEncrypt:atRestKey');
+  const letsEncryptAtRestKey = isUsableSecret(atRestKey) ? atRestKey : null;
+
+  // platform.piiHmacKey: joiners share the HMAC pepper of the hashed
+  // PlatformDB tokens.
+  const pepper = config.get('platform:piiHmacKey');
+  const piiHmacKey = isUsableSecret(pepper) ? pepper : null;
+
+  // Bundle v4: the core-to-core signing key and mode, and the platform
+  // database credentials. A joiner then signs and accepts the same
+  // core-to-core calls, and its rqlited presents the credentials when it
+  // joins a cluster that requires them.
+  const peerKey = config.get('cluster:peerKey');
+  const peer = isUsableSecret(peerKey)
+    ? { peerKey, peerAuth: readPeerAuth(config).mode }
+    : null;
+  const auth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
+  const rqliteAuth = auth != null && isUsableSecret(auth.password) ? auth : null;
+
+  const rawRaftPort = config.get('storages:engines:rqlite:raftPort');
+  // A number, or the digits of an environment override.
+  const raftPort = typeof rawRaftPort === 'number'
+    ? rawRaftPort
+    : (typeof rawRaftPort === 'string' && /^[0-9]+$/.test(rawRaftPort) ? Number(rawRaftPort) : 4002);
+  const httpPort = httpPortFromUrl(config.get('storages:engines:rqlite:url')) ?? 4001;
+
+  return {
+    caDir,
+    tokensPath,
+    dnsDomain,
+    ackUrlBase,
+    secrets: { adminAccessKey, filesReadTokenSecret, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth },
+    rqlite: { raftPort, httpPort }
+  };
+}
+
+/** A set, non-placeholder secret value. */
+export function isUsableSecret (v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && !v.includes('REPLACE') && weakSecretReason(v) == null;
+}
+
+/** The port of an rqlite HTTP URL (explicit, or the scheme's default), or null. */
+export function httpPortFromUrl (url: unknown): number | null {
+  if (typeof url !== 'string' || url.length === 0) return null;
+  try {
+    const u = new URL(url);
+    if (u.port) return Number(u.port);
+    if (u.protocol === 'https:') return 443;
+    if (u.protocol === 'http:') return 80;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** The first argument that is a non-empty string, or null (the CLI's `a || b || null`). */
+function firstString (...values: unknown[]): string | null {
+  for (const v of values) if (typeof v === 'string' && v.length > 0) return v;
+  return null;
+}
