@@ -1291,6 +1291,104 @@ describe('[TKAR] access tokens and session ids at rest', function () {
     });
   });
 
+  /**
+   * A single-use invite link minted by an image that stored tokens in clear,
+   * then consumed before or after the conversion: its token must still find
+   * the access, with the consumed state, so the link keeps answering.
+   */
+  describe('[ATCV] a capability access minted before tokens at rest, consumed around the conversion', () => {
+    let userId;
+    const tokensAtRest = () => storages.getTokensAtRest();
+    const integrityActive = () => accesses.integrityAccesses.isActive;
+    before(async () => { userId = await indexedUserId(); });
+    after(async () => { await call(accesses, 'removeAll', userId); });
+
+    /** The capability access as the server mints it. */
+    async function mintCapability () {
+      const capabilityId = cuid();
+      return await call(accesses, 'insertOne', userId, newAccess({
+        type: 'shared',
+        name: '__cmc-cap-' + cuid().slice(-8),
+        token: 'atcv-' + cuid(),
+        permissions: [{ streamId: ':_cmc:_internal:offer:' + capabilityId, level: 'read' }],
+        clientData: { cmc: { kind: 'capability', capabilityId, capability: { mode: 'single-use', state: 'open', stateChangedAt: 1 }, singleUse: true } }
+      }));
+    }
+
+    /** What an image before tokens at rest stored: clear token, clear integrity computed with it. */
+    async function previousImageForm (a) {
+      await rawWrite(userId, a.id, { token: a.token, tokenHash: null, tokenEnc: null });
+      if (integrityActive()) await rawWriteIntegrity(userId, a.id, a.integrity);
+      const raw = await rawAccess(userId, a.id);
+      assert.strictEqual(raw.token, a.token);
+      assert.strictEqual(raw.tokenHash, null);
+    }
+
+    /** The start pass that converts stored clear tokens. */
+    async function convert () {
+      if (engine === 'sqlite') require('storages/engines/sqlite/src/user/AccessesSQLite.ts').removeTokenMarker();
+      return await tokensAtRest().protectTokensAtRest();
+    }
+
+    /** The consume write, in the form the invite plugin sends it: clientData and modified only. */
+    async function consume (a) {
+      const current = await call(accesses, 'findOne', userId, { id: a.id }, null);
+      const cd = current.clientData;
+      await call(accesses, 'updateOne', userId, { id: a.id }, {
+        clientData: { ...cd, cmc: { ...cd.cmc, capability: { ...cd.cmc.capability, state: 'consumed', stateChangedAt: 2 } } },
+        modified: Date.now() / 1000
+      });
+    }
+
+    async function assertLinkAnswers (a, state) {
+      const found = await call(accesses, 'findOne', userId, { token: a.token }, null);
+      assert.ok(found != null, 'the link token finds its access');
+      assert.strictEqual(found.id, a.id);
+      assert.strictEqual(found.token, a.token);
+      assert.strictEqual(found.clientData.cmc.capability.state, state);
+      assert.deepStrictEqual(found.permissions, a.permissions);
+      if (integrityActive()) assert.strictEqual(found.integrity, hashOf(found));
+      const raw = await rawAccess(userId, a.id);
+      assert.strictEqual(raw.token, null);
+      assert.ok(raw.tokenHash != null && raw.tokenEnc != null);
+    }
+
+    it('[ATCV1] minted in clear, converted, then consumed: the link token still finds the consumed access', async () => {
+      const a = await mintCapability();
+      await previousImageForm(a);
+      await convert();
+      await assertLinkAnswers(a, 'open');
+      await consume(a);
+      await assertLinkAnswers(a, 'consumed');
+    });
+
+    it('[ATCV2] minted in clear, consumed while in clear, then converted: the link token still finds the consumed access', async () => {
+      const a = await mintCapability();
+      await previousImageForm(a);
+      await consume(a);
+      // SQLite converts a user database at its first use, so only PostgreSQL holds the update in clear
+      if (engine === 'postgresql') assert.strictEqual((await rawAccess(userId, a.id)).token, a.token);
+      await convert();
+      await assertLinkAnswers(a, 'consumed');
+      // and a second consume (idempotent re-write) keeps it
+      await consume(a);
+      await assertLinkAnswers(a, 'consumed');
+    });
+
+    it('[ATCV3] PostgreSQL upgrade order (token migration, then the integrity seal), then consumed: the link token still finds the consumed access', async function () {
+      if (engine !== 'postgresql' || !integrityActive()) this.skip();
+      const db = storages.databasePG;
+      const a = await mintCapability();
+      await previousImageForm(a);
+      await require('storages/engines/postgresql/migrations/20261127_120100_access_token_protection_rows.js').up({ db });
+      await require('storages/engines/postgresql/migrations/20261127_120400_access_integrity_sealed.js').up({ db });
+      await convert();
+      await assertLinkAnswers(a, 'open');
+      await consume(a);
+      await assertLinkAnswers(a, 'consumed');
+    });
+  });
+
   describe('[TKTL] rollback, re-key and the guard', () => {
     let userId;
     const tokensAtRest = () => storages.getTokensAtRest();
