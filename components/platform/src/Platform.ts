@@ -2024,9 +2024,8 @@ class Platform {
    * Write a single observability PlatformDB row. Encrypts known-secret
    * keys at rest automatically.
    *
-   * Callers (the `bin/observability.js` CLI) should invalidate the
-   * cluster's in-memory cache after writing — e.g. via the
-   * `/system/admin/observability/invalidate-cache` admin route.
+   * Cores read these rows at their start: a change applies at the next
+   * restart of each core.
    *
    * @param value — JSON-encodable.
    */

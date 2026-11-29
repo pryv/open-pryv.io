@@ -107,7 +107,7 @@ describe('[ADRO] administrator roles', function () {
         for (const p of set) assert.ok(PERMISSIONS.includes(p), p);
       }
       assert.deepEqual(sorted(PLATFORM_ONLY_WRITES), ['bootstrap:issue', 'claimCodes:mint', 'config:write', 'cores:write', 'delegation:write',
-        'dns:write', 'extId:write', 'mail:write', 'observability:write', 'roles:grant', 'setup:write']);
+        'dns:write', 'extId:write', 'invitations:write', 'mail:write', 'observability:write', 'roles:grant', 'setup:write']);
     });
   });
 
@@ -122,11 +122,12 @@ describe('[ADRO] administrator roles', function () {
       assert.deepEqual(sorted(permissionsOf(row, NOW)), [...PERMISSIONS].sort(), 'without a context: the platform grants');
     });
 
-    it('[ADRO4] a support grant scoped core:B works on B only; on A everything is denied for scope', () => {
+    it('[ADRO4] a support grant scoped core:B works on B only (not the platform-wide invitation writes); on A everything is denied for scope', () => {
       const row = rowOf({ role: 'support', scope: 'core:core-fra' });
       const onB = effectivePermissions(row, NOW, { core: FRA, userId: 'u1' });
-      assert.deepEqual(sorted(onB.permissions), [...TABLE.support].sort());
-      assert.deepEqual(onB.denied, []);
+      assert.deepEqual(sorted(onB.permissions), TABLE.support.filter((p) => p !== 'invitations:write').sort());
+      assert.deepEqual(onB.denied, [{ permission: 'invitations:write', reason: 'scope' }]);
+      assert.ok(permissionsOf(rowOf({ role: 'support', scope: 'platform' }), NOW, { core: FRA }).has('invitations:write'), 'at platform it does');
       const onA = effectivePermissions(row, NOW, { core: GVA, userId: 'u1' });
       assert.equal(onA.permissions.size, 0);
       assert.deepEqual(onA.denied.map((d) => d.reason), TABLE.support.map(() => 'scope'));
@@ -250,7 +251,7 @@ describe('[ADRO] administrator roles', function () {
       const local = effectivePermissions(row, NOW, {
         core: GVA, policy: policyOf({ acceptReplicatedGrants: false, localGrants: [{ userId: 'u1', role: 'support' }] }), userId: 'u1'
       });
-      assert.deepEqual(sorted(local.permissions), [...TABLE.support].sort());
+      assert.deepEqual(sorted(local.permissions), TABLE.support.filter((p) => !PLATFORM_ONLY_WRITES.has(p)).sort());
     });
 
     it('[ADRO14] a local grant never gives a platform-only write (denied for scope)', () => {

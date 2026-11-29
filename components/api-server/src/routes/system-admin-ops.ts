@@ -19,8 +19,8 @@ import { contentType, setMethodId } from 'middleware';
  * `audit/src/apiMethods/adminOps.ts`.
  *
  *   GET    /system/admin/invitations                invitations:read
- *   POST   /system/admin/invitations                invitations:write, body { count?, description? }
- *   DELETE /system/admin/invitations/:id            invitations:write
+ *   POST   /system/admin/invitations                invitations:write (scope platform), body { count?, description? }
+ *   DELETE /system/admin/invitations/:id            invitations:write (scope platform)
  *   GET    /system/admin/observability              observability:read
  *   PUT    /system/admin/observability              observability:write (step-up), body: the fields to change
  *   GET    /system/admin/dns/records                dns:read
@@ -29,6 +29,18 @@ import { contentType, setMethodId } from 'middleware';
  *
  * Every answer is `Cache-Control: no-store` (new invitation tokens are
  * answered once).
+ *
+ * A new stored endpoint is used by every core at its next start, with the
+ * OTLP headers that core resolves: the method refuses it while the stored
+ * headers exist (unless they are removed in the same act) or while THIS
+ * core's files set headers without an endpoint. Another core whose files set
+ * headers without an endpoint is not visible here: it would send them to the
+ * new endpoint after its restart (set the endpoint in its files too).
+ *
+ * DNS records: a new record under a name the platform answers itself (a core
+ * id, a service or hosted-site name, a static entry, the issuer label) and any
+ * ACME challenge record (`_acme-challenge[.<name>]`) are refused here (409
+ * `dns-name-reserved`); `bin/dns-records.js` and `/reg/records` stay for them.
  */
 export default function systemAdminOps (expressApp: Application, app: { systemAPI: { call: (...args: unknown[]) => unknown } }): void {
   const systemAPI = app.systemAPI;

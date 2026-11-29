@@ -181,6 +181,12 @@ describe('[SYOP] administration operations routes: invitations, observability, D
     assert.equal(refused.status, 409, JSON.stringify(refused.body));
     assert.equal(refused.body.error.id, 'invitations-last-token');
     assert.equal((await db.getAllInvitationTokens()).length, 1);
+    // A static list: without the stored row, its tokens would register again and again.
+    await withInjectedConfig({ invitationTokens: ['syop-static'] }, async () => {
+      const res = await coreRequest.delete(INVITATIONS + '/' + id).set('authorization', auth);
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'invitations-last-token');
+    });
     await withInjectedConfig({ invitationTokens: [] }, async () => {
       assert.equal((await coreRequest.delete(INVITATIONS + '/' + id).set('authorization', auth)).status, 200, 'registration stays closed');
     });
@@ -198,7 +204,58 @@ describe('[SYOP] administration operations routes: invitations, observability, D
     // A support grant scoped to another core gives nothing here.
     const elsewhere = await session('support', 'core:syop-other-core');
     assert.equal((await coreRequest.get(INVITATIONS).set('authorization', elsewhere)).status, 404);
+    // Invitation tokens are platform-wide rows: a support grant scoped to this core lists, never creates nor deletes.
+    const here = await session('support', 'core:' + coreId);
+    assert.equal((await coreRequest.get(INVITATIONS).set('authorization', here)).status, 200);
+    assert.equal((await coreRequest.post(INVITATIONS).set('authorization', here).send({ count: 1 })).status, 404);
+    assert.equal((await coreRequest.delete(INVITATIONS + '/' + id).set('authorization', here)).status, 404);
     assert.equal((await db.getAllInvitationTokens()).length, 2);
+  });
+
+  it('[SYOP16] invitations: who consumed a token is answered to a platform-wide reader only', async () => {
+    const created = await coreRequest.post(INVITATIONS).set('authorization', adminKey).send({ count: 2 });
+    const [used, free] = created.body.invitations;
+    assert.equal(await platform.consumeInvitationToken(used.token, 'syop-consumer'), true);
+    const listed = async (auth) => {
+      const res = await coreRequest.get(INVITATIONS).set('authorization', auth);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      return res.body.invitations;
+    };
+    const platformWide = await listed(await session('auditor'));
+    const usedRow = platformWide.find((i) => i.id === used.id);
+    assert.deepEqual({ consumed: usedRow.consumed, consumedBy: usedRow.consumedBy }, { consumed: true, consumedBy: 'syop-consumer' });
+    assert.equal(typeof usedRow.consumedAt, 'number');
+    assert.deepEqual(platformWide.find((i) => i.id === free.id).consumed, false);
+    assert.equal((await listed(adminKey)).find((i) => i.id === used.id).consumedBy, 'syop-consumer', 'the admin key too');
+    const scoped = await listed(await session('support', 'core:' + coreId));
+    const scopedRow = scoped.find((i) => i.id === used.id);
+    assert.equal(scopedRow.consumed, true);
+    assert.equal(typeof scopedRow.consumedAt, 'number');
+    assert.ok(!('consumedBy' in scopedRow), 'no account name to a grant scoped to a core');
+    assert.ok(!JSON.stringify(scoped).includes('syop-consumer'));
+  });
+
+  it('[SYOP17] invitations: a still usable token seeded from the configuration is listed and deleted by a keyed id, never its SHA-256', async () => {
+    const sha = (t) => createHash('sha256').update(t).digest('hex');
+    const seeded = 'syop-chosen-word';
+    await db.createInvitationToken(sha(seeded), { createdAt: Date.now(), createdBy: 'config-seed', description: 'Seeded from invitationTokens config', keyHashed: true });
+    await coreRequest.post(INVITATIONS).set('authorization', adminKey).send({ count: 1 });
+    const auth = await session('support');
+    const list = await coreRequest.get(INVITATIONS).set('authorization', auth);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    const row = list.body.invitations.find((i) => i.createdBy === 'config-seed');
+    assert.match(row.id, /^[0-9a-f]{64}$/);
+    assert.notEqual(row.id, sha(seeded));
+    assert.ok(!JSON.stringify(list.body).includes(sha(seeded)), 'the unsalted hash is not answered');
+    assert.equal((await coreRequest.delete(INVITATIONS + '/' + sha(seeded)).set('authorization', auth)).status, 404, 'not by its SHA-256');
+    const del = await coreRequest.delete(INVITATIONS + '/' + row.id).set('authorization', auth);
+    assert.equal(del.status, 200, JSON.stringify(del.body));
+    assert.equal(await db.getInvitationToken(sha(seeded)), null);
+    // Once consumed, the token is useless: its own id is listed.
+    await db.createInvitationToken(sha(seeded), { createdAt: Date.now(), createdBy: 'config-seed', description: '', keyHashed: true });
+    assert.equal(await platform.consumeInvitationToken(seeded, 'syop-consumer'), true);
+    const after = await coreRequest.get(INVITATIONS).set('authorization', auth);
+    assert.ok(after.body.invitations.some((i) => i.id === sha(seeded)));
   });
 
   // ---------------------------------------------------------- observability
@@ -257,6 +314,8 @@ describe('[SYOP] administration operations routes: invitations, observability, D
       { endpoint: 'https://user:pass@otel.example.com' },
       { endpoint: 'https://otel.example.com/?api-key=x' },
       { endpoint: 'ftp://otel.example.com' },
+      { endpoint: ' https://otel.example.com' },
+      { endpoint: 'https://otel.exa\tmple.com' },
       { flushIntervalSeconds: 30 },
       { flushIntervalSeconds: 4000 },
       { logLevel: 'trace' },
@@ -302,6 +361,30 @@ describe('[SYOP] administration operations routes: invitations, observability, D
       assert.equal(local.body.error.id, 'observability-headers-local');
       assert.ok(!JSON.stringify(local.body).includes(HEADER_SECRET));
     });
+  });
+
+  it('[SYOP18] observability: the stored headers bind the stored endpoint whatever this core\'s own files override', async () => {
+    await platform.setObservabilityValue('otlp-endpoint', 'https://old-backend.example.com');
+    await platform.setObservabilityValue('otlp-headers', JSON.stringify({ 'x-syop-key': HEADER_SECRET }));
+    const auth = await session();
+    // This core sets both in its files: the other cores still load the stored pair.
+    const ownFiles = { observability: { otlp: { endpoint: 'https://local-backend.example.com', headers: { 'x-syop-local': 'v' } } } };
+    for (const files of [ownFiles, { observability: { otlp: { headers: {} } } }]) {
+      await withInjectedConfig(files, async () => {
+        const res = await coreRequest.put(OBSERVABILITY).set('authorization', auth).send({ endpoint: 'https://new-backend.example.com' });
+        assert.equal(res.status, 409, JSON.stringify(files) + ': ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'observability-headers-bound');
+      });
+    }
+    assert.equal(await db.getObservabilityValue('otlp-endpoint'), JSON.stringify('https://old-backend.example.com'), 'unchanged');
+    // The same stored endpoint is no change; with the stored headers removed in the same act, accepted.
+    await withInjectedConfig(ownFiles, async () => {
+      assert.equal((await coreRequest.put(OBSERVABILITY).set('authorization', auth).send({ endpoint: 'https://old-backend.example.com' })).status, 200);
+      const moved = await coreRequest.put(OBSERVABILITY).set('authorization', auth).send({ endpoint: 'https://new-backend.example.com', clearHeaders: true });
+      assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    });
+    assert.equal(await db.getObservabilityValue('otlp-headers'), null);
+    assert.equal(await db.getObservabilityValue('otlp-endpoint'), JSON.stringify('https://new-backend.example.com'));
   });
 
   // ------------------------------------------------------------- DNS records
@@ -367,6 +450,30 @@ describe('[SYOP] administration operations routes: invitations, observability, D
     assert.equal(held.status, 409, JSON.stringify(held.body));
     assert.equal(held.body.error.id, 'item-already-exists');
     assert.equal(await platform.getDnsRecord(username), null);
+  });
+
+  it('[SYOP19] DNS records: names the platform answers itself and ACME challenge records are refused here, kept for /reg/records', async () => {
+    const auth = await session();
+    for (const subdomain of [coreId, 'reg', 'access', '_acme-challenge', '_acme-challenge.syop-t']) {
+      const res = await coreRequest.post(DNS).set('authorization', auth).send({ subdomain, records: { txt: 'syop-value' } });
+      assert.equal(res.status, 409, subdomain + ': ' + JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'dns-name-reserved');
+      assert.equal(await platform.getDnsRecord(subdomain), null, subdomain);
+    }
+    // The admin-key route is unchanged: an ACME record written there is not removed here either.
+    try {
+      assert.equal((await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: '_acme-challenge.syop-t', records: { txt: 'syop-value' } })).status, 200);
+      const del = await coreRequest.delete(DNS + '/_acme-challenge.syop-t').set('authorization', auth);
+      assert.equal(del.status, 409, JSON.stringify(del.body));
+      assert.equal(del.body.error.id, 'dns-name-reserved');
+      assert.notEqual(await platform.getDnsRecord('_acme-challenge.syop-t'), null, 'kept');
+    } finally {
+      await db.deleteDnsRecord('_acme-challenge.syop-t');
+    }
+    // An existing record keeps being editable (its name is routed because it is a record).
+    await platform.setDnsRecord('syop-kept', { a: '10.0.0.10' });
+    await platform.refreshPlatformNames();
+    assert.equal((await coreRequest.post(DNS).set('authorization', auth).send({ subdomain: 'syop-kept', records: { a: '10.0.0.11' } })).status, 200);
   });
 
   // --------------------------------------------------- lockdown, break-glass

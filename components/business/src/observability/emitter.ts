@@ -291,6 +291,10 @@ async function defaultSend (url: string, body: unknown, headers: Record<string, 
     method: 'POST',
     headers: Object.assign({ 'content-type': 'application/json' }, headers),
     body: JSON.stringify(body),
+    // A redirect is refused, never followed: the headers carry the backend's
+    // credential, and fetch keeps custom headers across origins, so a
+    // redirect would send them to a host the endpoint policy never checked.
+    redirect: 'error',
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok) {

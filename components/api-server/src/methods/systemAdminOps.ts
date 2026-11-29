@@ -4,7 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import type { ResultBag } from './_types.ts';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { auditAs, actorOf, inActorTrail, setAuditDetails, wrap } from './helpers/adminAudit.ts';
@@ -13,6 +13,11 @@ import { dnsRecordProblem, recordTypesOf, storeDnsRecord, removeDnsRecord } from
 import type { DnsPlatform } from './helpers/dnsRecords.ts';
 import { readAdminConfig } from 'business/src/admin/config.ts';
 import { isStepUpFresh } from 'business/src/admin/sessions.ts';
+import { activeGrants, effectivePermissions } from 'business/src/admin/roles.ts';
+import { coreContext } from 'business/src/admin/scopes.ts';
+import { readLocalPolicy } from 'business/src/admin/localPolicy.ts';
+import type { AdminPermission } from 'business/src/admin/permissions.ts';
+import { ledgerKey } from 'business/src/erasureLedger/index.ts';
 import { endpointRefusal } from 'business/src/observability/endpointPolicy.ts';
 import { APIError, factory as errors } from 'errors';
 import { ready } from '@pryv/boiler';
@@ -47,8 +52,10 @@ type Platform = DnsPlatform & {
   getObservabilityResolution: () => Promise<ObservabilityResolution>;
   setObservabilityValue: (key: string, value: unknown) => Promise<void>;
   deleteObservabilityValue: (key: string) => Promise<void>;
+  isNameRoutedByPlatform: (name: string) => boolean;
 };
 type InvitationRow = { id: string; createdAt?: number; createdBy?: string; description?: string; consumedAt?: number | null; consumedBy?: string | null };
+type ObservabilityYaml = { otlp?: { endpoint?: unknown; headers?: unknown } };
 type Origin = 'local' | 'db' | 'default';
 type ObservabilityResolution = {
   values: {
@@ -59,7 +66,7 @@ type ObservabilityResolution = {
   };
   origins: Record<string, Origin>;
 };
-type InvitationStore = { getInvitationToken: (id: string) => Promise<unknown>; deleteInvitationToken: (id: string) => Promise<void> };
+type PlatformStore = { deleteInvitationToken: (id: string) => Promise<void>; getObservabilityValue: (key: string) => Promise<string | null> };
 
 /** Most invitation tokens one call creates. */
 export const MAX_INVITATIONS_PER_CALL = 100;
@@ -70,6 +77,11 @@ const MAX_ENDPOINT_LENGTH = 2048;
 const MAX_APP_NAME_LENGTH = 128;
 
 const STEP_UP_MESSAGE = 'This act needs a recent second factor: renew it with POST /system/admin/session/step-up, then repeat the request.';
+
+/** `createdBy` of the rows seeded from `invitationTokens` of the configuration (tokens a person chose). */
+const CONFIG_SEED = 'config-seed';
+/** First label of the ACME challenge records, written by the platform's certificate renewal. */
+const ACME_CHALLENGE_LABEL = '_acme-challenge';
 
 /**
  * The observability settings an administrator session reads and writes, by
@@ -89,7 +101,7 @@ const OBSERVABILITY_PARAMS: readonly string[] = Object.freeze([...Object.keys(OB
 export default async function (systemAPI: { register: (...args: unknown[]) => void }): Promise<void> {
   const config = await ready();
   const platform = async (): Promise<Platform> => await getPlatform() as Platform;
-  const invitationStore = (): InvitationStore => storages.platformDB as unknown as InvitationStore;
+  const platformStore = (): PlatformStore => storages.platformDB as unknown as PlatformStore;
 
   function extraParams (params: Record<string, unknown>, allowed: readonly string[]) {
     const extra = Object.keys(params).filter((k) => !allowed.includes(k));
@@ -104,26 +116,64 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return !isStepUpFresh(subject.session, Date.now(), readAdminConfig(config).session.stepUpMs);
   }
 
+  /**
+   * Whether the subject holds `permission` platform-wide: the admin key (full
+   * scope: break-glass never reaches these routes), or a session with an
+   * active grant at scope `platform` that gives it on this core.
+   */
+  function holdsPlatformWide (subject: AdminSubject | undefined, permission: AdminPermission): boolean {
+    if (subject?.kind === 'key') return true;
+    if (subject?.kind !== 'session' || subject.role == null) return false;
+    const role = subject.role;
+    const now = Date.now();
+    // No userId: this core's local grants (scope `core:<this core>`) are not mixed in.
+    const ctx = { core: coreContext(config), policy: readLocalPolicy(config) };
+    return activeGrants(role, now).some((grant) => grant.scope === 'platform' &&
+      effectivePermissions({ ...role, grants: [grant] }, now, ctx).permissions.has(permission));
+  }
+
   // --------------------------------------------------------- invitations
 
-  function invitationView (row: InvitationRow) {
+  /**
+   * The id a row is listed and deleted by. A row's own id is the token's
+   * unsalted SHA-256: safe for a random token, but a word list tests it
+   * offline for a token a person chose. A still usable row seeded from the
+   * configuration is therefore listed under a keyed hash of its id (the
+   * erasure ledger's key); null when no key is available (not deletable
+   * here: `bin/` or the admin-key routes stay).
+   */
+  function listedInvitationId (row: InvitationRow): string | null {
+    if (row.createdBy !== CONFIG_SEED || row.consumedBy != null || row.consumedAt != null) return row.id;
+    try {
+      return createHmac('sha256', ledgerKey(config).key).update('invitation-id:' + row.id).digest('hex');
+    } catch {
+      return null;
+    }
+  }
+
+  /** A row as listed: who consumed it (an account, on any core) only to a platform-wide reader. */
+  function invitationView (row: InvitationRow, showConsumer: boolean) {
+    const consumed = row.consumedBy != null || row.consumedAt != null;
     return {
-      id: row.id,
+      id: listedInvitationId(row),
       createdAt: row.createdAt ?? null,
       createdBy: row.createdBy ?? null,
       description: row.description ?? '',
+      consumed,
       consumedAt: row.consumedAt ?? null,
-      consumedBy: row.consumedBy ?? null
+      ...(showConsumer ? { consumedBy: row.consumedBy ?? null } : {})
     };
   }
 
   systemAPI.register('system.invitations.list',
     auditAs('subject'),
-    wrap(async (_context: Context, params, result: ResultBag) => {
+    wrap(async (context: Context, params, result: ResultBag) => {
       const extra = extraParams(params, []);
       if (extra != null) return extra;
       const rows = await (await platform()).getAllInvitationTokens();
-      result.invitations = rows.map(invitationView).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || (a.id < b.id ? -1 : 1));
+      const showConsumer = holdsPlatformWide(context.adminSubject, 'invitations:read');
+      result.invitations = rows.map((row) => invitationView(row, showConsumer))
+        .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || ((a.id ?? '') < (b.id ?? '') ? -1 : 1));
     }));
 
   systemAPI.register('system.invitations.create',
@@ -159,17 +209,24 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const id = params.id;
       if (typeof id !== 'string' || !INVITATION_ID_RE.test(id)) return errors.unknownResource('invitation token');
       setAuditDetails(context, { target: { invitation: id.slice(0, 16) } });
-      const store = invitationStore();
-      if (await store.getInvitationToken(id) == null) return errors.unknownResource('invitation token', id);
+      const rows = await (await platform()).getAllInvitationTokens();
+      // By the id the list answers (a still usable seeded row: its keyed id only).
+      const row = rows.find((r) => listedInvitationId(r) === id);
+      if (row == null) return errors.unknownResource('invitation token', id);
       // The last stored token gone, registration falls back to `invitationTokens`
-      // of the configuration: when that is not set, everyone may register.
-      if (config.get('invitationTokens') == null && (await (await platform()).getAllInvitationTokens()).length === 1) {
+      // of the configuration: everyone when it is not set, its static list
+      // (never consumed) when it holds tokens. Only `[]` keeps it closed.
+      // (Two deletions at once with two rows left both pass: the count is read first.)
+      const configured = config.get('invitationTokens');
+      const closedWithout = Array.isArray(configured) && configured.length === 0;
+      if (!closedWithout && rows.length === 1) {
         return new APIError('invitations-last-token',
-          'This is the last invitation token: without it registration would be open to anyone (`invitationTokens` is not set in the configuration). ' +
+          'This is the last invitation token: without it registration would fall back to `invitationTokens` of the configuration ' +
+          '(open to anyone when it is not set, its static tokens reusable when it lists some). ' +
           'Create another token first, or set `invitationTokens` to [] to close registration.',
           { httpStatus: 409, data: { id } });
       }
-      await store.deleteInvitationToken(id);
+      await platformStore().deleteInvitationToken(row.id);
       result.id = id;
       result.deleted = true;
     }),
@@ -234,6 +291,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         if (typeof value !== 'string' || value.length === 0 || value.length > MAX_ENDPOINT_LENGTH) {
           return '`endpoint` must be a URL of at most ' + MAX_ENDPOINT_LENGTH + ' characters.';
         }
+        // The URL parser drops surrounding spaces and inner tabs or line breaks; the stored row would keep them.
+        // eslint-disable-next-line no-control-regex
+        if (value !== value.trim() || /[\s\u0000-\u001f\u007f]/.test(value)) return '`endpoint` must not hold spaces or control characters.';
         const refusal = endpointRefusal(value);
         if (refusal != null) return '`endpoint`: ' + refusal + '.';
         const url = new URL(value);
@@ -279,18 +339,26 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       setAuditDetails(context, { diff: { ...beforeOf(before, fields), after, ...(clearHeaders === true ? { headersCleared: true } : {}) } });
       if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
 
-      // A new destination must not receive the credential of the old one.
+      // A new destination must not receive the credential of the old one. The
+      // stored rows are what every core loads, whatever this core's own files
+      // override: the checks read them, not this core's resolved values.
+      const store = platformStore();
       const newEndpoint = fields.includes('endpoint') && params.endpoint !== null
         ? params.endpoint as string
         : null;
-      const endpointChanges = newEndpoint != null && !(before.origins.endpoint === 'db' && before.values.otlp.endpoint === newEndpoint);
-      const headersSet = Object.keys(before.values.otlp.headers ?? {}).length > 0;
-      if (endpointChanges && headersSet && before.origins.headers === 'local' && before.origins.endpoint !== 'local') {
+      const endpointChanges = newEndpoint != null && storedText(await store.getObservabilityValue(OBSERVABILITY_FIELDS.endpoint)) !== newEndpoint;
+      const headersStored = await store.getObservabilityValue('otlp-headers') != null;
+      const yamlOtlp = ((config.get('observability') ?? {}) as ObservabilityYaml).otlp ?? {};
+      const localHeaders = yamlOtlp.headers != null && typeof yamlOtlp.headers === 'object' && Object.keys(yamlOtlp.headers).length > 0;
+      const localEndpoint = typeof yamlOtlp.endpoint === 'string' && yamlOtlp.endpoint !== '';
+      // Headers in this core's files, without an endpoint there, go to the stored endpoint.
+      // (Other cores' files are not visible here: see the documentation of this route.)
+      if (endpointChanges && localHeaders && !localEndpoint) {
         return new APIError('observability-headers-local',
           'This core\'s configuration files set the OTLP headers: they would be sent to the new endpoint. Set the endpoint in the same files instead.',
           { httpStatus: 409 });
       }
-      if (endpointChanges && headersSet && before.origins.headers === 'db' && clearHeaders !== true) {
+      if (endpointChanges && headersStored && clearHeaders !== true) {
         return new APIError('observability-headers-bound',
           'OTLP headers are stored for the current endpoint: they would be sent to the new one. Repeat with `clearHeaders: true` ' +
           '(then set the new backend\'s headers with `bin/observability.js set-header`), or change the endpoint with bin/observability.js.',
@@ -309,6 +377,17 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }),
     inActorTrail());
 
+  /** A stored observability row as text (rows are JSON-encoded; a raw text is taken as is). */
+  function storedText (raw: string | null): string | null {
+    if (raw == null) return null;
+    try {
+      const value = JSON.parse(raw);
+      return typeof value === 'string' ? value : raw;
+    } catch {
+      return raw;
+    }
+  }
+
   /** The values a write replaces, as recorded (the endpoint without credentials). */
   function beforeOf (resolution: ObservabilityResolution, fields: readonly ObservabilityField[]): { before: Record<string, unknown> } {
     const view = observabilityView(resolution) as Record<string, unknown>;
@@ -318,6 +397,22 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   }
 
   // ---------------------------------------------------------- DNS records
+
+  /**
+   * An ACME challenge record (`_acme-challenge`, `_acme-challenge.<name>`):
+   * it gives a certificate for the platform's names from any CA, and the
+   * platform's own renewal writes and removes it. Never from a session route.
+   */
+  function isAcmeChallenge (subdomain: string): boolean {
+    return subdomain.split('.')[0].toLowerCase() === ACME_CHALLENGE_LABEL;
+  }
+
+  function acmeChallengeRefusal (subdomain: string): APIError {
+    return new APIError('dns-name-reserved',
+      'ACME challenge records are written by the platform\'s certificate renewal and are not changed from the administration routes: ' +
+      'use `bin/dns-records.js` on a core\'s shell or the admin-key route `/reg/records`.',
+      { httpStatus: 409, data: { subdomain } });
+  }
 
   systemAPI.register('system.dnsRecords.list',
     auditAs('subject'),
@@ -343,9 +438,26 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const problem = dnsRecordProblem(subdomain, records);
       if (problem != null) return errors.invalidParametersFormat(problem);
       if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
-      const stored = await storeDnsRecord(await platform(), subdomain as string, records as Record<string, unknown>);
+      const name = subdomain as string;
+      if (isAcmeChallenge(name)) return acmeChallengeRefusal(name);
+      const p = await platform();
+      if (await p.getDnsRecord(name) == null) {
+        // A new record under a name the platform answers itself (a core id, a
+        // service or hosted-site name, a static entry, the issuer label) would
+        // take that host. The names as of now, not of the last periodic read.
+        await p.refreshPlatformNames();
+        if (p.isNameRoutedByPlatform(name)) {
+          return new APIError('dns-name-reserved',
+            `The platform answers '${name}' itself (a core, a service, a hosted site, a static entry or the OAuth issuer): a record under it would take that host. ` +
+            'If this is intended, write it with `bin/dns-records.js` on a core\'s shell or the admin-key route `/reg/records`.',
+            { httpStatus: 409, data: { subdomain: name } });
+        }
+      }
+      const stored = await storeDnsRecord(p, name, records as Record<string, unknown>);
       if (stored === 'held') {
-        return new APIError('item-already-exists', `An account holds the name '${subdomain as string}': a record under it would take that account's host.`,
+        // The name is a username: recorded by its keyed hash, never in clear.
+        setAuditDetails(context, { target: { username: name }, diff: { recordTypes: recordTypesOf(records) } });
+        return new APIError('item-already-exists', `An account holds the name '${name}': a record under it would take that account's host.`,
           { httpStatus: 409, data: { subdomain } });
       }
       result.dnsRecord = { subdomain, records };
@@ -359,6 +471,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (typeof subdomain !== 'string' || subdomain === '' || subdomain.length > 253) return errors.unknownResource('DNS record');
       setAuditDetails(context, { target: { subdomain } });
       if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
+      if (isAcmeChallenge(subdomain)) return acmeChallengeRefusal(subdomain);
       if (await removeDnsRecord(await platform(), subdomain) === 'unknown') return errors.unknownResource('DNS record', subdomain);
       result.subdomain = subdomain;
       result.deleted = true;
