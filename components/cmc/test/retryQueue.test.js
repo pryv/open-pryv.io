@@ -32,6 +32,7 @@ const {
   runRetryLoop,
 } = require('../src/retryQueue.ts');
 const { assertEventUpdateShape, fakeUpdateWithMerge } = require('./_fake-assertions.cjs');
+const { openedContent } = require('./_seal.js');
 
 function fakeMall () {
   const events = new Map();
@@ -40,8 +41,9 @@ function fakeMall () {
     events: {
       async updateWithMerge (...a) { return fakeUpdateWithMerge(this, ...a); },
       async create (_userId, params) {
-        const id = 'r-' + (++seq);
-        const ev = { id, ...params };
+        // The queue mints the id itself (the envelope context names it).
+        const id = params.id ?? 'r-' + (++seq);
+        const ev = { ...params, id };
         events.set(id, ev);
         return ev;
       },
@@ -624,7 +626,8 @@ describe('[CMCRQ] cmc/retryQueue', () => {
         const c = mall._events.get(ev.id).content;
         assert.equal(c.attempts, attempt);
         assert.equal(c.nextAttemptAfter, nextDeliveryAttemptAt({ attempts: attempt, now: t }));
-        assert.equal(c.delivery.apiEndpoint, ENDPOINT, 'the token stays while pending');
+        assert.equal(openedContent('u1', mall._events.get(ev.id)).delivery.apiEndpoint, ENDPOINT, 'the token stays while pending');
+        assert.equal(JSON.stringify(c).includes('peer-tok'), false, 'sealed at rest');
         t = c.nextAttemptAfter;
       }
       out = await processRetryEvent({ userId: 'u1', retryEvent: mall._events.get(ev.id), deps: depsOf(mall, p, () => t) });
@@ -798,6 +801,143 @@ describe('[CMCRQ] cmc/retryQueue', () => {
       for (const id of ['author', 'author2', 'type', 'stream']) {
         assert.equal(mall._events.get(id).content.status, 'failed-permanent', id + ' retired');
         assert.equal(mall._events.get(id).content.lastFailureReason, 'cmc-retry-foreign-record', id);
+      }
+    });
+  });
+
+  describe('[PCRQ] credentials of a queued record are stored sealed, never left on a terminal one', () => {
+    const { configureTestSeal, testProtection } = require('./_seal.js');
+    const { configureCredentialSeal, CREDENTIAL_UNREADABLE_REASON } = require('../src/retryQueue.ts');
+    const ENDPOINT = 'https://peer-tok@peer.example.com/';
+    const BODY = { streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc', content: { accessId: 'acc-1' } };
+    function peer (status) {
+      const calls = [];
+      return { calls, async fetch (url, init) { calls.push({ url, init }); return { status, ok: status < 300, headers: { get: () => null }, async json () { return {}; }, async text () { return '{}'; } }; } };
+    }
+    const failing = async () => ({ handled: true, status: 'failed', reason: 'cmc-handler-delivery-failed', detail: { peerReason: 'http-5xx' } });
+    const rawOf = (mall, id) => JSON.stringify(mall._events.get(id).content);
+
+    it('[PCRQ1] enqueueDelivery: the stored record holds no token; the loop sends to the endpoint with its token', async () => {
+      const mall = fakeMall();
+      const ev = await enqueueDelivery({ userId: 'u1', delivery: { apiEndpoint: ENDPOINT, path: 'events', body: BODY }, originalType: 'consent/revoke-cmc', failureReason: 'network', deps: { mall, now: () => 0 } });
+      const raw = rawOf(mall, ev.id);
+      assert.equal(raw.includes('peer-tok'), false, raw);
+      assert.match(mall._events.get(ev.id).content.delivery.apiEndpoint, new RegExp('^sealed:' + testProtection.kid + '\\.'));
+      assert.equal(ev.content.delivery.apiEndpoint, ENDPOINT, 'the caller gets the record in clear');
+      const p = peer(201);
+      const summary = await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async () => { throw new Error('never'); }, dispatchDeps: { fetch: p.fetch }, now: () => 120_000 } });
+      assert.equal(summary.succeeded, 1, JSON.stringify(summary));
+      assert.equal(p.calls.length, 1);
+      assert.equal(p.calls[0].url, 'https://peer.example.com/events');
+      assert.equal(p.calls[0].init.headers.authorization, 'peer-tok');
+      assert.deepEqual(JSON.parse(p.calls[0].init.body), BODY);
+    });
+
+    it('[PCRQ2] enqueueRetry of an accept: the capability URL is sealed at rest; the re-dispatch gets it in clear', async () => {
+      const mall = fakeMall();
+      const ev = await enqueueRetry({ userId: 'u1', trigger: makeTrigger(), failureReason: 'cmc-handler-delivery-failed', failureDetail: { peerReason: 'network' }, deps: { mall, dispatch: async () => ({}), dispatchDeps: {}, now: () => 0 } });
+      assert.equal(rawOf(mall, ev.id).includes('t@peer'), false, rawOf(mall, ev.id));
+      const seen = [];
+      await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async ({ event }) => { seen.push(event); return { handled: true, status: 'completed' }; }, dispatchDeps: {}, now: () => 10_000 } });
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].content.capabilityUrl, 'https://t@peer.example.com/');
+    });
+
+    it('[PCRQ3] a back-channel delivery: this account\'s own endpoint in the body is sealed while pending, absent once terminal', async () => {
+      const mall = fakeMall();
+      const body = { streamIds: ['bc'], type: 'consent/back-channel-cmc', content: { apiEndpoint: 'https://own-tok@me.example.com/', scopeStreamId: 's' } };
+      const ev = await enqueueDelivery({ userId: 'u1', delivery: { apiEndpoint: ENDPOINT, path: 'events', body }, originalType: 'consent/back-channel-cmc', failureReason: 'network', deps: { mall, now: () => 0 } });
+      assert.equal(rawOf(mall, ev.id).includes('own-tok'), false);
+      assert.equal(openedContent('u1', mall._events.get(ev.id)).delivery.body.content.apiEndpoint, 'https://own-tok@me.example.com/');
+      const p = peer(400);
+      await processRetryEvent({ userId: 'u1', retryEvent: mall._events.get(ev.id), deps: { mall, dispatch: async () => { throw new Error('never'); }, dispatchDeps: { fetch: p.fetch }, now: () => 120_000 } });
+      const c = mall._events.get(ev.id).content;
+      assert.equal(c.status, 'failed-permanent');
+      assert.equal(c.delivery.body.content.apiEndpoint, undefined);
+      assert.equal(/tok@|sealed:/.test(JSON.stringify(c)), false, JSON.stringify(c));
+    });
+
+    it('[PCRQ4] a rescheduled record is still sealed after its update (delivery and trigger)', async () => {
+      const mall = fakeMall();
+      const dv = await enqueueDelivery({ userId: 'u1', delivery: { apiEndpoint: ENDPOINT, path: 'events', body: BODY }, originalType: 'consent/revoke-cmc', failureReason: 'network', deps: { mall, now: () => 0 } });
+      const tr = await enqueueRetry({ userId: 'u1', trigger: makeTrigger(), failureReason: 'cmc-handler-delivery-failed', failureDetail: { peerReason: 'network' }, deps: { mall, dispatch: async () => ({}), dispatchDeps: {}, now: () => 0 } });
+      const summary = await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: failing, dispatchDeps: { fetch: peer(503).fetch }, now: () => 120_000 } });
+      assert.equal(summary.rescheduled, 2, JSON.stringify(summary));
+      for (const id of [dv.id, tr.id]) {
+        assert.equal(mall._events.get(id).content.attempts, 2);
+        assert.equal(/peer-tok|t@peer/.test(rawOf(mall, id)), false, rawOf(mall, id));
+      }
+      assert.equal(openedContent('u1', mall._events.get(dv.id)).delivery.apiEndpoint, ENDPOINT);
+      assert.equal(openedContent('u1', mall._events.get(tr.id)).originalContent.capabilityUrl, 'https://t@peer.example.com/');
+    });
+
+    it('[PCRQ5] a trigger record that ends failed-permanent or succeeded keeps no credential URL', async () => {
+      for (const [dispatch, status] of [[async () => ({ handled: true, status: 'failed', reason: 'cmc-handler-delivery-rejected' }), 'failed-permanent'], [async () => ({ handled: true, status: 'completed' }), 'succeeded']]) {
+        const mall = fakeMall();
+        const ev = await enqueueRetry({ userId: 'u1', trigger: makeTrigger(), failureReason: 'cmc-handler-delivery-failed', failureDetail: { peerReason: 'network' }, deps: { mall, dispatch: async () => ({}), dispatchDeps: {}, now: () => 0 } });
+        const r = await processRetryEvent({ userId: 'u1', retryEvent: mall._events.get(ev.id), deps: { mall, dispatch, dispatchDeps: {}, now: () => 10_000 } });
+        assert.equal(r.outcome, status);
+        const c = mall._events.get(ev.id).content;
+        assert.equal(c.status, status);
+        assert.equal(c.originalContent.capabilityUrl, 'https://peer.example.com/', status + ': the host is kept');
+        assert.equal(/t@peer|sealed:/.test(JSON.stringify(c)), false, status + ': ' + JSON.stringify(c));
+      }
+    });
+
+    it('[PCRQ6] a record whose envelope does not open (tampered, moved under another event id) is retired unsent, its accept grant released', async () => {
+      const mall = fakeMall();
+      const accesses = new Map([['grant-1', { id: 'grant-1', clientData: { cmc: { role: 'counterparty', acceptEventId: 'orig-1' } } }]]);
+      mall.accesses = { async get () { return Array.from(accesses.values()); }, async delete (_u, { id }) { accesses.delete(id); } };
+      mall.events.getOne = async () => null;
+      const dv = await enqueueDelivery({ userId: 'u1', delivery: { apiEndpoint: ENDPOINT, path: 'events', body: BODY }, originalType: 'consent/revoke-cmc', failureReason: 'network', deps: { mall, now: () => 0 } });
+      const stored = mall._events.get(dv.id);
+      stored.content.delivery.apiEndpoint = stored.content.delivery.apiEndpoint.slice(0, -4) + 'AAAA';
+      const tr = await enqueueRetry({ userId: 'u1', trigger: makeTrigger(), failureReason: 'cmc-handler-delivery-failed', failureDetail: { peerReason: 'network' }, deps: { mall, dispatch: async () => ({}), dispatchDeps: {}, now: () => 0 } });
+      // The same stored content under another event id.
+      const moved = { ...mall._events.get(tr.id), id: 'moved-1', content: { ...mall._events.get(tr.id).content } };
+      mall._events.delete(tr.id);
+      mall._events.set('moved-1', moved);
+      const p = peer(201);
+      const dispatched = [];
+      const warns = [];
+      const logger = { warn: (m, d) => warns.push(JSON.stringify([m, d])), info () {}, debug () {} };
+      const summary = await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async ({ event }) => { dispatched.push(event); return { handled: true, status: 'completed' }; }, dispatchDeps: { fetch: p.fetch }, now: () => 120_000, logger } });
+      assert.equal(summary.failedPermanent, 2, JSON.stringify(summary));
+      assert.equal(p.calls.length, 0, 'never sent');
+      assert.equal(dispatched.length, 0, 'never dispatched');
+      for (const id of [dv.id, 'moved-1']) {
+        const c = mall._events.get(id).content;
+        assert.equal(c.status, 'failed-permanent', id);
+        assert.equal(c.lastFailureReason, CREDENTIAL_UNREADABLE_REASON, id);
+        assert.equal(/tok@|t@peer|sealed:/.test(JSON.stringify(c)), false, id + ': ' + JSON.stringify(c));
+      }
+      assert.equal(accesses.has('grant-1'), false, 'the accept\'s grant is released like any final failure');
+      assert.equal(isRetryableReason(CREDENTIAL_UNREADABLE_REASON), false);
+      assert.ok(warns.some((w) => w.includes('does not open')), warns.join('\n'));
+      assert.equal(warns.join('').includes('peer-tok'), false, 'the log names no credential');
+    });
+
+    it('[PCRQ7] a record written in clear by an earlier release is processed, and sealed at its first reschedule', async () => {
+      const mall = fakeMall();
+      mall._events.set('old-1', { id: 'old-1', time: 0, content: { originalType: 'consent/revoke-cmc', delivery: { apiEndpoint: ENDPOINT, path: 'events', body: BODY }, attempts: 1, nextAttemptAfter: 0, status: 'pending' } });
+      const p = peer(503);
+      const summary = await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async () => { throw new Error('never'); }, dispatchDeps: { fetch: p.fetch }, now: () => 120_000 } });
+      assert.equal(summary.rescheduled, 1, JSON.stringify(summary));
+      assert.equal(p.calls.length, 1);
+      assert.equal(p.calls[0].init.headers.authorization, 'peer-tok', 'sent with its clear endpoint');
+      assert.equal(rawOf(mall, 'old-1').includes('peer-tok'), false, 'sealed at its write');
+      assert.equal(openedContent('u1', mall._events.get('old-1')).delivery.apiEndpoint, ENDPOINT);
+    });
+
+    it('[PCRQ8] without a configured seal, enqueueing throws and writes nothing', async () => {
+      const mall = fakeMall();
+      configureCredentialSeal(null);
+      try {
+        await assert.rejects(enqueueDelivery({ userId: 'u1', delivery: { apiEndpoint: ENDPOINT, path: 'events', body: BODY }, originalType: 'consent/revoke-cmc', failureReason: 'network', deps: { mall, now: () => 0 } }), /no credential seal/);
+        await assert.rejects(enqueueRetry({ userId: 'u1', trigger: makeTrigger(), failureReason: 'cmc-handler-delivery-failed', failureDetail: { peerReason: 'network' }, deps: { mall, dispatch: async () => ({}), dispatchDeps: {}, now: () => 0 } }), /no credential seal/);
+        assert.equal(mall._events.size, 0);
+      } finally {
+        configureTestSeal();
       }
     });
   });

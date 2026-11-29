@@ -17,6 +17,7 @@ const require = createRequire(import.meta.url);
 const assert = require('node:assert/strict');
 const dispatchMod = require('../src/dispatch.ts');
 const { assertEventUpdateShape, assertOutboundUrl, fakeUpdateWithMerge } = require('./_fake-assertions.cjs');
+const { openedContent } = require('./_seal.js');
 
 // The status stamps merge onto the trigger as stored, so the fake mall keeps a
 // store, seeded with the dispatched event (as the api writes the row before
@@ -616,7 +617,8 @@ describe('[CMCDISP] cmc/dispatch', () => {
 
       const retry = created.find((e) => e.streamIds?.includes(':_cmc:_internal:retries'));
       assert.ok(retry != null, 'a retryable failure must enqueue a retry: ' + JSON.stringify(created));
-      assert.equal(retry.content.originalContent.capabilityUrl, 'https://Tok@example.com/',
+      assert.equal(JSON.stringify(retry).includes('Tok@'), false, 'the snapshot is stored sealed');
+      assert.equal(openedContent('u1', retry).originalContent.capabilityUrl, 'https://Tok@example.com/',
         'the retry re-dispatches from this snapshot, so it must keep the usable URL');
     });
   });
@@ -1123,7 +1125,7 @@ describe('[CMCDISP] cmc/dispatch', () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
       const retry = created.find((e) => e.streamIds?.includes(':_cmc:_internal:retries'));
       assert.ok(retry != null, 'a retryable failure must enqueue a retry: ' + JSON.stringify(created));
-      assert.equal(retry.content.originalContent.capabilityUrl, 'https://Tok@example.com/',
+      assert.equal(openedContent('u1', retry).originalContent.capabilityUrl, 'https://Tok@example.com/',
         'the retry snapshot must carry the usable URL, not the stripped one');
     });
 

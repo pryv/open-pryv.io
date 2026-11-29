@@ -3479,7 +3479,8 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       const mine = queued.find((e) => e.content.delivery.body?.content?.accessId === dataGrant.id);
       assert.ok(mine != null, 'the notice is queued with its body');
       assert.equal(mine.content.attempts, 1);
-      assert.ok(mine.content.delivery.apiEndpoint.includes('@'), 'the endpoint carries the token while pending');
+      assert.ok(mine.content.delivery.apiEndpoint.startsWith('sealed:'), 'the endpoint is stored sealed while pending');
+      assert.ok(C.retryQueue.openRecord(bob.username, mine).record.content.delivery.apiEndpoint.includes('@'), 'the endpoint carries the token while pending');
       assert.equal(mine.content.nextAttemptAfter > Date.now(), true, 'due a minute later');
       let revokes = (await coreRequest.get(alice.eventsPath).set('Authorization', alice.token)
         .query({ streams: [':_cmc:inbox'], types: ['consent/revoke-cmc'], limit: 50 })).body.events

@@ -620,6 +620,17 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     errors,
     logger: getLogger('cmc:capability-post-create'),
   });
+  // The retry queue keeps a pending record's credentials (a peer endpoint, a
+  // capability URL) sealed under the core's token protection; set once per
+  // process, before anything can be queued (the dispatch, the revoke and
+  // delete hooks, the loop).
+  {
+    const tokenProtection = require('business/src/accesses/tokenProtection.ts').resolveTokenProtection(config);
+    cmc.configureRetryCredentialSeal({
+      seal: (context: string, value: string) => tokenProtection.sealSecret(context, value),
+      open: (context: string, stored: string) => tokenProtection.openSecret(context, stored),
+    });
+  }
   const cmcDispatchMiddleware = cmc.createDispatchMiddleware({
     mall: backgroundMallForCmc,
     fetch: peerFetch,

@@ -24,6 +24,7 @@ const {
   findPairedDataGrant,
 } = require('../src/handleRevoke.ts');
 const { assertOutboundUrl, fakeUpdateWithMerge } = require('./_fake-assertions.cjs');
+const { openedContent } = require('./_seal.js');
 
 function fakeMall (accesses) {
   const calls = { deleted: [], gets: 0 };
@@ -446,11 +447,13 @@ describe('[CMCHR] cmc/handleRevoke', () => {
       assert.equal(mall.calls.eventsCreated.length, 1);
       const q = mall.calls.eventsCreated[0];
       assert.deepEqual(q.streamIds, [':_cmc:_internal:retries']);
-      assert.equal(q.content.delivery.apiEndpoint, COUNTERPARTY_ACCESS.clientData.cmc.counterparty.apiEndpoint);
-      assert.equal(q.content.delivery.path, 'events');
-      assert.deepEqual(q.content.delivery.body.streamIds, [':_cmc:inbox']);
-      assert.equal(q.content.delivery.body.type, 'consent/revoke-cmc');
-      assert.equal(q.content.delivery.body.content.accessId, COUNTERPARTY_ACCESS.id);
+      assert.notEqual(q.content.delivery.apiEndpoint, COUNTERPARTY_ACCESS.clientData.cmc.counterparty.apiEndpoint, 'stored sealed');
+      const qc = openedContent('u1', q);
+      assert.equal(qc.delivery.apiEndpoint, COUNTERPARTY_ACCESS.clientData.cmc.counterparty.apiEndpoint);
+      assert.equal(qc.delivery.path, 'events');
+      assert.deepEqual(qc.delivery.body.streamIds, [':_cmc:inbox']);
+      assert.equal(qc.delivery.body.type, 'consent/revoke-cmc');
+      assert.equal(qc.delivery.body.content.accessId, COUNTERPARTY_ACCESS.id);
       assert.equal(q.content.originalEventId, 'rv-9');
       assert.equal(q.content.status, 'pending');
       assert.ok(mall.calls.deleted.some((d) => d.id === COUNTERPARTY_ACCESS.id), 'the local teardown is done regardless');

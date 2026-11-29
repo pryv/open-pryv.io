@@ -21,6 +21,7 @@ const assert = require('node:assert/strict');
 const { createAccessesDeletePostHook } = require('../src/accessesDeleteHook.ts');
 const { validateRevoke } = require('../src/validators.ts');
 const { assertOutboundUrl, fakeUpdateWithMerge } = require('./_fake-assertions.cjs');
+const { openedContent } = require('./_seal.js');
 
 function fakeFetch (responses) {
   const calls = [];
@@ -510,9 +511,11 @@ describe('[CMCDH] cmc/accessesDeleteHook', () => {
       assert.equal(mall.created.length, 1);
       const q = mall.created[0];
       assert.deepEqual(q.streamIds, [':_cmc:_internal:retries']);
-      assert.equal(q.content.delivery.apiEndpoint, 'https://peer-tok@peer.example.org/');
-      assert.equal(q.content.delivery.body.type, 'consent/revoke-cmc');
-      assert.equal(q.content.delivery.body.content.accessId, REQUESTER_SIDE_ACCESS.id);
+      assert.equal(JSON.stringify(q).includes('peer-tok'), false, 'stored sealed');
+      const qc = openedContent('u1', q);
+      assert.equal(qc.delivery.apiEndpoint, 'https://peer-tok@peer.example.org/');
+      assert.equal(qc.delivery.body.type, 'consent/revoke-cmc');
+      assert.equal(qc.delivery.body.content.accessId, REQUESTER_SIDE_ACCESS.id);
       assert.equal(q.content.originalEventId, null);
       assert.equal(errors.some((m) => m.includes('NOT notified')), false, 'queued is not lost');
     });
