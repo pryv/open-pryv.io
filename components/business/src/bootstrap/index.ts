@@ -15,5 +15,6 @@ const cliOps = require('./cliOps.ts');
 const ackHandler = require('./ackHandler.ts');
 const applyBundle = require('./applyBundle.ts');
 const consumer = require('./consumer.ts');
+const resolveContext = require('./resolveContext.ts');
 
-export { ClusterCA, Bundle, BundleEncryption, TokenStore, DnsRegistration, cliOps, ackHandler, applyBundle, consumer };
+export { ClusterCA, Bundle, BundleEncryption, TokenStore, DnsRegistration, cliOps, ackHandler, applyBundle, consumer, resolveContext };

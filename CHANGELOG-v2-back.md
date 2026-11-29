@@ -19,6 +19,18 @@
   the wizard's validation step; the appendix no longer repeats the admin key scope or, when a lockdown block is
   written, the commented lockdown keys. Init test snapshots carry the written scope.
 
+### Bootstrap: join-bundle secrets selection is unit-tested
+
+- `bin/bootstrap.js new-core`: the config reading that picks the secrets of a join bundle (`resolveContext`,
+  `isUsableSecret`, `httpPortFromUrl`, the default CA and token paths) moved to
+  `business/src/bootstrap/resolveContext.ts`, exported by the bootstrap index; no behaviour change, except that a
+  non-string flag or config value no longer stands in for a path and a digit-string `raftPort` override reads as a
+  number. New unit test `bootstrap-resolveContext.test.js` ([BRCX]): required secrets refused on their placeholder,
+  the v4 `cluster.peerKey` / `peerAuth` and `storages.engines.rqlite.auth` carried only when usable, the optional
+  at-rest key and PII pepper, flags over config.
+- `Webhook.test.js` `[FYOR]`: the reference runs are taken once the throttled sends of the setup have landed (an
+  intermittent failure when the scheduled run came after the snapshot).
+
 ### rqlite HTTP credentials, signed core-to-core calls
 
 - rqlite engine: `src/auth.ts` (`readAuthConfig`, `basicAuthHeader`, the authentication file written 0600 through
