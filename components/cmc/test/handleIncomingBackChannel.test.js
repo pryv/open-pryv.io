@@ -71,12 +71,16 @@ describe('[CMCBC] cmc/handleIncomingBackChannel', () => {
     assert.equal(r.dataGrantAccessId, 'data-grant-1');
     assert.equal(capture.updates.length, 1);
     const upd = capture.updates[0].update.clientData.cmc;
-    assert.equal(upd.counterparty.apiEndpoint, 'https://tok@pryv.me/alice/');
+    // clientData names the endpoint without its token; the token-bearing URL
+    // is the server-only peerEndpoints.
+    assert.equal(upd.counterparty.apiEndpoint, 'https://pryv.me/alice/');
     assert.equal(upd.counterparty.remoteChatStreamId,
       ':_cmc:apps:my-app:chats:bob--example-com');
     assert.equal(upd.counterparty.remoteCollectorStreamId,
       ':_cmc:apps:my-app:collectors:bob--example-com');
-    assert.equal(upd.backChannelApiEndpoint, 'https://tok@pryv.me/alice/');
+    assert.equal(upd.backChannelApiEndpoint, 'https://pryv.me/alice/');
+    assert.deepEqual(capture.updates[0].update.peerEndpoints,
+      { counterparty: 'https://tok@pryv.me/alice/', backChannel: 'https://tok@pryv.me/alice/' });
     // Existing fields like offerEventId are preserved.
     assert.equal(upd.offerEventId, 'offer-1');
   });
@@ -119,7 +123,7 @@ describe('[CMCBC] cmc/handleIncomingBackChannel', () => {
     assert.equal(r.dataGrantAccessId, 'new-grant');
     assert.equal(capture.updates.length, 1);
     assert.equal(capture.updates[0].id, 'new-grant');
-    assert.equal(capture.updates[0].update.clientData.cmc.counterparty.apiEndpoint, 'https://new-tok@pryv.me/alice/');
+    assert.equal(capture.updates[0].update.peerEndpoints.counterparty, 'https://new-tok@pryv.me/alice/');
   });
 
   it('[BC02] matches host by slug (port + dots normalised)', async () => {
@@ -272,7 +276,7 @@ describe('[CMCBC] cmc/handleIncomingBackChannel', () => {
     assert.equal(r.ok, true);
     assert.equal(r.dataGrantAccessId, 'only-grant');
     assert.equal(capture.updates.length, 1);
-    assert.equal(capture.updates[0].update.clientData.cmc.backChannelApiEndpoint,
+    assert.equal(capture.updates[0].update.peerEndpoints.backChannel,
       'https://tok@pryv.me/alice/');
   });
 

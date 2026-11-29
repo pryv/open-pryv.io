@@ -44,7 +44,8 @@
  */
 
 import * as C from './constants.ts';
-import type { CmcClientData, CmcLogger, MallEventsLike } from './_types.ts';
+import { peerEndpointOf } from './peerEndpoints.ts';
+import type { CmcAccessLike, CmcClientData, CmcLogger, MallEventsLike } from './_types.ts';
 
 type WithdrawalBy = 'accesses.delete' | 'revoke-cmc' | 'peer-revoke' | 'replaced';
 
@@ -81,8 +82,8 @@ type StampEvents = Pick<MallEventsLike, 'getOne' | 'updateWithMerge'> & Partial<
  * carries the `capabilityId` key and no `acceptEventId`, and its peer
  * endpoint is its own token.
  */
-function isSelfRelationship (relationshipCmc: RelationshipCmc, access: { token?: string } | null | undefined): boolean {
-  const endpoint = relationshipCmc.counterparty?.apiEndpoint;
+function isSelfRelationship (relationshipCmc: RelationshipCmc, access: { token?: string; peerEndpoints?: CmcAccessLike['peerEndpoints'] } | null | undefined): boolean {
+  const endpoint = peerEndpointOf({ peerEndpoints: access?.peerEndpoints, clientData: { cmc: relationshipCmc as CmcClientData } }, 'counterparty');
   if (typeof access?.token !== 'string' || access.token.length === 0 || typeof endpoint !== 'string') return false;
   try {
     return new URL(endpoint).username === access.token;
@@ -108,7 +109,7 @@ async function stampWithdrawalOnAccept (params: {
   /** With `by: 'replaced'`: the newer accept and grant. */
   replacedBy?: ReplacedBy | null;
   /** The relationship access itself, to recognise a self-relationship by its token. */
-  access?: { token?: string } | null;
+  access?: { token?: string; peerEndpoints?: CmcAccessLike['peerEndpoints'] } | null;
   deps: {
     mall: { events?: StampEvents };
     logger?: CmcLogger;

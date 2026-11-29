@@ -49,6 +49,7 @@ type AccessRow = {
   createdBy?: string;
   permissions?: Array<{ streamId?: string }>;
   clientData?: Record<string, unknown> | null;
+  peerEndpoints?: unknown;
 };
 
 type DeletionUser = { id: string; username: string };
@@ -80,28 +81,38 @@ type ScrubRepository = {
 };
 
 /**
- * A consent (CMC) relationship access keeps the counterparty's endpoints in
- * `clientData.cmc`, tokens included. The deletion record outlives the access
+ * A consent (CMC) relationship access keeps the counterparty's token-bearing
+ * endpoints in its server-only `peerEndpoints` (and, written by an earlier
+ * version, in `clientData.cmc`). The deletion record outlives the access
  * (`includeDeletions`, backups, exports), and so do the history rows its
  * updates snapshotted, so once the row is marked deleted the credentials
- * leave it and its history: every URL user part in `clientData` is removed
- * (host and path kept) and the deletion row's own token is unset (a deleted
- * row never authenticates). Runs AFTER the delete, so a delete that fails
- * leaves the live access intact. One write per row that holds a credential.
+ * leave it and its history: `peerEndpoints` is unset, every URL user part in
+ * `clientData` is removed (host and path kept) and the deletion row's own
+ * token is unset (a deleted row never authenticates). Runs AFTER the delete,
+ * so a delete that fails leaves the live access intact. One write per row
+ * that holds a credential.
  */
 async function scrubCredentialUrls (accessesRepository: ScrubRepository, user: DeletionUser, access: AccessRow): Promise<void> {
-  const rows: Array<{ id: string; clientData?: Record<string, unknown> | null; head: boolean }> = [{ id: access.id, clientData: access.clientData, head: true }];
+  type ScrubRow = { id: string; clientData?: Record<string, unknown> | null; peerEndpoints?: unknown; head: boolean };
+  const rows: ScrubRow[] = [{ id: access.id, clientData: access.clientData, head: true }];
   if (accessesRepository.findHistory != null) {
     try {
       const history = await accessesRepository.findHistory(user, access.id);
-      for (const h of history ?? []) if (typeof h?.id === 'string') rows.push({ id: h.id, clientData: h.clientData, head: false });
+      for (const h of history ?? []) if (typeof h?.id === 'string') rows.push({ id: h.id, clientData: h.clientData, peerEndpoints: h.peerEndpoints, head: false });
     } catch (_e) { /* the head row is still scrubbed */ }
   }
   for (const row of rows) {
-    if (row.clientData == null) continue;
-    const scrubbed = withoutCredentialUrls(row.clientData);
-    if (JSON.stringify(scrubbed) === JSON.stringify(row.clientData)) continue;
-    const update: Record<string, unknown> = { clientData: scrubbed, modified: timestamp.now() };
+    // The server-only peer endpoints (token-bearing): the storage drops them
+    // from the deletion record and from the history it reaches; one still on
+    // a history row goes here. The head's in-memory copy is kept: the CMC
+    // delete hook notifies the peer with it.
+    const peer = row.peerEndpoints != null;
+    const scrubbed = row.clientData == null ? row.clientData : withoutCredentialUrls(row.clientData);
+    const clientDataChanged = JSON.stringify(scrubbed) !== JSON.stringify(row.clientData);
+    if (!clientDataChanged && !peer) continue;
+    const update: Record<string, unknown> = { modified: timestamp.now() };
+    if (clientDataChanged) update.clientData = scrubbed;
+    if (peer) update.$unset = { peerEndpoints: 1 };
     if (row.head) update.token = null;
     await fromCallback((cb: NodeCallback) => { accessesRepository.updateOne(user, { id: row.id }, update, cb); });
     if (row.head) access.clientData = scrubbed as AccessRow['clientData'];

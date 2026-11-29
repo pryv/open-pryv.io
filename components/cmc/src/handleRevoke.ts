@@ -76,6 +76,7 @@ const C = require('./constants.ts');
 const slugMod = require('./slug.ts');
 const outbound = require('./outbound.ts');
 const relationshipKey = require('./relationshipKey.ts');
+const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const inviteState = require('./inviteState.ts');
 const acceptWithdrawal: typeof import('./acceptWithdrawal.ts') = require('./acceptWithdrawal.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
@@ -351,13 +352,10 @@ async function handleRevoke (params: {
 
   // Step 4: deliver to peer via stored back-channel apiEndpoint. Best
   // effort — local revocation is authoritative even on delivery failure.
-  // Requester side stores the peer path on `counterparty.apiEndpoint`;
-  // the accepter side mirrors it there once the back-channel lands, but
-  // fall back to the original `backChannelApiEndpoint` field for
-  // accesses minted before the mirror existed.
-  const remoteApiEndpoint: string | undefined =
-    counterpartyAccess.clientData?.cmc?.counterparty?.apiEndpoint ??
-    counterpartyAccess.clientData?.cmc?.backChannelApiEndpoint;
+  // Requester side: the `counterparty` peer endpoint; the accepter side
+  // mirrors it there once the back-channel lands, with `backChannel` as the
+  // fallback for accesses minted before the mirror existed.
+  const remoteApiEndpoint: string | undefined = peerEndpoints.peerApiEndpointOf(counterpartyAccess);
   let peerNotified = false;
   let peerDeliveryStatus: number | undefined;
   let deliveryFailure: { reason: string; status?: number } | undefined;

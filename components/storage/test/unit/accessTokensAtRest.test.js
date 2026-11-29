@@ -431,7 +431,8 @@ describe('[TKAR] access tokens and session ids at rest', function () {
       } else {
         require('storages/engines/sqlite/src/user/AccessesSQLite.ts').removeTokenMarker();
         await tokensAtRest().protectTokensAtRest();
-        assert.strictEqual(require('storages/engines/sqlite/src/user/AccessesSQLite.ts').tokenMarkerVersion(), 'v2');
+        assert.strictEqual(require('storages/engines/sqlite/src/user/AccessesSQLite.ts').tokenMarkerVersion(),
+          require('storages/engines/sqlite/src/user/AccessesSQLite.ts').TOKEN_WALK_VERSION);
         const udb = await sqliteUserDb(userId);
         assert.strictEqual(await accesses.protectClearRowsOfUser(udb), 0, 'a second run changes nothing');
       }

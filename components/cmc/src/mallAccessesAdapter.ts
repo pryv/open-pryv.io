@@ -151,6 +151,8 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
         modifiedBy: params.modifiedBy ?? 'system',
       };
       if (params.expires != null) accessData.expires = params.expires;
+      // Server-only, sealed by the storage, never returned by the API.
+      if (params.peerEndpoints != null) accessData.peerEndpoints = params.peerEndpoints;
       const inserted = await fromCallback((cb: Cb<AccessRow>) =>
         storageAccesses.insertOne({ id: userId }, accessData, cb)) as AccessRow;
       const result: AccessRow = { ...inserted };

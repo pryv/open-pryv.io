@@ -13,7 +13,21 @@ import type { SqliteDb, SqlParam } from '../types.ts';
 import type { JsonGuard, JsonSet } from '../../../../interfaces/_shared/jsonPath.ts';
 import type { TokenProtection, ExportAccessesOptions } from '../../../../interfaces/_shared/tokenProtection.ts';
 import { itemsReportingUnreadable, isSealedValue, SEALED_PREFIX, refuseIntegrityValueCondition } from '../../../../interfaces/_shared/tokenProtection.ts';
+import {
+  sealPeerEndpoints, openPeerEndpoints, withPeerEndpointsMovedOut, peerEndpointsMovedOut, peerEndpointsMovedBack,
+  logUnreadablePeerEndpointsOnce, hasClearPeerEndpoint
+} from '../../../../interfaces/_shared/peerEndpoints.ts';
 const require = createRequire(import.meta.url);
+
+/** `clientData.cmc` still holding a token-bearing peer endpoint (a superset: the pass decides per row). */
+const CLEAR_PEER_ENDPOINTS_SQL = '(json_extract(data, \'$.clientData.cmc.counterparty.apiEndpoint\') LIKE \'%@%\'' +
+  ' OR json_extract(data, \'$.clientData.cmc.backChannelApiEndpoint\') LIKE \'%@%\')';
+/** The stored key of the sealed peer endpoints in the data JSON. */
+const PEER_ENDPOINTS_ENC = 'peerEndpointsEnc';
+/** On an item read with unreadable peer endpoints: their stored value (not serialized). */
+const UNREADABLE_STORED_PEER = Symbol('access-peer-endpoints-unreadable');
+/** On an item to write: the stored peer endpoints to keep as they are (not serialized). */
+const KEEP_STORED_PEER = Symbol('access-peer-endpoints-keep-stored');
 
 /** Accesses whose unreadable integrity was logged by this process (once each, bounded). */
 const unreadableIntegrityLogged = new Set<string>();
@@ -175,8 +189,66 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     }
   }
 
-  /** The stored data with its pair opened back to `token` and its `integrity` opened (key order kept). */
+  /**
+   * The stored data with `peerEndpoints` sealed as `peerEndpointsEnc` (an
+   * item never carries the stored form: one there is dropped).
+   */
+  sealPeerData (userId: string, data: Record<string, unknown>): Record<string, unknown> {
+    const keep = (data as Record<symbol, unknown>)[KEEP_STORED_PEER];
+    if (!('peerEndpoints' in data) && !(PEER_ENDPOINTS_ENC in data) && keep == null) return data;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (k === PEER_ENDPOINTS_ENC) continue;
+      if (k === 'peerEndpoints') {
+        const sealed = sealPeerEndpoints(this.tokenProtection, userId, v);
+        if (sealed != null) out[PEER_ENDPOINTS_ENC] = sealed;
+      } else out[k] = v;
+    }
+    if (typeof keep === 'string' && !('peerEndpoints' in data)) out[PEER_ENDPOINTS_ENC] = keep;
+    return out;
+  }
+
+  /**
+   * An update of an access whose stored peer endpoints did not open keeps
+   * the stored value (the item reads without it) unless it writes them: a
+   * value under a previous key stays for `rekey`, the usage tracking does not
+   * erase it.
+   */
+  protected applyUpdateToItem (item: Record<string, unknown> | null, updatedData: UpdateData): Record<string, unknown> {
+    const merged = super.applyUpdateToItem(item, updatedData);
+    const stored = (item as Record<symbol, unknown> | null)?.[UNREADABLE_STORED_PEER];
+    if (typeof stored !== 'string') return merged;
+    const u = updatedData as Record<string, unknown>;
+    const writes = [u, u.$set, u.$unset].some((sub) => sub != null && typeof sub === 'object' &&
+      Object.keys(sub as Record<string, unknown>).some((k) => k === 'peerEndpoints' || k.startsWith('peerEndpoints.')));
+    if (!writes) (merged as Record<symbol, unknown>)[KEEP_STORED_PEER] = stored;
+    return merged;
+  }
+
+  /**
+   * The stored data with `peerEndpointsEnc` opened to `peerEndpoints`. One
+   * that does not open is logged (ids only) and dropped: the item is returned
+   * without them (the relationship then behaves as one whose channel is not
+   * established).
+   */
+  openPeerData (userId: string | null | undefined, data: Record<string, unknown>, accessId: unknown): Record<string, unknown> {
+    if (!(PEER_ENDPOINTS_ENC in data)) return data;
+    let pe: ReturnType<typeof openPeerEndpoints> = null;
+    try {
+      pe = openPeerEndpoints(this.tokenProtection, requireUserId(userId), data[PEER_ENDPOINTS_ENC]);
+    } catch (err) {
+      logUnreadablePeerEndpointsOnce(logger, userId, accessId, (err as Error).message);
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (k === PEER_ENDPOINTS_ENC) { if (pe != null) out.peerEndpoints = pe; } else if (k !== 'peerEndpoints') out[k] = v;
+    }
+    return out;
+  }
+
+  /** The stored data with its pair opened back to `token`, its `integrity` and its peer endpoints opened (key order kept). */
   openData (userId: string | null | undefined, data: Record<string, unknown>, accessId: unknown): Record<string, unknown> {
+    data = this.openPeerData(userId, data, accessId);
     if (isSealedValue(data.integrity)) {
       data = Object.assign({}, data);
       const opened = this.openedIntegrity(userId, data.integrity, accessId);
@@ -202,8 +274,11 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   }
 
   protected itemToRow (item: Partial<AccessItem>, userId?: string | null): { id: string, head_id: SqlParam, deleted: SqlParam, data: string } {
-    if (item.token == null && typeof item.integrity !== 'string') return super.itemToRow(item, userId);
-    return super.itemToRow(this.protectData(requireUserId(userId), item as Record<string, unknown>, true), userId);
+    const hasPeer = 'peerEndpoints' in item || PEER_ENDPOINTS_ENC in item || (item as Record<symbol, unknown>)[KEEP_STORED_PEER] != null;
+    if (item.token == null && typeof item.integrity !== 'string' && !hasPeer) return super.itemToRow(item, userId);
+    const uid = requireUserId(userId);
+    const data = hasPeer ? this.sealPeerData(uid, item as Record<string, unknown>) : item as Record<string, unknown>;
+    return super.itemToRow(this.protectData(uid, data, true), userId);
   }
 
   /**
@@ -224,7 +299,12 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
 
   rowToItem (row: DbRow, userId?: string | null): AccessItem | null {
     let item = super.rowToItem(row, userId);
+    const storedPeer = (item as Record<string, unknown> | null)?.[PEER_ENDPOINTS_ENC];
     if (item != null) item = this.openData(userId, item as Record<string, unknown>, row.id) as AccessItem;
+    if (item != null && typeof storedPeer === 'string' && item.peerEndpoints == null) {
+      // Unreadable: what a read-modify-write puts back unless it writes them.
+      (item as Record<symbol, unknown>)[UNREADABLE_STORED_PEER] = storedPeer;
+    }
     if (item && item.type === 'shared' && !('deviceName' in item)) {
       item.deviceName = null;
     }
@@ -252,6 +332,11 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   buildWhere (query: Record<string, unknown>, userId?: string | null): { sql: string, params: SqlParam[] } {
     if (query == null) return super.buildWhere(query, userId);
     refuseIntegrityValueCondition(query);
+    for (const c of [query, ...(Array.isArray(query.$or) ? query.$or as Array<Record<string, unknown>> : [])]) {
+      if (c != null && Object.keys(c).some((k) => k.startsWith('peerEndpoints') || k === PEER_ENDPOINTS_ENC)) {
+        throw new TypeError('accesses: the peer endpoints are stored sealed, a query cannot test them');
+      }
+    }
     const hasOrToken = Array.isArray(query.$or) && (query.$or as Array<Record<string, unknown>>).some((c) => c != null && 'token' in c);
     if (!('token' in query) && !hasOrToken) return super.buildWhere(query, userId);
     const uid = requireUserId(userId);
@@ -283,6 +368,9 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     }
     if ([...(guards || []), ...(sets || [])].some((g) => g.path?.[0] === 'integrity')) {
       return callback(new Error('compareAndSetJson: the integrity of an access is stored sealed, not a JSON field'));
+    }
+    if ([...(guards || []), ...(sets || [])].some((g) => g.path?.[0] === 'peerEndpoints' || g.path?.[0] === PEER_ENDPOINTS_ENC)) {
+      return callback(new Error('compareAndSetJson: the peer endpoints of an access are stored sealed, not a JSON field'));
     }
     super.compareAndSetJson(userOrUserId, query, guards, sets, callback);
   }
@@ -320,23 +408,76 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * token is authoritative over a pair already there. Throws when rows are
    * under another key. Idempotent.
    */
+  /**
+   * The stored data of `row` (a row of an earlier version) with the
+   * token-bearing peer endpoints of its `clientData.cmc` moved to
+   * `peerEndpointsEnc` (sealed; not kept on a deletion record), their
+   * token-less form left in `clientData`, the integrity re-hashed when it
+   * verifies (in the stored form of the row; any other value kept as
+   * stored). Null when there is nothing to move.
+   */
+  _peerEndpointsMovedOutData (userId: string, row: DbRow, data: Record<string, unknown>): Record<string, unknown> | null {
+    let item: AccessItem | null;
+    try {
+      item = this.rowToItem(row, userId);
+    } catch (err) {
+      if ((err as Error).name !== 'TokenUnreadableError') throw err;
+      logger.error('access peer endpoints: access ' + JSON.stringify(row.id) + ' of user ' + JSON.stringify(userId) +
+        ': its token does not open, the peer endpoints are left in clientData');
+      return null;
+    }
+    if (item == null) return null;
+    const moved = peerEndpointsMovedOut(item.clientData, item.peerEndpoints);
+    if (moved == null) return null;
+    const peerEndpoints = row.deleted != null ? null : moved.peerEndpoints;
+    const out: Record<string, unknown> = Object.assign({}, data, { clientData: moved.clientData });
+    delete out.peerEndpoints;
+    delete out[PEER_ENDPOINTS_ENC];
+    const sealed = sealPeerEndpoints(this.tokenProtection, userId, peerEndpoints);
+    if (sealed != null) out[PEER_ENDPOINTS_ENC] = sealed;
+    const integrity = this._integrityAfterMove(userId, data, item, Object.assign({}, item, moved, { peerEndpoints }));
+    if (integrity !== undefined) out.integrity = integrity;
+    return out;
+  }
+
+  /**
+   * The stored `integrity` for `next`, the new form of a row read as `item`:
+   * while integrity is active, re-hashed when the stored value verifies on
+   * `item` (sealed when the row's is); undefined: keep the stored value.
+   */
+  _integrityAfterMove (userId: string, data: Record<string, unknown>, item: AccessItem, next: AccessItem): unknown {
+    if (!this.integrityAccesses.isActive || item.integrity == null) return undefined;
+    const check = Object.assign({}, item);
+    this.integrityAccesses.set(check, true);
+    if (check.integrity !== item.integrity) return undefined;
+    const after = Object.assign({}, next);
+    if (after.peerEndpoints == null) delete after.peerEndpoints;
+    this.integrityAccesses.set(after, true);
+    if (typeof after.integrity !== 'string') return undefined;
+    return isSealedValue(data.integrity) ? this.tokenProtection.sealAccessIntegrity(userId, after.integrity) : after.integrity;
+  }
+
   async protectClearRowsOfUser (udb: UserDbHandle): Promise<number> {
     const userId = requireUserId(udb.userId);
     if (this.hasForeignKeyRowsOfUser(udb)) throw foreignKeyError('access rows of user ' + userId);
-    const toConvert = '(json_extract(data, \'$.token\') IS NOT NULL OR ' + CLEAR_INTEGRITY_SQL + ')';
+    const toConvert = '(json_extract(data, \'$.token\') IS NOT NULL OR ' + CLEAR_INTEGRITY_SQL + ' OR ' + CLEAR_PEER_ENDPOINTS_SQL + ')';
     if (udb.db.prepare('SELECT 1 FROM accesses WHERE ' + toConvert + ' LIMIT 1').get() == null) return 0;
     let count = 0;
     const unreadable: unknown[] = [];
     await concurrentSafeWrite.execute(() => udb.db.transaction(() => {
-      const rows = udb.db.prepare<DbRow>('SELECT id, data FROM accesses WHERE ' + toConvert).all();
+      const rows = udb.db.prepare<DbRow>('SELECT * FROM accesses WHERE ' + toConvert).all();
       // Compare-and-set on the whole stored data (one write transaction).
       const upd = udb.db.prepare('UPDATE accesses SET data = ? WHERE id = ? AND data = ?');
       for (const row of rows) {
-        const data = JSON.parse(row.data as string);
+        let data = JSON.parse(row.data as string);
         // A legacy token stored as a number or a boolean: its string form.
         if (typeof data.token === 'number' || typeof data.token === 'boolean') data.token = String(data.token);
         if (data.token != null && typeof data.token !== 'string') { unreadable.push(row.id); continue; }
-        count += upd.run(JSON.stringify(this.protectData(userId, data)), row.id, row.data).changes;
+        // Peer endpoints still in `clientData` (before the token is protected: the move reads the row as stored).
+        data = this._peerEndpointsMovedOutData(userId, Object.assign({}, row, { data: JSON.stringify(data) }), data) ?? data;
+        const next = JSON.stringify(this.protectData(userId, data));
+        if (next === row.data) continue; // an `@` that is no URL user part
+        count += upd.run(next, row.id, row.data).changes;
       }
     }).immediate());
     if (count > 0) logger.info('access tokens at rest: ' + count + ' access rows of user ' + userId + ' protected');
@@ -356,18 +497,57 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     const userId = requireUserId(udb.userId);
     let count = 0;
     await concurrentSafeWrite.execute(() => udb.db.transaction(() => {
-      const rows = udb.db.prepare<DbRow>('SELECT id, data FROM accesses WHERE json_extract(data, \'$.tokenEnc\') IS NOT NULL' +
-        ' OR ' + SEALED_INTEGRITY_SQL).all();
+      const rows = udb.db.prepare<DbRow>('SELECT * FROM accesses WHERE json_extract(data, \'$.tokenEnc\') IS NOT NULL' +
+        ' OR ' + SEALED_INTEGRITY_SQL + ' OR json_extract(data, \'$.' + PEER_ENDPOINTS_ENC + '\') IS NOT NULL').all();
       const upd = udb.db.prepare('UPDATE accesses SET data = ? WHERE id = ? AND data = ?');
       for (const row of rows) {
         const stored = JSON.parse(row.data as string);
-        const data = this.openData(userId, stored, row.id);
+        let data: Record<string, unknown> = stored;
+        if (stored[PEER_ENDPOINTS_ENC] != null) {
+          const moved = this._peerEndpointsMovedBackData(userId, row, stored);
+          if (moved == null) continue; // unreadable: left as stored (logged)
+          data = moved;
+        }
+        data = this.openData(userId, data, row.id);
         // unreadable: left as stored (the previous image reports it), never dropped here
         if (stored.integrity != null && data.integrity === undefined) data.integrity = stored.integrity;
         count += upd.run(JSON.stringify(data), row.id, row.data).changes;
       }
     }).immediate());
     return count;
+  }
+
+  /**
+   * Rollback aid: the stored data of `row` with its peer endpoints written
+   * back into `clientData.cmc` (what the image before this storage reads),
+   * `peerEndpointsEnc` dropped, the integrity re-hashed when it verifies.
+   * Null (logged, ids only) when they do not open.
+   */
+  _peerEndpointsMovedBackData (userId: string, row: DbRow, stored: Record<string, unknown>): Record<string, unknown> | null {
+    let pe: ReturnType<typeof openPeerEndpoints>;
+    try {
+      pe = openPeerEndpoints(this.tokenProtection, userId, stored[PEER_ENDPOINTS_ENC]);
+    } catch (err) {
+      logger.error('access peer endpoints: access ' + JSON.stringify(row.id) + ' of user ' + JSON.stringify(userId) +
+        ': peer endpoints unreadable, left sealed (' + (err as Error).message + ')');
+      return null;
+    }
+    let item: AccessItem | null;
+    try {
+      item = this.rowToItem(row, userId);
+    } catch (err) {
+      if ((err as Error).name !== 'TokenUnreadableError') throw err;
+      return null;
+    }
+    if (item == null) return null;
+    const clientData = peerEndpointsMovedBack(item.clientData, pe);
+    const out: Record<string, unknown> = Object.assign({}, stored, { clientData });
+    delete out[PEER_ENDPOINTS_ENC];
+    const next = Object.assign({}, item, { clientData }) as AccessItem;
+    delete next.peerEndpoints;
+    const integrity = this._integrityAfterMove(userId, stored, item, next);
+    if (integrity !== undefined) out.integrity = integrity;
+    return out;
   }
 
   /**
@@ -381,7 +561,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     const tp = this.tokenProtection;
     await concurrentSafeWrite.execute(() => udb.db.transaction(() => {
       const rows = udb.db.prepare<DbRow>('SELECT id, data FROM accesses WHERE (json_extract(data, \'$.tokenEnc\') IS NOT NULL' +
-        ' AND json_extract(data, \'$.token\') IS NULL) OR ' + SEALED_INTEGRITY_SQL).all();
+        ' AND json_extract(data, \'$.token\') IS NULL) OR ' + SEALED_INTEGRITY_SQL +
+        ' OR json_extract(data, \'$.' + PEER_ENDPOINTS_ENC + '\') IS NOT NULL').all();
       const upd = udb.db.prepare('UPDATE accesses SET data = ? WHERE id = ? AND data = ?');
       for (const row of rows) {
         let data: Record<string, unknown> = JSON.parse(row.data as string);
@@ -418,6 +599,26 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
             changed = true;
           }
         }
+        const peerStored = data[PEER_ENDPOINTS_ENC];
+        if (isSealedValue(peerStored) && !tp.ownsSealed(peerStored)) {
+          const from = previous.find((p) => p.ownsSealed(peerStored));
+          let pe: ReturnType<typeof openPeerEndpoints> | undefined;
+          if (from != null) {
+            try {
+              pe = openPeerEndpoints(from, userId, peerStored);
+            } catch (err) {
+              logger.error('access peer endpoints: rekey: access ' + JSON.stringify(row.id) + ' of user ' + JSON.stringify(userId) +
+                ': peer endpoints do not open under their previous key, left as is (' + (err as Error).message + ')');
+            }
+          }
+          if (pe === undefined) skipped = true;
+          else {
+            const sealed = sealPeerEndpoints(tp, userId, pe);
+            data = Object.assign({}, data);
+            if (sealed != null) data[PEER_ENDPOINTS_ENC] = sealed; else delete data[PEER_ENDPOINTS_ENC];
+            changed = true;
+          }
+        }
         if (skipped) result.skipped++;
         if (changed) result.rows += upd.run(JSON.stringify(data), row.id, row.data).changes;
       }
@@ -439,6 +640,19 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
       ' COUNT(*) AS n FROM accesses GROUP BY 1').all();
   }
 
+  /**
+   * Counts per stored form of the peer endpoints in a user's database (`k`:
+   * 'clear' when still in `clientData`, else the key id of the sealed value).
+   */
+  peerEndpointsStatusOfUser (udb: UserDbHandle): Array<{ k: string, n: number }> {
+    const out = udb.db.prepare<{ k: string, n: number }>('SELECT substr(json_extract(data, \'$.' + PEER_ENDPOINTS_ENC + '\'), 8, 8) AS k,' +
+      ' COUNT(*) AS n FROM accesses WHERE json_extract(data, \'$.' + PEER_ENDPOINTS_ENC + '\') IS NOT NULL GROUP BY 1').all();
+    const clear = udb.db.prepare<DbRow>('SELECT * FROM accesses WHERE ' + CLEAR_PEER_ENDPOINTS_SQL).all()
+      .filter((r: DbRow) => hasClearPeerEndpoint(JSON.parse(r.data as string).clientData)).length;
+    if (clear > 0) out.push({ k: 'clear', n: clear });
+    return out;
+  }
+
   // ---- Tokens of deleted accesses ----
 
   /**
@@ -457,7 +671,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   _dropTokensOfDeletedRowsSync (udb: UserDbHandle, deletedAt?: number): number {
     const userId = requireUserId(udb.userId);
     const holdsToken = '(json_extract(a.data, \'$.token\') IS NOT NULL' +
-      ' OR json_extract(a.data, \'$.tokenHash\') IS NOT NULL OR json_extract(a.data, \'$.tokenEnc\') IS NOT NULL)';
+      ' OR json_extract(a.data, \'$.tokenHash\') IS NOT NULL OR json_extract(a.data, \'$.tokenEnc\') IS NOT NULL' +
+      ' OR json_extract(a.data, \'$.' + PEER_ENDPOINTS_ENC + '\') IS NOT NULL)';
     const rows = deletedAt != null
       ? udb.db.prepare<DbRow>('SELECT a.* FROM accesses a WHERE a.head_id IN (SELECT d.id FROM accesses d WHERE d.deleted = ?' +
         ' AND d.head_id IS NULL) AND ' + holdsToken).all(deletedAt)
@@ -472,6 +687,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
       delete out.token;
       delete out.tokenHash;
       delete out.tokenEnc;
+      // The peer endpoints go with the token (a deleted access calls no peer; not in the hash).
+      delete out[PEER_ENDPOINTS_ENC];
       if (this.integrityAccesses.isActive && data.integrity != null) {
         let verifies = false;
         try {
@@ -504,7 +721,9 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   }
 
   applyDefaults (item: Partial<AccessItem>): AccessItem {
-    const copy = Object.assign({}, item) as AccessItem;
+    // Peer endpoints a writer of an earlier version left in `clientData` (the
+    // restore of its backup): moved out before the integrity is computed.
+    const copy = withPeerEndpointsMovedOut(Object.assign({}, item) as AccessItem);
     copy.id = copy.id || generateId();
     // Only a live head gets a token: a deletion record or a history row
     // without one (dropped at deletion) is restored without one.
@@ -538,9 +757,10 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    */
   delete (userOrUserId: UserOrId, query: Record<string, unknown>, callback: Callback<{ modifiedCount: number; integrityRecomputed?: number }>): void {
     const now = timestamp.now();
+    // The peer endpoints of a relationship go too: a deleted access calls no peer.
     const updateData: AccessUpdate = {
       $set: { deleted: now },
-      $unset: { integrity: 1, token: 1 }
+      $unset: { integrity: 1, token: 1, peerEndpoints: 1 }
     };
 
     if (!this.integrityAccesses.isActive) {
@@ -898,12 +1118,13 @@ function removeUnprotectedMarker (): void {
 }
 
 /**
- * The walk the marker's first line records after the key id. `v2`: tokens
- * protected, `integrity` sealed, deleted accesses without their token. A
- * marker without it (written by an earlier build) is a walk to do again, not
+ * The walk the marker's first line records after the key id. `v3`: tokens
+ * protected, `integrity` sealed, deleted accesses without their token, the
+ * peer endpoints of consent relationships moved out of `clientData` (sealed).
+ * A marker without it (written by an earlier build) is a walk to do again, not
  * a marker of another key.
  */
-const TOKEN_WALK_VERSION = 'v2';
+const TOKEN_WALK_VERSION = 'v3';
 
 /** The first line of the marker: `[kid, walk version]`, null when no walk completed. */
 function tokenMarkerLine (): [string, string | null] | null {

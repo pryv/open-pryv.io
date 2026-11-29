@@ -4235,7 +4235,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       let stamped = false;
       while (Date.now() - t1 < POLL_TIMEOUT_MS * 4) {
         const grant = (await rawAccesses(bob)).find((a) => a.token === malloryTokenOnBob);
-        stamped = JSON.stringify(grant?.clientData ?? {}).includes(aliceRel.token);
+        stamped = JSON.stringify(grant?.peerEndpoints ?? {}).includes(aliceRel.token);
         if (stamped) break;
         await sleep(POLL_INTERVAL_MS);
       }
@@ -4259,6 +4259,103 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       assert.strictEqual(own.status, 200, JSON.stringify(own.body));
       assert.strictEqual(own.body.access.token, malloryTokenOnBob, 'its own token is still returned');
       assert.ok(!JSON.stringify(own.body).includes(aliceToken), 'accesses.getOne returned another account\'s token');
+    });
+  });
+
+  /**
+   * [CMCHS-PEER] the peer endpoints of a relationship (the token-bearing URLs
+   * each core calls the other with) are a server-only property of the access:
+   * stored sealed, never returned, not covered by its integrity.
+   */
+  describe('[CMCHS-PEER] the peer endpoints are server-only', function () {
+    const integrity = () => require('business/src/integrity/index.ts').default;
+    let h, grantToken, backChannelToken;
+
+    async function storedAccesses (actor) {
+      const storageLayer = await require('storage').getStorageLayer();
+      return await new Promise((resolve, reject) => storageLayer.accesses.find({ id: actor.id, username: actor.username }, {}, null,
+        (err, rows) => (err ? reject(err) : resolve(rows))));
+    }
+    /** The whole stored row of an access, as the engine keeps it. */
+    async function rawRowText (actor, accessId) {
+      const storageLayer = await require('storage').getStorageLayer();
+      if (storageLayer.engine === 'postgresql') {
+        const res = await require('storages').databasePG.query('SELECT * FROM accesses WHERE user_id = $1 AND id = $2', [actor.id, accessId]);
+        return JSON.stringify(res.rows[0]);
+      }
+      const { UserBaseStorageDb } = require('storages/engines/sqlite/src/userBaseStorage/UserBaseStorageDb.ts');
+      const udb = await UserBaseStorageDb.forUser(actor.id);
+      return udb.db.prepare('SELECT * FROM accesses WHERE id = ?').get(accessId).data;
+    }
+    function relationshipOf (accesses, peer, scope) {
+      return accesses.find((a) => a?.clientData?.cmc?.role === 'counterparty' &&
+        a.clientData.cmc.counterparty?.username === peer.username && a.clientData.cmc.scopeStreamId === scope);
+    }
+
+    before(async function () {
+      h = await runFreshHandshake('peer-' + cuid().slice(-6));
+      const aliceRel = relationshipOf(await storedAccesses(alice), bob, h.triggerStreamId);
+      assert.ok(aliceRel != null, 'alice holds the relationship');
+      grantToken = new URL(aliceRel.peerEndpoints.counterparty).username;
+      // bob's grant learns alice's back-channel (asynchronously).
+      const t0 = Date.now();
+      while (Date.now() - t0 < POLL_TIMEOUT_MS * 4) {
+        const grant = (await storedAccesses(bob)).find((a) => a.token === grantToken);
+        if (grant?.peerEndpoints?.backChannel != null) { backChannelToken = new URL(grant.peerEndpoints.backChannel).username; break; }
+        await sleep(POLL_INTERVAL_MS);
+      }
+      assert.ok(backChannelToken === aliceRel.token, 'bob\'s grant holds alice\'s back-channel endpoint');
+    });
+
+    it('[PCHS1] after a full accept the owner reads the endpoints without their token, the relationship token reads them so too, the stored rows hold neither token, and the peers still reach each other', async function () {
+      const aliceRel = relationshipOf((await coreRequest.get(alice.accessesPath).set('Authorization', alice.token)).body.accesses, bob, h.triggerStreamId);
+      assert.strictEqual(new URL(aliceRel.clientData.cmc.counterparty.apiEndpoint).username, '', 'the owner reads the endpoint without its token');
+      assert.ok(!JSON.stringify(aliceRel).includes(grantToken));
+      const info = await coreRequest.get('/' + alice.username + '/access-info').set('Authorization', backChannelToken);
+      assert.strictEqual(info.status, 200, JSON.stringify(info.body));
+      assert.strictEqual(new URL(info.body.clientData.cmc.counterparty.apiEndpoint).username, '');
+      // The stored rows: neither the grant token on alice's side, nor alice's back-channel token on bob's.
+      assert.ok(!(await rawRowText(alice, aliceRel.id)).includes(grantToken), 'alice\'s stored relationship holds the grant token');
+      const bobGrant = (await storedAccesses(bob)).find((a) => a.token === grantToken);
+      assert.ok(!(await rawRowText(bob, bobGrant.id)).includes(backChannelToken), 'bob\'s stored grant holds the back-channel token');
+      // The handlers read the stored endpoints: a chat in each direction arrives.
+      for (const [from, to, fromStream, toStream] of [[alice, bob, h.aliceChatStreamId, h.bobChatStreamId], [bob, alice, h.bobChatStreamId, h.aliceChatStreamId]]) {
+        const text = 'pchs1 ' + from.username + ' ' + Date.now();
+        const res = await coreRequest.post(from.eventsPath).set('Authorization', from.token)
+          .send({ streamIds: [fromStream], type: 'message/chat-cmc', content: { content: text } });
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        await pollStreamFor(to.eventsPath, to.token, toStream, 'message/chat-cmc', (e) => e.content?.content === text);
+      }
+    });
+
+    it('[PCCD11] the property is in no API result: accesses.get, getOne, its history, an update, access-info, for the owner and for the access reading itself', async function () {
+      const bodies = [];
+      const list = await coreRequest.get(alice.accessesPath).set('Authorization', alice.token).query({ includeDeletions: true });
+      bodies.push(['accesses.get', list.body]);
+      const rel = relationshipOf(list.body.accesses, bob, h.triggerStreamId);
+      const upd = await coreRequest.put(alice.accessesPath + '/' + rel.id).set('Authorization', alice.token)
+        .send({ clientData: { pccd11: true } });
+      assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+      bodies.push(['accesses.update', upd.body]);
+      const one = await coreRequest.get(alice.accessesPath + '/' + rel.id).set('Authorization', alice.token).query({ includeHistory: true });
+      assert.ok(one.body.history?.length >= 1, JSON.stringify(one.body));
+      bodies.push(['accesses.getOne', one.body]);
+      bodies.push(['getOne (itself)', (await coreRequest.get(alice.accessesPath + '/' + rel.id).set('Authorization', backChannelToken)).body]);
+      bodies.push(['access-info', (await coreRequest.get('/' + alice.username + '/access-info').set('Authorization', backChannelToken)).body]);
+      for (const [what, body] of bodies) {
+        const text = JSON.stringify(body);
+        assert.ok(!text.includes('peerEndpoints'), what + ' returned the peer endpoints');
+        assert.ok(!text.includes(grantToken), what + ' returned the grant token');
+      }
+    });
+
+    it('[PCCD12] the integrity of a relationship access verifies on the object the API returns, for the owner and for the access reading itself', async function () {
+      if (!integrity().accesses.isActive) this.skip();
+      const rel = relationshipOf((await coreRequest.get(alice.accessesPath).set('Authorization', alice.token)).body.accesses, bob, h.triggerStreamId);
+      assert.strictEqual(integrity().accesses.hash(rel), rel.integrity, 'the owner');
+      const self = (await coreRequest.get(alice.accessesPath + '/' + rel.id).set('Authorization', backChannelToken)).body.access;
+      assert.ok(self?.integrity != null, JSON.stringify(self));
+      assert.strictEqual(integrity().accesses.hash(self), self.integrity, 'the access reading itself (its clientData redacted, nothing removed)');
     });
   });
 });

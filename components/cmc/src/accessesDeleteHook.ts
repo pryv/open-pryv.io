@@ -58,6 +58,7 @@ import * as inviteState from './inviteState.ts';
 import * as acceptWithdrawal from './acceptWithdrawal.ts';
 import * as retryQueue from './retryQueue.ts';
 import { isAccountGoneError } from './accountWriteGuard.ts';
+import { peerApiEndpointOf } from './peerEndpoints.ts';
 import type { OutboundDeps, CmcAccessLike, MallLike } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
 import type { DeletionOutbox } from './retryQueue.ts';
@@ -199,12 +200,11 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
         continue;
       }
 
-      // Peer delivery path. Requester side stores it on
-      // `counterparty.apiEndpoint` (stamped by handleIncomingAccept);
-      // the accepter side mirrors it there too once the back-channel
-      // lands (handleIncomingBackChannel), which also keeps the
-      // original `backChannelApiEndpoint` field — accept either.
-      const apiEndpoint = cmc.counterparty?.apiEndpoint ?? cmc.backChannelApiEndpoint;
+      // Peer delivery path: the `counterparty` peer endpoint (stamped by
+      // handleIncomingAccept; the accepter side mirrors it there once the
+      // back-channel lands), else `backChannel`. Read from the access as
+      // captured before the deletion.
+      const apiEndpoint = peerApiEndpointOf(access);
       if (typeof apiEndpoint !== 'string' || apiEndpoint.length === 0) {
         // The back-channel handshake never completed for this
         // relationship, so this side has no endpoint for the peer and

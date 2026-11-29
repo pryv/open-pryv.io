@@ -1,0 +1,374 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const assert = require('node:assert');
+const { promisify } = require('node:util');
+const cuid = require('cuid');
+const storage = require('storage');
+const storages = require('storages');
+const { indexedUserId, unindexUserIds } = require('test-helpers/src/indexedUserIds.ts');
+const { createTokenProtection } = require('business/src/accesses/tokenProtection.ts');
+
+/**
+ * The peer endpoints of a consent relationship (the token-bearing URLs the
+ * core calls the other account with) are a server-only property of the
+ * access, `peerEndpoints`, stored as one sealed value; `clientData.cmc` keeps
+ * the URLs without their token. Against the engine the run selects
+ * (STORAGE_ENGINE), raw rows included.
+ */
+describe('[PCCD] access peer endpoints at rest', function () {
+  this.timeout(30000);
+  let storageLayer, accesses, engine, userId;
+  const call = (obj, method, ...args) => promisify(obj[method].bind(obj))(...args);
+  const tokensAtRest = () => storages.getTokensAtRest();
+  const sqliteAccesses = () => require('storages/engines/sqlite/src/user/AccessesSQLite.ts');
+  const integrityActive = () => accesses.integrityAccesses.isActive;
+
+  function sqliteUserDb (uid) {
+    const { UserBaseStorageDb } = require('storages/engines/sqlite/src/userBaseStorage/UserBaseStorageDb.ts');
+    return UserBaseStorageDb.forUser(uid);
+  }
+
+  /** The stored row: its whole text, `clientData`, the sealed peer value, `integrity`, `modified`. */
+  async function rawRow (uid, id) {
+    if (engine === 'postgresql') {
+      const res = await storages.databasePG.query('SELECT * FROM accesses WHERE user_id = $1 AND id = $2', [uid, id]);
+      const r = res.rows[0];
+      return { text: JSON.stringify(r), clientData: r.client_data, peer: r.peer_endpoints ?? null, integrity: r.integrity, modified: r.modified };
+    }
+    const udb = await sqliteUserDb(uid);
+    const r = udb.db.prepare('SELECT * FROM accesses WHERE id = ?').get(id);
+    const d = JSON.parse(r.data);
+    return { text: r.data, clientData: d.clientData, peer: d.peerEndpointsEnc ?? null, integrity: d.integrity, modified: d.modified };
+  }
+
+  /** Overwrite the stored `clientData`, peer value and `integrity` (as stored), as an image before this one wrote them. */
+  async function rawWrite (uid, id, { clientData, peer, integrity }) {
+    if (engine === 'postgresql') {
+      const sets = [];
+      const params = [];
+      if (clientData !== undefined) { params.push(JSON.stringify(clientData)); sets.push('client_data = $' + params.length + '::jsonb'); }
+      if (peer !== undefined) { params.push(peer); sets.push('peer_endpoints = $' + params.length); }
+      if (integrity !== undefined) { params.push(integrity); sets.push('integrity = $' + params.length); }
+      params.push(uid, id);
+      await storages.databasePG.query('UPDATE accesses SET ' + sets.join(', ') + ' WHERE user_id = $' + (params.length - 1) + ' AND id = $' + params.length, params);
+      return;
+    }
+    const udb = await sqliteUserDb(uid);
+    const d = JSON.parse(udb.db.prepare('SELECT data FROM accesses WHERE id = ?').get(id).data);
+    if (clientData !== undefined) d.clientData = clientData;
+    if (peer !== undefined) { if (peer == null) delete d.peerEndpointsEnc; else d.peerEndpointsEnc = peer; }
+    if (integrity !== undefined) { if (integrity == null) delete d.integrity; else d.integrity = integrity; }
+    udb.db.prepare('UPDATE accesses SET data = ? WHERE id = ?').run(JSON.stringify(d), id);
+    udb.readyTables.delete('accesses');
+  }
+
+  function hashOf (item) {
+    return require('business/src/integrity/index.ts').default.accesses.hash(item);
+  }
+
+  /** The conversion pass the upgrade runs (PostgreSQL: the migration; SQLite: the start-up walk). */
+  async function conversionPass () {
+    if (engine === 'postgresql') {
+      return await require('storages/engines/postgresql/migrations/20261128_120000_access_peer_endpoints.js').up({ db: storages.databasePG });
+    }
+    sqliteAccesses().removeTokenMarker();
+    return await tokensAtRest().protectTokensAtRest();
+  }
+
+  const TOKEN_LESS = 'https://peer.example.com/alice/';
+  function endpoints () {
+    const cpTok = 'pccdcp' + cuid();
+    const bcTok = 'pccdbc' + cuid();
+    return {
+      cpTok,
+      bcTok,
+      counterparty: 'https://' + cpTok + '@peer.example.com/alice/',
+      backChannel: 'https://' + bcTok + '@peer.example.com/alice/'
+    };
+  }
+  function cmcClientData (cp = TOKEN_LESS, bc = TOKEN_LESS) {
+    return {
+      cmc: {
+        role: 'counterparty',
+        appCode: 'pccd-app',
+        counterparty: { username: 'alice', host: 'peer.example.com', apiEndpoint: cp },
+        backChannelApiEndpoint: bc
+      }
+    };
+  }
+  function relationship (ep, extra = {}) {
+    return Object.assign({
+      id: cuid(),
+      name: 'pccd-' + cuid(),
+      type: 'shared',
+      permissions: [{ streamId: '*', level: 'read' }],
+      clientData: cmcClientData(),
+      peerEndpoints: { counterparty: ep.counterparty, backChannel: ep.backChannel }
+    }, extra);
+  }
+  /** The hash an image before this one stored: on the item with the token-bearing `clientData`, without `peerEndpoints`. */
+  function previousFormHash (item, clientData) {
+    const old = Object.assign({}, item, { clientData });
+    delete old.peerEndpoints;
+    delete old.integrity;
+    return hashOf(old);
+  }
+  function holdsNoToken (raw, ep, what) {
+    assert.ok(!raw.text.includes(ep.cpTok), what + ': the counterparty token is in the stored row');
+    assert.ok(!raw.text.includes(ep.bcTok), what + ': the back-channel token is in the stored row');
+  }
+  const sealedPrefix = () => 'sealed:' + accesses.tokenProtection.kid + '.';
+
+  before(async () => {
+    await storage.userLocalDirectory.init();
+    storageLayer = await storage.getStorageLayer();
+    accesses = storageLayer.accesses;
+    engine = storageLayer.engine;
+    userId = await indexedUserId();
+  });
+  after(async () => {
+    await call(accesses, 'removeAll', userId);
+    unindexUserIds();
+  });
+
+  it('[PCCD1] a relationship access: the stored row holds neither token (clientData token-less, one sealed value); the item has them; its integrity verifies and does not cover them', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd1-' + cuid() }));
+    const raw = await rawRow(userId, a.id);
+    holdsNoToken(raw, ep, 'insert');
+    assert.ok(raw.peer.startsWith(sealedPrefix()), raw.peer);
+    assert.strictEqual(raw.clientData.cmc.counterparty.apiEndpoint, TOKEN_LESS);
+    assert.strictEqual(raw.clientData.cmc.backChannelApiEndpoint, TOKEN_LESS);
+    const found = await call(accesses, 'findOne', userId, { id: a.id }, null);
+    assert.deepStrictEqual(found.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel });
+    assert.deepStrictEqual(found.clientData, cmcClientData());
+    if (integrityActive()) {
+      assert.strictEqual(found.integrity, a.integrity);
+      assert.strictEqual(found.integrity, hashOf(found));
+      const without = Object.assign({}, found);
+      delete without.peerEndpoints;
+      assert.strictEqual(hashOf(without), found.integrity, 'the hash does not cover the peer endpoints');
+    }
+    // A query cannot test them.
+    await assert.rejects(call(accesses, 'findOne', userId, { peerEndpoints: null }, null), /stored sealed/);
+  });
+
+  it('[PCCD2] an update writing them (the back-channel arrival), plain and in $set: stored sealed, the item clear, the integrity verifies; a dotted update is refused', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { peerEndpoints: null, token: 'pccd2-' + cuid() }));
+    assert.strictEqual((await rawRow(userId, a.id)).peer, null);
+    const updated = await call(accesses, 'updateOne', userId, { id: a.id },
+      { clientData: cmcClientData(), peerEndpoints: { counterparty: ep.counterparty }, modified: Date.now() / 1000 });
+    let raw = await rawRow(userId, a.id);
+    holdsNoToken(raw, ep, 'plain update');
+    assert.ok(raw.peer.startsWith(sealedPrefix()), raw.peer);
+    assert.deepStrictEqual(updated.peerEndpoints, { counterparty: ep.counterparty });
+    if (integrityActive()) assert.strictEqual(updated.integrity, hashOf(updated));
+    const again = await call(accesses, 'updateOne', userId, { id: a.id },
+      { $set: { peerEndpoints: { counterparty: ep.counterparty, backChannel: ep.backChannel } }, modified: Date.now() / 1000 });
+    raw = await rawRow(userId, a.id);
+    holdsNoToken(raw, ep, '$set update');
+    const found = await call(accesses, 'findOne', userId, { id: a.id }, null);
+    assert.deepStrictEqual(found.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel });
+    if (integrityActive()) assert.strictEqual(again.integrity, hashOf(found));
+    if (engine === 'postgresql') {
+      await assert.rejects(call(accesses, 'updateOne', userId, { id: a.id }, { $set: { 'peerEndpoints.counterparty': 'x' } }), /written whole/);
+    }
+  });
+
+  it('[PCCD3] a history row (snapshotHead) stores them sealed; findHistory returns them; a deletion drops them from the record and its history', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd3-' + cuid() }));
+    await call(accesses, 'snapshotHead', userId, a.id);
+    const [h] = await accesses.findHistory(userId, a.id);
+    const raw = await rawRow(userId, h.id);
+    holdsNoToken(raw, ep, 'history row');
+    assert.ok(raw.peer.startsWith(sealedPrefix()), raw.peer);
+    assert.deepStrictEqual(h.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel });
+    if (integrityActive()) assert.strictEqual(h.integrity, hashOf(h));
+    await call(accesses, 'delete', userId, { id: a.id });
+    assert.strictEqual((await rawRow(userId, a.id)).peer, null, 'the deletion record');
+    assert.strictEqual((await rawRow(userId, h.id)).peer, null, 'its history row');
+    const [deletion] = await call(accesses, 'findDeletionRecords', userId, { id: a.id }, null);
+    assert.ok(!('peerEndpoints' in deletion));
+    if (integrityActive()) assert.strictEqual(deletion.integrity, hashOf(deletion));
+  });
+
+  it('[PCCD4] the conversion moves token-bearing endpoints still in clientData (live, history) to the sealed value, the integrity re-hashed in place (modified untouched); a second run changes nothing; a row without one reads the same', async () => {
+    const ep = endpoints();
+    const live = await call(accesses, 'insertOne', userId, relationship(ep, { peerEndpoints: null, token: 'pccd4-' + cuid() }));
+    await call(accesses, 'snapshotHead', userId, live.id);
+    const [hist] = await accesses.findHistory(userId, live.id);
+    const plain = await call(accesses, 'insertOne', userId, relationship(ep, { peerEndpoints: null, token: 'pccd4-p-' + cuid() }));
+    const plainBefore = await call(accesses, 'findOne', userId, { id: plain.id }, null);
+    const oldCd = cmcClientData(ep.counterparty, ep.backChannel);
+    // as an image before this one wrote them: token-bearing clientData, hash on it
+    for (const item of [live, hist]) {
+      const integrity = integrityActive() ? accesses.tokenProtection.sealAccessIntegrity(userId, previousFormHash(item, oldCd)) : undefined;
+      await rawWrite(userId, item.id, { clientData: oldCd, peer: null, integrity });
+    }
+    const modifiedBefore = { [live.id]: (await rawRow(userId, live.id)).modified, [hist.id]: (await rawRow(userId, hist.id)).modified };
+    if (engine === 'postgresql') {
+      // Before the pass a reader still finds the endpoint (in clientData).
+      // (SQLite converts a database at its first use in a process.)
+      const before = await call(accesses, 'findOne', userId, { id: live.id }, null);
+      assert.strictEqual(before.clientData.cmc.counterparty.apiEndpoint, ep.counterparty);
+    }
+    const res = await conversionPass();
+    if (engine === 'postgresql') assert.ok(res.peerEndpoints >= 2, JSON.stringify(res));
+    for (const id of [live.id, hist.id]) {
+      const raw = await rawRow(userId, id);
+      holdsNoToken(raw, ep, id);
+      assert.ok(raw.peer.startsWith(sealedPrefix()), raw.peer);
+      assert.strictEqual(raw.modified, modifiedBefore[id], 'modified untouched');
+    }
+    const after = await call(accesses, 'findOne', userId, { id: live.id }, null);
+    assert.deepStrictEqual(after.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel });
+    assert.deepStrictEqual(after.clientData, cmcClientData());
+    const [histAfter] = await accesses.findHistory(userId, live.id);
+    assert.deepStrictEqual(histAfter.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel });
+    if (integrityActive()) {
+      assert.strictEqual(after.integrity, hashOf(after));
+      assert.strictEqual(histAfter.integrity, hashOf(histAfter));
+    }
+    // a second run changes nothing
+    if (engine === 'postgresql') {
+      const again = await tokensAtRest().protectTokensAtRest(undefined, { peerEndpoints: true });
+      assert.strictEqual(again.peerEndpoints, 0);
+    } else {
+      assert.strictEqual(await accesses.protectClearRowsOfUser(await sqliteUserDb(userId)), 0);
+    }
+    assert.deepStrictEqual(await call(accesses, 'findOne', userId, { id: plain.id }, null), plainBefore);
+  });
+
+  it('[PCCD5] an app-written credential URL in clientData (own key, array, delegation key) is stored and returned as given', async () => {
+    const own = 'https://apptok' + cuid() + '@app.example.com/x/';
+    const clientData = {
+      myApp: { endpoint: own, list: [own, 'plain'] },
+      delegation: { capabilityUrl: own },
+      mail: 'someone@example.com'
+    };
+    const a = await call(accesses, 'insertOne', userId, { id: cuid(), name: 'pccd5-' + cuid(), type: 'app', permissions: [{ streamId: '*', level: 'read' }], clientData });
+    const raw = await rawRow(userId, a.id);
+    assert.deepStrictEqual(raw.clientData, clientData);
+    assert.strictEqual(raw.peer, null);
+    const found = await call(accesses, 'findOne', userId, { id: a.id }, null);
+    assert.deepStrictEqual(found.clientData, clientData);
+    assert.ok(!('peerEndpoints' in found));
+  });
+
+  it('[PCCD7] a sealed value tampered, and one copied from another user: the item comes back without them, nothing throws, its token still authenticates', async () => {
+    const ep = endpoints();
+    const other = await indexedUserId();
+    try {
+      const tampered = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd7-t-' + cuid() }));
+      const copied = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd7-c-' + cuid() }));
+      const elsewhere = await call(accesses, 'insertOne', other, relationship(ep, { token: 'pccd7-o-' + cuid() }));
+      const raw = (await rawRow(userId, tampered.id)).peer;
+      await rawWrite(userId, tampered.id, { peer: raw.slice(0, -6) + (raw.slice(-6, -5) === 'A' ? 'B' : 'A') + raw.slice(-5) });
+      await rawWrite(userId, copied.id, { peer: (await rawRow(other, elsewhere.id)).peer });
+      for (const a of [tampered, copied]) {
+        const item = await call(accesses, 'findOne', userId, { id: a.id }, null);
+        assert.ok(item != null);
+        assert.ok(!('peerEndpoints' in item), a.id + ' returned without them');
+        assert.strictEqual((await call(accesses, 'findOne', userId, { token: a.token }, null)).id, a.id, 'the token authenticates');
+        if (integrityActive()) assert.strictEqual(item.integrity, hashOf(item), 'its integrity still verifies');
+        // An update that does not write them (usage tracking) keeps the stored value as it is.
+        const stored = (await rawRow(userId, a.id)).peer;
+        await call(accesses, 'updateOne', userId, { id: a.id }, { lastUsed: Date.now() / 1000 });
+        assert.strictEqual((await rawRow(userId, a.id)).peer, stored, a.id + ': the stored value is kept');
+      }
+    } finally {
+      await call(accesses, 'removeAll', other);
+    }
+  });
+
+  it('[PCCD8] exportAll then importAll under another key and user: clear above, stored under the new key; an item of an earlier version (endpoints in clientData) is moved out at import', async () => {
+    const ep = endpoints();
+    const src = await indexedUserId();
+    const dst = await indexedUserId();
+    const otherTp = createTokenProtection('pccd8-other-key-' + cuid());
+    const otherStore = engine === 'postgresql'
+      ? new (require('storages/engines/postgresql/src/user/AccessesPG.ts').AccessesPG)(storages.databasePG, accesses.integrityAccesses, otherTp)
+      : new (require('storages/engines/sqlite/src/user/AccessesSQLite.ts').AccessesSQLite)(accesses.integrityAccesses, otherTp);
+    try {
+      const a = await call(accesses, 'insertOne', src, relationship(ep, { token: 'pccd8-' + cuid() }));
+      await call(accesses, 'snapshotHead', src, a.id);
+      const exported = await call(accesses, 'exportAll', src);
+      // an access of an earlier version, as its backup holds it
+      const legacy = relationship(ep, { token: 'pccd8-l-' + cuid(), clientData: cmcClientData(ep.counterparty, ep.backChannel) });
+      delete legacy.peerEndpoints;
+      await call(otherStore, 'importAll', dst, exported.concat([legacy]));
+      const imported = await call(otherStore, 'exportAll', dst);
+      assert.strictEqual(imported.length, exported.length + 1);
+      for (const it of imported) {
+        assert.deepStrictEqual(it.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel }, it.id);
+        assert.deepStrictEqual(it.clientData, cmcClientData(), it.id);
+        if (integrityActive()) assert.strictEqual(it.integrity, hashOf(it));
+        const raw = await rawRow(dst, it.id);
+        holdsNoToken(raw, ep, it.id);
+        assert.ok(raw.peer.startsWith('sealed:' + otherTp.kid + '.'), raw.peer);
+      }
+    } finally {
+      await call(accesses, 'removeAll', src);
+      await call(otherStore, 'removeAll', dst);
+    }
+  });
+
+  it('[PCCD9] [PCCD13] unprotect writes them back into clientData (the earlier image reads the token-bearing URLs, its integrity verifies there); the pass moves them out again', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd9-' + cuid() }));
+    try {
+      const res = await tokensAtRest().unprotectTokensAtRest();
+      if (engine === 'postgresql') assert.ok(res.peerEndpoints >= 1, JSON.stringify(res));
+      // [PCCD13] the row as the earlier image reads it
+      const raw = await rawRow(userId, a.id);
+      assert.strictEqual(raw.peer, null);
+      assert.deepStrictEqual(raw.clientData, cmcClientData(ep.counterparty, ep.backChannel));
+      if (integrityActive()) {
+        assert.ok(!String(raw.integrity).startsWith('sealed:'), 'written back in clear');
+        assert.strictEqual(raw.integrity, previousFormHash(a, raw.clientData), 'the integrity verifies on the earlier form');
+      }
+      await conversionPass();
+      const back = await rawRow(userId, a.id);
+      holdsNoToken(back, ep, 'after the pass');
+      assert.ok(back.peer.startsWith(sealedPrefix()), back.peer);
+      const found = await call(accesses, 'findOne', userId, { id: a.id }, null);
+      assert.deepStrictEqual(found.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel });
+      if (integrityActive()) assert.strictEqual(found.integrity, hashOf(found));
+    } finally {
+      await tokensAtRest().protectTokensAtRest();
+    }
+  });
+
+  it('[PCCD10] rekey re-seals them under the configured key; one that does not open under its previous key is left and reported', async () => {
+    const ep = endpoints();
+    const previous = createTokenProtection('pccd10-previous-' + cuid());
+    const ctx = 'access-peer-endpoints:' + userId;
+    const value = JSON.stringify({ counterparty: ep.counterparty });
+    const good = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd10-g-' + cuid() }));
+    const bad = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd10-b-' + cuid() }));
+    await rawWrite(userId, good.id, { peer: previous.sealSecret(ctx, value) });
+    // under the previous key, but bound to another user: does not open here
+    await rawWrite(userId, bad.id, { peer: previous.sealSecret('access-peer-endpoints:another-user', value) });
+    try {
+      const status = await tokensAtRest().tokensAtRestStatus();
+      assert.ok(status.accessPeerEndpoints.sealedOtherKeys[previous.kid] >= 2, JSON.stringify(status.accessPeerEndpoints));
+      const res = await tokensAtRest().rekeyTokensAtRest([previous]);
+      assert.strictEqual(res.remaining, true, JSON.stringify(res));
+      assert.ok((await rawRow(userId, good.id)).peer.startsWith(sealedPrefix()), 'the readable one is re-keyed');
+      assert.ok((await rawRow(userId, bad.id)).peer.startsWith('sealed:' + previous.kid + '.'), 'the unreadable one is left');
+      if (engine === 'postgresql') assert.deepStrictEqual(res.peerEndpointsUnreadable.filter((r) => r.id === bad.id), [{ userId, id: bad.id }]);
+      assert.deepStrictEqual((await call(accesses, 'findOne', userId, { id: good.id }, null)).peerEndpoints, { counterparty: ep.counterparty });
+    } finally {
+      await call(accesses, 'removeOne', userId, { id: bad.id });
+    }
+  });
+});

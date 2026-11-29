@@ -10,9 +10,9 @@
  * user databases (marker file with the key id), the guard against rows under
  * another key, and the operator passes of `bin/access-tokens.js` (status,
  * unprotect, rekey). Sessions live in the shared database. The same passes
- * seal the stored access `integrity` and the endpoint of pending deletion
- * notices, and the walk drops the token of deleted accesses. Every pass is
- * idempotent.
+ * seal the stored access `integrity`, the endpoint of pending deletion
+ * notices and the peer endpoints of consent relationships, and the walk drops
+ * the token of deleted accesses. Every pass is idempotent.
  */
 
 import fs from 'node:fs';
@@ -126,9 +126,11 @@ async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
   const kid = accesses.tokenProtection.kid;
   const status: KeyStatus = { clear: 0, protectedCurrentKey: 0, protectedOtherKeys: {} };
   const integrity: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
+  const peerEndpoints: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
   const failed = await eachUserAccessesDb(async (udb: UserDbHandle) => {
     for (const r of accesses.tokenStatusOfUser(udb)) addStatus(status, kid, r.k, r.n);
     for (const r of accesses.integrityStatusOfUser(udb)) addIntegrityStatus(integrity, kid, r.k, r.n);
+    for (const r of accesses.peerEndpointsStatusOfUser(udb)) addIntegrityStatus(peerEndpoints, kid, r.k, r.n);
   });
   return {
     kid,
@@ -137,6 +139,7 @@ async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
     unprotected: tokensUnprotected(),
     accesses: status,
     accessIntegrity: integrity,
+    accessPeerEndpoints: peerEndpoints,
     accessesFailedUsers: failed.length,
     sessions: sessions.tokenStatus(),
     deletionNotices: noticesFileExists()

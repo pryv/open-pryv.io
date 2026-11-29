@@ -29,6 +29,7 @@ import { deleteAccessChainRecorded, recordAccessWrite } from '../../methods/help
 // CMC back-channel revoke notify: pure DI HTTP sender, no MethodContext needed.
 import * as cmc from 'cmc';
 import * as cmcRelationshipKey from 'cmc/src/relationshipKey.ts';
+import * as cmcPeerEndpoints from 'cmc/src/peerEndpoints.ts';
 import { selfIdentityHost } from '../../methods/helpers/selfIdentityHost.ts';
 import { accessesRepo } from './types.ts';
 
@@ -145,7 +146,9 @@ export function createRevoke (env: GlueEnv, sessions?: SessionLookup) {
     //    apiEndpoint is null until the app completed the back-channel handshake
     //    → skip quietly; delivery failure never rolls back.
     const cmcCd = dataGrant?.clientData?.cmc;
-    const apiEndpoint = cmcCd?.counterparty?.apiEndpoint ?? cmcCd?.backChannelApiEndpoint;
+    // The token-bearing endpoint is the grant's server-only `peerEndpoints`
+    // (read before the deletion above).
+    const apiEndpoint = cmcPeerEndpoints.peerApiEndpointOf(dataGrant as unknown as Parameters<typeof cmcPeerEndpoints.peerApiEndpointOf>[0]);
     if (dataGrant != null && typeof apiEndpoint === 'string' && apiEndpoint.length > 0) {
       // Same content as a user-initiated revoke (cmc handleRevoke): `accessId`
       // is required by the revoke content schema and `reason` is a localized

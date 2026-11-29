@@ -54,6 +54,7 @@ import * as C from './constants.ts';
 import * as ledger from './memberLedger.ts';
 import { revokeRecords, deleteChildThroughGrant } from './handleMemberRevoke.ts';
 import { isAccountGoneError } from './accountWriteGuard.ts';
+import { peerEndpointOf } from './peerEndpoints.ts';
 import type { CmcAccessLike, CmcLogger, MallLike, OutboundDeps } from './_types.ts';
 import type { StoredLedgerRecord } from './memberLedger.ts';
 
@@ -194,7 +195,7 @@ function createMemberSweep (deps: SweepDeps) {
   async function relationshipEnded (userId: string, relationshipAccessId: string, endedAccess?: CmcAccessLike | null): Promise<number> {
     const records = (await ledger.recordsOfRelationship(ledgerDeps, userId, relationshipAccessId))
       .filter((r) => r.state === 'live' || r.state === 'residual');
-    const endpoint = endedAccess?.clientData?.cmc?.counterparty?.apiEndpoint;
+    const endpoint = peerEndpointOf(endedAccess, 'counterparty');
     const endedKey = typeof endpoint === 'string' && endpoint.length > 0 ? ledger.grantKeyOf(endpoint) : null;
     const t = now();
     for (const r of records) {
@@ -327,7 +328,7 @@ function createMemberSweep (deps: SweepDeps) {
     if (records.length === 0) return { records: 0, residuals: 0 };
     const grants = new Map<string, string>();
     for (const a of accesses) {
-      const ep = a?.clientData?.cmc?.counterparty?.apiEndpoint;
+      const ep = peerEndpointOf(a, 'counterparty');
       if (typeof a?.id === 'string' && typeof ep === 'string' && ep.length > 0) grants.set(a.id, ep);
     }
     const peerDeps: OutboundDeps = { fetch: deps.fetch, timeoutMs: Math.min(deps.timeoutMs ?? ERASURE_TIMEOUT_MS, ERASURE_TIMEOUT_MS), logger: deps.logger };

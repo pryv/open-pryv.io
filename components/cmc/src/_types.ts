@@ -106,6 +106,9 @@ export type CmcAccessLike = {
   apiEndpoint?: string;
   permissions?: Array<Record<string, unknown>>;
   clientData?: { cmc?: CmcClientData; [k: string]: unknown };
+  // Server-only: the token-bearing URLs at which this core calls the other
+  // account (see peerEndpoints.ts). Never returned by the API.
+  peerEndpoints?: { counterparty?: string; backChannel?: string } | null;
   created?: number;
   createdBy?: string;
   modified?: number;

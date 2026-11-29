@@ -99,6 +99,12 @@ export type StoredAccess = {
   expires?: number | null;
   deleted?: number | null;
   clientData?: Record<string, unknown> | null;
+  /**
+   * Server-only (consent relationships): the token-bearing URLs at which the
+   * core calls the other account. Sealed at rest, never returned by the API,
+   * not covered by the integrity hash.
+   */
+  peerEndpoints?: { counterparty?: string; backChannel?: string } | null;
   apiEndpoint?: string;
   /** Versioning: set on history snapshots, null/absent on head rows. */
   headId?: string | null;

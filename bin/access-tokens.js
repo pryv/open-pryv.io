@@ -9,9 +9,10 @@
 
 // Access tokens and personal session ids at rest: the core stores a keyed hash
 // (the lookup key) and an encrypted copy, never the clear value. The stored
-// access `integrity` and the endpoint of pending deletion notices are sealed
-// under the same key. This tool reports the stored form and runs the two
-// operator passes. Run `unprotect` and `rekey` with the core stopped.
+// access `integrity`, the endpoint of pending deletion notices and the peer
+// endpoints of consent relationships are sealed under the same key. This tool
+// reports the stored form and runs the two operator passes. Run `unprotect`
+// and `rekey` with the core stopped.
 //
 // Usage:
 //   node bin/access-tokens.js status
@@ -33,15 +34,17 @@ const USAGE = `Usage:
 Commands:
   status      Rows per stored form: in clear, protected under the configured key,
               protected under another key (by key id), for access tokens, sessions,
-              access integrity values (accessIntegrity) and the endpoints of pending
+              access integrity values (accessIntegrity), the peer endpoints of
+              consent relationships (accessPeerEndpoints; "clear": still in
+              clientData, converted at the next start) and the endpoints of pending
               deletion notices (deletionNotices). PostgreSQL also lists the
               access rows in clear (accessesInClear): after a start, the ones the
               conversion left because another live access of the same user holds
               the same token; delete one of the two, the next start converts the
               other. Read-only.
   rekey       Re-hash and re-seal under the configured key the rows protected under
-              the previous one (tokens, session ids, integrity values, notice
-              endpoints), after a change of auth.accessTokensKey or, when that
+              the previous one (tokens, session ids, integrity values, peer
+              endpoints, notice endpoints), after a change of auth.accessTokensKey or, when that
               is not set, of auth.adminAccessKey. The core refuses to start until
               this is done. The file holds the previous value of the setting that
               was in use (either form is recognised). Idempotent. Core stopped.
@@ -49,7 +52,9 @@ Commands:
               is not refused at start: it is retired unsent.
   unprotect   Rollback aid, before starting an image that does not protect tokens
               at rest: writes the clear tokens, session ids, access integrity
-              values and notice endpoints back and restores the clear-token index.
+              values and notice endpoints back, writes the peer endpoints of
+              consent relationships back into clientData (their integrity
+              re-hashed) and restores the clear-token index.
               Start the previous image right after, without
               starting this image again (its start protects the rows again; the
               tools of this image, status and backup included, leave them in
@@ -132,7 +137,15 @@ require('@pryv/boiler').init({
         // SQLite counts an access row once, for its token and its integrity value.
         console.log(`Re-keyed ${res.accesses} access row(s), ${res.sessions} session(s), ` +
           (res.integrity != null ? `${res.integrity} access integrity value(s) ` : '') +
+          (res.peerEndpoints != null ? `${res.peerEndpoints} access peer endpoint value(s) ` : '') +
           `and ${res.deletionNotices ?? 0} deletion notice(s).`);
+        const peerUnreadable = Array.isArray(res.peerEndpointsUnreadable) ? res.peerEndpointsUnreadable : [];
+        if (peerUnreadable.length > 0) {
+          console.error('These access peer endpoints do not open under their previous key and were left as they are ' +
+            '(user id, access id):');
+          for (const r of peerUnreadable) console.error(`  ${r.userId} ${r.id}`);
+          console.error('Each of these relationships can no longer call its peer: revoke it and accept again.');
+        }
         const unreadable = Array.isArray(res.integrityUnreadable) ? res.integrityUnreadable : [];
         if (unreadable.length > 0) {
           // Damaged under their own previous key: re-keying cannot open them.
@@ -144,7 +157,7 @@ require('@pryv/boiler').init({
         }
         if (res.remaining) {
           console.error('Rows remain under a key other than the configured one (see `status`)' +
-            (unreadable.length > 0 ? ', the ones above included' : ': the given previous key is not theirs') + '.');
+            (unreadable.length + peerUnreadable.length > 0 ? ', the ones above included' : ': the given previous key is not theirs') + '.');
           process.exit(2);
         }
         break;
@@ -154,7 +167,14 @@ require('@pryv/boiler').init({
         // SQLite counts an access row once, for its token and its integrity value.
         console.log(`Wrote back the clear token of ${res.accesses} access row(s), the clear id of ${res.sessions} session(s), ` +
           (res.integrity != null ? `${res.integrity} access integrity value(s) ` : '') +
+          (res.peerEndpoints != null ? `the peer endpoints of ${res.peerEndpoints} access row(s) ` : '') +
           `and ${res.deletionNotices ?? 0} deletion notice endpoint(s).`);
+        const peerUnreadable = Array.isArray(res.peerEndpointsUnreadable) ? res.peerEndpointsUnreadable : [];
+        if (peerUnreadable.length > 0) {
+          console.error('These access peer endpoints do not open and were left sealed (user id, access id): ' +
+            'the previous image cannot call these peers.');
+          for (const r of peerUnreadable) console.error(`  ${r.userId} ${r.id}`);
+        }
         console.log('Start the previous image now, without starting this one again.');
         break;
       }
