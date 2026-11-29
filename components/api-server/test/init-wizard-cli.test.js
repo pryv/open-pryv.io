@@ -99,7 +99,7 @@ function listTree (dir) {
 // install directory, generated secrets and the date masked.
 // UPDATE_INIT_SNAPSHOTS=1 rewrites them.
 const SNAPSHOT_DIR = path.resolve(__dirname, 'fixtures/init-wizard');
-const SECRET_KEYS = new Set(['adminAccessKey', 'filesReadTokenSecret', 'stateKey', 'piiHmacKey', 'atRestKey']);
+const SECRET_KEYS = new Set(['adminAccessKey', 'filesReadTokenSecret', 'stateKey', 'piiHmacKey', 'atRestKey', 'peerKey', 'password']);
 
 function snapshotOf (configDir) {
   const mask = (v, key) => {
@@ -216,6 +216,50 @@ describe('[INWZ] bin/init.js generated files', function () {
     assert.notStrictEqual(config.sso.enabled, true);
     const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
     assert.ok(Object.hasOwn(defaults.sso, 'stateKey'), 'default-config.yml declares sso.stateKey');
+  });
+
+  it('[INWZC] a new install requires credentials on the rqlite HTTP API and signs core-to-core calls (signed-only), with generated secrets of their own', () => {
+    const res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    const config = readConfig(configDir);
+    const password = config.storages.engines.rqlite.auth.password;
+    const peerKey = config.cluster.peerKey;
+    assert.ok(typeof password === 'string' && password.length >= 32, 'rqlite password generated');
+    assert.ok(typeof peerKey === 'string' && peerKey.length >= 32, 'cluster.peerKey generated');
+    // enforce and username are left to their defaults (true, pryv)
+    assert.deepStrictEqual(Object.keys(config.storages.engines.rqlite.auth), ['password']);
+    assert.strictEqual(config.cluster.peerAuth, 'signed-only');
+    const others = [config.auth.adminAccessKey, config.auth.filesReadTokenSecret, config.platform.piiHmacKey, config.oauth.stateKey, config.sso.stateKey];
+    for (const secret of [password, peerKey]) assert.ok(!others.includes(secret), 'a secret of its own');
+    assert.notStrictEqual(password, peerKey);
+    // --non-interactive: named in the summary, never printed
+    assert.match(res.output, /Generated secrets \([^)]*storages\.engines\.rqlite\.auth\.password, cluster\.peerKey\) were written to/);
+    assert.ok(!res.output.includes(password) && !res.output.includes(peerKey), 'values not printed');
+    // documented in the appendix (the defaults, commented out)
+    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
+    assert.match(text, /^# # storages\.engines\.rqlite\.auth: credentials on the rqlite HTTP API/m);
+    assert.match(text, /^# # cluster\.peerKey \/ cluster\.peerAuth: the core-to-core credential/m);
+    assert.doesNotMatch(text, /it is\s*\n# # unauthenticated/);
+    const check = checkConfig(configDir);
+    assert.strictEqual(check.status, 0, check.output);
+
+    // Typed (not generated) secrets: the two cluster credentials are still generated.
+    const typedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-wizard-'));
+    try {
+      const typed = ANSWERS.replace(/^secrets\.autogenerate:.*\n/m, 'secrets.autogenerate: false\n' +
+        'auth.adminaccesskey: ' + crypto.randomBytes(32).toString('base64') + '\n' +
+        'auth.filesreadtokensecret: ' + crypto.randomBytes(32).toString('base64') + '\n' +
+        'platform.piihmackey: ' + crypto.randomBytes(32).toString('base64') + '\n' +
+        'le.atrestkey: ' + crypto.randomBytes(32).toString('base64') + '\n');
+      const r2 = runWizard(typedDir, [], typed);
+      assert.strictEqual(r2.status, 0, r2.output);
+      const c2 = readConfig(typedDir);
+      assert.ok(c2.storages.engines.rqlite.auth.password.length >= 32);
+      assert.ok(c2.cluster.peerKey.length >= 32);
+      assert.match(r2.output, /Generated secrets \(storages\.engines\.rqlite\.auth\.password, cluster\.peerKey\) were written to/);
+    } finally {
+      fs.rmSync(typedDir, { recursive: true, force: true });
+    }
   });
 
   it('[INWZ7] dns-active: the default trustedApps include the register and access hosts', () => {
@@ -372,7 +416,8 @@ describe('[INWP] bin/init.js profiles, diagnostics, cluster gating, PaaS mode an
 
     it('[INWP6] with no portal, the default answers give the same files as before the portal step', () => {
       // The snapshot was recorded with the wizard as it was before the portal,
-      // cluster and profile steps existed, from these same answers.
+      // cluster and profile steps existed, from these same answers (plus the
+      // cluster credentials every install gets since).
       const res = runWizard(configDir, [], ANSWERS + 'portal.mode: none\n');
       assert.strictEqual(res.status, 0, res.output);
       assertSnapshot('default-dnsless-before-portal', configDir);

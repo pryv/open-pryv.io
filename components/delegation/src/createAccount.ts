@@ -82,7 +82,7 @@ type CreateAccountDeps = {
   /**
    * Deliver the create-account request to the target core: same-core dispatches
    * directly to handleSystemCreateAccount; cross-core posts to
-   * `/system/delegation/create-account` with the admin key.
+   * `/system/delegation/create-account` with the core-to-core credential.
    */
   callCreateAccount: (target: CoreResolution, payload: CreateAccountPayload) => Promise<PeerResult>;
 };

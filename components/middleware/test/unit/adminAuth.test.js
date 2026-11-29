@@ -16,6 +16,7 @@ const { grantRole, revokeRole } = require('business/src/admin/roles.ts');
 const { PERMISSIONS } = require('business/src/admin/permissions.ts');
 const { claimFreshPending, markReady } = require('business/src/admin/setupState.ts');
 const { isAdminKeyInFullScope } = require('../../src/isAdminKey.ts');
+const { signPeerCall } = require('business/src/auth/peerSignature.ts');
 
 /**
  * [ADAU] the /system gate: admin key with its scope, administrator and setup
@@ -59,7 +60,8 @@ const RULES = {
   'GET /system/admin/users': { auth: 'admin', permission: 'users:read' },
   'GET /system/admin/roles': { auth: 'admin', permission: 'roles:read', breakGlass: true },
   'POST /system/admin/claim-codes': { auth: 'admin', permission: 'claimCodes:mint', breakGlass: true, accepts: ['key', 'session', 'setup'] },
-  'POST /system/ext-id/holds': { auth: 'admin', permission: 'extId:read', breakGlass: true, accepts: ['key'] },
+  'POST /system/ext-id/holds': { auth: 'admin', permission: 'extId:read', breakGlass: true, accepts: ['peer', 'key'] },
+  'POST /system/delegation/invite': { auth: 'admin', permission: 'delegation:write', breakGlass: true, accepts: ['peer', 'key'] },
   'POST /system/setup/finish': { auth: 'admin', permission: 'setup:write', accepts: ['key', 'setup'] },
   'GET /system/setup/status': { auth: 'public' },
   'POST /system/admin/session': { auth: 'personal' },
@@ -75,8 +77,8 @@ const HOSTINGS = {
   }
 };
 
-function run (gate, { method = 'GET', path, headers = {} }) {
-  const req = { method, path, url: path, headers, protocol: 'https', context: {} };
+function run (gate, { method = 'GET', path, headers = {}, body, query = '' }) {
+  const req = { method, path, url: path + query, originalUrl: path + query, headers, body, protocol: 'https', context: {} };
   const set = {};
   const res = { header (k, v) { set[k.toLowerCase()] = v; return res; }, vary () { return res; } };
   return new Promise((resolve) => {
@@ -357,5 +359,145 @@ describe('[ADAU] /system gate', function () {
       assert.notEqual(r.err.id, 'unknown-resource', 'not a silent 404: the operator sees the error');
       assert.equal(r.req.adminSubject, undefined);
     });
+  });
+});
+
+describe('[PRAU] /system gate: signed core-to-core calls', function () {
+  const PEER_KEY = 'peer-key-for-tests-0123456789-abcdef';
+  const HOLDS = '/system/ext-id/holds';
+  const BODY = { username: 'alice', namespace: 'ehr', blindedValue: 'x' };
+  let refusals;
+
+  function peerGate (values = {}, peerHosts) {
+    refusals = [];
+    return adminAuth({
+      rule: (m, p) => RULES[m + ' ' + p] ?? null,
+      config: configOf(Object.assign({ 'cluster:peerKey': PEER_KEY }, values)),
+      store: () => memoryStore(),
+      onRefused: (_req, reason) => refusals.push(reason),
+      peerHosts
+    });
+  }
+  function signedFor (path, body = BODY, over = {}) {
+    return signPeerCall(Object.assign({ key: PEER_KEY, from: 'core-b', to: 'core-a.example.org', method: 'POST', path, body: JSON.stringify(body) }, over));
+  }
+  function call (g, path, authorization, body = BODY, headers = {}) {
+    return run(g, { method: 'POST', path, body, headers: Object.assign({ authorization }, headers) });
+  }
+
+  it('[PRAU1] a signed call is admitted on a route that accepts peer, holding that route\'s permission only', async () => {
+    const ok = await call(peerGate(), HOLDS, signedFor(HOLDS));
+    assert.equal(ok.err, undefined, refusals.join());
+    assert.equal(ok.req.adminSubject.kind, 'peer');
+    assert.equal(ok.req.adminSubject.peerFrom, 'core-b');
+    assert.deepEqual([...ok.req.adminSubject.permissions], ['extId:read']);
+    assert.deepEqual(ok.req.adminSubject.denied, []);
+    assert.equal(ok.req.context.adminSubject.kind, 'peer');
+    // Another configured host of this core (the platform's mapping) is a destination too.
+    const mapped = await call(peerGate({}, () => ['core-a.platform.example']), HOLDS, signedFor(HOLDS, BODY, { to: 'core-a.platform.example' }));
+    assert.equal(mapped.err, undefined, refusals.join());
+    // Its other routes: the invite, signed for it.
+    const invite = await call(peerGate(), '/system/delegation/invite', signedFor('/system/delegation/invite', { relId: 'r1' }), { relId: 'r1' });
+    assert.equal(invite.err, undefined, refusals.join());
+    assert.deepEqual([...invite.req.adminSubject.permissions], ['delegation:write']);
+  });
+
+  it('[PRAU2] refused (404) on a route that does not accept peer, on an unknown path, with another key, time, destination or body', async () => {
+    const g = peerGate();
+    const r1 = await run(g, { path: '/system/admin/users', headers: { authorization: signPeerCall({ key: PEER_KEY, from: 'core-b', to: 'core-a.example.org', method: 'GET', path: '/system/admin/users', body: '{}' }) } });
+    assert.equal(r1.err.id, 'unknown-resource');
+    assert.deepEqual(refusals, ['peer credential not accepted on this route']);
+    assert.equal((await call(g, '/system/nothing-here', signedFor('/system/nothing-here'))).err.id, 'unknown-resource');
+    const cases = [
+      [signedFor(HOLDS, BODY, { key: 'another-peer-key-0123456789-abcdef' }), BODY, 'bad signature'],
+      [signedFor(HOLDS, BODY, { ts: Date.now() - 120_000 }), BODY, 'expired'],
+      [signedFor(HOLDS, BODY, { to: 'core-x.example.org' }), BODY, 'other destination'],
+      [signedFor(HOLDS), { ...BODY, username: 'mallory' }, 'body mismatch'],
+      [signedFor('/system/delegation/invite'), BODY, 'bad signature']
+    ];
+    for (const [authorization, body, reason] of cases) {
+      refusals.length = 0;
+      const r = await call(g, HOLDS, authorization, body);
+      assert.equal(r.err.id, 'unknown-resource', reason);
+      assert.equal(r.req.adminSubject, undefined);
+      assert.deepEqual(refusals, ['peer credential: ' + reason]);
+    }
+    // The request's Host is never a destination.
+    refusals.length = 0;
+    const byHost = await call(g, HOLDS, signedFor(HOLDS, BODY, { to: 'evil.example.net' }), BODY, { host: 'evil.example.net' });
+    assert.equal(byHost.err.id, 'unknown-resource');
+    assert.deepEqual(refusals, ['peer credential: other destination']);
+    // A browser cannot send one: refused with an Origin, even an allowed one.
+    refusals.length = 0;
+    const withOrigin = await call(g, HOLDS, signedFor(HOLDS), BODY, { origin: 'https://core-a.example.org' });
+    assert.equal(withOrigin.err.id, 'unknown-resource');
+    assert.equal(withOrigin.headers['access-control-allow-origin'], undefined);
+    assert.deepEqual(refusals, ['peer credential: the request carries an Origin header']);
+  });
+
+  it('[PRAU3] refused when cluster.peerKey is not set on the receiver, whatever the mode', async () => {
+    for (const values of [{ 'cluster:peerKey': '' }, { 'cluster:peerKey': null, 'cluster:peerAuth': 'signed' }]) {
+      const g = peerGate(values);
+      const r = await call(g, HOLDS, signedFor(HOLDS));
+      assert.equal(r.err.id, 'unknown-resource');
+      assert.deepEqual(refusals, ['peer credential: no key configured']);
+    }
+  });
+
+  it('[PRAU4] signed-only: the admin key is refused on the core-to-core routes, still accepted elsewhere per its scope', async () => {
+    const g = peerGate({ 'cluster:peerAuth': 'signed-only' });
+    for (const path of [HOLDS, '/system/delegation/invite']) {
+      refusals.length = 0;
+      const r = await call(g, path, KEY);
+      assert.equal(r.err.id, 'unknown-resource', path);
+      assert.deepEqual(refusals, ['admin key refused on a core-to-core route (cluster.peerAuth: signed-only)']);
+    }
+    assert.equal((await run(g, { path: '/system/admin/users', headers: { authorization: KEY } })).err, undefined, 'full scope');
+    const glass = peerGate({ 'cluster:peerAuth': 'signed-only', 'auth:adminAccessKeyScope': 'break-glass' });
+    assert.equal((await run(glass, { path: '/system/admin/roles', headers: { authorization: KEY } })).err, undefined, 'break-glass route');
+    assert.equal((await run(glass, { path: '/system/admin/users', headers: { authorization: KEY } })).err.id, 'unknown-resource');
+    assert.equal((await call(g, HOLDS, signedFor(HOLDS))).err, undefined, 'the signed call still is');
+  });
+
+  it('[PRAU5] adminKey and signed: the admin key is still accepted on the core-to-core routes, with and without break-glass', async () => {
+    for (const mode of [undefined, 'adminKey', 'signed']) {
+      for (const scope of [undefined, 'break-glass']) {
+        const g = peerGate({ 'cluster:peerAuth': mode, 'auth:adminAccessKeyScope': scope });
+        const r = await call(g, HOLDS, KEY);
+        assert.equal(r.err, undefined, mode + ' ' + scope + ': ' + refusals.join());
+        assert.equal(r.req.adminSubject.kind, 'key');
+      }
+    }
+    // Without a key configured, the admin key still works (nothing changed).
+    const off = peerGate({ 'cluster:peerKey': '' });
+    assert.equal((await call(off, '/system/delegation/invite', KEY)).err, undefined);
+    assert.equal(parseAdminAuthorization(signedFor(HOLDS)).kind, 'peer');
+  });
+
+  it('[PRAU7] a signed call with a query string is refused (the query is not signed); the admin key is not concerned', async () => {
+    const g = peerGate();
+    for (const query of ['?force=true', '?']) {
+      refusals.length = 0;
+      const r = await run(g, { method: 'POST', path: HOLDS, query, body: BODY, headers: { authorization: signedFor(HOLDS) } });
+      assert.equal(r.err.id, 'unknown-resource', query);
+      assert.equal(r.req.adminSubject, undefined);
+      assert.deepEqual(refusals, ['peer credential: the request carries a query string']);
+    }
+    assert.equal((await call(g, HOLDS, signedFor(HOLDS))).err, undefined, 'without one: admitted');
+    assert.equal((await run(g, { method: 'POST', path: HOLDS, query: '?x=1', body: BODY, headers: { authorization: KEY } })).err, undefined);
+  });
+
+  it('[PRAU8] dnsLess.publicUrl is a destination on a single core only (on a multi-core platform it may be shared by every core)', async () => {
+    const dnsLess = { 'dnsLess:isActive': true, 'dnsLess:publicUrl': 'https://shared.example.org/' };
+    const toShared = signedFor(HOLDS, BODY, { to: 'shared.example.org' });
+    for (const single of [undefined, true]) {
+      const r = await call(peerGate({ ...dnsLess, 'core:isSingleCore': single }), HOLDS, toShared);
+      assert.equal(r.err, undefined, String(single) + ': ' + refusals.join());
+    }
+    const multi = peerGate({ ...dnsLess, 'core:isSingleCore': false });
+    const refused = await call(multi, HOLDS, toShared);
+    assert.equal(refused.err.id, 'unknown-resource');
+    assert.deepEqual(refusals, ['peer credential: other destination']);
+    assert.equal((await call(multi, HOLDS, signedFor(HOLDS))).err, undefined, 'core.url still is a destination');
   });
 });

@@ -169,6 +169,57 @@ describe('[SYPM] /system route table and admin-key scope', function () {
     assert.equal(del.status, 200, 'account deletion under full: ' + JSON.stringify(del.body));
   });
 
+  it('[SYPM8] exactly the three core-to-core routes accept a signed call of another core, and the admin key, no session', () => {
+    const peer = SYSTEM_ROUTES.filter((e) => e.rule.auth === 'admin' && (e.rule.accepts ?? []).includes('peer'));
+    assert.deepEqual(peer.map((e) => e.method + ' ' + e.path).sort(),
+      ['POST /system/delegation/create-account', 'POST /system/delegation/invite', 'POST /system/ext-id/holds']);
+    for (const e of peer) {
+      assert.deepEqual([...e.rule.accepts], ['peer', 'key'], e.path);
+      assert.equal(e.rule.breakGlass, true, e.path);
+    }
+  });
+
+  it('[PRAU6] through the real app: the body is parsed before the gate (an altered body is refused), and a signed call with an Origin is refused', async () => {
+    const config = await require('@pryv/boiler').getConfig();
+    // The URL this core is configured with (the core-identity plugin sets it
+    // with config.set, so it is moved the same way, and put back).
+    const savedCoreUrl = config.get('core:url');
+    const to = 'prau6-core.example.org';
+    config.set('core:url', 'https://' + to + '/');
+    try {
+      await signedThroughTheApp(to);
+    } finally {
+      config.set('core:url', savedCoreUrl);
+    }
+  });
+
+  async function signedThroughTheApp (to) {
+    const { signPeerCall } = require('business/src/auth/peerSignature.ts');
+    const peerKey = 'prau6-peer-key-' + cuid() + '-0123456789abcdef';
+    const username = ('prau' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    await newFixture().user(username, {});
+    const body = { username, namespace: 'prau6-ns', blindedValue: 'v' };
+    const sign = (b) => signPeerCall({ key: peerKey, from: 'prau6-peer', to, method: 'POST', path: '/system/ext-id/holds', body: JSON.stringify(b) });
+    const post = (authorization, b, origin) => {
+      let req = coreRequest.post('/system/ext-id/holds').set('authorization', authorization);
+      if (origin != null) req = req.set('origin', origin);
+      return req.send(b);
+    };
+    await withInjectedConfig({ cluster: { peerKey } }, async () => {
+      const byKey = await post(adminKey, body);
+      assert.notEqual(byKey.status, 404, 'the route answers the admin key: ' + JSON.stringify(byKey.body));
+      const signed = await post(sign(body), body);
+      assert.equal(signed.status, byKey.status, 'the signed call reaches the route as the key does: ' + JSON.stringify(signed.body));
+      assert.deepEqual(signed.body.holds, byKey.body.holds);
+      const altered = await post(sign(body), { ...body, blindedValue: 'w' });
+      assert.equal(altered.status, 404, 'the gate saw the parsed body: ' + JSON.stringify(altered.body));
+      const withOrigin = await post(sign(body), body, 'https://' + to);
+      assert.equal(withOrigin.status, 404, 'a signed call is never a browser call');
+    });
+    // Without the key on this core, the same signed call is refused.
+    assert.equal((await post(sign(body), body)).status, 404);
+  }
+
   describe('administrator sessions: scopes and the local policy', function () {
     const roleRows = [];
     after(async function () {

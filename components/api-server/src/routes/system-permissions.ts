@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import type { SystemRouteEntry } from './systemRoutes/common.ts';
-import { KEY_ONLY, SESSION_ONLY, SETUP_ONLY, WITH_SETUP } from './systemRoutes/common.ts';
+import { PEER_OR_KEY, SESSION_ONLY, SETUP_ONLY, WITH_SETUP } from './systemRoutes/common.ts';
 import { ROLE_ROUTES } from './systemRoutes/roles.ts';
 import { AUDIT_ROUTES } from './systemRoutes/audit.ts';
 import { PLATFORM_CONFIG_ROUTES } from './systemRoutes/platformConfig.ts';
@@ -29,7 +29,9 @@ import { DNS_ROUTES } from './systemRoutes/dns.ts';
  * entry that matches, in that order.
  *
  * Break-glass routes: core to core, setup code, claim codes, role listing and
- * revocation, status. Core-to-core routes accept the admin key only.
+ * revocation, status. Core-to-core routes accept a signed call of another
+ * core (`cluster.peerKey`) or the admin key, and no session; with
+ * `cluster.peerAuth: signed-only` the signed call only.
  */
 
 export type { SystemRouteEntry };
@@ -54,7 +56,7 @@ const MAIN_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
   { method: 'PUT', path: '/system/admin/ext-id-ns/:namespace', methodId: 'system.extIdNamespaces.set', rule: { auth: 'admin', permission: 'extId:write' } },
   { method: 'DELETE', path: '/system/admin/ext-id-ns/:namespace', methodId: 'system.extIdNamespaces.delete', rule: { auth: 'admin', permission: 'extId:write' } },
   { method: 'POST', path: '/system/admin/ext-id/release', methodId: 'system.extIdRelease', rule: { auth: 'admin', permission: 'extId:release' } },
-  { method: 'POST', path: '/system/ext-id/holds', methodId: 'system.extIdHolds', rule: { auth: 'admin', permission: 'extId:read', breakGlass: true, accepts: KEY_ONLY } },
+  { method: 'POST', path: '/system/ext-id/holds', methodId: 'system.extIdHolds', rule: { auth: 'admin', permission: 'extId:read', breakGlass: true, accepts: PEER_OR_KEY } },
   // --- erasures, configuration, status --- //
   { method: 'GET', path: '/system/admin/erasures', methodId: 'system.erasures.list', rule: { auth: 'admin', permission: 'erasures:read' } },
   { method: 'POST', path: '/system/admin/erasures/lookup', methodId: 'system.erasures.get', rule: { auth: 'admin', permission: 'erasures:read' } },
@@ -72,8 +74,8 @@ const MAIN_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
   { method: 'DELETE', path: '/system/admin/mail/templates/:type/:lang/:part', methodId: 'system.mailTemplates.delete', rule: { auth: 'admin', permission: 'mail:write' } },
   { method: 'POST', path: '/system/admin/mail/send-test', methodId: 'system.mail.sendTest', rule: { auth: 'admin', permission: 'mail:write' } },
   // --- account delegation (core to core) --- //
-  { method: 'POST', path: '/system/delegation/invite', methodId: 'system.delegation.invite', rule: { auth: 'admin', permission: 'delegation:write', breakGlass: true, accepts: KEY_ONLY } },
-  { method: 'POST', path: '/system/delegation/create-account', methodId: 'system.delegation.createAccount', rule: { auth: 'admin', permission: 'delegation:write', breakGlass: true, accepts: KEY_ONLY } },
+  { method: 'POST', path: '/system/delegation/invite', methodId: 'system.delegation.invite', rule: { auth: 'admin', permission: 'delegation:write', breakGlass: true, accepts: PEER_OR_KEY } },
+  { method: 'POST', path: '/system/delegation/create-account', methodId: 'system.delegation.createAccount', rule: { auth: 'admin', permission: 'delegation:write', breakGlass: true, accepts: PEER_OR_KEY } },
   // --- setup --- //
   { method: 'GET', path: '/system/setup/', methodId: null, rule: { auth: 'public' } },
   { method: 'GET', path: '/system/setup/setup.js', methodId: null, rule: { auth: 'public' } },

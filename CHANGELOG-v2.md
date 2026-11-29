@@ -2,6 +2,70 @@
 
 ## Unreleased
 
+### Cluster credentials: platform database authentication and signed core-to-core calls (opt-in)
+
+Two opt-in settings close the cluster items planned in `SECURITY-AUDIT.md` section 5. Nothing changes until an
+operator sets them; installs created by `bin/init.js` from this release get both.
+
+- **Credentials on the rqlite HTTP API.** With `storages.engines.rqlite.auth.password` set, the core sends
+  HTTP basic credentials on every call to its platform database and starts the embedded `rqlited` with an
+  authentication file (`-auth`, `-join-as`): a request without the credentials gets `401`, `/readyz` stays
+  open, a node without them cannot join. The password must be the same on every core (a follower forwards a
+  request, with its credentials, to the leader). `storages.engines.rqlite.auth.enforce: false` sends the
+  credentials without requiring them (the first step on a multi-core platform). With `external: true` the core
+  only sends them.
+- **Signed core-to-core calls.** With `cluster.peerKey` set and `cluster.peerAuth: signed`, the calls one core
+  makes to another (`POST /system/delegation/invite`, `POST /system/delegation/create-account`,
+  `POST /system/ext-id/holds`) carry a signature bound to the destination, the route, the body and the time,
+  instead of the admin key: the key itself is never sent. There is no nonce: a captured call is replayable for
+  60 s against the same core. A signed call carrying a query string is refused. The forwarded registration is
+  signed with the same key over the sender, the client address, the body and the time (not bound to the
+  destination or the route). With `cluster.peerAuth: signed-only` the admin key is refused on those three routes
+  and on the forward. A refused signed call is never retried with the admin key. `cluster.peerKey` must differ
+  from `auth.adminAccessKey`, `auth.filesReadTokenSecret` and the rqlite password.
+- The bootstrap bundle (version 4) carries both secrets to a core added later; a version 3 bundle is still read.
+  The `[platform-config-snapshot]` line shows a fingerprint of each secret when set (its hash is unchanged
+  otherwise). No API change for clients. `GET /system/admin/config/effective` lists the new keys (secrets
+  redacted).
+- The embedded `rqlited` reads the password from `<dataDir>.auth.json` (0600), beside the data directory: its
+  parent must be writable by the core, and copies of that volume hold the password. A plain `http:`
+  `storages.engines.rqlite.url` to another host is warned at boot and by `bin/check-config.js` (the credentials
+  would cross the network in clear).
+
+**Operator steps, single core:** set `storages.engines.rqlite.auth.password` to a long random value
+(`openssl rand -base64 32`), restart. Setting `cluster.peerKey` and `cluster.peerAuth: signed-only` too is
+carried to a core added later.
+
+**Operator steps, multi-core (rolling restarts, no interruption):**
+
+1. Upgrade every core to this release.
+2. On every core, set the same two secrets and keep enforcement off, then restart the cores one at a time:
+
+   ```yaml
+   storages:
+     engines:
+       rqlite:
+         auth:
+           password: <the same long random value on every core>
+           enforce: false
+   cluster:
+     peerKey: <another long random value, the same on every core>
+   ```
+
+3. Compare the `[platform-config-snapshot]` log line of each core: the two new fingerprints must be equal
+   everywhere.
+4. On every core, remove `enforce: false` and set `cluster.peerAuth: signed`, then restart the cores one at a
+   time.
+5. Recommended: on every core, set `cluster.peerAuth: signed-only`, then restart the cores one at a time (not in
+   the same pass as step 4: a core on `signed-only` refuses the admin key that a core not yet restarted still
+   sends).
+6. Do not add a core between steps 2 and 5. A core added afterwards receives both secrets in its bootstrap
+   bundle, which must be issued and consumed with this release or a later one.
+
+Skipping step 2 on a core makes it fail once another core requires the credentials: its platform reads and
+writes are refused (`rqlite refused the credentials`), its core-to-core calls get `404`. Rollback, rotation and
+the `curl -u` form of the manual rqlite commands: "Turning on the cluster credentials" in `INSTALL.md`.
+
 ### Delegation: how a relationship was made (`origin`)
 
 - Each item of `GET /{username}/delegations/controlled` (`delegations.listControlled`, the accounts a delegate

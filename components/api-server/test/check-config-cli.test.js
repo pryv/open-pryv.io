@@ -461,8 +461,112 @@ describe('[CKRF] bin/check-config.js Raft TLS on a multi-core node', function ()
   });
 });
 
+describe('[RQAUC] bin/check-config.js rqlite HTTP API credentials', function () {
+  this.timeout(0);
+
+  const TLS = '      tls:\n        caFile: /tls/ca.crt\n        certFile: /tls/node.crt\n        keyFile: /tls/node.key\n';
+  const PASSWORD = 'a-long-random-rqlite-password-0123456789';
+  function withRqlite (yamlBody, block) {
+    return yamlBody.replace('    engine: sqlite\n', '    engine: sqlite\n  engines:\n    rqlite:\n' + block);
+  }
+  const ROLLOUT = /every core of the platform must already send these credentials \(auth\.enforce: false step done everywhere\) before one requires them/;
+  const FIRST_PHASE = /auth\.enforce is false: first phase of the rollout.*remove the line once every core of the platform has the password/;
+
+  it('[RQAUC1] a multi-core node that requires the credentials is warned about the rollout order; a single core is not', () => {
+    const multi = withRqlite(BASE + 'core:\n  ip: 203.0.113.7\n', TLS + `      auth:\n        password: ${PASSWORD}\n`);
+    let res = runCheck(multi);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, ROLLOUT);
+    assert.doesNotMatch(res.stdout + res.stderr, new RegExp(PASSWORD), 'the password is never printed');
+    res = runCheck(withRqlite(BASE, `      auth:\n        password: ${PASSWORD}\n`));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.doesNotMatch(res.stdout, ROLLOUT);
+    assert.doesNotMatch(res.stdout, /rqlite\.auth/);
+  });
+
+  it('[RQAUC2] enforce: false is the first phase of the rollout (warning)', () => {
+    const res = runCheck(withRqlite(BASE + 'core:\n  ip: 203.0.113.7\n', TLS + `      auth:\n        password: ${PASSWORD}\n        enforce: false\n`));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, FIRST_PHASE);
+    assert.doesNotMatch(res.stdout, ROLLOUT);
+  });
+
+  it('[RQAUC3] a password with the PostgreSQL platform engine is not used (warning)', () => {
+    const pgPlatform = BASE.replace('  base:\n    engine: sqlite\n  series:\n    engine: sqlite\n',
+      '  base:\n    engine: postgresql\n  series:\n    engine: postgresql\n  platform:\n    engine: postgresql\n  engines:\n    rqlite:\n' +
+      `      auth:\n        password: ${PASSWORD}\n`);
+    assert.notStrictEqual(pgPlatform, BASE);
+    const res = runCheck(pgPlatform);
+    assert.match(res.stdout + res.stderr, /storages\.engines\.rqlite\.auth\.password is set but storages\.platform\.engine is "postgresql".*not used/);
+  });
+
+  it('[RQAUC4] a placeholder password, a bad username or enforce value is a problem (exit 1)', () => {
+    for (const [block, expected] of [
+      ['        password: REPLACE ME\n', /storages\.engines\.rqlite\.auth\.password is a placeholder value/],
+      [`        password: ${PASSWORD}\n        username: "bad:name"\n`, /storages\.engines\.rqlite\.auth\.username must match/],
+      [`        password: ${PASSWORD}\n        enforce: maybe\n`, /storages\.engines\.rqlite\.auth\.enforce must be true or false/]
+    ]) {
+      const res = runCheck(withRqlite(BASE, '      auth:\n' + block));
+      assert.strictEqual(res.status, 1, block + res.stdout + res.stderr);
+      assert.match(res.stderr, expected);
+    }
+  });
+
+  it('[RQAUC5] a secret written in the wrong place is reported by its kind, never printed', () => {
+    const misplaced = runCheck(withRqlite(BASE, `      auth: ${PASSWORD}\n`));
+    assert.strictEqual(misplaced.status, 1, misplaced.stdout + misplaced.stderr);
+    assert.match(misplaced.stderr, /storages\.engines\.rqlite\.auth must be an object with a password \(got a string\)/);
+    assert.doesNotMatch(misplaced.stdout + misplaced.stderr, new RegExp(PASSWORD));
+    const badUser = runCheck(withRqlite(BASE, `      auth:\n        password: ${PASSWORD}\n        username: "${PASSWORD}:x"\n`));
+    assert.strictEqual(badUser.status, 1, badUser.stdout + badUser.stderr);
+    assert.doesNotMatch(badUser.stdout + badUser.stderr, new RegExp(PASSWORD));
+    const swapped = runCheck(BASE + `cluster:\n  peerAuth: ${PASSWORD}\n`);
+    assert.strictEqual(swapped.status, 1, swapped.stdout + swapped.stderr);
+    assert.match(swapped.stderr, /cluster\.peerAuth must be one of adminKey, signed, signed-only \(got a string\)/);
+    assert.doesNotMatch(swapped.stdout + swapped.stderr, new RegExp(PASSWORD));
+  });
+
+  it('[RQAUC6] credentials sent over plain http to another host are warned; https, loopback or no password are not', () => {
+    const CLEAR = /storages\.engines\.rqlite\.url \(10\.0\.0\.7:4001\) is plain http to a host that is not this machine/;
+    for (const extra of ['', '      external: true\n']) {
+      const res = runCheck(withRqlite(BASE, `      url: http://10.0.0.7:4001\n${extra}      auth:\n        password: ${PASSWORD}\n`));
+      assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, CLEAR, extra);
+      assert.doesNotMatch(res.stdout + res.stderr, new RegExp(PASSWORD));
+    }
+    for (const block of [
+      `      url: https://10.0.0.7:4001\n      auth:\n        password: ${PASSWORD}\n`,
+      `      url: http://127.0.0.1:4001\n      auth:\n        password: ${PASSWORD}\n`,
+      '      url: http://10.0.0.7:4001\n'
+    ]) {
+      const res = runCheck(withRqlite(BASE, block));
+      assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+      assert.doesNotMatch(res.stdout, /plain http to a host/, block);
+    }
+  });
+});
+
 describe('[CCIA] bin/check-config.js integrity.algorithm', function () {
   this.timeout(0);
+
+  it('[CKPA1] cluster.peerAuth: a signing mode without cluster.peerKey, a key equal to the admin key, an unknown mode or a placeholder key are problems; a key with signed-only passes', () => {
+    const cluster = (lines) => BASE + 'cluster:\n' + lines.map((l) => '  ' + l + '\n').join('');
+    const missing = runCheck(cluster(['peerAuth: signed']));
+    assert.strictEqual(missing.status, 1, missing.stdout + missing.stderr);
+    assert.match(missing.stdout + missing.stderr, /cluster.peerAuth is "signed" but cluster.peerKey is not set/);
+    const same = runCheck(cluster(['peerKey: an-admin-key', 'peerAuth: signed']));
+    assert.strictEqual(same.status, 1, same.stdout + same.stderr);
+    assert.match(same.stdout + same.stderr, /cluster.peerKey must differ from auth.adminAccessKey/);
+    const unknown = runCheck(cluster(['peerAuth: signedOnly']));
+    assert.strictEqual(unknown.status, 1, unknown.stdout + unknown.stderr);
+    assert.match(unknown.stdout + unknown.stderr, /cluster.peerAuth must be one of adminKey, signed, signed-only/);
+    const placeholder = runCheck(cluster(['peerKey: REPLACE_ME']));
+    assert.strictEqual(placeholder.status, 1, placeholder.stdout + placeholder.stderr);
+    assert.match(placeholder.stdout + placeholder.stderr, /cluster.peerKey is a placeholder value/);
+    const ok = runCheck(cluster(['peerKey: Zp8tQm3vR6wYk2Ls9dFh4Jn7Bc1Xe5Ga0Ui', 'peerAuth: signed-only']));
+    assert.strictEqual(ok.status, 0, ok.stdout + ok.stderr);
+    assert.doesNotMatch(ok.stdout, /peerKey|peerAuth/);
+  });
 
   it('[CCIA1] md5 and sha1 are problems; sha512 and the default pass', () => {
     for (const algorithm of ['md5', 'sha1']) {
@@ -777,7 +881,7 @@ describe('[CCMC] bin/check-config.js on a multi-core member without a DNS of its
     // did not read the merged dnsLess.isActive (true by default).
     const http = runCheck(withTopology('core:\n  id: core-b\n  url: http://core-b.example.org\n'));
     assert.strictEqual(http.status, 1, http.stdout + http.stderr);
-    assert.match(http.stderr, /uses http: \(core-to-core calls carry the admin key\)/);
+    assert.match(http.stderr, /uses http: \(core-to-core calls carry the core-to-core credential\)/);
   });
 
   it('[CCMC2] a single core with neither dnsLess nor the embedded DNS is still a problem', () => {

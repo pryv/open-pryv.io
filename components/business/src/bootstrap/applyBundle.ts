@@ -49,6 +49,8 @@ interface BundleShape {
     auth: { adminAccessKey: string; filesReadTokenSecret: string };
     letsEncrypt?: { atRestKey?: string };
     platform?: { piiHmacKey?: string };
+    cluster?: { peerKey: string; peerAuth: string };
+    rqlite?: { auth: { username: string; password: string; enforce: boolean } };
   };
   [k: string]: unknown;
 }
@@ -256,6 +258,23 @@ function removeEmptyDirs (dir: string, top: string): void {
 
 /** The configuration the bundle sets (cluster identity, platform secrets, rqlite mTLS). */
 function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: boolean = true): Record<string, unknown> {
+  const rqliteOverride: Record<string, unknown> = {
+    raftPort: bundle.rqlite.raftPort,
+    url: `http://localhost:${bundle.rqlite.httpPort}`,
+    tls: {
+      caFile: tlsPaths.caFile,
+      certFile: tlsPaths.certFile,
+      keyFile: tlsPaths.keyFile,
+      verifyClient: true
+    }
+  };
+  // Bundle v4: the platform database credentials. The joiner's rqlited starts
+  // with `-auth` and `-join-as` from its first boot, so it can join a cluster
+  // that already requires them.
+  const rqliteAuth = bundle.platformSecrets?.rqlite?.auth;
+  if (rqliteAuth?.password) {
+    rqliteOverride.auth = { username: rqliteAuth.username, password: rqliteAuth.password, enforce: rqliteAuth.enforce };
+  }
   const override: Record<string, unknown> = {
     core: pruneNull({
       id: bundle.node.id,
@@ -275,19 +294,11 @@ function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: b
     },
     storages: {
       engines: {
-        rqlite: {
-          raftPort: bundle.rqlite.raftPort,
-          url: `http://localhost:${bundle.rqlite.httpPort}`,
-          tls: {
-            caFile: tlsPaths.caFile,
-            certFile: tlsPaths.certFile,
-            keyFile: tlsPaths.keyFile,
-            verifyClient: true
-          }
-        }
+        rqlite: rqliteOverride
       }
     }
   };
+  const clusterOverride: Record<string, unknown> = {};
 
   // dns.domain + dnsLess off only when bundle ships a domain (DNS-based
   // multi-core). DNSless multi-core skips both — peers find each other via
@@ -297,8 +308,17 @@ function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: b
     override.dnsLess = { isActive: false };
     // Multi-core via DNS: opt rqlited into peer discovery via lsc.<domain>.
     // Single-core deploys (no bundle, no override) keep the default `false`.
-    override.cluster = { discoveryEnabled: true };
+    clusterOverride.discoveryEnabled = true;
   }
+
+  // Bundle v4: the core-to-core signing key and mode of the issuing core, so
+  // the joiner accepts and sends the same calls as the rest of the cluster.
+  const peer = bundle.platformSecrets?.cluster;
+  if (peer?.peerKey) {
+    clusterOverride.peerKey = peer.peerKey;
+    clusterOverride.peerAuth = peer.peerAuth;
+  }
+  if (Object.keys(clusterOverride).length > 0) override.cluster = clusterOverride;
 
   // Bundle v2: propagate letsEncrypt.atRestKey when issuer shipped one. Joiner
   // ends up with the same AES-GCM key as the rest of the cluster, so cert +

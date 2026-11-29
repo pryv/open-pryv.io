@@ -8,8 +8,9 @@ import crypto from 'node:crypto';
 
 /**
  * A registration forwarded by one core to another carries this header,
- * signed with the key every core of the platform shares (`auth.adminAccessKey`;
- * the key itself never travels). The target creates the account itself
+ * signed with a key every core of the platform shares (`cluster.peerKey` when
+ * the cores send signed core-to-core calls, else `auth.adminAccessKey`, see
+ * peerSignature.ts; the key itself never travels). The target creates the account itself
  * (never forwards again) and records the client address the landing core saw.
  */
 const REGISTRATION_FORWARD_HEADER = 'pryv-registration-forward';

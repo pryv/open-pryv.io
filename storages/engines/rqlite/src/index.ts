@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 
 const { DBrqlite } = require('./DBrqlite.ts');
 const { buildMigrationsCapability } = require('./SchemaMigrations.ts');
+const { readAuthConfig } = require('./auth.ts');
 
 type PlatformDB = InstanceType<typeof DBrqlite>;
 type GetLoggerFn = (name: string) => Logger;
@@ -22,8 +23,9 @@ let _getLogger: GetLoggerFn | null = null;
 /**
  * Initialize the rqlite engine.
  */
-function init (config: { url?: string, readWaitMs?: number }, getLogger?: GetLoggerFn): void {
-  platformDB = new DBrqlite(config.url, { readWaitMs: config.readWaitMs });
+function init (config: { url?: string, readWaitMs?: number, auth?: unknown }, getLogger?: GetLoggerFn): void {
+  // Credentials of `storages.engines.rqlite.auth` (none when no password is set).
+  platformDB = new DBrqlite(config.url, { readWaitMs: config.readWaitMs, auth: readAuthConfig(config.auth) });
   if (getLogger) _getLogger = getLogger;
 }
 

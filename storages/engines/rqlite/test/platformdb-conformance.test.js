@@ -39,3 +39,38 @@ describe('[RQPF] rqlite PlatformDB conformance', function () {
   adminStoreConformance(newDB);
   platformConfigConformance(newDB);
 });
+
+// The same suites against a private rqlited that requires HTTP API
+// credentials, through a client that sends them.
+describe('[RQAU8] rqlite PlatformDB conformance with HTTP API credentials', function () {
+  this.timeout(60000);
+  const auth = { username: 'pryv', password: 'conformance-password-0123456789abcdef', enforce: true };
+  let rqlite;
+
+  before(async function () {
+    rqlite = await startPrivateRqlite(this, '[RQAU8] rqlite PlatformDB conformance with credentials', { auth });
+  });
+
+  after(async function () {
+    if (rqlite != null) await rqlite.stop();
+  });
+
+  async function newDB () {
+    const db = new DBrqlite(rqlite.url, { auth });
+    await db.init();
+    return db;
+  }
+
+  it('[RQAU8A] the private rqlited refuses a client without the credentials', async function () {
+    const res = await fetch(rqlite.url + '/db/query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify([['SELECT 1']])
+    });
+    if (res.status !== 401) throw new Error(`expected 401, got ${res.status}`);
+  });
+
+  conformanceTests(newDB);
+  adminStoreConformance(newDB);
+  platformConfigConformance(newDB);
+});
