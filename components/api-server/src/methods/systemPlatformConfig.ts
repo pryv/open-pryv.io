@@ -36,15 +36,23 @@ import { platform } from 'platform';
  * the whole platform).
  *
  * This core's switch (`platform.configStore`): a key it pins to its files
- * (`localOnly`) cannot be written through it (403 `platform-config-pinned`;
- * removing the row stays possible); a core that ignores the store still
- * writes it for the others. `ifRev` (PUT body, DELETE query): the write is
- * made only while the platform revision is that one, else 409
- * `platform-config-rev-moved`.
+ * (`localOnly`) cannot be written through it (403 `platform-config-pinned`);
+ * removing the row stays possible, as it gives no added power (the same
+ * holder can remove it through any other core) and the pin still protects
+ * what this core reads; a core that ignores the store still writes it for
+ * the others. `ifRev` (PUT body, DELETE query): the write is made only while
+ * the platform revision is that one, else 409 `platform-config-rev-moved`.
  *
  * `coresBehind`: the cores whose last record is an older revision, the
  * cores to restart for a key read at boot; the record is the last any
- * process of a core wrote, not a proof that every process reloaded.
+ * process of a core wrote, not a proof that every process reloaded. A core
+ * that ignores the store or pins a key records its revision too: one not
+ * listed behind may still not apply a key (its own list route tells).
+ *
+ * A row of a key this release does not know (a stale row, or a key of a
+ * newer release during an upgrade) is removed under `config:write` with a
+ * recent second factor: its capability cannot be known here, and refusing
+ * would leave a stale row no one can remove through this release.
  *
  * Audit: each write is recorded without a user, with the key and the values
  * before and after (fingerprints for a sensitive key). Reads are not audited.
@@ -56,7 +64,7 @@ type Context = {
   auditIntegrityPayload?: unknown;
 };
 
-/** How a key this release does not know is handled (step-up, audit): as a sensitive one. */
+/** How a key this release does not know is handled (step-up, audit): as a sensitive one of capability `config`. */
 const UNKNOWN_KEY_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'restart', sensitive: true, capability: 'config' });
 
 const STEP_UP_MESSAGE = 'This act needs a recent second factor: renew it with POST /system/admin/session/step-up, then repeat the request.';
@@ -292,8 +300,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const rev = ifRevParam(params);
       if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
       // A key this release does not know (a stale row, or a key of a newer
-      // release during an upgrade) is treated as sensitive. A key this core
-      // pins to its files can still be removed (every core reads its files again).
+      // release during an upgrade) is treated as sensitive, under `config`
+      // (its capability is unknown here, see the header). A key this core
+      // pins to its files can still be removed: no added power, see the header.
       const locked = lockdownRefusal(config, (def ?? UNKNOWN_KEY_DEF).capability);
       if (locked != null) return locked;
       const notHeld = capabilityRefusal(key, def ?? UNKNOWN_KEY_DEF, context.adminSubject);

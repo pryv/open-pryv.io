@@ -80,6 +80,9 @@ function _resetEventTypesLoadStateForTests (): void {
 }
 
 const REFUSED_HOST = 'the host is a private, loopback or link-local address';
+// One text for a name that does not resolve and one that resolves to a
+// refused address: the load state does not tell which internal names exist.
+const REFUSED_NAME = 'the host does not resolve, or resolves to a private, loopback or link-local address';
 
 // Why a URL from the platform store is not fetched, as far as the URL alone
 // tells (scheme, credentials, an IP literal), or null. A host name is checked
@@ -108,30 +111,44 @@ function _setGuardedResolverForTests (fn: Resolver | null): void {
   guardedResolver = fn ?? (dnsLookupCallback as unknown as Resolver);
 }
 
+// Largest catalogue a guarded fetch reads.
+const GUARDED_MAX_BYTES = 32 * 1024 * 1024;
+
+type GuardedFetchTestOptions = {
+  /** Replaces the refused-address check (a local test server listens on a loopback address). */
+  isRefused?: (address: string) => boolean;
+  /** A certificate authority the test server's certificate is checked against. */
+  ca?: string;
+  maxBytes?: number;
+};
+let guardedTestOptions: GuardedFetchTestOptions = {};
+
+// Test-only: what a guarded fetch to a local test server needs (null: the production behaviour).
+function _setGuardedFetchForTests (opts: GuardedFetchTestOptions | null): void {
+  guardedTestOptions = opts ?? {};
+}
+
 // The connection's own name resolution for a guarded fetch: resolves, then
 // refuses the host when any of its addresses is private, loopback or
 // link-local, before the socket connects. The check and the connection see
 // the same addresses (no second resolution in between).
 function guardedLookup (hostname: string, options: { family?: number; hints?: number; all?: boolean },
   callback: (err: NodeJS.ErrnoException | null, address: string | LookupEntry[], family?: number) => void): void {
+  const refused = guardedTestOptions.isRefused ?? isRefusedAddress;
   guardedResolver(hostname, { family: options?.family, hints: options?.hints, all: true }, (err, addresses) => {
-    if (err != null) return callback(err, '');
-    const list = Array.isArray(addresses) ? addresses : [];
-    if (list.length === 0) return callback(new Error('refused: the host does not resolve'), '');
-    if (list.some((a) => isRefusedAddress(a.address))) return callback(new Error('refused: ' + REFUSED_HOST), '');
+    const list = err == null && Array.isArray(addresses) ? addresses : [];
+    if (list.length === 0 || list.some((a) => refused(a.address))) return callback(new Error('refused: ' + REFUSED_NAME), '');
     if (options?.all === true) return callback(null, list);
     callback(null, list[0].address, list[0].family);
   });
 }
-
-// Largest catalogue a guarded fetch reads.
-const GUARDED_MAX_BYTES = 32 * 1024 * 1024;
 
 // GET of a guarded URL (already checked by `guardedUrlRefusal`): its own
 // socket (no pooled connection made without the check), the pinned lookup,
 // no redirect followed (a 3xx is a failure), the answer's status class only.
 function guardedGetJson (rawUrl: string, userAgent: string, signal: AbortSignal): Promise<unknown> {
   const url = new URL(rawUrl);
+  const maxBytes = guardedTestOptions.maxBytes ?? GUARDED_MAX_BYTES;
   return new Promise((resolve, reject) => {
     const req = httpsRequest({
       hostname: stripBrackets(url.hostname),
@@ -141,7 +158,8 @@ function guardedGetJson (rawUrl: string, userAgent: string, signal: AbortSignal)
       headers: { 'User-Agent': userAgent, Accept: 'application/json' },
       lookup: guardedLookup,
       agent: false,
-      signal
+      signal,
+      ...(guardedTestOptions.ca != null ? { ca: guardedTestOptions.ca } : {})
     }, (res: import('node:http').IncomingMessage) => {
       const status = res.statusCode ?? 0;
       if (status < 200 || status >= 300) {
@@ -150,15 +168,22 @@ function guardedGetJson (rawUrl: string, userAgent: string, signal: AbortSignal)
       }
       const chunks: Buffer[] = [];
       let size = 0;
+      let tooLarge = false;
       res.on('data', (chunk: Buffer) => {
+        if (tooLarge) return;
         size += chunk.length;
-        if (size > GUARDED_MAX_BYTES) {
-          req.destroy(new Error('the answer is larger than ' + GUARDED_MAX_BYTES + ' bytes'));
+        if (size > maxBytes) {
+          // Rejected with this reason first: the destroy may also surface as an abort.
+          tooLarge = true;
+          const err = new Error('the answer is larger than ' + maxBytes + ' bytes');
+          reject(err);
+          req.destroy(err);
           return;
         }
         chunks.push(chunk);
       });
       res.on('end', () => {
+        if (tooLarge) return;
         try {
           resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         } catch (err) {
@@ -508,4 +533,4 @@ class TypeRepository {
     return getEventTypesLoadState();
   }
 }
-export { TypeRepository, SeriesRowType, isSeriesType, errors, getEventTypesLoadState, _resetEventTypesLoadStateForTests, _setGuardedResolverForTests, guardedLookup };
+export { TypeRepository, SeriesRowType, isSeriesType, errors, getEventTypesLoadState, _resetEventTypesLoadStateForTests, _setGuardedResolverForTests, _setGuardedFetchForTests, guardedLookup, guardedGetJson };

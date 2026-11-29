@@ -113,6 +113,71 @@ describe('[ETSR] event types sources', function () {
     }
   });
 
+  describe('a guarded fetch that connects (a local TLS server, its loopback address allowed for the test)', function () {
+    this.timeout(30000);
+    const https = require('node:https');
+    const { guardedGetJson, _setGuardedResolverForTests, _setGuardedFetchForTests } = require('business/src/types.ts');
+    const HOST = 'types.example.com';
+    let server, port, handler, ca;
+    const requests = [];
+
+    before(async () => {
+      const { generate } = require('business/src/acme/selfSignedPlaceholder.ts');
+      const { keyPem, certPem } = generate({ commonName: HOST, altNames: [HOST] });
+      ca = certPem;
+      server = https.createServer({ key: keyPem, cert: certPem }, (req, res) => {
+        requests.push({ url: req.url, headers: req.headers });
+        handler(req, res);
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      port = server.address().port;
+      _setGuardedResolverForTests((host, opts, cb) => cb(null, [{ address: '127.0.0.1', family: 4 }]));
+      _setGuardedFetchForTests({ isRefused: () => false, ca, maxBytes: 1024 });
+    });
+    after(() => {
+      _setGuardedResolverForTests(null);
+      _setGuardedFetchForTests(null);
+      server.close();
+    });
+    beforeEach(() => { requests.length = 0; });
+
+    const get = (pathAndQuery) => guardedGetJson('https://' + HOST + ':' + port + pathAndQuery, 'Pryv.io/test', new AbortController().signal);
+
+    it('[ETSR7] a 2xx answer: its JSON, the path and query, the user agent, no compression asked', async () => {
+      handler = (req, res) => { res.setHeader('content-type', 'application/json'); res.end('{"types":{"a/b":{"type":"string"}}}'); };
+      assert.deepEqual(await get('/types.json?v=2'), { types: { 'a/b': { type: 'string' } } });
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].url, '/types.json?v=2');
+      assert.equal(requests[0].headers['user-agent'], 'Pryv.io/test');
+      assert.equal(requests[0].headers['accept-encoding'], undefined);
+    });
+
+    it('[ETSR8] a redirect is a failure by its status class, and is not followed', async () => {
+      handler = (req, res) => { res.statusCode = 302; res.setHeader('location', 'https://' + HOST + ':' + port + '/elsewhere.json'); res.end(); };
+      await assert.rejects(get('/types.json'), /HTTP 3xx/);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.deepEqual(requests.map((r) => r.url), ['/types.json'], 'one request only');
+    });
+
+    it('[ETSR9] an answer larger than the cap, or not JSON, is refused', async () => {
+      handler = (req, res) => res.end('[' + '1,'.repeat(2000) + '1]');
+      await assert.rejects(get('/big.json'), /larger than 1024 bytes/);
+      handler = (req, res) => res.end('<html>not json</html>');
+      await assert.rejects(get('/page.html'), SyntaxError);
+    });
+
+    it('[ETSR10] the server certificate is verified: an untrusted one is refused before any request', async () => {
+      _setGuardedFetchForTests({ isRefused: () => false, maxBytes: 1024 });
+      try {
+        handler = (req, res) => res.end('{}');
+        await assert.rejects(get('/types.json'), (err) => typeof err.code === 'string' && /CERT|SELF_SIGNED|UNABLE/.test(err.code));
+        assert.equal(requests.length, 0);
+      } finally {
+        _setGuardedFetchForTests({ isRefused: () => false, ca, maxBytes: 1024 });
+      }
+    });
+  });
+
   it('[ETSR4] an upstream failure is shown by its status class only', async () => {
     const server = http.createServer((req, res) => { res.statusMessage = 'Internal Detail 42'; res.statusCode = 404; res.end('<html>secret page</html>'); });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

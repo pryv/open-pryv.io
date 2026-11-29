@@ -46,6 +46,8 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     const app = globalThis.app;
     if (!app.systemAPI.has('system.listUsers')) await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
     if (!app.systemAPI.has('system.platformConfig.list')) await require('api-server/src/methods/systemPlatformConfig.ts').default(app.systemAPI);
+    // The portal settings route ([SYPC13]), also when this file runs alone.
+    if (!app.systemAPI.has('system.setup.getStatus')) await require('api-server/src/methods/systemAdmin.ts').default(app.systemAPI);
     config = await require('@pryv/boiler').getConfig();
     adminKey = config.get('auth:adminAccessKey');
     db = require('storages').platformDB;
@@ -321,6 +323,34 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(registration().levels.nonValidated.consent, 'allow');
     // The portal settings read at use too.
     assert.deepEqual((await coreRequest.get('/system/portal/settings')).body.spaces, ['admin']);
+  });
+
+  it('[SYPC18] `oauthClients:write` held on this core from a region grant only (operator at platform, app reviewer at the region): refused', async () => {
+    const scopes = require('business/src/admin/scopes.ts');
+    const hosting = scopes.hostingOf(config);
+    await withInjectedConfig({ hostings: { regions: { 'sypc-eu': { zones: { 'sypc-eu-1': { hostings: { [hosting]: {} } } } } } } }, async () => {
+      const userId = 'sypcreg' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
+      roleUsers.push(userId);
+      const now = Date.now() - 1000;
+      await roles.grantRole(db, userId, { role: 'operator', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+      await roles.grantRole(db, userId, { role: 'app-reviewer', scope: 'region:sypc-eu', grantedBy: 'test', via: 'grant', now });
+      // On this core the account holds both permissions: only the platform-scope check refuses.
+      const row = await roles.readRoleRow(db, userId);
+      const onCore = roles.permissionsOf(row, Date.now(), { core: scopes.coreContext(config) });
+      assert.ok(onCore.has('config:write') && onCore.has('oauthClients:write'), 'both held on this core');
+      assert.equal(roles.permissionsOf(row, Date.now()).has('oauthClients:write'), false, 'not from a platform grant');
+      const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 60 * MIN });
+      const auth = 'AdminSession ' + token;
+      const refused = await put(CONSENT, { value: 'refuse' }, auth);
+      assert.equal(refused.status, 403, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.data.permission, 'oauthClients:write');
+      await platformConfig.setEntry(db, CONSENT, 'refuse', { kind: 'cli', coreId: 'other-core' });
+      const del = await coreRequest.delete(BASE + '/' + CONSENT).set('authorization', auth);
+      assert.equal(del.status, 403, JSON.stringify(del.body));
+      assert.equal(del.body.error.data.permission, 'oauthClients:write');
+      assert.equal((await platformConfig.getEntry(db, CONSENT)).value, 'refuse', 'kept');
+      assert.equal((await put('portal.spaces', { value: ['admin'] }, auth)).status, 200, 'a config key: config:write is enough');
+    });
   });
 
   it('[SYPC14] a key this core pins to its files: its row is not applied here, it is not written through this core, its row can be removed', async () => {

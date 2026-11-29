@@ -1333,8 +1333,10 @@ platform:
   # - `localOnly`: configuration keys this core always takes from its own files (a core
   #   under a stricter regulation keeps its own policy), e.g. [oauth.clientRegistration]:
   #   a key the store may hold, or a prefix of such keys. Store values of those keys are not
-  #   loaded here and cannot be written through this core. A name that is no such key stops
-  #   the boot.
+  #   loaded here and cannot be written through this core (removing them stays possible).
+  #   A name that is no such key stops the boot.
+  # Other cores do not see this switch: in the list route's `coresBehind`, this core reads as
+  # up to date even for a key it ignores or pins; its own list route shows what it applies.
   configStore:
     ignore: false
     localOnly: []

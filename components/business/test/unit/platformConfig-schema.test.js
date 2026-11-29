@@ -203,20 +203,54 @@ describe('[PLCS] platform configuration schema', function () {
     }
   });
 
-  it('[PLCS13] no schema key is read by bin/master.js (it does not load the platform store values)', () => {
-    // The configuration paths bin/master.js reads (its own process loads no
-    // value of the store): a key under one would apply in the workers and
-    // not in the master of the same core.
+  it('[PLCS13] no schema key is read by bin/master.js, nor by the modules it loads from components/ and storages/ (the master loads no store value)', () => {
+    // The master process loads no value of the store: a key read there would
+    // apply in the workers and not in the master of the same core.
+    //
+    // 1. The configuration paths bin/master.js reads itself.
+    // 2. The source file of each module it requires from components/ or
+    //    storages/ (the worker entry points `bin/server` excepted): no read of
+    //    a schema key, of a part of one, or of an object holding one
+    //    (`get('oauth')`, `get('oauth:clientRegistration')`, ...).
+    // Limit: a literal `.get('...')` / `.getLocal('...')` in those files only;
+    // a path built at run time, or a read in a module those modules load in
+    // turn, is not seen.
+    const fs = require('node:fs');
+    const path = require('node:path');
     const MASTER_PATHS = [
       'accessState', 'account.emailVerification', 'cluster', 'core', 'dns', 'http.ssl', 'letsEncrypt', 'migrations',
       'oauth.refreshTokenAbsoluteTTL', 'services.email', 'services.mfa', 'storages'
     ];
-    const text = require('node:fs').readFileSync(require('node:path').resolve(require.resolve('business/package.json'), '../../../bin/master.js'), 'utf8');
+    const root = path.resolve(require.resolve('business/package.json'), '../../..');
+    const masterFile = path.join(root, 'bin/master.js');
+    const text = fs.readFileSync(masterFile, 'utf8');
     const read = [...text.matchAll(/config\.get\(['"]([A-Za-z][^'"]*)['"]/g)].map((m) => m[1].split(':').join('.'));
     for (const p of read) assert.ok(MASTER_PATHS.some((m) => p === m || p.startsWith(m + '.')), 'bin/master.js reads ' + p + ': add it to the list');
+    const overlaps = (a, b) => a === b || a.startsWith(b + '.') || b.startsWith(a + '.');
     for (const key of Object.keys(SCHEMA)) {
-      for (const m of MASTER_PATHS) assert.ok(!(key === m || key.startsWith(m + '.') || m.startsWith(key + '.')), key + ' is read by bin/master.js (' + m + ')');
+      for (const m of MASTER_PATHS) assert.ok(!overlaps(key, m), key + ' is read by bin/master.js (' + m + ')');
     }
+
+    const modules = new Set();
+    for (const [, spec] of text.matchAll(/require\(['"]([^'"]+)['"]\)/g)) {
+      if (/\/bin\/server$/.test(spec)) continue;
+      let file = null;
+      if (/^\.\.\/(components|storages)\//.test(spec)) file = path.resolve(path.dirname(masterFile), spec);
+      else if (/^(business|audit)\/src\//.test(spec)) file = path.join(root, 'components', spec);
+      if (file != null && fs.existsSync(file)) modules.add(file);
+    }
+    assert.ok(modules.size > 20, 'the modules of bin/master.js are found (' + modules.size + ')');
+    const hits = [];
+    for (const file of modules) {
+      const source = fs.readFileSync(file, 'utf8');
+      for (const [, p] of source.matchAll(/\.get(?:Local)?\(\s*['"`]([A-Za-z][\w:.-]*)['"`]\s*\)/g)) {
+        const dotted = p.split(':').join('.');
+        for (const key of Object.keys(SCHEMA)) {
+          if (overlaps(key, dotted)) hits.push(path.relative(root, file) + ' reads ' + p + ' (' + key + ')');
+        }
+      }
+    }
+    assert.deepEqual([...new Set(hits)], [], 'a module bin/master.js loads reads a store key');
   });
 
   it('[PLCS14] platform.configStore: validated from the files; localOnly names keys or prefixes of keys', () => {

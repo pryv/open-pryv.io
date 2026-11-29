@@ -21,7 +21,18 @@ import { SCHEMA } from './schema.ts';
  *   or a dotted prefix of such keys (`oauth.clientRegistration` pins all of
  *   its leaves). Rows of those keys are not loaded on this core, the list
  *   route shows them `pinnedLocal`, and a write of one through this core is
- *   refused (`platform-config-pinned`); removing a row stays possible.
+ *   refused (`platform-config-pinned`). Removing a row through this core
+ *   stays possible: the pin protects what this core reads, which a removal
+ *   does not change, and the same holder could remove it through any other
+ *   core (the permissions are platform-wide), so refusing it would add no
+ *   protection and would close the escape hatch on what may be the only
+ *   reachable core. (A removal is not always a tightening: the other cores
+ *   go back to their files, which may be laxer than the row.)
+ *
+ * Neither switch is visible from another core: the core still records the
+ * revision it read, so `coresBehind` does not list it although it does not
+ * apply the keys it ignores or pins. Ask a core's own list route
+ * (`configStore`, `pinnedLocal`, `notApplied`) to know what it applies.
  *
  * An entry naming no key of this release is a boot problem (as for
  * `admin.lockdown`): a mistyped key that silently pins nothing is worse. A
