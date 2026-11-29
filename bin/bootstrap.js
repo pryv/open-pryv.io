@@ -90,17 +90,16 @@ require('@pryv/boiler').init({
 // Commands
 // ---------------------------------------------------------------------------
 
-const DEFAULT_CA_DIR = '/etc/pryv/ca';
-const DEFAULT_TOKENS_PATH = '/var/lib/pryv/bootstrap-tokens.json';
+const { DEFAULT_CA_DIR, DEFAULT_TOKENS_PATH } = require('business/src/bootstrap/resolveContext.ts');
 const DEFAULT_TLS_DIR = '/etc/pryv/tls';
 
 async function runNewCore (args) {
   if (!args.id) throw new Error('new-core: --id is required');
   if (!args.ip) throw new Error('new-core: --ip is required');
 
-  const { cliOps } = require('business/src/bootstrap/index.ts');
+  const { cliOps, resolveContext } = require('business/src/bootstrap/index.ts');
   const config = await getConfig();
-  const ctx = resolveContext(config, args);
+  const ctx = resolveContext.resolveContext(config, args);
   const platformDB = await initPlatformDB(config);
   const outPath = args.out || path.resolve(process.cwd(), `bootstrap-${args.id}.json.age`);
   const ttlMs = parseTtl(args['token-ttl']);
@@ -317,90 +316,6 @@ async function initPlatformDB (config) {
     throw new Error('storages.platformDB unavailable after storages.init — check rqlite engine config');
   }
   return storages.platformDB;
-}
-
-/**
- * Pull everything new-core needs out of config + flags into a single object.
- * Fails loudly when a required platform secret is still on its placeholder.
- */
-function resolveContext (config, args) {
-  const caDir = args['ca-dir'] || config.get('cluster:ca:path') || DEFAULT_CA_DIR;
-  const tokensPath = args['tokens-path'] || config.get('cluster:tokens:path') || DEFAULT_TOKENS_PATH;
-
-  const dnsDomain = config.get('dns:domain') || null;
-  const ackUrlBase =
-    config.get('core:url') ||
-    config.get('dnsLess:publicUrl') ||
-    null;
-  if (!ackUrlBase) {
-    throw new Error('Cannot derive ack URL: set core.url or dnsLess.publicUrl in config');
-  }
-
-  const adminAccessKey = config.get('auth:adminAccessKey');
-  const filesReadTokenSecret = config.get('auth:filesReadTokenSecret');
-  if (!isUsableSecret(adminAccessKey)) {
-    throw new Error('auth.adminAccessKey is not set (still on placeholder); cannot ship a bundle.');
-  }
-  if (!isUsableSecret(filesReadTokenSecret)) {
-    throw new Error('auth.filesReadTokenSecret is not set (still on placeholder); cannot ship a bundle.');
-  }
-
-  // Propagate letsEncrypt.atRestKey when set on the issuing core, so joiners
-  // share the same AES-GCM key used to encrypt cert + ACME account keys at
-  // rest in rqlite. Placeholder ('REPLACE ME') and unset both omit it —
-  // operator can keep syncing by hand if they prefer.
-  const letsEncryptAtRestKey = isUsableSecret(config.get('letsEncrypt:atRestKey'))
-    ? config.get('letsEncrypt:atRestKey')
-    : null;
-
-  // Propagate platform.piiHmacKey when set on the issuing core, so joiners
-  // share the same HMAC pepper used by PiiHasher to derive hashed PlatformDB
-  // tokens. Same omit-if-placeholder rule as letsEncryptAtRestKey.
-  const piiHmacKey = isUsableSecret(config.get('platform:piiHmacKey'))
-    ? config.get('platform:piiHmacKey')
-    : null;
-
-  // Bundle v4: the core-to-core signing key and mode, and the platform
-  // database credentials, when set on the issuing core. A joiner then signs
-  // and accepts the same core-to-core calls, and its rqlited presents the
-  // credentials when it joins a cluster that requires them.
-  const peerKey = config.get('cluster:peerKey');
-  const peer = isUsableSecret(peerKey)
-    ? { peerKey, peerAuth: require('business/src/auth/peerSignature.ts').readPeerAuth(config).mode }
-    : null;
-  const { readAuthConfig } = require('../storages/engines/rqlite/src/auth.ts');
-  const auth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
-  const rqliteAuth = auth != null && isUsableSecret(auth.password) ? auth : null;
-
-  const raftPort = config.get('storages:engines:rqlite:raftPort') ?? 4002;
-  const httpPort = httpPortFromUrl(config.get('storages:engines:rqlite:url')) ?? 4001;
-
-  return {
-    caDir,
-    tokensPath,
-    dnsDomain,
-    ackUrlBase,
-    secrets: { adminAccessKey, filesReadTokenSecret, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth },
-    rqlite: { raftPort, httpPort }
-  };
-}
-
-function isUsableSecret (v) {
-  const { weakSecretReason } = require('../config/plugins/config-validation.js');
-  return typeof v === 'string' && v.length > 0 && !v.includes('REPLACE') && weakSecretReason(v) == null;
-}
-
-function httpPortFromUrl (url) {
-  if (typeof url !== 'string' || url.length === 0) return null;
-  try {
-    const u = new URL(url);
-    if (u.port) return Number(u.port);
-    if (u.protocol === 'https:') return 443;
-    if (u.protocol === 'http:') return 80;
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 function parseTtl (raw) {

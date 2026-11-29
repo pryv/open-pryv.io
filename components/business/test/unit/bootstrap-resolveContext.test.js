@@ -1,0 +1,123 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+/**
+ * What `bin/bootstrap.js new-core` takes from the issuing core's config:
+ * which secrets go into a join bundle, and which are left out.
+ */
+
+const assert = require('node:assert/strict');
+
+const { resolveContext, DEFAULT_CA_DIR, DEFAULT_TOKENS_PATH, httpPortFromUrl } =
+  require('../../src/bootstrap/resolveContext.ts');
+
+const BASE = {
+  'core:url': 'https://core-a.example.com',
+  'auth:adminAccessKey': 'issuing-core-admin-access-key-0123456789',
+  'auth:filesReadTokenSecret': 'issuing-core-files-read-secret-0123456789'
+};
+
+function configOf (values) {
+  const all = { ...BASE, ...values };
+  return { get: (key) => all[key] };
+}
+
+describe('[BRCX] bootstrap resolveContext', () => {
+  it('[BRCX1] with only the required secrets set, carries them and no optional secret', () => {
+    const ctx = resolveContext(configOf({}), {});
+    assert.deepEqual(ctx, {
+      caDir: DEFAULT_CA_DIR,
+      tokensPath: DEFAULT_TOKENS_PATH,
+      dnsDomain: null,
+      ackUrlBase: 'https://core-a.example.com',
+      secrets: {
+        adminAccessKey: BASE['auth:adminAccessKey'],
+        filesReadTokenSecret: BASE['auth:filesReadTokenSecret'],
+        letsEncryptAtRestKey: null,
+        piiHmacKey: null,
+        peer: null,
+        rqliteAuth: null
+      },
+      rqlite: { raftPort: 4002, httpPort: 4001 }
+    });
+  });
+
+  it('[BRCX2] refuses to ship a bundle when a required secret is unset or on its placeholder', () => {
+    for (const key of ['auth:adminAccessKey', 'auth:filesReadTokenSecret']) {
+      for (const value of [undefined, '', 'REPLACE ME']) {
+        assert.throws(() => resolveContext(configOf({ [key]: value }), {}),
+          new RegExp(key.replace(':', '\\.') + ' is not set'), `${key} = ${value}`);
+      }
+    }
+  });
+
+  it('[BRCX3] takes the ack URL from core.url, else dnsLess.publicUrl, and fails without either', () => {
+    const dnsLess = resolveContext(configOf({ 'core:url': undefined, 'dnsLess:publicUrl': 'https://single.example.com' }), {});
+    assert.equal(dnsLess.ackUrlBase, 'https://single.example.com');
+    assert.throws(() => resolveContext(configOf({ 'core:url': undefined }), {}), /Cannot derive ack URL/);
+  });
+
+  it('[BRCX4] bundle v4: carries cluster.peerKey with its mode, never a placeholder key', () => {
+    const signed = resolveContext(configOf({
+      'cluster:peerKey': 'issuing-core-peer-key-0123456789abcdef',
+      'cluster:peerAuth': 'signed'
+    }), {});
+    assert.deepEqual(signed.secrets.peer, { peerKey: 'issuing-core-peer-key-0123456789abcdef', peerAuth: 'signed' });
+
+    const defaultMode = resolveContext(configOf({ 'cluster:peerKey': 'issuing-core-peer-key-0123456789abcdef' }), {});
+    assert.equal(defaultMode.secrets.peer.peerAuth, 'adminKey');
+
+    for (const value of [undefined, '', 'REPLACE ME']) {
+      const none = resolveContext(configOf({ 'cluster:peerKey': value, 'cluster:peerAuth': 'signed' }), {});
+      assert.equal(none.secrets.peer, null, `peerKey = ${value}`);
+    }
+  });
+
+  it('[BRCX5] bundle v4: carries storages.engines.rqlite.auth when a usable password is set', () => {
+    const withAuth = resolveContext(configOf({
+      'storages:engines:rqlite:auth': { password: 'issuing-core-rqlite-password-0123', enforce: 'false' }
+    }), {});
+    assert.deepEqual(withAuth.secrets.rqliteAuth, { username: 'pryv', password: 'issuing-core-rqlite-password-0123', enforce: false });
+
+    for (const auth of [undefined, {}, { password: '' }, { password: 'REPLACE ME' }]) {
+      const none = resolveContext(configOf({ 'storages:engines:rqlite:auth': auth }), {});
+      assert.equal(none.secrets.rqliteAuth, null, `auth = ${JSON.stringify(auth)}`);
+    }
+  });
+
+  it('[BRCX6] carries letsEncrypt.atRestKey and platform.piiHmacKey only when usable', () => {
+    const set = resolveContext(configOf({
+      'letsEncrypt:atRestKey': 'issuing-core-at-rest-key-0123456789',
+      'platform:piiHmacKey': 'issuing-core-pii-pepper-0123456789'
+    }), {});
+    assert.equal(set.secrets.letsEncryptAtRestKey, 'issuing-core-at-rest-key-0123456789');
+    assert.equal(set.secrets.piiHmacKey, 'issuing-core-pii-pepper-0123456789');
+
+    const placeholders = resolveContext(configOf({ 'letsEncrypt:atRestKey': 'REPLACE ME', 'platform:piiHmacKey': 'REPLACE ME' }), {});
+    assert.equal(placeholders.secrets.letsEncryptAtRestKey, null);
+    assert.equal(placeholders.secrets.piiHmacKey, null);
+  });
+
+  it('[BRCX7] flags win over config for the CA and token paths; rqlite ports follow the config', () => {
+    const ctx = resolveContext(configOf({
+      'cluster:ca:path': '/cfg/ca',
+      'cluster:tokens:path': '/cfg/tokens.json',
+      'dns:domain': 'example.com',
+      'storages:engines:rqlite:raftPort': '4102',
+      'storages:engines:rqlite:url': 'http://127.0.0.1:4101'
+    }), { 'ca-dir': '/flag/ca' });
+    assert.equal(ctx.caDir, '/flag/ca');
+    assert.equal(ctx.tokensPath, '/cfg/tokens.json');
+    assert.equal(ctx.dnsDomain, 'example.com');
+    assert.deepEqual(ctx.rqlite, { raftPort: 4102, httpPort: 4101 });
+
+    assert.equal(httpPortFromUrl('https://rqlite.internal'), 443);
+    assert.equal(httpPortFromUrl('not a url'), null);
+  });
+});
