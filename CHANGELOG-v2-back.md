@@ -40,6 +40,33 @@
   the event types URL in the test scope.
 - `gitops` lockdown profile: the new keys are read-only.
 
+### OAuth developer API
+
+- `components/oauth2/src/developer/`: `apps.ts` (create, submit, withdraw, delete, rotate, testers, view;
+  `draftCandidate` for the home-core review; `heldClientCount` drops index entries with no row after 60 s; developer
+  trail entries capped), `publisher.ts`, `registration.ts` (the developer field allow-list), `lifecycle.ts` (account
+  deletion: suspend and purge best effort, the removal always runs; `renameTesterEverywhere`), `errors.ts`
+  (`LIMIT_CODES`), `config.ts` (`describeDeveloperConfig` checks terms, limits and audiences; `developerAudiences`,
+  `audiencesOutsideBound`, `developerView`).
+- `clientRegistry.untrustedRedirectUrisProblem` is shared by metadata documents and developer registrations;
+  `testersProblem`, `MAX_TESTERS` in `clientRegistry.ts`.
+- `clientValidation`: `appendPublisherLog`, `MAX_REQUEST_LOG_ENTRIES`; `decidePublisher` takes `ifUpdatedAt`
+  (PublisherDecisionError code `changed`); `parsePublisher`, `termsVersionProblem`, `PublisherAgreement` exported;
+  `testersRefusal` takes the consenting username.
+- Platform KV families: `oauth-dev-app/<userId>/<clientId>` (index); windowed counters
+  `oauth-dev-creations/<userId>`, `oauth-dev-rotations/<clientId>` (released if minting fails),
+  `oauth-dev-requests/<userId>`. No new storage method; `bin/migrate-platform.js` copies them with the whole table.
+  Revoked-client tombstones are not swept (documented in `docs/oauth2.md`).
+- `OAuthClient` gains `pending` and `testers` (developer origin only, checked by `checkedClientRow`).
+- The method wrapper sets `context.originalQuery` from a per-method allow-list (`clientId`, `draftEventId`,
+  `draftModified`, `requestReview`, `keepPreviousSeconds`, `testerCount`), the same over HTTP, callBatch and
+  socket.io.
+- Account deletion teardown step `oauth-developer-apps`; `account.changeUsername` moves tester names.
+- `business/src/accesses/methodClasses.ts`: `submit` and `withdraw` in `WRITE_PREFIXES`.
+- Tests: `oauth2/test/developerApps.test.js` `[ODEV]`, `api-server/test/oauth-apps.test.js` `[OAPP]` (route table
+  equals the audited id list), `api-server/test/oauth-apps-teams.test.js` `[OAPT]`. The seam test of the empty
+  per-area lists is gone: both areas are filled.
+
 ### Docker entrypoint: data-ownership mode
 
 - `scripts/docker-entrypoint.sh` reads `PRYV_DATA_OWNERSHIP` (`walk` default, `root-only`, `off`; an unknown

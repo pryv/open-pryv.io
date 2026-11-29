@@ -88,6 +88,58 @@
 - `oauth.clientRegistration.mode: delegated` from the platform store does not apply on a core without an OAuth
   extension: that core stays curated and lists the value as not applied.
 
+### OAuth: applications registered by developers (developer API)
+
+- **Developer API** (`oauth.clientRegistration.mode: delegated`): accounts register their own OAuth applications.
+  New account methods and routes, usable with a personal token or a delegate's token only (app and shared tokens,
+  a group membership included, answer 403); every method answers `451 unavailable-method` while the mode is
+  `curated`:
+  - `oauthApps.list` (`GET /<username>/oauth-apps`), `oauthApps.get` (`GET .../oauth-apps/<clientId>`)
+  - `oauthApps.create` (`POST .../oauth-apps`, `201 { app, clientSecret? }`)
+  - `oauthApps.submit` (`POST .../<clientId>/submit { draftEventId, draftModified, requestReview? }`)
+  - `oauthApps.withdraw` (`POST .../withdraw`), `oauthApps.delete` (`DELETE .../<clientId>`)
+  - `oauthApps.rotateSecret` (`POST .../rotate-secret { keepPreviousSeconds? }`)
+  - `oauthApps.setTesters` (`PUT .../testers { testers: [username] }`)
+  - `oauthPublisher.get` (`GET /<username>/oauth-publisher`), `oauthPublisher.request`
+    (`POST .../request { displayName?, termsVersion? }`)
+- A client is a registry client of origin `developer`; its secret is answered once and only its hash is stored.
+  Redirect URIs must be web addresses: https, or plain http on a loopback host, no fragment, no user information,
+  no duplicate, at most 2048 characters (`javascript:`, `data:`, `file:` and private-use schemes are refused).
+- Audiences must be entries of the new platform setting `oauth.clientRegistration.audiences` (absolute https URLs,
+  or the per-account `https://{username}.<host>/...` form). **Default empty: no developer application can be
+  registered until the operator lists them**; the boot warns in mode `delegated` while the list is empty.
+- Drafts are plain events (`oauth-app/draft`) on the app's stream `:_cmc:apps:pryv-platform-portal:<clientId>`,
+  read only when the owner or a delegate submits them: `draftModified` must equal the event's `modified`, else
+  `409 draft-changed`. An applied submit adds a `developer-submit` entry (who, the reviewed fields changed) to the
+  client's `statusLog`. Each act in the account's trail names its target (`query.clientId`, and `draftEventId` for
+  submit).
+- Limits: `oauth.clientRegistration.limits` (applications held, creations a day), 10 secret rotations a day per
+  client, 10 row-changing publisher requests a day. All answer 429 with `Retry-After`, `data.id` being
+  `too-many-apps`, `too-many-creations`, `too-many-rotations` or `too-many-requests`. Developer terms come from
+  `oauth.developerTerms`.
+- Errors: `publisher-suspended`, `publisher-not-validated`, `developer-terms-not-accepted`,
+  `developer-terms-version-mismatch`, `invalid-registration`, `invalid-draft`, `unknown-draft`, `draft-changed`,
+  `unknown-testers`, `not-applicable`, `publisher-name-locked`, `publisher-row-unreadable`, `concurrent-update`
+  (409). See `docs/oauth2.md` § 3e.
+- **Testers**: under a level policy `consent: testers`, the consent admits the client's owner and the usernames its
+  owner listed (lower-cased) on every core. A username change moves the name in every list;
+  `account.changeUsername` `warnings` gains the step `oauth-testers`.
+- **`system.publishers.set`** accepts `ifUpdatedAt` (`409 stale-resource` when the row changed since it was read).
+  **Possibly breaking for review tools:** validating a publisher row that is `none` or `pending` now requires
+  `displayName` (the name validated) or `ifUpdatedAt` (else 400), since the account itself writes that row. The
+  audit `diff` records the name before and after.
+- **Publisher rows** keep `agreement: { version, acceptedAt }` (the developer terms accepted) through reviewers'
+  decisions. `oauthPublisher.request` sets `pending` or keeps `validated`, and writes nothing when nothing changes;
+  the row's log keeps at most 10 of the account's own requests, never pushing reviewers' decisions out.
+- **App review digest version 2** covers the client's `regions`. Reviews of version 1 keep standing, compared with
+  their own field list; `validate` and `approve` now record version 2.
+- **Access usage classes**: `oauthApps.submit` and `oauthApps.withdraw` count as writes (`submit` and `withdraw`
+  join the write verbs).
+- **Metadata-document clients**: a `redirect_uris` entry carrying user information (`https://user:pw@host/cb`) now
+  makes the document invalid.
+- `GET /system/portal/settings` answers `developer: { registration: 'curated' | 'delegated', whoMayRegister }`
+  (additive).
+
 ### Docker image: `PRYV_DATA_OWNERSHIP` skips the data-directory walk at start
 
 Each start of the image walks the data directories (`/app/data`, `/app/var-pryv`, …) to hand to `node` what

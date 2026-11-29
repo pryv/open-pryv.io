@@ -267,6 +267,9 @@ node bin/platform-config.js seed
 - The registration-policy keys (`oauth.clientRegistration.*`) need an owner (or `oauthClients:write` +
   `config:write` from grants at scope platform; a region grant does not count) and a recent second factor.
   `delegated` applies only on cores with an OAuth extension.
+- In mode `delegated`, set `oauth.clientRegistration.audiences` to the resource URLs developers may ask tokens for
+  (absolute https URLs, or the per-account `https://{username}.<host>/...` form). While it is empty no developer can
+  register an application, and the boot warns about it.
 - `coresBehind` says which cores to restart for a key read at boot (`service.eventTypes`), from the last record any
   process of each core wrote; not proof that every process reloaded. A core with `ignore` or `localOnly` is not
   listed behind although it does not apply those keys: read that core's own list route (`configStore`,
