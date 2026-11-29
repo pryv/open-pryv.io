@@ -19,13 +19,9 @@
  * Every CMC reader and writer goes through these accessors.
  */
 
-import { createRequire } from 'node:module';
 import type { CmcAccessLike } from './_types.ts';
+import { hasUrlUserinfo, withoutUserinfo, normalizedPeerEndpoints } from 'storages/interfaces/_shared/peerEndpoints.ts';
 import type { PeerEndpoints, PeerEndpointKind } from 'storages/interfaces/_shared/peerEndpoints.ts';
-
-const require = createRequire(import.meta.url);
-const { hasUrlUserinfo, withoutUserinfo, normalizedPeerEndpoints } =
-  require('storages/interfaces/_shared/peerEndpoints.ts') as typeof import('storages/interfaces/_shared/peerEndpoints.ts');
 
 /**
  * The token-bearing endpoint of `kind`, undefined when the access has none
