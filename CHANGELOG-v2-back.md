@@ -32,6 +32,11 @@
   under a reserved parent (the OAuth consent flow's `:_cmc:apps:oauth`); no read in the normal case, no restart
   needed. Tests `[CMRP1-7]`, `[OCRP1]` (both engines).
 
+### `streams.get` result schema names `streamDeletions`
+
+- `schema/streamsMethods.ts`: the `streams.get` result declared `eventDeletions`; the method answers
+  `streamDeletions`, now declared (and checked by the tests that validate the answer, `[RDD5]`, `[T8AM]`).
+
 ### Error log of administration routes
 
 - `errorHandling.logError` takes `{ adminRequest }`; the error middleware sets it when the request went through the
