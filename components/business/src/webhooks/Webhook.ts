@@ -82,6 +82,11 @@ class Webhook {
   // Never exposed by forApi(), never put in a pubsub payload or a log line.
   secret: string | null;
 
+  // Set when the stored secret does not open (damaged, another key): unlike a
+  // webhook created before signing (`secret: null` too), it must never call
+  // unsigned. Read-time only, never stored; cleared by a new secret.
+  secretUnreadable: boolean;
+
   engineSubscriber!: Subscriber | null;
 
   // A refused destination is logged once, not on every retry.
@@ -114,6 +119,7 @@ class Webhook {
     this.runsSize = params.runsSize || 50;
     this.scopes = params.scopes || null;
     this.secret = params.secret || null;
+    this.secretUnreadable = params.secretUnreadable === true;
     this.engineSubscriber = null;
     this.destinationRefusalLogged = false;
     this.stopped = false;
@@ -150,6 +156,8 @@ class Webhook {
    */
   async send (message: WebhookMessage, isRescheduled?: boolean) {
     if (this.stopped || this.state === 'inactive') { return; }
+    // Whatever its state says (an API reactivation included): no unsigned call.
+    if (this.secretUnreadable) { return; }
     // Fire-time access-validity check: self-heal orphan webhooks whose
     // access was revoked (including those created before the cascade delete
     // logic shipped) or has expired.
@@ -245,6 +253,9 @@ class Webhook {
    * the receiver answered.
    */
   async makeCall (messages: WebhookMessage[]): Promise<{ status: number }> {
+    if (this.secretUnreadable) {
+      throw new Error('the stored signing secret of webhook ' + this.id + ' does not open: not called unsigned (rotate its secret)');
+    }
     return await postWebhook(this.url, {
       messages,
       meta: {
@@ -295,6 +306,8 @@ class Webhook {
     const replacesScopes = 'scopes' in fieldsToUpdate;
     const scopes = fieldsToUpdate.scopes;
     deepMerge(this, fieldsToUpdate);
+    // A new secret (rotation) makes it readable again.
+    if (typeof fieldsToUpdate.secret === 'string') this.secretUnreadable = false;
     if (!replacesScopes) return await makeUpdate(fields, this);
     // `scopes` replaces the whole map. The store merges a map into the stored
     // one (a null value removes a key), so the stored keys not in the new map
@@ -455,6 +468,8 @@ type WebhookCtorParams = {
   messageBuffer?: Set<WebhookMessage>;
   scopes?: WebhookScopes | null;
   secret?: string | null;
+  /** From storage: the stored secret did not open (never stored itself). */
+  secretUnreadable?: boolean;
 };
 type WebhookScope = { kind: string; query: unknown; prepared: EventMatchQuery };
 type WebhookScopes = Record<string, WebhookScope>;

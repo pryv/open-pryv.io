@@ -9,9 +9,10 @@
  * Access tokens and session ids at rest, PostgreSQL: the conversion pass run
  * by the migration and at every start, the guard against rows under another
  * key, and the operator passes of `bin/access-tokens.js` (status, unprotect,
- * rekey). The same passes seal the stored access `integrity` and the endpoint
- * of pending deletion notices, and drop the token of deleted accesses. Every
- * pass is idempotent and works with compare-and-set statements.
+ * rekey). The same passes seal the stored access `integrity`, the endpoint of
+ * pending deletion notices, the peer endpoints of consent relationships and
+ * the webhook signing secrets, and drop the token of deleted accesses. Every pass is idempotent and works
+ * with compare-and-set statements.
  */
 
 import { getConfigSync } from '@pryv/boiler';
@@ -22,6 +23,7 @@ import { _internals } from './_internals.ts';
 import { AccessesPG } from './user/AccessesPG.ts';
 import { SessionsPG } from './SessionsPG.ts';
 import { DeletionNoticesLocalPG } from './deletionNoticesLocal.ts';
+import { WebhooksPG } from './user/WebhooksPG.ts';
 
 type PgDbLike = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>>; rowCount: number }> };
 
@@ -43,6 +45,10 @@ type ProtectResult = {
   deletedTokens: number;
   /** Pending deletion notices whose endpoint was sealed. */
   deletionNotices: number;
+  /** Access rows whose peer endpoints moved from `clientData` to the sealed column. */
+  peerEndpoints: number;
+  /** Webhook signing secrets sealed. */
+  webhookSecrets: number;
 };
 type ProbeResult = { columnsReady: boolean; clearRows: boolean; clearIntegrityOnly?: boolean };
 type KeyStatus = { clear: number; protectedCurrentKey: number; protectedOtherKeys: Record<string, number> };
@@ -53,11 +59,12 @@ function currentProtection (): TokenProtection {
   return resolveTokenProtection(getConfigSync());
 }
 
-function stores (db: PgDbLike, tp: TokenProtection): { accesses: AccessesPG; sessions: SessionsPG; notices: DeletionNoticesLocalPG } {
+function stores (db: PgDbLike, tp: TokenProtection): { accesses: AccessesPG; sessions: SessionsPG; notices: DeletionNoticesLocalPG; webhooks: WebhooksPG } {
   return {
     accesses: new AccessesPG(db, NO_INTEGRITY, tp),
     sessions: new SessionsPG(db, {}, tp),
-    notices: new DeletionNoticesLocalPG(db as unknown as ConstructorParameters<typeof DeletionNoticesLocalPG>[0], tp)
+    notices: new DeletionNoticesLocalPG(db as unknown as ConstructorParameters<typeof DeletionNoticesLocalPG>[0], tp),
+    webhooks: new WebhooksPG(db, tp)
   };
 }
 
@@ -80,6 +87,14 @@ async function columnsReady (db: PgDbLike): Promise<boolean> {
     '(table_name = \'accesses\' AND column_name IN (\'token_hash\', \'token_enc\')) OR ' +
     '(table_name = \'sessions\' AND column_name = \'id_enc\'))');
   return Number(res.rows[0]?.n) === 3;
+}
+
+/** Whether the column of the peer endpoints is there (it is not while its migration is pending). */
+async function peerEndpointsColumnReady (db: PgDbLike): Promise<boolean> {
+  const res = await db.query(
+    'SELECT COUNT(*)::int AS n FROM information_schema.columns WHERE table_schema = current_schema() AND ' +
+    'table_name = \'accesses\' AND column_name = \'peer_endpoints\'');
+  return Number(res.rows[0]?.n) === 1;
 }
 
 /** Refuse rows protected under another key: every token of the core would be rejected. */
@@ -113,14 +128,17 @@ async function probeTokensAtRest (db?: PgDbLike): Promise<ProbeResult> {
  * image wrote after a rollback, its deletions included): this image drops
  * them at deletion. `tokensOnly` (the migration `20261127_120100`, which runs
  * before `20261127_120400` creates the indexes of the rest): tokens and
- * sessions only, the rest is left to `120400`. A no-op probe in steady state.
+ * sessions only, the rest is left to `120400`. The peer endpoints of consent
+ * relationships still in `clientData` move to their sealed column whenever a
+ * row holds one (probed at every pass, once the column exists). A no-op probe
+ * in steady state.
  */
-async function protectTokensAtRest (db?: PgDbLike, options: { deletedTokens?: boolean; tokensOnly?: boolean } = {}): Promise<ProtectResult> {
+async function protectTokensAtRest (db?: PgDbLike, options: { deletedTokens?: boolean; tokensOnly?: boolean; peerEndpoints?: boolean } = {}): Promise<ProtectResult> {
   const d = dbOrDefault(db);
   const tp = currentProtection();
   await assertNoForeignKeyRows(d, tp);
-  const { accesses, sessions, notices } = stores(d, tp);
-  const result: ProtectResult = { accesses: 0, accessesSkipped: 0, sessions: 0, sessionsExpired: 0, integrity: 0, deletedTokens: 0, deletionNotices: 0 };
+  const { accesses, sessions, notices, webhooks } = stores(d, tp);
+  const result: ProtectResult = { accesses: 0, accessesSkipped: 0, sessions: 0, sessionsExpired: 0, integrity: 0, deletedTokens: 0, deletionNotices: 0, peerEndpoints: 0, webhookSecrets: 0 };
   if (await accesses.hasClearRows()) {
     const a = await accesses.protectClearRows();
     result.accesses = a.rows;
@@ -140,8 +158,17 @@ async function protectTokensAtRest (db?: PgDbLike, options: { deletedTokens?: bo
   if (options.deletedTokens === true || result.accesses > 0) {
     result.deletedTokens = await (await accessesWithIntegrity(d, tp)).dropTokensOfDeletedRows();
   }
+  // Every pass probes for rows still to move (a pass interrupted before, a row
+  // whose compare-and-set lost a race): one scan of `accesses` finding nothing
+  // in steady state.
+  if (await peerEndpointsColumnReady(d) &&
+      (options.peerEndpoints === true || result.accesses > 0 || await accesses.hasClearPeerEndpointRows())) {
+    result.peerEndpoints = (await (await accessesWithIntegrity(d, tp)).movePeerEndpointsOutRows()).rows;
+  }
   if (await accesses.hasClearIntegrityRows()) result.integrity = (await accesses.sealClearIntegrityRows()).rows;
   result.deletionNotices = await notices.protectClearRows();
+  // A small table: probed at every pass.
+  if (await webhooks.hasClearSecrets()) result.webhookSecrets = (await webhooks.protectClearSecrets()).rows;
   await refreshPlannerStats(d, result);
   return result;
 }
@@ -155,7 +182,7 @@ async function protectTokensAtRest (db?: PgDbLike, options: { deletedTokens?: bo
  */
 async function refreshPlannerStats (db: PgDbLike, result: ProtectResult): Promise<void> {
   const tables: string[] = [];
-  if (result.accesses + result.deletedTokens + result.integrity > 0) tables.push('accesses');
+  if (result.accesses + result.deletedTokens + result.integrity + result.peerEndpoints > 0) tables.push('accesses');
   if (result.sessions + result.sessionsExpired > 0) tables.push('sessions');
   if (tables.length === 0) return;
   try {
@@ -172,29 +199,60 @@ const MAX_CLEAR_ROWS_LISTED = 100;
 async function tokensAtRestStatus (db?: PgDbLike): Promise<Record<string, unknown>> {
   const d = dbOrDefault(db);
   const tp = currentProtection();
-  const { accesses, sessions, notices } = stores(d, tp);
+  const { accesses, sessions, notices, webhooks } = stores(d, tp);
   const accessStatus: KeyStatus = await accesses.tokenStatus();
   return {
     kid: tp.kid,
     accesses: accessStatus,
     accessesInClear: await accesses.clearRowIds(MAX_CLEAR_ROWS_LISTED),
     accessIntegrity: await accesses.integrityStatus(),
+    accessPeerEndpoints: await peerEndpointsColumnReady(d)
+      ? await accesses.peerEndpointsStatus()
+      : { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} },
     sessions: await sessions.tokenStatus(),
-    deletionNotices: await notices.sealStatus()
+    deletionNotices: await notices.sealStatus(),
+    webhookSecrets: await webhooks.secretStatus()
   };
 }
 
-/** Rollback aid (core stopped): clear tokens, ids, integrity values and notice endpoints written back, the clear-token index recreated. */
-async function unprotectTokensAtRest (db?: PgDbLike): Promise<{ accesses: number; sessions: number; integrity: number; deletionNotices: number }> {
+/**
+ * Rollback aid (core stopped): clear tokens, ids, integrity values and notice
+ * endpoints written back, the peer endpoints of consent relationships written
+ * back into `clientData`, the clear-token index recreated.
+ */
+async function unprotectTokensAtRest (db?: PgDbLike): Promise<{
+  accesses: number;
+  sessions: number;
+  integrity: number;
+  deletionNotices: number;
+  peerEndpoints: number;
+  peerEndpointsUnreadable: Array<{ userId: string; id: string }>;
+  webhookSecrets: number;
+  webhookSecretsUnreadable: Array<{ userId: string; id: string }>;
+}> {
   const d = dbOrDefault(db);
   const tp = currentProtection();
   await assertNoForeignKeyRows(d, tp);
-  const { accesses, sessions, notices } = stores(d, tp);
+  const { accesses, sessions, notices, webhooks } = stores(d, tp);
   const a = await accesses.unprotectRows();
   const s = await sessions.unprotectRows();
+  // Before the integrity is written back in clear: it is re-hashed on the moved row.
+  const p = await peerEndpointsColumnReady(d)
+    ? await (await accessesWithIntegrity(d, tp)).movePeerEndpointsBackRows()
+    : { rows: 0, skipped: 0, unreadable: [] };
   const i = await accesses.unsealIntegrityRows();
   const n = await notices.unprotectRows();
-  return { accesses: a.rows, sessions: s.rows, integrity: i.rows, deletionNotices: n };
+  const w = await webhooks.unprotectSecrets();
+  return {
+    accesses: a.rows,
+    sessions: s.rows,
+    integrity: i.rows,
+    deletionNotices: n,
+    peerEndpoints: p.rows,
+    peerEndpointsUnreadable: p.unreadable.slice(0, MAX_CLEAR_ROWS_LISTED),
+    webhookSecrets: w.rows,
+    webhookSecretsUnreadable: w.unreadable.slice(0, MAX_CLEAR_ROWS_LISTED)
+  };
 }
 
 /** Re-key (core stopped) the rows protected under one of `previous`. */
@@ -203,24 +261,36 @@ async function rekeyTokensAtRest (previous: TokenProtection[], db?: PgDbLike): P
   sessions: number;
   integrity: number;
   deletionNotices: number;
+  peerEndpoints: number;
+  webhookSecrets: number;
   remaining: boolean;
   integrityUnreadable: Array<{ userId: string; id: string }>;
+  peerEndpointsUnreadable: Array<{ userId: string; id: string }>;
+  webhookSecretsUnreadable: Array<{ userId: string; id: string }>;
 }> {
   const d = dbOrDefault(db);
   const tp = currentProtection();
-  const { accesses, sessions, notices } = stores(d, tp);
+  const { accesses, sessions, notices, webhooks } = stores(d, tp);
   const a = await accesses.rekeyRows(previous);
   const s = await sessions.rekeyRows(previous);
   const i = await accesses.rekeyIntegrityRows(previous);
   const n = await notices.rekeyRows(previous);
-  const remaining = await accesses.hasForeignKeyRows() || await accesses.hasForeignKeyIntegrityRows() || await sessions.hasForeignKeyRows();
+  const peerColumn = await peerEndpointsColumnReady(d);
+  const p = peerColumn ? await accesses.rekeyPeerEndpointsRows(previous) : { rows: 0, skipped: 0, unreadable: [] };
+  const w = await webhooks.rekeySecrets(previous);
+  const remaining = await accesses.hasForeignKeyRows() || await accesses.hasForeignKeyIntegrityRows() || await sessions.hasForeignKeyRows() ||
+    (peerColumn && await accesses.hasForeignKeyPeerEndpointRows()) || await webhooks.hasForeignKeySecrets();
   return {
     accesses: a.rows,
     sessions: s.rows,
     integrity: i.rows,
     deletionNotices: n,
+    peerEndpoints: p.rows,
+    webhookSecrets: w.rows,
     remaining,
-    integrityUnreadable: i.unreadable.slice(0, MAX_CLEAR_ROWS_LISTED)
+    integrityUnreadable: i.unreadable.slice(0, MAX_CLEAR_ROWS_LISTED),
+    peerEndpointsUnreadable: p.unreadable.slice(0, MAX_CLEAR_ROWS_LISTED),
+    webhookSecretsUnreadable: w.unreadable.slice(0, MAX_CLEAR_ROWS_LISTED)
   };
 }
 

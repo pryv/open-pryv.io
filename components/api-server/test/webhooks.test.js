@@ -1638,5 +1638,61 @@ describe('[WH01] webhooks', () => {
       assert.strictEqual(res.status, 200, JSON.stringify(res.body));
       assert.ok(verifies(requests.at(-1).header, secret, requests.at(-1).raw), 'the restored webhook signs with the same secret');
     });
+
+    /** Overwrite a stored secret with another account's sealed value (same key): it does not open here. */
+    async function damageStoredSecret (id) {
+      const sl = await require('storage').getStorageLayer();
+      const sealed = sl.accesses.tokenProtection.sealSecret('webhook-secret:another-user', 'whsec_x');
+      if (sl.engine === 'postgresql') {
+        await require('storages').databasePG.query('UPDATE webhooks SET secret = $1 WHERE id = $2', [sealed, id]);
+        return;
+      }
+      const { UserBaseStorageDb } = require('storages/engines/sqlite/src/userBaseStorage/UserBaseStorageDb.ts');
+      const udb = await UserBaseStorageDb.forUser(sUsername);
+      const d = JSON.parse(udb.db.prepare('SELECT data FROM webhooks WHERE id = ?').get(id).data);
+      d.secret = sealed;
+      udb.db.prepare('UPDATE webhooks SET data = ? WHERE id = ?').run(JSON.stringify(d), id);
+    }
+
+    it('[PCWH8] a webhook whose stored secret does not open: activating it is refused (rotate it), its test call calls nobody; after a rotation it activates', async () => {
+      const created = await create(receiverUrl('pcwh8'));
+      const { id } = created.body.webhook;
+      await damageStoredSecret(id);
+      const one = await coreRequest.get(`/${sUsername}/webhooks/${id}`).set('Authorization', appToken);
+      assert.strictEqual(one.body.webhook.state, 'inactive');
+      assert.strictEqual(one.body.webhook.signed, false);
+      const activate = () => coreRequest.put(`/${sUsername}/webhooks/${id}`).set('Authorization', appToken).send({ state: 'active' });
+      const refused = await activate();
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error.id, ErrorIds.InvalidOperation);
+      assert.match(refused.body.error.message, /rotate/);
+      const before = requests.length;
+      const tested = await call(id);
+      assert.notStrictEqual(tested.status, 200, JSON.stringify(tested.body));
+      assert.strictEqual(requests.length, before, 'no call');
+      const rotated = await rotate(id);
+      assert.strictEqual(rotated.status, 200, JSON.stringify(rotated.body));
+      const ok = await activate();
+      assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+      assert.strictEqual(ok.body.webhook.state, 'active');
+    });
+
+    it('[PCWH9] only an activation tells the webhooks service to reload the running copy', async () => {
+      const created = await create(receiverUrl('pcwh9'));
+      const { id } = created.body.webhook;
+      const activations = [];
+      const onActivate = (msg) => { if (msg.username === sUsername) activations.push(msg); };
+      pubsub.webhooks.on(pubsub.WEBHOOKS_ACTIVATE, onActivate);
+      try {
+        const put = (update) => coreRequest.put(`/${sUsername}/webhooks/${id}`).set('Authorization', appToken).send(update);
+        assert.strictEqual((await put({ state: 'inactive' })).status, 200);
+        assert.strictEqual(activations.length, 0, 'not for a deactivation');
+        assert.strictEqual((await put({ state: 'active' })).status, 200);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.deepStrictEqual(activations.map((m) => m.webhook), [{ id }]);
+      } finally {
+        pubsub.webhooks.off(pubsub.WEBHOOKS_ACTIVATE, onActivate);
+      }
+    });
   });
 });

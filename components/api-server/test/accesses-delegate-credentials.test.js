@@ -193,10 +193,14 @@ describe('[ADCR] accesses: credentials and a delegated personal access', functio
     const body = JSON.stringify(res.body);
     assert.ok(!body.includes(PEER_TOKEN) && !body.includes(PEER_BC_TOKEN), 'no peer token anywhere in the response');
 
+    // The owner reads the endpoints without their token too: the tokens are
+    // the access's server-only peer endpoints, never returned.
     const asOwner = await coreRequest.get(`/${username}/accesses`).set('Authorization', ownerToken);
     const cmc = byId(asOwner.body.accesses)[ownerCmcId].clientData.cmc;
-    assert.strictEqual(cmc.counterparty.apiEndpoint, 'https://' + PEER_TOKEN + '@peer.example/adcr-peer/', 'the owner reads the stored value');
-    assert.strictEqual(cmc.backChannelApiEndpoint, 'https://' + PEER_BC_TOKEN + '@peer.example/adcr-peer/');
+    assert.strictEqual(cmc.counterparty.apiEndpoint, 'https://peer.example/adcr-peer/', 'the owner reads the endpoint without its token');
+    assert.strictEqual(cmc.backChannelApiEndpoint, 'https://peer.example/adcr-peer/');
+    const ownerBody = JSON.stringify(asOwner.body);
+    assert.ok(!ownerBody.includes(PEER_TOKEN) && !ownerBody.includes(PEER_BC_TOKEN) && !ownerBody.includes('peerEndpoints'));
   });
 
   it('[ADCR7] accesses.getOne hides the counterparty tokens from the delegate', async function () {
@@ -205,7 +209,8 @@ describe('[ADCR] accesses: credentials and a delegated personal access', functio
     assertPeerTokensRedacted(res.body.access, 'ADCR7');
     assert.strictEqual(res.body.access.token, undefined);
     const asOwner = await coreRequest.get(`/${username}/accesses/${ownerCmcId}`).set('Authorization', ownerToken);
-    assert.ok(asOwner.body.access.clientData.cmc.counterparty.apiEndpoint.includes(PEER_TOKEN), 'the owner reads the stored value');
+    assert.strictEqual(asOwner.body.access.clientData.cmc.counterparty.apiEndpoint, 'https://peer.example/adcr-peer/', 'the owner reads the endpoint without its token');
+    assert.ok(!JSON.stringify(asOwner.body).includes(PEER_TOKEN));
   });
 
   it('[ADCR8] a deletion record carries no counterparty token, whoever lists it', async function () {

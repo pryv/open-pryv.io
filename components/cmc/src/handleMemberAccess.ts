@@ -91,6 +91,7 @@ import * as relationshipKey from './relationshipKey.ts';
 import * as ledger from './memberLedger.ts';
 import { coveredScopesOf } from './accessesUpdateHook.ts';
 import { CmcErrorIds } from './errorIds.ts';
+import { peerEndpointOf } from './peerEndpoints.ts';
 import { createHash } from 'node:crypto';
 import { levelCapabilityExcess } from 'business/src/accesses/permissionSet.ts';
 import type { PermissionLevel } from 'business/src/types/public.ts';
@@ -247,7 +248,7 @@ async function resolveMintTarget (params: {
   // A relationship whose handshake completed (it knows the grant). Without a
   // scope asked, the default is the trigger stream's own relationship, as
   // documented; only when there is none, the newest one under it.
-  const withEndpoint = candidates.filter((a) => typeof a.clientData?.cmc?.counterparty?.apiEndpoint === 'string');
+  const withEndpoint = candidates.filter((a) => typeof peerEndpointOf(a, 'counterparty') === 'string');
   if (withEndpoint.length === 0) {
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND, detail: { reason: 'handshake-incomplete', relationshipAccessId: candidates[0].id } };
   }
@@ -256,7 +257,7 @@ async function resolveMintTarget (params: {
   pool.sort((a, b) => (b.created ?? 0) - (a.created ?? 0));
   const relationshipAccess = pool[0];
   const relCmc = relationshipAccess.clientData!.cmc!;
-  const grantApiEndpoint = relCmc.counterparty!.apiEndpoint as string;
+  const grantApiEndpoint = peerEndpointOf(relationshipAccess, 'counterparty') as string;
   const scopeStreamId = relationshipKey.scopeOfAccess(relationshipAccess) as string;
 
   // 3. The bound: what the group offered the patient.

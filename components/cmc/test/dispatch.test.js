@@ -515,14 +515,16 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.deepEqual(stored.from, { username: 'provider-a', host: 'example.com' });
 
       // The ordering this fix depends on: the HANDLER still received the usable
-      // token and put it on the data-grant access, which is where chat, system
-      // and revoke read it from. Only the stored EVENT loses it.
+      // token and put it on the data-grant access (its server-only peer
+      // endpoints), which is where chat, system and revoke read it from. Only
+      // the stored EVENT loses it.
       const grantUpdate = accessUpdates.find((u) => u.id === 'grant-1');
       assert.ok(grantUpdate != null, 'the handler must update the data-grant access');
       assert.equal(
-        grantUpdate.update.clientData.cmc.counterparty.apiEndpoint,
+        grantUpdate.update.peerEndpoints.counterparty,
         'https://BackChanTok@provider.example.com/',
-        'the access clientData must keep the usable endpoint: ' + JSON.stringify(grantUpdate.update.clientData));
+        'the access must keep the usable endpoint: ' + JSON.stringify(grantUpdate.update));
+      assert.equal(grantUpdate.update.clientData.cmc.counterparty.apiEndpoint, 'https://provider.example.com/');
 
       // No write of this event, at ANY status, may carry the token — the
       // 'delivered' stamp is immediately followed by a change notification.
@@ -1061,8 +1063,9 @@ describe('[CMCDISP] cmc/dispatch', () => {
       const grantUpdate = accessUpdates.find((u) => u.id === 'grant-1');
       assert.ok(grantUpdate != null, 'the handler must update the data-grant access');
       assert.equal(
-        grantUpdate.update.clientData.cmc.counterparty.apiEndpoint,
+        grantUpdate.update.peerEndpoints.counterparty,
         'https://BackChanTok@provider.example.com/');
+      assert.equal(grantUpdate.update.clientData.cmc.counterparty.apiEndpoint, 'https://provider.example.com/');
 
       // No write to storage carried it, at any status.
       assert.ok(mall.calls.eventsUpdated.length >= 1);

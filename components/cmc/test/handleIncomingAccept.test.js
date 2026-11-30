@@ -146,12 +146,14 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.deepEqual(acc.clientData.cmc.counterparty, {
         username: 'alice',
         host: 'pryv.me',
-        apiEndpoint: 'https://granted-tok@accepter.pryv.me/',
+        // Which endpoint, without its token (the token is server-only).
+        apiEndpoint: 'https://accepter.pryv.me/',
         // Peer mirrors the structure: their chats/collectors stream-ids
         // for OUR slug under the same scope.
         remoteChatStreamId: ':_cmc:apps:my-app:campaign-2026:chats:requester--example-com',
         remoteCollectorStreamId: ':_cmc:apps:my-app:campaign-2026:collectors:requester--example-com',
       });
+      assert.deepEqual(acc.peerEndpoints, { counterparty: 'https://granted-tok@accepter.pryv.me/' });
       // Permissions
       const streamPerms = acc.permissions.map((p) => p.streamId);
       assert.ok(streamPerms.includes(':_cmc:inbox'));
@@ -1155,8 +1157,10 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal(typeof invite1.revokedAt, 'number');
       const invite2 = mall.store.get('invite-2').content;
       assert.deepEqual([invite2.status, invite2.backChannelAccessId], ['accepted', 'acc-rel']);
-      const healed = mall.calls.accessesUpdated.find((u) => u.id === 'acc-rel').update.clientData.cmc;
-      assert.deepEqual([healed.counterparty.apiEndpoint, healed.inviteEventId, healed.peerAcceptEventId, healed.peerAcceptReceivedAt], [GRANTED, 'invite-2', 'peer-accept-2', 2000]);
+      const healUpdate = mall.calls.accessesUpdated.find((u) => u.id === 'acc-rel').update;
+      const healed = healUpdate.clientData.cmc;
+      assert.deepEqual([healUpdate.peerEndpoints.counterparty, healed.inviteEventId, healed.peerAcceptEventId, healed.peerAcceptReceivedAt], [GRANTED, 'invite-2', 'peer-accept-2', 2000]);
+      assert.equal(healed.counterparty.apiEndpoint, 'https://accepter.pryv.me/', 'clientData names the grant without its token');
       assert.equal(posted.length, 1, 'the back-channel goes to the new grant');
       assert.equal(r.backChannelDelivery, 'delivered');
     });

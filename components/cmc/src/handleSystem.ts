@@ -34,6 +34,7 @@ const slugMod = require('./slug.ts');
 const outbound = require('./outbound.ts');
 const accessesUpdateHookMod = require('./accessesUpdateHook.ts');
 const relationshipKey = require('./relationshipKey.ts');
+const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const validators = require('./validators.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 
@@ -212,7 +213,7 @@ async function handleSystemEvent (params: {
     return { ok: false, reason: 'cmc-system-messaging-disabled', detail: { accessId: chosen.id, eventType: triggerEvent.type } };
   }
 
-  const remoteApiEndpoint = (cmc as { counterparty?: { apiEndpoint?: string } } | undefined)?.counterparty?.apiEndpoint;
+  const remoteApiEndpoint = peerEndpoints.peerEndpointOf(chosen, 'counterparty');
   const remoteCollectorStreamId = (cmc as { counterparty?: { remoteCollectorStreamId?: string } } | undefined)?.counterparty?.remoteCollectorStreamId;
   if (typeof remoteApiEndpoint !== 'string' || remoteApiEndpoint.length === 0) {
     return { ok: false, reason: 'cmc-system-no-remote-apiendpoint', detail: { accessId: chosen.id } };

@@ -60,6 +60,7 @@ const anchors = require('./anchorStreams.ts');
 const capabilityMod = require('./capability.ts');
 const inviteState = require('./inviteState.ts');
 const relationshipKey = require('./relationshipKey.ts');
+const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 const { featuresFromOffer, resolveFeatures }: typeof import('./features.ts') = require('./features.ts');
 // Through the module object, so a test standing for an older core can turn
@@ -454,13 +455,17 @@ async function handleIncomingAccept (params: {
         counterparty: {
           username: counterparty.username,
           host: counterparty.host,
-          apiEndpoint: grantedApiEndpoint,
+          // Which endpoint: the token goes to `peerEndpoints`, server-only.
+          apiEndpoint: peerEndpoints.clientDataEndpoint(grantedApiEndpoint),
           remoteChatStreamId,
           remoteCollectorStreamId,
         },
       },
     },
   };
+  // The data grant itself (token included), on a heal kept with whatever
+  // else the relationship held.
+  const peerEndpointsFor = (existing: AccessLike | null) => peerEndpoints.withPeerEndpoints(existing, { counterparty: grantedApiEndpoint });
   // Immediately before the mint, read the capability again from storage (the
   // copy above may be seconds old): a withdrawal that completed meanwhile
   // must stop the relationship here, not after it exists.
@@ -505,6 +510,7 @@ async function handleIncomingAccept (params: {
         update: {
           permissions: accessParams.permissions,
           clientData: accessParams.clientData,
+          peerEndpoints: peerEndpointsFor(existingForScope),
         },
       });
       access = updated ?? existingForScope;
@@ -517,7 +523,7 @@ async function handleIncomingAccept (params: {
     }
   }
   try {
-    if (access == null) access = await mall.accesses.create(userId, accessParams);
+    if (access == null) access = await mall.accesses.create(userId, { ...accessParams, peerEndpoints: peerEndpointsFor(null) });
   } catch (err: unknown) {
     // Duplicate name (re-delivery / re-run) — look up the existing access
     // and update its clientData + permissions to reflect the latest
@@ -561,6 +567,7 @@ async function handleIncomingAccept (params: {
               ...accessParams.clientData,
               cmc: { ...accessParams.clientData.cmc, peerAcceptReceivedAt: acceptReceivedAt ?? receivedAtOf(existing) },
             },
+            peerEndpoints: peerEndpointsFor(existing),
           },
         });
         access = updated ?? existing;
@@ -831,7 +838,9 @@ async function handleIncomingAccept (params: {
  */
 function mayHealRelationship (existing: AccessLike, grantedApiEndpoint: string, capabilityId: string | null): boolean {
   const cmc = existing.clientData?.cmc as { counterparty?: { apiEndpoint?: unknown }; capabilityId?: unknown } | undefined;
-  const recorded = cmc?.counterparty?.apiEndpoint;
+  // The identity of the endpoint only (scheme, host, path): the token-less
+  // form in `clientData` names it as well as the stored one.
+  const recorded = peerEndpoints.peerEndpointOf(existing, 'counterparty') ?? cmc?.counterparty?.apiEndpoint;
   if (typeof recorded === 'string' && recorded.length > 0) {
     const a = endpointIdentity(recorded);
     return a != null && a === endpointIdentity(grantedApiEndpoint);

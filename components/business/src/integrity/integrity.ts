@@ -120,8 +120,10 @@ const events = {
 // The hashed form of an access is the object its owner receives: composite
 // `id` / `createdBy` / `modifiedBy`, no `serial`, `*BySerial` nor `headId`
 // (a history row hashes under its `<base>[:<serial>]` id), and no `usage`
-// (derived at read time, like `lastUsed` and `calls`). Idempotent on an object
-// already in that form, so a storage row and the API response hash alike.
+// (derived at read time, like `lastUsed` and `calls`), and no `peerEndpoints`
+// (server-only, never returned: what a client receives is what it can verify).
+// Idempotent on an object already in that form, so a storage row and the API
+// response hash alike.
 function canonicalAccess (access: AccessLike): AccessLike {
   if (access == null) return access;
   const out: AccessLike = (typeof access.id === 'string' && access.id.length > 0)
@@ -129,6 +131,7 @@ function canonicalAccess (access: AccessLike): AccessLike {
       typeof access.headId === 'string' ? access.headId : undefined)
     : Object.assign({}, access);
   delete out.usage;
+  delete out.peerEndpoints;
   return out;
 }
 

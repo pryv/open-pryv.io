@@ -100,7 +100,7 @@ async function initStorageLayer (storageLayer: StorageLayerLike, _connection: un
   }
   storageLayer.profile = new ProfileSQLite();
   storageLayer.streams = new StreamsSQLite();
-  storageLayer.webhooks = new WebhooksSQLite();
+  storageLayer.webhooks = new WebhooksSQLite(options.tokenProtection);
 
   // Events export/import/clear for backup + restore. Live events for the
   // SQLite engine are in the per-user dataStore file (userSQLite storage

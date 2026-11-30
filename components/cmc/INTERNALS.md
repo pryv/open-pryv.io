@@ -124,7 +124,9 @@ sequenceDiagram
 The most intricate flow. The accepting user writes `consent/accept-cmc`; their plugin orchestrates with the requester's plugin to provision:
 
 1. Data-grant access on the accepter's account (carrying the requester's identity in `clientData.cmc.counterparty`).
-2. Back-channel access on the requester's account (carrying the accepter's data-grant apiEndpoint in `clientData.cmc.counterparty.apiEndpoint`).
+2. Back-channel access on the requester's account (carrying the accepter's data-grant apiEndpoint: with its token in the server-only `peerEndpoints.counterparty`, without it in `clientData.cmc.counterparty.apiEndpoint`).
+
+**Where the peer credentials are kept.** The token-bearing endpoints each side calls the other with are the access's server-only property `peerEndpoints` (`counterparty`, and on the accepter's data grant also `backChannel`): stored as one value sealed with the access-token protection, never returned by the API, not covered by the access integrity, dropped when the access is deleted. `clientData.cmc.counterparty.apiEndpoint` and `clientData.cmc.backChannelApiEndpoint` name the same endpoints without their user part. The handlers read and write them through `src/peerEndpoints.ts` (`peerEndpointOf`, `peerApiEndpointOf`, `withPeerEndpoints`); an access written by an earlier release, still holding the token in `clientData`, is read from there until the storage converts it.
 3. Auto-created anchor streams under the app scope on **both** sides (so chat + system flows can start immediately):
    - `:_cmc:apps:<app-code>:[<path>:]chats:<counterparty-slug>`, only when the resolved `features.chat` is true
    - `:_cmc:apps:<app-code>:[<path>:]collectors:<counterparty-slug>`
@@ -145,11 +147,11 @@ sequenceDiagram
     CoreB->>CoreB: accesses.create data-grant<br/>permissions = offer.permissions<br/>clientData.cmc = {role:'counterparty',<br/>counterparty:{username:'provider-a',host:'example.com'}}<br/>(persisted in Storage-B accesses table)
     CoreB->>CoreB: streams.create :_cmc:apps:my-app:chats:provider-a--example-com (only with chat)<br/>streams.create :_cmc:apps:my-app:collectors:provider-a--example-com<br/>(persisted in Storage-B streams table)
     CoreB->>CoreA: events.create consent/accept-cmc in :_cmc:_internal:responses:<capId><br/>(via capabilityUrl)<br/>content.grantedAccess.apiEndpoint = data-grant.apiEndpoint
-    CoreA->>CoreA: accesses.create back-channel<br/>permissions = create-only on :_cmc:inbox<br/>+ rights on :_cmc:apps:my-app:chats:alice--pryv-me (only with chat)<br/>+ rights on :_cmc:apps:my-app:collectors:alice--pryv-me<br/>clientData.cmc.counterparty.apiEndpoint = <data-grant apiEndpoint><br/>(persisted in Storage-A accesses table)
+    CoreA->>CoreA: accesses.create back-channel<br/>permissions = create-only on :_cmc:inbox<br/>+ rights on :_cmc:apps:my-app:chats:alice--pryv-me (only with chat)<br/>+ rights on :_cmc:apps:my-app:collectors:alice--pryv-me<br/>peerEndpoints.counterparty = <data-grant apiEndpoint> (sealed)<br/>clientData.cmc.counterparty.apiEndpoint = same, without its token<br/>(persisted in Storage-A accesses table)
     CoreA->>CoreA: streams.create :_cmc:apps:my-app:chats:alice--pryv-me (only with chat)<br/>streams.create :_cmc:apps:my-app:collectors:alice--pryv-me
     CoreA->>CoreA: capability state flips to consumed (single-use), access kept
     CoreA-->>CoreB: response carries back-channel.apiEndpoint
-    CoreB->>CoreB: events.update data-grant access<br/>clientData.cmc.counterparty.backChannelApiEndpoint=<...>
+    CoreB->>CoreB: accesses update data-grant<br/>peerEndpoints.{counterparty,backChannel} = <back-channel apiEndpoint> (sealed)<br/>clientData.cmc.{counterparty.apiEndpoint,backChannelApiEndpoint} = same, without its token
     CoreA->>CoreA: events.create consent/accept-cmc in requester's :_cmc:inbox<br/>(server-side delivery, persisted in Storage-A)
     CoreA-->>RequesterApp: socket.io push :_cmc:inbox
     CoreB->>CoreB: events.update trigger<br/>status='completed'<br/>dataGrantAccessId, backChannelAccessId
@@ -289,7 +291,7 @@ sequenceDiagram
     APIServer-->>App: socket.io push :_cmc:inbox
 ```
 
-**`content.from` is unforgeable**: the peer plugin cannot set `content.from` themselves; even if they include it in the body, the receiving plugin overwrites with the access's stored counterparty identity. The access was created by the recipient's plugin at acceptance time (flow 3); its `clientData.cmc.counterparty` is server-internal and not visible to API consumers.
+**`content.from` is unforgeable**: the peer plugin cannot set `content.from` themselves; even if they include it in the body, the receiving plugin overwrites with the access's stored counterparty identity. The access was created by the recipient's plugin at acceptance time (flow 3); `clientData.cmc` is reserved to the plugin (no API caller writes it), and the counterparty's credential is server-internal and not visible to API consumers: it is the access's sealed `peerEndpoints`, never returned, while `clientData.cmc.counterparty` carries the identity and the endpoint without its token.
 
 **Chat/collector write-hooks** are analogous but allow a different event-type set per region (Family 2 events on `:_cmc:apps:<app-code>:[<path>:]chats:*`, Family 3 events on `:_cmc:apps:<app-code>:[<path>:]collectors:*`). The `content.from` unforgeability extends to these paths too: `createCounterpartyFromStampingHook` overwrites `content.from` from the writer's `clientData.cmc.counterparty` for any chat / system event type when the access is counterparty-marked. Inbox writes stay handled by `createInboxWriteHook` (it has stricter rejection semantics on missing identity); the per-app stamping hook covers everything else.
 
