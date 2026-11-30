@@ -186,6 +186,11 @@ describe('[MAIL] Mailing helper methods', () => {
     after(() => {
       mailing._internal.httpTimeoutMs = savedTimeout;
     });
+    // The delayed reply of an aborted request must never fire in a later test.
+    afterEach(() => {
+      nock.abortPendingRequests();
+      nock.cleanAll();
+    });
 
     it('[MLTO0] the ceiling is bounded by default', () => {
       assert.ok(Number.isFinite(savedTimeout) && savedTimeout > 0 && savedTimeout <= 60 * 1000, 'got ' + savedTimeout);
