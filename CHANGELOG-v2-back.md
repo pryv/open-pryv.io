@@ -2,6 +2,61 @@
 
 ## Unreleased
 
+### OAuth developer API
+
+- `components/oauth2/src/developer/`: `apps.ts` (create, submit, withdraw, delete, rotate, testers, view;
+  `draftCandidate` for the home-core review; `heldClientCount` drops index entries with no row after 60 s; developer
+  trail entries capped), `publisher.ts`, `registration.ts` (the developer field allow-list), `lifecycle.ts` (account
+  deletion: suspend and purge best effort, the removal always runs; `renameTesterEverywhere`), `errors.ts`
+  (`LIMIT_CODES`), `config.ts` (`describeDeveloperConfig` checks terms, limits and audiences; `developerAudiences`,
+  `audiencesOutsideBound`, `developerView`).
+- `clientRegistry.untrustedRedirectUrisProblem` is shared by metadata documents and developer registrations;
+  `testersProblem`, `MAX_TESTERS` in `clientRegistry.ts`.
+- `clientValidation`: `appendPublisherLog`, `MAX_REQUEST_LOG_ENTRIES`; `decidePublisher` takes `ifUpdatedAt`
+  (PublisherDecisionError code `changed`); `parsePublisher`, `termsVersionProblem`, `PublisherAgreement` exported;
+  `testersRefusal` takes the consenting username.
+- Platform KV families: `oauth-dev-app/<userId>/<clientId>` (index); windowed counters
+  `oauth-dev-creations/<userId>`, `oauth-dev-rotations/<clientId>` (released if minting fails),
+  `oauth-dev-requests/<userId>`. No new storage method; `bin/migrate-platform.js` copies them with the whole table.
+  Revoked-client tombstones are not swept (documented in `docs/oauth2.md`).
+- `OAuthClient` gains `pending` and `testers` (developer origin only, checked by `checkedClientRow`).
+- The method wrapper sets `context.originalQuery` from a per-method allow-list (`clientId`, `draftEventId`,
+  `draftModified`, `requestReview`, `keepPreviousSeconds`, `testerCount`), the same over HTTP, callBatch and
+  socket.io.
+- Account deletion teardown step `oauth-developer-apps`; `account.changeUsername` moves tester names.
+- `business/src/accesses/methodClasses.ts`: `submit` and `withdraw` in `WRITE_PREFIXES`.
+- Tests: `oauth2/test/developerApps.test.js` `[ODEV]`, `api-server/test/oauth-apps.test.js` `[OAPP]` (route table
+  equals the audited id list), `api-server/test/oauth-apps-teams.test.js` `[OAPT]`. The seam test of the empty
+  per-area lists is gone: both areas are filled.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+
+## 2.0.0-rc.93 - 2026-11-30
+
 ### Administration trail hardening, install wizard
 
 - The refusal counter of administrator session requests lives in the core-local key-value store
@@ -39,33 +94,6 @@
   `components/` and `storages/` for reads of a store key (it loads no store value); the two-core test helper sets
   the event types URL in the test scope.
 - `gitops` lockdown profile: the new keys are read-only.
-
-### OAuth developer API
-
-- `components/oauth2/src/developer/`: `apps.ts` (create, submit, withdraw, delete, rotate, testers, view;
-  `draftCandidate` for the home-core review; `heldClientCount` drops index entries with no row after 60 s; developer
-  trail entries capped), `publisher.ts`, `registration.ts` (the developer field allow-list), `lifecycle.ts` (account
-  deletion: suspend and purge best effort, the removal always runs; `renameTesterEverywhere`), `errors.ts`
-  (`LIMIT_CODES`), `config.ts` (`describeDeveloperConfig` checks terms, limits and audiences; `developerAudiences`,
-  `audiencesOutsideBound`, `developerView`).
-- `clientRegistry.untrustedRedirectUrisProblem` is shared by metadata documents and developer registrations;
-  `testersProblem`, `MAX_TESTERS` in `clientRegistry.ts`.
-- `clientValidation`: `appendPublisherLog`, `MAX_REQUEST_LOG_ENTRIES`; `decidePublisher` takes `ifUpdatedAt`
-  (PublisherDecisionError code `changed`); `parsePublisher`, `termsVersionProblem`, `PublisherAgreement` exported;
-  `testersRefusal` takes the consenting username.
-- Platform KV families: `oauth-dev-app/<userId>/<clientId>` (index); windowed counters
-  `oauth-dev-creations/<userId>`, `oauth-dev-rotations/<clientId>` (released if minting fails),
-  `oauth-dev-requests/<userId>`. No new storage method; `bin/migrate-platform.js` copies them with the whole table.
-  Revoked-client tombstones are not swept (documented in `docs/oauth2.md`).
-- `OAuthClient` gains `pending` and `testers` (developer origin only, checked by `checkedClientRow`).
-- The method wrapper sets `context.originalQuery` from a per-method allow-list (`clientId`, `draftEventId`,
-  `draftModified`, `requestReview`, `keepPreviousSeconds`, `testerCount`), the same over HTTP, callBatch and
-  socket.io.
-- Account deletion teardown step `oauth-developer-apps`; `account.changeUsername` moves tester names.
-- `business/src/accesses/methodClasses.ts`: `submit` and `withdraw` in `WRITE_PREFIXES`.
-- Tests: `oauth2/test/developerApps.test.js` `[ODEV]`, `api-server/test/oauth-apps.test.js` `[OAPP]` (route table
-  equals the audited id list), `api-server/test/oauth-apps-teams.test.js` `[OAPT]`. The seam test of the empty
-  per-area lists is gone: both areas are filled.
 
 ### Docker entrypoint: data-ownership mode
 
@@ -177,32 +205,6 @@
   `null`. api-server `accountMethods` result schema: the field is required on email entries.
 - Tests: delegation units `[DLOR1]`-`[DLOR4]`, api-server `[DLOI1]`-`[DLOI4]` (`delegation-origin.test.js`) and
   `[EMCD1]`, `[EMCD2]` (`account-emails.test.js`).
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
 
 ## 2.0.0-rc.92 - 2026-11-28
 
