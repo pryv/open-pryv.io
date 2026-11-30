@@ -125,6 +125,10 @@ describe('[PCCD] access peer endpoints at rest', function () {
     assert.ok(!raw.text.includes(ep.bcTok), what + ': the back-channel token is in the stored row');
   }
   const sealedPrefix = () => 'sealed:' + accesses.tokenProtection.kid + '.';
+  /** The binding of the stored value: the account and the access row. */
+  const peerContext = (uid, id) => 'access-peer-endpoints-v2:' + uid + ':' + id;
+  /** The first sealed form, bound to the account only (builds between the two changes). */
+  const firstFormValue = (tp, uid, pe) => tp.sealSecret('access-peer-endpoints:' + uid, JSON.stringify(pe));
 
   before(async () => {
     await storage.userLocalDirectory.init();
@@ -285,24 +289,7 @@ describe('[PCCD] access peer endpoints at rest', function () {
         await call(accesses, 'updateOne', userId, { id: a.id }, { lastUsed: Date.now() / 1000 });
         assert.strictEqual((await rawRow(userId, a.id)).peer, stored, a.id + ': the stored value is kept');
       }
-      // A copy between two relationships of the SAME account opens (same
-      // binding), but names another endpoint than the integrity-covered
-      // clientData.cmc: the CMC accessor does not use it.
-      const { peerEndpointOf } = require('cmc/src/peerEndpoints.ts');
-      const otherPeer = { cpTok: 'pccd7x' + cuid(), bcTok: 'pccd7y' + cuid() };
-      otherPeer.counterparty = 'https://' + otherPeer.cpTok + '@elsewhere.example.com/bob/';
-      otherPeer.backChannel = 'https://' + otherPeer.bcTok + '@elsewhere.example.com/bob/';
-      const r1 = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd7-r1-' + cuid() }));
-      const r2 = await call(accesses, 'insertOne', userId, relationship(otherPeer, {
-        token: 'pccd7-r2-' + cuid(), clientData: cmcClientData('https://elsewhere.example.com/bob/', 'https://elsewhere.example.com/bob/')
-      }));
-      assert.strictEqual(peerEndpointOf(await call(accesses, 'findOne', userId, { id: r1.id }, null), 'counterparty'), ep.counterparty, 'premise');
-      await rawWrite(userId, r1.id, { peer: (await rawRow(userId, r2.id)).peer });
-      const swapped = await call(accesses, 'findOne', userId, { id: r1.id }, null);
-      assert.strictEqual(swapped.peerEndpoints.counterparty, otherPeer.counterparty, 'the copied value opens');
-      assert.strictEqual(peerEndpointOf(swapped, 'counterparty'), undefined, 'not used: it names another endpoint');
-      assert.strictEqual(peerEndpointOf(swapped, 'backChannel'), undefined);
-      assert.strictEqual(peerEndpointOf(await call(accesses, 'findOne', userId, { id: r2.id }, null), 'counterparty'), otherPeer.counterparty);
+      // A copy between two relationships of the same account: see [PCSB1].
     } finally {
       await call(accesses, 'removeAll', other);
     }
@@ -355,7 +342,7 @@ describe('[PCCD] access peer endpoints at rest', function () {
     }
   });
 
-  it('[PCCD8] exportAll then importAll under another key and user: clear above, stored under the new key; an item of an earlier version (endpoints in clientData) is moved out at import', async () => {
+  it('[PCCD8] [PCSB9] exportAll then importAll under another key and user: clear above, stored under the new key and bound to the same ids; an item of an earlier version (endpoints in clientData) is moved out at import', async () => {
     const ep = endpoints();
     const src = await indexedUserId();
     const dst = await indexedUserId();
@@ -373,6 +360,13 @@ describe('[PCCD] access peer endpoints at rest', function () {
       await call(otherStore, 'importAll', dst, exported.concat([legacy]));
       const imported = await call(otherStore, 'exportAll', dst);
       assert.strictEqual(imported.length, exported.length + 1);
+      // [PCSB9] the restore keeps the ids, and each value opens bound to its own
+      assert.deepStrictEqual(imported.map((i) => i.id).sort(), exported.map((e) => e.id).concat([legacy.id]).sort());
+      for (const it of imported) {
+        const raw = await rawRow(dst, it.id);
+        assert.deepStrictEqual(JSON.parse(otherTp.openSecret(peerContext(dst, it.id), raw.peer)),
+          { counterparty: ep.counterparty, backChannel: ep.backChannel }, it.id);
+      }
       for (const it of imported) {
         assert.deepStrictEqual(it.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel }, it.id);
         assert.deepStrictEqual(it.clientData, cmcClientData(), it.id);
@@ -434,6 +428,233 @@ describe('[PCCD] access peer endpoints at rest', function () {
       assert.deepStrictEqual((await call(accesses, 'findOne', userId, { id: good.id }, null)).peerEndpoints, { counterparty: ep.counterparty });
     } finally {
       await call(accesses, 'removeOne', userId, { id: bad.id });
+    }
+  });
+
+  // ---- Bound to the access row ----
+
+  /** The one-time rebind of the first sealed form (PostgreSQL: its migration; SQLite: the start-up walk). */
+  async function rebindPass () {
+    if (engine === 'postgresql') {
+      return await require('storages/engines/postgresql/migrations/20261130_120000_access_peer_endpoints_bound.js').up({ db: storages.databasePG });
+    }
+    sqliteAccesses().removeTokenMarker();
+    return await tokensAtRest().protectTokensAtRest();
+  }
+  /** SQLite: the walk of this version done, so a first use does not rebind (the state of a started core). */
+  function walkDone () {
+    if (engine === 'sqlite') sqliteAccesses().writeTokenMarker(accesses.tokenProtection.kid);
+  }
+  const notOpeningIds = async () => (await tokensAtRest().tokensAtRestStatus()).accessPeerEndpoints.notOpeningAccesses
+    .filter((r) => r.userId === userId).map((r) => r.id);
+
+  it('[PCSB1] [PCSB10] a sealed value copied from another relationship of the same account naming the SAME peer endpoint: the target reads without it, the source still opens; status lists it as not opening', async () => {
+    const ep1 = endpoints();
+    const ep2 = endpoints();
+    const target = await call(accesses, 'insertOne', userId, relationship(ep1, { token: 'pcsb1-t-' + cuid() }));
+    const source = await call(accesses, 'insertOne', userId, relationship(ep2, { token: 'pcsb1-s-' + cuid() }));
+    try {
+      // premise: both name the same endpoint, so the clientData check alone cannot tell the copy
+      assert.deepStrictEqual(target.clientData, source.clientData);
+      await rawWrite(userId, target.id, { peer: (await rawRow(userId, source.id)).peer });
+      walkDone();
+      const read = await call(accesses, 'findOne', userId, { id: target.id }, null);
+      assert.ok(read != null);
+      assert.ok(!('peerEndpoints' in read), 'the copied value does not open');
+      const { peerEndpointOf } = require('cmc/src/peerEndpoints.ts');
+      assert.strictEqual(peerEndpointOf(read, 'counterparty'), undefined);
+      assert.strictEqual((await call(accesses, 'findOne', userId, { token: target.token }, null)).id, target.id, 'the token authenticates');
+      assert.deepStrictEqual((await call(accesses, 'findOne', userId, { id: source.id }, null)).peerEndpoints,
+        { counterparty: ep2.counterparty, backChannel: ep2.backChannel }, 'the source still opens');
+      // [PCSB10]
+      const status = await tokensAtRest().tokensAtRestStatus();
+      assert.ok(status.accessPeerEndpoints.notOpening >= 1, JSON.stringify(status.accessPeerEndpoints));
+      const ids = await notOpeningIds();
+      assert.ok(ids.includes(target.id), JSON.stringify(ids));
+      assert.ok(!ids.includes(source.id));
+    } finally {
+      await call(accesses, 'removeOne', userId, { id: target.id });
+      await call(accesses, 'removeOne', userId, { id: source.id });
+    }
+  });
+
+  it('[PCSB8] a value of the first sealed form (bound to the account only) is not used by a lookup before the rebind', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pcsb8-' + cuid() }));
+    try {
+      await rawWrite(userId, a.id, { peer: firstFormValue(accesses.tokenProtection, userId, { counterparty: ep.counterparty, backChannel: ep.backChannel }) });
+      walkDone();
+      const read = await call(accesses, 'findOne', userId, { id: a.id }, null);
+      assert.ok(!('peerEndpoints' in read), 'strict read: no fallback to the first form');
+      assert.ok((await notOpeningIds()).includes(a.id), 'listed by status until the rebind');
+    } finally {
+      await call(accesses, 'removeOne', userId, { id: a.id });
+    }
+  });
+
+  it('[PCSB3] the rebind: values of the first form open bound to their row after the pass (live and history), a second run changes nothing; SQLite also at the first use while the walk is pending', async () => {
+    const ep = endpoints();
+    const pe = { counterparty: ep.counterparty, backChannel: ep.backChannel };
+    const live = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pcsb3-' + cuid() }));
+    await call(accesses, 'snapshotHead', userId, live.id);
+    const [hist] = await accesses.findHistory(userId, live.id);
+    try {
+      for (const id of [live.id, hist.id]) await rawWrite(userId, id, { peer: firstFormValue(accesses.tokenProtection, userId, pe) });
+      const integrityBefore = (await rawRow(userId, live.id)).integrity;
+      const res = await rebindPass();
+      if (engine === 'postgresql') assert.ok(res.peerEndpoints >= 2, JSON.stringify(res));
+      else assert.ok(res.peerEndpointsRebound >= 2, JSON.stringify(res));
+      for (const id of [live.id, hist.id]) {
+        const raw = await rawRow(userId, id);
+        assert.deepStrictEqual(JSON.parse(accesses.tokenProtection.openSecret(peerContext(userId, id), raw.peer)), pe, id + ' bound to its row');
+      }
+      assert.strictEqual((await rawRow(userId, live.id)).integrity, integrityBefore, 'the integrity is not touched');
+      const read = await call(accesses, 'findOne', userId, { id: live.id }, null);
+      assert.deepStrictEqual(read.peerEndpoints, pe);
+      if (integrityActive()) assert.strictEqual(read.integrity, hashOf(read));
+      assert.deepStrictEqual((await accesses.findHistory(userId, live.id))[0].peerEndpoints, pe);
+      // a second run changes nothing
+      const again = await rebindPass();
+      if (engine === 'postgresql') assert.strictEqual(again.peerEndpoints, 0);
+      else assert.strictEqual(again.peerEndpointsRebound, 0);
+      if (engine === 'sqlite') {
+        // the first use of a database the walk did not visit yet
+        sqliteAccesses().removeTokenMarker();
+        await rawWrite(userId, live.id, { peer: firstFormValue(accesses.tokenProtection, userId, pe) });
+        assert.deepStrictEqual((await call(accesses, 'findOne', userId, { id: live.id }, null)).peerEndpoints, pe);
+        assert.strictEqual(await accesses.rebindPeerEndpointsOfUser(await sqliteUserDb(userId)), 0);
+        walkDone();
+      }
+    } finally {
+      await call(accesses, 'removeAll', userId);
+    }
+  });
+
+  it('[PCSB3] PostgreSQL: the rebind is a compare-and-set on the stored value (a row changed meanwhile is skipped)', async function () {
+    if (engine !== 'postgresql') this.skip();
+    const ep = endpoints();
+    const pe = { counterparty: ep.counterparty };
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pcsb3c-' + cuid() }));
+    try {
+      await rawWrite(userId, a.id, { peer: firstFormValue(accesses.tokenProtection, userId, pe) });
+      const meanwhile = accesses.tokenProtection.sealSecret(peerContext(userId, a.id), JSON.stringify({ backChannel: ep.backChannel }));
+      let raced = false;
+      const racingDb = {
+        query: async (sql, params) => {
+          if (!raced && sql.startsWith('UPDATE accesses SET peer_endpoints') && params[2] === a.id) {
+            raced = true;
+            await storages.databasePG.query('UPDATE accesses SET peer_endpoints = $1 WHERE user_id = $2 AND id = $3', [meanwhile, userId, a.id]);
+          }
+          return await storages.databasePG.query(sql, params);
+        }
+      };
+      const { AccessesPG } = require('storages/engines/postgresql/src/user/AccessesPG.ts');
+      const store = new AccessesPG(racingDb, { isActive: false, set: () => {} }, accesses.tokenProtection);
+      await store.rebindPeerEndpointsRows();
+      assert.ok(raced, 'premise: the row was rewritten between read and write');
+      assert.strictEqual((await rawRow(userId, a.id)).peer, meanwhile, 'the value written meanwhile is kept');
+    } finally {
+      await call(accesses, 'removeOne', userId, { id: a.id });
+    }
+  });
+
+  it('[PCSB4] a value of the first form naming another endpoint than the row: not rebound, listed, reads absent; unprotect leaves it sealed and lists it', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pcsb4-' + cuid() }));
+    const foreign = firstFormValue(accesses.tokenProtection, userId, { counterparty: 'https://pcsb4tok' + cuid() + '@elsewhere.example.com/bob/' });
+    await rawWrite(userId, a.id, { peer: foreign });
+    try {
+      const res = await rebindPass();
+      if (engine === 'postgresql') assert.ok(res.unreadable.some((r) => r.id === a.id), JSON.stringify(res));
+      assert.strictEqual((await rawRow(userId, a.id)).peer, foreign, 'not rebound');
+      walkDone();
+      assert.ok(!('peerEndpoints' in await call(accesses, 'findOne', userId, { id: a.id }, null)));
+      assert.ok((await notOpeningIds()).includes(a.id));
+      const un = await tokensAtRest().unprotectTokensAtRest();
+      assert.deepStrictEqual(un.peerEndpointsUnreadable.filter((r) => r.id === a.id), [{ userId, id: a.id }], JSON.stringify(un));
+      const raw = await rawRow(userId, a.id);
+      assert.strictEqual(raw.peer, foreign, 'left sealed');
+      assert.deepStrictEqual(raw.clientData, cmcClientData(), 'nothing written into clientData');
+    } finally {
+      await tokensAtRest().protectTokensAtRest();
+      await call(accesses, 'removeOne', userId, { id: a.id });
+    }
+  });
+
+  it('[PCSB5] an update of a relationship (snapshot then head update): the head and the history row each open bound to their own id; the head value copied onto the history row does not open', async () => {
+    const ep = endpoints();
+    const ep2 = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pcsb5-' + cuid() }));
+    try {
+      await call(accesses, 'snapshotHead', userId, a.id);
+      await call(accesses, 'updateOne', userId, { id: a.id },
+        { peerEndpoints: { counterparty: ep2.counterparty, backChannel: ep2.backChannel }, modified: Date.now() / 1000 });
+      const head = await call(accesses, 'findOne', userId, { id: a.id }, null);
+      const [hist] = await accesses.findHistory(userId, a.id);
+      assert.deepStrictEqual(head.peerEndpoints, { counterparty: ep2.counterparty, backChannel: ep2.backChannel });
+      assert.deepStrictEqual(hist.peerEndpoints, { counterparty: ep.counterparty, backChannel: ep.backChannel });
+      for (const id of [a.id, hist.id]) {
+        const raw = await rawRow(userId, id);
+        assert.ok(JSON.parse(accesses.tokenProtection.openSecret(peerContext(userId, id), raw.peer)) != null, id);
+      }
+      await rawWrite(userId, hist.id, { peer: (await rawRow(userId, a.id)).peer });
+      walkDone();
+      const [histAfter] = await accesses.findHistory(userId, a.id);
+      assert.ok(!('peerEndpoints' in histAfter) || histAfter.peerEndpoints == null, 'the copied head value does not open on the history row');
+    } finally {
+      await call(accesses, 'removeAll', userId);
+    }
+  });
+
+  it('[PCSB6] PostgreSQL: an update writing peer endpoints needs a one-row query by id; updateMany writes none; $unset and null pass', async function () {
+    if (engine !== 'postgresql') this.skip();
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pcsb6-' + cuid() }));
+    try {
+      const pe = { counterparty: ep.counterparty };
+      await assert.rejects(call(accesses, 'updateOne', userId, { name: a.name }, { peerEndpoints: pe }), /written by access id/);
+      await assert.rejects(call(accesses, 'updateOne', userId, { id: { $in: [a.id] } }, { $set: { peerEndpoints: pe } }), /written by access id/);
+      await assert.rejects(call(accesses, 'updateMany', userId, { id: a.id }, { peerEndpoints: pe }), /written by access id/);
+      assert.ok((await rawRow(userId, a.id)).peer.startsWith(sealedPrefix()), 'nothing written');
+      await call(accesses, 'updateMany', userId, { name: a.name }, { peerEndpoints: null });
+      assert.strictEqual((await rawRow(userId, a.id)).peer, null);
+      await call(accesses, 'updateOne', userId, { id: a.id }, { peerEndpoints: pe });
+      await call(accesses, 'updateMany', userId, { name: a.name }, { $unset: { peerEndpoints: 1 } });
+      assert.strictEqual((await rawRow(userId, a.id)).peer, null);
+    } finally {
+      await call(accesses, 'removeOne', userId, { id: a.id });
+    }
+  });
+
+  it('[PCSB7] rekey re-seals values of both forms bound to their row under the configured key; unprotect moves both forms back and the integrity verifies on the earlier form', async () => {
+    const ep = endpoints();
+    const pe = { counterparty: ep.counterparty, backChannel: ep.backChannel };
+    const previous = createTokenProtection('pcsb7-previous-' + cuid());
+    const bound = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pcsb7-b-' + cuid() }));
+    const first = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pcsb7-f-' + cuid() }));
+    try {
+      await rawWrite(userId, bound.id, { peer: previous.sealSecret(peerContext(userId, bound.id), JSON.stringify(pe)) });
+      await rawWrite(userId, first.id, { peer: firstFormValue(previous, userId, pe) });
+      await tokensAtRest().rekeyTokensAtRest([previous]);
+      for (const id of [bound.id, first.id]) {
+        const raw = await rawRow(userId, id);
+        assert.ok(raw.peer.startsWith(sealedPrefix()), id);
+        assert.deepStrictEqual(JSON.parse(accesses.tokenProtection.openSecret(peerContext(userId, id), raw.peer)), pe, id);
+      }
+      // unprotect: one value bound to its row, one of the first form, both under the configured key
+      await rawWrite(userId, first.id, { peer: firstFormValue(accesses.tokenProtection, userId, pe) });
+      const un = await tokensAtRest().unprotectTokensAtRest();
+      assert.deepStrictEqual(un.peerEndpointsUnreadable.filter((r) => r.id === bound.id || r.id === first.id), []);
+      for (const item of [bound, first]) {
+        const raw = await rawRow(userId, item.id);
+        assert.strictEqual(raw.peer, null, item.id);
+        assert.deepStrictEqual(raw.clientData, cmcClientData(ep.counterparty, ep.backChannel), item.id);
+        if (integrityActive()) assert.strictEqual(raw.integrity, previousFormHash(item, raw.clientData), item.id + ': the integrity verifies on the earlier form');
+      }
+    } finally {
+      await tokensAtRest().protectTokensAtRest();
+      await call(accesses, 'removeOne', userId, { id: bound.id });
+      await call(accesses, 'removeOne', userId, { id: first.id });
     }
   });
 });

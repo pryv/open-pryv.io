@@ -207,8 +207,8 @@ async function tokensAtRestStatus (db?: PgDbLike): Promise<Record<string, unknow
     accessesInClear: await accesses.clearRowIds(MAX_CLEAR_ROWS_LISTED),
     accessIntegrity: await accesses.integrityStatus(),
     accessPeerEndpoints: await peerEndpointsColumnReady(d)
-      ? await accesses.peerEndpointsStatus()
-      : { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} },
+      ? await accesses.peerEndpointsStatus(MAX_CLEAR_ROWS_LISTED)
+      : { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {}, notOpening: 0, notOpeningAccesses: [] },
     sessions: await sessions.tokenStatus(),
     deletionNotices: await notices.sealStatus(),
     webhookSecrets: await webhooks.secretStatus()
@@ -253,6 +253,19 @@ async function unprotectTokensAtRest (db?: PgDbLike): Promise<{
     webhookSecrets: w.rows,
     webhookSecretsUnreadable: w.unreadable.slice(0, MAX_CLEAR_ROWS_LISTED)
   };
+}
+
+/**
+ * The one-time rebind of the peer endpoints sealed in the first form (bound
+ * to the account only) to their access row (the migration
+ * `20261130_120000`). Idempotent; a no-op on a database holding none.
+ */
+async function rebindPeerEndpointsAtRest (db?: PgDbLike): Promise<{ peerEndpoints: number; unreadable: Array<{ userId: string; id: string }> }> {
+  const d = dbOrDefault(db);
+  if (!await peerEndpointsColumnReady(d)) return { peerEndpoints: 0, unreadable: [] };
+  const { accesses } = stores(d, currentProtection());
+  const r = await accesses.rebindPeerEndpointsRows();
+  return { peerEndpoints: r.rows, unreadable: r.unreadable.slice(0, MAX_CLEAR_ROWS_LISTED) };
 }
 
 /** Re-key (core stopped) the rows protected under one of `previous`. */
@@ -300,5 +313,6 @@ export {
   protectTokensAtRest,
   tokensAtRestStatus,
   unprotectTokensAtRest,
-  rekeyTokensAtRest
+  rekeyTokensAtRest,
+  rebindPeerEndpointsAtRest
 };

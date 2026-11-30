@@ -1526,6 +1526,66 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       assert.ok(hasSecond,
         'a grant must point at ' + second.triggerStreamId + '; scopes seen: ' + JSON.stringify(scopes));
     });
+
+    it('[PCSB2] the sealed peer endpoints of one relationship copied onto the other (same peer, same endpoint): a chat on the target calls no peer', async function () {
+      const storageLayer = await require('storage').getStorageLayer();
+      const res = await coreRequest.get(bob.accessesPath).set('Authorization', bob.token);
+      const grantOf = (scope) => (res.body?.accesses || []).find((a) => a?.clientData?.cmc?.role === 'counterparty' &&
+        a.clientData.cmc.counterparty?.username === alice.username &&
+        (a.clientData.cmc.counterparty?.remoteChatStreamId ?? '').startsWith(scope + ':'));
+      const target = grantOf(first.triggerStreamId);
+      const source = grantOf(second.triggerStreamId);
+      assert.ok(target != null && source != null, 'premise: both grants found');
+      // premise: both name the same peer endpoint (the case the clientData check alone cannot see)
+      assert.strictEqual(target.clientData.cmc.counterparty.apiEndpoint, source.clientData.cmc.counterparty.apiEndpoint);
+      const sourceToken = new URL(await storedPeerEndpointOf(bob, source.id)).username;
+      assert.ok(sourceToken.length > 0, 'premise: the source holds a token-bearing endpoint');
+
+      // Raw copy of the stored (sealed) value, as a write to the database would.
+      let restore;
+      if (storageLayer.engine === 'postgresql') {
+        const db = require('storages').databasePG;
+        const before = (await db.query('SELECT peer_endpoints FROM accesses WHERE user_id = $1 AND id = $2', [bob.id, target.id])).rows[0].peer_endpoints;
+        await db.query('UPDATE accesses SET peer_endpoints = (SELECT peer_endpoints FROM accesses WHERE user_id = $1 AND id = $2) WHERE user_id = $1 AND id = $3',
+          [bob.id, source.id, target.id]);
+        restore = () => db.query('UPDATE accesses SET peer_endpoints = $1 WHERE user_id = $2 AND id = $3', [before, bob.id, target.id]);
+      } else {
+        const { UserBaseStorageDb } = require('storages/engines/sqlite/src/userBaseStorage/UserBaseStorageDb.ts');
+        const udb = await UserBaseStorageDb.forUser(bob.id);
+        const dataOf = (id) => JSON.parse(udb.db.prepare('SELECT data FROM accesses WHERE id = ?').get(id).data);
+        const before = dataOf(target.id);
+        udb.db.prepare('UPDATE accesses SET data = ? WHERE id = ?').run(JSON.stringify(Object.assign({}, before, { peerEndpointsEnc: dataOf(source.id).peerEndpointsEnc })), target.id);
+        restore = async () => udb.db.prepare('UPDATE accesses SET data = ? WHERE id = ?').run(JSON.stringify(before), target.id);
+      }
+      const shim = globalThis.fetch;
+      const called = [];
+      globalThis.fetch = (url, opts) => {
+        const h = opts?.headers;
+        const headers = h == null ? '' : (typeof h.entries === 'function' ? JSON.stringify([...h.entries()]) : JSON.stringify(h));
+        called.push(String(url?.url ?? url) + ' ' + headers);
+        return shim(url, opts);
+      };
+      try {
+        assert.strictEqual(await storedPeerEndpointOf(bob, target.id), undefined, 'the copied value does not open on the target');
+        const chat = await coreRequest.post(bob.eventsPath).set('Authorization', bob.token)
+          .send({ streamIds: [first.bobChatStreamId], type: 'message/chat-cmc', content: { content: 'pcsb2 ' + Date.now() } });
+        assert.strictEqual(chat.status, 201, JSON.stringify(chat.body));
+        let content;
+        const t0 = Date.now();
+        while (Date.now() - t0 < POLL_TIMEOUT_MS) {
+          const r = await coreRequest.get(bob.eventsPath + '/' + chat.body.event.id).set('Authorization', bob.token);
+          content = r.body?.event?.content;
+          if (content?.status === 'completed' || content?.status === 'failed') break;
+          await sleep(POLL_INTERVAL_MS);
+        }
+        assert.strictEqual(content?.status, 'failed', JSON.stringify(content));
+        assert.strictEqual(content.failure?.reason, 'cmc-chat-no-remote-apiendpoint', JSON.stringify(content));
+        assert.deepStrictEqual(called.filter((u) => u.includes(sourceToken)), [], 'no call with the copied endpoint');
+      } finally {
+        globalThis.fetch = shim;
+        await restore();
+      }
+    });
   });
 
   // Withdraw-then-re-consent through a still-open shareable link.

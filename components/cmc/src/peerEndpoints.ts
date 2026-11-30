@@ -21,7 +21,7 @@
 
 import { getLogger } from '@pryv/boiler';
 import type { CmcAccessLike } from './_types.ts';
-import { hasUrlUserinfo, withoutUserinfo, normalizedPeerEndpoints } from 'storages/interfaces/_shared/peerEndpoints.ts';
+import { hasUrlUserinfo, normalizedPeerEndpoints, peerEndpointNamedBy, withoutUserinfo } from 'storages/interfaces/_shared/peerEndpoints.ts';
 import type { PeerEndpoints, PeerEndpointKind } from 'storages/interfaces/_shared/peerEndpoints.ts';
 
 /** Accesses whose mismatching stored endpoint was logged by this process (once each, bounded). */
@@ -39,10 +39,11 @@ function logMismatchOnce (accessId: unknown, kind: PeerEndpointKind): void {
 
 /**
  * The token-bearing endpoint of `kind`, undefined when the access has none
- * (channel not established, or a stored value that did not open). A stored
- * value is used only when, without its token, it is the endpoint
- * `clientData.cmc` names (which the access integrity covers): a sealed value
- * copied from another relationship of the account is not used (logged, ids
+ * (channel not established, or a stored value that did not open). The
+ * storage seals the value bound to the access row, so a value copied from
+ * another access does not open; as a second line, a stored value is used
+ * only when, without its token, it is the endpoint `clientData.cmc` names
+ * (which the access integrity covers), else it is not used (logged, ids
  * only). An access not converted yet still holds it in `clientData`: read
  * from there then.
  */
@@ -52,7 +53,7 @@ function peerEndpointOf (access: (Pick<CmcAccessLike, 'peerEndpoints' | 'clientD
   const named = kind === 'counterparty' ? cmc?.counterparty?.apiEndpoint : cmc?.backChannelApiEndpoint;
   const stored = access.peerEndpoints?.[kind];
   if (typeof stored === 'string' && stored.length > 0) {
-    if (typeof named === 'string' && withoutUserinfo(named) === withoutUserinfo(stored)) return stored;
+    if (peerEndpointNamedBy(access.clientData, kind, stored)) return stored;
     logMismatchOnce(access.id, kind);
     return undefined;
   }
