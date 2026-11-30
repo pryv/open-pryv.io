@@ -295,7 +295,22 @@ describe('[PCCD] access peer endpoints at rest', function () {
     }
   });
 
-  it('[PCCD14] a row still holding its peer endpoints in clientData when no token waits (an interrupted pass, a lost compare-and-set) is moved by the next start pass; status counts only real ones', async () => {
+  it('[PCPB1] PostgreSQL: the start probe reads idx_access_peer_clear, built from the probe\'s own predicate', async function () {
+    if (engine !== 'postgresql') this.skip();
+    const { CLEAR_PEER_ENDPOINTS_WHERE } = require('storages/engines/postgresql/src/user/AccessesPG.ts');
+    const def = await storages.databasePG.query('SELECT indexdef FROM pg_indexes WHERE indexname = \'idx_access_peer_clear\'');
+    assert.strictEqual(def.rows.length, 1, 'the index exists after the migrations');
+    const plan = await storages.databasePG.withTransaction(async (client) => {
+      // A tiny test table may be read whole anyway: the point is that the index serves the probe's predicate.
+      await client.query('SET LOCAL enable_seqscan = off');
+      const res = await client.query('EXPLAIN SELECT user_id, id, client_data FROM accesses WHERE ' + CLEAR_PEER_ENDPOINTS_WHERE +
+        ' ORDER BY user_id, id LIMIT 1000');
+      return res.rows.map((r) => r['QUERY PLAN']).join('\n');
+    });
+    assert.ok(plan.includes('idx_access_peer_clear'), plan);
+  });
+
+  it('[PCCD14] [PCPB2] a row still holding its peer endpoints in clientData when no token waits (an interrupted pass, a lost compare-and-set) is moved by the next start pass; status counts only real ones', async () => {
     const ep = endpoints();
     const a = await call(accesses, 'insertOne', userId, relationship(ep, { peerEndpoints: null, token: 'pccd14-' + cuid() }));
     const integrity = integrityActive() ? accesses.tokenProtection.sealAccessIntegrity(userId, previousFormHash(a, cmcClientData(ep.counterparty, ep.backChannel))) : undefined;

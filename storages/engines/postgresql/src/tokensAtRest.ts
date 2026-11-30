@@ -159,8 +159,8 @@ async function protectTokensAtRest (db?: PgDbLike, options: { deletedTokens?: bo
     result.deletedTokens = await (await accessesWithIntegrity(d, tp)).dropTokensOfDeletedRows();
   }
   // Every pass probes for rows still to move (a pass interrupted before, a row
-  // whose compare-and-set lost a race): one scan of `accesses` finding nothing
-  // in steady state.
+  // whose compare-and-set lost a race): one read of `idx_access_peer_clear`,
+  // empty in steady state.
   if (await peerEndpointsColumnReady(d) &&
       (options.peerEndpoints === true || result.accesses > 0 || await accesses.hasClearPeerEndpointRows())) {
     result.peerEndpoints = (await (await accessesWithIntegrity(d, tp)).movePeerEndpointsOutRows()).rows;

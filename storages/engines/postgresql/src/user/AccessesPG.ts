@@ -113,7 +113,10 @@ function logUnreadableIntegrityOnce (userId: unknown, accessId: unknown, reason:
 /**
  * The rows whose `clientData.cmc` still holds a token-bearing peer endpoint
  * (written before the endpoints moved to `peer_endpoints`). A superset: the
- * pass decides per row. No index: only the conversion reads it.
+ * pass decides per row. Must stay the literal predicate of
+ * `idx_access_peer_clear` (no bind parameter; its migration builds the index
+ * from this constant), so the probe of every start pass reads that index,
+ * empty in steady state, instead of the whole table.
  */
 const CLEAR_PEER_ENDPOINTS_WHERE = '(client_data #>> \'{cmc,counterparty,apiEndpoint}\' LIKE \'%@%\'' +
   ' OR client_data #>> \'{cmc,backChannelApiEndpoint}\' LIKE \'%@%\')';
@@ -1081,7 +1084,7 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   /**
    * The number of rows still holding a token-bearing peer endpoint in
    * `clientData` (the SQL predicate is a superset: each candidate is checked),
-   * stopping at `limit`. A table scan (no index): nothing matches in steady state.
+   * stopping at `limit`. Reads `idx_access_peer_clear`, empty in steady state.
    */
   async countClearPeerEndpointRows (limit: number = Infinity): Promise<number> {
     let n = 0;
@@ -1420,4 +1423,4 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   }
 }
 
-export { AccessesPG };
+export { AccessesPG, CLEAR_PEER_ENDPOINTS_WHERE };
