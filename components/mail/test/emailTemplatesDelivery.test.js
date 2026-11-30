@@ -17,7 +17,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 require('test-helpers/src/api-server-tests-config.ts');
 
-const { createEmailTemplatesDelivery } = require('../src/emailTemplatesDelivery.ts');
+const { createEmailTemplatesDelivery, plainTextSubject } = require('../src/emailTemplatesDelivery.ts');
 
 const STUB_TEMPLATES = [
   { type: 'welcome-email', lang: 'en', part: 'subject', pug: '| Welcome' },
@@ -214,6 +214,56 @@ describe('[MAILADAPT] emailTemplatesDelivery', () => {
     await Promise.all([delivery.refresh(), delivery.refresh()]);
     const info = await delivery.send({ message: { to: 'madp9@example.com' }, template: 't/en', locals: {} });
     assert.strictEqual(JSON.parse(info.message).subject, 'Version 2');
+  });
+
+  describe('[MADPS] the subject is plain text', () => {
+    const subjectRows = [
+      { type: 's', lang: 'en', part: 'subject', pug: '| Your app #{NAME} is approved' },
+      { type: 's', lang: 'en', part: 'html', pug: 'p Hello #{NAME}' }
+    ];
+    async function rendered (NAME) {
+      const info = await delivery.send({ message: { to: 'madps@example.com' }, template: 's/en', locals: { NAME } });
+      return JSON.parse(info.message);
+    }
+
+    beforeEach(async () => {
+      delivery = await createEmailTemplatesDelivery({ getAllMailTemplates: async () => subjectRows, smtp: SMTP, from: FROM });
+    });
+
+    it('[MADP10] interpolated text reads as given in the subject, still escaped in the HTML body', async () => {
+      const cases = {
+        'Tom & Co': 'Your app Tom & Co is approved',
+        '<b>x</b>': 'Your app <b>x</b> is approved',
+        'it\'s "q"': 'Your app it\'s "q" is approved',
+        'café ü': 'Your app café ü is approved',
+        '&amp; literal': 'Your app &amp; literal is approved'
+      };
+      for (const [name, subject] of Object.entries(cases)) {
+        const m = await rendered(name);
+        assert.strictEqual(m.subject, subject);
+      }
+      const m = await rendered('Tom & <Co>');
+      assert.ok(m.html.includes('Tom &amp; &lt;Co&gt;'), m.html);
+    });
+
+    it('[MADP11] a line break in an interpolated value never reaches the subject header', async () => {
+      for (const name of ['a\r\nBcc: evil@example.com', 'a\nb', 'a\rb', 'a\u2028b', 'a\tb']) {
+        const m = await rendered(name);
+        assert.ok(!/[\r\n\u2028\u2029\t]/.test(m.subject), JSON.stringify(m.subject));
+        assert.ok(m.subject.startsWith('Your app a '), JSON.stringify(m.subject));
+      }
+    });
+  });
+
+  it('[MADP12] plainTextSubject: entities decoded once, control characters as one space', () => {
+    assert.strictEqual(plainTextSubject('Tom &amp; Co'), 'Tom & Co');
+    assert.strictEqual(plainTextSubject('&lt;&gt;&quot;&apos;&#39;&#x27;'), '<>"\'\'\'');
+    assert.strictEqual(plainTextSubject('&amp;amp;'), '&amp;');
+    assert.strictEqual(plainTextSubject('caf&#233; &#x1F600;'), 'café \u{1F600}');
+    assert.strictEqual(plainTextSubject('a&#13;&#10;Bcc: x'), 'a Bcc: x');
+    assert.strictEqual(plainTextSubject('a\r\n\r\nb'), 'a b');
+    assert.strictEqual(plainTextSubject('&unknown; &#xD800; &#99999999;'), '&unknown; &#xD800; &#99999999;');
+    assert.strictEqual(plainTextSubject('  Welcome  '), 'Welcome');
   });
 
   it('[MADP5] rejects missing getAllMailTemplates / smtp arguments', async () => {

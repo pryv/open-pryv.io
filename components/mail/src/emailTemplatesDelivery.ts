@@ -11,11 +11,53 @@ const require = createRequire(import.meta.url);
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const EmailTemplates = require('email-templates');
+type RenderedMessage = { subject?: unknown } & Record<string, unknown>;
+interface EmailTemplatesInstance {
+  send (...args: unknown[]): Promise<unknown>;
+  templateExists (...args: unknown[]): boolean | Promise<boolean>;
+  renderAll (...args: unknown[]): Promise<RenderedMessage>;
+}
+const EmailTemplates: new (config: Record<string, unknown>) => EmailTemplatesInstance = require('email-templates');
 const { validateMailTemplate, describe } = require('./templateValidator.ts');
 
 const { getLogger } = require('@pryv/boiler');
 const logger = getLogger('mail-delivery');
+
+const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: '\u00a0' };
+const ENTITY_RE = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));/g;
+// Line breaks and the other control characters: none may reach a header.
+const SUBJECT_BREAKS_RE = /[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g; // eslint-disable-line no-control-regex
+
+function codePointText (codePoint: number, entity: string): string {
+  if (codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return entity;
+  return String.fromCodePoint(codePoint);
+}
+
+/**
+ * The subject as plain text. Pug renders `subject.pug` as HTML, so the text
+ * it interpolates comes out escaped (`Tom &amp; Co`), but a subject is a
+ * header, never read as HTML: the entities are decoded once (a literal
+ * `&amp;` in the text stays `&amp;`). Then every line break or other control
+ * character becomes one space, so a decoded `&#10;` or an interpolated value
+ * cannot start another header.
+ */
+function plainTextSubject (rendered: string): string {
+  const decoded = rendered.replace(ENTITY_RE, (entity: string, dec?: string, hex?: string, name?: string) => {
+    if (dec != null) return codePointText(Number.parseInt(dec, 10), entity);
+    if (hex != null) return codePointText(Number.parseInt(hex, 16), entity);
+    return NAMED_ENTITIES[name as string] ?? entity;
+  });
+  return decoded.replace(SUBJECT_BREAKS_RE, ' ').trim();
+}
+
+/** `email-templates` whose rendered subject is plain text (see `plainTextSubject`). */
+class PlainSubjectEmailTemplates extends EmailTemplates {
+  async renderAll (...args: unknown[]): Promise<RenderedMessage> {
+    const message = await super.renderAll(...args);
+    if (typeof message?.subject === 'string') message.subject = plainTextSubject(message.subject);
+    return message;
+  }
+}
 
 /**
  * Adapter that makes the `email-templates` npm module (on-disk Pug renderer)
@@ -71,7 +113,7 @@ async function createEmailTemplatesDelivery (opts: DeliveryOpts): Promise<Delive
     logger.info(`materialising templates under ${dir}`);
     try {
       await materialiseTemplates(dir, getAllMailTemplates);
-      const renderer = new EmailTemplates({
+      const renderer = new PlainSubjectEmailTemplates({
         message: { from: formatFrom(from) },
         // No compiled-template cache: every refresh brings new file names, so
         // a cache would only grow. Compiling per send is cheap at mail volume.
@@ -165,4 +207,4 @@ function formatFrom (from: MailFrom | undefined): string | undefined {
   return from.address;
 }
 
-export { createEmailTemplatesDelivery };
+export { createEmailTemplatesDelivery, plainTextSubject };
