@@ -80,6 +80,18 @@ export default async function produceDelegationsApiMethods (api: { register (...
   const config = await ready();
   const logger = getLogger('methods:delegations');
 
+  // The credentials the delegation records keep (the peer endpoints of the
+  // teardown notice and of the control access, the invite capability) are
+  // sealed under the core's token protection; set once per process, also when
+  // the methods are off (the records of a core that ran them stay readable).
+  {
+    const tokenProtection = require('business/src/accesses/tokenProtection.ts').resolveTokenProtection(config);
+    delegation.configureRecordSeal({
+      seal: (context: string, value: string) => tokenProtection.sealSecret(context, value),
+      open: (context: string, stored: string) => tokenProtection.openSecret(context, stored),
+    });
+  }
+
   const delegationActive = config.get('delegation:active') !== false;
   if (!delegationActive) {
     logger.info('delegation:active is false — delegations.* methods are not registered');

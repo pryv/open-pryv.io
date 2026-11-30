@@ -8,6 +8,8 @@
 const { createConfig } = require('../../.mocharc.js');
 
 module.exports = createConfig({
+  // The seal of the records' credentials, as a core sets it at start.
+  require: 'test/_seal.js',
   timeout: 30000,
   slow: 100
 });
