@@ -39,7 +39,7 @@ const __ex_get = {
   }, { additionalProperties: false }),
   result: object({
     streams: array({ $ref: '#/definitions/stream' }),
-    eventDeletions: array(itemDeletion)
+    streamDeletions: array(itemDeletion)
   }, {
     definitions: {
       stream: stream(Action.READ, false, '#/definitions/stream')
