@@ -28,7 +28,16 @@ import { sendmail, isLoggedMailFailure } from './mailing.ts';
  *
  * Both carry the act, the resulting status or level and the reviewer's reason
  * (addressed to the developer), never who reviewed. Best effort: a failure is
- * logged and never undoes the decision.
+ * logged and never undoes the decision. The caller records the decision
+ * first; the mail is waited for at most NOTICE_MAIL_WAIT_MS (past it the
+ * answer says `mail: false` and the send goes on, logged).
+ *
+ * A decision event is a notice, not the record: anyone holding the stream
+ * (the team) may write events of that type there. A genuine one has
+ * `createdBy` and `modifiedBy` both `system` (no access writes that value);
+ * the authoritative state is the client row (`oauthApps.get`) and the
+ * account's audit trail. A stream is created only under an existing parent:
+ * an account without `:_cmc:apps` gets no event (logged).
  */
 
 const logger = getLogger('methods:oauthReviewNotice');
@@ -38,6 +47,8 @@ export const PUBLISHER_DECISION_EVENT_TYPE = 'oauth-publisher/decision';
 /** The stream of the developer space in an account (the parent of its app streams). */
 export const DEVELOPER_SPACE_STREAM_ID = ':_cmc:apps:' + PORTAL_APP_ID;
 const TEMPLATE = 'oauth-review-decision';
+/** How long a decision's answer waits for its mail (the send goes on past it). */
+export const NOTICE_MAIL_WAIT_MS = 3000;
 
 /** What a decision notice says. */
 export type ReviewNotice = {
@@ -51,6 +62,8 @@ export type ReviewNotice = {
   /** A client's level after the act. */
   level?: string;
   reason: string | null;
+  /** A rejected submission whose content was already applied (it stays live). */
+  applied?: boolean;
 };
 
 /** What was left in the account. */
@@ -59,14 +72,34 @@ export type NoticeOutcome = { event: boolean; mail: boolean };
 type SendFn = typeof sendmail;
 type EmailSettings = Parameters<typeof sendmail>[0] & { oauthReviewDecisionTemplate?: string };
 
-/** The account's username when it is an account of this core, else null (its home core is another one). */
+/**
+ * The account's username when it is an account of this core, else null (its
+ * home core is another one). A lookup error goes through (never read as
+ * "not on this core").
+ */
 export async function localUsernameOf (userId: string | undefined | null): Promise<string | null> {
   if (typeof userId !== 'string' || userId.length === 0) return null;
+  return (await (await getUsersRepository()).getUsernameForUserId(userId)) ?? null;
+}
+
+/**
+ * The stream `id` of the account, created under `parentId` when absent;
+ * false (nothing created) when the parent is absent. Another stream of the
+ * same name under that parent is not taken for it (the create is refused).
+ */
+export async function ensureDeveloperStream (userId: string, id: string, parentId: string, name: string, createdBy: string, now: number = Date.now()): Promise<boolean> {
+  const mall = await getMall();
+  if (await mall.streams.getOneWithNoChildren(userId, id) != null) return true;
+  if (await mall.streams.getOneWithNoChildren(userId, parentId) == null) return false;
+  const seconds = now / 1000;
   try {
-    return (await (await getUsersRepository()).getUsernameForUserId(userId)) ?? null;
-  } catch {
-    return null;
+    await mall.streams.create(userId, { id, name, parentId, created: seconds, createdBy, modified: seconds, modifiedBy: createdBy });
+  } catch (err) {
+    if ((err as { id?: string } | null)?.id !== ErrorIds.ItemAlreadyExists) throw err;
+    // Created meanwhile (then it is there), or a sibling holds the name (then it is not).
+    if (await mall.streams.getOneWithNoChildren(userId, id) == null) throw err;
   }
+  return true;
 }
 
 /** The words of the decision, as the mail says it. */
@@ -84,24 +117,40 @@ export function decisionWords (notice: ReviewNotice): string {
   } as Record<string, string>)[notice.act] ?? notice.act;
 }
 
-async function createStreamIfAbsent (userId: string, id: string, parentId: string, name: string): Promise<void> {
-  const mall = await getMall();
-  const seconds = Date.now() / 1000;
-  try {
-    await mall.streams.create(userId, { id, name, parentId, created: seconds, createdBy: 'system', modified: seconds, modifiedBy: 'system' });
-  } catch (err) {
-    if ((err as { id?: string } | null)?.id !== ErrorIds.ItemAlreadyExists) throw err;
-  }
+/** The decision event in the account (its streams created when absent). */
+const ACT_FLAGS: Record<string, string> = {
+  approve: 'ACT_APPROVE',
+  approveSubmission: 'ACT_APPROVE_SUBMISSION',
+  rejectSubmission: 'ACT_REJECT_SUBMISSION',
+  unvalidate: 'ACT_UNVALIDATE',
+  suspend: 'ACT_SUSPEND',
+  resume: 'ACT_RESUME'
+};
+const STATUS_FLAGS: Record<string, string> = {
+  validated: 'STATUS_VALIDATED',
+  suspended: 'STATUS_SUSPENDED',
+  pending: 'STATUS_PENDING',
+  none: 'STATUS_NONE'
+};
+
+/** One flag per act and per publisher status, `'true'` for the notice's own ('' for the others). */
+export function decisionFlags (notice: ReviewNotice): Record<string, string> {
+  const flags: Record<string, string> = {};
+  for (const [act, name] of Object.entries(ACT_FLAGS)) flags[name] = notice.subject === 'app' && notice.act === act ? 'true' : '';
+  for (const [status, name] of Object.entries(STATUS_FLAGS)) flags[name] = notice.subject === 'publisher' && notice.status === status ? 'true' : '';
+  return flags;
 }
 
-/** The decision event in the account (its streams created when absent). */
 async function writeNoticeEvent (userId: string, notice: ReviewNotice, now: number): Promise<boolean> {
   try {
-    await createStreamIfAbsent(userId, DEVELOPER_SPACE_STREAM_ID, ':_cmc:apps', 'Developer space');
+    if (!await ensureDeveloperStream(userId, DEVELOPER_SPACE_STREAM_ID, ':_cmc:apps', 'Developer space', 'system', now)) {
+      logger.warn('review decision taken, but the developer\'s account has no :_cmc:apps stream: no notice event written');
+      return false;
+    }
     let streamId = DEVELOPER_SPACE_STREAM_ID;
     if (notice.subject === 'app' && typeof notice.clientId === 'string') {
       streamId = appStreamId(notice.clientId);
-      await createStreamIfAbsent(userId, streamId, DEVELOPER_SPACE_STREAM_ID, notice.clientId);
+      await ensureDeveloperStream(userId, streamId, DEVELOPER_SPACE_STREAM_ID, notice.clientId, 'system', now);
     }
     const seconds = now / 1000;
     const mall = await getMall();
@@ -116,6 +165,7 @@ async function writeNoticeEvent (userId: string, notice: ReviewNotice, now: numb
         status: notice.status,
         ...(notice.level != null ? { level: notice.level } : {}),
         ...(notice.reason != null ? { reason: notice.reason } : {}),
+        ...(notice.applied === true ? { applied: true } : {}),
         at: now
       },
       created: seconds,
@@ -151,7 +201,11 @@ export async function mailNotice (config: ConfigLike, user: { id: string; userna
       STATUS: notice.status,
       LEVEL: notice.level ?? '',
       DECISION: decisionWords(notice),
-      REASON: notice.reason ?? ''
+      REASON: notice.reason ?? '',
+      APPLIED: flag(notice.applied === true),
+      // The template words the decision itself, in its language, on these
+      // flags (a template may only test a value, not compare it).
+      ...decisionFlags(notice)
     };
     const lang = account.language || emailSettings.defaultLang || 'en';
     const send = deps.send ?? sendmail;
@@ -172,14 +226,33 @@ export async function mailNotice (config: ConfigLike, user: { id: string; userna
 
 /**
  * The notice of a decision in the account `userId`, when it is an account of
- * this core (else nothing: `{ event: false, mail: false }`).
+ * this core (else nothing: `{ event: false, mail: false }`). The mail is
+ * waited for at most `mailWaitMs`: past it, `mail: false` is answered and the
+ * send goes on in the background (its failure logged by the send itself).
  */
 export async function noticeDecision (config: ConfigLike, userId: string | undefined | null, notice: ReviewNotice,
-  deps: { send?: SendFn; now?: number } = {}): Promise<NoticeOutcome> {
-  const username = await localUsernameOf(userId);
+  deps: { send?: SendFn; now?: number; mailWaitMs?: number } = {}): Promise<NoticeOutcome> {
+  let username: string | null;
+  try {
+    username = await localUsernameOf(userId);
+  } catch (err) {
+    logger.warn('review decision taken, but its account could not be looked up: no notice', { error: String((err as Error)?.message ?? err) });
+    return { event: false, mail: false };
+  }
   if (username == null) return { event: false, mail: false };
   const now = deps.now ?? Date.now();
   const event = await writeNoticeEvent(userId as string, notice, now);
-  const mail = await mailNotice(config, { id: userId as string, username }, notice, deps);
-  return { event, mail };
+  const sending = mailNotice(config, { id: userId as string, username }, notice, deps);
+  let timer: NodeJS.Timeout | undefined;
+  const waited = await Promise.race([
+    sending,
+    new Promise<'late'>((resolve) => { timer = setTimeout(() => resolve('late'), deps.mailWaitMs ?? NOTICE_MAIL_WAIT_MS); })
+  ]);
+  clearTimeout(timer);
+  if (waited === 'late') {
+    logger.info('review decision mail still being sent after ' + (deps.mailWaitMs ?? NOTICE_MAIL_WAIT_MS) + ' ms: answered as not sent, the send goes on');
+    sending.then((sent) => logger.info('review decision mail sent late: ' + (sent ? 'delivered to the transport' : 'not sent')), () => {});
+    return { event, mail: false };
+  }
+  return { event, mail: waited };
 }

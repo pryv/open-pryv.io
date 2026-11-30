@@ -602,8 +602,17 @@ services:
     # SERVICE_NAME, PUBLISHER ('true' for a publisher decision, '' for an
     # application), APP_NAME, CLIENT_ID, ACT (approve, approveSubmission,
     # rejectSubmission, unvalidate, suspend, resume; decide for a publisher),
-    # STATUS, LEVEL, DECISION (the decision in English words) and REASON (as
-    # given by the reviewer); never who reviewed.
+    # STATUS, LEVEL, DECISION (the decision in English words), REASON (as
+    # given by the reviewer), APPLIED ('true' when a rejected submission's
+    # content was already in use: it stays live), and one flag per act and
+    # per publisher status, 'true' for the decision's own, '' otherwise
+    # (ACT_APPROVE, ACT_APPROVE_SUBMISSION, ACT_REJECT_SUBMISSION,
+    # ACT_UNVALIDATE, ACT_SUSPEND, ACT_RESUME; STATUS_VALIDATED,
+    # STATUS_SUSPENDED, STATUS_PENDING, STATUS_NONE), so a template words the
+    # decision in its own language; never who reviewed. With
+    # `method: mandrill` these are merge variables of your own template:
+    # APP_NAME and REASON are free text, let the template escape them
+    # (handlebars `{{ }}`, never triple braces).
     oauthReviewDecisionTemplate: oauth-review-decision
     defaultLang: en
     # --- in-process mode only ---

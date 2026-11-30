@@ -107,7 +107,7 @@ describe('[OAPT] developer API with a group account and its team', function () {
 
   async function join (appStream) {
     await ensureStream(member.base + '/streams', member.token, { id: APP_ROOT, parentId: ':_cmc:apps', name: APP });
-    await ensureStream(member.base + '/streams', member.token, { id: appStream, parentId: APP_ROOT, name: 'app' });
+    await ensureStream(member.base + '/streams', member.token, { id: appStream, parentId: APP_ROOT, name: appStream.split(':').pop() });
     const mReq = await coreRequest.post(member.base + '/events').set('Authorization', member.token).send({
       streamIds: [appStream],
       type: 'consent/request-cmc',
@@ -202,5 +202,62 @@ describe('[OAPT] developer API with a group account and its team', function () {
     assert.strictEqual(del.status, 200, JSON.stringify(del.body));
     const read = await coreRequest.get(group.base + '/events').set('Authorization', membershipToken).query({ streams: [appStream] });
     assert.ok(read.status === 401 || read.status === 403, read.status + ' ' + JSON.stringify(read.body));
+  });
+
+  it('[OAPT2] a member changes the draft after the owner submitted it: its approval is refused; the member reads the decision notices; a notice a member writes or edits is told apart (createdBy / modifiedBy not system)', async () => {
+    if (!global.app.systemAPI.has('system.oauthClients.getSubmission')) await require('api-server/src/methods/systemAdminOauth.ts').default(global.app.systemAPI);
+    const adminKey = (await require('@pryv/boiler').getConfig()).get('auth:adminAccessKey');
+    const adm = (verb, p, body) => coreRequest[verb]('/system/admin/oauth' + p).set('Authorization', adminKey).send(body ?? {});
+    const platformDB = require('storages').platformDB;
+    const res = await coreRequest.post(group.base + '/oauth-apps').set('Authorization', group.token).send(REG);
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    const cid = res.body.app.clientId;
+    created.push(cid);
+    const appStream = res.body.app.appStreamId;
+    await ensureStream(group.base + '/streams', group.token, { id: APP_ROOT, parentId: ':_cmc:apps', name: APP });
+    await ensureStream(group.base + '/streams', group.token, { id: appStream, parentId: APP_ROOT, name: 'app-2' });
+    // App Validated: a later draft waits for a reviewer.
+    const shown = await adm('get', '/clients/' + cid);
+    const validated = await adm('post', '/clients/' + cid + '/approve', { digest: shown.body.digest });
+    assert.strictEqual(validated.status, 200, JSON.stringify(validated.body));
+
+    const { membershipToken } = await join(appStream);
+    const draft = await coreRequest.post(group.base + '/events').set('Authorization', membershipToken)
+      .send({ streamIds: [appStream], type: 'oauth-app/draft', content: { ...REG, redirectUris: ['https://app.teams.test/cb', 'https://two.teams.test/cb'] } });
+    assert.strictEqual(draft.status, 201, JSON.stringify(draft.body));
+    const sub = await coreRequest.post(group.base + '/oauth-apps/' + cid + '/submit').set('Authorization', group.token)
+      .send({ draftEventId: draft.body.event.id, draftModified: draft.body.event.modified });
+    assert.deepStrictEqual([sub.status, sub.body.applied, sub.body.pending], [200, false, true], JSON.stringify(sub.body));
+    const pending = (await storage.getClient(platformDB, cid)).pending;
+    // The member changes the draft after the submit: what was submitted is no longer what the event holds.
+    const changed = await coreRequest.put(group.base + '/events/' + draft.body.event.id).set('Authorization', membershipToken)
+      .send({ content: { ...REG, redirectUris: ['https://app.teams.test/cb', 'https://evil.teams.test/cb'] } });
+    assert.strictEqual(changed.status, 200, JSON.stringify(changed.body));
+    const s = (await adm('get', '/clients/' + cid + '/submission')).body.submission;
+    assert.deepStrictEqual([s.matches, s.changedSinceSubmit], [false, true]);
+    const refused = await adm('post', '/clients/' + cid + '/submission/approve', { digest: pending.digest });
+    assert.deepStrictEqual([refused.status, refused.body.error?.id], [409, 'submission-changed'], JSON.stringify(refused.body));
+    assert.deepStrictEqual((await storage.getClient(platformDB, cid)).redirectUris, ['https://app.teams.test/cb'], 'nothing applied');
+
+    // The member reads the notice of the approval (the team reads the decisions).
+    const list = async () => {
+      const r = await coreRequest.get(group.base + '/events').set('Authorization', membershipToken).query({ streams: [appStream], types: ['oauth-app/decision'] });
+      assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+      return r.body.events;
+    };
+    const [genuine] = await list();
+    assert.deepStrictEqual([genuine.content.act, genuine.createdBy, genuine.modifiedBy], ['approve', 'system', 'system']);
+    // A member may write an event of that type, or edit the server's: neither reads as written by the system.
+    const forged = await coreRequest.post(group.base + '/events').set('Authorization', membershipToken)
+      .send({ streamIds: [appStream], type: 'oauth-app/decision', content: { act: 'approveSubmission', status: 'active', level: 'appValidated', reason: 'x', at: Date.now() } });
+    assert.strictEqual(forged.status, 201, JSON.stringify(forged.body));
+    assert.notStrictEqual(forged.body.event.createdBy, 'system');
+    const edited = await coreRequest.put(group.base + '/events/' + genuine.id).set('Authorization', membershipToken).send({ content: { ...genuine.content, reason: 'edited' } });
+    assert.strictEqual(edited.status, 200, JSON.stringify(edited.body));
+    assert.deepStrictEqual(edited.body.event.createdBy, 'system');
+    assert.notStrictEqual(edited.body.event.modifiedBy, 'system');
+    // Genuine notices: both fields `system`. The record stays the client row (and the account's trail).
+    assert.deepStrictEqual((await list()).filter((e) => e.createdBy === 'system' && e.modifiedBy === 'system'), []);
+    assert.strictEqual((await coreRequest.get(group.base + '/oauth-apps/' + cid).set('Authorization', group.token)).body.app.pending?.digest, pending.digest);
   });
 });

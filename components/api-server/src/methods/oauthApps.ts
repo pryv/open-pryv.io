@@ -32,7 +32,7 @@
 
 import type { MethodNext as Next, ResultBag } from './_types.ts';
 import type { MethodContext as BaseMethodContext } from 'business/src/MethodContext.ts';
-import { factory as errors, APIError, ErrorIds } from 'errors';
+import { factory as errors, APIError } from 'errors';
 import { ConcurrentUpdateError } from 'business/src/admin/store.ts';
 import { ready, getLogger } from '@pryv/boiler';
 import * as storages from 'storages';
@@ -51,6 +51,7 @@ import { getUsersRepository } from 'business/src/users/index.ts';
 import { setDeletionTeardownStep } from 'business/src/auth/deletionTeardown.ts';
 import { createId } from '@paralleldrive/cuid2';
 import { purgeClientGrants } from './helpers/oauthGrantPurge.ts';
+import { ensureDeveloperStream } from './helpers/oauthReviewNotice.ts';
 
 type Api = { register: (...args: unknown[]) => void };
 type MethodContext = BaseMethodContext & {
@@ -152,20 +153,10 @@ export default async function (api: Api): Promise<void> {
       const userId = context.user.id as string;
       const accessId = context.access?.id ?? 'system';
       const seconds = agreement.acceptedAt / 1000;
-      try {
-        await mall.streams.create(userId, {
-          id: PUBLISHER_STREAM_ID,
-          name: 'Developer space',
-          parentId: ':_cmc:apps',
-          created: seconds,
-          createdBy: accessId,
-          modified: seconds,
-          modifiedBy: accessId,
-        });
-      } catch (err) {
-        // Already there is the usual case; anything else (no `:_cmc:apps`
-        // parent, ...) stops the record, logged below.
-        if ((err as { id?: string } | null)?.id !== ErrorIds.ItemAlreadyExists) throw err;
+      // Created under an existing `:_cmc:apps` only (a stream is never left
+      // without its parent); without it, the record is not written, logged.
+      if (!await ensureDeveloperStream(userId, PUBLISHER_STREAM_ID, ':_cmc:apps', 'Developer space', accessId, agreement.acceptedAt)) {
+        throw new Error('the account has no :_cmc:apps stream');
       }
       const terms = developerTerms(config);
       await mall.events.create(userId, {

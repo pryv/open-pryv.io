@@ -35,11 +35,14 @@ export const all: readonly string[] = Object.freeze([
 export const notAudited: readonly string[] = Object.freeze([
   'system.oauthClients.list',
   'system.oauthClients.get',
-  'system.oauthClients.getSubmission',
   'system.publishers.list',
   'system.publishers.get'
 ]);
+// `getSubmission` reads the owner's account (its draft event): recorded, as
+// administrators' reads of account data are (the other reads here read
+// platform rows).
 export const withoutUser: readonly string[] = Object.freeze([
+  'system.oauthClients.getSubmission',
   'system.oauthClients.approve',
   'system.oauthClients.unvalidate',
   'system.oauthClients.suspend',

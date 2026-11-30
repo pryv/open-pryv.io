@@ -1895,6 +1895,45 @@ describe('[RG2C] Two-core integration tests', function () {
       assert.strictEqual(notes.status, 200, JSON.stringify(notes.body));
       assert.deepStrictEqual(notes.body.events.map((e) => e.content.act).sort(), ['approve', 'approveSubmission'], 'nothing from the decision on Core B');
     });
+
+    it('[2C82] administrator sessions on Core B: out of reach answers 404 before the home-core rule, in reach 421; the same session reads it on Core A', async () => {
+      const roles = require('business/src/admin/roles.ts');
+      const sessions = require('business/src/admin/sessions.ts');
+      const setup = require('business/src/admin/setupState.ts');
+      const { KEYS } = require('business/src/admin/store.ts');
+      const setupBefore = await platformDB.getPlatformKv(KEYS.setupState);
+      if ((await setup.readSetupState(platformDB))?.state === 'pending') await setup.recordLegacyReady(platformDB, { coreId: CORE_A_ID, now: Date.now() });
+      const ids = { platform: 'trvp' + Date.now().toString(36), region: 'trvr' + Date.now().toString(36) };
+      try {
+        const now = Date.now();
+        await roles.grantRole(platformDB, ids.platform, { role: 'app-reviewer', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+        await roles.grantRole(platformDB, ids.region, { role: 'app-reviewer', scope: 'region:trv-elsewhere', grantedBy: 'test', via: 'grant', now });
+        const tokenOf = async (userId) => 'AdminSession ' + (await sessions.createAdminSession(platformDB, { userId, homeCore: CORE_A_ID, mfaAt: now, now: now + 1, ttlMs: 10 * 60 * 1000 })).token;
+        const asPlatform = await tokenOf(ids.platform);
+        const asRegion = await tokenOf(ids.region);
+        const pending = await submitDraft({ ...REG, name: 'Two-core dev app 3' });
+        const call = (port, auth, method, p, body) => httpRequest(port, method, '/system/admin/oauth/clients/' + clientId + p, body, { Authorization: auth });
+        // A reviewer whose grants do not reach the client (no region listed: scope platform only): 404, the home core never said.
+        for (const [method, p, body] of [['GET', '/submission', null], ['POST', '/submission/approve', { digest: pending.digest }]]) {
+          const r = await call(CORE_B_PORT, asRegion, method, p, body);
+          assert.strictEqual(r.status, 404, method + ' ' + p + ' ' + JSON.stringify(r.body));
+          assert.notStrictEqual(r.body?.error?.id, 'not-home-core');
+        }
+        // In reach, on Core B: 421; on Core A, the same session reads it.
+        const onB = await call(CORE_B_PORT, asPlatform, 'GET', '/submission');
+        assert.deepStrictEqual([onB.status, onB.body.error?.id], [421, 'not-home-core'], JSON.stringify(onB.body));
+        const approveOnB = await call(CORE_B_PORT, asPlatform, 'POST', '/submission/approve', { digest: pending.digest });
+        assert.deepStrictEqual([approveOnB.status, approveOnB.body.error?.id], [421, 'not-home-core'], JSON.stringify(approveOnB.body));
+        const onA = await call(CORE_A_PORT, asPlatform, 'GET', '/submission');
+        assert.deepStrictEqual([onA.status, onA.body.submission?.digest], [200, pending.digest], JSON.stringify(onA.body));
+        const rej = await call(CORE_A_PORT, asPlatform, 'POST', '/submission/reject', { digest: pending.digest, reason: 'not now' });
+        assert.strictEqual(rej.status, 200, JSON.stringify(rej.body));
+      } finally {
+        for (const id of Object.values(ids)) await platformDB.deletePlatformKv(KEYS.rolePrefix + id).catch(() => {});
+        if (setupBefore == null) await platformDB.deletePlatformKv(KEYS.setupState).catch(() => {});
+        else await platformDB.setPlatformKv(KEYS.setupState, setupBefore);
+      }
+    });
   });
 
   describe('Erasure ledger across cores', () => {

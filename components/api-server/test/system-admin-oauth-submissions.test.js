@@ -306,10 +306,13 @@ describe('[ADRV] developer submissions reviewed over HTTP', function () {
       assert.equal(r.status, 200, JSON.stringify(r.body));
       assert.deepEqual([r.body.client.pending, r.body.client.name, r.body.client.statusLog.at(-1).reason, r.body.client.statusLog.at(-1).note, r.body.notified.event],
         [undefined, 'Adrv renamed', 'reject', 'logo missing', true]);
+      // The content was live already: the answer and the notice say it stays.
+      assert.equal(r.body.applied, true);
+      // Decided meanwhile: answered as a conflict, like a stale digest.
       const after = await adm('post', '/clients/' + clientId + '/submission/approve', asSession(euToken), { digest });
-      assert.equal(after.status, 400, JSON.stringify(after.body));
+      assert.deepEqual([after.status, after.body.error?.id], [409, 'no-submission'], JSON.stringify(after.body));
       const notes = await decisions(who, APP_ROOT + ':' + clientId, 'oauth-app/decision');
-      assert.deepEqual(notes.map((e) => [e.content.act, e.content.reason]), [['rejectSubmission', 'logo missing']]);
+      assert.deepEqual(notes.map((e) => [e.content.act, e.content.reason, e.content.applied]), [['rejectSubmission', 'logo missing', true]]);
     });
   });
 
@@ -376,9 +379,21 @@ describe('[ADRV] developer submissions reviewed over HTTP', function () {
     const unseen = await adm('put', '/publishers/' + who.userId, asKey(), { status: 'validated', displayName: 'Adrv Co', reason: 'KYC' });
     assert.deepEqual([unseen.status, unseen.body.error?.data?.unreadable], [400, true], JSON.stringify(unseen.body));
     assert.equal((await adm('put', '/publishers/' + who.userId, asKey(), { status: 'validated', reason: 'KYC', replaceUnreadable: 'yes' })).status, 400);
+    // Listed to a platform reader, no content.
+    assert.deepEqual((await adm('get', '/publishers', asKey())).body.publishers.filter((p) => p.userId === who.userId), [{ userId: who.userId, unreadable: true }]);
+    assert.ok(!(await adm('get', '/publishers?status=validated', asKey())).body.publishers.some((p) => p.userId === who.userId));
     const replaced = await adm('put', '/publishers/' + who.userId, asKey(), { status: 'validated', displayName: 'Adrv Co', reason: 'KYC', replaceUnreadable: true });
     assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
-    assert.deepEqual([replaced.body.publisher.statusLog.at(-1).from, replaced.body.notified.event], ['unreadable', true]);
+    // The account never entered the developer space itself (no terms, no request, no client): nothing written in it.
+    assert.deepEqual([replaced.body.publisher.statusLog.at(-1).from, replaced.body.notified], ['unreadable', { event: false, mail: false }]);
+    assert.deepEqual(await decisions(who, ':_cmc:apps', 'oauth-publisher/decision'), []);
+    const reset = await adm('put', '/publishers/' + who.userId, asKey(), { status: 'none', reason: 'start over' });
+    assert.deepEqual([reset.status, reset.body.notified], [200, { event: false, mail: false }], JSON.stringify(reset.body));
+    // It asks for a publisher validation itself: from then on, a decision is told to it.
+    const asked = await coreRequest.post(who.base + '/oauth-publisher/request').set('Authorization', who.token).send({ displayName: 'Adrv Co' });
+    assert.deepEqual([asked.status, asked.body.publisher?.status], [200, 'pending'], JSON.stringify(asked.body));
+    const decided = await adm('put', '/publishers/' + who.userId, asKey(), { status: 'validated', displayName: 'Adrv Co', reason: 'KYC' });
+    assert.deepEqual([decided.status, decided.body.notified.event], [200, true], JSON.stringify(decided.body));
     const notes = await decisions(who, APP_ROOT, 'oauth-publisher/decision');
     assert.deepEqual(notes.map((e) => [e.content.act, e.content.status, e.content.reason]), [['decide', 'validated', 'KYC']]);
     // Same status again: no notice.
@@ -418,5 +433,187 @@ describe('[ADRV] developer submissions reviewed over HTTP', function () {
     assert.match(pug.renderFile(path.join(dir, 'subject.pug'), sub), /Adrv app/);
     assert.match(pug.renderFile(path.join(dir, 'subject.pug'), { ...sub, PUBLISHER: 'true' }), /publisher account/);
     assert.doesNotMatch(pug.renderFile(path.join(dir, 'html.pug'), { ...sub, REASON: '<b>x</b>' }), /<b>x<\/b>/, 'the reason is escaped');
+  });
+
+  it('[ADRV7] a submission read is recorded in the platform trail (client and draft event, no content); withdrawn or replaced after the read, its approval answers 409; an audience the platform stopped offering is reported at the read and refuses the approval', async () => {
+    const who = await newUser();
+    const clientId = await createApp(who);
+    const shown = await adm('get', '/clients/' + clientId, asKey());
+    assert.equal((await adm('post', '/clients/' + clientId + '/approve', asKey(), { digest: shown.body.digest })).status, 200);
+    await ensureAppStream(who, clientId);
+    const first = await writeDraft(who, clientId, { ...REG, redirectUris: [REDIRECT, REDIRECT + 'a'] });
+    await submit(who, clientId, first);
+
+    // The read: recorded with what it was on, never the draft's content.
+    const since = timestamp.now();
+    const read = await adm('get', '/clients/' + clientId + '/submission', asKey());
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    assert.deepEqual(read.body.submission.audiencesOutsideBound, []);
+    if (audit != null) {
+      const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.getSubmission', since))
+        .find((e) => e.content.record?.target?.clientId === clientId);
+      assert.ok(rec != null, 'the read is in the platform trail');
+      assert.deepEqual(rec.content.record.target, { clientId, draftEventId: first.id });
+      assert.ok(!JSON.stringify(rec.content).includes(REDIRECT + 'a'), 'no draft content in the record');
+      // Nothing in the developer's own trail for a read.
+      assert.deepEqual((await trail(who.userId, 'system.oauthClients.getSubmission', since, 0)), []);
+    }
+
+    // Withdrawn after the reviewer read it: 409, as a stale digest.
+    const withdrawn = await coreRequest.post(who.base + '/oauth-apps/' + clientId + '/withdraw').set('Authorization', who.token).send({});
+    assert.equal(withdrawn.status, 200, JSON.stringify(withdrawn.body));
+    for (const act of ['approve', 'reject']) {
+      const r = await adm('post', '/clients/' + clientId + '/submission/' + act, asKey(), { digest: read.body.submission.digest, reason: 'x' });
+      assert.deepEqual([r.status, r.body.error?.id], [409, 'no-submission'], act + ' ' + JSON.stringify(r.body));
+    }
+    // Submitted again with other content after the read: the digest read is stale.
+    await submit(who, clientId, first);
+    const reread = await adm('get', '/clients/' + clientId + '/submission', asKey());
+    const second = await writeDraft(who, clientId, { ...REG, redirectUris: [REDIRECT, REDIRECT + 'b'] });
+    await submit(who, clientId, second);
+    const stale = await adm('post', '/clients/' + clientId + '/submission/approve', asKey(), { digest: reread.body.submission.digest });
+    assert.equal(stale.status, 409, JSON.stringify(stale.body));
+    assert.notEqual(stale.body.error?.id, 'no-submission');
+    const pending = (await storage.getClient(db, clientId)).pending;
+    assert.deepEqual([pending.eventId, pending.eventModified], [second.id, second.modified], 'the event version submitted is on the row');
+
+    // The operator stops offering the audience: the read reports it, the approval is refused, nothing written.
+    const narrowed = { oauth: { consentUrl: CONSENT_URL, stateKey: STATE_KEY, audienceBoundSessions: false, clientRegistration: { mode: 'delegated', whoMayRegister: 'anyAccount', audiences: ['https://other.adrv.test/y'] } } };
+    await withInjectedConfig(narrowed, async () => {
+      const s = (await adm('get', '/clients/' + clientId + '/submission', asKey())).body.submission;
+      assert.deepEqual([s.matches, s.audiencesOutsideBound], [true, [AUD]]);
+      const refused = await adm('post', '/clients/' + clientId + '/submission/approve', asKey(), { digest: s.digest });
+      assert.deepEqual([refused.status, refused.body.error?.id, refused.body.error?.data?.audiences], [400, 'invalid-submission', [AUD]], JSON.stringify(refused.body));
+    });
+    assert.deepEqual((await storage.getClient(db, clientId)).pending, pending, 'nothing written');
+    const ok = await adm('post', '/clients/' + clientId + '/submission/approve', asKey(), { digest: pending.digest });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.applied, undefined, 'only a rejection says whether the content was live');
+  });
+
+  it('[ADRV8] the notice: its mail is waited for a few seconds at most (the decision answered, the send goes on); an account without :_cmc:apps gets no stream (no orphan), for a decision or an acceptance of the developer terms', async () => {
+    const who = await newUser();
+    const values = {
+      'services:email': { method: 'in-process', smtp: { host: 'smtp.adrv.test' }, defaultLang: 'en' },
+      'services:email:method': 'in-process',
+      'services:email:smtp:host': 'smtp.adrv.test',
+      'service:name': 'Adrv Platform'
+    };
+    const config = { get: (k) => values[k] };
+    let late = null;
+    // A mail relay that hangs: answered once the wait is over.
+    const send = (settings, template, recipient, subs, lang, cb) => { late = cb; };
+    const t0 = Date.now();
+    const out = await notice.noticeDecision(config, who.userId, { subject: 'publisher', act: 'decide', status: 'validated', reason: 'ok' }, { send, mailWaitMs: 200 });
+    assert.deepEqual(out, { event: true, mail: false });
+    assert.ok(Date.now() - t0 < 5000, 'not held by the mail');
+    assert.ok(late != null, 'the send was started');
+    late(); // the relay answers at last: nothing more to do
+
+    // An account without its :_cmc:apps stream.
+    const bare = await newUser('bare');
+    const mall = await require('mall').getMall();
+    await mall.streams.delete(bare.userId, ':_cmc:apps');
+    assert.equal(await mall.streams.getOneWithNoChildren(bare.userId, ':_cmc:apps'), null);
+    const none = await notice.noticeDecision(config, bare.userId, { subject: 'app', act: 'suspend', clientId: 'dev-bare', status: 'suspended', reason: 'x' }, { send: (s, t, r, sub, l, cb) => cb() });
+    assert.equal(none.event, false);
+    assert.equal(await mall.streams.getOneWithNoChildren(bare.userId, notice.DEVELOPER_SPACE_STREAM_ID), null, 'no stream without its parent');
+    assert.equal(await mall.streams.getOneWithNoChildren(bare.userId, notice.DEVELOPER_SPACE_STREAM_ID + ':dev-bare'), null);
+    await withInjectedConfig({ oauth: { developerTerms: { url: 'https://terms.adrv.test/v1', version: '1' } } }, async () => {
+      const asked = await coreRequest.post(bare.base + '/oauth-publisher/request').set('Authorization', bare.token).send({ termsVersion: '1' });
+      assert.equal(asked.status, 200, JSON.stringify(asked.body));
+      assert.equal(asked.body.publisher?.agreement?.version, '1', 'the acceptance is on the publisher row');
+    });
+    publishers.push(bare.userId);
+    assert.equal(await mall.streams.getOneWithNoChildren(bare.userId, notice.DEVELOPER_SPACE_STREAM_ID), null, 'no stream for the agreement either');
+    assert.equal(await notice.ensureDeveloperStream(who.userId, notice.DEVELOPER_SPACE_STREAM_ID, ':_cmc:apps', 'Developer space', 'system'), true, 'there already');
+    // A sibling holding the name is not taken for the stream asked for.
+    await mall.streams.create(who.userId, { id: 'adrvsib' + cuid().slice(-6), name: 'dev-sib', parentId: notice.DEVELOPER_SPACE_STREAM_ID });
+    await assert.rejects(notice.ensureDeveloperStream(who.userId, notice.DEVELOPER_SPACE_STREAM_ID + ':dev-sib', notice.DEVELOPER_SPACE_STREAM_ID, 'dev-sib', 'system'),
+      (e) => e.id === 'item-already-exists');
+  });
+
+  it('[ADRV9] an account whose id is not its username: the platform trail names it by id only; its own trail and its notices say platform-administrator, never the reviewer', async () => {
+    const username = 'adrvreg' + cuid().slice(-8).toLowerCase();
+    const reg = await coreRequest.post('/users').send({
+      appId: 'adrv-app',
+      username,
+      password: 'adrv-passw0rd',
+      email: username + '@adrv.test',
+      insurancenumber: String(Math.floor(Math.random() * 90000) + 10000),
+      language: 'en'
+    });
+    assert.ok(reg.status === 201 || reg.status === 200, JSON.stringify(reg.body));
+    const userId = await (await require('storage').getUsersLocalIndex()).getUserId(username);
+    assert.ok(typeof userId === 'string' && userId !== username, 'an id other than the username');
+    const who = { username, userId, token: new URL(reg.body.apiEndpoint).username, base: '/' + username };
+    const clientId = await createApp(who);
+    await ensureAppStream(who, clientId);
+    const reviewerId = 'adrvrv' + cuid().slice(-10);
+    await inHostings(async () => {
+      const revToken = await sessionOf(reviewerId, [['app-reviewer', 'platform']]);
+      const since = timestamp.now();
+      const d1 = await writeDraft(who, clientId, { ...REG, name: 'Adrv reg one' });
+      await submit(who, clientId, d1);
+      const s1 = (await adm('get', '/clients/' + clientId + '/submission', asSession(revToken))).body.submission;
+      const ok = await adm('post', '/clients/' + clientId + '/submission/approve', asSession(revToken), { digest: s1.digest, reason: 'fine' });
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      const d2 = await writeDraft(who, clientId, { ...REG, name: 'Adrv reg two' });
+      await submit(who, clientId, d2);
+      const s2 = (await adm('get', '/clients/' + clientId + '/submission', asSession(revToken))).body.submission;
+      const no = await adm('post', '/clients/' + clientId + '/submission/reject', asSession(revToken), { digest: s2.digest, reason: 'name taken' });
+      assert.equal(no.status, 200, JSON.stringify(no.body));
+      const notes = await decisions(who, APP_ROOT + ':' + clientId, 'oauth-app/decision');
+      assert.deepEqual(notes.map((e) => e.content.act).sort(), ['approveSubmission', 'rejectSubmission']);
+      for (const e of notes) assert.deepEqual([e.createdBy, e.modifiedBy], ['system', 'system'], 'a genuine notice');
+      assert.ok(!JSON.stringify(notes).includes(reviewerId), 'no reviewer in the notices');
+      if (audit != null) {
+        const own = await trail(userId, 'oauth.client.reviewed', since, 2);
+        assert.deepEqual(own.map((e) => [e.content.record.act, e.content.record.by]).sort(),
+          [['approveSubmission', 'platform-administrator'], ['rejectSubmission', 'platform-administrator']]);
+        assert.ok(!JSON.stringify(own).includes(reviewerId), 'no reviewer in the account\'s trail');
+        for (const action of ['system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission', 'system.oauthClients.getSubmission']) {
+          const recs = (await trail(PLATFORM_TRAIL_USER_ID, action, since)).filter((e) => e.content.record?.target?.clientId === clientId);
+          assert.ok(recs.length > 0, action);
+          const text = JSON.stringify(recs);
+          assert.ok(!text.includes(username), action + ': no username of the account in the platform trail: ' + text);
+        }
+        const [approved] = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.approveSubmission', since)).filter((e) => e.content.record?.target?.clientId === clientId);
+        assert.equal(approved.content.record.diff.submission.submittedBy, userId, 'by its id');
+      }
+    });
+  });
+
+  it('[ADRV6] the decision mail in each language words every act and publisher status itself (no internal id in the text); an applied rejection says the content stays live; the bundled templates pass the template rules', () => {
+    const pug = require('pug');
+    const fs = require('node:fs');
+    const { pugSourceProblems } = require('mail/src/templateValidator.ts');
+    const ACTS = ['approve', 'approveSubmission', 'rejectSubmission', 'unvalidate', 'suspend', 'resume'];
+    const STATUSES = ['validated', 'suspended', 'pending', 'none'];
+    const base = { USERNAME: 'adrvdev', SERVICE_NAME: 'Adrv', APP_NAME: 'Tom & Co', CLIENT_ID: 'dev-x', LEVEL: 'appValidated', DECISION: 'english words', REASON: 'r', APPLIED: '' };
+    const subs = (n) => ({ ...base, PUBLISHER: n.subject === 'publisher' ? 'true' : '', ACT: n.act, STATUS: n.status, ...notice.decisionFlags(n) });
+    for (const lang of ['en', 'fr']) {
+      const dir = path.resolve(import.meta.dirname, '../../mail/templates/oauth-review-decision', lang);
+      for (const part of ['html', 'subject']) assert.deepEqual(pugSourceProblems(fs.readFileSync(path.join(dir, part + '.pug'), 'utf8')), [], lang + ' ' + part);
+      const render = (n) => pug.renderFile(path.join(dir, 'html.pug'), subs(n));
+      const texts = new Set();
+      for (const act of ACTS) {
+        const html = render({ subject: 'app', act, status: 'active' });
+        for (const id of ACTS) assert.ok(!new RegExp('\\b' + id + '\\b').test(html), lang + ' ' + act + ': no act id in the text: ' + html);
+        assert.ok(!html.includes('english words'), lang + ' ' + act + ': worded by the template');
+        texts.add(html);
+      }
+      assert.equal(texts.size, ACTS.length, lang + ': one wording per act');
+      const statusTexts = new Set();
+      for (const status of STATUSES) {
+        const html = render({ subject: 'publisher', act: 'decide', status });
+        assert.ok(!new RegExp('\\(' + status + '\\)|: ' + status + '\\b').test(html) && !html.includes('english words'), lang + ' ' + status + ': ' + html);
+        statusTexts.add(html);
+      }
+      assert.equal(statusTexts.size, STATUSES.length, lang + ': one wording per status');
+      const applied = pug.renderFile(path.join(dir, 'html.pug'), { ...subs({ subject: 'app', act: 'rejectSubmission', status: 'active' }), APPLIED: 'true' });
+      assert.ok(applied.length > render({ subject: 'app', act: 'rejectSubmission', status: 'active' }).length, lang + ': the applied rejection adds its sentence');
+      assert.match(render({ subject: 'app', act: 'approve', status: 'active' }), /Tom &amp; Co/, lang + ': the body escapes the name');
+    }
   });
 });
