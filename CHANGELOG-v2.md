@@ -59,13 +59,17 @@
 - **Rollback to the previous release:** run `node bin/access-tokens.js unprotect --yes` first, as for the access
   tokens: it writes the peer endpoints back into `clientData.cmc` (their integrity re-hashed), the webhook
   secrets and the delegation records' credentials back in clear. Without it the previous release cannot call the
-  peers and every webhook receiver refuses its signatures.
+  peers, every webhook receiver refuses its signatures, and delegated logins fail (the records' credentials read as
+  sealed strings). A delegation record `unprotect` cannot process is listed and the tool exits with code 2; the
+  rest of the rollback still runs.
 - **Still in clear at rest (residuals):** the payload of a shared secret (`sharedSecrets`, including the sign-in
   hand-off) until it is retrieved or expires; the accept mirrored to the requester's `:_cmc:inbox`
   (`grantedAccess.apiEndpoint`, delivered to the requester's app by contract); the invite's `capabilityUrl` on the
   request event (the account's own capability, read back by its app); on a core with
   `versioning.forceKeepHistory`, the history versions of delegation records written before the upgrade (reported
-  by `status` as `historyClear`, not rewritten). Dumps and backups taken before the upgrade, and an unencrypted
+  by `status` as `historyClear`, not rewritten), and the deletion records of delegation records deleted before the
+  upgrade and kept whole by `versioning.deletionMode: keep-everything` (not counted by `status`; the tokens behind
+  them were revoked at the detach). Dumps and backups taken before the upgrade, and an unencrypted
   backup taken after it, still hold these values; free database pages hold them until vacuum.
 - **What the binding leaves:** the access integrity does not cover the sealed peer endpoints; with write access
   to the database, an older value of the same access (same relationship, same peer) can be put back.

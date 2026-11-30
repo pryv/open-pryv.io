@@ -32,24 +32,42 @@ import type { MallLike, EventLike } from './store.ts';
 import { sealedFieldsOf, clearFieldsOf, recordFieldContext, requireRecordSeal } from './recordSeal.ts';
 
 type Listed = Array<{ userId: string; id: string; field: string }>;
-type FormCounts = { clear: number; sealedCurrentKey: number; sealedOtherKeys: Record<string, number>; historyClear: number };
+type FormCounts = {
+  clear: number;
+  sealedCurrentKey: number;
+  sealedOtherKeys: Record<string, number>;
+  historyClear: number;
+  failedAccounts: Array<{ userId: string; error: string }>;
+};
 /** A previous key: recognises its sealed values and opens them. */
 type PreviousKey = { ownsSealed: (stored: string) => boolean; openSecret: (context: string, stored: string) => string };
 type WalkOptions = { onProgress?: (accountsDone: number) => void };
+/** Accounts a pass could not process. */
+type FailedAccounts = Array<{ userId: string; error: string }>;
 
 const WRITE_OPTS = { skipVersioning: true };
 const PROGRESS_EVERY = 1000;
 
-/** Visit every anchor and mirror of `userIds`, as stored. */
-async function eachRecord (mall: MallLike, userIds: string[], visit: (userId: string, event: EventLike) => Promise<void>, opts: WalkOptions = {}): Promise<void> {
+/**
+ * Visit every anchor and mirror of `userIds`, as stored. An account whose
+ * records cannot be read or written does not stop the walk: it is listed in
+ * the result (user id and error message, never a value) and the walk goes on.
+ */
+async function eachRecord (mall: MallLike, userIds: string[], visit: (userId: string, event: EventLike) => Promise<void>, opts: WalkOptions = {}): Promise<FailedAccounts> {
   let done = 0;
+  const failed: FailedAccounts = [];
   for (const userId of userIds) {
-    for (const event of [...await listAnchorsStored(mall, userId), ...await listMirrorsStored(mall, userId)]) {
-      if (event?.id != null) await visit(userId, event);
+    try {
+      for (const event of [...await listAnchorsStored(mall, userId), ...await listMirrorsStored(mall, userId)]) {
+        if (event?.id != null) await visit(userId, event);
+      }
+    } catch (err) {
+      failed.push({ userId, error: String((err as Error)?.message ?? err) });
     }
     done++;
     if (opts.onProgress != null && done % PROGRESS_EVERY === 0) opts.onProgress(done);
   }
+  return failed;
 }
 
 /** The key id of a sealed value (`sealed:<kid>.<envelope>`). */
@@ -60,19 +78,19 @@ function keyIdOf (stored: string): string {
 }
 
 /** Seal the values still in clear; returns the number of records written. */
-async function sealRecords (mall: MallLike, userIds: string[], opts?: WalkOptions): Promise<{ records: number }> {
+async function sealRecords (mall: MallLike, userIds: string[], opts?: WalkOptions): Promise<{ records: number; failed: FailedAccounts }> {
   let records = 0;
-  await eachRecord(mall, userIds, async (userId, event) => {
+  const failed = await eachRecord(mall, userIds, async (userId, event) => {
     if (clearFieldsOf(event.content, sealedFieldsOf(event.type)).length === 0) return;
     if (await convertRecord(mall, userId, event.id)) records++;
   }, opts);
-  return { records };
+  return { records, failed };
 }
 
 /** Read-only: the values per stored form; `kid` is the configured key's id. */
 async function countRecords (mall: MallLike, userIds: string[], kid: string, opts?: WalkOptions): Promise<FormCounts> {
-  const counts: FormCounts = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {}, historyClear: 0 };
-  await eachRecord(mall, userIds, async (userId, event) => {
+  const counts: FormCounts = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {}, historyClear: 0, failedAccounts: [] };
+  counts.failedAccounts = await eachRecord(mall, userIds, async (userId, event) => {
     const fields = sealedFieldsOf(event.type);
     const content = (event.content || {}) as Record<string, unknown>;
     for (const f of fields) {
@@ -95,11 +113,11 @@ async function countRecords (mall: MallLike, userIds: string[], kid: string, opt
  * Rollback aid: the sealed values written back in clear. A value that does
  * not open under the configured key is left sealed and listed.
  */
-async function openRecords (mall: MallLike, userIds: string[], opts?: WalkOptions): Promise<{ records: number; unreadable: Listed }> {
+async function openRecords (mall: MallLike, userIds: string[], opts?: WalkOptions): Promise<{ records: number; unreadable: Listed; failed: FailedAccounts }> {
   const seal = requireRecordSeal();
   let records = 0;
   const unreadable: Listed = [];
-  await eachRecord(mall, userIds, async (userId, event) => {
+  const failed = await eachRecord(mall, userIds, async (userId, event) => {
     const eventId = event.id as string;
     let left: Listed = [];
     const written = await mall.events.updateWithMerge(userId, eventId, (stored) => {
@@ -121,7 +139,7 @@ async function openRecords (mall: MallLike, userIds: string[], opts?: WalkOption
     if (written != null) records++;
     unreadable.push(...left);
   }, opts);
-  return { records, unreadable };
+  return { records, unreadable, failed };
 }
 
 /**
@@ -129,12 +147,12 @@ async function openRecords (mall: MallLike, userIds: string[], opts?: WalkOption
  * `previous`. A value that does not open under its previous key is left and
  * listed; one under a key not given is skipped and counted.
  */
-async function rekeyRecords (mall: MallLike, userIds: string[], previous: PreviousKey[], current: { ownsSealed: (stored: string) => boolean }, opts?: WalkOptions): Promise<{ records: number; skipped: number; unreadable: Listed }> {
+async function rekeyRecords (mall: MallLike, userIds: string[], previous: PreviousKey[], current: { ownsSealed: (stored: string) => boolean }, opts?: WalkOptions): Promise<{ records: number; skipped: number; unreadable: Listed; failed: FailedAccounts }> {
   const seal = requireRecordSeal();
   let records = 0;
   let skipped = 0;
   const unreadable: Listed = [];
-  await eachRecord(mall, userIds, async (userId, event) => {
+  const failed = await eachRecord(mall, userIds, async (userId, event) => {
     const eventId = event.id as string;
     let left: Listed = [];
     let notGiven = 0;
@@ -165,8 +183,8 @@ async function rekeyRecords (mall: MallLike, userIds: string[], previous: Previo
     skipped += notGiven;
     unreadable.push(...left);
   }, opts);
-  return { records, skipped, unreadable };
+  return { records, skipped, unreadable, failed };
 }
 
-export type { FormCounts, PreviousKey };
+export type { FormCounts, PreviousKey, FailedAccounts };
 export { sealRecords, countRecords, openRecords, rekeyRecords };

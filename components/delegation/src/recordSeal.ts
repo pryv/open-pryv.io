@@ -80,8 +80,10 @@ function clearFieldsOf (content: unknown, fields: readonly string[]): string[] {
 }
 
 /**
- * `content` with every field of `fields` held as a clear string sealed;
- * `undefined` / `null` and values already sealed are left. Throws, before
+ * Stored `content` (a record as read at write time) with every field of
+ * `fields` held as a clear string sealed; `undefined` / `null` and values
+ * already sealed are left. What a caller hands in goes through
+ * `sealedIncoming` instead. Throws, before
  * anything is written, when a field must be sealed and no seal is configured.
  * Never mutates `content`; returns it as is when nothing changes.
  */
@@ -93,6 +95,27 @@ function sealedContent<T extends object> (userId: string, eventId: string | unde
   const id = requireNonEmpty(eventId, 'event id');
   const out: Record<string, unknown> = Object.assign({}, content as Record<string, unknown>);
   for (const f of clear) out[f] = s.seal(recordFieldContext(userId, id, f), out[f] as string);
+  return out as T;
+}
+
+/**
+ * `content` handed in by a caller (a record created, a patch), with every
+ * string of `fields` sealed, a `sealed:`-looking one included: such a value
+ * comes from a peer or a client, never from storage, and is kept as the
+ * string given (it reads back as that string). `undefined` / `null` are left.
+ * Throws, before anything is written, when there is a field to seal and no
+ * seal is configured. Never mutates `content`.
+ */
+function sealedIncoming<T extends object> (userId: string, eventId: string | undefined, content: T, fields: readonly string[]): T {
+  if (content == null || typeof content !== 'object') return content;
+  const c = content as Record<string, unknown>;
+  const toSeal = fields.filter((f) => typeof c[f] === 'string');
+  if (toSeal.length === 0) return content;
+  const s = recordSeal;
+  if (s == null) throw new Error('delegation: no record seal is configured, the record is not written');
+  const id = requireNonEmpty(eventId, 'event id');
+  const out: Record<string, unknown> = Object.assign({}, c);
+  for (const f of toSeal) out[f] = s.seal(recordFieldContext(userId, id, f), c[f] as string);
   return out as T;
 }
 
@@ -145,5 +168,6 @@ export {
   sealedFieldsOf,
   clearFieldsOf,
   sealedContent,
+  sealedIncoming,
   openedContent,
 };

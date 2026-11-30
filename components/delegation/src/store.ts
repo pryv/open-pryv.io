@@ -31,7 +31,7 @@ import { createId } from '@paralleldrive/cuid2';
 import { getLogger } from '@pryv/boiler';
 import * as C from './constants.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
-import { ANCHOR_SEALED_FIELDS, MIRROR_SEALED_FIELDS, sealedFieldsOf, clearFieldsOf, sealedContent, openedContent } from './recordSeal.ts';
+import { ANCHOR_SEALED_FIELDS, MIRROR_SEALED_FIELDS, sealedFieldsOf, clearFieldsOf, sealedContent, sealedIncoming, openedContent } from './recordSeal.ts';
 
 // ------------------------------------------------------------------ mall shape
 
@@ -131,7 +131,13 @@ async function openedRecord (mall: MallLike, userId: string, event: EventLike): 
   return content === event.content ? event : { ...event, content };
 }
 
+/** Records whose failed conversion was logged by this process (once each, bounded). */
+const conversionFailureLogged = new Set<string>();
 function logConversionFailure (userId: string, eventId: unknown, err: unknown): void {
+  const key = JSON.stringify([userId, eventId]);
+  if (conversionFailureLogged.has(key)) return;
+  if (conversionFailureLogged.size >= 10000) conversionFailureLogged.clear();
+  conversionFailureLogged.add(key);
   try {
     getLogger('delegation:store').error('delegation record ' + JSON.stringify(eventId) + ' of user ' + JSON.stringify(userId) +
       ': its credentials could not be sealed (' + String((err as Error)?.message ?? err) + ')');
@@ -179,16 +185,25 @@ async function listMirrorsStored (mall: MallLike, userId: string): Promise<Event
 /**
  * The form of a record to hand to `mall.events.delete`: the record as stored
  * (the store may write the given event as a history version or a deletion
- * record, which must never hold an opened credential). Without `getOne`, the
- * given event without its credential fields.
+ * record, which must never hold an opened credential). A credential the
+ * stored record still holds in clear (its conversion failed) is dropped: a
+ * deleted record needs none. Without `getOne`, the given event without its
+ * credential fields.
  */
 async function storedFormForDelete (mall: MallLike, userId: string, event: EventLike): Promise<EventLike> {
+  const fields = sealedFieldsOf(event.type);
   if (mall.events.getOne != null && event.id != null) {
     const stored = await mall.events.getOne(userId, event.id);
-    if (stored != null) return stored;
+    if (stored != null) {
+      const clear = clearFieldsOf(stored.content, fields);
+      if (clear.length === 0) return stored;
+      const content: Record<string, unknown> = { ...(stored.content || {}) };
+      for (const f of clear) delete content[f];
+      return { ...stored, content };
+    }
   }
   const content: Record<string, unknown> = { ...(event.content || {}) };
-  for (const f of sealedFieldsOf(event.type)) delete content[f];
+  for (const f of fields) delete content[f];
   return { ...event, content };
 }
 
@@ -223,7 +238,8 @@ async function findAnchorByRelId (mall: MallLike, userId: string, relId: string)
 async function createRecord (mall: MallLike, userId: string, streamId: string, type: string, content: Record<string, unknown>, now: () => number): Promise<EventLike> {
   await ensureParents(mall, userId);
   const id: string = createId();
-  const stored = sealedContent(userId, id, content, sealedFieldsOf(type));
+  // Every credential handed in is sealed, a `sealed:`-looking one included.
+  const stored = sealedIncoming(userId, id, content, sealedFieldsOf(type));
   const event = await mall.events.create(userId, { id, streamIds: [streamId], type, time: now(), content: stored });
   // The envelopes name this id: a store that kept another one would make
   // every credential of the record unreadable at its first read.
@@ -381,21 +397,29 @@ async function updateAccessFields (mall: MallLike, userId: string, accessId: str
  * `modified` (the given time, else the write time) and `modifiedBy` (the
  * platform's reserved access id: the plugin, not an access, made the change).
  * `sealedFields`: the credential fields of a delegation record, sealed in the
- * merged content (the patch's, and any the stored record still held in
- * clear); throws, writing nothing, when one must be sealed and no seal is
- * configured.
+ * merged content: the patch's always (a `sealed:`-looking value handed in is
+ * sealed too), and any the stored record still held in clear; throws,
+ * writing nothing, when one must be sealed and no seal is configured. A
+ * record still holding a clear credential (its first-read conversion failed)
+ * is written without a history version, so that version does not archive it.
  */
 async function mergeEventContent (mall: MallLike, userId: string, eventId: string | undefined, patch: object, modified?: number,
   sealedFields: readonly string[] = []): Promise<void> {
   if (eventId == null) throw new Error('delegation-store: cannot update an event without an id');
+  const sealedPatch = sealedFields.length > 0 ? sealedIncoming(userId, eventId, patch, sealedFields) : patch;
+  let opts: { skipVersioning?: boolean } | undefined;
+  if (sealedFields.length > 0 && mall.events.getOne != null) {
+    const current = await mall.events.getOne(userId, eventId);
+    if (clearFieldsOf(current?.content, sealedFields).length > 0) opts = { skipVersioning: true };
+  }
   await mall.events.updateWithMerge(userId, eventId, (stored) => {
-    const merged = { ...(stored.content || {}), ...patch };
+    const merged = { ...(stored.content || {}), ...sealedPatch };
     const content = sealedFields.length > 0 ? sealedContent(userId, eventId, merged, sealedFields) : merged;
     const next: EventLike & { modified?: number; modifiedBy?: string } = { ...stored, content };
     next.modified = modified ?? Date.now() / 1000;
     next.modifiedBy = C.SYSTEM_ACCESS_ID;
     return next;
-  });
+  }, undefined, opts);
 }
 
 /**

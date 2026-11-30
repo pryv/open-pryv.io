@@ -182,15 +182,19 @@
   open reads absent, logged once, ids only), converts a clear record at its first read (`updateWithMerge`,
   `skipVersioning`, `modified` untouched), and hands `events.delete` the record as stored (the store writes the
   given event as a history version or deletion record). `recordWalk.ts`: `sealRecords`, `countRecords`,
-  `openRecords`, `rekeyRecords` over every local account. `clientData.delegation.capabilityUrl` (never written)
+  `openRecords`, `rekeyRecords` over every local account; an account whose records cannot be processed is listed
+  (`failed` / `failedAccounts`) and the walk goes on, the tool exits 2 and still runs and reports the storage
+  passes. A value handed in (record created, patch) is always sealed (`sealedIncoming`), a `sealed:`-looking one
+  included; only stored values already sealed are left. A record whose first-read conversion failed is updated
+  without a history version and deleted without its clear credential. `clientData.delegation.capabilityUrl` (never written)
   left the model type.
 - `bin/access-tokens.js`: status, rekey and unprotect report both, and the delegation records (`status`:
   `delegationRecords`; `rekey` after the storage pass, `unprotect` before it); new command `seal-records`; help text.
 - Tests: `components/storage/test/unit/accessPeerEndpointsAtRest.test.js` ([PCCD1]-[PCCD5], [PCCD7]-[PCCD10],
   [PCCD13], [PCCD14], [PCSB1], [PCSB3]-[PCSB10], [PCPB1], [PCPB2]), `webhookSecretsAtRest.test.js`
   ([PCWH1]-[PCWH4]), `cmc-handshake.test.js` [CMCHS-PEER] ([PCHS1], [PCCD11], [PCCD12]) and [PCSB2];
-  `components/delegation/test/recordSeal.test.js` ([PCDR1]-[PCDR4], [PCDR6]-[PCDR8], [PCDR10]),
-  `api-server/test/delegation-records-at-rest.test.js` ([PCDR1]-[PCDR3], [PCDR5], [PCDR8]); CMC unit tests assert
+  `components/delegation/test/recordSeal.test.js` ([PCDR1]-[PCDR4], [PCDR6]-[PCDR8], [PCDR10]-[PCDR13]),
+  `api-server/test/delegation-records-at-rest.test.js` ([PCDR1]-[PCDR3], [PCDR5], [PCDR8], [PCDR14]); CMC unit tests assert
   the new placement.
 
 ### CMC retry queue sealed at rest; expired shared secrets scrubbed

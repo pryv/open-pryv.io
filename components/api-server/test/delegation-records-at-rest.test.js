@@ -143,10 +143,54 @@ describe('[PCDR] delegation records: credentials sealed at rest (in-process inte
     assert.ok(sealed(after.content.controlApiEndpoint), JSON.stringify(after.content));
     assert.strictEqual(after.modified, before.modified, 'modified unchanged');
     if (integrity.events.isActive) assert.strictEqual(after.integrity, integrity.events.hash(after));
+    // Holds only with versioning.forceKeepHistory on (not in the test config): the unit test [PCDR2] asserts the option.
     if (mall.events.getHistory != null) assert.strictEqual((await mall.events.getHistory(alice.id, mirror.id)).length, historyBefore, 'no version added');
     await delegation.store.findMirrorByRelId(mall, alice.id, mirror.content.relId);
     const again = (await stored(alice.id, delegation.ET_MIRROR)).find((m) => m.id === mirror.id);
     assert.strictEqual(again.content.controlApiEndpoint, after.content.controlApiEndpoint, 'a second read writes nothing');
+  });
+
+  it('[PCDR14] the operator passes on this engine: unprotect writes the values back (read without a seal), seal-records under a previous key then rekey', async function () {
+    const config = await require('@pryv/boiler').getConfig();
+    const current = require('business/src/accesses/tokenProtection.ts').resolveTokenProtection(config);
+    const sealWith = (tp) => delegation.configureRecordSeal(tp == null ? null : { seal: (c, v) => tp.sealSecret(c, v), open: (c, s) => tp.openSecret(c, s) });
+    const walk = delegation.recordWalk;
+    const users = [alice.id, bob.id];
+    const mirrorOfBob = async () => (await stored(alice.id, delegation.ET_MIRROR)).find((m) => m.content.controlled?.username === bob.username);
+    try {
+      // rollback aid: clear values written back, integrity recomputed
+      const opened = await walk.openRecords(mall, users);
+      assert.deepStrictEqual(opened.failed, []);
+      assert.deepStrictEqual(opened.unreadable, []);
+      assert.ok(opened.records >= 2, JSON.stringify(opened));
+      const clearMirror = await mirrorOfBob();
+      assert.ok(CREDENTIAL_URL.test(clearMirror.content.controlApiEndpoint), JSON.stringify(clearMirror.content));
+      if (integrity.events.isActive) assert.strictEqual(clearMirror.integrity, integrity.events.hash(clearMirror));
+      const [clearAnchor] = await stored(bob.id, delegation.ET_ANCHOR);
+      assert.ok(CREDENTIAL_URL.test(clearAnchor.content.notifyApiEndpoint));
+      // a process without seal (the previous image) reads them
+      sealWith(null);
+      const read = await delegation.store.findMirrorByRelId(mall, alice.id, clearMirror.content.relId);
+      assert.strictEqual(read.content.controlApiEndpoint, clearMirror.content.controlApiEndpoint);
+      // seal-records under a previous key, then rekey to the configured one
+      const previous = require('business/src/accesses/tokenProtection.ts').createTokenProtection('pcdr14-previous-' + cuid());
+      sealWith(previous);
+      assert.ok((await walk.sealRecords(mall, users)).records >= 2);
+      let counts = await walk.countRecords(mall, users, current.kid);
+      assert.deepStrictEqual([counts.clear, counts.failedAccounts], [0, []], JSON.stringify(counts));
+      assert.ok(counts.sealedOtherKeys[previous.kid] >= 2, JSON.stringify(counts));
+      sealWith(current);
+      const rk = await walk.rekeyRecords(mall, users, [previous], current);
+      assert.deepStrictEqual([rk.skipped, rk.unreadable, rk.failed], [0, [], []], JSON.stringify(rk));
+      counts = await walk.countRecords(mall, users, current.kid);
+      assert.deepStrictEqual([counts.clear, counts.sealedOtherKeys], [0, {}], JSON.stringify(counts));
+      const mirror = await mirrorOfBob();
+      if (integrity.events.isActive) assert.strictEqual(mirror.integrity, integrity.events.hash(mirror));
+      const tok = await coreRequest.post(alice.delegationsPath + '/controlled/' + bob.username + '/token').set('Authorization', alice.token).send({});
+      assert.strictEqual(tok.status, 200, 'the relationship works after the passes: ' + JSON.stringify(tok.body));
+    } finally {
+      sealWith(current);
+    }
   });
 
   it('[PCDR3] a tampered credential: getToken answers "not active", a detach completes without notice, nothing throws', async function () {

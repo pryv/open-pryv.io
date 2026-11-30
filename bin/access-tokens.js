@@ -53,8 +53,10 @@ Commands:
               access rows in clear (accessesInClear): after a start, the ones the
               conversion left because another live access of the same user holds
               the same token; delete one of the two, the next start converts the
-              other. Read-only. Reads every account's delegation records: slower
-              on a large core.
+              other. Writes nothing of its own (on SQLite the first use of a user
+              database in this run converts it as a core would, the peer
+              endpoints' rebind included while the v4 walk is pending). Reads
+              every account's delegation records: slower on a large core.
   seal-records
               Seals the credentials of the account-delegation records still in
               clear (written by an earlier release; a record in use is sealed at
@@ -81,6 +83,9 @@ Commands:
               starting this image again (its start protects the rows again; the
               tools of this image, status and backup included, leave them in
               clear). Core stopped.
+
+The delegation records' passes never stop the other passes: an account whose
+records cannot be processed is listed and the exit code is 2.
 
 Flags:
   --previous-key-file <path>   (rekey) file holding the previous key value
@@ -149,21 +154,50 @@ require('@pryv/boiler').init({
     const storages = require('storages');
     await storages.init(config);
     const tokensAtRest = storages.getTokensAtRest();
-    const records = await delegationRecords(config);
+    // The delegation records' passes never stop the storage passes: a failure
+    // there (the mall, the users index, one account's records) is reported and
+    // makes the exit code 2, the storage pass runs and reports all the same.
+    let records = null;
+    let recordsIncomplete = false;
+    try {
+      records = await delegationRecords(config);
+    } catch (err) {
+      console.error('Delegation records not processed: ' + err.message);
+      recordsIncomplete = true;
+    }
+    async function recordPass (fn) {
+      if (records == null) return null;
+      try {
+        const res = await fn(records);
+        const failed = res?.failed ?? res?.failedAccounts ?? [];
+        if (failed.length > 0) {
+          recordsIncomplete = true;
+          console.error('The delegation records of these accounts could not be processed (user id, error):');
+          for (const f of failed.slice(0, 100)) console.error(`  ${f.userId} ${f.error}`);
+          if (failed.length > 100) console.error(`  ... and ${failed.length - 100} more`);
+        }
+        return res;
+      } catch (err) {
+        console.error('Delegation records not processed: ' + err.message);
+        recordsIncomplete = true;
+        return null;
+      }
+    }
 
     switch (args.command) {
       case 'status': {
         const status = await tokensAtRest.tokensAtRestStatus();
-        status.delegationRecords = await records.walk.countRecords(records.mall, records.userIds, records.tp.kid, records.progress);
+        status.delegationRecords = (await recordPass((r) => r.walk.countRecords(r.mall, r.userIds, r.tp.kid, r.progress))) ?? 'not processed';
         process.stdout.write(yaml.dump(status, { lineWidth: 200 }));
         break;
       }
       case 'seal-records': {
-        const res = await records.walk.sealRecords(records.mall, records.userIds, records.progress);
+        const res = await recordPass((r) => r.walk.sealRecords(r.mall, r.userIds, r.progress));
+        if (res == null) process.exit(2);
         console.log(`Sealed the credentials of ${res.records} delegation record(s).`);
-        const left = await records.walk.countRecords(records.mall, records.userIds, records.tp.kid, records.progress);
-        if (left.clear > 0) {
-          console.error(`${left.clear} delegation record value(s) are still in clear (see the errors above), run again.`);
+        const left = await recordPass((r) => r.walk.countRecords(r.mall, r.userIds, r.tp.kid, r.progress));
+        if (left == null || left.clear > 0) {
+          if (left != null) console.error(`${left.clear} delegation record value(s) are still in clear (see the errors above), run again.`);
           process.exit(2);
         }
         if (left.historyClear > 0) {
@@ -175,12 +209,15 @@ require('@pryv/boiler').init({
       case 'rekey': {
         const res = await tokensAtRest.rekeyTokensAtRest(candidates);
         // After the storage pass: on SQLite a database with rows under another key cannot be opened before.
-        const rec = await records.walk.rekeyRecords(records.mall, records.userIds, candidates, records.tp, records.progress);
-        console.log(`Re-keyed the credentials of ${rec.records} delegation record(s).`);
-        printRecordsLeft('do not open under their previous key and were left as they are; each of these delegations ' +
-          'is made again (detach and attach, or cancel and invite again)', rec.unreadable);
-        // Left under another key: reported like the storage rows (they read absent, the start is not refused).
-        if (rec.skipped > 0 || rec.unreadable.length > 0) res.remaining = true;
+        const rec = await recordPass((r) => r.walk.rekeyRecords(r.mall, r.userIds, candidates, r.tp, r.progress));
+        const recUnreadable = rec?.unreadable ?? [];
+        if (rec != null) {
+          console.log(`Re-keyed the credentials of ${rec.records} delegation record(s).`);
+          printRecordsLeft('do not open under their previous key and were left as they are; each of these delegations ' +
+            'is made again (detach and attach, or cancel and invite again)', recUnreadable);
+          // Left under another key: reported like the storage rows (they read absent, the start is not refused).
+          if (rec.skipped > 0 || recUnreadable.length > 0) res.remaining = true;
+        }
         // SQLite counts an access row once, for its token and its integrity value.
         console.log(`Re-keyed ${res.accesses} access row(s), ${res.sessions} session(s), ` +
           (res.integrity != null ? `${res.integrity} access integrity value(s) ` : '') +
@@ -210,18 +247,22 @@ require('@pryv/boiler').init({
             '`node bin/integrity-check.js` then reports them as "missing integrity property".');
         }
         if (res.remaining) {
-          console.error('Rows remain under a key other than the configured one (see `status`)' +
-            (unreadable.length + peerUnreadable.length + secretsUnreadable.length > 0 ? ', the ones above included' : ': the given previous key is not theirs') + '.');
+          const listed = unreadable.length + peerUnreadable.length + secretsUnreadable.length + recUnreadable.length;
+          console.error('Rows or delegation record values remain under a key other than the configured one (see `status`)' +
+            (listed > 0 ? ', the ones above included' : ': the given previous key is not theirs') + '.');
           process.exit(2);
         }
         break;
       }
       case 'unprotect': {
         // Before the storage pass: the records are read while the database is in its protected form.
-        const rec = await records.walk.openRecords(records.mall, records.userIds, records.progress);
-        console.log(`Wrote back the credentials of ${rec.records} delegation record(s).`);
-        printRecordsLeft('do not open and were left sealed: the previous image cannot use them, ' +
-          'each of these delegations is made again after the rollback', rec.unreadable);
+        const rec = await recordPass((r) => r.walk.openRecords(r.mall, r.userIds, r.progress));
+        if (rec != null) {
+          console.log(`Wrote back the credentials of ${rec.records} delegation record(s).`);
+          printRecordsLeft('do not open and were left sealed: the previous image cannot use them, ' +
+            'each of these delegations is made again after the rollback', rec.unreadable);
+        }
+        // Whatever the record pass did: the rollback of the storage runs and reports.
         const res = await tokensAtRest.unprotectTokensAtRest();
         // SQLite counts an access row once, for its token and its integrity value.
         console.log(`Wrote back the clear token of ${res.accesses} access row(s), the clear id of ${res.sessions} session(s), ` +
@@ -242,6 +283,10 @@ require('@pryv/boiler').init({
             'these accesses (they also fail its integrity check). Their tokens were written back.');
           for (const r of peerUnreadable) console.error(`  ${r.userId} ${r.id}`);
         }
+        if (recordsIncomplete) {
+          console.error('Some delegation records were not written back (see above): the delegations they hold fail on ' +
+            'the previous image until they are made again.');
+        }
         console.log('Start the previous image now, without starting this one again.');
         break;
       }
@@ -249,7 +294,7 @@ require('@pryv/boiler').init({
         process.stderr.write('Unknown command: ' + args.command + '\n' + USAGE);
         process.exit(1);
     }
-    process.exit(0);
+    process.exit(recordsIncomplete ? 2 : 0);
   } catch (err) {
     console.error('Error:', err.message);
     if (process.env.DEBUG) console.error(err.stack);

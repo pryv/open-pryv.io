@@ -190,6 +190,48 @@ describe('[PCDR] delegation records: credentials sealed at rest', function () {
     assert.ok(isSealed(mall._deleted[0].content.controlApiEndpoint), JSON.stringify(mall._deleted[0]));
   });
 
+  it('[PCDR11] a value handed in that looks sealed (from a peer) is sealed all the same, at creation and in a patch, and reads back as the string given', async () => {
+    const mall = makeMall();
+    const fake = 'sealed:zzzzzzzz.AAAA';
+    const a = await store.createAnchor(mall, USER_B, anchorContent({ notifyApiEndpoint: fake }), now);
+    assert.ok(isSealed(mall.raw(USER_B, a.id).content.notifyApiEndpoint), 'created: an envelope under the configured key');
+    assert.equal((await store.findAnchorByRelId(mall, USER_B, 'rel-1')).content.notifyApiEndpoint, fake);
+    await store.updateAnchorContent(mall, USER_B, a, { notifyApiEndpoint: fake + 'B' });
+    assert.ok(isSealed(mall.raw(USER_B, a.id).content.notifyApiEndpoint), 'patched: an envelope under the configured key');
+    assert.equal((await store.findAnchorByRelId(mall, USER_B, 'rel-1')).content.notifyApiEndpoint, fake + 'B');
+    const counts = await recordWalk.countRecords(mall, [USER_B], testProtection.kid);
+    assert.deepEqual([counts.sealedCurrentKey, counts.sealedOtherKeys], [1, {}], 'no foreign key id counted');
+  });
+
+  it('[PCDR12] an account whose records cannot be read is listed and the walk goes on', async () => {
+    const mall = makeMall();
+    mall.seed(USER_A, { streamIds: [C.controlledStreamId()], type: C.ET_MIRROR, content: mirrorContent({ controlApiEndpoint: ctl() }) });
+    const get = mall.events.get;
+    mall.events.get = async (u, p) => { if (u === 'broken') throw new Error('store down'); return get.call(mall.events, u, p); };
+    const counts = await recordWalk.countRecords(mall, ['broken', USER_A], testProtection.kid);
+    assert.deepEqual(counts.failedAccounts, [{ userId: 'broken', error: 'store down' }]);
+    assert.equal(counts.clear, 1, 'the other account is counted');
+    const sealed = await recordWalk.sealRecords(mall, ['broken', USER_A]);
+    assert.deepEqual([sealed.records, sealed.failed.length], [1, 1]);
+    const opened = await recordWalk.openRecords(mall, ['broken', USER_A]);
+    assert.deepEqual([opened.records, opened.failed.length], [1, 1]);
+  });
+
+  it('[PCDR13] a record whose first-read conversion failed: a deletion drops its clear credential, an update writes no history version', async () => {
+    const mall = makeMall();
+    const seeded = mall.seed(USER_A, { streamIds: [C.controlledStreamId()], type: C.ET_MIRROR, content: mirrorContent({ controlApiEndpoint: ctl() }) });
+    recordSeal.configureRecordSeal(null);
+    const read = await store.findMirrorByRelId(mall, USER_A, 'rel-1');
+    assert.equal(read.content.controlApiEndpoint, ctl(), 'premise: conversion failed, clear value returned');
+    configureTestSeal();
+    await store.updateMirrorContent(mall, USER_A, read, { status: C.STATUS.STALE });
+    assert.deepEqual(mall._updates.map((u) => u.opts), [{ skipVersioning: true }], 'no version archives the clear value');
+    assert.ok(isSealed(mall.raw(USER_A, seeded.id).content.controlApiEndpoint), 'and the write sealed it');
+    const other = mall.seed(USER_A, { streamIds: [C.controlledStreamId()], type: C.ET_MIRROR, content: mirrorContent({ relId: 'rel-9', controlApiEndpoint: ctl('nine') }) });
+    await store.deleteMirror(mall, USER_A, { ...other, content: { ...other.content } });
+    assert.ok(!('controlApiEndpoint' in mall._deleted[0].content), JSON.stringify(mall._deleted[0]));
+  });
+
   it('[PCDR6] the operator passes: seal, count, open (rollback) and rekey; a tampered value is listed and left', async () => {
     const mall = makeMall();
     const users = [USER_A, USER_B];
