@@ -37,8 +37,9 @@ Commands:
               protected under another key (by key id), for access tokens, sessions,
               access integrity values (accessIntegrity), the peer endpoints of
               consent relationships (accessPeerEndpoints; "clear": still in
-              clientData, moved by the next start on PostgreSQL, at the next
-              use of the account's database on SQLite), the webhook signing
+              clientData, moved by the next start on PostgreSQL when
+              migrations.autoRunOnStart is on, else by node bin/migrate.js up;
+              at the next use of the account's database on SQLite), the webhook signing
               secrets (webhookSecrets) and the endpoints of pending
               deletion notices (deletionNotices). PostgreSQL also lists the
               access rows in clear (accessesInClear): after a start, the ones the

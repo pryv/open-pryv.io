@@ -533,7 +533,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * Rollback aid: the stored data of `row` with its peer endpoints written
    * back into `clientData.cmc` (what the image before this storage reads),
    * `peerEndpointsEnc` dropped, the integrity re-hashed when it verifies.
-   * Null (logged, ids only) when they do not open.
+   * Null (logged, ids only) when they do not open; throws the typed error
+   * when the row's token does not open.
    */
   _peerEndpointsMovedBackData (userId: string, row: DbRow, stored: Record<string, unknown>): Record<string, unknown> | null {
     let pe: ReturnType<typeof openPeerEndpoints>;
@@ -544,13 +545,9 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
         ': peer endpoints unreadable, left sealed (' + (err as Error).message + ')');
       return null;
     }
-    let item: AccessItem | null;
-    try {
-      item = this.rowToItem(row, userId);
-    } catch (err) {
-      if ((err as Error).name !== 'TokenUnreadableError') throw err;
-      return null;
-    }
+    // A token that does not open fails the row (as `openData` below would): it
+    // is not reported as unreadable peer endpoints.
+    const item = this.rowToItem(row, userId);
     if (item == null) return null;
     const clientData = peerEndpointsMovedBack(item.clientData, pe);
     const out: Record<string, unknown> = Object.assign({}, stored, { clientData });

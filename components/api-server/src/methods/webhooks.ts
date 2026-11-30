@@ -299,6 +299,11 @@ export default async function produceWebhooksApiMethods (api: { register: (...ar
       if (!isWebhookInScope(webhook, currentAccess)) {
         return next(errors.forbidden('The webhook was not created by this app access.'));
       }
+      // Its stored signing secret does not open: it makes no call, so an
+      // activation would be a success that does nothing.
+      if (update.state === 'active' && webhook.secretUnreadable) {
+        return next(errors.invalidOperation('The signing secret of this webhook cannot be read: rotate it (webhooks.rotateSecret) to activate the webhook.'));
+      }
       const scopesChanged = 'scopes' in update;
       if (scopesChanged) {
         // Bound to the webhook's own access, also when its owner (personal
@@ -324,6 +329,9 @@ export default async function produceWebhooksApiMethods (api: { register: (...ar
   }
 
   async function reactivateWebhook (context: MethodContext, params: Record<string, unknown>, result: ResultBag, next: Next) {
+    // Only an activation reloads the running copy (a reload drops the messages
+    // it holds for a retry or a throttled send).
+    if ((params.update as { state?: unknown } | undefined)?.state !== 'active') return next();
     // The id only, like the other webhook messages (no URL on pubsub).
     pubsub.webhooks.emit(pubsub.WEBHOOKS_ACTIVATE, { username: context.user.username, webhook: { id: (result.webhook as { id: string }).id } });
     return next();

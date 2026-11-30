@@ -16,10 +16,10 @@
  * secret is rotated (or the key restored) the webhook reads active again.
  */
 
-/** Drop the read-time marker from an item about to be stored. */
 import type { TokenProtection } from './tokenProtection.ts';
 import { isSealedValue } from './tokenProtection.ts';
 
+/** Drop the read-time marker from an item about to be stored. */
 export function withoutReadMarker<T extends object> (item: T): T {
   if (item == null || !Object.prototype.hasOwnProperty.call(item, 'secretUnreadable')) return item;
   const out = Object.assign({}, item) as Record<string, unknown>;

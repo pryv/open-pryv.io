@@ -264,9 +264,10 @@ issue 175.
 - **Webhook signing secrets** are stored sealed (bound to the account) instead of in clear. Nothing changes for
   clients: `webhooks.create` and `webhooks.rotateSecret` return the secret as before. A stored secret that does
   not open (a damaged value, a database copied under another key) makes the webhook read `inactive`, unsigned
-  (`signed: false`), and logs one error line: it makes no call at all, not even after `webhooks.update` with
-  `state: 'active'` (the running copy is reloaded from storage) nor through `webhooks.test` (answered as a failed
-  call). `webhooks.rotateSecret` makes it active again.
+  (`signed: false`), and logs one error line: it makes no call at all. `webhooks.update` with `state: 'active'` is
+  refused for it (`invalid-operation`, "rotate it") and `webhooks.test` answers as a failed call.
+  `webhooks.rotateSecret` makes it usable again. An activation (`state: 'active'`) now reloads the running webhook
+  from storage; other updates no longer send the activation message.
 - **Conversion:** existing rows are converted by the migration of this release (PostgreSQL: column
   `accesses.peer_endpoints`) or by the start-up walk (SQLite: walk marker `v3`), and again at any start that finds
   access tokens in clear (after a run of an earlier image). `node bin/access-tokens.js status` reports

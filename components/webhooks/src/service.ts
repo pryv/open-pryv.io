@@ -118,7 +118,12 @@ class WebhooksService {
   }
 
   async onActivate (usernameWebhook: UsernameWebhook) {
-    await this.activateWebhook(usernameWebhook.username, usernameWebhook.webhook);
+    // An event listener: a failed reload is logged, never an unhandled rejection.
+    try {
+      await this.activateWebhook(usernameWebhook.username, usernameWebhook.webhook);
+    } catch (err) {
+      this.logger.error(`Could not reload webhook ${usernameWebhook.webhook?.id} for ${usernameWebhook.username} to activate it: ${(err as Error).message}`);
+    }
   }
 
   onStop (usernameWebhook: UsernameWebhook) {
