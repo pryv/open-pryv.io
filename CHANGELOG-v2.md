@@ -141,6 +141,55 @@
   makes the document invalid.
 - `GET /system/portal/settings` answers `developer: { registration: 'curated' | 'delegated', whoMayRegister }`
   (additive).
+- A submit waiting for a reviewer leaves `pending: { digest, submittedAt, by, eventId, eventModified }` on the
+  client (`eventModified`: the `modified` of the draft event submitted; the version a review approves).
+- A delegate's acts are recorded on the client and publisher rows as `delegate:<relationship id>` (formerly the
+  delegate's username and host); the account's own trail and the agreement event still name the delegate.
+
+### OAuth: review of developers' submissions, decision notices
+
+- **Submissions over HTTP** (`/system/admin/oauth`, on the developer account's home core; another core answers
+  `421 not-home-core`, after the region rule: a client out of reach answers 404 on every core):
+  - `GET .../clients/:clientId/submission` (`oauthClients:read`): `{ client, validation, digest, reviewStands,
+    inQueue, submission: { pending, digest, matches, changedSinceSubmit, applied, fields, audiencesOutsideBound,
+    diff, candidate } }`. `changedSinceSubmit`: the draft event is no longer the version submitted (its `modified`
+    differs from `pending.eventModified`). `audiencesOutsideBound`: audiences of the draft the platform no longer
+    offers (`oauth.clientRegistration.audiences`). **Recorded** in the platform trail (`target: { clientId,
+    draftEventId }`, no content): it reads the owner's account.
+  - `POST .../submission/approve { digest, reason? }` (`oauthClients:review`): applies the submitted draft and
+    records the app review on it. `digest` must be `pending.digest`. Refusals: `409 stale-resource` (another
+    submission), `409 submission-changed` (the draft is not the version submitted), `409 submission-gone`,
+    `409 no-submission` (withdrawn or decided since it was read), `400 invalid-submission` (refused by the
+    registration rules, or lists an audience no longer offered: `data.audiences`).
+  - `POST .../submission/reject { digest, reason }` (`oauthClients:review`, any core): clears the submission; the
+    answer carries `applied: true` when its content was already live (it stays; suspend the client to stop it).
+- `GET /system/admin/oauth/clients` takes `pending=true|false`; items show `pending: { digest, submittedAt, by }`;
+  the queue includes validated clients waiting with a submission.
+- `approve` clears a submission whose content it approves and brings back a client of any kind left under review.
+  A row refused by a newer rule answers `400 invalid-operation`, a compare-and-set that keeps losing
+  `409 concurrent-update` (both formerly 500).
+- `PUT /system/admin/oauth/publishers/:userId` takes `replaceUnreadable`; an unreadable stored row is refused without
+  it (`400`, `data.unreadable`); `GET .../publishers/:userId` answers `{ userId, unreadable: true }`, and
+  `GET .../publishers` lists such rows that way (without a `status` filter), to a reader at scope `platform`.
+- **Decision notices**: a decision about a developer's application, or a change of status of a publisher account
+  that entered the developer space itself (accepted the developer terms, asked for a validation, or holds a
+  developer client), made on the account's home core, writes `oauth-app/decision` (app stream) or
+  `oauth-publisher/decision` (developer space stream) in the account, `{ act, clientId?, status, level?, reason,
+  applied?, at }`, and sends one mail (new template `oauth-review-decision`, en and fr; new switch
+  `services.email.sendOauthReviewDecision`, default on; its substitutions, listed in `config/default-config.yml`,
+  include one flag per act and publisher status so that a template words the decision itself). Never names the
+  reviewer. A decision about any other account
+  is recorded and writes or mails nothing. Every client act and `system.publishers.set` answer
+  `notified: { event, mail }`; the answer waits for the mail a few seconds at most.
+- **A decision event is a notice, not the record**: the team may write events of that type on the app stream; a
+  genuine notice has `createdBy` and `modifiedBy` both `system`. The state is `oauthApps.get` and the account's
+  trail (`oauth.client.reviewed`, `oauth.publisher.reviewed`).
+- No stream is created without its parent: an account without `:_cmc:apps` gets no notice event and no developer
+  terms agreement event (both logged; the decision and the agreement on the publisher row stand).
+- Audit: new method ids `system.oauthClients.getSubmission`, `system.oauthClients.approveSubmission`,
+  `system.oauthClients.rejectSubmission` (platform trail).
+- CLI: `bin/oauth-client.js reject-submission <clientId> --digest <d> --reason <text>`; `show` prints the
+  submission. No approval of a submission from the CLI (it does not read account data).
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

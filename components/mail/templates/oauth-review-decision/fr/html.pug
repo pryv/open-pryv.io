@@ -1,0 +1,39 @@
+p Bonjour #{USERNAME},
+if PUBLISHER
+  p
+    | Un examinateur de la plateforme a pris une décision au sujet de votre compte d'éditeur :
+    |
+    if STATUS_VALIDATED
+      | il est validé.
+    else if STATUS_SUSPENDED
+      | il est suspendu.
+    else if STATUS_PENDING
+      | il est en attente d'examen.
+    else if STATUS_NONE
+      | il n'est pas validé.
+    else
+      | sa situation a changé.
+else
+  p
+    | Un examinateur de la plateforme a pris une décision au sujet de votre application #{APP_NAME} (#{CLIENT_ID}) :
+    |
+    if ACT_APPROVE
+      | elle est approuvée telle quelle (App Validated).
+    else if ACT_APPROVE_SUBMISSION
+      | votre soumission est approuvée (App Validated).
+    else if ACT_REJECT_SUBMISSION
+      | votre soumission est refusée.
+    else if ACT_UNVALIDATE
+      | son examen d'application est retiré.
+    else if ACT_SUSPEND
+      | elle est suspendue.
+    else if ACT_RESUME
+      | elle est rétablie.
+    else
+      | sa situation a changé.
+  if APPLIED
+    p Le contenu soumis était déjà en service : l'application continue de fonctionner avec lui, à son niveau actuel.
+if REASON
+  p Motif indiqué : #{REASON}
+p La décision est aussi enregistrée dans l'espace développeur de votre compte, où votre équipe peut la lire.
+p Pour toute question à ce sujet, contactez le support de votre plateforme.

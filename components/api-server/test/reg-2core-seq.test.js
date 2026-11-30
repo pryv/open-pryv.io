@@ -386,6 +386,8 @@ describe('[RG2C] Two-core integration tests', function () {
       CMC_PEERS_VIA_PLATFORM: '1',
       // OAuth registry clients (toy grammar), for the OAuth tests below
       OAUTH_TOY_EXTENSION: '1',
+      // Developers' applications, for the review tests below
+      OAUTH_CLIENT_REGISTRATION_JSON: JSON.stringify({ mode: 'delegated', whoMayRegister: 'anyAccount', audiences: [OAUTH_AUD] }),
       // Client metadata documents, for the tests below
       CLIENT_METADATA_HOST: METADATA_HOST,
       CLIENT_METADATA_STUB: `http://127.0.0.1:${METADATA_STUB_PORT}`,
@@ -1784,6 +1786,153 @@ describe('[RG2C] Two-core integration tests', function () {
       });
       assert.strictEqual(token.status, 200, JSON.stringify(token.body));
       assert.strictEqual(fetches, 1, 'Core B never fetched the document');
+    });
+  });
+
+  describe('OAuth review across cores', () => {
+    const crypto = require('node:crypto');
+    const oauthStorage = require('oauth2/src/storage.ts');
+    const APP_ROOT = ':_cmc:apps:pryv-platform-portal';
+    const REG = { name: 'Two-core dev app', redirectUris: [OAUTH_REDIRECT], scope: ['read/notes'], allowedAudiences: [OAUTH_AUD], subjectType: 'public' };
+    const admin = (port, method, p, body) => httpRequest(port, method, '/system/admin/oauth' + p, body, { Authorization: ADMIN_KEY });
+    let dev, clientId;
+
+    // The level a core's consent offer shows for the client.
+    async function levelOn (port) {
+      const verifier = crypto.randomBytes(32).toString('base64url');
+      const q = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: OAUTH_REDIRECT,
+        response_type: 'code',
+        state: 'rv',
+        scope: 'read/notes',
+        code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url'),
+        code_challenge_method: 'S256',
+        aud: OAUTH_AUD
+      });
+      const auth = await fetch(`http://127.0.0.1:${port}/oauth2/authorize?${q}`, { redirect: 'manual' });
+      assert.strictEqual(auth.status, 302, await auth.text());
+      const state = new URL(auth.headers.get('location')).searchParams.get('state');
+      const offer = await httpRequest(port, 'POST', '/oauth2/authorize/offer', { state });
+      assert.strictEqual(offer.status, 200, JSON.stringify(offer.body));
+      return offer.body.client.validation;
+    }
+
+    async function submitDraft (content) {
+      const ev = await httpRequest(CORE_A_PORT, 'POST', '/' + dev.username + '/events',
+        { streamIds: [APP_ROOT + ':' + clientId], type: 'oauth-app/draft', content }, { Authorization: dev.token });
+      assert.strictEqual(ev.status, 201, JSON.stringify(ev.body));
+      const sub = await httpRequest(CORE_A_PORT, 'POST', '/' + dev.username + '/oauth-apps/' + clientId + '/submit',
+        { draftEventId: ev.body.event.id, draftModified: ev.body.event.modified }, { Authorization: dev.token });
+      assert.strictEqual(sub.status, 200, JSON.stringify(sub.body));
+      return (await oauthStorage.getClient(platformDB, clientId)).pending;
+    }
+
+    before(async () => {
+      // A developer on Core A, its application registered there (mode delegated on both cores).
+      const username = 'trv' + Date.now().toString(36);
+      const reg = await httpRequest(CORE_A_PORT, 'POST', '/users', {
+        appId: 'test-2core',
+        username,
+        password: 'testpassw0rd',
+        email: username + '@test.example.com',
+        insurancenumber: String(Math.floor(Math.random() * 900) + 100),
+        language: 'en',
+        hosting: CORE_A_HOSTING
+      });
+      assert.strictEqual(reg.status, 201, JSON.stringify(reg.body));
+      dev = { username, token: new URL(reg.body.apiEndpoint).username };
+      const created = await httpRequest(CORE_A_PORT, 'POST', '/' + username + '/oauth-apps', REG, { Authorization: dev.token });
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      clientId = created.body.app.clientId;
+      for (const [id, parentId] of [[APP_ROOT, ':_cmc:apps'], [APP_ROOT + ':' + clientId, APP_ROOT]]) {
+        const s = await httpRequest(CORE_A_PORT, 'POST', '/' + username + '/streams', { id, parentId, name: id.split(':').pop() }, { Authorization: dev.token });
+        assert.ok(s.status === 201 || s.body?.error?.id === 'item-already-exists', JSON.stringify(s.body));
+      }
+    });
+
+    after(async () => {
+      try { await oauthStorage.deleteClient(platformDB, clientId); } catch (_) { /* best-effort */ }
+    });
+
+    it('[2C80] a publisher decision and an app approval made on Core A change the badge Core B serves', async () => {
+      assert.strictEqual((await levelOn(CORE_B_PORT)).level, 'nonValidated');
+      const ownerId = (await oauthStorage.getClient(platformDB, clientId)).owner.userId;
+      const pub = await admin(CORE_A_PORT, 'PUT', '/publishers/' + ownerId, { status: 'validated', displayName: 'Two-core Co', reason: 'KYC done' });
+      assert.strictEqual(pub.status, 200, JSON.stringify(pub.body));
+      assert.deepStrictEqual(await levelOn(CORE_B_PORT), { level: 'publisherValidated', publisher: { name: 'Two-core Co', validated: true } });
+      const shown = await admin(CORE_A_PORT, 'GET', '/clients/' + clientId);
+      const ok = await admin(CORE_A_PORT, 'POST', '/clients/' + clientId + '/approve', { digest: shown.body.digest });
+      assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+      assert.strictEqual((await levelOn(CORE_B_PORT)).level, 'appValidated');
+      // Suspended on Core A: the publisher's App Validated client keeps its badge (an app review is about the app).
+      const sus = await admin(CORE_A_PORT, 'PUT', '/publishers/' + ownerId, { status: 'suspended', reason: 'complaints' });
+      assert.strictEqual(sus.status, 200, JSON.stringify(sus.body));
+      assert.strictEqual((await levelOn(CORE_B_PORT)).level, 'appValidated');
+      await admin(CORE_A_PORT, 'PUT', '/publishers/' + ownerId, { status: 'validated', reason: 'resolved' });
+    });
+
+    it('[2C81] a submission is read and approved on the owner\'s home core only (Core B answers 421); a rejection on Core B is valid and leaves nothing in the account', async () => {
+      const first = await submitDraft({ ...REG, redirectUris: [OAUTH_REDIRECT, OAUTH_REDIRECT + '2'] });
+      const onB = await admin(CORE_B_PORT, 'GET', '/clients/' + clientId + '/submission');
+      assert.deepStrictEqual([onB.status, onB.body.error?.id], [421, 'not-home-core'], JSON.stringify(onB.body));
+      assert.strictEqual((await admin(CORE_B_PORT, 'POST', '/clients/' + clientId + '/submission/approve', { digest: first.digest })).status, 421);
+      // Decided on Core B: valid, no notice in the account (Core B holds none of its data).
+      const rej = await admin(CORE_B_PORT, 'POST', '/clients/' + clientId + '/submission/reject', { digest: first.digest, reason: 'one redirect only' });
+      assert.strictEqual(rej.status, 200, JSON.stringify(rej.body));
+      assert.deepStrictEqual([rej.body.client.pending, rej.body.notified], [undefined, { event: false, mail: false }]);
+
+      const second = await submitDraft({ ...REG, name: 'Two-core dev app 2' });
+      const onA = await admin(CORE_A_PORT, 'GET', '/clients/' + clientId + '/submission');
+      assert.strictEqual(onA.status, 200, JSON.stringify(onA.body));
+      assert.strictEqual(onA.body.submission.digest, second.digest);
+      const ok = await admin(CORE_A_PORT, 'POST', '/clients/' + clientId + '/submission/approve', { digest: second.digest, reason: 'renamed' });
+      assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+      assert.deepStrictEqual([ok.body.client.name, ok.body.validation.level, ok.body.notified.event], ['Two-core dev app 2', 'appValidated', true]);
+      assert.strictEqual((await levelOn(CORE_B_PORT)).level, 'appValidated', 'the approved version is App Validated on Core B too');
+      const notes = await httpRequest(CORE_A_PORT, 'GET', '/' + dev.username + '/events?streams[]=' + encodeURIComponent(APP_ROOT + ':' + clientId) + '&types[]=oauth-app/decision',
+        null, { Authorization: dev.token });
+      assert.strictEqual(notes.status, 200, JSON.stringify(notes.body));
+      assert.deepStrictEqual(notes.body.events.map((e) => e.content.act).sort(), ['approve', 'approveSubmission'], 'nothing from the decision on Core B');
+    });
+
+    it('[2C82] administrator sessions on Core B: out of reach answers 404 before the home-core rule, in reach 421; the same session reads it on Core A', async () => {
+      const roles = require('business/src/admin/roles.ts');
+      const sessions = require('business/src/admin/sessions.ts');
+      const setup = require('business/src/admin/setupState.ts');
+      const { KEYS } = require('business/src/admin/store.ts');
+      const setupBefore = await platformDB.getPlatformKv(KEYS.setupState);
+      if ((await setup.readSetupState(platformDB))?.state === 'pending') await setup.recordLegacyReady(platformDB, { coreId: CORE_A_ID, now: Date.now() });
+      const ids = { platform: 'trvp' + Date.now().toString(36), region: 'trvr' + Date.now().toString(36) };
+      try {
+        const now = Date.now();
+        await roles.grantRole(platformDB, ids.platform, { role: 'app-reviewer', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+        await roles.grantRole(platformDB, ids.region, { role: 'app-reviewer', scope: 'region:trv-elsewhere', grantedBy: 'test', via: 'grant', now });
+        const tokenOf = async (userId) => 'AdminSession ' + (await sessions.createAdminSession(platformDB, { userId, homeCore: CORE_A_ID, mfaAt: now, now: now + 1, ttlMs: 10 * 60 * 1000 })).token;
+        const asPlatform = await tokenOf(ids.platform);
+        const asRegion = await tokenOf(ids.region);
+        const pending = await submitDraft({ ...REG, name: 'Two-core dev app 3' });
+        const call = (port, auth, method, p, body) => httpRequest(port, method, '/system/admin/oauth/clients/' + clientId + p, body, { Authorization: auth });
+        // A reviewer whose grants do not reach the client (no region listed: scope platform only): 404, the home core never said.
+        for (const [method, p, body] of [['GET', '/submission', null], ['POST', '/submission/approve', { digest: pending.digest }]]) {
+          const r = await call(CORE_B_PORT, asRegion, method, p, body);
+          assert.strictEqual(r.status, 404, method + ' ' + p + ' ' + JSON.stringify(r.body));
+          assert.notStrictEqual(r.body?.error?.id, 'not-home-core');
+        }
+        // In reach, on Core B: 421; on Core A, the same session reads it.
+        const onB = await call(CORE_B_PORT, asPlatform, 'GET', '/submission');
+        assert.deepStrictEqual([onB.status, onB.body.error?.id], [421, 'not-home-core'], JSON.stringify(onB.body));
+        const approveOnB = await call(CORE_B_PORT, asPlatform, 'POST', '/submission/approve', { digest: pending.digest });
+        assert.deepStrictEqual([approveOnB.status, approveOnB.body.error?.id], [421, 'not-home-core'], JSON.stringify(approveOnB.body));
+        const onA = await call(CORE_A_PORT, asPlatform, 'GET', '/submission');
+        assert.deepStrictEqual([onA.status, onA.body.submission?.digest], [200, pending.digest], JSON.stringify(onA.body));
+        const rej = await call(CORE_A_PORT, asPlatform, 'POST', '/submission/reject', { digest: pending.digest, reason: 'not now' });
+        assert.strictEqual(rej.status, 200, JSON.stringify(rej.body));
+      } finally {
+        for (const id of Object.values(ids)) await platformDB.deletePlatformKv(KEYS.rolePrefix + id).catch(() => {});
+        if (setupBefore == null) await platformDB.deletePlatformKv(KEYS.setupState).catch(() => {});
+        else await platformDB.setPlatformKv(KEYS.setupState, setupBefore);
+      }
     });
   });
 

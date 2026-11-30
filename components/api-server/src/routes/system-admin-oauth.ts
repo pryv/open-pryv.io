@@ -14,15 +14,18 @@ import { contentType, setMethodId } from 'middleware';
  * OAuth client and publisher review routes. Each route has its entry in
  * `systemRoutes/oauth.ts`; the /system gate authenticated the caller first.
  *
- *   GET  /system/admin/oauth/clients?queue=&origin=&status=      oauthClients:read
+ *   GET  /system/admin/oauth/clients?queue=&pending=&origin=&status=   oauthClients:read
  *   GET  /system/admin/oauth/clients/:clientId                   oauthClients:read
  *   POST /system/admin/oauth/clients/:clientId/approve    { digest, reason? }   oauthClients:review
  *   POST /system/admin/oauth/clients/:clientId/unvalidate { reason }            oauthClients:review
  *   POST /system/admin/oauth/clients/:clientId/suspend    { reason }            oauthClients:review
  *   POST /system/admin/oauth/clients/:clientId/resume     { reason? }           oauthClients:review
+ *   GET  /system/admin/oauth/clients/:clientId/submission                       oauthClients:read   (owner's home core)
+ *   POST /system/admin/oauth/clients/:clientId/submission/approve { digest, reason? }   oauthClients:review   (owner's home core)
+ *   POST /system/admin/oauth/clients/:clientId/submission/reject  { digest, reason }    oauthClients:review
  *   GET  /system/admin/oauth/publishers                          publishers:read
  *   GET  /system/admin/oauth/publishers/:userId                  publishers:read
- *   PUT  /system/admin/oauth/publishers/:userId { status, displayName?, regions?, reason }   publishers:review
+ *   PUT  /system/admin/oauth/publishers/:userId { status, displayName?, regions?, reason, ifUpdatedAt?, replaceUnreadable? }   publishers:review
  */
 export default function systemAdminOauth (expressApp: Application, app: { systemAPI: { call: (...args: unknown[]) => unknown } }): void {
   const systemAPI = app.systemAPI;
@@ -50,6 +53,12 @@ export default function systemAdminOauth (expressApp: Application, app: { system
     (req: PryvRequest, res: Response, next: NextFunction) => call(req, res, next, { clientId: req.params.clientId }));
   for (const act of ['approve', 'unvalidate', 'suspend', 'resume']) {
     expressApp.post(base + '/clients/:clientId/' + act, jsonIfBody, setMethodId('system.oauthClients.' + act),
+      (req: PryvRequest, res: Response, next: NextFunction) => call(req, res, next, { ...bodyOf(req), clientId: req.params.clientId }));
+  }
+  expressApp.get(base + '/clients/:clientId/submission', setMethodId('system.oauthClients.getSubmission'),
+    (req: PryvRequest, res: Response, next: NextFunction) => call(req, res, next, { clientId: req.params.clientId }));
+  for (const [act, methodId] of [['approve', 'system.oauthClients.approveSubmission'], ['reject', 'system.oauthClients.rejectSubmission']]) {
+    expressApp.post(base + '/clients/:clientId/submission/' + act, jsonIfBody, setMethodId(methodId),
       (req: PryvRequest, res: Response, next: NextFunction) => call(req, res, next, { ...bodyOf(req), clientId: req.params.clientId }));
   }
   expressApp.get(base + '/publishers', setMethodId('system.publishers.list'),

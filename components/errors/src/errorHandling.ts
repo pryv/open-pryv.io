@@ -20,8 +20,16 @@ type LogFnLike = (msg: string, metadata?: unknown) => void;
 type ReqLike = { url?: string, method?: string, body?: unknown } | null;
 type LoggerLike = { debug: LogFnLike, info: LogFnLike, warn: LogFnLike, error: LogFnLike };
 type PublicErrorData = { id: string, message: string, data?: unknown };
+/**
+ * `adminRequest`: the call came through an administration route. Its error
+ * can name the account or the record looked for (`Unknown user "<name>"`,
+ * a subdomain): the log keeps the message without its quoted values and the
+ * error data's keys only, in line with the platform trail. The client
+ * answer is unchanged.
+ */
+type LogErrorOptions = { adminRequest?: boolean };
 interface ErrorHandling {
-  logError: (error: Error, req: ReqLike, logger: LoggerLike) => void;
+  logError: (error: Error, req: ReqLike, logger: LoggerLike, options?: LogErrorOptions) => void;
   getPublicErrorData: (error: Error) => PublicErrorData;
 }
 
@@ -46,6 +54,17 @@ function summarizeBody (body: unknown): unknown {
     }
   }
   return summary;
+}
+
+/** A message without its quoted values: `Unknown user "x"` becomes `Unknown user "..."`. */
+function withoutQuotedValues (message: string): string {
+  return typeof message === 'string' ? message.replace(/"[^"]*"|'[^']*'/g, '"..."') : message;
+}
+
+/** The keys of an error's data, never its values. */
+function dataKeys (data: unknown): unknown {
+  if (data == null || typeof data !== 'object') return typeof data;
+  return { keys: Array.isArray(data) ? ['(array)'] : Object.keys(data as Record<string, unknown>) };
 }
 
 // Schema validation errors echo the rejected value (an MFA code, a phone
@@ -73,7 +92,8 @@ function summarizeValidationErrors (data: unknown): unknown {
  * @param req The request context; expected properties: url, method, body
  * @param logger The logger object (expected methods: debug, info, warn, error)
  */
-errorHandling.logError = function (error: Error, req: ReqLike, logger: LoggerLike) {
+errorHandling.logError = function (error: Error, req: ReqLike, logger: LoggerLike, options?: LogErrorOptions) {
+  const adminRequest = options?.adminRequest === true;
   // console.log('XXXXXX', error); // uncomment to log 500 errors on test running using InstanceManager
   type ErrorLogMetadata = {
     context?: { location?: string; method?: string; data?: unknown };
@@ -94,11 +114,13 @@ errorHandling.logError = function (error: Error, req: ReqLike, logger: LoggerLik
             ' error (' +
             (apiError.httpStatus || 'n/a') +
             '): ' +
-            apiError.message;
+            (adminRequest ? withoutQuotedValues(apiError.message) : apiError.message);
     if (apiError.data) {
-      metadata.errorData = apiError.id === ErrorIds.InvalidParametersFormat
-        ? summarizeValidationErrors(apiError.data)
-        : apiError.data;
+      metadata.errorData = adminRequest
+        ? dataKeys(apiError.data)
+        : apiError.id === ErrorIds.InvalidParametersFormat
+          ? summarizeValidationErrors(apiError.data)
+          : apiError.data;
     }
     if (apiError.innerError) {
       metadata.innerError =

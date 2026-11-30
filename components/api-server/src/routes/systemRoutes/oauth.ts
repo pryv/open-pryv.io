@@ -25,6 +25,10 @@ export const OAUTH_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
   { method: 'POST', path: '/system/admin/oauth/clients/:clientId/unvalidate', methodId: 'system.oauthClients.unvalidate', rule: { auth: 'admin', permission: 'oauthClients:review' } },
   { method: 'POST', path: '/system/admin/oauth/clients/:clientId/suspend', methodId: 'system.oauthClients.suspend', rule: { auth: 'admin', permission: 'oauthClients:review' } },
   { method: 'POST', path: '/system/admin/oauth/clients/:clientId/resume', methodId: 'system.oauthClients.resume', rule: { auth: 'admin', permission: 'oauthClients:review' } },
+  // A submission: read and approved on the owner's home core (another core answers 421), rejected anywhere.
+  { method: 'GET', path: '/system/admin/oauth/clients/:clientId/submission', methodId: 'system.oauthClients.getSubmission', rule: { auth: 'admin', permission: 'oauthClients:read' } },
+  { method: 'POST', path: '/system/admin/oauth/clients/:clientId/submission/approve', methodId: 'system.oauthClients.approveSubmission', rule: { auth: 'admin', permission: 'oauthClients:review' } },
+  { method: 'POST', path: '/system/admin/oauth/clients/:clientId/submission/reject', methodId: 'system.oauthClients.rejectSubmission', rule: { auth: 'admin', permission: 'oauthClients:review' } },
   { method: 'GET', path: '/system/admin/oauth/publishers', methodId: 'system.publishers.list', rule: { auth: 'admin', permission: 'publishers:read' } },
   { method: 'GET', path: '/system/admin/oauth/publishers/:userId', methodId: 'system.publishers.get', rule: { auth: 'admin', permission: 'publishers:read' } },
   { method: 'PUT', path: '/system/admin/oauth/publishers/:userId', methodId: 'system.publishers.set', rule: { auth: 'admin', permission: 'publishers:review' } }

@@ -1,0 +1,39 @@
+p Hi #{USERNAME},
+if PUBLISHER
+  p
+    | A reviewer of the platform decided about your publisher account:
+    |
+    if STATUS_VALIDATED
+      | it is validated.
+    else if STATUS_SUSPENDED
+      | it is suspended.
+    else if STATUS_PENDING
+      | it is waiting for a review.
+    else if STATUS_NONE
+      | it is not validated.
+    else
+      | its status changed.
+else
+  p
+    | A reviewer of the platform decided about your application #{APP_NAME} (#{CLIENT_ID}):
+    |
+    if ACT_APPROVE
+      | it is approved as it stands (App Validated).
+    else if ACT_APPROVE_SUBMISSION
+      | your submission is approved (App Validated).
+    else if ACT_REJECT_SUBMISSION
+      | your submission is rejected.
+    else if ACT_UNVALIDATE
+      | its app review is withdrawn.
+    else if ACT_SUSPEND
+      | it is suspended.
+    else if ACT_RESUME
+      | it is resumed.
+    else
+      | its status changed.
+  if APPLIED
+    p The content you submitted was already in use: the application keeps running with it at its present level.
+if REASON
+  p The reason given: #{REASON}
+p The decision is also recorded in the developer space of your account, where your team can read it.
+p If you have questions about it, contact the support of your platform.

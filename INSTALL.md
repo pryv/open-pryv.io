@@ -334,7 +334,7 @@ warning; set it to `true` explicitly and the page URL becomes required at boot.
 
 Each mail has its own switch, `services.email.send<Mail>` (`sendWelcome`,
 `sendResetPassword`, `sendVerifyEmail`, `sendMfaChange`, `sendExternalIdReleased`,
-the `sendAccountDeletion...` and `sendAccountTransfer...` ones), all `true` by
+`sendOauthReviewDecision`, the `sendAccountDeletion...` and `sendAccountTransfer...` ones), all `true` by
 default; `services.email.enabled: false` turns every mail off whatever they say.
 The list with each mail's meaning is in `config/default-config.yml`. Earlier
 releases kept the switches as sub-keys of `services.email.enabled`: a
@@ -363,6 +363,24 @@ not seeded on an existing deployment: add its template with
 `bin/mail.js templates set` (each release that adds one says so in its
 changelog). Edit them afterwards with `bin/mail.js templates set`, or point
 `services.email.templatesRootDir` at your own Pug directory to seed that instead.
+
+**Review decisions for developers (`oauth-review-decision`).** With the
+developer API on (`oauth.clientRegistration.mode: delegated`), a reviewer's
+decision about a developer's application, or about a publisher account that
+entered the developer space, is mailed to the account (switch
+`services.email.sendOauthReviewDecision`, on by default; template name
+`services.email.oauthReviewDecisionTemplate`). A deployment whose templates
+were seeded before this release does not have it: add it with
+`bin/mail.js templates set` (from `components/mail/templates/oauth-review-decision/`,
+`en` and `fr`). With `mandrill`, create a template of that name in your
+Mandrill account; its merge variables are listed in `config/default-config.yml`
+(`APP_NAME` and `REASON` are free text: let Mandrill escape them). The mail and
+the notice event in the account are written by the account's home core only:
+take review decisions there (the portal sends the read and the approval of a
+submission there anyway). A platform that ran a development build of the
+developer API before this release may hold client or publisher rows whose
+`by` names a delegate as `delegate:<username>@<host>`; later acts write
+`delegate:<relationship id>`, the older entries stay as they are.
 
 Legacy alternative: the external `service-mail` process.
 

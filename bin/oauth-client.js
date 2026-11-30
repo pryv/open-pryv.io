@@ -31,6 +31,7 @@
 //   node bin/oauth-client.js purge-grants <clientId> --yes
 //   node bin/oauth-client.js validate <clientId> --digest <review digest>
 //   node bin/oauth-client.js unvalidate <clientId>
+//   node bin/oauth-client.js reject-submission <clientId> --digest <submission digest> --reason <text>
 
 const path = require('path');
 
@@ -137,6 +138,9 @@ async function run () {
       case 'validate':
       case 'unvalidate':
         await runValidate(platform, args, getClient, persistClient);
+        break;
+      case 'reject-submission':
+        await runRejectSubmission(platform, args);
         break;
       default:
         console.error('Unknown command: ' + args.command);
@@ -615,8 +619,57 @@ async function printValidation (platform, client) {
   console.log('validation level: ' + v.level + ' (' + why + ')');
   if (client.origin === 'developer') {
     const { validationDigest } = require('oauth2/src/clientValidation.ts');
-    console.log('review digest:    ' + validationDigest(client) + '  (validate ' + client.clientId + ' --digest <this> approves the row as shown)');
+    const digest = validationDigest(client);
+    console.log('review digest:    ' + digest + '  (validate ' + client.clientId + ' --digest <this> approves the row as shown)');
+    printSubmission(client, digest);
   }
+}
+
+// A submission the developer's client waits with (`pending`): its content is a
+// draft event of the owner's account, read and approved on the owner's home
+// core (administration route or portal); the CLI shows it and may reject it.
+function printSubmission (client, rowDigest) {
+  const p = client.pending;
+  if (p == null) return;
+  console.log('submission:       waiting since ' + new Date(p.submittedAt).toISOString() + ' (by ' + p.by + ', draft event ' + p.eventId + ')');
+  console.log('                  digest ' + p.digest + (p.digest === rowDigest
+    ? ' (its content is the row\'s: validate approves it)'
+    : ' (its content is not live: approve it on the owner\'s home core, POST /system/admin/oauth/clients/<id>/submission/approve)'));
+  console.log('                  reject it with reject-submission ' + client.clientId + ' --digest ' + p.digest + ' --reason <text>');
+}
+
+const REJECT_FLAGS = { values: ['digest', 'reason'], booleans: [], own: [] };
+
+// Reject the submission of a developer's client: its review request taken off
+// (`pending` cleared, a `reject` entry with the reason), the row otherwise
+// untouched; the digest is the one show printed (a newer submission is refused).
+// The CLI leaves no notice in the account and sends no mail (the account's
+// home core does that for the routes).
+async function runRejectSubmission (platform, args) {
+  checkFlags(args, 'reject-submission', REJECT_FLAGS);
+  if (!args.positional[0]) throw new Error('reject-submission: <clientId> required');
+  const clientId = cliClientKey(args.positional[0]);
+  const reason = args.flagsScalar?.reason;
+  const { reviewReasonProblem } = require('oauth2/src/clientValidation.ts');
+  const problem = reviewReasonProblem(reason);
+  if (problem != null) throw new Error('reject-submission: --reason ' + problem);
+  const { rejectSubmission, ClientReviewError } = require('oauth2/src/clientReview.ts');
+  try {
+    // (A digest starting with "--" reads as a flag: it may also follow the client id alone, as for validate.)
+    const digest = typeof args.flagsScalar?.digest === 'string' ? args.flagsScalar.digest : args.positional[1];
+    await rejectSubmission(platform, clientId, { digest, by: cliActor(), note: reason });
+  } catch (err) {
+    if (!(err instanceof ClientReviewError)) throw err;
+    if (err.code === 'unknown-client') throw new Error('reject-submission: no client "' + clientId + '"');
+    if (err.code === 'digest-required') {
+      throw new Error('reject-submission: --digest <digest> required: the submission digest show ' + clientId + ' prints');
+    }
+    if (err.code === 'stale-digest') {
+      throw new Error('reject-submission: the submission of "' + clientId + '" changed since the digest given: read it again with show');
+    }
+    throw new Error('reject-submission: "' + clientId + '" ' + err.message);
+  }
+  console.log('OK   submission of ' + clientId + ' rejected (the live row is unchanged)');
 }
 
 // The identity the CLI acts under, as written in a row's statusLog and its
@@ -1770,6 +1823,7 @@ function printUsage (stream) {
     '  node bin/oauth-client.js purge-grants <clientId> --yes\n' +
     '  node bin/oauth-client.js validate <clientId> --digest <review digest from show>\n' +
     '  node bin/oauth-client.js unvalidate <clientId>\n' +
+    '  node bin/oauth-client.js reject-submission <clientId> --digest <submission digest from show> --reason <text>\n' +
     '  node bin/oauth-client.js list --origin metadata-document [--host <host>]\n' +
     '  node bin/oauth-client.js check-metadata <url>\n' +
     '  node bin/oauth-client.js refresh-metadata <url|key>\n' +
@@ -1799,7 +1853,11 @@ function printUsage (stream) {
     'nonValidated. validate records the app review of a developer\'s client as\n' +
     'show printed it (--digest: refused if the row changed since; a later change of\n' +
     'a reviewed field drops it); unvalidate withdraws it. A developer\'s client is\n' +
-    'served only while oauth.clientRegistration.mode is delegated.\n' +
+    'served only while oauth.clientRegistration.mode is delegated. show prints the\n' +
+    'submission a developer\'s client waits with (its content is a draft event of\n' +
+    'the owner\'s account: approve it on the owner\'s home core, through the\n' +
+    'administration route); reject-submission takes it off (the row is unchanged),\n' +
+    'and validate clears it when its content is the row\'s.\n' +
     'purge-grants deletes, on THIS core, every grant of the client (CMC data-grants of\n' +
     'an app-account client included) with its sessions, what they created, their\n' +
     'aliases and refresh chains (each user consents again); run it on each core,\n' +
@@ -1965,6 +2023,7 @@ module.exports = {
   runRevoke,
   runPurgeGrants,
   runValidate,
+  runRejectSubmission,
   runCheckMetadata,
   runRefreshMetadata,
   runTemplateFrom,

@@ -89,17 +89,29 @@ export function appStreamId (clientId: string): string {
   return ':_cmc:apps:' + PORTAL_APP_ID + ':' + clientId;
 }
 
-/** Who acts: the account (its id and username), and the delegate when a delegate's token is used. */
+/**
+ * Who acts: the account (its id and username), and the delegate when a
+ * delegate's token is used (`relId`: the delegation relationship's id, from
+ * the token's forge-protected marker).
+ */
 export type DeveloperActor = {
   userId: string;
   username: string;
-  delegate?: { username: string; hostSlug?: string } | null;
+  delegate?: { relId?: string; username: string; hostSlug?: string } | null;
 };
 
-/** How the act is recorded in `by` (a statusLog entry, `pending.by`, `registeredBy`). */
+/**
+ * How the act is recorded in `by` (a statusLog entry, `pending.by`,
+ * `registeredBy`, a publisher trail entry): the account id, or
+ * `delegate:<relId>` for a delegate. These rows are in the platform store,
+ * replicated on every core and shown to reviewers: they name no username
+ * (a name changes meaning with a rename or a reuse; the relationship's id
+ * does not, and the account maps it to its delegate).
+ */
 export function actorTag (actor: DeveloperActor): string {
-  if (actor.delegate != null && typeof actor.delegate.username === 'string') {
-    return ('delegate:' + actor.delegate.username + (actor.delegate.hostSlug != null ? '@' + actor.delegate.hostSlug : '')).slice(0, 128);
+  if (actor.delegate != null) {
+    const relId = actor.delegate.relId;
+    return typeof relId === 'string' && relId.length > 0 ? ('delegate:' + relId).slice(0, 128) : 'delegate';
   }
   return actor.userId;
 }
@@ -475,7 +487,8 @@ export async function submitApp (deps: DeveloperDeps, actor: DeveloperActor, par
     const stored = parseRow(raw);
     if (!owned(stored, actor.userId)) throw unknownClient(live.clientId);
     const { row: candidate, digest: candidateDigest } = draftCandidate(stored, event.content, now);
-    const pending = (digest: string): ClientPending => ({ digest, submittedAt: now, by, eventId });
+    // The event version submitted: an approval applies this one only (compared by equality).
+    const pending = (digest: string): ClientPending => ({ digest, submittedAt: now, by, eventId, eventModified: event.modified as number });
     let next: OAuthClient;
     if (reviewStands(stored)) {
       if (!requestReview) {

@@ -2103,7 +2103,17 @@ client a developer registered (`origin: developer`):
 node bin/oauth-client.js show <clientId>                       # review it; prints its review digest
 node bin/oauth-client.js validate <clientId> --digest <digest>   # record the review: App Validated
 node bin/oauth-client.js unvalidate <clientId>                 # withdraw it
+node bin/oauth-client.js reject-submission <clientId> --digest <digest> --reason <text>
 ```
+
+`show` also prints the submission such a client waits with (`pending`, § 3e:
+when, by whom as an id, its draft event and digest). Its content is a draft
+event of the owner's account, which the CLI does not read: approve it over
+HTTP on the owner's home core (§ 3d), or with `validate` when its content is
+already the row's (the client had no standing review: `validate` then clears
+the submission). `reject-submission` takes it off with a reason (`--digest`:
+the submission digest `show` printed; the row is otherwise unchanged; entry
+`reject` in the `statusLog`); the CLI leaves no notice in the account.
 
 `validate` approves the row as `show` printed it: `--digest` is required and
 must still be the row's review digest (a change in between is refused, so
@@ -2265,15 +2275,18 @@ makes it, apart from `by` (the account id, or `admin-key`) and the reviewer's
 
 | Route | Permission |
 |---|---|
-| `GET /system/admin/oauth/clients?queue=true&origin=&status=` | `oauthClients:read` |
+| `GET /system/admin/oauth/clients?queue=true&pending=&origin=&status=` | `oauthClients:read` |
 | `GET /system/admin/oauth/clients/:clientId` | `oauthClients:read` |
 | `POST /system/admin/oauth/clients/:clientId/approve` `{ digest, reason? }` | `oauthClients:review` |
 | `POST /system/admin/oauth/clients/:clientId/unvalidate` `{ reason }` | `oauthClients:review` |
 | `POST /system/admin/oauth/clients/:clientId/suspend` `{ reason }` | `oauthClients:review` |
 | `POST /system/admin/oauth/clients/:clientId/resume` `{ reason? }` | `oauthClients:review` |
+| `GET /system/admin/oauth/clients/:clientId/submission` (owner's home core) | `oauthClients:read` |
+| `POST /system/admin/oauth/clients/:clientId/submission/approve` `{ digest, reason? }` (owner's home core) | `oauthClients:review` |
+| `POST /system/admin/oauth/clients/:clientId/submission/reject` `{ digest, reason }` | `oauthClients:review` |
 | `GET /system/admin/oauth/publishers?status=` | `publishers:read` |
 | `GET /system/admin/oauth/publishers/:userId` | `publishers:read` |
-| `PUT /system/admin/oauth/publishers/:userId` `{ status, displayName?, regions?, reason }` | `publishers:review` |
+| `PUT /system/admin/oauth/publishers/:userId` `{ status, displayName?, regions?, reason, ifUpdatedAt?, replaceUnreadable? }` | `publishers:review` |
 
 They take an administrator session (`Authorization: AdminSession <token>`)
 or the admin key in scope `full` (refused under `break-glass`); none asks
@@ -2304,10 +2317,13 @@ masked, and its `statusLog`; `validation` is the block the consent screen gets
 (`level`, `publisher`, `validatedAt`); `digest` the review digest of the row as
 it stands; `reviewStands` whether its stored app review still matches.
 **The queue** (`queue=true`) is computed at each read: developer clients whose
-review does not stand, and clients under review. The list answers one line
-per client (id, kind, origin, owner, name, status, regions, the same review
-fields). Both lists take `limit` (1 to 1000) and `skip`; without them every
-row is answered.
+review does not stand or that wait with a submission (`pending`, § 3e), and
+clients under review; `pending=true` keeps the clients with a submission
+waiting (`false`: those without). The list answers one line
+per client (id, kind, origin, owner, name, status, regions, `pending: { digest,
+submittedAt, by }` when a submission waits, the same review fields). Both
+lists take `limit` (1 to 1000) and `skip`; without them every row is answered.
+A legacy row's account username is never answered.
 
 **`approve`** validates the row as the reviewer saw it: `digest` must be the
 row's current review digest, else `409` (`stale-resource`) and nothing is
@@ -2317,10 +2333,89 @@ the app review (`validation.app`, `by` the acting account); on a registry
 client under review it also approves the held changes (back to `active`), and
 on a suspended one it approves the changes made meanwhile (it stays
 suspended, `resume` then works), as `update --approve` does. On an operator's
-or a metadata-document client with nothing held it is refused (`400`).
+or a metadata-document client with nothing held it is refused (`400`). A
+client of any kind left under review is brought back the same way. On a
+developer's client waiting with a submission, `approve` clears the submission
+when its digest is the one approved (its content is the row's: an app without
+a standing review applies a submission at once); a submission holding other
+content (an App Validated client's) keeps waiting for `submission/approve` or
+`submission/reject`. A row that a newer registration rule refuses answers
+`400 invalid-operation` (nothing written; `suspend` still works on it).
 `unvalidate` withdraws a developer's client review; `resume` refuses a client
 under review or holding unapproved changes (`400`: approve it first).
-Each act answers the client as above, with `changed`.
+Each act answers the client as above, with `changed` and `notified` (below).
+A row changing under an act several times running answers `409
+concurrent-update` (nothing written: read it again).
+
+**A submission** (a developer's `oauthApps.submit`, § 3e) is a request for an
+app review: the row holds only `pending: { digest, submittedAt, by, eventId,
+eventModified }` (`by`: the account id, or `delegate:<relationship id>` for a
+delegate, never a username; `eventModified`: the `modified` of the draft event
+as submitted); the content is the draft event `eventId` in the owner's account.
+So **the owner's home core** serves `submission` and `submission/approve`;
+another core answers `421 not-home-core` (send the request to the account's
+core; the portal tries the cores it reaches). The region rule is applied
+first: a client out of the caller's reach answers 404 on every core, before
+the home-core rule. `submission` answers the client
+as above with `submission: { pending, digest, matches, changedSinceSubmit,
+applied, fields, audiencesOutsideBound, diff, candidate }`: the draft read
+again on the live row, `digest` the review digest of the draft as read,
+`matches` whether it is still the submitted one, `changedSinceSubmit` whether
+the event is no longer the version submitted (its `modified` differs from
+`pending.eventModified`), `applied` whether the row already holds that content (an app
+without a standing review), `fields` / `diff` the reviewed fields it changes
+(`{ from, to }` as the client is answered), `audiencesOutsideBound` the
+audiences of the draft the platform no longer offers to developers' clients
+(`oauth.clientRegistration.audiences`, read at each call) and `candidate` the
+row approving it would write. The approval sends `pending.digest`; it is
+possible only while `matches` is true, `changedSinceSubmit` false and
+`audiencesOutsideBound` empty. **`submission/approve`** requires `digest` =
+`pending.digest` (else `409 stale-resource`: a newer submission replaced it),
+a draft that still gives it and is the event version submitted (else `409
+submission-changed`; a draft deleted, trashed, moved or retyped: `409
+submission-gone`; refused by the registration rules: `400`
+`invalid-submission`, also when it lists an audience no longer offered,
+`data.audiences`): the developer submits again. A submission withdrawn or
+decided since it was read answers `409 no-submission`. The row then takes the draft's content (never the secret,
+owner, origin, kind nor regions), held changes are approved as `approve`
+does, the app review is recorded on the content approved (entry `validate`
+with the reviewed `fields` changed) and `pending` is cleared.
+**`submission/reject`** (`reason` required, `digest` = `pending.digest`)
+clears `pending` (entry `reject` with the reason), nothing else: the live
+version keeps serving, and content already applied at submit stays (suspend
+the client to stop it); the answer says so with `applied: true` (the notice
+too). It needs no account data and is valid on any core.
+
+**Notices to the developer.** A decision about a developer's client
+(`approve`, `submission/approve`, `submission/reject`, `unvalidate`,
+`suspend`, `resume`, when it changed the row) or a change of a publisher's
+status leaves, **when the account is on the core that served the act**, an
+event in the account's developer space (`oauth-app/decision` on the app's
+stream `:_cmc:apps:pryv-platform-portal:<clientId>`, read by its team;
+`oauth-publisher/decision` on `:_cmc:apps:pryv-platform-portal`; streams
+created when absent, under an existing `:_cmc:apps` only) with `{ act,
+clientId?, status, level?, reason, applied?, at }`, and
+one mail to the account (template `oauth-review-decision`, en and fr, switch
+`services.email.sendOauthReviewDecision`, on by default; best effort). Neither
+names the reviewer; the reason is addressed to the developer and its team. A decision taken
+on another core is valid but leaves nothing in the account and sends no mail.
+A publisher decision is noticed only to an account that entered the developer
+space itself (it accepted the developer terms, asked for a publisher
+validation, or holds a developer client); about any other account it is
+recorded and nothing is written in the account nor mailed.
+The answer says what was left: `notified: { event, mail }`. The decision is
+recorded before the notice is written; the answer waits for the mail a few
+seconds at most (past that it says `mail: false` and the send goes on, logged).
+
+**A decision event is a notice, not the record.** The app stream is the team's
+(a membership with `contribute` on it may write any event there, and edit or
+trash the server's): a genuine notice has `createdBy` and `modifiedBy` both
+`system`, a value no access can write. The authoritative state is the client
+as `oauthApps.get` answers it (`statusLog` with the reviewer's note,
+`pending`, `validation`) and the account's audit trail
+(`oauth.client.reviewed`, `oauth.publisher.reviewed`); a tool showing the
+decisions to the developer keeps to events with both fields `system` and
+takes the state from `oauthApps.get`.
 
 **A publisher decision** writes the row `{ status, displayName?, regions?,
 statusLog, updatedAt }` (`status`: `none`, `pending`, `validated`,
@@ -2339,17 +2434,30 @@ decision keeps too. Since the account writes the name it asks for (on a row `non
 (the `updatedAt` of the row as read; `409 stale-resource` when the account
 changed the row since); with neither it is refused (`400`). Any decision may
 carry `ifUpdatedAt`. The audit `diff` records the name before and after.
+A stored publisher row that cannot be read is never replaced unseen: `get`
+answers `{ userId, unreadable: true }` to a reader at scope `platform` (404 to
+others), and a decision on it is refused (`400`, `data.unreadable`) unless it
+carries `replaceUnreadable: true`, which only a reviewer at scope `platform`
+may send (its trail entry says `from: unreadable`; the former trail and
+agreement are lost). `list` answers such a row as `{ userId, unreadable: true }`
+to a reader at scope `platform` (without a `status` filter).
 
 **Audit.** Every act is recorded in the core's platform trail (method id,
 who acted with the grant that gave the permission, `target` = `{ clientId }`
 or `{ publisherUserId }`, `diff` = status and level before and after, the
-reason and, for `approve`, the digest), in the acting administrator's own
+reason, the digest given, for a submission `{ eventId, submittedAt,
+submittedBy }` and the reviewed `fields` changed, and `notified`; accounts by
+id only, never a username), in the acting administrator's own
 trail (`admin.act`), and, when that account is on this core, in the trail of
 the client's owner (`oauth.client.reviewed`) or of the publisher
 (`oauth.publisher.reviewed`). That account reads its own trail: the record
 there gives the act, the statuses and the reviewer's reason (write it for the
 developer to read), and names the actor `platform-administrator`, never the
-administrator's account. The reads are not recorded.
+administrator's account. The reads of platform rows (`list`, `get`, the
+publishers) are not recorded. The read of a submission (`submission`) reads
+the owner's account (its draft event): it is recorded in the platform trail
+(`target` = `{ clientId, draftEventId }`, no content), not in the account's
+trail.
 
 ## 3e. Applications registered by accounts (developer API)
 
@@ -2378,7 +2486,10 @@ call: a change of the setting applies at once).
 | `POST /<username>/oauth-publisher/request` `{ displayName?, termsVersion? }` | `oauthPublisher.request` | |
 
 The acts are recorded in the account's trail (a delegate's act names the
-delegate, from its token's delegation marker); the three reads are not. Each
+delegate, from its token's delegation marker); the three reads are not. On
+the client and publisher rows (the platform store, read by reviewers), a
+delegate's act is recorded as `delegate:<relationship id>` (the delegation's
+id, stable over a rename), never by its username. Each
 record names its target in `query`: `clientId` (the created one for `create`),
 and for `submit` the `draftEventId`, `draftModified` and `requestReview`; for
 `rotateSecret` `keepPreviousSeconds`; for `setTesters` the `testerCount`.
@@ -2460,8 +2571,9 @@ applied is what the owner or delegate saw. The draft is then validated as a
 registration, then:
 
 - **App Validated client** (its review stands): nothing is applied; the row
-  gets `pending: { digest, submittedAt, by, eventId }`, the review digest of
-  the submitted registration, for a reviewer (a second submit replaces it).
+  gets `pending: { digest, submittedAt, by, eventId, eventModified }`, the
+  review digest of the submitted registration and the version of the event
+  submitted, for a reviewer (a second submit replaces it).
   A draft that leaves the review digest unchanged (only fields the review
   does not cover, such as `contacts`) is applied at once without `pending`.
   `requestReview: false` is refused here.
@@ -2484,7 +2596,14 @@ registration, then:
 
 `pending` is outside the review digest and holds no draft content. **`withdraw`**
 clears it, nothing else (nothing is rolled back; to remove the application,
-`delete`). **`delete`** removes the row and writes the revoke tombstone (every
+`delete`). A reviewer decides it on the owner's home core (§ 3d:
+`submission/approve`, `submission/reject`; `approve` of the row clears it when
+the row holds its content), and the decision is noticed in the app's stream
+(`oauth-app/decision`) and by mail. A draft changed after its submission
+(its `modified` no longer the one submitted) cannot be approved: submit it
+again. A decision event on the app stream is a notice the team may also
+write: a genuine one has `createdBy` and `modifiedBy` both `system`; the
+state is the one `get` answers (§ 3d). **`delete`** removes the row and writes the revoke tombstone (every
 code, refresh token and session of the client is void on every core), and
 releases its counted grants; its grants on accounts stay as dead accesses
 until the operator purges them (`purge-grants`, § 3b). The tombstones are kept
@@ -2601,8 +2720,11 @@ A consent refused by the policy of the client's level is an
 `client-grant-limit` or `developer-clients-not-served`.
 
 The review acts over HTTP (§ 3d) are administration records: the method ids
-`system.oauthClients.approve | unvalidate | suspend | resume` and
-`system.publishers.set` in the core's platform trail, and the rows
+`system.oauthClients.approve | unvalidate | suspend | resume |
+approveSubmission | rejectSubmission` and `system.publishers.set` in the
+core's platform trail, with `system.oauthClients.getSubmission` (the read of a
+submission reads the owner's account: recorded there too, `target` =
+`{ clientId, draftEventId }`; the other reads of this family are not), and the rows
 `oauth.client.reviewed` (the client owner's trail) and
 `oauth.publisher.reviewed` (the publisher's trail) when that account is on the
 core where the act ran. A CLI act is recorded in the row's `statusLog` only.
