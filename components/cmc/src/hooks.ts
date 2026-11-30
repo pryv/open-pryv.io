@@ -22,6 +22,7 @@ const require = createRequire(import.meta.url);
 const C = require('./constants.ts');
 const validators = require('./validators.ts');
 const provisioning = require('./provisioning.ts');
+const { ensureReservedParentsOnce, createUnderReservedParent, _resetEnsuredUsersMemo }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
 const anchorStreams = require('./anchorStreams.ts');
 const relationshipKey = require('./relationshipKey.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
@@ -490,21 +491,8 @@ async function relationshipEnded (mall: { accesses: MallAccessesLike } | undefin
  * clearer error if provisioning truly didn't take.
  */
 
-// Per-process memo of users whose reserved tree is known to exist.
-// Bounded: cleared wholesale when it grows past the cap (a cleared memo
-// costs one existence probe per user, never correctness).
-const ensuredUsers = new Set<string>();
-const ENSURED_USERS_MAX = 10_000;
-
-function markEnsured (userId: string): void {
-  if (ensuredUsers.size >= ENSURED_USERS_MAX) ensuredUsers.clear();
-  ensuredUsers.add(userId);
-}
-
-/** Test seam — the memo is process-wide state. */
-function _resetEnsuredUsersMemo (): void {
-  ensuredUsers.clear();
-}
+// The memo, the probe and the recreation on a refused create live in
+// reservedParents.ts (shared with the plugin's other stream creators).
 
 /**
  * True when `params.streams` (events.get) references any `:_cmc:*`
@@ -528,42 +516,6 @@ function streamsParamReferencesCmc (streams: unknown): boolean {
     }
     return false;
   });
-}
-
-/**
- * Ensure the reserved tree exists for `userId`, cheaply.
- *
- * Order: memo hit → done. Memo miss → one existence probe on `:_cmc:`
- * (when the mall view exposes one) → provision only if absent. Marks
- * the memo in every non-throwing outcome.
- */
-async function ensureReservedParentsOnce (deps: ProvisionDeps, userId: string): Promise<void> {
-  if (ensuredUsers.has(userId)) return;
-
-  const probe = deps.mall.streams.getOneWithNoChildren;
-  if (typeof probe === 'function') {
-    try {
-      const existing = await probe.call(deps.mall.streams, userId, C.NS, 'local');
-      if (existing != null) {
-        markEnsured(userId);
-        return;
-      }
-    } catch (err: unknown) {
-      // Probe failure is not fatal — fall through to the idempotent
-      // provisioning path rather than skipping it.
-      deps.logger?.debug?.('cmc/ensureReservedParents: existence probe failed, provisioning anyway', {
-        userId,
-        error: String((err as Error)?.message || err),
-      });
-    }
-  }
-
-  await provisioning.provisionUserStreams({
-    mall: deps.mall,
-    userId,
-    logger: deps.logger,
-  });
-  markEnsured(userId);
 }
 
 function createEnsureReservedParentsHook (deps: ProvisionDeps): Middleware {
@@ -1258,7 +1210,8 @@ function createAccessProvisionAppScopeHook (deps: ProvisionDeps): Middleware {
         payload.modifiedBy = access.id;
       }
       try {
-        await deps.mall.streams.create(userId, payload);
+        // `:_cmc:apps` removed after the memo was set: recreated, then retried once.
+        await createUnderReservedParent(deps, userId, payload);
         deps.logger?.debug?.('cmc: provisioned app-scope root', {
           userId, streamId, accessId: access.id,
         });
@@ -1341,7 +1294,7 @@ function createEnsureAcceptScopeHook (deps: ProvisionDeps): Middleware {
           payload.modifiedBy = access.id;
         }
         try {
-          await deps.mall.streams.create(userId, payload);
+          await createUnderReservedParent(deps, userId, payload);
           deps.logger?.debug?.('cmc: provisioned accept scope', { userId, streamId });
         } catch (err: unknown) {
           if (provisioning.isAlreadyExistsError(err)) continue;

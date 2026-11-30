@@ -33,6 +33,7 @@ const require = createRequire(import.meta.url);
  */
 
 const C = require('./constants.ts');
+const { createUnderReservedParent }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
 type MallLike = { streams: MallStreamsLike };
 
 type ProvisionResult = {
@@ -122,7 +123,9 @@ function scopeAncestors (scopeStreamId: string): string[] {
 
 async function ensureStream (mall: MallLike, userId: string, id: string, parentId: string, untrash = false): Promise<string | null> {
   try {
-    await mall.streams.create(userId, {
+    // The first scope ancestor's parent is `:_cmc:apps`: when it is missing,
+    // the reserved tree is recreated and the create tried once more.
+    await createUnderReservedParent({ mall }, userId, {
       id,
       name: id.split(':').pop() ?? id,
       parentId,

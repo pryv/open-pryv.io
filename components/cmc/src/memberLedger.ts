@@ -56,6 +56,7 @@
 import { createHash } from 'node:crypto';
 import * as C from './constants.ts';
 import * as provisioning from './provisioning.ts';
+import { createUnderReservedParent } from './reservedParents.ts';
 import type { CmcLogger, MallEventsLike, MallStreamsLike, MallStoredEventLike } from './_types.ts';
 
 type Identity = { username: string; host: string };
@@ -202,7 +203,8 @@ async function ensureLedgerStream (deps: LedgerDeps, userId: string): Promise<vo
   const streams = deps.mall.streams;
   if (streams?.create == null) return;
   try {
-    await streams.create(userId, {
+    // A missing `:_cmc:_internal` is recreated and the create tried once more.
+    await createUnderReservedParent({ mall: { streams }, logger: deps.logger }, userId, {
       id: C.NS_INTERNAL_MEMBERS,
       parentId: C.NS_INTERNAL,
       name: 'CMC group members ledger',

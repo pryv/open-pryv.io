@@ -25,6 +25,12 @@
 - `bin/init.js`: the config appendix lists every `services.email.send*` switch of `default-config.yml` with its
   default (`sendExternalIdReleased`, the auto-deletion and transfer switches and `sendOauthReviewDecision` were
   missing or only named in a comment). `[INWZD]` compares the appendix with `default-config.yml`.
+- CMC reserved parents (`cmc/src/reservedParents.ts`): a create refused because a reserved parent is missing
+  (`unknown-referenced-resource`, `data.parentId` one of the six reserved ids, e.g. `:_cmc:apps` removed after the
+  per-process memo was set) drops the account's memo entry, provisions the reserved tree again and retries once: the
+  plugin's app-scope, accept-scope, anchor, membership-scope, ledger and capability-mint creates, and `streams.create`
+  under a reserved parent (the OAuth consent flow's `:_cmc:apps:oauth`); no read in the normal case, no restart
+  needed. Tests `[CMRP1-7]`, `[OCRP1]` (both engines).
 
 ### Error log of administration routes
 

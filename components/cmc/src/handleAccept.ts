@@ -31,6 +31,7 @@ const slugMod = require('./slug.ts');
 const anchors = require('./anchorStreams.ts');
 const validators = require('./validators.ts');
 const provisioning = require('./provisioning.ts');
+const { createUnderReservedParent }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
 const { CmcErrorIds, CAPABILITY_REFUSAL_IDS } = require('./errorIds.ts');
 // Tree-aware consent guard (hierarchical-masking class) — see
 // business/src/accesses/consentEffectiveGuard.ts.
@@ -440,7 +441,8 @@ async function handleAccept (params: {
         if (typeof p.streamId !== 'string' || !C.isUserCreatableStreamId(p.streamId)) continue;
         for (const streamId of anchors.scopeAncestors(p.streamId)) {
           try {
-            await mall.streams.create(userId, {
+            // A missing `:_cmc:apps` is recreated and the create tried once more.
+            await createUnderReservedParent({ mall: { streams: mall.streams }, logger: deps.logger }, userId, {
               id: streamId,
               parentId: streamId.substring(0, streamId.lastIndexOf(':')),
               name: streamId.split(':').pop() ?? streamId,

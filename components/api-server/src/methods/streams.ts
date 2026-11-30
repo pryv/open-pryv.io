@@ -286,11 +286,22 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     // check if parentId is valid
     if (params.parentId != null) {
-      const parentResults = await mall.streams.get(context.user.id, {
+      const readParent = () => mall.streams.get(context.user.id, {
         id: params.parentId,
         includeTrashed: true,
         childrenDepth: 1
       });
+      let parentResults = await readParent();
+      // A reserved CMC parent (e.g. `:_cmc:apps`) removed after the plugin's
+      // per-process memo said the tree exists: recreate the tree once, read again.
+      if (parentResults.length === 0 && cmc.isReservedTreeStreamId(params.parentId)) {
+        try {
+          await cmc.recreateReservedParents({ mall, logger }, context.user.id);
+          parentResults = await readParent();
+        } catch (err) {
+          logger.warn('cmc reserved parents not recreated: ' + (err as Error).message);
+        }
+      }
       if (parentResults.length === 0) {
         return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', params.parentId, null));
       }

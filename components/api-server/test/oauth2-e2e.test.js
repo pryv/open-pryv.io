@@ -555,6 +555,29 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
       assert.deepEqual(await trail(), once);
     });
 
+    it('[OCRP1] a :_cmc:apps removed after the reserved tree was memoised is recreated by the next consent, without a restart', async function () {
+      const who = 'ocrp' + cuid().slice(-10);
+      const userToken = cuid();
+      const user = await fixtures.user(who);
+      await user.access({ token: userToken, type: 'personal' });
+      await user.session(userToken);
+      for (const id of ['health', 'diary']) await ensureStream('/' + who + '/streams', userToken, { id, name: id });
+      // A first CMC read provisions the reserved tree and memoises it.
+      const read = await coreRequest.get('/' + who + '/events').set('Authorization', userToken).query({ streams: [':_cmc:inbox'] });
+      assert.equal(read.status, 200, describeRes(read));
+      const mall = await require('mall').getMall();
+      // Fixture users have id === username.
+      assert.ok(await mall.streams.getOneWithNoChildren(who, ':_cmc:apps') != null, 'the reserved tree is there');
+      await mall.streams.delete(who, ':_cmc:apps');
+      assert.equal(await mall.streams.getOneWithNoChildren(who, ':_cmc:apps'), null);
+      assert.equal(require('cmc').reservedParents._isEnsured(who), true, 'the memo still says the tree exists');
+
+      const r = await runFullFlow({ username: who, userToken });
+      assert.equal(r.tokenRes.status, 200, 'POST /oauth2/token: ' + describeRes(r.tokenRes));
+      assert.ok(await mall.streams.getOneWithNoChildren(who, ':_cmc:apps') != null, ':_cmc:apps recreated');
+      assert.ok(await mall.streams.getOneWithNoChildren(who, ':_cmc:apps:oauth:' + clientId) != null, 'the consent scope is under it');
+    });
+
     it('[OE08] the platform store (replicated to every core) holds no code, refresh token, access token or username', async function () {
       const platformDB = require('storages').platformDB;
       const r = await runFullFlow();

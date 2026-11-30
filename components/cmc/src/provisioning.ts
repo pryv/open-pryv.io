@@ -49,8 +49,8 @@ type StreamCreateParams = {
 type MallStreamsOnly = { streams: MallStreamsLike };
 
 type ProvisionLogger = {
-  debug: (msg: string, ...rest: unknown[]) => void;
-  warn: (msg: string, ...rest: unknown[]) => void;
+  debug?: (msg: string, ...rest: unknown[]) => void;
+  warn?: (msg: string, ...rest: unknown[]) => void;
 };
 
 /**

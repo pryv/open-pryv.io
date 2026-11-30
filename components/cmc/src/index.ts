@@ -17,6 +17,7 @@ const slug = require('./slug.ts');
 const validators = require('./validators.ts');
 const hooks = require('./hooks.ts');
 const provisioning = require('./provisioning.ts');
+const reservedParents = require('./reservedParents.ts');
 const outbound = require('./outbound.ts');
 const capability = require('./capability.ts');
 const acceptOrchestration = require('./acceptOrchestration.ts');
@@ -55,7 +56,7 @@ const accountWriteGuard = require('./accountWriteGuard.ts');
 const replacedGrants = require('./replacedGrants.ts');
 
 export {
-  constants, slug, validators, hooks, provisioning,
+  constants, slug, validators, hooks, provisioning, reservedParents,
   outbound, capability, acceptOrchestration, handleAccept, dispatch,
   chatOrchestration, capabilityMintHook, inboxWriteHook,
   handleSystem, handleChat, handleRevoke, handleInvalidateLink, retryQueue, handleIncomingAccept,
@@ -143,6 +144,14 @@ export const {
   provisionUserStreams,
   RESERVED_TREE,
 } = provisioning;
+// The reserved parents found missing on a create: recreated, then the create
+// is tried once more (streams.create in api-server, the plugin's own creates).
+export const {
+  recreateReservedParents,
+  createUnderReservedParent,
+  missingReservedParent,
+  isReservedTreeStreamId,
+} = reservedParents;
 
 // Flat constants re-exports for convenience.
 export const {

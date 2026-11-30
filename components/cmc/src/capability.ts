@@ -29,6 +29,7 @@ const require = createRequire(import.meta.url);
 const { randomBytes } = require('node:crypto');
 const C = require('./constants.ts');
 const slug = require('./slug.ts');
+const { createUnderReservedParent }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
 
 /**
  * Capability semantics chosen at mint time.
@@ -181,14 +182,15 @@ async function mintCapability (params: {
   const offerStreamId = C.offerStreamIdFor(capabilityId);
   const responsesStreamId = C.responsesStreamIdFor(capabilityId);
 
-  // 1. Per-capability streams (under :_cmc:_internal:).
-  await deps.mall.streams.create(userId, {
+  // 1. Per-capability streams (under :_cmc:_internal:). A missing
+  // `:_cmc:_internal` is recreated and the create tried once more.
+  await createUnderReservedParent(deps, userId, {
     id: offerStreamId,
     parentId: C.NS_INTERNAL,
     name: 'CMC capability offer ' + capabilityId,
     clientData: { cmc: { kind: 'capability-offer', capabilityId } },
   });
-  await deps.mall.streams.create(userId, {
+  await createUnderReservedParent(deps, userId, {
     id: responsesStreamId,
     parentId: C.NS_INTERNAL,
     name: 'CMC capability responses ' + capabilityId,
