@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const eventsGetUtils = require('./eventsGetUtils.ts');
 const { validateAndNormalizeConditions } = require('storages/shared/contentQueryConditions.ts');
 const errors = require('errors').factory;
+const sharedSecrets = require('shared-secrets');
 
 /**
  * Resolve a raw notification scope query into the prepared form the
@@ -117,6 +118,9 @@ async function prepareScopeQuery (context: MethodContext, rawScope: RawScopeQuer
   };
   if (Array.isArray(rawScope.types) && rawScope.types.length > 0) prepared.types = rawScope.types;
   if (rawScope.content != null) prepared.content = validateAndNormalizeConditions(rawScope.content, 'content') as NormalizedCondition[];
+  // Same rule as events.get: on shared-secret items, conditions on readable metadata only.
+  const refusal = sharedSecrets.contentQueryRefusal(params.arrayOfStreamQueriesWithStoreId, prepared.content, errors);
+  if (refusal != null) throw refusal;
   if (rawScope.clientData != null) prepared.clientData = validateAndNormalizeConditions(rawScope.clientData, 'clientData') as NormalizedCondition[];
   return prepared;
 }

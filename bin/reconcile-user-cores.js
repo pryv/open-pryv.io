@@ -83,7 +83,8 @@
 // With --cmc-retries it lists the CMC retry rows (`cmc-internal/retry-cmc`
 // events) left under ids the users index does not hold: written after an
 // account's erasure by releases that did not refuse such writes yet, each
-// holds a counterparty's invite URL with its token. PostgreSQL only (on SQLite
+// holds a counterparty's invite URL with its token (stored sealed by later
+// releases while the row is pending). PostgreSQL only (on SQLite
 // they stay in the erased account's directory). It REPORTS by default; --apply
 // deletes the rows of an id that holds nothing else and has no erasure record,
 // re-checking both in the delete itself. Never part of an upgrade: an empty

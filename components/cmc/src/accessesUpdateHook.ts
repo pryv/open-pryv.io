@@ -37,6 +37,7 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const C = require('./constants.ts');
 const outbound = require('./outbound.ts');
 const relationshipKey = require('./relationshipKey.ts');
+const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const slugMod = require('./slug.ts');
 
 // One process-wide suppression context. CMC handlers enter via
@@ -169,13 +170,10 @@ function createAccessesUpdatePostHook (deps: PostHookDeps) {
       }
     }
 
-    // Requester side stores the peer path on `counterparty.apiEndpoint`;
-    // the accepter side mirrors it there once the back-channel lands —
-    // fall back to the original `backChannelApiEndpoint` field for
-    // accesses minted before the mirror existed (same resolution as the
-    // revoke forwarding paths).
-    const apiEndpoint: string | undefined =
-      cmc?.counterparty?.apiEndpoint ?? cmc?.backChannelApiEndpoint;
+    // The peer endpoint (same resolution as the revoke forwarding paths).
+    // Server-only, so read from the stored access (`before`): `after` is the
+    // API result, which never carries it. An API update does not change it.
+    const apiEndpoint: string | undefined = peerEndpoints.peerApiEndpointOf(before) ?? peerEndpoints.peerApiEndpointOf(after);
     if (typeof apiEndpoint !== 'string' || apiEndpoint.length === 0) {
       deps.logger?.debug?.('cmc/accessesUpdateHook: no peer apiEndpoint on access', { accessId: after.id });
       return { ran: false, reason: 'no-peer-apiendpoint' };

@@ -99,6 +99,12 @@ export type StoredAccess = {
   expires?: number | null;
   deleted?: number | null;
   clientData?: Record<string, unknown> | null;
+  /**
+   * Server-only (consent relationships): the token-bearing URLs at which the
+   * core calls the other account. Sealed at rest, never returned by the API,
+   * not covered by the integrity hash.
+   */
+  peerEndpoints?: { counterparty?: string; backChannel?: string } | null;
   apiEndpoint?: string;
   /** Versioning: set on history snapshots, null/absent on head rows. */
   headId?: string | null;
@@ -149,6 +155,8 @@ export type StoredWebhook = {
   scopes?: Record<string, unknown> | null;
   /** Signing secret of the calls; absent (or null) for an unsigned webhook. */
   secret?: string | null;
+  /** Read-time only (never stored): the stored secret does not open; the webhook makes no call. */
+  secretUnreadable?: boolean;
 };
 
 // ───────────────────────────── Sessions ─────────────────────────────

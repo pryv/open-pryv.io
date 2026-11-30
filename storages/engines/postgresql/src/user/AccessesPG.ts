@@ -13,6 +13,10 @@ import type { TokenProtection, ExportAccessesOptions } from '../../../../interfa
 import {
   keyIdPrefixLength, keyIdPrefixesForeign, itemsReportingUnreadable, isSealedValue, SEALED_PREFIX, refuseIntegrityValueCondition
 } from '../../../../interfaces/_shared/tokenProtection.ts';
+import {
+  sealPeerEndpoints, openPeerEndpoints, withPeerEndpointsMovedOut, peerEndpointsMovedOut, peerEndpointsMovedBack,
+  logUnreadablePeerEndpointsOnce, hasClearPeerEndpoint
+} from '../../../../interfaces/_shared/peerEndpoints.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -64,6 +68,16 @@ function assertIntegritySet (access: AccessItem): void {
   );
 }
 
+/** The stored peer endpoints are one sealed value: no query reads into it. */
+function refusePeerEndpointsCondition (query: Record<string, unknown>): void {
+  const clauses = [query, ...(Array.isArray(query.$or) ? query.$or as Array<Record<string, unknown>> : [])];
+  for (const c of clauses) {
+    if (c != null && Object.keys(c).some((k) => k === 'peerEndpoints' || k.startsWith('peerEndpoints.'))) {
+      throw new TypeError('accesses: the peer endpoints are stored sealed, a query cannot test them');
+    }
+  }
+}
+
 /** An access whose stored token does not open: never returned without its token. */
 function tokenUnreadable (accessId: unknown, reason: string): Error {
   const err = new Error('access ' + JSON.stringify(accessId) + ': stored token unreadable (' + reason + ')') as Error & { accessId: unknown };
@@ -96,6 +110,16 @@ function logUnreadableIntegrityOnce (userId: unknown, accessId: unknown, reason:
     ': stored integrity unreadable, returned without it (' + reason + ')');
 }
 
+/**
+ * The rows whose `clientData.cmc` still holds a token-bearing peer endpoint
+ * (written before the endpoints moved to `peer_endpoints`). A superset: the
+ * pass decides per row. No index: only the conversion reads it.
+ */
+const CLEAR_PEER_ENDPOINTS_WHERE = '(client_data #>> \'{cmc,counterparty,apiEndpoint}\' LIKE \'%@%\'' +
+  ' OR client_data #>> \'{cmc,backChannelApiEndpoint}\' LIKE \'%@%\')';
+/** The rows whose `peer_endpoints` are sealed (under any key). */
+const SEALED_PEER_ENDPOINTS_WHERE = 'peer_endpoints LIKE \'sealed:%\'';
+
 /** Length of `sealed:<kid>.` for an 8-character key id: the expression of `idx_access_integrity_kid`. */
 function sealedPrefixLength (kid: string): number {
   return SEALED_PREFIX.length + keyIdPrefixLength(kid);
@@ -118,6 +142,7 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     this.hasDeletedCol = true;
     this.hasHeadIdCol = true;
     this.defaultSort = 'name ASC';
+    this.columnMap = { peerEndpoints: 'peer_endpoints' };
     if (integrityAccesses == null) {
       throw new Error(
         'AccessesPG requires an integrityAccesses ref — pass ' +
@@ -163,6 +188,7 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   protectQuery (userId: string, query: Query): Query {
     if (query == null) return query;
     refuseIntegrityValueCondition(query);
+    refusePeerEndpointsCondition(query);
     let out: Query | null = null;
     const copy = (): Query => { if (out == null) out = Object.assign({}, query); return out; };
     if ('token' in query) {
@@ -219,25 +245,36 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
    */
   protectUpdate (userId: string, update: Update): Update {
     if (update == null) return update;
-    const plain = Object.prototype.hasOwnProperty.call(update, 'token');
-    const inSet = update.$set != null && Object.prototype.hasOwnProperty.call(update.$set, 'token');
-    const inUnset = update.$unset != null && Object.prototype.hasOwnProperty.call(update.$unset, 'token');
+    const has = (o: unknown, k: string): boolean => o != null && Object.prototype.hasOwnProperty.call(o, k);
+    const plain = has(update, 'token');
+    const inSet = has(update.$set, 'token');
+    const inUnset = has(update.$unset, 'token');
     const integrityPlain = typeof update.integrity === 'string';
     const integrityInSet = typeof update.$set?.integrity === 'string';
+    const peerPlain = has(update, 'peerEndpoints');
+    const peerInSet = has(update.$set, 'peerEndpoints');
     for (const op of ['$inc', '$min', '$max'] as const) {
       const sub = (update as Record<string, unknown>)[op] as Record<string, unknown> | undefined;
-      for (const key of ['token', 'integrity']) {
-        if (sub != null && Object.prototype.hasOwnProperty.call(sub, key)) {
+      for (const key of ['token', 'integrity', 'peerEndpoints']) {
+        if (has(sub, key)) {
           throw new TypeError('accesses: ' + op + ' on ' + key + ' is not supported');
         }
       }
     }
-    if (!plain && !inSet && !inUnset && !integrityPlain && !integrityInSet) return update;
+    const u = update as Record<string, Record<string, unknown> | undefined>;
+    for (const sub of [update as Record<string, unknown>, u.$set, u.$unset, u.$inc, u.$min, u.$max]) {
+      if (sub != null && Object.keys(sub).some((k) => k.startsWith('peerEndpoints.'))) {
+        throw new TypeError('accesses: the peer endpoints are written whole (one sealed value)');
+      }
+    }
+    if (!plain && !inSet && !inUnset && !integrityPlain && !integrityInSet && !peerPlain && !peerInSet) return update;
     const out: Update = Object.assign({}, update);
     const $set: Record<string, unknown> = Object.assign({}, update.$set);
     const $unset: Record<string, unknown> = Object.assign({}, update.$unset);
     if (integrityPlain) out.integrity = this.sealedIntegrity(userId, out.integrity);
     if (integrityInSet) $set.integrity = this.sealedIntegrity(userId, $set.integrity);
+    if (peerPlain) out.peerEndpoints = this.sealedPeerEndpoints(userId, out.peerEndpoints);
+    if (peerInSet) $set.peerEndpoints = this.sealedPeerEndpoints(userId, $set.peerEndpoints);
     let token: unknown;
     let written = false;
     if (plain) { token = out.token; written = true; delete out.token; }
@@ -254,15 +291,27 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     return out;
   }
 
-  /** The item as stored: `token` replaced by its pair, `integrity` sealed (in place, key order kept). */
+  /** The stored form of written peer endpoints: one sealed value, null when there is none. */
+  sealedPeerEndpoints (userId: string, value: unknown): string | null {
+    return sealPeerEndpoints(this.tokenProtection, userId, value);
+  }
+
+  /**
+   * The item as stored: `token` replaced by its pair, `integrity` and
+   * `peerEndpoints` sealed (in place, key order kept).
+   */
   toStorageItem (userId: string, item: AccessItem): AccessItem {
-    if (item.token == null && typeof item.integrity !== 'string') return item;
+    const hasPeer = Object.prototype.hasOwnProperty.call(item, 'peerEndpoints');
+    if (item.token == null && typeof item.integrity !== 'string' && !hasPeer) return item;
     const pair = item.token != null ? this.protectedColumns(userId, item.token) : null;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(item)) {
       if (k === 'token' && pair != null) Object.assign(out, pair);
       else if (k === 'integrity') out[k] = this.sealedIntegrity(userId, v);
-      else out[k] = v;
+      else if (k === 'peerEndpoints') {
+        const sealed = this.sealedPeerEndpoints(userId, v);
+        if (sealed != null) out[k] = sealed;
+      } else out[k] = v;
     }
     return out as AccessItem;
   }
@@ -300,8 +349,27 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     super._updateManyOn(queryable, userOrUserId, query, update, callback);
   }
 
+  /**
+   * The peer endpoints of a stored value; one that does not open is logged
+   * (ids only) and gives null: the item is returned without them (the
+   * relationship then behaves as one whose channel is not established).
+   */
+  openedPeerEndpoints (userId: unknown, stored: unknown, accessId: unknown): AccessItem['peerEndpoints'] {
+    if (stored == null) return null;
+    try {
+      if (typeof userId !== 'string') throw new Error('the row has no user id');
+      return openPeerEndpoints(this.tokenProtection, userId, stored);
+    } catch (err) {
+      logUnreadablePeerEndpointsOnce(logger, userId, accessId, (err as Error).message);
+      return null;
+    }
+  }
+
   rowToItem (row: AccessRow): AccessItem | null {
     if (row == null) return null;
+    if (row.peer_endpoints != null) {
+      row = Object.assign({}, row, { peer_endpoints: this.openedPeerEndpoints(row.user_id, row.peer_endpoints, row.id) });
+    }
     if (isSealedValue(row.integrity)) {
       const r: AccessRow = Object.assign({}, row);
       const opened = this.openedIntegrity(r.user_id, r.integrity, r.id);
@@ -337,7 +405,11 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   }
 
   applyDefaults (item: Partial<AccessItem>): AccessItem {
-    const copy = Object.assign({}, item) as AccessItem;
+    // Peer endpoints a writer of an earlier version left in `clientData` (the
+    // restore of its backup): moved out before the integrity is computed.
+    const copy = withPeerEndpointsMovedOut(Object.assign({}, item) as AccessItem);
+    // A stored form is never written from above (it would reach the column as given).
+    delete (copy as Record<string, unknown>).peer_endpoints;
     copy.id = copy.id || generateId();
     // Only a live head gets a token: a deletion record or a history row
     // without one (dropped at deletion) is restored without one.
@@ -375,9 +447,10 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
     const now = timestamp.now();
 
+    // The peer endpoints of a relationship go too: a deleted access calls no peer.
     const updateData: { $set: Record<string, unknown>; $unset: Record<string, unknown> } = {
       $set: { deleted: now },
-      $unset: { integrity: 1, token: 1 }
+      $unset: { integrity: 1, token: 1, peerEndpoints: 1 }
     };
 
     if (!this.integrityAccesses.isActive) {
@@ -945,6 +1018,207 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     return Object.assign(res, { unreadable });
   }
 
+  // ---- Peer endpoints of consent relationships: `peer_endpoints`, sealed ----
+
+  /**
+   * Visit, in batches (keyset on the primary key), the whole rows matching
+   * `where` (a condition on `accesses`, no parameter).
+   */
+  async _eachWholeRow (where: string, visit: (row: AccessRow) => Promise<number>): Promise<TokenPassResult> {
+    const result: TokenPassResult = { rows: 0, skipped: 0 };
+    let after: [string, string] | null = null;
+    for (;;) {
+      const res = await this.db.query(
+        'SELECT * FROM accesses WHERE (' + where + ')' +
+        (after != null ? ' AND (user_id, id) > ($2, $3)' : '') + ' ORDER BY user_id, id LIMIT $1',
+        after != null ? [RECOMPUTE_BATCH_SIZE, after[0], after[1]] : [RECOMPUTE_BATCH_SIZE]
+      );
+      for (const row of res.rows) {
+        const n = await visit(row);
+        if (n > 0) result.rows += n; else result.skipped++;
+      }
+      if (res.rows.length < RECOMPUTE_BATCH_SIZE) break;
+      const last = res.rows[res.rows.length - 1];
+      after = [last.user_id as string, last.id as string];
+    }
+    return result;
+  }
+
+  /**
+   * The integrity to store for `next`, the new form of the row `row` read as
+   * `item`: while integrity is active, re-hashed when the stored value
+   * verifies on `item` (in the stored form of the row: sealed or clear);
+   * any other value kept as stored, for the integrity check to report.
+   */
+  _integrityAfterMove (row: AccessRow, item: AccessItem, next: AccessItem): unknown {
+    if (!this.integrityAccesses.isActive || item.integrity == null) return row.integrity;
+    const check = Object.assign({}, item);
+    this.integrityAccesses.set(check, true);
+    if (check.integrity !== item.integrity) return row.integrity;
+    const after = Object.assign({}, next);
+    this.integrityAccesses.set(after, true);
+    if (typeof after.integrity !== 'string') return row.integrity;
+    return isSealedValue(row.integrity) ? this.sealedIntegrity(row.user_id as string, after.integrity) : after.integrity;
+  }
+
+  /**
+   * The number of rows still holding a token-bearing peer endpoint in
+   * `clientData` (the SQL predicate is a superset: each candidate is checked),
+   * stopping at `limit`. A table scan (no index): nothing matches in steady state.
+   */
+  async countClearPeerEndpointRows (limit: number = Infinity): Promise<number> {
+    let n = 0;
+    let after: [string, string] | null = null;
+    for (;;) {
+      const res: { rows: AccessRow[] } = await this.db.query(
+        'SELECT user_id, id, client_data FROM accesses WHERE ' + CLEAR_PEER_ENDPOINTS_WHERE +
+        (after != null ? ' AND (user_id, id) > ($2, $3)' : '') + ' ORDER BY user_id, id LIMIT $1',
+        after != null ? [RECOMPUTE_BATCH_SIZE, after[0], after[1]] : [RECOMPUTE_BATCH_SIZE]);
+      for (const row of res.rows) {
+        if (hasClearPeerEndpoint(row.client_data)) n++;
+        if (n >= limit) return n;
+      }
+      if (res.rows.length < RECOMPUTE_BATCH_SIZE) return n;
+      const last = res.rows[res.rows.length - 1];
+      after = [last.user_id as string, last.id as string];
+    }
+  }
+
+  /** Whether a row still holds a token-bearing peer endpoint in `clientData` (probed by every start pass). */
+  async hasClearPeerEndpointRows (): Promise<boolean> {
+    return (await this.countClearPeerEndpointRows(1)) > 0;
+  }
+
+  /**
+   * Move the token-bearing peer endpoints still in `clientData.cmc` (rows of
+   * an earlier version: live, deleted, history) to the sealed column, their
+   * token-less form left in `clientData`. The integrity is re-hashed in place
+   * when it verifies (`modified` untouched). One compare-and-set statement
+   * per row on its raw `client_data`, `peer_endpoints` and `integrity`.
+   * Idempotent.
+   */
+  async movePeerEndpointsOutRows (): Promise<TokenPassResult> {
+    const res = await this._eachWholeRow(CLEAR_PEER_ENDPOINTS_WHERE, async (row) => {
+      let item: AccessItem | null;
+      try {
+        item = this.rowToItem(row);
+      } catch (err) {
+        if ((err as Error).name !== 'TokenUnreadableError') throw err;
+        logger.error('access peer endpoints: access ' + JSON.stringify(row.id) + ' of user ' + JSON.stringify(row.user_id) +
+          ': its token does not open, the peer endpoints are left in clientData');
+        return 0;
+      }
+      if (item == null) return 0;
+      const moved = peerEndpointsMovedOut(item.clientData, item.peerEndpoints);
+      if (moved == null) return 0; // an `@` that is no URL user part
+      // A deletion record calls no peer: its endpoints are not kept.
+      const peerEndpoints = row.deleted != null ? null : moved.peerEndpoints;
+      const next = Object.assign({}, item, moved, { peerEndpoints }) as AccessItem;
+      const integrity = this._integrityAfterMove(row, item, next);
+      const upd = await this.db.query(
+        'UPDATE accesses SET client_data = $1::jsonb, peer_endpoints = $2, integrity = $3 ' +
+        'WHERE user_id = $4 AND id = $5 AND client_data = $6::jsonb AND peer_endpoints IS NOT DISTINCT FROM $7 ' +
+        'AND integrity IS NOT DISTINCT FROM $8',
+        [JSON.stringify(moved.clientData), this.sealedPeerEndpoints(row.user_id as string, peerEndpoints), integrity,
+          row.user_id, row.id, JSON.stringify(row.client_data), row.peer_endpoints ?? null, row.integrity ?? null]);
+      return upd.rowCount;
+    });
+    if (res.rows > 0) logger.info('access peer endpoints: ' + res.rows + ' access rows moved to the sealed column');
+    return res;
+  }
+
+  /**
+   * Rollback aid: write the peer endpoints back into `clientData.cmc` (what
+   * the image before this storage reads) and empty the column, the integrity
+   * re-hashed in place when it verifies. A value that does not open is left,
+   * logged (ids only) and listed in `unreadable`.
+   */
+  async movePeerEndpointsBackRows (): Promise<TokenPassResult & { unreadable: Array<{ userId: string; id: string }> }> {
+    const unreadable: Array<{ userId: string; id: string }> = [];
+    const res = await this._eachWholeRow('peer_endpoints IS NOT NULL', async (row) => {
+      let pe: ReturnType<typeof openPeerEndpoints>;
+      try {
+        pe = openPeerEndpoints(this.tokenProtection, row.user_id as string, row.peer_endpoints);
+      } catch (err) {
+        logger.error('access peer endpoints: access ' + JSON.stringify(row.id) + ' of user ' + JSON.stringify(row.user_id) +
+          ': peer endpoints unreadable, left sealed (' + (err as Error).message + ')');
+        unreadable.push({ userId: row.user_id as string, id: row.id as string });
+        return 0;
+      }
+      let item: AccessItem | null;
+      try {
+        item = this.rowToItem(row);
+      } catch (err) {
+        if ((err as Error).name !== 'TokenUnreadableError') throw err;
+        unreadable.push({ userId: row.user_id as string, id: row.id as string });
+        return 0;
+      }
+      if (item == null) return 0;
+      const clientData = peerEndpointsMovedBack(item.clientData, pe);
+      const next = Object.assign({}, item, { clientData }) as AccessItem;
+      delete next.peerEndpoints;
+      const integrity = this._integrityAfterMove(row, item, next);
+      const upd = await this.db.query(
+        'UPDATE accesses SET client_data = $1::jsonb, peer_endpoints = NULL, integrity = $2 ' +
+        'WHERE user_id = $3 AND id = $4 AND peer_endpoints = $5 AND client_data IS NOT DISTINCT FROM $6::jsonb ' +
+        'AND integrity IS NOT DISTINCT FROM $7',
+        [clientData == null ? null : JSON.stringify(clientData), integrity, row.user_id, row.id, row.peer_endpoints,
+          row.client_data == null ? null : JSON.stringify(row.client_data), row.integrity ?? null]);
+      return upd.rowCount;
+    });
+    return Object.assign(res, { unreadable });
+  }
+
+  /**
+   * Re-seal under the configured key the peer endpoints sealed under one of
+   * `previous`. A value that does not open under its previous key is logged,
+   * left and listed in `unreadable`; one under a key not given is skipped.
+   */
+  async rekeyPeerEndpointsRows (previous: TokenProtection[]): Promise<TokenPassResult & { unreadable: Array<{ userId: string; id: string }> }> {
+    const unreadable: Array<{ userId: string; id: string }> = [];
+    const res = await this._eachWholeRow(SEALED_PEER_ENDPOINTS_WHERE, async (row) => {
+      const stored = row.peer_endpoints as string;
+      if (this.tokenProtection.ownsSealed(stored)) return 0;
+      const from = previous.find((p) => p.ownsSealed(stored));
+      if (from == null) return 0;
+      let pe: ReturnType<typeof openPeerEndpoints>;
+      try {
+        pe = openPeerEndpoints(from, row.user_id as string, stored);
+      } catch (err) {
+        logger.error('access peer endpoints: rekey: access ' + JSON.stringify(row.id) + ' of user ' + JSON.stringify(row.user_id) +
+          ': peer endpoints do not open under their previous key, left as is (' + (err as Error).message + ')');
+        unreadable.push({ userId: row.user_id as string, id: row.id as string });
+        return 0;
+      }
+      const upd = await this.db.query('UPDATE accesses SET peer_endpoints = $1 WHERE user_id = $2 AND id = $3 AND peer_endpoints = $4',
+        [this.sealedPeerEndpoints(row.user_id as string, pe), row.user_id, row.id, stored]);
+      return upd.rowCount;
+    });
+    return Object.assign(res, { unreadable });
+  }
+
+  /** Whether any peer endpoints are sealed under another key than the configured one (a table scan: rekey only). */
+  async hasForeignKeyPeerEndpointRows (): Promise<boolean> {
+    const own = SEALED_PREFIX + this.tokenProtection.kid + '.';
+    const res = await this.db.query('SELECT 1 FROM accesses WHERE ' + SEALED_PEER_ENDPOINTS_WHERE +
+      ' AND left(peer_endpoints, $1) <> $2 LIMIT 1', [own.length, own]);
+    return res.rows.length > 0;
+  }
+
+  /** Rows per stored form of the peer endpoints: still in `clientData` (clear), sealed under the configured key, under others. */
+  async peerEndpointsStatus (): Promise<IntegrityStatus> {
+    const status: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
+    status.clear = await this.countClearPeerEndpointRows();
+    const res = await this.db.query(
+      `SELECT substr(peer_endpoints, ${SEALED_PREFIX.length + 1}, 8) AS k, COUNT(*)::int AS n FROM accesses ` +
+      'WHERE ' + SEALED_PEER_ENDPOINTS_WHERE + ' GROUP BY 1');
+    for (const r of res.rows) {
+      if (r.k === this.tokenProtection.kid) status.sealedCurrentKey = r.n as number;
+      else status.sealedOtherKeys[r.k as string] = r.n as number;
+    }
+    return status;
+  }
+
   // ---- Tokens of deleted accesses ----
 
   /**
@@ -1015,8 +1289,12 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
         integrity = this.sealedIntegrity(row.user_id as string, without.integrity);
       }
     }
+    // The peer endpoints go with the token (not in the hash); the column is
+    // absent while its migration is pending (an upgrade running the earlier
+    // passes first).
+    const peer = 'peer_endpoints' in row ? ', peer_endpoints = NULL' : '';
     const upd = await queryable.query(
-      'UPDATE accesses SET token = NULL, token_hash = NULL, token_enc = NULL, integrity = $1 ' +
+      'UPDATE accesses SET token = NULL, token_hash = NULL, token_enc = NULL' + peer + ', integrity = $1 ' +
       'WHERE user_id = $2 AND id = $3 AND token IS NOT DISTINCT FROM $4 AND token_hash IS NOT DISTINCT FROM $5 ' +
       'AND token_enc IS NOT DISTINCT FROM $6 AND integrity IS NOT DISTINCT FROM $7',
       [integrity, row.user_id, row.id, row.token, row.token_hash, row.token_enc, row.integrity]);

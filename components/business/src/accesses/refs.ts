@@ -163,5 +163,8 @@ export function composeWireAccess (row: AccessRow, historyOfBase?: string): Reco
   delete out.createdBySerial;
   delete out.modifiedBySerial;
   delete out.headId;
+  // Server-only: the token-bearing endpoints a consent relationship calls the
+  // other account with are never returned.
+  delete out.peerEndpoints;
   return out;
 }

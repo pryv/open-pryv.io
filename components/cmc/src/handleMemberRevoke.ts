@@ -40,6 +40,7 @@ import * as outbound from './outbound.ts';
 import * as ledger from './memberLedger.ts';
 import { coveredScopesOf } from './accessesUpdateHook.ts';
 import { CmcErrorIds } from './errorIds.ts';
+import { peerEndpointOf } from './peerEndpoints.ts';
 import type { CmcLogger, MallLike, OutboundDeps } from './_types.ts';
 import type { StoredLedgerRecord } from './memberLedger.ts';
 
@@ -157,7 +158,7 @@ async function revokeRecords (params: {
       const rel = deps.mall.accesses.getOne != null
         ? await deps.mall.accesses.getOne(userId, { id: relationshipAccessId })
         : (await deps.mall.accesses.get(userId, {})).find((a) => a?.id === relationshipAccessId) ?? null;
-      const ep = rel?.clientData?.cmc?.counterparty?.apiEndpoint;
+      const ep = peerEndpointOf(rel, 'counterparty');
       lookup = typeof ep === 'string' && ep.length > 0 ? { endpoint: ep } : { endpoint: null, why: 'gone' };
     } catch (_e) {
       lookup = { endpoint: null, why: 'unreadable' };

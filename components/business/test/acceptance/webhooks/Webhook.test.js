@@ -27,7 +27,7 @@ const userStorage = require('test-helpers').dependencies.storage.user.events;
 const { getAPIVersion } = require('middleware/src/project_version.ts');
 
 describe('[WHBK] Webhook', () => {
-  const MADE_UP_IDS = ['doesnotmatter', 'wxb-user', 'wcad-fire-user', 'whsg-user'];
+  const MADE_UP_IDS = ['doesnotmatter', 'wxb-user', 'wcad-fire-user', 'whsg-user', 'pcwh-user'];
   // The accounts these tests make up are indexed while they run: the
   // database refuses rows of an id its users index lacks.
   before(async () => {
@@ -553,6 +553,63 @@ describe('[WHBK] Webhook', () => {
       assert.ok(warnings[0].includes("'localhost'") && !warnings[0].includes(postPath), warnings[0]);
       webhook.stop();
       await repo.deleteOne(user, webhook.id);
+    });
+  });
+
+  // A stored signing secret that does not open: the webhook reads without it,
+  // and must never call unsigned, whatever its state becomes.
+  describe('[PCWHU] a webhook whose stored secret does not open', () => {
+    const postPath = '/unreadable-secret';
+    const user = { id: 'pcwh-user', username: 'pcwh-user' };
+    const repo = new WebhooksRepository(storage, userStorage);
+    let receiver, loaded;
+
+    /** Overwrite the stored secret as is (a damaged value). */
+    async function rawWriteSecret (webhookId, value) {
+      const sl = await require('storage').getStorageLayer();
+      if (sl.engine === 'postgresql') {
+        await require('storages').databasePG.query('UPDATE webhooks SET secret = $1 WHERE user_id = $2 AND id = $3', [value, user.id, webhookId]);
+        return;
+      }
+      const { UserBaseStorageDb } = require('storages/engines/sqlite/src/userBaseStorage/UserBaseStorageDb.ts');
+      const udb = await UserBaseStorageDb.forUser(user.id);
+      const d = JSON.parse(udb.db.prepare('SELECT data FROM webhooks WHERE id = ?').get(webhookId).data);
+      d.secret = value;
+      udb.db.prepare('UPDATE webhooks SET data = ? WHERE id = ?').run(JSON.stringify(d), webhookId);
+    }
+
+    before(async () => {
+      receiver = new HttpServer(postPath, 200);
+      await receiver.listen();
+      const { generateWebhookSecret } = require('../../../src/webhooks/destination.ts');
+      const webhook = new Webhook({ accessId: cuid(), url: 'http://127.0.0.1:' + PORT + postPath, minIntervalMs: 10, webhooksRepository: repo, user, secret: generateWebhookSecret() });
+      await webhook.save();
+      // another account's sealed value: same key, does not open for this one
+      const { createTokenProtection } = require('business/src/accesses/tokenProtection.ts');
+      const tp = (await require('storage').getStorageLayer()).accesses.tokenProtection ?? createTokenProtection('pcwh');
+      await rawWriteSecret(webhook.id, tp.sealSecret('webhook-secret:another-user', 'whsec_x'));
+      loaded = await repo.getById(user, webhook.id);
+    });
+
+    after(async () => {
+      if (loaded != null) loaded.stop();
+      await receiver.close();
+      await repo.deleteForUser(user);
+    });
+
+    it('[PCWH5] reactivated in memory (as by an API update), it still sends nothing', async () => {
+      assert.strictEqual(loaded.secret, null);
+      assert.strictEqual(loaded.secretUnreadable, true);
+      assert.strictEqual(loaded.forStorage().secretUnreadable, undefined, 'the marker is never stored');
+      loaded.state = 'active';
+      await loaded.send('hello');
+      await awaiting.delay(200);
+      assert.strictEqual(receiver.getMessageCount(), 0, 'no unsigned call');
+    });
+
+    it('[PCWH6] webhooks.test (makeCall) fails without calling', async () => {
+      await assert.rejects(loaded.makeCall(['test']), /does not open/);
+      assert.strictEqual(receiver.getMessageCount(), 0, 'no unsigned call');
     });
   });
 

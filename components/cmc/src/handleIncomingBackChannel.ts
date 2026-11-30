@@ -24,9 +24,10 @@ const require = createRequire(import.meta.url);
  * up, finds the matching data-grant access (by counterparty username +
  * host), and stamps:
  *
- *   clientData.cmc.counterparty.apiEndpoint
+ *   clientData.cmc.counterparty.apiEndpoint   (without its token)
  *   clientData.cmc.counterparty.remoteChatStreamId
  *   clientData.cmc.counterparty.remoteCollectorStreamId
+ *   peerEndpoints                             (the token-bearing URL, server-only)
  *
  * After this update, the accepter's chat / system handlers can resolve
  * a remote endpoint to POST to (the requester's back-channel URL on
@@ -40,6 +41,7 @@ const require = createRequire(import.meta.url);
 const C = require('./constants.ts');
 const slugMod = require('./slug.ts');
 const relationshipKey = require('./relationshipKey.ts');
+const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 // Through the module object, so a test standing for an older core can turn
 // the rule off at call time (replacedGrants.setOlderPeerForTests).
 const replacedGrants: typeof import('./replacedGrants.ts') = require('./replacedGrants.ts');
@@ -186,11 +188,14 @@ async function handleIncomingBackChannel (params: {
 
   const existingCmc: CmcClientData = chosen.clientData?.cmc || {};
   const existingCp: CounterpartyRef = existingCmc.counterparty || { username: fromUsername, host: fromHost };
+  // `clientData` names the endpoint without its token; the token-bearing URL
+  // is the server-only `peerEndpoints` (sealed at rest, never returned).
+  const namedEndpoint = peerEndpoints.clientDataEndpoint(apiEndpoint);
   const updatedCp: Counterparty = {
     ...existingCp,
     username: fromUsername,
     host: fromHost,
-    apiEndpoint,
+    apiEndpoint: namedEndpoint,
     remoteChatStreamId: remoteChatStreamId ?? existingCp.remoteChatStreamId,
     remoteCollectorStreamId: remoteCollectorStreamId ?? existingCp.remoteCollectorStreamId,
   };
@@ -199,14 +204,17 @@ async function handleIncomingBackChannel (params: {
     cmc: {
       ...existingCmc,
       counterparty: updatedCp,
-      backChannelApiEndpoint: apiEndpoint,
+      backChannelApiEndpoint: namedEndpoint,
     },
   };
 
   try {
     await deps.mall.accesses.update(userId, {
       id: chosen.id,
-      update: { clientData: updatedClientData },
+      update: {
+        clientData: updatedClientData,
+        peerEndpoints: peerEndpoints.withPeerEndpoints(chosen, { counterparty: apiEndpoint, backChannel: apiEndpoint }),
+      },
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

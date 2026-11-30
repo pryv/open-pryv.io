@@ -331,7 +331,8 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.equal(r.ok, true, JSON.stringify(r));
       assert.equal(updates[0].id, 'acc-membership');
       assert.equal(updates[0].update.clientData.cmc.role, 'member', 'the role is kept');
-      assert.equal(updates[0].update.clientData.cmc.counterparty.apiEndpoint, 'https://bc-tok@member.example.com/');
+      assert.equal(updates[0].update.peerEndpoints.counterparty, 'https://bc-tok@member.example.com/');
+      assert.equal(updates[0].update.clientData.cmc.counterparty.apiEndpoint, 'https://member.example.com/');
     });
 
     it('[MB25] one account holding both roles under one scope: a back-channel stamps the access it was written with, and a revoke tears down same-role siblings only', async () => {

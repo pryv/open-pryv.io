@@ -226,7 +226,80 @@ function filterVisibleStreams<T extends StreamNode> (streams: T[], access: Acces
       : s));
 }
 
+/**
+ * The form of a namespace item an events read returns, to every reader
+ * (personal tokens included): without the secret, without the signature value
+ * (for a `secret` signature, the passphrase in clear) and without the key hash
+ * (it would let a reader test a guess of the key offline). Status, history,
+ * title, onConsumed, the signature type, ids and times stay readable. The
+ * retrieve call is the only way to the secret. Returns the event unchanged when
+ * it is not a namespace item; never mutates its argument (a store row may be
+ * cached). The `integrity` is removed as for any event whose structure a read
+ * modifies: the stored one covers the withheld fields (a commitment to them)
+ * and would not verify against the returned form.
+ */
+function redactForRead<T extends EventLike> (event: T): T {
+  if (event == null || typeof event !== 'object' || !touchesNamespace(event)) return event;
+  const { integrity: _integrity, ...rest } = event as T & { integrity?: unknown };
+  const content = event.content;
+  if (content == null || typeof content !== 'object' || Array.isArray(content)) return rest as T;
+  const redacted: Record<string, unknown> = { ...(content as Record<string, unknown>) };
+  delete redacted.secret;
+  delete redacted.keyHash;
+  const signature = redacted.signature as { type?: unknown } | null | undefined;
+  if (signature != null && typeof signature === 'object') redacted.signature = { type: signature.type };
+  return { ...rest, content: redacted } as T;
+}
+
+// The content an events read of an item returns (see redactForRead): the only
+// paths a `content` condition may test on a query that can reach items. A
+// condition on any other path (the secret, the signature value, the key hash,
+// the whole content) would be answered on the stored row: listed or not, one
+// guess per call, the value would come out without a retrieval.
+const READABLE_CONTENT_ROOTS: ReadonlySet<string> = new Set(['status', 'title', 'statusHistory', 'onConsumed']);
+
+/** Whether a `content` condition path (segments; null for the whole content) tests readable metadata only. */
+function isReadableItemPath (path: string[] | null | undefined): boolean {
+  if (!Array.isArray(path) || path.length === 0) return false;
+  if (READABLE_CONTENT_ROOTS.has(path[0])) return true;
+  return path.length === 2 && path[0] === 'signature' && path[1] === 'type';
+}
+
+/** Whether an expanded stream query (`any` and the `any` of its `and` clauses) includes a namespace stream. */
+function streamQueriesReachNamespace (queries: Array<{ any?: unknown; and?: unknown }> | null | undefined): boolean {
+  const includes = (ids: unknown): boolean => Array.isArray(ids) && ids.some((id) => C.isSharedSecretStreamId(id));
+  for (const q of queries ?? []) {
+    if (includes(q?.any)) return true;
+    if (Array.isArray(q?.and) && (q.and as Array<{ any?: unknown }>).some((sub) => includes(sub?.any))) return true;
+  }
+  return false;
+}
+
+/**
+ * The refusal of a read whose stream query can reach shared-secret items and
+ * whose `content` conditions test anything but readable metadata; null when
+ * the read may run. Decided from the query alone (never from stored data), so
+ * the refusal itself tells nothing about an item.
+ */
+function contentQueryRefusal (
+  queries: Array<{ any?: unknown; and?: unknown }> | null | undefined,
+  contentConditions: Array<{ path?: string[] | null }> | null | undefined,
+  errors: ErrorsFactory
+): (Error & { data?: Record<string, unknown> }) | null {
+  if (!Array.isArray(contentConditions) || contentConditions.length === 0) return null;
+  if (!streamQueriesReachNamespace(queries)) return null;
+  const withheld = contentConditions.find((c) => !isReadableItemPath(c?.path));
+  if (withheld == null) return null;
+  return withId(errors.invalidOperation(
+    'A content condition on shared-secret items may only test status, title, statusHistory, onConsumed or signature.type.'),
+  'shared-secret-content-query');
+}
+
 export {
+  redactForRead,
+  isReadableItemPath,
+  streamQueriesReachNamespace,
+  contentQueryRefusal,
   filterVisibleStreams,
   createEventCreateGuard,
   createEventUpdateGuard,

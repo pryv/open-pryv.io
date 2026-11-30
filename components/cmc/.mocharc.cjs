@@ -8,6 +8,8 @@
 const { createConfig } = require('../../.mocharc.js');
 
 module.exports = createConfig({
+  // The retry queue's credential seal, as a core sets it at start.
+  require: 'test/_seal.js',
   timeout: 30000,
   slow: 100
 });

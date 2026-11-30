@@ -727,6 +727,7 @@ CREATE TABLE IF NOT EXISTS accesses (
   last_login DOUBLE PRECISION,
   token_hash TEXT,
   token_enc TEXT,
+  peer_endpoints TEXT,
   PRIMARY KEY (user_id, id)
 );
 -- Index predicates intentionally omit head_id here. SCHEMA_SQL is a

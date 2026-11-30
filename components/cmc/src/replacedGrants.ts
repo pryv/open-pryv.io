@@ -43,6 +43,7 @@ import * as relationshipKey from './relationshipKey.ts';
 import * as acceptWithdrawal from './acceptWithdrawal.ts';
 import * as inviteState from './inviteState.ts';
 import * as ledger from './memberLedger.ts';
+import { peerEndpointOf } from './peerEndpoints.ts';
 import type { CmcAccessLike, CmcClientData, CmcLogger, MallLike } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
 
@@ -234,7 +235,7 @@ async function endReplacedGrants (params: {
  * included: not a re-pairing.
  */
 function isRePairing (former: CmcAccessLike | null | undefined, grantedApiEndpoint: string): boolean {
-  const recorded = former?.clientData?.cmc?.counterparty?.apiEndpoint;
+  const recorded = peerEndpointOf(former, 'counterparty');
   if (typeof recorded !== 'string' || recorded.length === 0) return false;
   return ledger.grantKeyOf(recorded) !== ledger.grantKeyOf(grantedApiEndpoint);
 }

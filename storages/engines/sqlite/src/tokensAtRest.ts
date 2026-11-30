@@ -10,9 +10,9 @@
  * user databases (marker file with the key id), the guard against rows under
  * another key, and the operator passes of `bin/access-tokens.js` (status,
  * unprotect, rekey). Sessions live in the shared database. The same passes
- * seal the stored access `integrity` and the endpoint of pending deletion
- * notices, and the walk drops the token of deleted accesses. Every pass is
- * idempotent.
+ * seal the stored access `integrity`, the endpoint of pending deletion
+ * notices and the peer endpoints of consent relationships, and the walk drops
+ * the token of deleted accesses. Every pass is idempotent.
  */
 
 import fs from 'node:fs';
@@ -20,10 +20,11 @@ import path from 'node:path';
 import type { TokenProtection } from '../../../interfaces/_shared/tokenProtection.ts';
 import type { AccessesSQLite } from './user/AccessesSQLite.ts';
 import type { SessionsSQLite } from './SessionsSQLite.ts';
+import type { WebhooksSQLite } from './user/WebhooksSQLite.ts';
 import { foreignKeyError } from '../../../interfaces/_shared/tokenProtection.ts';
 import { _internals } from './_internals.ts';
 import {
-  protectAccessTokensOnce, eachUserAccessesDb, tokenMarkerKid, tokenMarkerVersion, writeTokenMarker, removeTokenMarker,
+  protectAccessTokensOnce, eachUserAccessesDb, eachUserDbWithTable, tokenMarkerKid, tokenMarkerVersion, writeTokenMarker, removeTokenMarker,
   tokensUnprotected, writeUnprotectedMarker, removeUnprotectedMarker
 } from './user/AccessesSQLite.ts';
 import { DeletionNoticesLocalSQLite } from './deletionNoticesLocal.ts';
@@ -51,12 +52,12 @@ async function notices (tp: TokenProtection): Promise<DeletionNoticesLocalSQLite
 }
 
 type KeyStatus = { clear: number; protectedCurrentKey: number; protectedOtherKeys: Record<string, number> };
-type Layer = { accesses: AccessesSQLite; sessions: SessionsSQLite };
+type Layer = { accesses: AccessesSQLite; sessions: SessionsSQLite; webhooks: WebhooksSQLite };
 type UserDbHandle = Parameters<AccessesSQLite['protectClearRowsOfUser']>[0];
 
 function layer (): Layer {
   const sl = _internals.storageLayer as Partial<Layer> | undefined;
-  if (sl?.accesses == null || sl?.sessions == null) throw new Error('access tokens at rest: SQLite storage layer not initialised');
+  if (sl?.accesses == null || sl?.sessions == null || sl?.webhooks == null) throw new Error('access tokens at rest: SQLite storage layer not initialised');
   return sl as Layer;
 }
 
@@ -87,10 +88,10 @@ async function probeTokensAtRest (): Promise<{ columnsReady: boolean; clearRows:
  */
 async function protectTokensAtRest (): Promise<Record<string, number>> {
   await usersDirectory();
-  const { accesses, sessions } = layer();
+  const { accesses, sessions, webhooks } = layer();
   if (sessions.hasForeignKeyRows()) throw foreignKeyError('sessions');
   removeUnprotectedMarker();
-  const a = await protectAccessTokensOnce(accesses);
+  const a = await protectAccessTokensOnce(accesses, { table: 'webhooks', visit: (udb) => webhooks.protectClearSecretsOfUser(udb) });
   const s = sessions.hasClearRows() ? await sessions.protectClearRows() : { rows: 0, expired: 0 };
   const n = await (await notices(accesses.tokenProtection)).protectClearRows();
   // The audit copies of the access hash are scrubbed by the barrel, for the
@@ -101,7 +102,8 @@ async function protectTokensAtRest (): Promise<Record<string, number>> {
     deletedTokens: a?.deletedTokens ?? 0,
     sessions: s.rows,
     sessionsExpired: s.expired,
-    deletionNotices: n
+    deletionNotices: n,
+    webhookSecrets: a?.also ?? 0
   };
 }
 
@@ -122,14 +124,20 @@ function addIntegrityStatus (status: IntegrityStatus, kid: string, k: string, n:
 /** Read-only (the walk visits the databases without their first-use conversion). */
 async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
   await usersDirectory();
-  const { accesses, sessions } = layer();
+  const { accesses, sessions, webhooks } = layer();
   const kid = accesses.tokenProtection.kid;
   const status: KeyStatus = { clear: 0, protectedCurrentKey: 0, protectedOtherKeys: {} };
   const integrity: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
+  const peerEndpoints: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
+  const webhookSecrets: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
   const failed = await eachUserAccessesDb(async (udb: UserDbHandle) => {
     for (const r of accesses.tokenStatusOfUser(udb)) addStatus(status, kid, r.k, r.n);
     for (const r of accesses.integrityStatusOfUser(udb)) addIntegrityStatus(integrity, kid, r.k, r.n);
+    for (const r of accesses.peerEndpointsStatusOfUser(udb)) addIntegrityStatus(peerEndpoints, kid, r.k, r.n);
   });
+  failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
+    for (const r of webhooks.secretStatusOfUser(udb)) addIntegrityStatus(webhookSecrets, kid, r.k, r.n);
+  }));
   return {
     kid,
     marker: tokenMarkerKid(),
@@ -137,6 +145,8 @@ async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
     unprotected: tokensUnprotected(),
     accesses: status,
     accessIntegrity: integrity,
+    accessPeerEndpoints: peerEndpoints,
+    webhookSecrets,
     accessesFailedUsers: failed.length,
     sessions: sessions.tokenStatus(),
     deletionNotices: noticesFileExists()
@@ -150,42 +160,77 @@ async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
  * process converts rows again (tools, first uses), until a start of this
  * image (`protectTokensAtRest`) removes it.
  */
-async function unprotectTokensAtRest (): Promise<Record<string, number>> {
+/** Rows listed by the tool (as on PostgreSQL). */
+const MAX_LISTED = 100;
+type Listed = Array<{ userId: string; id: string }>;
+
+async function unprotectTokensAtRest (): Promise<Record<string, number | Listed>> {
   await usersDirectory();
-  const { accesses, sessions } = layer();
+  const { accesses, sessions, webhooks } = layer();
   writeUnprotectedMarker();
   let rows = 0;
+  let secrets = 0;
+  const peer = { peerEndpoints: 0, unreadable: [] as Listed };
+  const secretsUnreadable: Listed = [];
   const failed = await eachUserAccessesDb(async (udb: UserDbHandle) => {
     if (accesses.hasForeignKeyRowsOfUser(udb)) throw foreignKeyError('access rows');
-    rows += await accesses.unprotectRowsOfUser(udb);
+    rows += await accesses.unprotectRowsOfUser(udb, peer);
   });
+  failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
+    secrets += (await webhooks.unprotectSecretsOfUser(udb, secretsUnreadable)).rows;
+  }));
   if (failed.length > 0) throw new Error('access tokens at rest: unprotect failed for ' + failed.length + ' user database(s), see above');
   removeTokenMarker();
   if (sessions.hasForeignKeyRows()) throw foreignKeyError('sessions');
   const s = await sessions.unprotectRows();
   const n = await (await notices(accesses.tokenProtection)).unprotectRows();
-  return { accesses: rows, sessions: s.rows, deletionNotices: n };
+  return {
+    accesses: rows,
+    sessions: s.rows,
+    deletionNotices: n,
+    peerEndpoints: peer.peerEndpoints,
+    peerEndpointsUnreadable: peer.unreadable.slice(0, MAX_LISTED),
+    webhookSecrets: secrets,
+    webhookSecretsUnreadable: secretsUnreadable.slice(0, MAX_LISTED)
+  };
 }
 
-async function rekeyTokensAtRest (previous: TokenProtection[]): Promise<Record<string, number | boolean>> {
+async function rekeyTokensAtRest (previous: TokenProtection[]): Promise<Record<string, number | boolean | Listed>> {
   await usersDirectory();
-  const { accesses, sessions } = layer();
+  const { accesses, sessions, webhooks } = layer();
   // A walk not completed yet stays to do (it converts the rows still in
   // clear), and so does a walk of an earlier version: the marker keeps it.
   const hadMarker = tokenMarkerKid() != null;
   const walkVersion = tokenMarkerVersion();
   let rows = 0;
   let skipped = 0;
+  let secrets = 0;
+  const peer = { peerEndpoints: 0, unreadable: [] as Listed };
+  const secretsUnreadable: Listed = [];
   const failed = await eachUserAccessesDb(async (udb: UserDbHandle) => {
-    const r = await accesses.rekeyRowsOfUser(udb, previous);
+    const r = await accesses.rekeyRowsOfUser(udb, previous, peer);
     rows += r.rows;
     skipped += r.skipped;
   });
+  failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
+    const w = await webhooks.rekeySecretsOfUser(udb, previous, secretsUnreadable);
+    secrets += w.rows;
+    skipped += w.skipped;
+  }));
   const s = await sessions.rekeyRows(previous);
   const n = await (await notices(accesses.tokenProtection)).rekeyRows(previous);
   const remaining = skipped > 0 || failed.length > 0 || sessions.hasForeignKeyRows();
   if (!remaining && hadMarker) writeTokenMarker(accesses.tokenProtection.kid, walkVersion);
-  return { accesses: rows, sessions: s.rows, deletionNotices: n, remaining };
+  return {
+    accesses: rows,
+    sessions: s.rows,
+    deletionNotices: n,
+    peerEndpoints: peer.peerEndpoints,
+    peerEndpointsUnreadable: peer.unreadable.slice(0, MAX_LISTED),
+    webhookSecrets: secrets,
+    webhookSecretsUnreadable: secretsUnreadable.slice(0, MAX_LISTED),
+    remaining
+  };
 }
 
 export {

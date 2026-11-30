@@ -83,7 +83,7 @@ The cross-platform support comes from leaning on Pryv's existing shared-access p
 
 - Recipient's plugin creates the data-grant access on the recipient's account for the requester.
 - Requester's plugin creates a back-channel access on the requester's account for the recipient.
-- Each plugin stores the other party's apiEndpoint in `clientData.cmc.counterparty.*` on its local access.
+- Each plugin stores the other party's apiEndpoint on its local access: with its token in a server-only property of the access (sealed at rest, never returned by the API), and without its token in `clientData.cmc.counterparty.apiEndpoint` (scheme, host and path: which endpoint is meant). No API caller ever reads the other party's token from `clientData`.
 
 After this, both plugins hold each other's apiEndpoints and have the credentials needed to deliver any future action (chat, scope-update, revoke, system message) to the other party.
 
@@ -310,7 +310,7 @@ That's the user's only call. Everything else is server-orchestrated by the user'
 2. Creates the local data-grant access with permissions derived from the offer (default name derived from `requesterMeta.appId` + requester username, override with `content.accessName` if you want).
 3. Delivers the accept to the requester's platform via the capability connection.
 4. Requester's plugin creates the back-channel access on its side and returns its apiEndpoint.
-5. Patient's plugin stores the back-channel apiEndpoint internally on the data-grant access.
+5. Patient's plugin stores the back-channel apiEndpoint internally on the data-grant access (the token-bearing URL server-only; `clientData.cmc.counterparty.apiEndpoint` and `clientData.cmc.backChannelApiEndpoint` name it without its token).
 6. Patient's plugin updates the trigger event's `content.status`: `'pending'` → `'completed'` (or `'failed'`).
 
 If anything fails (network, capability consumed by someone else, request expired), the trigger's `content.status` becomes `'failed'` with `content.failure.reason`. The local data-grant access is rolled back if the remote acceptance call fails.
@@ -322,7 +322,7 @@ access goes through TWO states observable from the patient's side:
 | State | `clientData.cmc.role` | `counterparty.apiEndpoint` | `counterparty.remoteChatStreamId` |
 |---|---|---|---|
 | **Stage 1**: right after step 2 (sync w.r.t. the accept events.create response) | `'data-grant'` | absent | absent |
-| **Stage 2**: after step 5 (typically ~50-200 ms later, when the requester's plugin POSTs back `consent/back-channel-cmc` to the patient's `:_cmc:inbox`) | `'data-grant'` | present | present |
+| **Stage 2**: after step 5 (typically ~50-200 ms later, when the requester's plugin POSTs back `consent/back-channel-cmc` to the patient's `:_cmc:inbox`) | `'data-grant'` | present, without its token | present |
 
 Naive client code that polls `accesses.get` and waits only for the
 access to exist will see chat/collectors stream-ids as `null` during
@@ -394,7 +394,7 @@ await patientConnection.api([
 
 Patient's plugin:
 
-1. Reads `clientData.cmc.counterparty.backChannelApiEndpoint` from the data-grant access.
+1. Reads the stored back-channel apiEndpoint of the data-grant access (server-only; `clientData.cmc.backChannelApiEndpoint` names it without its token).
 2. `accesses.delete` on the local data-grant.
 3. Delivers `consent/revoke-cmc` to doctor's `:_cmc:inbox` via the back-channel apiEndpoint.
 

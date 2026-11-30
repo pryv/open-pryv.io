@@ -34,6 +34,7 @@ const require = createRequire(import.meta.url);
 const C = require('./constants.ts');
 const chatOrch = require('./chatOrchestration.ts');
 const relationshipKey = require('./relationshipKey.ts');
+const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 
 type Counterparty = { username: string; host: string };
@@ -143,7 +144,7 @@ async function handleChat (params: {
     return { ok: false, reason: 'cmc-chat-disabled', detail: { accessId: chosen.id } };
   }
 
-  const remoteApiEndpoint: string | undefined = cmc?.counterparty?.apiEndpoint;
+  const remoteApiEndpoint: string | undefined = peerEndpoints.peerEndpointOf(chosen, 'counterparty');
   const remoteChatStreamId: string | undefined = cmc?.counterparty?.remoteChatStreamId;
   if (typeof remoteApiEndpoint !== 'string' || remoteApiEndpoint.length === 0) {
     return { ok: false, reason: 'cmc-chat-no-remote-apiendpoint', detail: { accessId: chosen.id } };

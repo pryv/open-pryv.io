@@ -241,19 +241,11 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
     });
 
   /**
-   * Move an item out of `pending`, returning false if someone else got there first.
-   *
-   * The decision is made by the database, not by this process: the update is a
-   * compare-and-set on "still untrashed", so of N concurrent redemptions exactly
-   * one writes and the rest are told they lost. A read-then-write here would let
-   * every racer through, which for a one-shot secret is the whole ballgame.
-   *
-   * It goes through `mall.events.update` rather than a raw engine write so the
-   * event's integrity hash is recomputed with the new content.
-   *
-   * `modifiedBy` is the platform's reserved access id: retrieval carries no
-   * access (the key is the only credential), so the server records the change
-   * as its own rather than leaving the creator's access as the author.
+   * Move an item out of `pending`, returning false if someone else got there
+   * first: a compare-and-set on "still untrashed" decided by the database, so
+   * of N concurrent redemptions exactly one writes (see `S.transitionItem`; the
+   * expiry scrub of the background loop writes through it too). The server
+   * records the change as its own (`modifiedBy` the reserved access id).
    */
   async function transition (
     userId: string,
@@ -263,15 +255,6 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
     info: string | undefined,
     now: number
   ): Promise<boolean> {
-    const fresh = await mall.events.getOne(userId, event.id);
-    if (fresh == null || !S.isPending(fresh.content as ItemContent)) return false;
-    const next = S.applyTransition(fresh.content as ItemContent, { status, info, now });
-    const written = await mall.events.update(userId, Object.assign({}, fresh, {
-      content: next,
-      trashed: true,
-      modified: now,
-      modifiedBy: SYSTEM_USER_ACCESS_ID
-    }), undefined, { onlyIfNotTrashed: true, skipVersioning: true });
-    return written != null;
+    return await S.transitionItem({ mall, userId, eventId: event.id, status, info, now, modifiedBy: SYSTEM_USER_ACCESS_ID });
   }
 }

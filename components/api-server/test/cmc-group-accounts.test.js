@@ -213,9 +213,10 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
     const relationship = await pollUntil('group relationship access with the grant endpoint', async () => {
       const { accesses } = await accessesOf(group);
       return accesses.find((a) => a.clientData?.cmc?.role === 'counterparty' && a.clientData.cmc.counterparty?.username === patient.username &&
-        a.clientData.cmc.scopeStreamId === inviteStream && typeof a.clientData.cmc.counterparty.apiEndpoint === 'string' &&
-        a.clientData.cmc.counterparty.apiEndpoint.includes('@'));
+        a.clientData.cmc.scopeStreamId === inviteStream && typeof a.clientData.cmc.counterparty.apiEndpoint === 'string');
     });
+    // The grant endpoint with its token is server-only: never in the API result.
+    assert.ok(!relationship.clientData.cmc.counterparty.apiEndpoint.includes('@'), relationship.clientData.cmc.counterparty.apiEndpoint);
     const grant = await pollUntil('patient grant with the back-channel stamped', async () => {
       const { accesses } = await accessesOf(patient);
       return accesses.find((a) => a.clientData?.cmc?.role === 'counterparty' && a.clientData.cmc.counterparty?.username === group.username &&
