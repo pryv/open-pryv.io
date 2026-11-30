@@ -1047,7 +1047,19 @@ function collectWarnings (config) {
   warnings.push(...peerAuthWarnings(config));
   const { describePasswordCheckLimit } = require('../../components/business/src/auth/passwordCheckLimit.ts');
   warnings.push(...describePasswordCheckLimit(config.get('auth')).warnings);
+  warnings.push(...requesterDisplayWarnings(config));
   return warnings;
+}
+
+/**
+ * `access.requesterDisplay` is 'declared' or 'off'; any other value counts as
+ * 'off' (fail closed), which an operator who set it would not guess.
+ */
+function requesterDisplayWarnings (config) {
+  const mode = config.get('access:requesterDisplay');
+  if (mode === undefined || mode === 'declared' || mode === 'off') return [];
+  return ["'access.requesterDisplay' must be 'declared' or 'off': as it is, it counts as 'off' " +
+    '(the auth page shows no name, logo or purpose declared by an app).'];
 }
 
 /**

@@ -36,6 +36,7 @@ const { APIError } = require('errors');
 const slugify = require('utils').slugify;
 const { MIN_CHOSEN_TOKEN_LENGTH } = require('business/src/accesses/chosenToken.ts');
 const { checkReturnURL } = require('business/src/auth/returnOrigins.ts');
+const { parseRequesterDisplay, requesterDisplayModeOf, requesterLogoHostsOf } = require('./requesterDisplay.ts');
 
 const logger = getLogger('routes:reg:access');
 
@@ -411,6 +412,23 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         }
       }
 
+      // Name, logo and purpose the app declares for itself, shown by the auth
+      // page as a claim. Same `!= null` rule; malformed is refused (naming the
+      // key, never the value), not allowed is dropped: a logo off the
+      // `access:logoHosts` list, or everything when the operator mode is `off`.
+      // The 201 echo below says what was kept.
+      let requesterDisplay;
+      if (req.body.requesterDisplay != null) {
+        const parsed = parseRequesterDisplay(req.body.requesterDisplay, {
+          mode: requesterDisplayModeOf(app.config.get('access:requesterDisplay')),
+          logoHosts: requesterLogoHostsOf(app.config.get('access:logoHosts'))
+        });
+        if (parsed.error != null) {
+          return res.status(400).json({ error: { id: 'invalid-parameters', message: parsed.error } });
+        }
+        requesterDisplay = parsed.value;
+      }
+
       // A token the app chooses is applied by the auth page through
       // accesses.create, which refuses one under its floor: refuse it here,
       // before the user signs in and consents for nothing.
@@ -441,7 +459,8 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         actAsManagedOnly,
         credentialHandoff,
         cmcInvites,
-        externalId
+        externalId,
+        requesterDisplay
       }, { unopenedTtlMs: unopenedRequestTtlSeconds() * 1000 });
       // The creator's address bucket, when a per-address budget applies. The
       // address honours `http.trustedProxies` only, so a forged
@@ -592,6 +611,10 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       if (state.actAsManagedOnly === true) created.actAsManagedOnly = true;
       // Echoed without the value when sent and understood (detection signal).
       if (state.externalId !== undefined) created.externalId = { namespace: state.externalId.namespace, mode: state.externalId.mode };
+      // Echoed in its stored form only when kept (detection signal): absent on
+      // an older core or with `access:requesterDisplay: off`, and without
+      // `logoUri` when the logo host is not listed.
+      if (state.requesterDisplay !== undefined) created.requesterDisplay = state.requesterDisplay;
       res.status(201).json(created);
     } catch (err) { next(err); }
   });
@@ -653,6 +676,9 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         // look the id up and to claim it for the account that signs in.
         // The label was read once, when the request was created.
         if (state.externalId != null) response.externalId = state.externalId;
+        // The identity the app declared, for the auth page to show as a claim.
+        // Absent otherwise, and on every poll after the decision.
+        if (state.requesterDisplay != null) response.requesterDisplay = state.requesterDisplay;
       } else if (state.status === 'ACCEPTED') {
         // Either a one-time `handoff` key (no token here) or the inline
         // token; `delegation` rides at the top level in either shape.

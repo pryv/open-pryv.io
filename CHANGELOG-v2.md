@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
+
+- `POST /reg/access` accepts an optional `requesterDisplay: { name, logoUri?, purpose? }`: the name, logo and one
+  purpose line the app declares for itself. `name` (required in the object) is a text of 1 to 64 characters or a
+  map of such texts by language code (at most 32); `purpose` the same with 140 characters; no control, format,
+  private-use, unassigned or separator characters (zero-width, bidi overrides, soft hyphen, tag characters, ...),
+  no blank letters (Hangul fillers, Braille blank, ...), no newline. Texts are stored trimmed and NFC-normalised; unknown keys inside the
+  object are ignored; `null` is "not sent".
+- A malformed value (wrong shape, too long, a forbidden character, a `logoUri` that is not https or carries user
+  information or a fragment) is refused with `400 invalid-parameters`; the message names the key, never the value.
+- A logo is kept only when its host (`host`, or `host:port`) is listed in the new per-core `access:logoHosts`
+  (default `[]`: no declared logo is served): the user's browser fetches it from there. A logo on another host is
+  dropped and the request still succeeds.
+- The 201 answer echoes `requesterDisplay` in its stored form when kept (the app's detection signal); the
+  `NEED_SIGNIN` poll carries it for the auth page. It is absent from `ACCEPTED` / `REFUSED` polls, it is not
+  copied to the created access, and the outcome post cannot set or change it.
+- Nothing proves who sent an access request, so the auth page shows these as a claim of the app, next to its
+  `requestingAppId`. New per-core `access:requesterDisplay`: `declared` (default) keeps and serves them; `off`
+  accepts and ignores them (no echo, nothing stored; a malformed value is still refused). Any other value counts
+  as `off`, with a boot warning.
+
 ### Mail and streams: subjects in plain text, bounded HTTP sends, no orphan streams
 
 - **Mail subjects** (`services.email.method: in-process`): a subject interpolating free text (an app name, a reason)
