@@ -153,6 +153,11 @@ class DnsServer {
   // Stored rows refused at the last refresh (JSON name -> JSON reason), so each
   // is warned about once rather than at every refresh.
   #refusedRows: Map<string, string> = new Map();
+  // Stored rows shadowed at the last refresh by a config entry or a hosted site
+  // (kind + name -> JSON of the stored records): warned about once, and again
+  // only when the stored value changes or the row comes back after a refresh
+  // without it.
+  #shadowedRows: Map<string, string> = new Map();
   // UDP lookup answers per client network and second (dns.responseRateLimit),
   // and its own aggregated warning.
   #rateLimiter: ResponseRateLimiter;
@@ -277,6 +282,13 @@ class DnsServer {
     const persisted = await this.#platform.getAllDnsRecords!();
     const seenSubdomains = new Set<string>();
     const refusedNow = new Map<string, string>();
+    const shadowedNow = new Map<string, string>();
+    const warnShadowed = (kind: string, subdomain: string, records: DnsRecordEntry, message: string) => {
+      const key = kind + ':' + subdomain;
+      const value = JSON.stringify(records);
+      shadowedNow.set(key, value);
+      if (this.#shadowedRows.get(key) !== value) this.#logger.warn(message);
+    };
     for (const row of persisted) {
       const normalized = normalizeStoredRecord(row.subdomain, row.records);
       const errs = validateDnsRecord(normalized.subdomain, normalized.records);
@@ -295,21 +307,20 @@ class DnsServer {
       const records = normalized.records as DnsRecordEntry;
       if (this.#isHostedSite(subdomain)) {
         // Kept in memory (it answers again if the site goes away), never served meanwhile
-        this.#logger.warn(
-          `DNS runtime record for '${subdomain}' is shadowed by a hosted site with that name; ignoring PlatformDB value`
-        );
+        warnShadowed('site', subdomain, records,
+          `DNS runtime record for '${subdomain}' is shadowed by a hosted site with that name; ignoring PlatformDB value`);
       }
       if (this.#configKeys.has(subdomain)) {
-        // Config wins — log drift once per refresh if different
-        this.#logger.warn(
-          `DNS runtime record for '${subdomain}' is shadowed by config static entry; ignoring PlatformDB value`
-        );
+        // Config wins: warned once while the stored row stays the same
+        warnShadowed('config', subdomain, records,
+          `DNS runtime record for '${subdomain}' is shadowed by config static entry; ignoring PlatformDB value`);
         continue;
       }
       this.#staticEntries.set(subdomain, records);
       seenSubdomains.add(subdomain);
     }
     this.#refusedRows = refusedNow;
+    this.#shadowedRows = shadowedNow;
     // Prune in-memory runtime entries that were deleted from PlatformDB
     for (const key of [...this.#staticEntries.keys()]) {
       if (this.#configKeys.has(key)) continue;

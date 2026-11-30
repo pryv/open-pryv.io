@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### DNS: a shadowed stored record is warned about once
+
+- `DnsServer.refreshFromPlatform`: a stored record shadowed by a config static entry or a hosted site was warned
+  about at every refresh (every 30 s; a multi-core platform whose config names a core also stored as a record logged
+  it about 2 800 times a day per core). It is now warned about once, and again only when the stored value changes or
+  the row comes back after a refresh without it, like the refused rows ([DNP10]).
+
 ### OAuth developer API
 
 - `components/oauth2/src/developer/`: `apps.ts` (create, submit, withdraw, delete, rotate, testers, view;

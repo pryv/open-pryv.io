@@ -945,6 +945,42 @@ describe('[DNP] DNS Server — PlatformDB persistence', function () {
       await server.stop();
     }
   });
+
+  it('[DNP10] a stored row shadowed by a config entry is warned about once, again only when it changes or returns', async () => {
+    // `api` is a config static entry (createMockConfig): the config answer wins.
+    mockPersistedRecords.set('api', { a: ['10.0.0.9'] });
+    const warnings = [];
+    const logger = { ...createMockLogger(), warn (msg) { warnings.push(msg); } };
+    const server = createDnsServer({
+      config: createMockConfig(),
+      platform: createPersistentPlatform(),
+      logger,
+      platformRefreshIntervalMs: 0
+    });
+    await server.start({ port: 0, ip: '127.0.0.1', ip6: null });
+    const port = server._getAddresses().udp.port;
+    const shadowed = () => warnings.filter((w) => w.includes("'api' is shadowed by config static entry")).length;
+    try {
+      await server.refreshFromPlatform();
+      await server.refreshFromPlatform();
+      assert.strictEqual(shadowed(), 1, JSON.stringify(warnings));
+      const res = await rawQuery(port, `api.${TEST_DOMAIN}`, 'A');
+      assert.strictEqual(res.answers[0].address, '5.6.7.8', 'the config entry answers');
+
+      mockPersistedRecords.set('api', { a: ['10.0.0.10'] });
+      await server.refreshFromPlatform();
+      await server.refreshFromPlatform();
+      assert.strictEqual(shadowed(), 2, 'a changed stored value is warned about once');
+
+      mockPersistedRecords.delete('api');
+      await server.refreshFromPlatform();
+      mockPersistedRecords.set('api', { a: ['10.0.0.10'] });
+      await server.refreshFromPlatform();
+      assert.strictEqual(shadowed(), 3, 'a row that comes back is warned about again');
+    } finally {
+      await server.stop();
+    }
+  });
 });
 
 // =============================================================================
