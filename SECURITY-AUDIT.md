@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 29 (2026-11-28), covering releases 2.0.0-rc.40 to 2.0.0-rc.92.
+**Report revision:** 30 (2026-11-30), covering releases 2.0.0-rc.40 to 2.0.0-rc.93.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -149,6 +149,7 @@ its applicability is stated with it.
 | 2.0.0-rc.90 | 2026-11-26 | 1 High, lower-severity fixes (two rated Medium and not counted: a second consent accept on the same scope left the first working; platform writes lost during a leader change), completion steps of earlier findings, and most of the limits and token work planned in section 5 since the first revision (per-account, per-access and per-connection limits; cached routing lookups with a DNS response rate limit; a floor on chosen tokens; keyed store hashes; signed webhook calls; the authenticated at-rest envelope written; feature permission names a closed set); dependency update, not an audit finding: rqlite 10.7.5 (GHSA-f4f3-px5g-gm4x, GHSA-j62w-8865-2h7x, `x/net` 0.63.0); operator action: every core of a platform on 2.0.0-rc.86 or later before deploying this release on any of them, and every process of a core on this release together; deploy an auth page that takes 10-symbol registration codes first; a production core refuses the published development admin key and files-read secret (run `bin/check-config.js` before); upgrade the rqlite followers first and the leader last, native installs replace `bin-ext/rqlited`; audit filters that list methods one by one add the new record names; clients handle the new `429`, `400` and `503` answers (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-26) |
 | 2.0.0-rc.91 | 2026-11-27 | no new finding; new administration surface, reviewed before merge (platform setup with a one-time code, administrator sessions with step-up and roles on every `/system` route, an origin rule on `/system`, an opt-in break-glass scope for the admin key) and OAuth2 client validation levels; hardening: a fresh install keeps registration closed until its setup is finished, MFA confirmation and sign-in sessions are checked by kind, storage engines' interface versions are checked at boot; lower-severity fixes (the reference nginx sample's OAuth2 locations missed other spellings of the routes; the audit trail kept under `audit.onUserDelete: keep` records deletions and restores, keeps no username and is no longer removed by a restore; `bin/migrate-platform.js` copies every platform row; a mail switch that is not a boolean is refused); operator action: replace a `services.email.enabled` object with the flat `services.email.send...` switches before upgrading (the core refuses to start otherwise; `bin/check-config.js` reports it); an existing platform is recorded as set up at its first boot, with nothing to do; update a copy of `docs/nginx-ingress-sample.conf`; update or remove engine folders under `storages/engines/` that this release does not ship; audit filters that list methods one by one add `account.deleted` and `account.restored`; scripts that parse `bin/oauth-client.js list` handle two more columns (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-27) |
 | 2.0.0-rc.92 | 2026-11-28 | no new counted finding; two fixes rated Medium and not counted (the event write methods ignored the read-hiding rule of stream permissions, reported privately by an implementer, advisory GHSA-8h6c-499p-m7mv; a restore on the PostgreSQL audit engine wrote a backup's audit records under the account ids stored in the backup); the hashed token storage planned in section 5 since the first revision (access tokens and personal session ids stored as a keyed hash and an encrypted copy, the stored access `integrity` sealed, audit records of access writes without the integrity hash, no token kept for deleted accesses, pending deletion notices sealed); new administration surface, reviewed before merge (six administrator roles with grant scopes, a per-core local policy, the platform trail of administration acts, platform-wide configuration in the platform store with a per-core lockdown, OAuth2 app review over HTTP, public portal settings); lower-severity fixes (a restore into a running core left its caches stale; audit filters `include: ['all']` with an `exclude` selected nothing; PostgreSQL migrations run one at a time, and a starting process no longer breaks a concurrent index build; hosted-site proxies no longer pass a redirect off the upstream); port 80 bound only for the http-01 challenge; operator action: nothing to configure for the token storage; with `migrations.autoRunOnStart: false` run `node bin/migrate.js up` before starting; before rolling back to an earlier image run `node bin/access-tokens.js unprotect --yes` with this image and the core stopped; changing `auth.accessTokensKey` (or `auth.adminAccessKey` while it is unset) needs `bin/access-tokens.js rekey`; a core that never ran `bin/hfs-author-scrub.js` runs it with this image before the first start; treat earlier dumps and `bin/backup.js` output as credential stores; rename duplicate zone or hosting keys in `hostings`; check hosted sites whose `proxy:` upstream redirects elsewhere; on a large PostgreSQL database allow for the index builds of the first start (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-28) |
+| 2.0.0-rc.93 | 2026-11-30 | no new counted finding; one fix rated Medium and not counted (telemetry sends followed HTTP redirects with the backend's credential headers, which could relay them past the endpoint policy); hardening of the platform trail and administrator sessions (request logs no longer name the account an administrator reads or searches for; `bin/admin.js` refuses an act whose platform-trail record it cannot write; a trail search by account name also needs `users:read`; refused administrator session requests make no platform write); new administration surface, reviewed before merge (administrator-session routes for invitation tokens, observability settings and DNS records, an ACME challenge name refused before the second factor is asked for); lower-severity hardening (the consent plugin's accesses adapter never writes a token, id or integrity through its update path; the private-host check of the event types download made on the connection's own address); operator action: run `bin/admin.js` as the server's user (`docker exec -u node` in the image); search the platform trail by account id where a local policy withholds `users:read`; give a telemetry endpoint that redirects its final address; set the endpoint in the files of a core whose files set OTLP headers without one before setting an endpoint through the new route (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-30) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -3180,6 +3181,84 @@ review over HTTP), reviewed before merge; and carries lower-severity fixes.
   thousands of accounts with the triggers on can exhaust PostgreSQL's lock table (bulk loads bypass
   the guard as documented).
 
+### Fixed in 2.0.0-rc.93 (deployed)
+
+2.0.0-rc.93 carries no new counted finding. It fixes one defect rated Medium, not counted as it was
+found outside the review (telemetry sends followed HTTP redirects with the backend's credential
+headers); hardens the platform trail and administrator sessions; adds administrator-session routes
+for invitation tokens, observability settings and DNS records, reviewed before merge; and carries
+lower-severity hardening.
+
+#### Telemetry sends followed redirects with the backend's credential headers
+
+- **Severity:** Medium (cores sending telemetry to an OTLP endpoint with credential headers; not
+  counted: found outside the review). Affected: 2.0.0-rc.92 and earlier releases.
+- **What could happen:** the OTLP emitter sent with fetch's default redirect mode, and fetch keeps
+  custom headers (`api-key`, `x-...`) when it follows a redirect to another origin. A configured
+  `https:` endpoint answering `307` could so relay the backend's credential to any host, over
+  cleartext and to internal addresses included, past the endpoint policy (`https:`, or `http:`
+  only to a loopback, private or link-local collector). Until this release this was reachable only
+  by whoever could set the endpoint: a core's configuration files, or `bin/observability.js`. The
+  administrator-session route that sets it from this release (`observability:write`, scope
+  `platform`, recent second factor) widened that set; it ships with the fix.
+- **What changed:** telemetry sends refuse redirects and count them as failed sends. A test has a
+  local endpoint answer `307` to a second local server: the send is refused, and the second server
+  is never called.
+- **Operator action:** none beyond the upgrade. A telemetry endpoint that redirects now counts as
+  failing: configure its final address.
+
+#### Platform trail and administrator sessions: hardening
+
+- **Hardening**; not a counted finding.
+- **What changed:**
+  - Request logs no longer name the account an administrator reads or searches for: the account
+    name in the path of `/reg/admin/users/<name>`, `/system/user-info/<name>` and the other
+    administration routes on an account, and the `targetUsername` and `search` values of a search
+    of the platform trail or of the account list, are left out. The log is so in line with the
+    trail, which names an account by a keyed hash only.
+  - `bin/admin.js` refuses an act whose platform-trail record it cannot write (a trail that belongs
+    to another OS user or is not writable, as under `docker exec` as root) before doing it, so no
+    act from a core's shell goes unrecorded; until this release the act was done and reported as
+    unrecorded.
+  - A search of the platform trail by account name (`targetUsername`) also needs `users:read` on
+    the core, besides `audit:read`; a search by account id (`target`) is unchanged.
+  - Refused administrator session requests (`POST /system/admin/session`) make no platform write:
+    they are counted on the core itself, and only for an account holding no administrator grant.
+- **Operator action:** run `bin/admin.js` as the server's user (`docker exec -u node ...` in the
+  image). Where a local policy withholds `users:read` (`admin.localPolicy.requireLocalScope`),
+  search the trail by account id.
+
+#### Administrator-session routes for invitations, observability and DNS records
+
+- **New surface** (the `/system` row of section 3.2); not a counted finding.
+- **What changed:** an administrator session, or the admin key in scope `full` (refused under
+  `break-glass`), lists, creates and deletes invitation tokens (`invitations:read`,
+  `invitations:write`), reads and sets the observability settings (`observability:read`,
+  `observability:write`), and lists, writes and deletes DNS records (`dns:read`, `dns:write`).
+  Every write needs a grant at scope `platform` (`invitations:write` included, which a grant at a
+  narrower scope or a local grant no longer gives); the observability and DNS writes also need a
+  recent second factor. New invitation tokens are answered once, and a stored token is listed by a
+  keyed id, never by its hash. The OTLP headers are neither answered nor accepted (they stay with
+  `bin/observability.js`), and a new endpoint while headers are stored in the platform store needs
+  them cleared. A DNS record under a name the platform answers itself is refused, and so is any
+  ACME challenge name (`_acme-challenge[.<name>]`), written or deleted, before the second factor is
+  asked for; `/reg/records` is unchanged. Each write is recorded in the platform trail.
+- **Operator action:** none. A core whose files set OTLP headers without an endpoint would send
+  them to an endpoint set through the route, after its restart: set the endpoint in that core's
+  files too.
+
+#### Lower-severity hardening in 2.0.0-rc.93
+
+- **Consent plugin accesses adapter:** its update path refuses to write an access's token, id or
+  integrity (they are dropped, with a warning), so the plugin never changes the token of a link it
+  handed out. The symptom reported through the public issue tracker (a consumed single-use invite
+  link that stopped answering) does not reproduce in the code; tests now hold that a consumed link
+  keeps answering, across the conversion of stored tokens of 2.0.0-rc.92.
+- **Event types from the platform store:** the refusal of private, loopback and link-local hosts is
+  made on the address the connection itself resolves, with no second lookup between the check and
+  the connection, and the download is capped at 32 MiB.
+- **Operator action:** none.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -3221,7 +3300,9 @@ and on the destination's clock being within a minute of the host's.
 - rqlite HTTP API authentication.
 - A core-to-core credential distinct from the admin key. Since 2.0.0-rc.91,
   `auth.adminAccessKeyScope: break-glass` limits the admin key to the `/system` routes that need it,
-  calls between cores among them.
+  calls between cores among them. Opt-in settings for this item and the previous one exist from
+  2.0.0-rc.93 (credentials on the rqlite HTTP API, signed core-to-core calls: `CHANGELOG-v2.md`,
+  "Cluster credentials"), and nothing changes until an operator sets them.
 - Use-time clipping of a child access to its managing access, which also narrows children created
   before rc.43 (today `bin/access-scope-audit.js` reports them).
 - HF series keyed by account id instead of username. Until then, a username change moves the
@@ -3307,3 +3388,4 @@ This report is updated with every release that carries a security fix:
 | 27 | 2026-11-26 | 2.0.0-rc.40 to 2.0.0-rc.90 | Release table adds 2.0.0-rc.88 (Node.js 24.22.3 runtime update, CI actions pinned) and 2.0.0-rc.89 (the erasure ledger, not an audit release); section 4 adds 2.0.0-rc.90: 1 High finding (a consent accept could take over another counterparty's relationship), counts 74 (24 High); two lower-severity fixes rated Medium and not counted (a second consent accept on the same scope left the first working; platform writes lost during a leader change); the limits and token work planned in section 5 ships (per-account, per-access and per-connection limits, cached routing lookups with a DNS response rate limit, a floor on chosen tokens, keyed store hashes, signed webhook calls, feature permission names a closed set), and the at-rest envelope is written; completion steps of the 2.0.0-rc.40 placeholder-secret and 2.0.0-rc.72 erasure items; rqlite 10.7.5 (dependency update); section 5 updated (resource quotas, container image, token hardening; the feature-name item removed). Deployed on the maintainers' platforms (2.0.0-rc.88 on 2026-11-25, 2.0.0-rc.90 with 2.0.0-rc.89 on 2026-11-26). |
 | 28 | 2026-11-27 | 2.0.0-rc.40 to 2.0.0-rc.91 | Adds 2.0.0-rc.91: no new finding, counts unchanged (74, 24 High); new administration surface reviewed before merge (platform setup with a one-time code, administrator sessions with step-up and roles, an origin rule on `/system`, an opt-in break-glass scope for the admin key) and OAuth2 client validation levels; hardening (registration closed on a fresh install until setup, MFA sessions checked by kind, storage engine interface versions checked at boot); lower-severity fixes (reference nginx OAuth2 locations, the audit trail kept under `keep`, `bin/migrate-platform.js` copying every platform row, mail switches that are not booleans refused); sections 3.1, 3.2, 3.3 and 4.1 add the administration surface; section 5 notes the break-glass scope under the core-to-core credential item. Deployed on the maintainers' platforms (2026-11-27). |
 | 29 | 2026-11-28 | 2.0.0-rc.40 to 2.0.0-rc.92 | Adds 2.0.0-rc.92: no new counted finding, counts unchanged (74, 24 High); two fixes rated Medium and not counted, found outside the review (the event write methods ignored the read-hiding rule of stream permissions, reported privately by an implementer; a restore on the PostgreSQL audit engine wrote a backup's audit records under the account ids stored in the backup; section 4.1 qualified); the hashed token storage planned in section 5 ships (access tokens and personal session ids stored as a keyed hash and an encrypted copy, access integrity sealed, audit records of access writes without the integrity hash, no token kept for deleted accesses, pending deletion notices sealed); new administration surface reviewed before merge (administrator roles with grant scopes, a per-core local policy, the platform trail, platform-wide configuration with a per-core lockdown, OAuth2 app review over HTTP, public portal settings); lower-severity fixes (restore cache invalidation, audit filters with `all` and `exclude`, PostgreSQL migrations one at a time and index builds no longer broken by a starting process, hosted-site proxy redirects, port 80 bound for http-01 only); sections 3.1, 3.2, 3.3 and 4.1 updated; section 5 updates the token hardening item and the access deletion records. Deployed on the maintainers' platforms (2026-11-28). |
+| 30 | 2026-11-30 | 2.0.0-rc.40 to 2.0.0-rc.93 | Adds 2.0.0-rc.93: no new counted finding, counts unchanged (74, 24 High); one fix rated Medium and not counted, found outside the review (telemetry sends followed HTTP redirects with the backend's credential headers); hardening of the platform trail and administrator sessions (request logs without the account names of administration reads and searches, `bin/admin.js` refusing an act it cannot record, the trail search by name needing `users:read`, no platform write for refused session requests); new administration surface reviewed before merge (administrator-session routes for invitation tokens, observability settings and DNS records); lower-severity hardening (the consent plugin's accesses adapter, the private-host check of the event types download); section 5 notes the opt-in settings of 2.0.0-rc.93 under the rqlite and core-to-core credential items. Deployed on the maintainers' platforms (2026-11-30). |
