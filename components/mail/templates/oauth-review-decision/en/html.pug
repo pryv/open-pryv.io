@@ -1,0 +1,9 @@
+p Hi #{USERNAME},
+if PUBLISHER
+  p A reviewer of the platform decided about your publisher account: #{DECISION}.
+else
+  p A reviewer of the platform decided about your application #{APP_NAME} (#{CLIENT_ID}): #{DECISION}.
+if REASON
+  p The reason given: #{REASON}
+p The decision is also recorded in the developer space of your account, where your team can read it.
+p If you have questions about it, contact the support of your platform.

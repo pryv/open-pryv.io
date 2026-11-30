@@ -166,7 +166,8 @@ export const MAIL_KINDS = {
   accountTransferStarted: 'transfer started',
   accountTransferCancelled: 'transfer cancelled',
   accountTransferLapsed: 'transfer lapsed',
-  accountTransferCompleted: 'transfer completed'
+  accountTransferCompleted: 'transfer completed',
+  oauthReviewDecision: 'OAuth review decision'
 } as const;
 
 export type MailKind = keyof typeof MAIL_KINDS;

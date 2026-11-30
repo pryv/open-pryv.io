@@ -517,6 +517,11 @@ services:
     sendAccountTransferCancelled: true
     sendAccountTransferLapsed: true
     sendAccountTransferCompleted: true
+    # Notice to a developer's account when a reviewer decides about one of its
+    # OAuth applications or about its publisher account (oauth.clientRegistration
+    # mode delegated), sent by the account's home core only. Best-effort: a
+    # failed send never undoes the decision.
+    sendOauthReviewDecision: true
     # 'in-process' is the default since the merged mail component landed in v2.
     # Deployments that still run the external pryv/service-mail microservice
     # must pin `method: microservice` in their override-config.yml.
@@ -592,6 +597,14 @@ services:
     accountTransferCancelledTemplate: account-transfer-cancelled
     accountTransferLapsedTemplate: account-transfer-lapsed
     accountTransferCompletedTemplate: account-transfer-completed
+    # Sent when a reviewer decides about a developer's application or publisher
+    # account (see sendOauthReviewDecision). The template gets USERNAME,
+    # SERVICE_NAME, PUBLISHER ('true' for a publisher decision, '' for an
+    # application), APP_NAME, CLIENT_ID, ACT (approve, approveSubmission,
+    # rejectSubmission, unvalidate, suspend, resume; decide for a publisher),
+    # STATUS, LEVEL, DECISION (the decision in English words) and REASON (as
+    # given by the reviewer); never who reviewed.
+    oauthReviewDecisionTemplate: oauth-review-decision
     defaultLang: en
     # --- in-process mode only ---
     # Pug source directory seeded into PlatformDB on first boot, when PlatformDB
@@ -600,7 +613,8 @@ services:
     # reset-password, verify-email, email-challenge, mfa-change,
     # external-id-released, account-deletion-scheduled,
     # account-deletion-reminder, account-deletion-blocked, account-transfer-
-    # named, -claim, -started, -cancelled, -lapsed, -completed; en + fr).
+    # named, -claim, -started, -cancelled, -lapsed, -completed; en + fr;
+    # oauth-review-decision, en only).
     # A deployment seeded before a template was added to that set does not get
     # it automatically: add it with `bin/mail.js templates set`. After the first
     # boot, edits go through `bin/mail.js templates set` or the admin API; a

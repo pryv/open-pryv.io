@@ -418,7 +418,7 @@ describe('[CV-DEF] shipped default-config keeps optional keys optional', () => {
     it('[CV-GA6] no mail warning when mail is off or the SMTP host is set', () => {
       for (const email of [
         { enabled: false, method: 'in-process' },
-        { sendWelcome: false, sendResetPassword: false, sendVerifyEmail: false, sendMfaChange: false, sendExternalIdReleased: false, sendAccountDeletionScheduled: false, sendAccountDeletionReminder: false, sendAccountDeletionBlocked: false, sendAccountTransferNamed: false, sendAccountTransferClaim: false, sendAccountTransferStarted: false, sendAccountTransferCancelled: false, sendAccountTransferLapsed: false, sendAccountTransferCompleted: false, method: 'in-process' },
+        { sendWelcome: false, sendResetPassword: false, sendVerifyEmail: false, sendMfaChange: false, sendExternalIdReleased: false, sendAccountDeletionScheduled: false, sendAccountDeletionReminder: false, sendAccountDeletionBlocked: false, sendAccountTransferNamed: false, sendAccountTransferClaim: false, sendAccountTransferStarted: false, sendAccountTransferCancelled: false, sendAccountTransferLapsed: false, sendAccountTransferCompleted: false, sendOauthReviewDecision: false, method: 'in-process' },
         { sendVerifyEmail: false, method: 'in-process', smtp: { host: 'smtp.example.com' } }
       ]) {
         const warnings = collectWarnings(scopedConfig({ services: { email }, auth: {} }, 'default-file'));

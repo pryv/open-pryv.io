@@ -23,6 +23,9 @@ export const all: readonly string[] = Object.freeze([
   'system.oauthClients.unvalidate',
   'system.oauthClients.suspend',
   'system.oauthClients.resume',
+  'system.oauthClients.getSubmission',
+  'system.oauthClients.approveSubmission',
+  'system.oauthClients.rejectSubmission',
   'system.publishers.list',
   'system.publishers.get',
   'system.publishers.set',
@@ -32,6 +35,7 @@ export const all: readonly string[] = Object.freeze([
 export const notAudited: readonly string[] = Object.freeze([
   'system.oauthClients.list',
   'system.oauthClients.get',
+  'system.oauthClients.getSubmission',
   'system.publishers.list',
   'system.publishers.get'
 ]);
@@ -40,5 +44,7 @@ export const withoutUser: readonly string[] = Object.freeze([
   'system.oauthClients.unvalidate',
   'system.oauthClients.suspend',
   'system.oauthClients.resume',
+  'system.oauthClients.approveSubmission',
+  'system.oauthClients.rejectSubmission',
   'system.publishers.set'
 ]);

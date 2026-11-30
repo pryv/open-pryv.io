@@ -12,20 +12,28 @@ import type { AdminAuditContext } from './helpers/adminAudit.ts';
 import { activeGrants, ROLE_PERMISSIONS } from 'business/src/admin/roles.ts';
 import type { Role } from 'business/src/admin/roles.ts';
 import { SCOPE_PLATFORM, hostingsOf, scopeCoversRegions } from 'business/src/admin/scopes.ts';
-import { factory as errors } from 'errors';
+import { ConcurrentUpdateError } from 'business/src/admin/store.ts';
+import { factory as errors, APIError } from 'errors';
 import { ready } from '@pryv/boiler';
 import * as storages from 'storages';
+import { getMall } from 'mall';
 import type { OAuthClient } from 'oauth2/src/storage.ts';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import { getClient, listClientIds } from 'oauth2/src/clientRegistry.ts';
 import {
   resolveClientValidation, reviewStands, validationDigest, readPublisher, listPublishers, decidePublisher,
-  PublisherDecisionError, PUBLISHER_STATUSES, publisherIdProblem, publisherRegionsProblem, reviewReasonProblem
+  PublisherDecisionError, PUBLISHER_STATUSES, PREFIX_PUBLISHER, publisherIdProblem, publisherRegionsProblem, reviewReasonProblem
 } from 'oauth2/src/clientValidation.ts';
 import type { PublisherRecord } from 'oauth2/src/clientValidation.ts';
-import { approveClient, withdrawReview, setClientStatus, inReviewQueue, ClientReviewError } from 'oauth2/src/clientReview.ts';
-import type { ReviewOutcome } from 'oauth2/src/clientReview.ts';
+import {
+  approveClient, withdrawReview, setClientStatus, inReviewQueue, ClientReviewError,
+  readSubmission, approveSubmission, rejectSubmission
+} from 'oauth2/src/clientReview.ts';
+import type { ReviewOutcome, Submission } from 'oauth2/src/clientReview.ts';
+import type { DraftEvent } from 'oauth2/src/developer/apps.ts';
 import { computeThumbprint, validatePublicJwk } from 'oauth2/src/jwks.ts';
+import { noticeDecision, localUsernameOf } from './helpers/oauthReviewNotice.ts';
+import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
 
 /**
  * Methods of the OAuth client and publisher review (routes in
@@ -34,15 +42,18 @@ import { computeThumbprint, validatePublicJwk } from 'oauth2/src/jwks.ts';
  * methods/helpers/adminAudit.ts. The acts themselves are the ones the CLI
  * runs (oauth2/src/clientReview.ts, `decidePublisher`).
  *
- *   system.oauthClients.list         the clients (queue: those waiting for a reviewer)
- *   system.oauthClients.get          one client as `show` prints it, its level, digest and trail
- *   system.oauthClients.approve      validate it as reviewed (the digest shown) and approve held changes
- *   system.oauthClients.unvalidate   withdraw a developer's client app review
- *   system.oauthClients.suspend      suspend it
- *   system.oauthClients.resume       resume it
- *   system.publishers.list           the publisher rows
- *   system.publishers.get            one publisher row and its trail
- *   system.publishers.set            a decision about a publisher
+ *   system.oauthClients.list                the clients (queue: those waiting for a reviewer)
+ *   system.oauthClients.get                 one client as `show` prints it, its level, digest and trail
+ *   system.oauthClients.approve             validate it as reviewed (the digest shown) and approve held changes
+ *   system.oauthClients.unvalidate          withdraw a developer's client app review
+ *   system.oauthClients.suspend             suspend it
+ *   system.oauthClients.resume              resume it
+ *   system.oauthClients.getSubmission       the submission a developer's client waits with, and its diff
+ *   system.oauthClients.approveSubmission   approve that submission (the digest shown)
+ *   system.oauthClients.rejectSubmission    reject it (the digest shown, a reason)
+ *   system.publishers.list                  the publisher rows
+ *   system.publishers.get                   one publisher row and its trail
+ *   system.publishers.set                   a decision about a publisher
  *
  * Region rule: the gate checked the route's permission; a method then keeps
  * to the rows covered by the caller's replicated grants that hold that
@@ -51,12 +62,21 @@ import { computeThumbprint, validatePublicJwk } from 'oauth2/src/jwks.ts';
  * Local grants never give these permissions. The admin key (scope `full`)
  * acts at scope `platform`. A row out of reach answers 404, as a missing one.
  *
+ * Submissions (`pending` on a developer's client): the draft event lives in
+ * the owner's account, so reading and approving a submission are served by
+ * the owner's home core only (another core answers 421 `not-home-core`: the
+ * caller sends the request to the account's core). Rejecting needs the row
+ * only and is valid on any core.
+ *
  * Each act is recorded in the platform trail with `{ target, diff }`, in the
  * acting administrator's own trail, and in the trail of the client's owner
  * (`oauth.client.reviewed`) or of the publisher (`oauth.publisher.reviewed`)
  * when that account is on this core: there the act, the statuses and the
  * reviewer's reason, the actor named `platform-administrator` only (never
- * the administrator's account).
+ * the administrator's account). A decision about a developer's client or a
+ * publisher also leaves, on the account's home core only, a notice event in
+ * the account's developer space and one mail (helpers/oauthReviewNotice.ts);
+ * the answer says what was left (`notified: { event, mail }`).
  *
  * A publisher decision counts for every client of the account on every
  * core: creating a publisher row needs scope `platform`; a reviewer scoped to
@@ -72,6 +92,7 @@ const REVIEWED_BY = 'platform-administrator';
 const LIST_LIMIT_MAX = 1000;
 const ORIGINS = ['operator', 'metadata-document', 'developer'];
 const STATUSES = ['active', 'suspended', 'review'];
+const BOOLEANS: readonly unknown[] = ['true', 'false', true, false];
 
 /**
  * The scopes of the caller's grants that give `permission` (empty: none). A
@@ -162,9 +183,36 @@ export function clientRowView (client: OAuthClient): Record<string, unknown> {
   return view;
 }
 
+/** Each reviewed field a submission changes, as both rows are answered (`clientRowView`). */
+export function submissionDiff (live: OAuthClient, candidate: OAuthClient, fields: readonly string[]): Record<string, { from: unknown; to: unknown }> {
+  const a = clientRowView(live);
+  const b = clientRowView(candidate);
+  return Object.fromEntries(fields.map((f) => [f, { from: a[f] ?? null, to: b[f] ?? null }]));
+}
+
 function displayName (client: OAuthClient): unknown {
   return client.name ?? client.clientName ?? null;
 }
+
+/** The application's name as a notice says it (a plain text; a localized name: its English, else any). */
+function noticeName (client: OAuthClient): string | null {
+  const n = displayName(client);
+  if (typeof n === 'string') return n;
+  if (n != null && typeof n === 'object') {
+    const texts = n as Record<string, unknown>;
+    const v = texts.en ?? Object.values(texts).find((t) => typeof t === 'string');
+    return typeof v === 'string' ? v : null;
+  }
+  return null;
+}
+
+/** The 421 of a submission act on a core that does not hold the owner's account. */
+function notHomeCore (clientId: string): Error {
+  return new APIError('not-home-core', 'The account that owns this application is not on this core: its home core serves this request.',
+    { httpStatus: 421, data: { clientId } });
+}
+
+const NOT_NOTIFIED: NoticeOutcome = Object.freeze({ event: false, mail: false });
 
 export default async function (systemAPI: { register: (...args: unknown[]) => void }): Promise<void> {
   const config = await ready();
@@ -192,6 +240,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return coversRegions(reviewScopes(context.adminSubject, permission), client.regions, config) ? client : null;
   }
 
+  /** The draft event of a submission, read in the owner's account on this core (null: absent). */
+  async function readDraft (ownerId: string, eventId: string): Promise<DraftEvent | null> {
+    const mall = await getMall();
+    try {
+      return (await mall.events.getOne(ownerId, eventId)) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   function reasonParam (params: Record<string, unknown>, required: boolean) {
     if (params.reason == null && !required) return { ok: true as const, reason: null };
     const problem = reviewReasonProblem(params.reason);
@@ -200,35 +258,63 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   }
 
   function reviewError (err: unknown, clientId: string) {
+    if (err instanceof APIError) return err;
+    // The row kept changing under the compare-and-set: nothing written, a retry is correct.
+    if (err instanceof ConcurrentUpdateError) {
+      return new APIError('concurrent-update', 'The client changed while this request ran: read it again.', { httpStatus: 409, data: { clientId } });
+    }
     if (!(err instanceof ClientReviewError)) throw err;
     switch (err.code) {
       case 'unknown-client': return errors.unknownResource('oauth client', clientId);
       // Not the current digest: the reviewer reads the client again, so what is approved is what was read.
       case 'stale-digest': return errors.staleResource('oauth client', { clientId });
       case 'digest-required': return errors.invalidParametersFormat('`digest` (the review digest shown for the client) is required.', { clientId });
+      case 'submission-changed':
+      case 'submission-gone':
+        return new APIError(err.code, 'The client "' + clientId + '" ' + err.message + '.', { httpStatus: 409, data: { clientId } });
       default: return errors.invalidOperation('The client "' + clientId + '" ' + err.message + '.', { clientId, ...err.data });
     }
   }
 
-  /** What the trails record of a client act. */
-  async function recordClientAct (context: OauthContext, act: string, outcome: ReviewOutcome, reason: string | null, digest?: string) {
+  /** The notice of a decision about a developer's client, on its owner's home core (nothing elsewhere). */
+  async function noticeClient (act: string, outcome: ReviewOutcome, reason: string | null, level: string): Promise<NoticeOutcome> {
+    const client = outcome.client;
+    if (!outcome.changed || client.origin !== 'developer') return NOT_NOTIFIED;
+    return noticeDecision(config, client.owner?.userId, {
+      subject: 'app', act, clientId: client.clientId, appName: noticeName(client), status: client.status ?? 'active', level, reason
+    });
+  }
+
+  /** What the trails record of a client act, and the notice left in the owner's account; the notice. */
+  async function recordClientAct (context: OauthContext, act: string, outcome: ReviewOutcome, reason: string | null,
+    extra: Record<string, unknown> = {}): Promise<NoticeOutcome> {
     const levelBefore = (await resolveClientValidation(platform(), config, outcome.before)).level;
     const levelAfter = (await resolveClientValidation(platform(), config, outcome.client)).level;
+    const notified = await noticeClient(act, outcome, reason, levelAfter);
     const diff: Record<string, unknown> = {
       from: { status: outcome.before.status ?? 'active', level: levelBefore },
       to: { status: outcome.client.status ?? 'active', level: levelAfter },
       reason: reason ?? act,
-      changed: outcome.changed
+      changed: outcome.changed,
+      ...extra,
+      notified
     };
-    if (digest != null) diff.digest = digest;
     setAuditDetails(context, { target: { clientId: outcome.client.clientId }, diff });
     const owner = outcome.client.origin === 'developer' ? outcome.client.owner?.userId : undefined;
     if (outcome.changed && owner != null) {
       // The owner's trail: the act and the reason addressed to it, never who reviewed.
       await auditAdminAct(owner, 'oauth.client.reviewed', {
-        clientId: outcome.client.clientId, act, by: REVIEWED_BY, from: diff.from, to: diff.to, reason: diff.reason, changed: true
+        clientId: outcome.client.clientId,
+        act,
+        by: REVIEWED_BY,
+        from: diff.from,
+        to: diff.to,
+        reason: diff.reason,
+        changed: true,
+        ...(extra.fields != null ? { fields: extra.fields } : {})
       });
     }
+    return notified;
   }
 
   // --- Clients --- //
@@ -236,17 +322,19 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.oauthClients.list',
     auditAs('subject'),
     wrap(async (context: OauthContext, params, result: ResultBag) => {
-      const bad = unknownParams(params, ['queue', 'origin', 'status', 'limit', 'skip']);
+      const bad = unknownParams(params, ['queue', 'pending', 'origin', 'status', 'limit', 'skip']);
       if (bad != null) return bad;
       const page = pageOf(params);
       if (!page.ok) return page.error;
       const { queue, origin, status } = params;
-      if (queue != null && !['true', 'false', true, false].includes(queue as string | boolean)) {
-        return errors.invalidParametersFormat('`queue` must be true or false.', { queue });
+      if (queue != null && !BOOLEANS.includes(queue)) return errors.invalidParametersFormat('`queue` must be true or false.', { queue });
+      if (params.pending != null && !BOOLEANS.includes(params.pending)) {
+        return errors.invalidParametersFormat('`pending` must be true or false.', { pending: params.pending });
       }
       if (origin != null && !ORIGINS.includes(origin as string)) return errors.invalidParametersFormat('`origin` must be one of: ' + ORIGINS.join(', ') + '.', { origin });
       if (status != null && !STATUSES.includes(status as string)) return errors.invalidParametersFormat('`status` must be one of: ' + STATUSES.join(', ') + '.', { status });
       const onlyQueue = queue === true || queue === 'true';
+      const pendingFilter = params.pending == null ? null : params.pending === true || params.pending === 'true';
       const scopes = reviewScopes(context.adminSubject, 'oauthClients:read');
       const clients = [];
       let toSkip = page.skip;
@@ -261,6 +349,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         if (c == null || !coversRegions(scopes, c.regions, config)) continue;
         if (origin != null && (c.origin ?? 'operator') !== origin) continue;
         if (status != null && (c.status ?? 'active') !== status) continue;
+        if (pendingFilter != null && (c.pending != null) !== pendingFilter) continue;
         const review = await reviewOf(c);
         if (onlyQueue && !review.inQueue) continue;
         if (toSkip > 0) {
@@ -275,6 +364,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           name: displayName(c),
           status: c.status ?? 'active',
           ...(Array.isArray(c.regions) && c.regions.length > 0 ? { regions: c.regions } : {}),
+          // A submission waiting: what it is (its content is read on the owner's home core).
+          ...(c.pending != null ? { pending: { digest: c.pending.digest, submittedAt: c.pending.submittedAt, by: c.pending.by } } : {}),
           updatedAt: c.updatedAt,
           ...review
         });
@@ -290,9 +381,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       Object.assign(result, await clientAnswer(client));
     }));
 
-  /** A review act on a client: params checked, the row reached by region, the act done under the same check, recorded. */
-  function clientAct (act: 'approve' | 'unvalidate' | 'suspend' | 'resume', known: string[], reasonRequired: boolean,
-    run: (clientId: string, opts: { by: string; note: string | null; allow: (row: OAuthClient) => boolean }, params: Record<string, unknown>) => Promise<ReviewOutcome>) {
+  type ClientActRun = (clientId: string, opts: { by: string; note: string | null; allow: (row: OAuthClient) => boolean },
+    params: Record<string, unknown>, reached: OAuthClient) => Promise<ReviewOutcome & { extra?: Record<string, unknown> }>;
+
+  /**
+   * A review act on a client: params checked, the row reached by region, the
+   * act done under the same check, recorded (and noticed to the owner).
+   */
+  function clientAct (act: string, known: string[], reasonRequired: boolean, run: ClientActRun) {
     return wrap(async (context: OauthContext, params, result: ResultBag) => {
       const bad = unknownParams(params, ['clientId', 'reason', ...known]);
       if (bad != null) return bad;
@@ -300,32 +396,37 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // A refused act is recorded with what it was on too.
       if (typeof clientId === 'string' && clientId.length <= CLIENT_ID_MAX_LENGTH) setAuditDetails(context, { target: { clientId } });
       // Out of reach answers as missing, before any parameter is judged.
-      if (await reachableClient(context, clientId, 'oauthClients:review') == null) return errors.unknownResource('oauth client', clientId);
+      const reached = await reachableClient(context, clientId, 'oauthClients:review');
+      if (reached == null) return errors.unknownResource('oauth client', clientId);
       const reason = reasonParam(params, reasonRequired);
       if (!reason.ok) return reason.error;
+      if (params.digest != null && typeof params.digest !== 'string') {
+        return errors.invalidParametersFormat('`digest` must be the review digest shown (a string).', { clientId });
+      }
       const scopes = reviewScopes(context.adminSubject, 'oauthClients:review');
-      let outcome: ReviewOutcome;
+      let outcome: ReviewOutcome & { extra?: Record<string, unknown> };
       try {
         outcome = await run(clientId, {
           by: actorOf(context.adminSubject),
           note: reason.reason,
           // The row is judged again as the act reads it.
           allow: (row) => coversRegions(scopes, row.regions, config)
-        }, params);
+        }, params, reached);
       } catch (err) {
         return reviewError(err, clientId);
       }
-      await recordClientAct(context, act, outcome, reason.reason, typeof params.digest === 'string' ? params.digest : undefined);
-      Object.assign(result, await clientAnswer(outcome.client), { changed: outcome.changed });
+      const notified = await recordClientAct(context, act, outcome, reason.reason, {
+        ...(typeof params.digest === 'string' ? { digest: params.digest } : {}),
+        ...(outcome.extra ?? {})
+      });
+      Object.assign(result, await clientAnswer(outcome.client), { changed: outcome.changed, notified });
     });
   }
 
   systemAPI.register('system.oauthClients.approve',
     auditAs('subject'),
-    clientAct('approve', ['digest'], false, (clientId, opts, params) => {
-      if (params.digest != null && typeof params.digest !== 'string') throw new ClientReviewError('digest-required', 'digest must be a string');
-      return approveClient(platform(), clientId, { ...opts, digest: params.digest as string | undefined, approveChanges: true });
-    }),
+    clientAct('approve', ['digest'], false, (clientId, opts, params) =>
+      approveClient(platform(), clientId, { ...opts, digest: params.digest as string | undefined, approveChanges: true })),
     inActorTrail());
 
   systemAPI.register('system.oauthClients.unvalidate',
@@ -341,6 +442,80 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.oauthClients.resume',
     auditAs('subject'),
     clientAct('resume', [], false, (clientId, opts) => setClientStatus(platform(), clientId, { ...opts, status: 'active' })),
+    inActorTrail());
+
+  // --- Submissions --- //
+
+  /** The submission of a reached client, read on the owner's home core (an error to answer otherwise). */
+  async function submissionOf (client: OAuthClient): Promise<{ ok: true; submission: Submission } | { ok: false; error: unknown }> {
+    if (client.origin !== 'developer' || client.pending == null) {
+      return { ok: false, error: errors.unknownResource('submission', client.clientId) };
+    }
+    const owner = client.owner?.userId;
+    if ((await localUsernameOf(owner)) == null) return { ok: false, error: notHomeCore(client.clientId) };
+    try {
+      return { ok: true, submission: readSubmission(client, await readDraft(owner as string, client.pending.eventId)) };
+    } catch (err) {
+      return { ok: false, error: reviewError(err, client.clientId) };
+    }
+  }
+
+  systemAPI.register('system.oauthClients.getSubmission',
+    auditAs('subject'),
+    wrap(async (context: OauthContext, params, result: ResultBag) => {
+      const client = await reachableClient(context, params.clientId, 'oauthClients:read');
+      if (client == null) return errors.unknownResource('oauth client', params.clientId as string);
+      const read = await submissionOf(client);
+      if (!read.ok) return read.error;
+      const s = read.submission;
+      Object.assign(result, await clientAnswer(client));
+      result.submission = {
+        pending: s.pending,
+        // The digest an approval sends: the submitted one while the draft is unchanged.
+        digest: s.digest,
+        matches: s.matches,
+        changedSinceSubmit: s.changedSinceSubmit,
+        applied: s.applied,
+        fields: s.fields,
+        diff: submissionDiff(client, s.candidate, s.fields),
+        candidate: clientRowView(s.candidate)
+      };
+    }));
+
+  systemAPI.register('system.oauthClients.approveSubmission',
+    auditAs('subject'),
+    clientAct('approveSubmission', ['digest'], false, async (clientId, opts, params, reached) => {
+      if (reached.origin !== 'developer' || reached.pending == null) {
+        throw new ClientReviewError(reached.origin !== 'developer' ? 'not-applicable' : 'no-submission',
+          reached.origin !== 'developer' ? 'is not a developer\'s client: it has no submission' : 'has no submission waiting for a reviewer', { clientId });
+      }
+      const owner = reached.owner?.userId;
+      // The draft is in the owner's account: only its home core reads it.
+      if ((await localUsernameOf(owner)) == null) throw notHomeCore(clientId);
+      const pending = reached.pending;
+      const draft = await readDraft(owner as string, pending.eventId);
+      const outcome = await approveSubmission(platform(), clientId, { ...opts, digest: params.digest as string | undefined, draft });
+      const fields = outcome.client.statusLog?.at(-1)?.fields;
+      return {
+        ...outcome,
+        extra: {
+          submission: { eventId: pending.eventId, submittedAt: pending.submittedAt, submittedBy: pending.by },
+          ...(Array.isArray(fields) ? { fields } : {})
+        }
+      };
+    }),
+    inActorTrail());
+
+  systemAPI.register('system.oauthClients.rejectSubmission',
+    auditAs('subject'),
+    clientAct('rejectSubmission', ['digest'], true, async (clientId, opts, params, reached) => {
+      const pending = reached.pending;
+      const outcome = await rejectSubmission(platform(), clientId, { ...opts, digest: params.digest as string | undefined });
+      return {
+        ...outcome,
+        extra: pending != null ? { submission: { eventId: pending.eventId, submittedAt: pending.submittedAt, submittedBy: pending.by } } : {}
+      };
+    }),
     inActorTrail());
 
   // --- Publishers --- //
@@ -371,17 +546,27 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     auditAs('subject'),
     wrap(async (context: OauthContext, params, result: ResultBag) => {
       const userId = params.userId as string;
-      const row = publisherIdProblem(userId) == null ? await readPublisher(platform(), userId) : null;
-      if (row == null || !coversRegions(reviewScopes(context.adminSubject, 'publishers:read'), row.regions, config)) {
+      const scopes = reviewScopes(context.adminSubject, 'publishers:read');
+      if (publisherIdProblem(userId) != null) return errors.unknownResource('publisher', userId);
+      const row = await readPublisher(platform(), userId);
+      if (row == null) {
+        // A stored row that cannot be read: said so (no content) to a reader at
+        // scope platform, the only one who may replace it (`replaceUnreadable`).
+        const raw = await platform().getPlatformKv(PREFIX_PUBLISHER + userId);
+        if (raw != null && coversRegions(scopes, null, config)) {
+          result.publisher = { userId, unreadable: true };
+          return;
+        }
         return errors.unknownResource('publisher', userId);
       }
+      if (!coversRegions(scopes, row.regions, config)) return errors.unknownResource('publisher', userId);
       result.publisher = publisherView(userId, row, true);
     }));
 
   systemAPI.register('system.publishers.set',
     auditAs('subject'),
     wrap(async (context: OauthContext, params, result: ResultBag) => {
-      const bad = unknownParams(params, ['userId', 'status', 'displayName', 'regions', 'reason', 'ifUpdatedAt']);
+      const bad = unknownParams(params, ['userId', 'status', 'displayName', 'regions', 'reason', 'ifUpdatedAt', 'replaceUnreadable']);
       if (bad != null) return bad;
       const userId = params.userId as string;
       const idProblem = publisherIdProblem(userId);
@@ -413,6 +598,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (params.ifUpdatedAt !== undefined && !Number.isFinite(params.ifUpdatedAt)) {
         return errors.invalidParametersFormat('`ifUpdatedAt` must be the `updatedAt` of the publisher row read.', { ifUpdatedAt: params.ifUpdatedAt });
       }
+      if (params.replaceUnreadable !== undefined && typeof params.replaceUnreadable !== 'boolean') {
+        return errors.invalidParametersFormat('`replaceUnreadable` must be true or false.', { replaceUnreadable: params.replaceUnreadable });
+      }
       let decided: Awaited<ReturnType<typeof decidePublisher>>;
       try {
         decided = await decidePublisher(platform(), userId, {
@@ -422,22 +610,32 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           reason: reason.reason as string,
           by: actorOf(context.adminSubject),
           ...(params.ifUpdatedAt !== undefined ? { ifUpdatedAt: params.ifUpdatedAt as number } : {}),
+          ...(params.replaceUnreadable === true ? { replaceUnreadable: true } : {}),
           allow
         });
       } catch (err) {
+        if (err instanceof ConcurrentUpdateError) {
+          return new APIError('concurrent-update', 'The publisher row changed while this request ran: read it again.', { httpStatus: 409, data: { userId } });
+        }
         if (!(err instanceof PublisherDecisionError)) throw err;
         if (err.code === 'unknown-publisher') return errors.unknownResource('publisher', userId);
         if (err.code === 'changed') return errors.staleResource('publisher', { userId, reason: err.message });
+        if (err.code === 'unreadable') return errors.invalidOperation('The publisher row of "' + userId + '": ' + err.message + '.', { userId, unreadable: true });
         return errors.invalidParametersFormat(err.message + '.', { userId });
       }
       // The name the decision leaves (the account writes the name it asks
       // for, so the trail says which name a validation covered).
       const named = (row: PublisherRecord | null) => ({ status: row?.status ?? 'absent', ...(row?.displayName != null ? { displayName: row.displayName } : {}) });
       const diff = { from: named(decided.before), to: named(decided.row), reason: reason.reason };
-      setAuditDetails(context, { target: { publisherUserId: userId }, diff });
+      // A change of status is a decision the account hears about (on its home core).
+      const notified = decided.before?.status === decided.row.status
+        ? NOT_NOTIFIED
+        : await noticeDecision(config, userId, { subject: 'publisher', act: 'decide', status: decided.row.status, reason: reason.reason });
+      setAuditDetails(context, { target: { publisherUserId: userId }, diff: { ...diff, notified } });
       // The publisher's trail: the decision and its reason, never who decided.
       await auditAdminAct(userId, 'oauth.publisher.reviewed', { publisherUserId: userId, by: REVIEWED_BY, ...diff });
       result.publisher = publisherView(userId, decided.row, true);
+      result.notified = notified;
     }),
     inActorTrail());
 }
