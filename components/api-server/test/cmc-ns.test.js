@@ -716,6 +716,73 @@ describe('[CMCNS] cmc namespace + write-hook integration', function () {
     });
   });
 
+  describe('[CMCNS-RECR] a reserved stream removed after the tree was memoised', function () {
+    // The plugin remembers per account and per process that its reserved tree
+    // exists. A reserved stream an event names, removed later, is recreated by
+    // the next request that finds it missing, without a restart.
+
+    async function makeMemoisedUser () {
+      const uname = cuid();
+      const utoken = cuid();
+      const u = await fixtures.user(uname);
+      await u.access({ token: utoken, type: 'personal' });
+      await u.session(utoken);
+      // A first CMC read memoises the reserved tree (fixture users have id === username).
+      const read = await coreRequest.get('/' + uname + '/events').set('Authorization', utoken)
+        .query({ streams: [C.NS_INBOX], limit: 1 });
+      assert.strictEqual(read.status, 200, JSON.stringify(read.body));
+      assert.strictEqual(C.reservedParents._isEnsured(uname), true);
+      return { username: uname, token: utoken };
+    }
+
+    async function removeStream (uname, id) {
+      const mall = await getMall();
+      await mall.streams.delete(uname, id);
+      assert.strictEqual(await mall.streams.getOneWithNoChildren(uname, id, 'local'), null);
+      assert.strictEqual(C.reservedParents._isEnsured(uname), true, 'the memo still says the tree exists');
+    }
+
+    async function exists (uname, id) {
+      const mall = await getMall();
+      return (await mall.streams.getOneWithNoChildren(uname, id, 'local')) != null;
+    }
+
+    it('[CNRE1] events.get on a removed :_cmc:inbox answers, and the inbox is back', async function () {
+      const v = await makeMemoisedUser();
+      await removeStream(v.username, C.NS_INBOX);
+      const res = await coreRequest.get('/' + v.username + '/events').set('Authorization', v.token)
+        .query({ streams: [C.NS_INBOX], limit: 1 });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.ok(Array.isArray(res.body.events));
+      assert.ok(await exists(v.username, C.NS_INBOX), ':_cmc:inbox recreated');
+    });
+
+    it('[CNRE2] events.create on a removed reserved stream is stored there, and the stream is back', async function () {
+      const v = await makeMemoisedUser();
+      await removeStream(v.username, C.NS_APPS);
+      const res = await coreRequest.post('/' + v.username + '/events').set('Authorization', v.token)
+        .send({ streamIds: [C.NS_APPS], type: 'note/txt', content: 'after removal' });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      assert.deepStrictEqual(res.body.event.streamIds, [C.NS_APPS]);
+      assert.ok(await exists(v.username, C.NS_APPS), ':_cmc:apps recreated');
+    });
+
+    it('[CNRE3] a missing stream that is not reserved is refused as before, and recreates nothing', async function () {
+      const v = await makeMemoisedUser();
+      await removeStream(v.username, C.NS_INBOX);
+      const missing = C.NS_APPS + ':never-' + cuid().slice(-6);
+      const read = await coreRequest.get('/' + v.username + '/events').set('Authorization', v.token)
+        .query({ streams: [missing], limit: 1 });
+      assert.strictEqual(read.status, 400, JSON.stringify(read.body));
+      assert.strictEqual(read.body.error.id, 'unknown-referenced-resource');
+      const write = await coreRequest.post('/' + v.username + '/events').set('Authorization', v.token)
+        .send({ streamIds: [missing], type: 'note/txt', content: 'nowhere' });
+      assert.strictEqual(write.status, 400, JSON.stringify(write.body));
+      assert.strictEqual(write.body.error.id, 'unknown-referenced-resource');
+      assert.strictEqual(await exists(v.username, C.NS_INBOX), false, 'no provisioning for a non-reserved miss');
+    });
+  });
+
   describe('[CMCNS-INTERNAL] the plugin-internal subtree is never leaked by client reads', function () {
     // Seed an internal event exactly as the plugin's retry queue does — via the
     // mall, bypassing the api-server route (user code cannot write here). Then

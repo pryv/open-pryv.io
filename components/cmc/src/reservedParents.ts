@@ -19,7 +19,9 @@
  * because that parent is absent (`unknown-referenced-resource`,
  * `data.parentId`), the account's memo entry is dropped, the reserved tree is
  * provisioned again (idempotent) and the create is tried once more. No loop,
- * and no read in the normal case.
+ * and no read in the normal case. Where an event names a reserved stream
+ * (events.create / update / get) and the stream is not found, the caller uses
+ * `reservedStreamRecovery` the same way: recreate once, look it up again.
  */
 
 import * as C from './constants.ts';
@@ -131,6 +133,34 @@ async function recreateReservedParents (deps: ReservedParentsDeps, userId: strin
 }
 
 /**
+ * For a request that names streams (an event's `streamIds`, an events query):
+ * returns a check to call with an id the request did not find. When that id is
+ * a reserved parent, the reserved tree is recreated (memo entry dropped) and
+ * the check answers true: the caller looks the stream up again, then refuses
+ * only if it is still absent. At most one recreation per returned check, so
+ * per request: no loop, and nothing is read or written while every stream is
+ * found. A failed recreation is logged and answers false (the caller refuses
+ * as before). The caller decides the store: only local-store ids qualify.
+ */
+function reservedStreamRecovery (deps: ReservedParentsDeps, userId: string): (streamId: unknown) => Promise<boolean> {
+  let tried = false;
+  return async function recoverReservedStream (streamId: unknown): Promise<boolean> {
+    if (tried || !isReservedTreeStreamId(streamId)) return false;
+    tried = true;
+    try {
+      await recreateReservedParents(deps, userId);
+      return true;
+    } catch (err: unknown) {
+      deps.logger?.warn?.('cmc: could not recreate the reserved parent streams', {
+        userId,
+        error: String((err as Error)?.message || err),
+      });
+      return false;
+    }
+  };
+}
+
+/**
  * `mall.streams.create`, recreating the reserved tree and trying once more when
  * the create is refused because its reserved parent is missing. Any other
  * error, a failed recreation (the original refusal is thrown) or a second
@@ -162,6 +192,7 @@ export {
   ensureReservedParentsOnce,
   recreateReservedParents,
   createUnderReservedParent,
+  reservedStreamRecovery,
   missingReservedParent,
   isReservedTreeStreamId,
   _resetEnsuredUsersMemo,

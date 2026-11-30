@@ -17,6 +17,7 @@ import {
   ensureReservedParentsOnce,
   createUnderReservedParent,
   recreateReservedParents,
+  reservedStreamRecovery,
   missingReservedParent,
   isReservedTreeStreamId,
   _resetEnsuredUsersMemo,
@@ -206,5 +207,50 @@ describe('[CMRPA] cmc/reservedParents', () => {
     assert.equal(minted.capabilityId, 'cap1');
     assert.equal(mall.ids.has(C.offerStreamIdFor('cap1')), true);
     assert.equal(mall.ids.has(C.responsesStreamIdFor('cap1')), true);
+  });
+
+  it('[CMRP8] a reserved stream an event names, found missing: recreated once per check, other ids untouched', async () => {
+    const mall = memoryMall();
+    const warns = [];
+    const logger = { debug () {}, warn: (msg, data) => warns.push({ msg, data }) };
+    await ensureReservedParentsOnce({ mall }, 'u1');
+    mall.ids.delete(C.NS_INBOX);
+    const creates = mall.calls.creates.length;
+
+    // Not reserved: nothing is read or written, the caller refuses as before.
+    const check = reservedStreamRecovery({ mall, logger }, 'u1');
+    for (const id of [':_cmc:apps:my-app', 'diary', undefined]) {
+      assert.equal(await check(id), false);
+    }
+    assert.equal(mall.calls.creates.length, creates);
+
+    // Reserved (any `:local:` alias): the tree is recreated, the caller reads again.
+    assert.equal(await check(':local::_cmc:inbox'), true);
+    assert.equal(mall.ids.has(C.NS_INBOX), true);
+    assert.equal(_isEnsured('u1'), true);
+    assert.equal(warns.length, 1);
+    assert.deepEqual(warns[0].data.created, [C.NS_INBOX]);
+
+    // Once per check (per request): a second miss does not provision again.
+    mall.ids.delete(C.NS_INBOX);
+    const afterFirst = mall.calls.creates.length;
+    assert.equal(await check(C.NS_INBOX), false);
+    assert.equal(mall.calls.creates.length, afterFirst);
+    assert.equal(mall.ids.has(C.NS_INBOX), false);
+
+    // A new request gets a new check.
+    assert.equal(await reservedStreamRecovery({ mall, logger }, 'u1')(C.NS_INBOX), true);
+    assert.equal(mall.ids.has(C.NS_INBOX), true);
+  });
+
+  it('[CMRP9] a failed recreation answers false and is logged, never thrown', async () => {
+    const warns = [];
+    const logger = { debug () {}, warn: (msg, data) => warns.push({ msg, data }) };
+    const streams = { async create () { throw new Error('store down'); } };
+    const check = reservedStreamRecovery({ mall: { streams }, logger }, 'u1');
+    assert.equal(await check(C.NS_INBOX), false);
+    const mine = warns.filter((w) => w.msg === 'cmc: could not recreate the reserved parent streams');
+    assert.equal(mine.length, 1, JSON.stringify(warns));
+    assert.match(mine[0].data.error, /store down/);
   });
 });
