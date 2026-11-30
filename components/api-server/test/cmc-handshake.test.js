@@ -3876,7 +3876,15 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         const foreign = apiFormat.includes('127.0.0.1')
           ? `https://${token}@${cp.username}.pryv.me/`
           : `http://${token}@127.0.0.1:3000/${cp.username}/`;
-        await mall.accesses.update(ownerId, { id: a.id, update: { peerEndpoints: { ...a.peerEndpoints, counterparty: foreign } } });
+        // Both forms, as the plugin writes them (the stored endpoint is used only
+        // when it is the one clientData names).
+        await mall.accesses.update(ownerId, {
+          id: a.id,
+          update: {
+            clientData: { cmc: { ...a.clientData.cmc, counterparty: { ...cp, apiEndpoint: require('cmc/src/peerEndpoints.ts').clientDataEndpoint(foreign) } } },
+            peerEndpoints: { ...a.peerEndpoints, counterparty: foreign }
+          }
+        });
       }
       return { ownerId, count: rels.length };
     }
