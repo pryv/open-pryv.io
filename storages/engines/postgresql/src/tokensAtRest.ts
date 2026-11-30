@@ -129,10 +129,9 @@ async function probeTokensAtRest (db?: PgDbLike): Promise<ProbeResult> {
  * them at deletion. `tokensOnly` (the migration `20261127_120100`, which runs
  * before `20261127_120400` creates the indexes of the rest): tokens and
  * sessions only, the rest is left to `120400`. The peer endpoints of consent
- * relationships still in `clientData` move to their sealed column when
- * `peerEndpoints` is set (the migration that adds the column) or when access
- * rows were converted (a previous image ran since). A no-op probe in steady
- * state.
+ * relationships still in `clientData` move to their sealed column whenever a
+ * row holds one (probed at every pass, once the column exists). A no-op probe
+ * in steady state.
  */
 async function protectTokensAtRest (db?: PgDbLike, options: { deletedTokens?: boolean; tokensOnly?: boolean; peerEndpoints?: boolean } = {}): Promise<ProtectResult> {
   const d = dbOrDefault(db);
@@ -159,7 +158,11 @@ async function protectTokensAtRest (db?: PgDbLike, options: { deletedTokens?: bo
   if (options.deletedTokens === true || result.accesses > 0) {
     result.deletedTokens = await (await accessesWithIntegrity(d, tp)).dropTokensOfDeletedRows();
   }
-  if ((options.peerEndpoints === true || result.accesses > 0) && await peerEndpointsColumnReady(d)) {
+  // Every pass probes for rows still to move (a pass interrupted before, a row
+  // whose compare-and-set lost a race): one scan of `accesses` finding nothing
+  // in steady state.
+  if (await peerEndpointsColumnReady(d) &&
+      (options.peerEndpoints === true || result.accesses > 0 || await accesses.hasClearPeerEndpointRows())) {
     result.peerEndpoints = (await (await accessesWithIntegrity(d, tp)).movePeerEndpointsOutRows()).rows;
   }
   if (await accesses.hasClearIntegrityRows()) result.integrity = (await accesses.sealClearIntegrityRows()).rows;

@@ -37,7 +37,8 @@ Commands:
               protected under another key (by key id), for access tokens, sessions,
               access integrity values (accessIntegrity), the peer endpoints of
               consent relationships (accessPeerEndpoints; "clear": still in
-              clientData, converted at the next start), the webhook signing
+              clientData, moved by the next start on PostgreSQL, at the next
+              use of the account's database on SQLite), the webhook signing
               secrets (webhookSecrets) and the endpoints of pending
               deletion notices (deletionNotices). PostgreSQL also lists the
               access rows in clear (accessesInClear): after a start, the ones the
@@ -189,7 +190,8 @@ require('@pryv/boiler').init({
         const peerUnreadable = Array.isArray(res.peerEndpointsUnreadable) ? res.peerEndpointsUnreadable : [];
         if (peerUnreadable.length > 0) {
           console.error('These access peer endpoints do not open and were left sealed (user id, access id): ' +
-            'the previous image cannot call these peers.');
+            'the previous image cannot call these peers, and reads the sealed value as an extra property of ' +
+            'these accesses (they also fail its integrity check). Their tokens were written back.');
           for (const r of peerUnreadable) console.error(`  ${r.userId} ${r.id}`);
         }
         console.log('Start the previous image now, without starting this one again.');

@@ -264,8 +264,9 @@ issue 175.
 - **Webhook signing secrets** are stored sealed (bound to the account) instead of in clear. Nothing changes for
   clients: `webhooks.create` and `webhooks.rotateSecret` return the secret as before. A stored secret that does
   not open (a damaged value, a database copied under another key) makes the webhook read `inactive`, unsigned
-  (`signed: false`), and logs one error line: its calls are not sent unsigned. `webhooks.rotateSecret` makes it
-  active again.
+  (`signed: false`), and logs one error line: it makes no call at all, not even after `webhooks.update` with
+  `state: 'active'` (the running copy is reloaded from storage) nor through `webhooks.test` (answered as a failed
+  call). `webhooks.rotateSecret` makes it active again.
 - **Conversion:** existing rows are converted by the migration of this release (PostgreSQL: column
   `accesses.peer_endpoints`) or by the start-up walk (SQLite: walk marker `v3`), and again at any start that finds
   access tokens in clear (after a run of an earlier image). `node bin/access-tokens.js status` reports
@@ -281,6 +282,13 @@ issue 175.
   request event (the account's own capability, read back by its app); the endpoints kept on delegation records
   (a later release). Dumps and backups taken before the upgrade, and an unencrypted backup taken after it, still
   hold these values; free database pages hold them until vacuum.
+- **Binding of the sealed peer endpoints:** the sealed value is bound to the account, not to the access, and the
+  access integrity does not cover it. A value copied (with write access to the database) from one relationship onto
+  another of the same account is refused when it names another endpoint than the access's `clientData.cmc` (which
+  the integrity covers); a copy between two relationships with the same peer endpoint is not detected (same
+  recipient). Binding the value to the access itself is left for a later release.
+- **Backups:** a backup taken by this release cannot be restored on an earlier one (its accesses carry the peer
+  endpoints as a separate property and `clientData.cmc` without the tokens).
 
 ### Cluster credentials: platform database authentication and signed core-to-core calls (opt-in)
 

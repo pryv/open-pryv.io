@@ -12,7 +12,7 @@ import type { DbRow } from './BaseStorageSQLite.ts';
 import type { SqliteDb, SqlParam } from '../types.ts';
 import type { TokenProtection } from '../../../../interfaces/_shared/tokenProtection.ts';
 import {
-  sealWebhookSecret, withOpenedWebhookSecret, refuseWebhookSecretCondition, webhookSecretContext
+  sealWebhookSecret, withOpenedWebhookSecret, refuseWebhookSecretCondition, webhookSecretContext, withoutReadMarker
 } from '../../../../interfaces/_shared/webhookSecret.ts';
 const require = createRequire(import.meta.url);
 
@@ -69,6 +69,7 @@ class WebhooksSQLite extends BaseStorageSQLite<StoredWebhook> {
 
   protected itemToRow (item: Partial<StoredWebhook>, userId?: string | null): { id: string, head_id: SqlParam, deleted: SqlParam, data: string } {
     const keep = (item as Record<symbol, unknown>)[KEEP_STORED_SECRET];
+    item = withoutReadMarker(item); // the read-time marker is never stored
     if (typeof keep === 'string') return super.itemToRow(Object.assign({}, item, { secret: keep }), userId);
     if (typeof item.secret !== 'string') return super.itemToRow(item, userId);
     if (typeof userId !== 'string' || userId.length === 0) throw new Error('WebhooksSQLite: the user id of the database is required to write a secret');
@@ -149,7 +150,7 @@ class WebhooksSQLite extends BaseStorageSQLite<StoredWebhook> {
   }
 
   /** Rollback aid: the clear secrets written back; one that does not open is left sealed (logged). */
-  async unprotectSecretsOfUser (udb: UserDbHandle): Promise<PassResult> {
+  async unprotectSecretsOfUser (udb: UserDbHandle, unreadable?: Array<{ userId: string; id: string }>): Promise<PassResult> {
     const userId = udb.userId as string;
     return await this._rewriteSecretsOfUser(udb, SEALED_SECRET_SQL, (stored, id) => {
       try {
@@ -157,13 +158,14 @@ class WebhooksSQLite extends BaseStorageSQLite<StoredWebhook> {
       } catch (err) {
         logger.error('webhook secrets at rest: webhook ' + JSON.stringify(id) + ' of user ' + JSON.stringify(userId) +
           ': secret unreadable, left sealed (' + (err as Error).message + ')');
+        unreadable?.push({ userId, id });
         return null;
       }
     });
   }
 
-  /** Re-seal under the configured key the secrets sealed under one of `previous` (one that does not open is left and counted). */
-  async rekeySecretsOfUser (udb: UserDbHandle, previous: TokenProtection[]): Promise<PassResult> {
+  /** Re-seal under the configured key the secrets sealed under one of `previous` (one that does not open is left, counted and listed). */
+  async rekeySecretsOfUser (udb: UserDbHandle, previous: TokenProtection[], unreadable?: Array<{ userId: string; id: string }>): Promise<PassResult> {
     const userId = udb.userId as string;
     const tp = this.tokenProtection;
     const ctx = webhookSecretContext(userId);
@@ -177,6 +179,7 @@ class WebhooksSQLite extends BaseStorageSQLite<StoredWebhook> {
         } catch (err) {
           logger.error('webhook secrets at rest: rekey: webhook ' + JSON.stringify(id) + ' of user ' + JSON.stringify(userId) +
             ': secret does not open under its previous key, left as is (' + (err as Error).message + ')');
+          unreadable?.push({ userId, id });
           return null;
         }
       });

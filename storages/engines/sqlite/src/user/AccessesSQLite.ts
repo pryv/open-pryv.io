@@ -109,6 +109,8 @@ function requireUserId (userId: string | null | undefined): string {
 
 type UserDbHandle = { db: SqliteDb, userId?: string | null, readyTables?: Set<string> };
 type TokenPassResult = { rows: number; skipped: number };
+/** What a pass did to the peer endpoints: rows moved or re-sealed, and the ones that do not open (ids). */
+type PeerPassReport = { peerEndpoints: number; unreadable: Array<{ userId: string; id: string }> };
 
 class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   integrityAccesses: IntegrityAccesses;
@@ -494,7 +496,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * `integrity` written back in clear (one that does not open is left sealed
    * and logged).
    */
-  async unprotectRowsOfUser (udb: UserDbHandle): Promise<number> {
+  async unprotectRowsOfUser (udb: UserDbHandle, report?: PeerPassReport): Promise<number> {
     const userId = requireUserId(udb.userId);
     let count = 0;
     await concurrentSafeWrite.execute(() => udb.db.transaction(() => {
@@ -504,12 +506,21 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
       for (const row of rows) {
         const stored = JSON.parse(row.data as string);
         let data: Record<string, unknown> = stored;
+        let peerLeft: unknown;
         if (stored[PEER_ENDPOINTS_ENC] != null) {
           const moved = this._peerEndpointsMovedBackData(userId, row, stored);
-          if (moved == null) continue; // unreadable: left as stored (logged)
-          data = moved;
+          if (moved != null) {
+            data = moved;
+            if (report != null) report.peerEndpoints++;
+          } else {
+            // Unreadable: the value stays sealed (logged); the token and the
+            // integrity of the row are written back all the same.
+            peerLeft = stored[PEER_ENDPOINTS_ENC];
+            report?.unreadable.push({ userId, id: row.id as string });
+          }
         }
         data = this.openData(userId, data, row.id);
+        if (peerLeft !== undefined) { delete data.peerEndpoints; data[PEER_ENDPOINTS_ENC] = peerLeft; }
         // unreadable: left as stored (the previous image reports it), never dropped here
         if (stored.integrity != null && data.integrity === undefined) data.integrity = stored.integrity;
         count += upd.run(JSON.stringify(data), row.id, row.data).changes;
@@ -556,7 +567,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * of `previous` (token pair and sealed `integrity`, each recognised by its
    * key id). A value under a key not given is left and counted as skipped.
    */
-  async rekeyRowsOfUser (udb: UserDbHandle, previous: TokenProtection[]): Promise<TokenPassResult> {
+  async rekeyRowsOfUser (udb: UserDbHandle, previous: TokenProtection[], report?: PeerPassReport): Promise<TokenPassResult> {
     const userId = requireUserId(udb.userId);
     const result: TokenPassResult = { rows: 0, skipped: 0 };
     const tp = this.tokenProtection;
@@ -610,6 +621,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
             } catch (err) {
               logger.error('access peer endpoints: rekey: access ' + JSON.stringify(row.id) + ' of user ' + JSON.stringify(userId) +
                 ': peer endpoints do not open under their previous key, left as is (' + (err as Error).message + ')');
+              report?.unreadable.push({ userId, id: row.id as string });
             }
           }
           if (pe === undefined) skipped = true;
@@ -618,6 +630,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
             data = Object.assign({}, data);
             if (sealed != null) data[PEER_ENDPOINTS_ENC] = sealed; else delete data[PEER_ENDPOINTS_ENC];
             changed = true;
+            if (report != null) report.peerEndpoints++;
           }
         }
         if (skipped) result.skipped++;

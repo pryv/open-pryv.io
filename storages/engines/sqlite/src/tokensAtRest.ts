@@ -160,28 +160,42 @@ async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
  * process converts rows again (tools, first uses), until a start of this
  * image (`protectTokensAtRest`) removes it.
  */
-async function unprotectTokensAtRest (): Promise<Record<string, number>> {
+/** Rows listed by the tool (as on PostgreSQL). */
+const MAX_LISTED = 100;
+type Listed = Array<{ userId: string; id: string }>;
+
+async function unprotectTokensAtRest (): Promise<Record<string, number | Listed>> {
   await usersDirectory();
   const { accesses, sessions, webhooks } = layer();
   writeUnprotectedMarker();
   let rows = 0;
   let secrets = 0;
+  const peer = { peerEndpoints: 0, unreadable: [] as Listed };
+  const secretsUnreadable: Listed = [];
   const failed = await eachUserAccessesDb(async (udb: UserDbHandle) => {
     if (accesses.hasForeignKeyRowsOfUser(udb)) throw foreignKeyError('access rows');
-    rows += await accesses.unprotectRowsOfUser(udb);
+    rows += await accesses.unprotectRowsOfUser(udb, peer);
   });
   failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
-    secrets += (await webhooks.unprotectSecretsOfUser(udb)).rows;
+    secrets += (await webhooks.unprotectSecretsOfUser(udb, secretsUnreadable)).rows;
   }));
   if (failed.length > 0) throw new Error('access tokens at rest: unprotect failed for ' + failed.length + ' user database(s), see above');
   removeTokenMarker();
   if (sessions.hasForeignKeyRows()) throw foreignKeyError('sessions');
   const s = await sessions.unprotectRows();
   const n = await (await notices(accesses.tokenProtection)).unprotectRows();
-  return { accesses: rows, sessions: s.rows, deletionNotices: n, webhookSecrets: secrets };
+  return {
+    accesses: rows,
+    sessions: s.rows,
+    deletionNotices: n,
+    peerEndpoints: peer.peerEndpoints,
+    peerEndpointsUnreadable: peer.unreadable.slice(0, MAX_LISTED),
+    webhookSecrets: secrets,
+    webhookSecretsUnreadable: secretsUnreadable.slice(0, MAX_LISTED)
+  };
 }
 
-async function rekeyTokensAtRest (previous: TokenProtection[]): Promise<Record<string, number | boolean>> {
+async function rekeyTokensAtRest (previous: TokenProtection[]): Promise<Record<string, number | boolean | Listed>> {
   await usersDirectory();
   const { accesses, sessions, webhooks } = layer();
   // A walk not completed yet stays to do (it converts the rows still in
@@ -191,13 +205,15 @@ async function rekeyTokensAtRest (previous: TokenProtection[]): Promise<Record<s
   let rows = 0;
   let skipped = 0;
   let secrets = 0;
+  const peer = { peerEndpoints: 0, unreadable: [] as Listed };
+  const secretsUnreadable: Listed = [];
   const failed = await eachUserAccessesDb(async (udb: UserDbHandle) => {
-    const r = await accesses.rekeyRowsOfUser(udb, previous);
+    const r = await accesses.rekeyRowsOfUser(udb, previous, peer);
     rows += r.rows;
     skipped += r.skipped;
   });
   failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
-    const w = await webhooks.rekeySecretsOfUser(udb, previous);
+    const w = await webhooks.rekeySecretsOfUser(udb, previous, secretsUnreadable);
     secrets += w.rows;
     skipped += w.skipped;
   }));
@@ -205,7 +221,16 @@ async function rekeyTokensAtRest (previous: TokenProtection[]): Promise<Record<s
   const n = await (await notices(accesses.tokenProtection)).rekeyRows(previous);
   const remaining = skipped > 0 || failed.length > 0 || sessions.hasForeignKeyRows();
   if (!remaining && hadMarker) writeTokenMarker(accesses.tokenProtection.kid, walkVersion);
-  return { accesses: rows, sessions: s.rows, deletionNotices: n, webhookSecrets: secrets, remaining };
+  return {
+    accesses: rows,
+    sessions: s.rows,
+    deletionNotices: n,
+    peerEndpoints: peer.peerEndpoints,
+    peerEndpointsUnreadable: peer.unreadable.slice(0, MAX_LISTED),
+    webhookSecrets: secrets,
+    webhookSecretsUnreadable: secretsUnreadable.slice(0, MAX_LISTED),
+    remaining
+  };
 }
 
 export {

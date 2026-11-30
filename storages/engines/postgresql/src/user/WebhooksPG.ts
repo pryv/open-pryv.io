@@ -12,7 +12,7 @@ import type { PgDbLike } from './BaseStoragePG.ts';
 import type { TokenProtection } from '../../../../interfaces/_shared/tokenProtection.ts';
 import { SEALED_PREFIX } from '../../../../interfaces/_shared/tokenProtection.ts';
 import {
-  sealWebhookSecret, withOpenedWebhookSecret, refuseWebhookSecretCondition, webhookSecretContext
+  sealWebhookSecret, withOpenedWebhookSecret, refuseWebhookSecretCondition, webhookSecretContext, withoutReadMarker
 } from '../../../../interfaces/_shared/webhookSecret.ts';
 const require = createRequire(import.meta.url);
 
@@ -59,6 +59,7 @@ class WebhooksPG extends BaseStoragePG<StoredWebhook> {
   }
 
   toStorageItem (userId: string, item: StoredWebhook): StoredWebhook {
+    item = withoutReadMarker(item);
     if (typeof item.secret !== 'string') return item;
     return Object.assign({}, item, { secret: sealWebhookSecret(this.tokenProtection, userId, item.secret) });
   }
@@ -80,10 +81,14 @@ class WebhooksPG extends BaseStoragePG<StoredWebhook> {
     const u = update as Record<string, unknown> & { $set?: Record<string, unknown> };
     const plain = typeof u.secret === 'string';
     const inSet = typeof u.$set?.secret === 'string';
-    if (!plain && !inSet) return update;
+    const marker = 'secretUnreadable' in u || (u.$set != null && 'secretUnreadable' in u.$set);
+    if (!plain && !inSet && !marker) return update;
     const out: Record<string, unknown> = Object.assign({}, u);
+    // The read-time marker is never a column.
+    delete out.secretUnreadable;
+    if (u.$set != null && 'secretUnreadable' in u.$set) out.$set = withoutReadMarker(u.$set);
     if (plain) out.secret = sealWebhookSecret(this.tokenProtection, userId, u.secret);
-    if (inSet) out.$set = Object.assign({}, u.$set, { secret: sealWebhookSecret(this.tokenProtection, userId, u.$set!.secret) });
+    if (inSet) out.$set = Object.assign({}, out.$set, { secret: sealWebhookSecret(this.tokenProtection, userId, u.$set!.secret) });
     return out as UpdateData;
   }
 

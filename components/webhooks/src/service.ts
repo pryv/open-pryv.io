@@ -117,8 +117,8 @@ class WebhooksService {
     this.addWebhook(username, stored);
   }
 
-  onActivate (usernameWebhook: UsernameWebhook) {
-    this.activateWebhook(usernameWebhook.username, usernameWebhook.webhook);
+  async onActivate (usernameWebhook: UsernameWebhook) {
+    await this.activateWebhook(usernameWebhook.username, usernameWebhook.webhook);
   }
 
   onStop (usernameWebhook: UsernameWebhook) {
@@ -159,7 +159,10 @@ class WebhooksService {
       this.logger.warn(`Webhook ${webhook.id} not found for ${username}.`);
       return;
     }
-    stoppedWebhook.state = 'active';
+    // Reloaded from storage (the reactivation is stored), not flipped in
+    // memory: the stored webhook says what it may do (a secret that does not
+    // open keeps it from calling at all). The reload replaces the running copy.
+    await this.onCreate({ username, webhook: { id: stoppedWebhook.id } });
     this.logger.info(`Reactivated webhook ${stoppedWebhook.id} for ${username}`);
   }
 

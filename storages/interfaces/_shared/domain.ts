@@ -155,6 +155,8 @@ export type StoredWebhook = {
   scopes?: Record<string, unknown> | null;
   /** Signing secret of the calls; absent (or null) for an unsigned webhook. */
   secret?: string | null;
+  /** Read-time only (never stored): the stored secret does not open; the webhook makes no call. */
+  secretUnreadable?: boolean;
 };
 
 // ───────────────────────────── Sessions ─────────────────────────────

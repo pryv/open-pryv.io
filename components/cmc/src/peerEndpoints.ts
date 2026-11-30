@@ -19,22 +19,44 @@
  * Every CMC reader and writer goes through these accessors.
  */
 
+import { getLogger } from '@pryv/boiler';
 import type { CmcAccessLike } from './_types.ts';
 import { hasUrlUserinfo, withoutUserinfo, normalizedPeerEndpoints } from 'storages/interfaces/_shared/peerEndpoints.ts';
 import type { PeerEndpoints, PeerEndpointKind } from 'storages/interfaces/_shared/peerEndpoints.ts';
 
+/** Accesses whose mismatching stored endpoint was logged by this process (once each, bounded). */
+const mismatchLogged = new Set<string>();
+function logMismatchOnce (accessId: unknown, kind: PeerEndpointKind): void {
+  const key = JSON.stringify([accessId, kind]);
+  if (mismatchLogged.has(key)) return;
+  if (mismatchLogged.size >= 10000) mismatchLogged.clear();
+  mismatchLogged.add(key);
+  try {
+    getLogger('cmc:peer-endpoints').error('access ' + JSON.stringify(accessId) + ': its stored ' + kind +
+      ' peer endpoint names another endpoint than its clientData.cmc: not used');
+  } catch (_e) { /* logger not initialised (unit context) */ }
+}
+
 /**
  * The token-bearing endpoint of `kind`, undefined when the access has none
- * (channel not established, or a stored value that did not open). An access
- * not converted yet still holds it in `clientData`: read from there then.
+ * (channel not established, or a stored value that did not open). A stored
+ * value is used only when, without its token, it is the endpoint
+ * `clientData.cmc` names (which the access integrity covers): a sealed value
+ * copied from another relationship of the account is not used (logged, ids
+ * only). An access not converted yet still holds it in `clientData`: read
+ * from there then.
  */
-function peerEndpointOf (access: Pick<CmcAccessLike, 'peerEndpoints' | 'clientData'> | null | undefined, kind: PeerEndpointKind): string | undefined {
+function peerEndpointOf (access: (Pick<CmcAccessLike, 'peerEndpoints' | 'clientData'> & { id?: unknown }) | null | undefined, kind: PeerEndpointKind): string | undefined {
   if (access == null) return undefined;
-  const stored = access.peerEndpoints?.[kind];
-  if (typeof stored === 'string' && stored.length > 0) return stored;
   const cmc = access.clientData?.cmc;
-  const legacy = kind === 'counterparty' ? cmc?.counterparty?.apiEndpoint : cmc?.backChannelApiEndpoint;
-  return hasUrlUserinfo(legacy) ? legacy : undefined;
+  const named = kind === 'counterparty' ? cmc?.counterparty?.apiEndpoint : cmc?.backChannelApiEndpoint;
+  const stored = access.peerEndpoints?.[kind];
+  if (typeof stored === 'string' && stored.length > 0) {
+    if (typeof named === 'string' && withoutUserinfo(named) === withoutUserinfo(stored)) return stored;
+    logMismatchOnce(access.id, kind);
+    return undefined;
+  }
+  return hasUrlUserinfo(named) ? named : undefined;
 }
 
 /** The endpoint to call the peer of a relationship: `counterparty`, else `backChannel`. */
@@ -44,7 +66,10 @@ function peerApiEndpointOf (access: Pick<CmcAccessLike, 'peerEndpoints' | 'clien
 
 /**
  * The `peerEndpoints` to write on `access` (null for a new one) with the
- * given endpoints set: the others it holds are kept.
+ * given endpoints set: the others it holds are kept. On update PostgreSQL
+ * replaces the property and SQLite merges it one level: a writer that drops
+ * one kind writes the whole value with that kind set to null (both engines
+ * then store it without).
  */
 function withPeerEndpoints (access: Pick<CmcAccessLike, 'peerEndpoints' | 'clientData'> | null | undefined, set: PeerEndpoints): PeerEndpoints {
   const out: PeerEndpoints = {};

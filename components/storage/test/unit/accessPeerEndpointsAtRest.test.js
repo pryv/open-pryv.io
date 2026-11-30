@@ -285,8 +285,73 @@ describe('[PCCD] access peer endpoints at rest', function () {
         await call(accesses, 'updateOne', userId, { id: a.id }, { lastUsed: Date.now() / 1000 });
         assert.strictEqual((await rawRow(userId, a.id)).peer, stored, a.id + ': the stored value is kept');
       }
+      // A copy between two relationships of the SAME account opens (same
+      // binding), but names another endpoint than the integrity-covered
+      // clientData.cmc: the CMC accessor does not use it.
+      const { peerEndpointOf } = require('cmc/src/peerEndpoints.ts');
+      const otherPeer = { cpTok: 'pccd7x' + cuid(), bcTok: 'pccd7y' + cuid() };
+      otherPeer.counterparty = 'https://' + otherPeer.cpTok + '@elsewhere.example.com/bob/';
+      otherPeer.backChannel = 'https://' + otherPeer.bcTok + '@elsewhere.example.com/bob/';
+      const r1 = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd7-r1-' + cuid() }));
+      const r2 = await call(accesses, 'insertOne', userId, relationship(otherPeer, {
+        token: 'pccd7-r2-' + cuid(), clientData: cmcClientData('https://elsewhere.example.com/bob/', 'https://elsewhere.example.com/bob/')
+      }));
+      assert.strictEqual(peerEndpointOf(await call(accesses, 'findOne', userId, { id: r1.id }, null), 'counterparty'), ep.counterparty, 'premise');
+      await rawWrite(userId, r1.id, { peer: (await rawRow(userId, r2.id)).peer });
+      const swapped = await call(accesses, 'findOne', userId, { id: r1.id }, null);
+      assert.strictEqual(swapped.peerEndpoints.counterparty, otherPeer.counterparty, 'the copied value opens');
+      assert.strictEqual(peerEndpointOf(swapped, 'counterparty'), undefined, 'not used: it names another endpoint');
+      assert.strictEqual(peerEndpointOf(swapped, 'backChannel'), undefined);
+      assert.strictEqual(peerEndpointOf(await call(accesses, 'findOne', userId, { id: r2.id }, null), 'counterparty'), otherPeer.counterparty);
     } finally {
       await call(accesses, 'removeAll', other);
+    }
+  });
+
+  it('[PCCD14] a row still holding its peer endpoints in clientData when no token waits (an interrupted pass, a lost compare-and-set) is moved by the next start pass; status counts only real ones', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { peerEndpoints: null, token: 'pccd14-' + cuid() }));
+    const integrity = integrityActive() ? accesses.tokenProtection.sealAccessIntegrity(userId, previousFormHash(a, cmcClientData(ep.counterparty, ep.backChannel))) : undefined;
+    await rawWrite(userId, a.id, { clientData: cmcClientData(ep.counterparty, ep.backChannel), peer: null, integrity });
+    // A token-less endpoint with an `@` in its path is no credential.
+    const atPath = await call(accesses, 'insertOne', userId, relationship(ep, {
+      peerEndpoints: null, token: 'pccd14-at-' + cuid(), clientData: cmcClientData('https://peer.example.com/a@b/', 'https://peer.example.com/a@b/')
+    }));
+    if (engine === 'postgresql') {
+      const status = await tokensAtRest().tokensAtRestStatus();
+      assert.ok(status.accessPeerEndpoints.clear >= 1, JSON.stringify(status.accessPeerEndpoints));
+      const res = await tokensAtRest().protectTokensAtRest();
+      assert.strictEqual(res.accesses, 0, 'no token waited');
+      assert.ok(res.peerEndpoints >= 1, JSON.stringify(res));
+      assert.strictEqual((await tokensAtRest().tokensAtRestStatus()).accessPeerEndpoints.clear, 0, 'the `@` in a path is not counted');
+    } else {
+      // SQLite: at the next use of the account's database (the walk marker is current).
+      await call(accesses, 'findOne', userId, { id: a.id }, null);
+    }
+    const raw = await rawRow(userId, a.id);
+    holdsNoToken(raw, ep, 'after the pass');
+    assert.ok(raw.peer.startsWith(sealedPrefix()), raw.peer);
+    const found = await call(accesses, 'findOne', userId, { id: a.id }, null);
+    if (integrityActive()) assert.strictEqual(found.integrity, hashOf(found));
+    assert.deepStrictEqual((await call(accesses, 'findOne', userId, { id: atPath.id }, null)).clientData, cmcClientData('https://peer.example.com/a@b/', 'https://peer.example.com/a@b/'));
+  });
+
+  it('[PCCD15] unprotect meeting peer endpoints that do not open still writes the token and the integrity back, leaves the value sealed and lists the access', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd15-' + cuid() }));
+    const raw0 = (await rawRow(userId, a.id)).peer;
+    const damaged = raw0.slice(0, -6) + (raw0.slice(-6, -5) === 'A' ? 'B' : 'A') + raw0.slice(-5);
+    await rawWrite(userId, a.id, { peer: damaged });
+    try {
+      const res = await tokensAtRest().unprotectTokensAtRest();
+      assert.deepStrictEqual(res.peerEndpointsUnreadable.filter((r) => r.id === a.id), [{ userId, id: a.id }], JSON.stringify(res));
+      const raw = await rawRow(userId, a.id);
+      assert.ok(raw.text.includes(a.token), 'the token is written back in clear');
+      assert.strictEqual(raw.peer, damaged, 'the value is left as stored');
+      if (integrityActive()) assert.ok(!String(raw.integrity).startsWith('sealed:'), 'the integrity is written back in clear');
+    } finally {
+      await tokensAtRest().protectTokensAtRest();
+      await call(accesses, 'removeOne', userId, { id: a.id });
     }
   });
 

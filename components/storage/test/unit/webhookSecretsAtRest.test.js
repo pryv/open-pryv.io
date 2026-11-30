@@ -158,6 +158,7 @@ describe('[PCWH] webhook signing secrets at rest', function () {
         assert.ok(found != null);
         assert.strictEqual(found.secret, null, w.id);
         assert.strictEqual(found.state, 'inactive', w.id);
+        assert.strictEqual(found.secretUnreadable, true, w.id);
         const { Webhook } = require('business/src/webhooks/Webhook.ts');
         const hook = new Webhook(found);
         assert.strictEqual(hook.forApi().signed, false);
@@ -168,6 +169,7 @@ describe('[PCWH] webhook signing secrets at rest', function () {
       const healed = await call(webhooks, 'findOne', userId, { id: tampered.id }, null);
       assert.strictEqual(healed.secret, rotated);
       assert.strictEqual(healed.state, 'active');
+      assert.strictEqual(healed.secretUnreadable, undefined, 'the marker was never stored');
     } finally {
       await call(webhooks, 'removeAll', other);
     }

@@ -523,5 +523,38 @@ describe('[WSV01] webhooks', function () {
       const [, ghost] = service.getWebhook(sUsername, ghostId);
       assert.strictEqual(ghost, null);
     });
+
+    it('[PCWH7] a reactivation reloads the webhook from storage: one whose stored secret does not open stays inactive and calls nobody', async function () {
+      const service = signedApp.webhooksService;
+      // A damaged stored secret: another account's sealed value, same key.
+      const sl = await require('storage').getStorageLayer();
+      const sealed = sl.accesses.tokenProtection.sealSecret('webhook-secret:another-user', 'whsec_x');
+      if (sl.engine === 'postgresql') {
+        await require('storages').databasePG.query('UPDATE webhooks SET secret = $1 WHERE id = $2', [sealed, hookId]);
+      } else {
+        const { UserBaseStorageDb } = require('storages/engines/sqlite/src/userBaseStorage/UserBaseStorageDb.ts');
+        const udb = await UserBaseStorageDb.forUser(sUsername);
+        const d = JSON.parse(udb.db.prepare('SELECT data FROM webhooks WHERE id = ?').get(hookId).data);
+        d.secret = sealed;
+        udb.db.prepare('UPDATE webhooks SET data = ? WHERE id = ?').run(JSON.stringify(d), hookId);
+      }
+      await service.onCreate({ username: sUsername, webhook: { id: hookId } });
+      const before = runningCopy();
+      assert.strictEqual(before.secretUnreadable, true);
+      before.state = 'active'; // what the in-memory reactivation did
+      await service.activateWebhook(sUsername, { id: hookId });
+      const after = runningCopy();
+      assert.notStrictEqual(after, before, 'reloaded');
+      assert.strictEqual(before.stopped, true);
+      assert.strictEqual(after.state, 'inactive');
+      assert.strictEqual(after.secret, null);
+      // This copy makes no call (copies run by other services of this suite
+      // keep the secret they hold in memory, so the receiver is not the measure).
+      const runs = after.runCount;
+      await createEvent();
+      await awaiting.delay(500);
+      assert.strictEqual(after.runCount, runs, 'no call, signed or not');
+      assert.strictEqual(after.isSending, false);
+    });
   });
 });

@@ -79,8 +79,15 @@ export function sealPeerEndpoints (tp: TokenProtection, userId: string, value: u
 /** The value of a stored form. Throws (`TokenUnreadableError` from the protection, or a plain error) when it does not open. */
 export function openPeerEndpoints (tp: TokenProtection, userId: string, stored: unknown): PeerEndpoints | null {
   if (!isSealedValue(stored)) throw new Error('peer endpoints are not stored sealed');
-  const pe = normalizedPeerEndpoints(JSON.parse(tp.openSecret(peerEndpointsContext(userId), stored)));
-  return pe;
+  const clear = tp.openSecret(peerEndpointsContext(userId), stored);
+  let value: unknown;
+  try {
+    value = JSON.parse(clear);
+  } catch {
+    // A fixed message: a parser error quotes the start of its input.
+    throw new Error('peer endpoints: the opened value is not JSON');
+  }
+  return normalizedPeerEndpoints(value);
 }
 
 function valueAt (root: unknown, pathParts: readonly string[]): unknown {

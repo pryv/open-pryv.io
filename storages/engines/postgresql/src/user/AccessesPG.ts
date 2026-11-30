@@ -15,7 +15,7 @@ import {
 } from '../../../../interfaces/_shared/tokenProtection.ts';
 import {
   sealPeerEndpoints, openPeerEndpoints, withPeerEndpointsMovedOut, peerEndpointsMovedOut, peerEndpointsMovedBack,
-  logUnreadablePeerEndpointsOnce
+  logUnreadablePeerEndpointsOnce, hasClearPeerEndpoint
 } from '../../../../interfaces/_shared/peerEndpoints.ts';
 
 const require = createRequire(import.meta.url);
@@ -408,6 +408,8 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     // Peer endpoints a writer of an earlier version left in `clientData` (the
     // restore of its backup): moved out before the integrity is computed.
     const copy = withPeerEndpointsMovedOut(Object.assign({}, item) as AccessItem);
+    // A stored form is never written from above (it would reach the column as given).
+    delete (copy as Record<string, unknown>).peer_endpoints;
     copy.id = copy.id || generateId();
     // Only a live head gets a token: a deletion record or a history row
     // without one (dropped at deletion) is restored without one.
@@ -1059,10 +1061,32 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     return isSealedValue(row.integrity) ? this.sealedIntegrity(row.user_id as string, after.integrity) : after.integrity;
   }
 
-  /** Whether a row still holds a token-bearing peer endpoint in `clientData` (a table scan: the conversion and `status` only). */
+  /**
+   * The number of rows still holding a token-bearing peer endpoint in
+   * `clientData` (the SQL predicate is a superset: each candidate is checked),
+   * stopping at `limit`. A table scan (no index): nothing matches in steady state.
+   */
+  async countClearPeerEndpointRows (limit: number = Infinity): Promise<number> {
+    let n = 0;
+    let after: [string, string] | null = null;
+    for (;;) {
+      const res: { rows: AccessRow[] } = await this.db.query(
+        'SELECT user_id, id, client_data FROM accesses WHERE ' + CLEAR_PEER_ENDPOINTS_WHERE +
+        (after != null ? ' AND (user_id, id) > ($2, $3)' : '') + ' ORDER BY user_id, id LIMIT $1',
+        after != null ? [RECOMPUTE_BATCH_SIZE, after[0], after[1]] : [RECOMPUTE_BATCH_SIZE]);
+      for (const row of res.rows) {
+        if (hasClearPeerEndpoint(row.client_data)) n++;
+        if (n >= limit) return n;
+      }
+      if (res.rows.length < RECOMPUTE_BATCH_SIZE) return n;
+      const last = res.rows[res.rows.length - 1];
+      after = [last.user_id as string, last.id as string];
+    }
+  }
+
+  /** Whether a row still holds a token-bearing peer endpoint in `clientData` (probed by every start pass). */
   async hasClearPeerEndpointRows (): Promise<boolean> {
-    const res = await this.db.query('SELECT 1 FROM accesses WHERE ' + CLEAR_PEER_ENDPOINTS_WHERE + ' LIMIT 1');
-    return res.rows.length > 0;
+    return (await this.countClearPeerEndpointRows(1)) > 0;
   }
 
   /**
@@ -1184,8 +1208,7 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   /** Rows per stored form of the peer endpoints: still in `clientData` (clear), sealed under the configured key, under others. */
   async peerEndpointsStatus (): Promise<IntegrityStatus> {
     const status: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
-    const clear = await this.db.query('SELECT COUNT(*)::int AS n FROM accesses WHERE ' + CLEAR_PEER_ENDPOINTS_WHERE);
-    status.clear = Number(clear.rows[0]?.n ?? 0);
+    status.clear = await this.countClearPeerEndpointRows();
     const res = await this.db.query(
       `SELECT substr(peer_endpoints, ${SEALED_PREFIX.length + 1}, 8) AS k, COUNT(*)::int AS n FROM accesses ` +
       'WHERE ' + SEALED_PEER_ENDPOINTS_WHERE + ' GROUP BY 1');
