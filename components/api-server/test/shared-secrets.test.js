@@ -1092,26 +1092,21 @@ describe('[SHS] shared secrets', function () {
       const created = await createOk(personalToken, validBody());
       const { id, key } = created;
 
-      const before = await coreRequest
-        .get(eventsPath + '/' + id)
-        .set('Authorization', personalToken);
-      assert.strictEqual(before.status, 200, JSON.stringify(before.body));
-      const hashBefore = before.body.event.integrity;
+      // The stored row (an events read returns the item without integrity, see [SSRU1]).
+      const mall = await require('mall').getMall();
+      const hashBefore = (await mall.events.getOne(user.attrs.id, id)).integrity;
 
       await retrieve(key);
 
-      const after = await coreRequest
-        .get(eventsPath + '/' + id)
-        .set('Authorization', personalToken);
-      assert.strictEqual(after.status, 200, JSON.stringify(after.body));
+      const after = await mall.events.getOne(user.attrs.id, id);
 
       // Deployment-dependent: only meaningful where event integrity is enabled.
       // When it is, a server-side content mutation that skips the rehash leaves
-      // the OLD hash behind — that is the bug this pins.
+      // the OLD hash behind: that is the bug this pins.
       if (hashBefore != null) {
-        assert.ok(after.body.event.integrity != null,
+        assert.ok(after.integrity != null,
           'integrity must not be dropped by the consume');
-        assert.notStrictEqual(after.body.event.integrity, hashBefore,
+        assert.notStrictEqual(after.integrity, hashBefore,
           'the content changed on consume, so its integrity hash must change too');
       }
     });
@@ -1155,7 +1150,7 @@ describe('[SHS] shared secrets', function () {
       assert.ok(!text.includes('"keyHash"'), label + ': the key hash came back: ' + text);
     }
 
-    it('[SSRD1] the personal token and the creating access read the metadata, never the payload (getOne, the substream, the root, the history)', async function () {
+    it('[SSRD1] the personal token and the creating access read the metadata, never the payload (getOne, the substream, the root; with includeHistory, whose history is empty: items are written unversioned)', async function () {
       const { creator, created } = await pendingItem();
       const reads = [
         ['personal getOne', personalToken, () => coreRequest.get(eventsPath + '/' + created.id).set('Authorization', personalToken)],
@@ -1196,11 +1191,11 @@ describe('[SHS] shared secrets', function () {
       const rootGrant = await createAppAccess({ permissions: [{ streamId: NS_ROOT, level: 'read' }] });
       for (const [label, token] of [['manage *', otherApp.token], ['shared *', sharedRes.body.access.token], ['explicit substream', explicit.token], ['root grant', rootGrant.token]]) {
         const one = await coreRequest.get(eventsPath + '/' + created.id).set('Authorization', token);
-        assert.notStrictEqual(one.status, 200, label + ' getOne: ' + JSON.stringify(one.body));
+        assert.strictEqual(one.status, 403, label + ' getOne: ' + JSON.stringify(one.body));
         assertRedacted(one.body, label + ' getOne');
         for (const streams of [[nsFor(creator.id)], [NS_ROOT]]) {
           const list = await coreRequest.get(eventsPath).set('Authorization', token).query({ streams });
-          assert.ok(list.status !== 200 || !(list.body.events ?? []).some((e) => e.id === created.id), label + ' ' + streams + ': ' + JSON.stringify(list.body));
+          assert.strictEqual(list.status, 403, label + ' ' + streams + ': ' + JSON.stringify(list.body));
           assertRedacted(list.body, label + ' ' + streams);
         }
       }
@@ -1216,6 +1211,86 @@ describe('[SHS] shared secrets', function () {
       assert.strictEqual(del.status, 200, JSON.stringify(del.body));
       assert.strictEqual(del.body.event.content.status, 'discarded');
       assertRedacted(del.body, 'delete');
+      assert.strictEqual(del.body.event.integrity, undefined, 'a modified structure carries no integrity');
+    });
+
+    it('[SSRD4] a content condition on the secret, the passphrase or the key hash is refused for every reader that may list the item, through its stream and the root, whatever the guess', async function () {
+      const { creator, created } = await pendingItem();
+      const stored = await (await require('mall').getMall()).events.getOne(user.attrs.id, created.id);
+      const keyHash = stored.content.keyHash;
+      // Right and wrong guesses on each withheld field.
+      const guesses = [
+        [{ path: 'signature.value', prefix: PASS_MARK.slice(0, 1) }, { path: 'signature.value', prefix: 'Z' }],
+        [{ path: 'keyHash', prefix: keyHash.slice(0, 2) }, { path: 'keyHash', eq: 'f'.repeat(64) }],
+        [{ path: 'secret.apiEndpoint', prefix: 'https://' + SECRET_MARK }, { path: 'secret.apiEndpoint', prefix: 'https://wrong' }]
+      ];
+      const readers = [['personal', personalToken, [[nsFor(creator.id)], [NS_ROOT]]], ['creator', creator.token, [[nsFor(creator.id)]]]];
+      for (const [label, token, streamsList] of readers) {
+        for (const streams of streamsList) {
+          for (const [right, wrong] of guesses) {
+            const answers = [];
+            for (const condition of [right, wrong]) {
+              const res = await coreRequest.get(eventsPath).set('Authorization', token)
+                .query({ streams: JSON.stringify(streams), content: JSON.stringify([condition]) });
+              assert.strictEqual(res.status, 400, label + ' ' + streams + ' ' + JSON.stringify(condition) + ': ' + JSON.stringify(res.body));
+              assert.strictEqual(res.body.error.id, 'invalid-operation');
+              assert.strictEqual(res.body.error.data?.id, 'shared-secret-content-query');
+              answers.push(res.body.error);
+            }
+            assert.deepStrictEqual(answers[0], answers[1], label + ': a right and a wrong guess answer the same');
+          }
+        }
+      }
+      // The creator cannot read the root at all (403, before any condition).
+      const rootByCreator = await coreRequest.get(eventsPath).set('Authorization', creator.token)
+        .query({ streams: JSON.stringify([NS_ROOT]), content: JSON.stringify([guesses[0][0]]) });
+      assert.strictEqual(rootByCreator.status, 403, JSON.stringify(rootByCreator.body));
+      // Readable metadata may still be tested.
+      const meta = await coreRequest.get(eventsPath).set('Authorization', personalToken)
+        .query({ streams: JSON.stringify([nsFor(creator.id)]), content: JSON.stringify([{ path: 'status', eq: 'pending' }, { path: 'signature.type', eq: 'secret' }]) });
+      assert.strictEqual(meta.status, 200, JSON.stringify(meta.body));
+      assert.ok(meta.body.events.some((e) => e.id === created.id));
+      assertRedacted(meta.body, 'metadata condition');
+      // A wildcard read never reaches the namespace: its conditions run, the item is not in it.
+      const star = await coreRequest.get(eventsPath).set('Authorization', personalToken)
+        .query({ streams: JSON.stringify(['*']), content: JSON.stringify([guesses[0][0]]) });
+      assert.strictEqual(star.status, 200, JSON.stringify(star.body));
+      assert.ok(!(star.body.events ?? []).some((e) => e.id === created.id));
+      const ok = await retrieve(created.key, { signature: { type: 'secret', payload: PASS_MARK } });
+      assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
+    });
+
+    it('[SSRD5] a read that merges account fields and the namespace returns the item redacted (the merged branch)', async function () {
+      const { creator, created } = await pendingItem();
+      const res = await coreRequest.get(eventsPath).set('Authorization', personalToken)
+        .query({ streams: JSON.stringify([nsFor(creator.id), ':_system:language']) });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const item = (res.body.events ?? []).find((e) => e.id === created.id);
+      assert.ok(item != null, JSON.stringify(res.body));
+      assert.ok((res.body.events ?? []).some((e) => (e.streamIds ?? []).includes(':_system:language')), 'the account field is in the same read');
+      assertRedacted(res.body, 'merged read');
+      assert.strictEqual(item.integrity, undefined);
+    });
+
+    it('[SSRD6] a delete of a pending item publishes it redacted to the scoped notifications; a webhook scope may not test the withheld fields', async function () {
+      const { creator, created } = await pendingItem();
+      const { pubsub } = require('messages');
+      const seen = [];
+      const off = pubsub.scopedNotifications.onAndGetRemovable(username, (payload) => { seen.push(payload); });
+      try {
+        const del = await coreRequest.delete(eventsPath + '/' + created.id).set('Authorization', personalToken);
+        assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      } finally {
+        off();
+      }
+      const mine = seen.filter((p) => p?.event?.id === created.id);
+      assert.ok(mine.length > 0, 'the delete is published: ' + JSON.stringify(seen));
+      for (const p of mine) assertRedacted(p, 'scoped notification');
+      const hook = await coreRequest.post('/' + username + '/webhooks').set('Authorization', creator.token)
+        .send({ url: 'https://ssrd6.example/hook', scopes: { s: { kind: 'events', query: { streams: [nsFor(creator.id)], content: [{ path: 'signature.value', prefix: 'a' }] } } } });
+      assert.strictEqual(hook.status, 400, JSON.stringify(hook.body));
+      assert.strictEqual(hook.body.error.data?.id, 'shared-secret-content-query');
     });
   });
 

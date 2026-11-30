@@ -29,10 +29,14 @@
   `cmcLoopUserIds`, so none whose erasure is under way; a counts-only info line, a debug line per account not
   read) runs after each auto-deletion sweep pass, under `runMaintenance`. `toPublicView` reports `expired: true`
   for an item discarded for expiry. `shared-secrets/src/guards.ts` `redactForRead` (no `secret`, no signature
-  `value`, no `keyHash`; never mutates the row) is applied by `methods/events.ts` (`events.getOne` head and
-  history, the `events.delete` result) and `methods/helpers/eventsGetUtils.ts` (every store stream and the
-  merged account and local read of `events.get`). `[SHS02]` checks the key hash at rest through the mall. Tests
-  `[SSRU1-2]` (shared-secrets unit), `[SSRD1-3]` (api-server: personal token, creator, other accesses, delete),
+  `value`, no `keyHash`, no `integrity`; never mutates the row) is applied by `methods/events.ts` (`events.getOne`
+  head and history, the `events.delete` result, the scoped notification payload of `notify`) and
+  `methods/helpers/eventsGetUtils.ts` (every store stream and the merged account and local read of `events.get`).
+  `contentQueryRefusal` (same file): a query whose expanded streams include a namespace stream may carry `content`
+  conditions on readable metadata only; applied by the new `events.get` step `refuseSharedSecretContentConditions`
+  (after the expansion) and by `prepareScopeQuery`. `[SHS02]` and `[SHS36]` check the key hash and the integrity at
+  rest through the mall. Tests `[SSRU1-3]` (shared-secrets unit), `[SSRD1-6]` (api-server: personal token,
+  creator, other accesses, delete, content conditions, merged read, scoped notification, webhook scope),
   `[SSXP1-4]`
   (shared-secrets unit) and `[SSXS1-2]` (api-server).
 

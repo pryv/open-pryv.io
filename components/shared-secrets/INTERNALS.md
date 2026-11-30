@@ -69,10 +69,21 @@ line carries counts only.
 Read redaction (`redactForRead`, `src/guards.ts`): every events read of a
 namespace item, personal tokens included, returns it without `content.secret`,
 the signature `value` and `content.keyHash` (the hash would let a reader test a
-guess of the key offline). Applied by the api-server to `events.getOne` (head and
-history), every stream of `events.get`, and the `events.delete` result. The
-retrieve call is the only way to the secret. The stored row is unchanged (the
-retrieval needs it); the `integrity` returned is the stored row's.
+guess of the key offline), and without `integrity` (modified structure; the stored
+hash covers the withheld fields). Applied by the api-server to `events.getOne`
+(head and history), every stream of `events.get`, the `events.delete` result and
+the scoped notification of a change. The stored row is unchanged (the retrieval
+needs it).
+
+Content conditions (`contentQueryRefusal`): the store evaluates `content`
+conditions on the stored row, so a condition on a withheld field would answer
+"listed or not" per guess. A query whose expanded streams include a namespace
+stream (`*` never does) may only test `status`, `title`, `statusHistory`,
+`onConsumed` and `signature.type`; anything else, the whole content included,
+is refused before the store is read (`events.get` step
+`refuseSharedSecretContentConditions`, and `prepareScopeQuery` for socket.io and
+webhook scopes). Refused rather than filtered: the answer depends on the query
+alone. The retrieve call is then the only way to the secret.
 
 ## Guard seams
 

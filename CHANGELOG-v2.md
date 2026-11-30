@@ -34,10 +34,15 @@
   shared-secret item without `content.secret`, without the signature `value` and without `content.keyHash`, for
   every reader, personal tokens included. Before, the account's personal token and the access that created an
   item could read a pending item's secret and passphrase through these calls without consuming it. Status,
-  history, title, `onConsumed`, the signature type, ids, time and duration stay readable; `sharedSecrets.retrieve`
-  is the only way to the secret, once. The `integrity` returned is the stored row's: it does not verify against
-  the returned form. An operator backup (`bin/backup.js`) still holds the payload of pending items, like the rest
-  of the account's data.
+  history, title, `onConsumed`, the signature type, ids, time and duration stay readable. The item comes without
+  `integrity` (its structure is modified, as for other reads that change an event; the stored one covers the
+  withheld fields). An `events.get` whose streams can reach shared-secret items (a substream or the namespace root
+  named; `*` never reaches them) may carry `content` conditions on `status`, `title`, `statusHistory`,
+  `onConsumed` and `signature.type` only: any other condition is refused (`invalid-operation`, data id
+  `shared-secret-content-query`), so that no condition can test the withheld values; the same rule applies to the
+  scopes of socket.io subscriptions and webhooks, and the scoped notification of a deleted item carries the
+  redacted form. `sharedSecrets.retrieve` is then the only way to the secret, once. An operator backup
+  (`bin/backup.js`) still holds the payload of pending items, like the rest of the account's data.
 
 ### Administration: platform trail and session hardening
 

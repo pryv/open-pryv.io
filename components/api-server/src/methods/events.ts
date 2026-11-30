@@ -321,6 +321,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     eventsGetUtils.streamQueryAddForcedAndForbiddenStreams,
     eventsGetUtils.streamQueryExpandStreams,
     eventsGetUtils.streamQueryAddHiddenStreams,
+    eventsGetUtils.refuseSharedSecretContentConditions,
     eventsGetUtils.findEventsFromStore.bind(
       null,
       () => getAuth().filesReadTokenSecret
@@ -1253,7 +1254,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // Scoped notifications (additive — the coarse signal above is untouched):
     // emit a structured payload carrying the changed event's matchable fields so
     // a notification engine can evaluate standing scopes without re-querying.
-    const scopedSource = (notifiedEvent ?? result.eventDeletion) as {
+    // A shared-secret item travels as any read returns it: on a delete,
+    // `context.event` is the stored pending row (secret, passphrase, key hash).
+    const scopedSource = sharedSecrets.redactForRead(notifiedEvent ?? result.eventDeletion) as {
       id?: string; streamIds?: string[]; type?: string; content?: unknown; clientData?: unknown;
     } | null | undefined;
     if (scopedSource != null) {
@@ -1418,7 +1421,12 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     notify
   );
 
-  /** A discarded shared-secret item is returned like any read of one (no key hash). */
+  /**
+   * A shared-secret item is returned like any read of one: no secret, no
+   * signature value, no key hash, no integrity. On a discard the content is
+   * already scrubbed of the first two; the step also covers the lost race,
+   * where the result is the item re-read from the store.
+   */
   function redactSharedSecretResult (context: MethodContext, params: EventsDeleteParams, result: EventsDeleteResult, next: MethodNext) {
     if (result?.event != null) result.event = sharedSecrets.redactForRead(result.event);
     next();

@@ -19,7 +19,10 @@ const { treeUtils } = require('utils');
 const utils = require('utils');
 const { Readable, Transform } = require('stream');
 const SetFileReadTokenStream = require('../streams/SetFileReadTokenStream.ts').default;
-const { redactForRead: redactSharedSecret } = require('shared-secrets') as { redactForRead: <T>(event: T) => T };
+const { redactForRead: redactSharedSecret, contentQueryRefusal: sharedSecretsContentQueryRefusal } = require('shared-secrets') as {
+  redactForRead: <T>(event: T) => T;
+  contentQueryRefusal: (queries: unknown, conditions: unknown, errorsFactory: unknown) => Error | null;
+};
 const accountStreams = require('business/src/system-streams/index.ts');
 /** Root of the one-time shared-secret namespace — excluded from wildcard queries. */
 const SHARED_SECRETS_NS_ROOT = ':_shared-secrets:';
@@ -72,7 +75,7 @@ const AUDIT_STORE_ID = '_audit';
 
 const { validateAndNormalizeConditions } = require('storages/shared/contentQueryConditions.ts');
 
-export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, findEventsFromStore };
+export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, refuseSharedSecretContentConditions, findEventsFromStore };
 
 /**
  * Reject content/clientData conditions aimed at stores whose
@@ -514,6 +517,18 @@ function stripDoNotExpandMarker (streamIdWithDoNotExpandMarker: string) {
 /**
  * Add Hidden StreamsId (System) to local queries and eventually trashed streams if state !== 'all'
  */
+/**
+ * A read that can reach shared-secret items (its expanded streams include a
+ * namespace stream; `*` never does) may carry `content` conditions on the
+ * readable metadata only. The store evaluates conditions on the stored row,
+ * so a condition on the secret, the signature value or the key hash would
+ * answer "listed or not" for each guess. Refused (not filtered) so that the
+ * answer depends on the query alone. Runs after the expansion.
+ */
+function refuseSharedSecretContentConditions (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
+  const refusal = sharedSecretsContentQueryRefusal(params.arrayOfStreamQueriesWithStoreId, params.content, errors);
+  next(refusal ?? undefined);
+}
 async function streamQueryAddHiddenStreams (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
   // forbidden stream
   const forbiddenStreamIds = accountStreams.hiddenStreamIds;
