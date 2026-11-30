@@ -258,7 +258,8 @@ describe('[AUG] accesses usage for the owner', function () {
       // acts of the shell tool and admin-key writes under /reg (platform trail only)
       'admin.cli.setup.finished', 'admin.cli.role.granted', 'admin.cli.sessions.revoked', 'system.reg.servers.rename',
       // app review acts over /system/admin/oauth
-      'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume'];
+      'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
+      'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission'];
     const others = ALL_METHODS.filter((m) => classifyMethod(m) === 'other' && !ON_PURPOSE.includes(m));
     assert.deepEqual(others, [], 'classify these on purpose: ' + others.join(', '));
   });

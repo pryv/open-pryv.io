@@ -360,7 +360,7 @@ describe('[CV-DEF] shipped default-config keeps optional keys optional', () => {
       }, 'default-file');
       const warnings = collectWarnings(config);
       assert.strictEqual(warnings.length, 1, JSON.stringify(warnings));
-      assert.match(warnings[0], /mail is not configured, so the welcome, password-reset, MFA-change, external-id-release, auto-deletion confirmation, auto-deletion reminder, auto-deletion on-hold, transfer beneficiary named, transfer claim link, transfer started, transfer cancelled, transfer lapsed and transfer completed mails are not sent/);
+      assert.match(warnings[0], /mail is not configured, so the welcome, password-reset, MFA-change, external-id-release, auto-deletion confirmation, auto-deletion reminder, auto-deletion on-hold, transfer beneficiary named, transfer claim link, transfer started, transfer cancelled, transfer lapsed, transfer completed and OAuth review decision mails are not sent/);
       assert.ok(!/email-verification|cannot be proved/.test(warnings[0]), warnings[0]);
     });
 
@@ -384,7 +384,7 @@ describe('[CV-DEF] shipped default-config keeps optional keys optional', () => {
       const config = scopedConfig({ services: { email: defaults.services.email }, auth: defaults.auth }, 'default-file');
       const warnings = collectWarnings(config);
       assert.strictEqual(warnings.length, 2, JSON.stringify(warnings));
-      assert.match(warnings[0], /mail is not configured, so the welcome, password-reset, email-verification, MFA-change, external-id-release, auto-deletion confirmation, auto-deletion reminder, auto-deletion on-hold, transfer beneficiary named, transfer claim link, transfer started, transfer cancelled, transfer lapsed and transfer completed mails are not sent/);
+      assert.match(warnings[0], /mail is not configured, so the welcome, password-reset, email-verification, MFA-change, external-id-release, auto-deletion confirmation, auto-deletion reminder, auto-deletion on-hold, transfer beneficiary named, transfer claim link, transfer started, transfer cancelled, transfer lapsed, transfer completed and OAuth review decision mails are not sent/);
       assert.ok(!/: it is '/.test(warnings[0]), 'an empty host is not shown');
       assert.match(warnings[1], /email verification is on by default but 'auth\.emailVerificationPageURL' is not set/);
     });
