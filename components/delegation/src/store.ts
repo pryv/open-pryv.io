@@ -27,12 +27,11 @@
  * converted on that read. The rest of the plugin sees clear values only.
  */
 
-import { createRequire } from 'node:module';
+import { createId } from '@paralleldrive/cuid2';
+import { getLogger } from '@pryv/boiler';
 import * as C from './constants.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
 import { ANCHOR_SEALED_FIELDS, MIRROR_SEALED_FIELDS, sealedFieldsOf, clearFieldsOf, sealedContent, openedContent } from './recordSeal.ts';
-
-const require = createRequire(import.meta.url);
 
 // ------------------------------------------------------------------ mall shape
 
@@ -134,7 +133,6 @@ async function openedRecord (mall: MallLike, userId: string, event: EventLike): 
 
 function logConversionFailure (userId: string, eventId: unknown, err: unknown): void {
   try {
-    const { getLogger } = require('@pryv/boiler');
     getLogger('delegation:store').error('delegation record ' + JSON.stringify(eventId) + ' of user ' + JSON.stringify(userId) +
       ': its credentials could not be sealed (' + String((err as Error)?.message ?? err) + ')');
   } catch (_e) { /* logger not initialised (unit context) */ }
@@ -224,7 +222,6 @@ async function findAnchorByRelId (mall: MallLike, userId: string, relId: string)
  */
 async function createRecord (mall: MallLike, userId: string, streamId: string, type: string, content: Record<string, unknown>, now: () => number): Promise<EventLike> {
   await ensureParents(mall, userId);
-  const { createId } = require('@paralleldrive/cuid2');
   const id: string = createId();
   const stored = sealedContent(userId, id, content, sealedFieldsOf(type));
   const event = await mall.events.create(userId, { id, streamIds: [streamId], type, time: now(), content: stored });
