@@ -2482,8 +2482,8 @@ call: a change of the setting applies at once).
 | `POST /<username>/oauth-apps/<clientId>/withdraw` | `oauthApps.withdraw` | `{ app, withdrawn }` |
 | `POST /<username>/oauth-apps/<clientId>/rotate-secret` `{ keepPreviousSeconds? }` | `oauthApps.rotateSecret` | `{ app, clientSecret }` |
 | `PUT /<username>/oauth-apps/<clientId>/testers` `{ testers: [username] }` | `oauthApps.setTesters` | `{ app }` |
-| `GET /<username>/oauth-publisher` | `oauthPublisher.get` | `{ publisher, terms, policy, limits }` |
-| `POST /<username>/oauth-publisher/request` `{ displayName?, termsVersion? }` | `oauthPublisher.request` | |
+| `GET /<username>/oauth-publisher` | `oauthPublisher.get` | `{ publisher, terms, policy, limits, audiences }` |
+| `POST /<username>/oauth-publisher/request` `{ displayName?, termsVersion? }` | `oauthPublisher.request` | the same |
 
 The acts are recorded in the account's trail (a delegate's act names the
 delegate, from its token's delegation marker); the three reads are not. On
@@ -2525,7 +2525,10 @@ no developer's application can be registered, since every client names an
 audience; the boot warns about it in mode `delegated`. A registration or a
 draft naming another audience is refused (`400 invalid-registration` /
 `invalid-draft`). Clients the operator registers and metadata-document
-clients are not concerned.
+clients are not concerned. A developer reads the list in the `audiences` of
+`oauthPublisher.get` (and `request`), exactly as configured, the per-user form
+included (`[]` when the list is empty or invalid), e.g.
+`"audiences": ["https://api.example.com/", "https://{username}.pryv.example.com/"]`.
 
 **`create`** writes the client at once, `active`, at the level its publisher
 gives (Non-Validated, or Publisher Validated once the publisher is
@@ -2626,7 +2629,8 @@ the account, so no other account can take it).
 **Publisher.** `oauthPublisher.get` answers the account's publisher row
 (`status`, `displayName`, `regions`, `agreement`, the decisions without the
 reviewers' ids), the developer terms in force (`oauth.developerTerms`), the
-policy and the limits. `oauthPublisher.request` asks for a validation: the
+policy, the limits and the audiences an application may list (above).
+`oauthPublisher.request` asks for a validation and answers the same; the
 row becomes `pending` (absent, `none` or `pending`) or stays `validated`; while
 not validated it may set the `displayName` asked for (a validated
 publisher's name is the reviewers', `400 publisher-name-locked`); with
