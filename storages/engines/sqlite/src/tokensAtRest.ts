@@ -103,7 +103,8 @@ async function protectTokensAtRest (): Promise<Record<string, number>> {
     sessions: s.rows,
     sessionsExpired: s.expired,
     deletionNotices: n,
-    webhookSecrets: a?.also ?? 0
+    webhookSecrets: a?.also ?? 0,
+    peerEndpointsRebound: a?.peerEndpointsRebound ?? 0
   };
 }
 
@@ -128,12 +129,17 @@ async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
   const kid = accesses.tokenProtection.kid;
   const status: KeyStatus = { clear: 0, protectedCurrentKey: 0, protectedOtherKeys: {} };
   const integrity: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
-  const peerEndpoints: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
+  const peerEndpoints: IntegrityStatus & { notOpening: number; notOpeningAccesses: Listed } =
+    { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {}, notOpening: 0, notOpeningAccesses: [] };
   const webhookSecrets: IntegrityStatus = { clear: 0, sealedCurrentKey: 0, sealedOtherKeys: {} };
-  const failed = await eachUserAccessesDb(async (udb: UserDbHandle) => {
+  const failed = await eachUserAccessesDb(async (udb: UserDbHandle, userId: string) => {
     for (const r of accesses.tokenStatusOfUser(udb)) addStatus(status, kid, r.k, r.n);
     for (const r of accesses.integrityStatusOfUser(udb)) addIntegrityStatus(integrity, kid, r.k, r.n);
     for (const r of accesses.peerEndpointsStatusOfUser(udb)) addIntegrityStatus(peerEndpoints, kid, r.k, r.n);
+    for (const id of accesses.peerEndpointsNotOpeningOfUser(udb)) {
+      peerEndpoints.notOpening++;
+      if (peerEndpoints.notOpeningAccesses.length < MAX_LISTED) peerEndpoints.notOpeningAccesses.push({ userId, id });
+    }
   });
   failed.push(...await eachUserDbWithTable('webhooks', async (udb: UserDbHandle) => {
     for (const r of webhooks.secretStatusOfUser(udb)) addIntegrityStatus(webhookSecrets, kid, r.k, r.n);

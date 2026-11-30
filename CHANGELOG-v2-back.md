@@ -134,11 +134,22 @@
 - The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
   `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
 
-### Peer endpoints of consent relationships, webhook secrets: sealed at rest
+### Peer endpoints of consent relationships, webhook secrets, delegation records: sealed at rest
 
 - `storages/interfaces/_shared/peerEndpoints.ts`: the server-only access property `peerEndpoints`
-  (`counterparty`, `backChannel`), sealed as one value (`sealSecret('access-peer-endpoints:' + userId, ...)`, label
-  `outbound-credential-enc-v1`, no new key), and the move out of / back into `clientData.cmc`. `AccessesPG`
+  (`counterparty`, `backChannel`), sealed as one value bound to the account and the access row
+  (`sealSecret('access-peer-endpoints-v2:' + userId + ':' + accessId, ...)`, a history row to its own id, label
+  `outbound-credential-enc-v1`, no new key), and the move out of / back into `clientData.cmc`. Lookups open that
+  form only (`openPeerEndpoints`); the operator passes use `openPeerEndpointsForPass`, which also accepts the first
+  form (`access-peer-endpoints:<userId>`, written by builds of master between the two changes, never released)
+  when each endpoint is the one the row's `clientData.cmc` names (`peerEndpointsNameClientData`, the check the CMC
+  accessor also applies). `AccessesPG.protectUpdate` seals with the id of a one-row query (`TypeError` without a
+  string `query.id`; `updateMany` writes `null` / `$unset` only); `toStorageItem` with the item's id. Rebind of the
+  first form: PostgreSQL migration `20261130_120000_access_peer_endpoints_bound.js` (`rebindPeerEndpointsRows`,
+  compare-and-set on the stored value, `integrity` untouched), SQLite walk marker `v4`
+  (`rebindPeerEndpointsOfUser`, also at the first use of a database while that walk is pending). `status` adds
+  `accessPeerEndpoints.notOpening` (+ the first 100 ids). An image built from master between the two changes is
+  not a rollback target (it cannot open the bound form). `AccessesPG`
   (column `peer_endpoints`, migration `20261128_120000_access_peer_endpoints.js`, `SCHEMA_SQL`) and
   `AccessesSQLite` (`data.peerEndpointsEnc`) seal it at every write, open it at every read (one that does not open
   is left out, logged once), refuse a query on it, drop it on deletion and from the history of a deleted access,
@@ -153,10 +164,38 @@
 - `WebhooksPG` / `WebhooksSQLite` take the token protection and seal `secret` (`webhook-secret:<userId>`); passes
   in both `tokensAtRest.ts`; PostgreSQL migration `20261128_120100_webhook_secret_sealed.js`; SQLite converts at
   the walk and at the first use of a user database.
-- `bin/access-tokens.js`: status, rekey and unprotect report both; help text.
+- Start probe (`hasClearPeerEndpointRows`, every start pass): measured on PostgreSQL 16 (this machine, scratch copy
+  of `accesses`, 5 % relationship rows): without an index the planner walks the primary key in order (it expects
+  matches early) and reads every heap page, about 540 ms per million rows in steady state (4.4 s on the first
+  probe right after a bulk load, before `ANALYZE`), 1.8 s at 5M rows (median of three; one matching row placed last:
+  0.5 s at 1M, 2.8 to 4.2 s at 5M). Over the 150 ms per million rows rule: migration
+  `20261130_120100_access_peer_clear_index.js` adds `idx_access_peer_clear ON accesses(user_id, id) WHERE
+  <CLEAR_PEER_ENDPOINTS_WHERE>`, built from the probe's exported constant; the probe then reads an empty index
+  (0.02 ms at 1M and 5M rows). Build: 0.3 s at 1M rows, 3.0 s at 5M; 1000 inserts / 1000 updates of
+  `client_data` show no measurable cost (1M rows: 145 / 149 ms without, 147 / 153 ms with; 5M rows: within the
+  noise of a loaded machine, 260 / 400 ms without, 191 / 223 ms with).
+- Delegation records (`components/delegation`): `recordSeal.ts` seals the anchor's `notifyApiEndpoint` and the
+  mirror's `controlApiEndpoint` / `capabilityUrl` in the event content (`delegation-record:<userId>:<eventId>:<field>`,
+  same key and label, set once per process by `configureRecordSeal`: `methods/delegations.ts`, also when the methods
+  are off, and `bin/access-tokens.js`). `store.ts` seals at `createAnchor` / `createMirror` (event id minted first,
+  the store must keep it) and in the content merges, opens in `listAnchors` / `listMirrors` (a value that does not
+  open reads absent, logged once, ids only), converts a clear record at its first read (`updateWithMerge`,
+  `skipVersioning`, `modified` untouched), and hands `events.delete` the record as stored (the store writes the
+  given event as a history version or deletion record). `recordWalk.ts`: `sealRecords`, `countRecords`,
+  `openRecords`, `rekeyRecords` over every local account; an account whose records cannot be processed is listed
+  (`failed` / `failedAccounts`) and the walk goes on, the tool exits 2 and still runs and reports the storage
+  passes. A value handed in (record created, patch) is always sealed (`sealedIncoming`), a `sealed:`-looking one
+  included; only stored values already sealed are left. A record whose first-read conversion failed is updated
+  without a history version and deleted without its clear credential. `clientData.delegation.capabilityUrl` (never written)
+  left the model type.
+- `bin/access-tokens.js`: status, rekey and unprotect report both, and the delegation records (`status`:
+  `delegationRecords`; `rekey` after the storage pass, `unprotect` before it); new command `seal-records`; help text.
 - Tests: `components/storage/test/unit/accessPeerEndpointsAtRest.test.js` ([PCCD1]-[PCCD5], [PCCD7]-[PCCD10],
-  [PCCD13]), `webhookSecretsAtRest.test.js` ([PCWH1]-[PCWH4]), `cmc-handshake.test.js` [CMCHS-PEER] ([PCHS1],
-  [PCCD11], [PCCD12]); CMC unit tests assert the new placement.
+  [PCCD13], [PCCD14], [PCSB1], [PCSB3]-[PCSB10], [PCPB1], [PCPB2]), `webhookSecretsAtRest.test.js`
+  ([PCWH1]-[PCWH4]), `cmc-handshake.test.js` [CMCHS-PEER] ([PCHS1], [PCCD11], [PCCD12]) and [PCSB2];
+  `components/delegation/test/recordSeal.test.js` ([PCDR1]-[PCDR4], [PCDR6]-[PCDR8], [PCDR10]-[PCDR13]),
+  `api-server/test/delegation-records-at-rest.test.js` ([PCDR1]-[PCDR3], [PCDR5], [PCDR8], [PCDR14]); CMC unit tests assert
+  the new placement.
 
 ### CMC retry queue sealed at rest; expired shared secrets scrubbed
 

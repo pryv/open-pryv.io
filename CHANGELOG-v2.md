@@ -17,13 +17,14 @@
   was stored but never returned by any read. Each of these features already logs and skips (or reports) a refused
   create; `streams.create` itself is unchanged.
 
-### Consent relationships: the peer credentials leave `clientData` (BREAKING on paper); webhook secrets sealed at rest
+### Consent relationships: the peer credentials leave `clientData` (BREAKING on paper); webhook secrets and delegation records sealed at rest
 
 - **BREAKING (no published reader known):** on a consent (CMC) relationship access,
   `clientData.cmc.counterparty.apiEndpoint` and `clientData.cmc.backChannelApiEndpoint` no longer carry the
   other account's token, for any caller, the account owner and the managing app included: they name the endpoint
   (scheme, host, path) without its user part. The token-bearing URLs the core calls the other account with are
-  now a server-only property of the access: stored as one value sealed with the access-token protection, never
+  now a server-only property of the access: stored as one value sealed with the access-token protection (bound to
+  the account and to the access row holding it: a value copied to another access does not open there), never
   returned by any API result, not covered by the access integrity, dropped when the access is deleted (with its
   history rows). `lib-js` reads only identity and features from `clientData.cmc`; the requester's app still gets
   the data-grant endpoint, token included, from the accept in its `:_cmc:inbox` (unchanged). An app that read the
@@ -40,26 +41,44 @@
   refused for it (`invalid-operation`, "rotate it") and `webhooks.test` answers as a failed call.
   `webhooks.rotateSecret` makes it usable again. An activation (`state: 'active'`) now reloads the running webhook
   from storage; other updates no longer send the activation message.
-- **Conversion:** existing rows are converted by the migration of this release (PostgreSQL: column
-  `accesses.peer_endpoints`) or by the start-up walk (SQLite: walk marker `v3`), and again at any start that finds
-  access tokens in clear (after a run of an earlier image). `node bin/access-tokens.js status` reports
-  `accessPeerEndpoints` and `webhookSecrets`; `rekey` re-seals both and lists the values that do not open under
-  their previous key (exit code 2).
+- **Delegation records:** the credentials the account-delegation records keep (the notify endpoint on the
+  controlled account's record, the control endpoint and, during an invite, the invite capability URL on the
+  delegate's record) are stored sealed under the same key, bound to the account, the record and the field. Nothing
+  changes in the API (no result ever returned them). A record written by an earlier release is sealed at its first
+  read; run `node bin/access-tokens.js seal-records` once after the upgrade for the others (it may run with the
+  core started), then check `status` (`delegationRecords`). A value that no longer opens (tampered, or under a
+  key not re-keyed) reads absent and makes that delegation unusable until it is made again (detach and attach,
+  or cancel and invite again); nothing fails at start.
+- **Conversion:** existing rows are converted by the migrations of this release (PostgreSQL: column
+  `accesses.peer_endpoints`, and an index empty in steady state for the start probe) or by the start-up walk
+  (SQLite: walk marker `v4`), and again at any start that finds access tokens in clear (after a run of an earlier
+  image). `node bin/access-tokens.js status` reports `accessPeerEndpoints` (with `notOpening`: values under the
+  configured key that do not open bound to their access, copied or tampered), `webhookSecrets` and
+  `delegationRecords` (it reads every account's delegation records: slower on a large core); `rekey` re-seals
+  them and lists the values that do not open under their previous key (exit code 2).
 - **Rollback to the previous release:** run `node bin/access-tokens.js unprotect --yes` first, as for the access
-  tokens: it writes the peer endpoints back into `clientData.cmc` (their integrity re-hashed) and the webhook
-  secrets back in clear. Without it the previous release cannot call the peers and every webhook receiver refuses
-  its signatures.
+  tokens: it writes the peer endpoints back into `clientData.cmc` (their integrity re-hashed), the webhook
+  secrets and the delegation records' credentials back in clear. Without it the previous release cannot call the
+  peers, every webhook receiver refuses its signatures, and delegated logins fail (the records' credentials read as
+  sealed strings). A delegation record `unprotect` cannot process is listed and the tool exits with code 2; the
+  rest of the rollback still runs.
 - **Still in clear at rest (residuals):** the payload of a shared secret (`sharedSecrets`, including the sign-in
   hand-off) until it is retrieved or expires; the accept mirrored to the requester's `:_cmc:inbox`
   (`grantedAccess.apiEndpoint`, delivered to the requester's app by contract); the invite's `capabilityUrl` on the
-  request event (the account's own capability, read back by its app); the endpoints kept on delegation records
-  (a later release). Dumps and backups taken before the upgrade, and an unencrypted backup taken after it, still
-  hold these values; free database pages hold them until vacuum.
-- **Binding of the sealed peer endpoints:** the sealed value is bound to the account, not to the access, and the
-  access integrity does not cover it. A value copied (with write access to the database) from one relationship onto
-  another of the same account is refused when it names another endpoint than the access's `clientData.cmc` (which
-  the integrity covers); a copy between two relationships with the same peer endpoint is not detected (same
-  recipient). Binding the value to the access itself is left for a later release.
+  request event (the account's own capability, read back by its app); on a core with
+  `versioning.forceKeepHistory`, the history versions of delegation records written before the upgrade (reported
+  by `status` as `historyClear`, not rewritten), and the deletion records of delegation records deleted before the
+  upgrade and kept whole by `versioning.deletionMode: keep-everything` (not counted by `status`; the tokens behind
+  them were revoked at the detach). Dumps and backups taken before the upgrade, and an unencrypted
+  backup taken after it, still hold these values; free database pages hold them until vacuum.
+- **What the binding leaves:** the access integrity does not cover the sealed peer endpoints; with write access
+  to the database, an older value of the same access (same relationship, same peer) can be put back.
+- **Backups and delegation records:** a backup holds the delegation records' credentials sealed (events are
+  exported as stored, ids kept). Restored on the same core, or on one with the same key, under the same account
+  id, they open; a restore that remaps the account id leaves them unreadable (each delegation is made again);
+  restored under another key they need
+  `node bin/access-tokens.js rekey --previous-key-file <file>` with the key of the source core, else each
+  delegation is made again.
 - **Backups:** a backup taken by this release cannot be restored on an earlier one (its accesses carry the peer
   endpoints as a separate property and `clientData.cmc` without the tokens).
 

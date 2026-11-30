@@ -50,7 +50,8 @@ type ControlledRef = {
 
 /**
  * B-side anchor content — stored on the controlling account. One anchor per
- * delegate the account controls.
+ * delegate the account controls. `notifyApiEndpoint` is a credential: stored
+ * sealed (see recordSeal.ts), clear in this type.
  */
 type AnchorContent = {
   relId: string;
@@ -73,7 +74,8 @@ type AnchorContent = {
 
 /**
  * A-side mirror content — stored on the controlled account. One mirror per
- * account that controls this one.
+ * account that controls this one. `capabilityUrl` and `controlApiEndpoint`
+ * are credentials: stored sealed (see recordSeal.ts), clear in this type.
  */
 type MirrorContent = {
   relId: string;
@@ -93,7 +95,7 @@ type MirrorContent = {
 type ClientDataDelegation =
   | { kind: 'control'; relId: string; controlled?: ControlledRef }
   | { kind: 'delegate-pat'; relId: string; delegate?: DelegateRef }
-  | { kind: 'invite-capability'; relId: string; capabilityUrl?: string }
+  | { kind: 'invite-capability'; relId: string }
   | { kind: 'notify'; relId: string };
 
 export type {

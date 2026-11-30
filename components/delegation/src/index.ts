@@ -17,8 +17,13 @@ import * as attach from './attach.ts';
 import * as patMint from './patMint.ts';
 import * as detach from './detach.ts';
 import * as createAccountMod from './createAccount.ts';
+import * as recordSeal from './recordSeal.ts';
+import * as recordWalk from './recordWalk.ts';
 
-export { constants, hooks, errorIds, store, attach, patMint, detach, createAccountMod as createAccount };
+export { constants, hooks, errorIds, store, attach, patMint, detach, createAccountMod as createAccount, recordSeal, recordWalk };
+
+// The seal of the records' credentials, set by the host once per process.
+export const { configureRecordSeal } = recordSeal;
 
 // Handshake orchestration at top-level for api-server integration.
 export const {

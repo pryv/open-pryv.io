@@ -47,7 +47,7 @@ function makeFakeMall () {
     streams: { async create () { return {}; }, async delete () { return {}; } },
     events: {
       async create (userId, params) {
-        const ev = { id: 'ev' + (++eid), streamIds: params.streamIds, type: params.type, time: params.time, content: params.content };
+        const ev = { id: params.id ?? 'ev' + (++eid), streamIds: params.streamIds, type: params.type, time: params.time, content: params.content };
         userEvents(userId).push(ev);
         return ev;
       },
