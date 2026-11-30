@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
+
+- `MallUserStreams.create` reads the parent (`get({ id: parentId, childrenDepth: 1, includeTrashed: true })`) and
+  refuses an absent one with `unknown-referenced-resource` (`data.parentId`), before the id and sibling-name checks;
+  the same read feeds the sibling-name check (`namesOfChildren`), so the create makes no extra query. A store root
+  (`:store:`) is always a valid parent; a trashed parent is still accepted at this layer (the streams API refuses
+  it). Before, an absent parent wrote an orphan row on PostgreSQL and SQLite alike. Server-side callers reviewed:
+  CMC provisioning, delegation and shared-secret parents create parent before child; CMC app-scope, accept-scope
+  and membership-scope creates already log and continue on any non-"exists" error; the OAuth notice and
+  `recordAgreement` check the parent first; `accesses.create` and the e-mail container create at the root or under
+  a store root. Tests `[MSPR1-5]` (both engines).
+- `mail/src/emailTemplatesDelivery.ts`: the renderer subclasses `email-templates` and passes the rendered subject
+  through `plainTextSubject`: the entities are decoded once (`&amp; &lt; &gt; &quot; &apos; &nbsp;`, decimal and hex
+  references; a surrogate or out-of-range reference is left as is), then every run of control characters (CR, LF,
+  tab, U+0085, U+2028, U+2029 included) becomes one space and the result is trimmed. Tests `[MADP10-12]`.
+- `api-server/src/methods/helpers/mailing.ts`: the Mandrill and microservice `fetch` carries
+  `AbortSignal.timeout(30 s)` (answer body included; `_internal.httpTimeoutMs`, for tests); a timed-out send goes
+  through `parseError` (logged, generic client error). The in-process path keeps nodemailer's own timeouts
+  (nodemailer 10.2.1 defaults: connection 2 min, greeting 30 s, DNS 30 s, socket inactivity 10 min; settable through
+  `services.email.smtp`, which is the nodemailer transport config). Tests `[MLTO0-2]`.
+- `bin/init.js`: the config appendix lists every `services.email.send*` switch of `default-config.yml` with its
+  default (`sendExternalIdReleased`, the auto-deletion and transfer switches and `sendOauthReviewDecision` were
+  missing or only named in a comment). `[INWZD]` compares the appendix with `default-config.yml`.
+
 ### Error log of administration routes
 
 - `errorHandling.logError` takes `{ adminRequest }`; the error middleware sets it when the request went through the

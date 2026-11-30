@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Mail and streams: subjects in plain text, bounded HTTP sends, no orphan streams
+
+- **Mail subjects** (`services.email.method: in-process`): a subject interpolating free text (an app name, a reason)
+  read with HTML entities in the mail client (`Tom &amp; Co`). It now reads as given (`Tom & Co`); a line break in an
+  interpolated value becomes a space and never starts another header. The HTML body is unchanged (still escaped).
+  Mandrill and the mail microservice render their own subjects and are not affected.
+- **Mandrill and mail microservice** (`method: mandrill` / `microservice`): a send now waits at most 30 s for the
+  service's answer. Past it the send fails like any delivery failure (the same generic client error, logged with
+  "No answer within 30000 ms"); before, a service that never answered held the send indefinitely.
+- **Streams created by the server**: the streams the core creates on its own (CMC app scopes and anchors, decision
+  notices, the e-mail container, delegation and shared-secret parents) are refused under a parent that does not
+  exist, with the `400 unknown-referenced-resource` (`data.parentId`) `streams.create` already gave. Such a stream
+  was stored but never returned by any read. Each of these features already logs and skips (or reports) a refused
+  create; `streams.create` itself is unchanged.
+
 ### OAuth: applications registered by developers (developer API)
 
 - **Developer API** (`oauth.clientRegistration.mode: delegated`): accounts register their own OAuth applications.
