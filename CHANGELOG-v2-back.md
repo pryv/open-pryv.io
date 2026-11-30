@@ -62,6 +62,67 @@
 - The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
   `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
 
+### Peer endpoints of consent relationships, webhook secrets: sealed at rest
+
+- `storages/interfaces/_shared/peerEndpoints.ts`: the server-only access property `peerEndpoints`
+  (`counterparty`, `backChannel`), sealed as one value (`sealSecret('access-peer-endpoints:' + userId, ...)`, label
+  `outbound-credential-enc-v1`, no new key), and the move out of / back into `clientData.cmc`. `AccessesPG`
+  (column `peer_endpoints`, migration `20261128_120000_access_peer_endpoints.js`, `SCHEMA_SQL`) and
+  `AccessesSQLite` (`data.peerEndpointsEnc`) seal it at every write, open it at every read (one that does not open
+  is left out, logged once), refuse a query on it, drop it on deletion and from the history of a deleted access,
+  and move a token-bearing endpoint still in `clientData` out at write time (restore of an earlier backup) and in
+  the conversion pass (integrity re-hashed when it verifies, compare-and-set). `tokensAtRest.ts` of both engines:
+  conversion, `unprotect` (reverse move), `rekey`, status. `composeWireAccess` and the access integrity drop the
+  property.
+- CMC: `src/peerEndpoints.ts` (`peerEndpointOf`, `peerApiEndpointOf`, `withPeerEndpoints`, `clientDataEndpoint`)
+  replaces every direct read and write of the token-bearing endpoint (accept, back-channel, revoke, delete and
+  update hooks, chat, system, member access / revoke / sweep, replaced grants, withdrawal, the OAuth refresh-reuse
+  revoke). The update hook reads the endpoint from the stored access (`before`), not from the API result.
+- `WebhooksPG` / `WebhooksSQLite` take the token protection and seal `secret` (`webhook-secret:<userId>`); passes
+  in both `tokensAtRest.ts`; PostgreSQL migration `20261128_120100_webhook_secret_sealed.js`; SQLite converts at
+  the walk and at the first use of a user database.
+- `bin/access-tokens.js`: status, rekey and unprotect report both; help text.
+- Tests: `components/storage/test/unit/accessPeerEndpointsAtRest.test.js` ([PCCD1]-[PCCD5], [PCCD7]-[PCCD10],
+  [PCCD13]), `webhookSecretsAtRest.test.js` ([PCWH1]-[PCWH4]), `cmc-handshake.test.js` [CMCHS-PEER] ([PCHS1],
+  [PCCD11], [PCCD12]); CMC unit tests assert the new placement.
+
+### CMC retry queue sealed at rest; expired shared secrets scrubbed
+
+- `storages/interfaces/_shared/credentialStrings.ts`: the one definition of a credential string (a URL user part:
+  `withoutUrlUserinfo` / `hasUrlUserinfo`, moved from `business/src/accesses/credentialUrls.ts`, which re-exports
+  them) and the walks over a stored value: `needsSeal`, `sealStrings` (a `sealed:` text from above is sealed too),
+  `openStrings` (an envelope that does not open reads `null` and its path is listed, never its value; a `sealed:`
+  text without the envelope shape is returned as stored), `hasClearCredential`, `hasSealedString`. Unit test
+  `business/test/unit/credentialStrings.test.js` ([PCST]).
+- `cmc/src/retryQueue.ts`: `configureCredentialSeal` (set once by `methods/events.ts` from
+  `resolveTokenProtection(config)`; the cmc index re-exports it as `configureRetryCredentialSeal`); enqueueing mints
+  the record id first (the envelope context is `cmc-retry:<userId>:<eventId>`) and throws, writing nothing, without
+  a seal. One writer, `writeRecord`: a pending record has every credential string sealed, a terminal one goes
+  through `terminalDelivery` and `withoutCredentialUrls`. One reader, `openRecord` (exported): `processRetryEvent`
+  opens the record first and retires one that does not open (`cmc-retry-credential-unreadable`, non-retryable,
+  the failed accept's data grant released). Without a configured seal, a sealed pending record throws and stays
+  pending (never retired as unreadable). The loop also scrubs, once, a kept terminal record that still holds a
+  clear credential (`hasClearCredential`, records of earlier releases). The foreign-record retirement opens the
+  record and writes through the same writer. `createRecord` throws when the store does not keep the minted id;
+  the unreadable paths are capped (20 paths, 200 characters). Tests `[PCRQ1-12]`; the cmc suites load `test/_seal.js` (a seal under a test key); the tests that read a queued record
+  raw now open it (`cmc` unit suites, `cmc-handshake` `[CN85]`).
+- `shared-secrets/src/expiry.ts`: `transitionItem` (the compare-and-set move out of `pending`, now also used by
+  `methods/shared-secrets.ts`) and `scrubExpiredItems` (the namespace streams read first, then the untrashed
+  items oldest first, `toTime` the pass time, pages of 100, at most 100 pages, at most `limit` scrubbed).
+  `api-server/src/methods/helpers/sharedSecretsExpiry.ts` (`scrubExpiredSharedSecrets`: the accounts of
+  `cmcLoopUserIds`, so none whose erasure is under way; a counts-only info line, a debug line per account not
+  read) runs after each auto-deletion sweep pass, under `runMaintenance`. `toPublicView` reports `expired: true`
+  for an item discarded for expiry. `shared-secrets/src/guards.ts` `redactForRead` (no `secret`, no signature
+  `value`, no `keyHash`, no `integrity`; never mutates the row) is applied by `methods/events.ts` (`events.getOne`
+  head and history, the `events.delete` result, the scoped notification payload of `notify`) and
+  `methods/helpers/eventsGetUtils.ts` (every store stream and the merged account and local read of `events.get`).
+  `contentQueryRefusal` (same file): a query whose expanded streams include a namespace stream may carry `content`
+  conditions on readable metadata only; applied by the new `events.get` step `refuseSharedSecretContentConditions`
+  (after the expansion) and by `prepareScopeQuery`. `[SHS02]` and `[SHS36]` check the key hash and the integrity at
+  rest through the mall. Tests `[SSRU1-3]` (shared-secrets unit), `[SSRD1-6]` (api-server: personal token,
+  creator, other accesses, delete, content conditions, merged read, scoped notification, webhook scope),
+  `[SSXP1-4]`
+  (shared-secrets unit) and `[SSXS1-2]` (api-server).
 ## 2.0.0-rc.93 - 2026-11-30
 
 ### Administration trail hardening, install wizard
@@ -120,30 +181,6 @@
   batch call a client makes), and the stored row still authenticates it (issue 176).
 - CMC `mallAccessesAdapter.update` drops `token`, `id` and `integrity` from an update (top level, `$set`,
   `$unset`) with a warning: the plugin never rotates the token of a link it handed out. Unit test `[CAPK1]`.
-
-### Peer endpoints of consent relationships, webhook secrets: sealed at rest
-
-- `storages/interfaces/_shared/peerEndpoints.ts`: the server-only access property `peerEndpoints`
-  (`counterparty`, `backChannel`), sealed as one value (`sealSecret('access-peer-endpoints:' + userId, ...)`, label
-  `outbound-credential-enc-v1`, no new key), and the move out of / back into `clientData.cmc`. `AccessesPG`
-  (column `peer_endpoints`, migration `20261128_120000_access_peer_endpoints.js`, `SCHEMA_SQL`) and
-  `AccessesSQLite` (`data.peerEndpointsEnc`) seal it at every write, open it at every read (one that does not open
-  is left out, logged once), refuse a query on it, drop it on deletion and from the history of a deleted access,
-  and move a token-bearing endpoint still in `clientData` out at write time (restore of an earlier backup) and in
-  the conversion pass (integrity re-hashed when it verifies, compare-and-set). `tokensAtRest.ts` of both engines:
-  conversion, `unprotect` (reverse move), `rekey`, status. `composeWireAccess` and the access integrity drop the
-  property.
-- CMC: `src/peerEndpoints.ts` (`peerEndpointOf`, `peerApiEndpointOf`, `withPeerEndpoints`, `clientDataEndpoint`)
-  replaces every direct read and write of the token-bearing endpoint (accept, back-channel, revoke, delete and
-  update hooks, chat, system, member access / revoke / sweep, replaced grants, withdrawal, the OAuth refresh-reuse
-  revoke). The update hook reads the endpoint from the stored access (`before`), not from the API result.
-- `WebhooksPG` / `WebhooksSQLite` take the token protection and seal `secret` (`webhook-secret:<userId>`); passes
-  in both `tokensAtRest.ts`; PostgreSQL migration `20261128_120100_webhook_secret_sealed.js`; SQLite converts at
-  the walk and at the first use of a user database.
-- `bin/access-tokens.js`: status, rekey and unprotect report both; help text.
-- Tests: `components/storage/test/unit/accessPeerEndpointsAtRest.test.js` ([PCCD1]-[PCCD5], [PCCD7]-[PCCD10],
-  [PCCD13]), `webhookSecretsAtRest.test.js` ([PCWH1]-[PCWH4]), `cmc-handshake.test.js` [CMCHS-PEER] ([PCHS1],
-  [PCCD11], [PCCD12]); CMC unit tests assert the new placement.
 
 ### Bootstrap: join-bundle secrets selection is unit-tested
 

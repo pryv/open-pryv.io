@@ -16,6 +16,7 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const { fakeUpdateWithMerge } = require('./_fake-assertions.cjs');
+const { openedContent } = require('./_seal.js');
 const { handleIncomingAccept, resolveRequestScope } = require('../src/handleIncomingAccept.ts');
 
 function fakeMall (opts = {}) {
@@ -1250,8 +1251,10 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal(queued.length, 1);
       assert.equal(queued[0].type, C.ET_RETRY);
       assert.deepEqual([queued[0].content.originalType, queued[0].content.originalEventId, queued[0].content.status], [C.ET_BACK_CHANNEL, 'acc-evt-2', 'pending']);
-      assert.deepEqual([queued[0].content.delivery.apiEndpoint, queued[0].content.delivery.path, queued[0].content.delivery.body.type], [GRANTED, 'events', C.ET_BACK_CHANNEL]);
-      assert.equal(queued[0].content.delivery.body.content.scopeStreamId, SCOPE);
+      assert.equal(/tok@/.test(JSON.stringify(queued[0])), false, 'stored sealed while pending: ' + JSON.stringify(queued[0].content.delivery));
+      const qc = openedContent('u1', queued[0]);
+      assert.deepEqual([qc.delivery.apiEndpoint, qc.delivery.path, qc.delivery.body.type], [GRANTED, 'events', C.ET_BACK_CHANNEL]);
+      assert.equal(qc.delivery.body.content.scopeStreamId, SCOPE);
       // Once the record is terminal, neither the accepter's token nor this
       // account's own back-channel credential stays at rest in it.
       const retryQueue = require('../src/retryQueue.ts');

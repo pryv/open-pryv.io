@@ -61,10 +61,29 @@ const require = createRequire(import.meta.url);
  * The loop is run by master workers on an interval; the actual
  * scheduling is wired separately. This module is pure: it depends only
  * on mall and an injected dispatch function.
+ *
+ * Credentials at rest. A pending record holds credentials: a delivery's
+ * peer endpoint (its token), this account's own back-channel endpoint in a
+ * back-channel body, an accept's capability URL. Every string of a pending
+ * record's content that carries a URL user part is stored sealed
+ * (`sealed:<kid>.<envelope>`, bound to `cmc-retry:<userId>:<eventId>`), with
+ * the seal the host configures once at start (configureCredentialSeal);
+ * without it nothing is queued. One writer (writeRecord) seals a pending
+ * record and scrubs a terminal one (no credential URL left, whichever kind);
+ * one reader (openRecord) opens a record before it is processed. A record
+ * whose stored credential does not open (the key changed, a rollback and
+ * back, a record moved to another account) is retired unsent as
+ * 'failed-permanent', reason 'cmc-retry-credential-unreadable'. A record
+ * written in clear by an earlier release is processed as it is and sealed
+ * at its next write.
  */
 
 const C = require('./constants.ts');
 const { isRetryableFailure, isPeerAccessGone, postToPeer, stripCredentials, retryAfterOf } = require('./outbound.ts');
+const credentialStrings: typeof import('storages/interfaces/_shared/credentialStrings.ts') = require('storages/interfaces/_shared/credentialStrings.ts');
+const credentialUrls: typeof import('business/src/accesses/credentialUrls.ts') = require('business/src/accesses/credentialUrls.ts');
+const { sealStrings, openStrings, hasSealedString, hasClearCredential } = credentialStrings;
+const { withoutCredentialUrls } = credentialUrls;
 const { CAPABILITY_REFUSAL_IDS, CmcErrorIds } = require('./errorIds.ts');
 const { findDataGrantByAcceptEventId, hasBackChannel } = require('./handleAccept.ts');
 const { isAccountGoneError } = require('./accountWriteGuard.ts');
@@ -108,6 +127,8 @@ const SYSTEM_AUTHORED_REASON = 'cmc-retry-system-authored';
 // record failing any of those was placed by something else (a crafted write, a
 // legacy stream parented inside the queue) and is never dispatched.
 const FOREIGN_RECORD_REASON = 'cmc-retry-foreign-record';
+// A pending record whose stored credential does not open: retired unsent.
+const CREDENTIAL_UNREADABLE_REASON = 'cmc-retry-credential-unreadable';
 const PAGE_SIZE = 200;
 const MAX_PAGES = 50;
 // Every write of the plugin on a retry record skips event versioning: the
@@ -143,9 +164,9 @@ type RetryContent = {
   // the peer had already deleted the access it is sent through.
   settledReason?: 'peer-access-gone';
   // A delivery record: the one request to re-send. `apiEndpoint` carries
-  // the peer token while the record is pending (this stream is unreadable
-  // by any API path); it is replaced by the credential-free URL once the
-  // record is terminal.
+  // the peer token while the record is pending (stored sealed, and this
+  // stream is unreadable by any API path); it is replaced by the
+  // credential-free URL once the record is terminal.
   delivery?: { apiEndpoint: string; path: string; body: unknown } | null;
 };
 
@@ -193,6 +214,83 @@ type RetryDeps = {
 };
 // What a send of a queued delivery reads (the fetch is in dispatchDeps).
 type DeliveryAttemptDeps = Pick<RetryDeps, 'dispatchDeps' | 'now' | 'logger'>;
+
+// -- Credentials at rest ------------------------------------------------------
+
+/** Seals and opens one string under a context; `open` throws when it does not open. */
+type CredentialSeal = {
+  seal: (context: string, value: string) => string;
+  open: (context: string, stored: string) => string;
+};
+
+let credentialSeal: CredentialSeal | null = null;
+const MAX_UNREADABLE_PATHS = 20;
+const MAX_UNREADABLE_PATH_LENGTH = 200;
+
+/**
+ * Set by the host once, at start (the core's token protection: its
+ * `sealSecret` / `openSecret`); `null` unsets it. Without it, enqueueing
+ * throws (every caller logs "could not be queued") and a sealed record
+ * cannot be opened.
+ */
+function configureCredentialSeal (seal: CredentialSeal | null): void {
+  credentialSeal = seal;
+}
+
+/** The envelope context of a record: bound to the account and the event. */
+function recordContext (userId: string, eventId: string): string {
+  return 'cmc-retry:' + userId + ':' + eventId;
+}
+
+/** The stored form of a pending record's content: every credential string sealed. */
+function sealedContent (userId: string, eventId: string | undefined, content: RetryContent): RetryContent {
+  const s = credentialSeal;
+  if (s == null) throw new Error('cmc/retry: no credential seal is configured, the record is not written');
+  if (typeof eventId !== 'string' || eventId.length === 0) throw new Error('cmc/retry: a record without id cannot be sealed');
+  const context = recordContext(userId, eventId);
+  return sealStrings(content, (clear) => s.seal(context, clear)) as RetryContent;
+}
+
+/**
+ * The stored form of a terminal record's content: no credential left. A
+ * delivery keeps its host (terminalDelivery), and the user part of every URL
+ * anywhere else in the record (a trigger's capability URL) is removed.
+ */
+function terminalContent (c: RetryContent): RetryContent {
+  return withoutCredentialUrls({ ...c, delivery: terminalDelivery(c) }) as RetryContent;
+}
+
+/**
+ * The one write of a record the plugin makes after its creation: a pending
+ * record is stored sealed, a terminal one scrubbed. `event` is the record as
+ * read (its content opened); `content` the new content in clear.
+ */
+async function writeRecord (userId: string, event: RetryEvent, content: RetryContent, deps: RetryDeps): Promise<void> {
+  const stored = content.status === 'pending' ? sealedContent(userId, event.id, content) : terminalContent(content);
+  await deps.mall.events.update(userId, {
+    ...event,
+    ...serverModification(deps),
+    content: stored,
+  }, null, WRITE_OPTS);
+}
+
+/**
+ * The one read: a record with its content opened. A record without sealed
+ * value (written by an earlier release) comes back as it is. `unreadable`
+ * lists the paths whose value did not open (they read `null`).
+ */
+function openRecord (userId: string, event: RetryEvent): { record: RetryEvent; unreadable: string[] } {
+  if (!hasSealedString(event?.content)) return { record: event, unreadable: [] };
+  const s = credentialSeal;
+  const context = recordContext(userId, String(event.id));
+  const { value, unreadable } = openStrings(event.content, (stored) => {
+    if (s == null) throw new Error('no credential seal is configured');
+    return s.open(context, stored);
+  });
+  // The paths name client-chosen keys too: bounded before they reach a record or a log line.
+  const listed = unreadable.slice(0, MAX_UNREADABLE_PATHS).map((p) => p.slice(0, MAX_UNREADABLE_PATH_LENGTH));
+  return { record: { ...event, content: value as RetryContent }, unreadable: listed };
+}
 
 /**
  * Compute the next-attempt-after timestamp given attempts count.
@@ -269,12 +367,7 @@ async function enqueueRetry (params: {
     status: 'pending',
   };
 
-  const event = await deps.mall.events.create(userId, {
-    streamIds: [C.NS_INTERNAL_RETRIES],
-    type: C.ET_RETRY,
-    time: now / 1000,
-    content,
-  });
+  const event = await createRecord(userId, content, now, deps.mall);
   deps.logger?.debug?.('cmc/retry: enqueued', {
     userId,
     retryEventId: event?.id,
@@ -282,6 +375,28 @@ async function enqueueRetry (params: {
     nextAttemptAfter: content.nextAttemptAfter,
   });
   return event;
+}
+
+/**
+ * Create a record, its content sealed under an id minted first (the
+ * envelope context names it). Throws, writing nothing, when no seal is
+ * configured. Returns the record with its content in clear.
+ */
+async function createRecord (userId: string, content: RetryContent, now: number, mall: MallLike): Promise<EventLike> {
+  const { createId } = require('@paralleldrive/cuid2');
+  const id: string = createId();
+  const stored = sealedContent(userId, id, content);
+  const event = await mall.events.create(userId, {
+    id,
+    streamIds: [C.NS_INTERNAL_RETRIES],
+    type: C.ET_RETRY,
+    time: now / 1000,
+    content: stored,
+  });
+  // The envelopes name this id: a store that kept another one would make
+  // every record unreadable at its first read.
+  if (event?.id !== id) throw new Error('cmc/retry: the store did not keep the minted record id');
+  return { ...event, content };
 }
 
 let deliveryBackoffBaseMs = DELIVERY_BACKOFF_BASE_MS;
@@ -336,12 +451,7 @@ async function enqueueDelivery (params: {
     }),
     status: 'pending',
   };
-  const event = await deps.mall.events.create(userId, {
-    streamIds: [C.NS_INTERNAL_RETRIES],
-    type: C.ET_RETRY,
-    time: now / 1000,
-    content,
-  });
+  const event = await createRecord(userId, content, now, deps.mall);
   deps.logger?.info?.('cmc/retry: delivery queued', {
     userId,
     retryEventId: event?.id,
@@ -359,7 +469,9 @@ async function enqueueDelivery (params: {
  */
 function terminalDelivery (c: RetryContent): RetryContent['delivery'] {
   if (c.delivery == null) return c.delivery;
-  const delivery = { ...c.delivery, apiEndpoint: stripCredentials(c.delivery.apiEndpoint) };
+  // A value that did not open reads null (openRecord): kept null.
+  const endpoint = c.delivery.apiEndpoint;
+  const delivery = { ...c.delivery, apiEndpoint: typeof endpoint === 'string' ? stripCredentials(endpoint) : endpoint };
   if (c.originalType === C.ET_BACK_CHANNEL) {
     const body = c.delivery.body as { content?: Record<string, unknown> } | null | undefined;
     if (body?.content != null && typeof body.content === 'object') {
@@ -459,52 +571,35 @@ async function processDeliveryEvent (params: {
   const c = retryEvent.content;
   const v = await attemptDelivery({ delivery: c.delivery!, attempts: c.attempts ?? 1, now, deps, logContext: { retryEventId: retryEvent.id } });
   if (v.outcome === 'succeeded') {
-    await deps.mall.events.update(userId, {
-      ...retryEvent,
-      ...serverModification(deps),
-      content: { ...c, status: 'succeeded', delivery: terminalDelivery(c) },
-    }, null, WRITE_OPTS);
+    await writeRecord(userId, retryEvent, { ...c, status: 'succeeded' }, deps);
     deps.logger?.info?.('cmc/retry: delivery succeeded', { retryEventId: retryEvent.id, attempts: v.attempts });
     return { outcome: 'succeeded', retryEventId: retryEvent.id };
   }
   if (v.outcome === 'failed-permanent' && c.originalType === C.ET_REVOKE && isPeerAccessGone(v)) {
     // The peer revoked first: the relationship is down on both sides.
-    await deps.mall.events.update(userId, {
-      ...retryEvent,
-      ...serverModification(deps),
-      content: { ...c, status: 'succeeded', settledReason: 'peer-access-gone', lastFailureDetail: v.detail, delivery: terminalDelivery(c) },
-    }, null, WRITE_OPTS);
+    await writeRecord(userId, retryEvent, { ...c, status: 'succeeded', settledReason: 'peer-access-gone', lastFailureDetail: v.detail }, deps);
     deps.logger?.info?.('cmc/retry: revoke notice settled, peer access already gone', { retryEventId: retryEvent.id, status: v.status });
     return { outcome: 'succeeded', retryEventId: retryEvent.id };
   }
   if (v.outcome === 'failed-permanent') {
-    await deps.mall.events.update(userId, {
-      ...retryEvent,
-      ...serverModification(deps),
-      content: {
-        ...c,
-        status: 'failed-permanent',
-        attempts: v.attempts,
-        lastFailureReason: v.refused === true ? 'cmc-handler-destination-refused' : (c.lastFailureReason ?? 'cmc-revoke-delivery-failed'),
-        lastFailureDetail: v.detail,
-        delivery: terminalDelivery(c),
-      },
-    }, null, WRITE_OPTS);
+    await writeRecord(userId, retryEvent, {
+      ...c,
+      status: 'failed-permanent',
+      attempts: v.attempts,
+      lastFailureReason: v.refused === true ? 'cmc-handler-destination-refused' : (c.lastFailureReason ?? 'cmc-revoke-delivery-failed'),
+      lastFailureDetail: v.detail,
+    }, deps);
     deps.logger?.warn?.('cmc/retry: delivery failed-permanent (the counterparty was never told)', {
       retryEventId: retryEvent.id, originalType: c.originalType, attempts: v.attempts, reason: v.reason, status: v.status,
     });
     return { outcome: 'failed-permanent', retryEventId: retryEvent.id, attempts: v.attempts };
   }
-  await deps.mall.events.update(userId, {
-    ...retryEvent,
-    ...serverModification(deps),
-    content: {
-      ...c,
-      attempts: v.attempts,
-      lastFailureDetail: v.detail,
-      nextAttemptAfter: v.nextAttemptAfter,
-    },
-  }, null, WRITE_OPTS);
+  await writeRecord(userId, retryEvent, {
+    ...c,
+    attempts: v.attempts,
+    lastFailureDetail: v.detail,
+    nextAttemptAfter: v.nextAttemptAfter,
+  }, deps);
   deps.logger?.debug?.('cmc/retry: delivery rescheduled', { retryEventId: retryEvent.id, attempts: v.attempts });
   return { outcome: 'rescheduled', retryEventId: retryEvent.id, attempts: v.attempts };
 }
@@ -715,30 +810,49 @@ async function processRetryEvent (params: {
   retryEventId?: string;
   attempts?: number;
 }> {
-  const { userId, retryEvent, deps } = params;
-  const c = retryEvent?.content ?? {};
+  const { userId, deps } = params;
+  const stored = params.retryEvent;
+  const storedContent = stored?.content ?? {};
 
-  if (c.status !== 'pending') {
-    return { outcome: 'skipped-non-pending', retryEventId: retryEvent?.id };
+  if (storedContent.status !== 'pending') {
+    return { outcome: 'skipped-non-pending', retryEventId: stored?.id };
   }
   const now = (deps.now ?? Date.now)();
-  if (typeof c.nextAttemptAfter === 'number' && c.nextAttemptAfter > now) {
-    return { outcome: 'skipped-not-due', retryEventId: retryEvent?.id };
+  if (typeof storedContent.nextAttemptAfter === 'number' && storedContent.nextAttemptAfter > now) {
+    return { outcome: 'skipped-not-due', retryEventId: stored?.id };
+  }
+  // A process without a seal cannot tell a record that does not open from
+  // its own wiring fault: the record is left pending, never retired.
+  if (credentialSeal == null && hasSealedString(storedContent)) {
+    throw new Error('cmc/retry: no credential seal is configured, the sealed record is left pending');
+  }
+  // Its credentials opened; a record whose stored credential does not open
+  // is retired, never sent (its peer, or its capability, is unknown).
+  const opened = openRecord(userId, stored);
+  const retryEvent = opened.record;
+  const c = retryEvent.content;
+  if (opened.unreadable.length > 0) {
+    await writeRecord(userId, retryEvent, {
+      ...c,
+      status: 'failed-permanent',
+      lastFailureReason: CREDENTIAL_UNREADABLE_REASON,
+      lastFailureDetail: { unreadable: opened.unreadable, retiredAt: now / 1000 },
+    }, deps);
+    deps.logger?.warn?.('cmc/retry: a pending record whose stored credential does not open was retired, not sent (the key changed, or the record was moved)', {
+      retryEventId: retryEvent.id, originalType: c.originalType, kind: c.delivery != null ? 'delivery' : 'trigger', unreadable: opened.unreadable,
+    });
+    await releaseFailedAcceptGrant({ userId, retryEvent, deps });
+    return { outcome: 'failed-permanent', retryEventId: retryEvent.id, attempts: c.attempts ?? 1 };
   }
   // A record past its whole schedule is retired, never replayed.
   const staleAfter = c.delivery != null ? DELIVERY_STALE_AFTER_MS : STALE_AFTER_MS;
   if (typeof retryEvent.time === 'number' && now - retryEvent.time * 1000 > staleAfter) {
-    await deps.mall.events.update(userId, {
-      ...retryEvent,
-      ...serverModification(deps),
-      content: {
-        ...c,
-        status: 'failed-permanent',
-        lastFailureReason: STALE_REASON,
-        lastFailureDetail: { enqueuedAt: retryEvent.time, retiredAt: now / 1000 },
-        delivery: terminalDelivery(c),
-      },
-    }, null, WRITE_OPTS);
+    await writeRecord(userId, retryEvent, {
+      ...c,
+      status: 'failed-permanent',
+      lastFailureReason: STALE_REASON,
+      lastFailureDetail: { enqueuedAt: retryEvent.time, retiredAt: now / 1000 },
+    }, deps);
     deps.logger?.warn?.('cmc/retry: a pending record older than its schedule was retired, not replayed', {
       retryEventId: retryEvent.id, originalType: c.originalType, enqueuedAt: retryEvent.time, kind: c.delivery != null ? 'delivery' : 'trigger',
     });
@@ -749,16 +863,12 @@ async function processRetryEvent (params: {
     return await processDeliveryEvent({ userId, retryEvent, deps, now });
   }
   if (isSystemAuthoredAccept(c)) {
-    await deps.mall.events.update(userId, {
-      ...retryEvent,
-      ...serverModification(deps),
-      content: {
-        ...c,
-        status: 'failed-permanent',
-        lastFailureReason: SYSTEM_AUTHORED_REASON,
-        lastFailureDetail: { originalCreatedBy: c.originalCreatedBy ?? null, originalStreamIds: c.originalStreamIds ?? [] },
-      },
-    }, null, WRITE_OPTS);
+    await writeRecord(userId, retryEvent, {
+      ...c,
+      status: 'failed-permanent',
+      lastFailureReason: SYSTEM_AUTHORED_REASON,
+      lastFailureDetail: { originalCreatedBy: c.originalCreatedBy ?? null, originalStreamIds: c.originalStreamIds ?? [] },
+    }, deps);
     deps.logger?.warn?.('cmc/retry: a retried accept authored by the server was refused, not replayed', {
       retryEventId: retryEvent.id, originalEventId: c.originalEventId, originalCreatedBy: c.originalCreatedBy ?? null, originalStreamIds: c.originalStreamIds ?? [],
     });
@@ -792,11 +902,7 @@ async function processRetryEvent (params: {
 
   // Success path: dispatch returned status='completed' (handler ok).
   if (dispatched.status === 'completed' || dispatched.status === 'delivered') {
-    await deps.mall.events.update(userId, {
-      ...retryEvent,
-      ...serverModification(deps),
-      content: { ...c, status: 'succeeded' },
-    }, null, WRITE_OPTS);
+    await writeRecord(userId, retryEvent, { ...c, status: 'succeeded' }, deps);
     deps.logger?.debug?.('cmc/retry: succeeded', { retryEventId: retryEvent.id });
     return { outcome: 'succeeded', retryEventId: retryEvent.id };
   }
@@ -804,17 +910,13 @@ async function processRetryEvent (params: {
   // Failed again. Check if we should retry.
   const nextAttempts = (c.attempts ?? 1) + 1;
   if (nextAttempts > MAX_ATTEMPTS || !isRetryableReason(dispatched.reason ?? '', dispatched.detail)) {
-    await deps.mall.events.update(userId, {
-      ...retryEvent,
-      ...serverModification(deps),
-      content: {
-        ...c,
-        status: 'failed-permanent',
-        attempts: nextAttempts - 1,   // didn't actually take a new attempt
-        lastFailureReason: dispatched.reason ?? 'unknown',
-        lastFailureDetail: dispatched.detail ?? null,
-      },
-    }, null, WRITE_OPTS);
+    await writeRecord(userId, retryEvent, {
+      ...c,
+      status: 'failed-permanent',
+      attempts: nextAttempts - 1,   // didn't actually take a new attempt
+      lastFailureReason: dispatched.reason ?? 'unknown',
+      lastFailureDetail: dispatched.detail ?? null,
+    }, deps);
     deps.logger?.warn?.('cmc/retry: failed-permanent', {
       retryEventId: retryEvent.id,
       reason: dispatched.reason,
@@ -824,19 +926,15 @@ async function processRetryEvent (params: {
   }
 
   // Reschedule.
-  await deps.mall.events.update(userId, {
-    ...retryEvent,
-    ...serverModification(deps),
-    content: {
-      ...c,
-      attempts: nextAttempts,
-      lastFailureReason: dispatched.reason ?? 'unknown',
-      lastFailureDetail: dispatched.detail ?? null,
-      nextAttemptAfter: honourRetryAfter({
-        scheduled: nextAttemptAt({ attempts: nextAttempts, now }), now, retryAfterMs: retryAfterHintOf(dispatched.detail), capMs: RETRY_AFTER_MAX_MS,
-      }),
-    },
-  }, null, WRITE_OPTS);
+  await writeRecord(userId, retryEvent, {
+    ...c,
+    attempts: nextAttempts,
+    lastFailureReason: dispatched.reason ?? 'unknown',
+    lastFailureDetail: dispatched.detail ?? null,
+    nextAttemptAfter: honourRetryAfter({
+      scheduled: nextAttemptAt({ attempts: nextAttempts, now }), now, retryAfterMs: retryAfterHintOf(dispatched.detail), capMs: RETRY_AFTER_MAX_MS,
+    }),
+  }, deps);
   deps.logger?.debug?.('cmc/retry: rescheduled', {
     retryEventId: retryEvent.id,
     attempts: nextAttempts,
@@ -962,6 +1060,7 @@ async function runRetryLoop (params: {
   const pending: RetryEvent[] = [];
   const toPrune: RetryEvent[] = [];
   const toRetire: RetryEvent[] = [];
+  const toScrub: RetryEvent[] = [];
   const seen = new Set<string>();
   for (let page = 0; page < MAX_PAGES && pending.length < limit; page++) {
     let events: RetryEvent[];
@@ -1004,6 +1103,9 @@ async function runRetryLoop (params: {
       const retired = status === 'succeeded' ||
         (status === 'failed-permanent' && typeof ev?.time === 'number' && now - ev.time * 1000 > FAILED_RETENTION_MS);
       if (retired && ev?.id != null) toPrune.push(ev);
+      // A terminal record kept by an earlier release with its credential in
+      // clear (a trigger's capability URL): scrubbed once.
+      else if (ev?.id != null && hasClearCredential(ev.content)) toScrub.push(ev);
     }
     if (list.length < PAGE_SIZE) break;
   }
@@ -1012,20 +1114,23 @@ async function runRetryLoop (params: {
       try { await deps.mall.events.delete(userId, ev); } catch (_e) { /* pruned on a later pass */ }
     }
   }
+  for (const ev of toScrub) {
+    try {
+      await writeRecord(userId, ev, ev.content, deps);
+      deps.logger?.info?.('cmc/retry: a terminal record that still held a credential was scrubbed', { retryEventId: ev.id, status: ev.content?.status });
+    } catch (_e) { /* scrubbed on a later pass */ }
+  }
   // Retire foreign pending records once (so they are not re-scanned every pass),
   // without ever dispatching them.
   for (const ev of toRetire) {
     try {
-      await deps.mall.events.update(userId, {
-        ...ev,
-        ...serverModification(deps),
-        content: {
-          ...(ev.content ?? {}),
-          status: 'failed-permanent',
-          lastFailureReason: FOREIGN_RECORD_REASON,
-          lastFailureDetail: { createdBy: ev.createdBy ?? null, type: ev.type ?? null },
-        },
-      }, null, WRITE_OPTS);
+      const record = openRecord(userId, ev).record;
+      await writeRecord(userId, record, {
+        ...(record.content ?? {}),
+        status: 'failed-permanent',
+        lastFailureReason: FOREIGN_RECORD_REASON,
+        lastFailureDetail: { createdBy: ev.createdBy ?? null, type: ev.type ?? null },
+      }, deps);
       deps.logger?.warn?.('cmc/retry: a record the plugin did not write was retired, never dispatched', {
         retryEventId: ev.id, type: ev.type, createdBy: ev.createdBy ?? null,
       });
@@ -1177,6 +1282,7 @@ const NON_RETRYABLE_REASONS = new Set([
   STALE_REASON,
   SYSTEM_AUTHORED_REASON,
   FOREIGN_RECORD_REASON,
+  CREDENTIAL_UNREADABLE_REASON,
 ]);
 
 function isRetryableReason (reason: string, detail?: { peerReason?: string; reason?: string } | null): boolean {
@@ -1213,7 +1319,10 @@ export {
   NOTICE_CREDENTIAL_UNREADABLE_REASON,
   SYSTEM_AUTHORED_REASON,
   FOREIGN_RECORD_REASON,
+  CREDENTIAL_UNREADABLE_REASON,
   NON_RETRYABLE_REASONS,
+  configureCredentialSeal,
+  openRecord,
   nextAttemptAt,
   nextDeliveryAttemptAt,
   setDeliveryBackoffBaseMsForTests,
@@ -1226,7 +1335,7 @@ export {
   runRetryLoop,
   runDeletionOutboxPass,
 };
-export type { DeletionNotice, DeletionOutbox };
+export type { DeletionNotice, DeletionOutbox, CredentialSeal };
 // Re-export for type-completeness (isRetryableFailure is the outbound-level
 // classifier; tests may want to verify our two helpers stay aligned).
 export { isRetryableFailure };

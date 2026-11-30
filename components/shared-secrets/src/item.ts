@@ -160,9 +160,11 @@ export function isPending (content: ItemContent | null | undefined): boolean {
  * The public view of an item: status and metadata, never the secret or the hash.
  *
  * When `now` is given, a still-`pending` item whose time has run out is reported
- * as expired rather than pending — expiry is lazy (evaluated on read, not swept),
- * so without this a status read would call a dead secret live. The stored record
- * is not mutated; a GET stays side-effect-free.
+ * as expired rather than pending: expiry is decided on read (the background
+ * scrub only catches up later), so without this a status read would call a dead
+ * secret live. The stored record is not mutated; a GET stays side-effect-free.
+ * An item already discarded for expiry (by a retrieval or the scrub) reads the
+ * same way.
  */
 export function toPublicView (
   event: { id: string; time: number; duration?: number | null; content: ItemContent },
@@ -182,6 +184,7 @@ export function toPublicView (
     signatureType: c.signature?.type,
     expires
   };
-  if (effectiveStatus !== c.status) view.expired = true;
+  const discardedForExpiry = c.status === C.STATUS_DISCARDED && c.statusHistory?.at(-1)?.info === C.INFO_EXPIRED;
+  if (effectiveStatus !== c.status || discardedForExpiry) view.expired = true;
   return view;
 }

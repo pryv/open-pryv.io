@@ -19,6 +19,10 @@ const { treeUtils } = require('utils');
 const utils = require('utils');
 const { Readable, Transform } = require('stream');
 const SetFileReadTokenStream = require('../streams/SetFileReadTokenStream.ts').default;
+const { redactForRead: redactSharedSecret, contentQueryRefusal: sharedSecretsContentQueryRefusal } = require('shared-secrets') as {
+  redactForRead: <T>(event: T) => T;
+  contentQueryRefusal: (queries: unknown, conditions: unknown, errorsFactory: unknown) => Error | null;
+};
 const accountStreams = require('business/src/system-streams/index.ts');
 /** Root of the one-time shared-secret namespace — excluded from wildcard queries. */
 const SHARED_SECRETS_NS_ROOT = ':_shared-secrets:';
@@ -71,7 +75,7 @@ const AUDIT_STORE_ID = '_audit';
 
 const { validateAndNormalizeConditions } = require('storages/shared/contentQueryConditions.ts');
 
-export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, findEventsFromStore };
+export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateContentQueryParams, validateContentQueryStores, validateStreamsQueriesAndSetStore, transformArrayOfStringsToStreamsQuery, streamQueryCheckPermissionsAndReplaceStars, streamQueryAddForcedAndForbiddenStreams, streamQueryExpandStreams, streamQueryAddHiddenStreams, refuseSharedSecretContentConditions, findEventsFromStore };
 
 /**
  * Reject content/clientData conditions aimed at stores whose
@@ -513,6 +517,18 @@ function stripDoNotExpandMarker (streamIdWithDoNotExpandMarker: string) {
 /**
  * Add Hidden StreamsId (System) to local queries and eventually trashed streams if state !== 'all'
  */
+/**
+ * A read that can reach shared-secret items (its expanded streams include a
+ * namespace stream; `*` never does) may carry `content` conditions on the
+ * readable metadata only. The store evaluates conditions on the stored row,
+ * so a condition on the secret, the signature value or the key hash would
+ * answer "listed or not" for each guess. Refused (not filtered) so that the
+ * answer depends on the query alone. Runs after the expansion.
+ */
+function refuseSharedSecretContentConditions (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
+  const refusal = sharedSecretsContentQueryRefusal(params.arrayOfStreamQueriesWithStoreId, params.content, errors);
+  next(refusal ?? undefined);
+}
 async function streamQueryAddHiddenStreams (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
   // forbidden stream
   const forbiddenStreamIds = accountStreams.hiddenStreamIds;
@@ -617,6 +633,13 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         filesReadTokenSecret
       }));
     }
+    // A shared-secret item reads without its secret, signature value and key hash.
+    stream = utils.pipeThrough(stream, new Transform({
+      objectMode: true,
+      transform (event: unknown, _enc: unknown, cb: (e?: Error | null, v?: unknown) => void) {
+        cb(null, redactSharedSecret(event));
+      }
+    }));
     const counted = countingStream(stream);
     // Read to its end, failed, or destroyed with the response.
     if (onDone != null) finished(counted, () => onDone());
@@ -711,7 +734,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         if (origLimit != null) merged = merged.slice(0, origLimit);
         // Materialised set — count directly (always complete, no stream to abort).
         context.auditRecordCount = (typeof context.auditRecordCount === 'number' ? context.auditRecordCount : 0) + merged.length;
-        result.addToConcatArrayStream('events', Readable.from(merged));
+        result.addToConcatArrayStream('events', Readable.from(merged.map(redactSharedSecret)));
         delete paramsByStoreId[localStoreId];
       } else {
       // Only account store, no local store: skip/limit were removed from the
@@ -720,7 +743,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         if (accountSkip) selected = selected.slice(accountSkip);
         if (accountLimit != null) selected = selected.slice(0, accountLimit);
         context.auditRecordCount = (typeof context.auditRecordCount === 'number' ? context.auditRecordCount : 0) + selected.length;
-        result.addToConcatArrayStream('events', Readable.from(selected));
+        result.addToConcatArrayStream('events', Readable.from(selected.map(redactSharedSecret)));
       }
     }
   }

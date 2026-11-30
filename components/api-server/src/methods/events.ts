@@ -321,6 +321,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     eventsGetUtils.streamQueryAddForcedAndForbiddenStreams,
     eventsGetUtils.streamQueryExpandStreams,
     eventsGetUtils.streamQueryAddHiddenStreams,
+    eventsGetUtils.refuseSharedSecretContentConditions,
     eventsGetUtils.findEventsFromStore.bind(
       null,
       () => getAuth().filesReadTokenSecret
@@ -389,7 +390,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // Stored attachments always carry ids; the wire type keeps them optional.
     event.attachments = setFileReadToken(context.access, event.attachments as Array<{ id: string; readToken?: string }> | undefined);
     context.auditRecordCount = 1; // returned one record (breach-scope)
-    result.event = event;
+    // A shared-secret item reads without its secret, signature value and key hash.
+    result.event = sharedSecrets.redactForRead(event);
     return next();
   }
   async function includeHistoryIfRequested (context: MethodContext, params: EventsGetOneParams, result: EventsGetOneResult, next: MethodNext) {
@@ -407,7 +409,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         } else if (Array.isArray(e.streamIds) && await canReadEvent(context.access, e)) {
           // Each version is checked like the head: an event moved out of a
           // stream the access cannot read keeps its earlier versions there.
-          result.history!.push(e);
+          result.history!.push(sharedSecrets.redactForRead(e));
         }
       }
       // Breach-scope: includeHistory discloses N prior versions alongside the
@@ -620,6 +622,17 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     errors,
     logger: getLogger('cmc:capability-post-create'),
   });
+  // The retry queue keeps a pending record's credentials (a peer endpoint, a
+  // capability URL) sealed under the core's token protection; set once per
+  // process, before anything can be queued (the dispatch, the revoke and
+  // delete hooks, the loop).
+  {
+    const tokenProtection = require('business/src/accesses/tokenProtection.ts').resolveTokenProtection(config);
+    cmc.configureRetryCredentialSeal({
+      seal: (context: string, value: string) => tokenProtection.sealSecret(context, value),
+      open: (context: string, stored: string) => tokenProtection.openSecret(context, stored),
+    });
+  }
   const cmcDispatchMiddleware = cmc.createDispatchMiddleware({
     mall: backgroundMallForCmc,
     fetch: peerFetch,
@@ -1241,7 +1254,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // Scoped notifications (additive — the coarse signal above is untouched):
     // emit a structured payload carrying the changed event's matchable fields so
     // a notification engine can evaluate standing scopes without re-querying.
-    const scopedSource = (notifiedEvent ?? result.eventDeletion) as {
+    // A shared-secret item travels as any read returns it: on a delete,
+    // `context.event` is the stored pending row (secret, passphrase, key hash).
+    const scopedSource = sharedSecrets.redactForRead(notifiedEvent ?? result.eventDeletion) as {
       id?: string; streamIds?: string[]; type?: string; content?: unknown; clientData?: unknown;
     } | null | undefined;
     if (scopedSource != null) {
@@ -1402,8 +1417,20 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         deleteWithData(context, params, result, next);
       }
     },
+    redactSharedSecretResult,
     notify
   );
+
+  /**
+   * A shared-secret item is returned like any read of one: no secret, no
+   * signature value, no key hash, no integrity. On a discard the content is
+   * already scrubbed of the first two; the step also covers the lost race,
+   * where the result is the item re-read from the store.
+   */
+  function redactSharedSecretResult (context: MethodContext, params: EventsDeleteParams, result: EventsDeleteResult, next: MethodNext) {
+    if (result?.event != null) result.event = sharedSecrets.redactForRead(result.event);
+    next();
+  }
 
   /**
    * Block deletion of account events (system stream events).

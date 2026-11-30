@@ -102,6 +102,8 @@ export const { createAccessesDeletePostHook } = accessesDeleteHook;
 export const { guardAccountWrites, isAccountGoneError } = accountWriteGuard;
 export const { RetryScheduler } = retryScheduler;
 export const { startRetryLoopIfEnabled } = bootRetryLoop;
+// The seal of the retry queue's stored credentials, set by the host at start.
+export const { configureCredentialSeal: configureRetryCredentialSeal } = retryQueue;
 export const { createMallAccessesAdapter } = mallAccessesAdapter;
 
 export const { createCapabilityMintHook, createCapabilityPostCreateHook } = capabilityMintHook;
