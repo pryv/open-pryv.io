@@ -276,13 +276,32 @@ export type Submission = {
   digest: string;
   /** Whether the draft read gives the digest submitted (else it changed since: refused at approval). */
   matches: boolean;
-  /** Whether the draft event was modified after the submission (refused at approval). */
+  /** Whether the draft event is no longer the version submitted (refused at approval). */
   changedSinceSubmit: boolean;
   /** Whether the row already holds the submitted content (applied at submit: an app without a standing review). */
   applied: boolean;
   /** The reviewed fields the submission changes on the live row. */
   fields: string[];
+  /** The audiences of the draft the platform no longer offers to developers' clients (refused at approval). */
+  audiencesOutsideBound: string[];
 };
+
+/** What a review of a submission checks besides the registration rules. */
+export type SubmissionChecks = {
+  /** The audiences of a list the platform does not offer to developers' clients (`audiencesOutsideBound`). */
+  outsideAudiences?: (audiences: unknown) => string[];
+};
+
+/**
+ * Whether the draft read is no longer the version submitted: its `modified`
+ * differs from the one recorded at submit (`pending.eventModified`); a
+ * submission recorded without it compares the event's `modified` (seconds)
+ * with `submittedAt` (milliseconds).
+ */
+function draftChangedSince (pending: ClientPending, draft: DraftEvent): boolean {
+  if (typeof pending.eventModified === 'number') return draft.modified !== pending.eventModified;
+  return typeof draft.modified === 'number' && Number.isFinite(draft.modified) && draft.modified * 1000 > pending.submittedAt;
+}
 
 /** The reviewed fields (the current review version's) that differ between two rows. */
 export function changedReviewedFields (before: OAuthClient, after: OAuthClient): string[] {
@@ -302,9 +321,11 @@ function noSubmission (row: OAuthClient): ClientReviewError {
  * null when absent). Refused (`submission-gone`) when the event is no longer
  * a draft of the app's own stream (deleted, trashed, moved, retyped), and
  * (`invalid-submission`) when its content no longer passes the registration
- * rules. The digest is computed on the live row, as `submit` computed it.
+ * rules (a row the rules refuse for another reason: `invalid-row`). The
+ * digest is computed on the live row, as `submit` computed it. The audiences
+ * the platform no longer offers (`checks.outsideAudiences`) are reported.
  */
-export function readSubmission (row: OAuthClient, draft: DraftEvent | null, now: number = Date.now()): Submission {
+export function readSubmission (row: OAuthClient, draft: DraftEvent | null, now: number = Date.now(), checks: SubmissionChecks = {}): Submission {
   const pending = row.pending;
   if (row.origin !== 'developer' || pending == null) throw noSubmission(row);
   const clientId = row.clientId;
@@ -317,7 +338,8 @@ export function readSubmission (row: OAuthClient, draft: DraftEvent | null, now:
   try {
     candidate = draftCandidate(row, draft.content, now);
   } catch (err) {
-    if (!(err instanceof DeveloperError)) throw err;
+    // The stored row itself refused (written before a newer rule), as the acts answer it.
+    if (!(err instanceof DeveloperError)) throw new ClientReviewError('invalid-row', (err as Error)?.message ?? String(err), { clientId });
     throw new ClientReviewError('invalid-submission', 'its submitted draft is refused by the registration rules (' + err.message + ')',
       { clientId, problems: err.data.problems ?? [err.message] });
   }
@@ -326,9 +348,10 @@ export function readSubmission (row: OAuthClient, draft: DraftEvent | null, now:
     candidate: candidate.row,
     digest: candidate.digest,
     matches: candidate.digest === pending.digest,
-    changedSinceSubmit: typeof draft.modified === 'number' && Number.isFinite(draft.modified) && draft.modified * 1000 > pending.submittedAt,
+    changedSinceSubmit: draftChangedSince(pending, draft),
     applied: validationDigest(row) === pending.digest,
     fields: changedReviewedFields(row, candidate.row),
+    audiencesOutsideBound: checks.outsideAudiences?.(candidate.row.allowedAudiences) ?? [],
   };
 }
 
@@ -336,15 +359,17 @@ export function readSubmission (row: OAuthClient, draft: DraftEvent | null, now:
  * Approve the submission of a developer's client (on the owner's home core):
  * `digest` is the one the reviewer was shown, which must be the submitted one
  * (`pending.digest`: a newer submission is refused as stale), and the draft
- * read must still give it, unmodified since the submission
- * (`submission-changed`). The row then takes the draft's content (through
+ * read must still give it, the event version submitted
+ * (`submission-changed`), and its audiences must still be offered by the
+ * platform (`checks.outsideAudiences`, else `invalid-submission`). The row
+ * then takes the draft's content (through
  * the registration rules, never the secret, owner, origin, kind nor regions),
  * held changes are approved as `approveClient` does, the app review is
  * recorded on the content approved, and `pending` cleared. Entries `approve`
  * (held changes) and `validate` (with the reviewed fields changed).
  */
 export async function approveSubmission (platform: PlatformDB, clientId: string,
-  opts: ReviewOptions & { digest: string | null | undefined; draft: DraftEvent | null }): Promise<ReviewOutcome> {
+  opts: ReviewOptions & SubmissionChecks & { digest: string | null | undefined; draft: DraftEvent | null }): Promise<ReviewOutcome> {
   return reviewRow(platform, clientId, opts, (row, now) => {
     if (row.origin !== 'developer' || row.pending == null) throw noSubmission(row);
     if (typeof opts.digest !== 'string' || opts.digest.length === 0) {
@@ -353,10 +378,14 @@ export async function approveSubmission (platform: PlatformDB, clientId: string,
     if (opts.digest !== row.pending.digest) {
       throw new ClientReviewError('stale-digest', 'the submission changed since the digest given (submitted again, or withdrawn)', { clientId });
     }
-    const submission = readSubmission(row, opts.draft, now);
+    const submission = readSubmission(row, opts.draft, now, opts);
     if (!submission.matches || submission.changedSinceSubmit) {
       throw new ClientReviewError('submission-changed', 'its submitted draft was changed after the submission: the developer submits again (or reject it)',
         { clientId, eventId: row.pending.eventId });
+    }
+    if (submission.audiencesOutsideBound.length > 0) {
+      throw new ClientReviewError('invalid-submission', 'its submitted draft lists audiences the platform no longer offers to developers\' clients (' +
+        submission.audiencesOutsideBound.join(', ') + '): reject it', { clientId, audiences: submission.audiencesOutsideBound });
     }
     let next: OAuthClient = { ...submission.candidate };
     delete next.pending;

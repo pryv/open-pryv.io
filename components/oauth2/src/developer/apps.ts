@@ -487,7 +487,8 @@ export async function submitApp (deps: DeveloperDeps, actor: DeveloperActor, par
     const stored = parseRow(raw);
     if (!owned(stored, actor.userId)) throw unknownClient(live.clientId);
     const { row: candidate, digest: candidateDigest } = draftCandidate(stored, event.content, now);
-    const pending = (digest: string): ClientPending => ({ digest, submittedAt: now, by, eventId });
+    // The event version submitted: an approval applies this one only (compared by equality).
+    const pending = (digest: string): ClientPending => ({ digest, submittedAt: now, by, eventId, eventModified: event.modified as number });
     let next: OAuthClient;
     if (reviewStands(stored)) {
       if (!requestReview) {

@@ -141,6 +141,8 @@ describe('[ODEV] developer space', function () {
       checkedClientRow({ ...base, pending, testers: ['tess-one'] }, 1);
       assert.throws(() => checkedClientRow({ ...base, origin: 'operator', owner: undefined, pending }, 1), /pending: only/);
       assert.throws(() => checkedClientRow({ ...base, pending: { ...pending, extra: 1 } }, 1), /pending must be/);
+      checkedClientRow({ ...base, pending: { ...pending, eventModified: 1.5 } }, 1);
+      assert.throws(() => checkedClientRow({ ...base, pending: { ...pending, eventModified: 'x' } }, 1), /pending must be/);
       assert.throws(() => checkedClientRow({ ...base, testers: ['a', 'a'] }, 1), /twice/);
       assert.throws(() => checkedClientRow({ ...base, testers: Array.from({ length: 51 }, (_, i) => 'u' + i) }, 1), /at most 50/);
       assert.throws(() => checkedClientRow({ ...base, origin: 'operator', owner: undefined, testers: ['a'] }, 1), /testers: only/);
@@ -432,6 +434,7 @@ describe('[ODEV] developer space', function () {
       assert.equal(row.status, 'active', 'no review hold');
       // A delegate is named by its relationship id, never by a username (the row is replicated).
       assert.deepEqual([row.pending.digest, row.pending.eventId, row.pending.by], [cv.validationDigest(row), 'd1', 'delegate:rel-carer-1']);
+      assert.equal(row.pending.eventModified, 1, 'the event version submitted (its `modified`)');
       assert.ok(!JSON.stringify(row).includes('carer@') && !JSON.stringify(row).includes('"carer"'), 'no delegate username on the row');
       assert.equal(apps.actorTag({ ...DELEGATE, delegate: { username: 'carer' } }), 'delegate', 'a marker without its id names no one');
       draft('d2', id, { ...REG, name: 'Quiet change' });

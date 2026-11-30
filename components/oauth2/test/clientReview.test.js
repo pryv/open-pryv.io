@@ -285,15 +285,44 @@ describe('[OCRV] OAuth2 review acts and publisher decisions', () => {
     const draftOf = (content, extra = {}) => ({ id: 'ev-1', type: apps.DRAFT_EVENT_TYPE, streamIds: [apps.appStreamId('dev-app')], content, modified: 900, ...extra });
 
     /** A developer's client (App Validated when `validated`) waiting with the submission of `content`, as `oauthApps.submit` leaves it. */
-    async function submitted (platform, content, { validated = true, applied = false } = {}) {
+    async function submitted (platform, content, { validated = true, applied = false, eventModified } = {}) {
       await setClient(platform, developerClient({ name: 'Review app', redirectUris: [REDIRECT] }));
       let row = await getClient(platform, 'dev-app');
       if (validated) row = (await review.approveClient(platform, 'dev-app', { digest: cv.validationDigest(row), by: 'rev0' })).client;
       const candidate = apps.draftCandidate(row, content, SUBMITTED_AT);
       const base = applied ? { ...candidate.row } : row;
-      await setClient(platform, { ...base, pending: { digest: candidate.digest, submittedAt: SUBMITTED_AT, by: 'delegate:rel-1', eventId: 'ev-1' } });
+      const pending = { digest: candidate.digest, submittedAt: SUBMITTED_AT, by: 'delegate:rel-1', eventId: 'ev-1', ...(eventModified != null ? { eventModified } : {}) };
+      await setClient(platform, { ...base, pending });
       return { row: await getClient(platform, 'dev-app'), digest: candidate.digest };
     }
+
+    it('[OCRV14] the event version submitted is the one approved (its `modified`, by equality, whatever the clocks); a draft listing an audience no longer offered is reported, its approval refused', async () => {
+      const platform = fakePlatform();
+      const content = { ...REG, redirectUris: [REDIRECT, 'https://app.example.com/cb3'] };
+      const { row, digest } = await submitted(platform, content, { eventModified: 900 });
+      // Modified again, still before `submittedAt` on the clock: not the version submitted.
+      const edited = draftOf(content, { modified: 901 });
+      assert.ok(edited.modified * 1000 < SUBMITTED_AT, 'the edit lies before submittedAt');
+      assert.equal(review.readSubmission(row, edited).changedSinceSubmit, true);
+      await assert.rejects(review.approveSubmission(platform, 'dev-app', { digest, draft: edited, by: 'rev1' }), (e) => e.code === 'submission-changed');
+      assert.deepEqual(await getClient(platform, 'dev-app'), row, 'nothing written');
+      // A submission recorded before the event version was: the clock comparison stands.
+      const legacy = { ...row, pending: { ...row.pending } };
+      delete legacy.pending.eventModified;
+      assert.equal(review.readSubmission(legacy, edited).changedSinceSubmit, false);
+      assert.equal(review.readSubmission(legacy, draftOf(content, { modified: SUBMITTED_AT / 1000 + 1 })).changedSinceSubmit, true);
+
+      // The audience bound, judged again at the review.
+      const outsideAudiences = (list) => (list ?? []).filter((a) => a === AUD);
+      const s = review.readSubmission(row, draftOf(content), Date.now(), { outsideAudiences });
+      assert.deepEqual([s.matches, s.changedSinceSubmit, s.audiencesOutsideBound], [true, false, [AUD]]);
+      assert.deepEqual(review.readSubmission(row, draftOf(content)).audiencesOutsideBound, [], 'nothing checked without a bound');
+      await assert.rejects(review.approveSubmission(platform, 'dev-app', { digest, draft: draftOf(content), by: 'rev1', outsideAudiences }),
+        (e) => e.code === 'invalid-submission' && e.data.audiences?.[0] === AUD);
+      assert.deepEqual(await getClient(platform, 'dev-app'), row, 'nothing written');
+      const ok = await review.approveSubmission(platform, 'dev-app', { digest, draft: draftOf(content), by: 'rev1', outsideAudiences: () => [] });
+      assert.deepEqual([ok.client.pending, ok.client.redirectUris], [undefined, [REDIRECT, 'https://app.example.com/cb3']]);
+    });
 
     it('[OCRV9] approve a submission: the draft read gives the digest submitted, the row takes its content with a new review, pending cleared; stale, changed, gone or refused drafts write nothing', async () => {
       const platform = fakePlatform();

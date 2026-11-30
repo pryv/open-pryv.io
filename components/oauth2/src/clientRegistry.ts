@@ -228,11 +228,12 @@ function validateOriginAndOwner (client: OAuthClient): void {
   if (client.pending != null) {
     if (origin !== 'developer') throw new Error('pending: only on a developer\'s client (origin developer)');
     const p = client.pending as unknown;
-    if (!isPlainRecord(p) || Object.keys(p).some((k) => !['digest', 'submittedAt', 'by', 'eventId'].includes(k)) ||
+    if (!isPlainRecord(p) || Object.keys(p).some((k) => !['digest', 'submittedAt', 'by', 'eventId', 'eventModified'].includes(k)) ||
         typeof p.digest !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(p.digest) || !Number.isFinite(p.submittedAt) ||
         typeof p.by !== 'string' || p.by.length === 0 || p.by.length > 128 ||
-        typeof p.eventId !== 'string' || p.eventId.length === 0 || p.eventId.length > 128) {
-      throw new Error('pending must be { digest, submittedAt, by, eventId }');
+        typeof p.eventId !== 'string' || p.eventId.length === 0 || p.eventId.length > 128 ||
+        (p.eventModified !== undefined && !Number.isFinite(p.eventModified))) {
+      throw new Error('pending must be { digest, submittedAt, by, eventId, eventModified? }');
     }
   }
   if (client.testers != null) {

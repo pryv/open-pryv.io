@@ -279,6 +279,13 @@ export interface ClientPending {
   submittedAt: number;
   by: string;
   eventId: string;
+  /**
+   * The `modified` time of the draft event as submitted (seconds, the
+   * event's own value): the version an approval applies is this one, compared
+   * by equality (absent on a row written before it was recorded: the event's
+   * `modified` is then compared with `submittedAt`).
+   */
+  eventModified?: number;
 }
 
 /** The cache state of a metadata-document client row. */

@@ -460,6 +460,15 @@ export async function listPublishers (platform: PlatformDB): Promise<Array<{ use
   return out.sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
 }
 
+/** The account ids of the stored publisher rows that cannot be read (left out by `listPublishers`). */
+export async function listUnreadablePublishers (platform: PlatformDB): Promise<string[]> {
+  const out: string[] = [];
+  for (const { key, value } of await platform.listPlatformKvEntries(PREFIX_PUBLISHER)) {
+    if (value != null && parsePublisher(value) == null) out.push(key.slice(PREFIX_PUBLISHER.length));
+  }
+  return out.sort();
+}
+
 /** The publisher statuses under which the account itself writes its row (and the name it asks for). */
 const ACCOUNT_WRITTEN_STATUSES: readonly string[] = ['none', 'pending'];
 
