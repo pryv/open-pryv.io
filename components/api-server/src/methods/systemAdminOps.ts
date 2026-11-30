@@ -437,9 +437,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }
       const problem = dnsRecordProblem(subdomain, records);
       if (problem != null) return errors.invalidParametersFormat(problem);
-      if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       const name = subdomain as string;
+      // Refused whatever the session: no second factor asked for an act that cannot be done.
       if (isAcmeChallenge(name)) return acmeChallengeRefusal(name);
+      if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       const p = await platform();
       if (await p.getDnsRecord(name) == null) {
         // A new record under a name the platform answers itself (a core id, a
@@ -470,8 +471,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const subdomain = params.subdomain;
       if (typeof subdomain !== 'string' || subdomain === '' || subdomain.length > 253) return errors.unknownResource('DNS record');
       setAuditDetails(context, { target: { subdomain } });
-      if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       if (isAcmeChallenge(subdomain)) return acmeChallengeRefusal(subdomain);
+      if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       if (await removeDnsRecord(await platform(), subdomain) === 'unknown') return errors.unknownResource('DNS record', subdomain);
       result.subdomain = subdomain;
       result.deleted = true;

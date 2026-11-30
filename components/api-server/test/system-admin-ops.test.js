@@ -460,6 +460,14 @@ describe('[SYOP] administration operations routes: invitations, observability, D
       assert.equal(res.body.error.id, 'dns-name-reserved');
       assert.equal(await platform.getDnsRecord(subdomain), null, subdomain);
     }
+    // An ACME name is refused before the second factor is asked for: the act can never be done here.
+    const old = await stale();
+    for (const req of [coreRequest.post(DNS).set('authorization', old).send({ subdomain: '_acme-challenge.syop-t', records: { txt: 'syop-value' } }),
+      coreRequest.delete(DNS + '/_acme-challenge.syop-t').set('authorization', old)]) {
+      const res = await req;
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'dns-name-reserved');
+    }
     // The admin-key route is unchanged: an ACME record written there is not removed here either.
     try {
       assert.equal((await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: '_acme-challenge.syop-t', records: { txt: 'syop-value' } })).status, 200);

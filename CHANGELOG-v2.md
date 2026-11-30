@@ -58,7 +58,8 @@
     `DELETE /system/admin/dns/records/:subdomain` (`dns:write`, scope `platform`, recent second factor). A new
     record under a name the platform answers itself (a core id, `reg` / `access` / `mfa` / `lsc`, a hosted-site
     name, a static entry, the OAuth issuer label) is refused, and so is any ACME challenge record
-    (`_acme-challenge[.<name>]`), written or deleted (409 `dns-name-reserved`). Use `bin/dns-records.js` or
+    (`_acme-challenge[.<name>]`), written or deleted (409 `dns-name-reserved`, before any second factor is asked
+    for). Use `bin/dns-records.js` or
     `/reg/records` for those. `/reg/records` stays admin-key only and unchanged.
 - `invitations:write` is now a platform-only write: a grant scoped to a region, zone, hosting or core, and a local
   grant, no longer give it.
