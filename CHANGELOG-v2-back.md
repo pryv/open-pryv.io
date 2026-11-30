@@ -35,6 +35,36 @@
 - Tests: `oauth2/test/developerApps.test.js` `[ODEV]`, `api-server/test/oauth-apps.test.js` `[OAPP]` (route table
   equals the audited id list), `api-server/test/oauth-apps-teams.test.js` `[OAPT]`. The seam test of the empty
   per-area lists is gone: both areas are filled.
+- `developer/apps.ts` `actorTag`: `delegate:<relId>`; `DeveloperActor.delegate.relId` from the marker. `submitApp`
+  records `pending.eventModified`; `checkedClientRow` accepts it (optional, a finite number).
+- `oauthApps.recordAgreement` creates the developer space stream only under an existing `:_cmc:apps`
+  (`ensureDeveloperStream`); without it the agreement event is not written, logged.
+
+### OAuth review of developers' submissions
+
+- `oauth2/src/clientReview.ts`: `readSubmission` (checks `SubmissionChecks.outsideAudiences`, reports
+  `audiencesOutsideBound`; a row the rules refuse maps to `invalid-row`), `approveSubmission` (equality on
+  `pending.eventModified`, the clock comparison kept for a `pending` without it; refuses audiences outside the
+  bound), `rejectSubmission`, `changedReviewedFields`; error codes `no-submission`, `submission-gone`,
+  `submission-changed`, `invalid-submission`; `holdsChanges` any kind in `review`; `inReviewQueue` counts `pending`;
+  `approveClient` clears a matching `pending`; trail entries may carry `fields`.
+- `clientValidation.decidePublisher`: `replaceUnreadable`, error code `unreadable`, trail `from: unreadable`;
+  `listUnreadablePublishers`.
+- `api-server/src/methods/systemAdminOauth.ts`: the records (platform trail, owner's trail) are set before the
+  notice; the publisher notice is gated on the account having entered the developer space; the submission acts
+  take the audit `submission` from the row read under the compare-and-set; a storage error reading the draft or the
+  account goes through as 500 (no longer read as "absent" / "not on this core").
+- `api-server/src/methods/helpers/oauthReviewNotice.ts` (notice event + mail; `ensureDeveloperStream` reads the
+  stream and its parent before creating, never taking a sibling of the same name for it; the mail waited for
+  `NOTICE_MAIL_WAIT_MS`, 3 s; `decisionFlags`: one substitution per act and publisher status, since the template
+  rules allow only `if` on a local); mail kind `oauthReviewDecision`; template `oauth-review-decision` worded per act
+  and publisher status in each language.
+- `config/test-config.yml`: `sendOauthReviewDecision: false`.
+- Test helper `core-process.js`: `OAUTH_CLIENT_REGISTRATION_JSON`; registers `systemAdminOauth` and `oauthApps` (the
+  production boot registers both in `server.ts` `registerApiMethods`).
+- Tests: `[OCRV9]` to `[OCRV14]`, `[ADRV1]` to `[ADRV9]` (`system-admin-oauth-submissions.test.js`), `[OAPT2]`
+  (a member's edit after a submit, decision notices told apart), `[2C80]`, `[2C81]`, `[2C82]` (administrator
+  sessions on the core that does not hold the account).
 
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
