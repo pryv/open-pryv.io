@@ -572,5 +572,23 @@ describe('[ODEV] developer space', function () {
       assert.equal(report.testersCleared, 1);
       assert.equal(await removeTesterEverywhere(platform, 'nobody'), 0);
     });
+
+    it('[ODEVA22] the publisher answer lists the audiences an application may name, as written; an empty, absent or invalid list answers none', async () => {
+      const PER_USER = 'https://{username}.pryv.test/';
+      const withAudiences = (audiences) => ({ platform, config: config({ 'oauth:clientRegistration': { mode: 'delegated', whoMayRegister: 'anyAccount', audiences } }) });
+      assert.deepEqual((await pub.getPublisherOf(withAudiences([AUD, PER_USER]), OWNER)).audiences, [AUD, PER_USER]);
+      assert.deepEqual((await pub.requestPublisher(withAudiences([AUD, PER_USER]), OWNER, {})).audiences, [AUD, PER_USER]);
+      assert.deepEqual((await pub.getPublisherOf(withAudiences([]), OWNER)).audiences, []);
+      assert.deepEqual((await pub.getPublisherOf(withAudiences(undefined), OWNER)).audiences, []);
+      assert.deepEqual((await pub.getPublisherOf(withAudiences([AUD, 'http://r.example.com']), OWNER)).audiences, [], 'an invalid list offers none');
+      // What it lists is what a registration may name: an entry passes, anything else is refused.
+      const listed = withAudiences((await pub.getPublisherOf(withAudiences([PER_USER]), OWNER)).audiences);
+      assert.equal((await apps.createApp(listed, OWNER, { ...REG, allowedAudiences: [PER_USER] })).app.status, 'active');
+      await assert.rejects(apps.createApp(listed, OWNER, REG), (e) => e.code === 'invalid-registration');
+      // The answer is a copy: changing it changes nothing of the settings.
+      const answered = await pub.getPublisherOf(deps, OWNER);
+      answered.audiences.push('https://other.example.com/');
+      assert.deepEqual((await pub.getPublisherOf(deps, OWNER)).audiences, [AUD]);
+    });
   });
 });

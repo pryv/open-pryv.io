@@ -16,6 +16,8 @@
   - `oauthApps.setTesters` (`PUT .../testers { testers: [username] }`)
   - `oauthPublisher.get` (`GET /<username>/oauth-publisher`), `oauthPublisher.request`
     (`POST .../request { displayName?, termsVersion? }`)
+- `oauthPublisher.get` and `oauthPublisher.request` answer `audiences`: the entries of
+  `oauth.clientRegistration.audiences` an application may list, as configured (`[]` when empty or invalid).
 - A client is a registry client of origin `developer`; its secret is answered once and only its hash is stored.
   Redirect URIs must be web addresses: https, or plain http on a loopback host, no fragment, no user information,
   no duplicate, at most 2048 characters (`javascript:`, `data:`, `file:` and private-use schemes are refused).

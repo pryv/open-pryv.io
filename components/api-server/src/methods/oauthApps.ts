@@ -19,7 +19,7 @@
  *   oauthApps.delete         the application, its tokens void everywhere
  *   oauthApps.rotateSecret   a new secret, answered once
  *   oauthApps.setTesters     the testers (usernames), replace-all
- *   oauthPublisher.get       the account's publisher row, the terms and policy in force
+ *   oauthPublisher.get       the account's publisher row, the terms, policy, limits and audiences in force
  *   oauthPublisher.request   ask for a publisher validation, accept the current terms
  *
  * The account's personal token or a delegate's token only (an app or shared
@@ -249,6 +249,7 @@ export default async function (api: Api): Promise<void> {
     result.terms = out.terms;
     result.policy = out.policy;
     result.limits = out.limits;
+    result.audiences = out.audiences;
   });
 
   // The account's applications go with it (see oauth2/src/developer/lifecycle.ts).

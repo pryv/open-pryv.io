@@ -137,6 +137,9 @@ describe('[OAPT] developer API with a group account and its team', function () {
 
   it('[OAPT1] the delegate creates and submits; a member drafts with the events API and is refused the developer API; the membership ended, the member reads nothing', async () => {
     const pat = await delegateToken();
+    // The delegate reads the audiences it may list.
+    const pubGet = await coreRequest.get(group.base + '/oauth-publisher').set('Authorization', pat);
+    assert.deepStrictEqual([pubGet.status, pubGet.body.audiences], [200, [AUD]], JSON.stringify(pubGet.body));
     const res = await coreRequest.post(group.base + '/oauth-apps').set('Authorization', pat).send(REG);
     assert.strictEqual(res.status, 201, JSON.stringify(res.body));
     const cid = res.body.app.clientId;

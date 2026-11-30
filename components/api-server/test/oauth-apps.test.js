@@ -348,4 +348,30 @@ describe('[OAPP] developer API', function () {
     assert.equal(await cv.readPublisher(platformDB, ownerId), null);
     assert.deepEqual(await platformDB.listPlatformKvKeys('oauth-dev-app/' + ownerId + '/'), []);
   });
+
+  it('[OAPP8] the publisher answer lists the audiences an application may name, as configured; empty or invalid: none', async () => {
+    const PER_USER = 'https://{username}.resource.test/';
+    const who = await newUser();
+    async function audiences (path, verb = 'get') {
+      const r = await coreRequest[verb](who.base + path).set('Authorization', who.token).send({});
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      return r.body.audiences;
+    }
+    try {
+      setMode({ mode: 'delegated', whoMayRegister: 'anyAccount', audiences: [AUD, PER_USER] });
+      assert.deepEqual(await audiences('/oauth-publisher'), [AUD, PER_USER]);
+      assert.deepEqual(await audiences('/oauth-publisher/request', 'post'), [AUD, PER_USER]);
+      // An entry of the list is accepted as written; another audience is refused.
+      const ok = await create(who, { ...REG, allowedAudiences: [PER_USER] });
+      assert.equal(ok.status, 201, JSON.stringify(ok.body));
+      const other = await create(who, { ...REG, allowedAudiences: ['https://elsewhere.test/'] });
+      assert.deepEqual([other.status, other.body.error?.id], [400, 'invalid-registration'], JSON.stringify(other.body));
+      setMode({ mode: 'delegated', whoMayRegister: 'anyAccount', audiences: [] });
+      assert.deepEqual(await audiences('/oauth-publisher'), []);
+      setMode({ mode: 'delegated', whoMayRegister: 'anyAccount', audiences: [AUD, 'http://plain.resource.test/'] });
+      assert.deepEqual(await audiences('/oauth-publisher'), [], 'an invalid list offers none');
+    } finally {
+      setMode({ mode: 'delegated', whoMayRegister: 'anyAccount' });
+    }
+  });
 });

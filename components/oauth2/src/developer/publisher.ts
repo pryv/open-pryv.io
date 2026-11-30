@@ -20,6 +20,10 @@
  * nothing; at most MAX_PUBLISHER_REQUESTS_PER_DAY a day change the row
  * (`too-many-requests`). The acceptance of the terms is recorded when a
  * version not accepted yet is accepted (`agreement`, else null).
+ *
+ * Both answer, besides the row, the settings a developer works with: the
+ * terms, the policy, the limits and the audiences an application may list
+ * (platform-wide, non-secret; read at each call).
  */
 
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
@@ -28,7 +32,7 @@ import type { PublisherRecord, PublisherStatus, PublisherLogEntry, PublisherAgre
 import { localizedTextProblem } from '../clientRegistry.ts';
 import { updatePlatformKv } from 'business/src/admin/store.ts';
 import type { AdminStore } from 'business/src/admin/store.ts';
-import { developerTerms, developerPolicy, developerLimits } from './config.ts';
+import { developerTerms, developerPolicy, developerLimits, developerAudiences } from './config.ts';
 import type { DeveloperTerms, DeveloperPolicy, DeveloperLimits } from './config.ts';
 import { assertAvailable, actorTag, PREFIX_REQUESTS, MAX_PUBLISHER_REQUESTS_PER_DAY, DAY_MS } from './apps.ts';
 import type { DeveloperActor } from './apps.ts';
@@ -51,6 +55,8 @@ export type PublisherAnswer = {
   terms: DeveloperTerms | null;
   policy: DeveloperPolicy;
   limits: DeveloperLimits;
+  /** The audiences an application may list (`oauth.clientRegistration.audiences`, as written; empty or invalid: none). */
+  audiences: string[];
 };
 
 function view (row: PublisherRecord | null): PublisherView {
@@ -74,7 +80,13 @@ async function readRow (platform: PlatformDB, userId: string): Promise<Publisher
 }
 
 function answer (deps: Deps, row: PublisherRecord | null): PublisherAnswer {
-  return { publisher: view(row), terms: developerTerms(deps.config), policy: developerPolicy(deps.config), limits: developerLimits(deps.config) };
+  return {
+    publisher: view(row),
+    terms: developerTerms(deps.config),
+    policy: developerPolicy(deps.config),
+    limits: developerLimits(deps.config),
+    audiences: developerAudiences(deps.config),
+  };
 }
 
 export async function getPublisherOf (deps: Deps, actor: DeveloperActor): Promise<PublisherAnswer> {
