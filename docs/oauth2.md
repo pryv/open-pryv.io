@@ -2383,7 +2383,7 @@ event in the account's developer space (`oauth-app/decision` on the app's
 stream `:_cmc:apps:pryv-platform-portal:<clientId>`, read by its team;
 `oauth-publisher/decision` on `:_cmc:apps:pryv-platform-portal`; streams
 created when absent) with `{ act, clientId?, status, level?, reason, at }`, and
-one mail to the account (template `oauth-review-decision`, English, switch
+one mail to the account (template `oauth-review-decision`, en and fr, switch
 `services.email.sendOauthReviewDecision`, on by default; best effort). Neither
 names the reviewer; the reason is addressed to the developer. A decision taken
 on another core is valid but leaves nothing in the account and sends no mail.

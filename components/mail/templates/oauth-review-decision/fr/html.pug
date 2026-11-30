@@ -1,0 +1,9 @@
+p Bonjour #{USERNAME},
+if PUBLISHER
+  p Un examinateur de la plateforme a pris une décision au sujet de votre compte d'éditeur (#{STATUS}).
+else
+  p Un examinateur de la plateforme a pris une décision au sujet de votre application #{APP_NAME} (#{CLIENT_ID}) : #{ACT}.
+if REASON
+  p Motif indiqué : #{REASON}
+p La décision est aussi enregistrée dans l'espace développeur de votre compte, où votre équipe peut la lire.
+p Pour toute question à ce sujet, contactez le support de votre plateforme.

@@ -613,8 +613,8 @@ services:
     # reset-password, verify-email, email-challenge, mfa-change,
     # external-id-released, account-deletion-scheduled,
     # account-deletion-reminder, account-deletion-blocked, account-transfer-
-    # named, -claim, -started, -cancelled, -lapsed, -completed; en + fr;
-    # oauth-review-decision, en only).
+    # named, -claim, -started, -cancelled, -lapsed, -completed,
+    # oauth-review-decision; en + fr).
     # A deployment seeded before a template was added to that set does not get
     # it automatically: add it with `bin/mail.js templates set`. After the first
     # boot, edits go through `bin/mail.js templates set` or the admin API; a
