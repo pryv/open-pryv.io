@@ -426,6 +426,7 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.equal(rec.type, 'audit-log/pryv-api-error');
     assert.deepEqual(rec.content.record.target, { srcCore: 'syau-src', dstCore: 'syau-unknown-core' });
 
+    await pause(5);
     since = now();
     assert.equal((await coreRequest.get('/reg/admin/invitations/post?count=1').set('authorization', 'syau-not-the-key')).status, 404);
     assert.equal((await coreRequest.post('/reg/records').send({ subdomain: sub, records: { txt: ['x'] } })).status, 404);
@@ -466,6 +467,8 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     [rec] = await trail(PLATFORM_TRAIL_USER_ID, 'system.reg.users.get', since);
     assert.ok(rec != null && String(rec.type).includes('error'), 'a refused read is recorded');
     assert.deepEqual(rec.content.record.target, { usernameHash: nameHashOf(nobody), hashKeyId: hashKeyId() });
+    // The trail is filtered on `time >= since`: a later start keeps the refused read's record (same millisecond) out.
+    await pause(5);
     since = now();
     assert.equal((await coreRequest.get('/reg/admin/users/' + target.username).set('authorization', 'syau-not-the-key')).status, 404);
     await pause(200);
