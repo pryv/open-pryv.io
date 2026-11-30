@@ -66,6 +66,14 @@ compare-and-set (`transitionItem`) a retrieval uses, at most 1000 per pass, read
 oldest first in pages. Accounts whose erasure is under way are skipped. The info
 line carries counts only.
 
+Read redaction (`redactForRead`, `src/guards.ts`): every events read of a
+namespace item, personal tokens included, returns it without `content.secret`,
+the signature `value` and `content.keyHash` (the hash would let a reader test a
+guess of the key offline). Applied by the api-server to `events.getOne` (head and
+history), every stream of `events.get`, and the `events.delete` result. The
+retrieve call is the only way to the secret. The stored row is unchanged (the
+retrieval needs it); the `integrity` returned is the stored row's.
+
 ## Guard seams
 
 The items are ordinary events, so the ordinary API can reach them; guards keep

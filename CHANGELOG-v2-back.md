@@ -28,7 +28,12 @@
   `api-server/src/methods/helpers/sharedSecretsExpiry.ts` (`scrubExpiredSharedSecrets`: the accounts of
   `cmcLoopUserIds`, so none whose erasure is under way; a counts-only info line, a debug line per account not
   read) runs after each auto-deletion sweep pass, under `runMaintenance`. `toPublicView` reports `expired: true`
-  for an item discarded for expiry. Tests `[SSXP1-4]`
+  for an item discarded for expiry. `shared-secrets/src/guards.ts` `redactForRead` (no `secret`, no signature
+  `value`, no `keyHash`; never mutates the row) is applied by `methods/events.ts` (`events.getOne` head and
+  history, the `events.delete` result) and `methods/helpers/eventsGetUtils.ts` (every store stream and the
+  merged account and local read of `events.get`). `[SHS02]` checks the key hash at rest through the mall. Tests
+  `[SSRU1-2]` (shared-secrets unit), `[SSRD1-3]` (api-server: personal token, creator, other accesses, delete),
+  `[SSXP1-4]`
   (shared-secrets unit) and `[SSXS1-2]` (api-server).
 
 ### Administration trail hardening, install wizard

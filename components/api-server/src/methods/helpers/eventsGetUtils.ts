@@ -19,6 +19,7 @@ const { treeUtils } = require('utils');
 const utils = require('utils');
 const { Readable, Transform } = require('stream');
 const SetFileReadTokenStream = require('../streams/SetFileReadTokenStream.ts').default;
+const { redactForRead: redactSharedSecret } = require('shared-secrets') as { redactForRead: <T>(event: T) => T };
 const accountStreams = require('business/src/system-streams/index.ts');
 /** Root of the one-time shared-secret namespace — excluded from wildcard queries. */
 const SHARED_SECRETS_NS_ROOT = ':_shared-secrets:';
@@ -617,6 +618,13 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         filesReadTokenSecret
       }));
     }
+    // A shared-secret item reads without its secret, signature value and key hash.
+    stream = utils.pipeThrough(stream, new Transform({
+      objectMode: true,
+      transform (event: unknown, _enc: unknown, cb: (e?: Error | null, v?: unknown) => void) {
+        cb(null, redactSharedSecret(event));
+      }
+    }));
     const counted = countingStream(stream);
     // Read to its end, failed, or destroyed with the response.
     if (onDone != null) finished(counted, () => onDone());
@@ -711,7 +719,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         if (origLimit != null) merged = merged.slice(0, origLimit);
         // Materialised set — count directly (always complete, no stream to abort).
         context.auditRecordCount = (typeof context.auditRecordCount === 'number' ? context.auditRecordCount : 0) + merged.length;
-        result.addToConcatArrayStream('events', Readable.from(merged));
+        result.addToConcatArrayStream('events', Readable.from(merged.map(redactSharedSecret)));
         delete paramsByStoreId[localStoreId];
       } else {
       // Only account store, no local store: skip/limit were removed from the
@@ -720,7 +728,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         if (accountSkip) selected = selected.slice(accountSkip);
         if (accountLimit != null) selected = selected.slice(0, accountLimit);
         context.auditRecordCount = (typeof context.auditRecordCount === 'number' ? context.auditRecordCount : 0) + selected.length;
-        result.addToConcatArrayStream('events', Readable.from(selected));
+        result.addToConcatArrayStream('events', Readable.from(selected.map(redactSharedSecret)));
       }
     }
   }

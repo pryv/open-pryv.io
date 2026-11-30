@@ -226,7 +226,31 @@ function filterVisibleStreams<T extends StreamNode> (streams: T[], access: Acces
       : s));
 }
 
+/**
+ * The form of a namespace item an events read returns, to every reader
+ * (personal tokens included): without the secret, without the signature value
+ * (for a `secret` signature, the passphrase in clear) and without the key hash
+ * (it would let a reader test a guess of the key offline). Status, history,
+ * title, onConsumed, the signature type, ids and times stay readable. The
+ * retrieve call is the only way to the secret. Returns the event unchanged when
+ * it is not a namespace item; never mutates its argument (a store row may be
+ * cached). The `integrity` of the stored row is kept as stored, so it does not
+ * verify against the returned form.
+ */
+function redactForRead<T extends EventLike> (event: T): T {
+  if (event == null || typeof event !== 'object' || !touchesNamespace(event)) return event;
+  const content = event.content;
+  if (content == null || typeof content !== 'object' || Array.isArray(content)) return event;
+  const redacted: Record<string, unknown> = { ...(content as Record<string, unknown>) };
+  delete redacted.secret;
+  delete redacted.keyHash;
+  const signature = redacted.signature as { type?: unknown } | null | undefined;
+  if (signature != null && typeof signature === 'object') redacted.signature = { type: signature.type };
+  return { ...event, content: redacted };
+}
+
 export {
+  redactForRead,
   filterVisibleStreams,
   createEventCreateGuard,
   createEventUpdateGuard,

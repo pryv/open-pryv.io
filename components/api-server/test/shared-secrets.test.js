@@ -158,14 +158,17 @@ describe('[SHS] shared secrets', function () {
     it('[SHS02] stores only the hash of the key — the clear key is unrecoverable', async function () {
       const { id, key } = await createOk(personalToken, validBody());
 
+      // At rest (the API read withholds the hash, see [SSRD]).
+      const stored = await (await require('mall').getMall()).events.getOne(user.attrs.id, id);
+      const expectedHash = crypto.createHash('sha256')
+        .update(key.slice(id.length + 1)).digest('hex');
+      assert.strictEqual(stored.content.keyHash, expectedHash);
+      assert.ok(!JSON.stringify(stored).includes(key),
+        'the clear key must never be stored');
       const ev = await coreRequest
         .get(eventsPath + '/' + id)
         .set('Authorization', personalToken);
       assert.strictEqual(ev.status, 200, JSON.stringify(ev.body));
-      const content = ev.body.event.content;
-      const expectedHash = crypto.createHash('sha256')
-        .update(key.slice(id.length + 1)).digest('hex');
-      assert.strictEqual(content.keyHash, expectedHash);
       const serialized = JSON.stringify(ev.body);
       assert.ok(!serialized.includes(key),
         'the clear key must never be readable back from storage');
@@ -1131,6 +1134,88 @@ describe('[SHS] shared secrets', function () {
 
       const ok = await retrieve(created.key);
       assert.strictEqual(ok.status, 200, 'the owner\'s secret must survive the attempt');
+    });
+  });
+
+  describe('[SSRD] an events read never returns the secret, the signature value or the key hash', function () {
+    const SECRET_MARK = 'ssrd-secret-tok';
+    const PASS_MARK = 'ssrd-passphrase';
+    async function pendingItem () {
+      const creator = await createAppAccess();
+      const created = await createOk(creator.token, validBody({
+        secret: { apiEndpoint: 'https://' + SECRET_MARK + '@user.pryv.me/' },
+        signature: { type: 'secret', value: PASS_MARK }
+      }));
+      return { creator, created };
+    }
+    function assertRedacted (body, label) {
+      const text = JSON.stringify(body ?? {});
+      assert.ok(!text.includes(SECRET_MARK), label + ': the secret came back: ' + text);
+      assert.ok(!text.includes(PASS_MARK), label + ': the signature value came back: ' + text);
+      assert.ok(!text.includes('"keyHash"'), label + ': the key hash came back: ' + text);
+    }
+
+    it('[SSRD1] the personal token and the creating access read the metadata, never the payload (getOne, the substream, the root, the history)', async function () {
+      const { creator, created } = await pendingItem();
+      const reads = [
+        ['personal getOne', personalToken, () => coreRequest.get(eventsPath + '/' + created.id).set('Authorization', personalToken)],
+        ['personal getOne with history', personalToken, () => coreRequest.get(eventsPath + '/' + created.id).set('Authorization', personalToken).query({ includeHistory: true })],
+        ['personal substream', personalToken, () => coreRequest.get(eventsPath).set('Authorization', personalToken).query({ streams: [nsFor(creator.id)] })],
+        ['personal root', personalToken, () => coreRequest.get(eventsPath).set('Authorization', personalToken).query({ streams: [NS_ROOT] })],
+        ['creator getOne', creator.token, () => coreRequest.get(eventsPath + '/' + created.id).set('Authorization', creator.token)],
+        ['creator substream', creator.token, () => coreRequest.get(eventsPath).set('Authorization', creator.token).query({ streams: [nsFor(creator.id)] })]
+      ];
+      for (const [label, , run] of reads) {
+        const res = await run();
+        assert.strictEqual(res.status, 200, label + ': ' + JSON.stringify(res.body));
+        assertRedacted(res.body, label);
+        const event = res.body.event ?? (res.body.events ?? []).find((e) => e.id === created.id);
+        assert.ok(event != null, label + ': the item is listed');
+        assert.strictEqual(event.type, 'shared-secret/item', label);
+        assert.strictEqual(event.content.status, 'pending', label);
+        assert.strictEqual(event.content.title, 'Share my token with the clinic', label);
+        assert.deepStrictEqual(event.content.signature, { type: 'secret' }, label + ': the signature type stays');
+        assert.ok(Array.isArray(event.content.statusHistory), label);
+        assert.strictEqual(typeof event.duration, 'number', label + ': the expiry stays readable');
+      }
+      // The read consumed nothing: the secret goes out once, by key.
+      const first = await retrieve(created.key, { signature: { type: 'secret', payload: PASS_MARK } });
+      assert.strictEqual(first.status, 200, JSON.stringify(first.body));
+      assert.deepStrictEqual(first.body.secret, { apiEndpoint: 'https://' + SECRET_MARK + '@user.pryv.me/' });
+      const second = await retrieve(created.key, { signature: { type: 'secret', payload: PASS_MARK } });
+      assert.strictEqual(second.status, 403, JSON.stringify(second.body));
+    });
+
+    it('[SSRD2] other accesses of the account are refused the item (manage *, shared *, an explicit grant on the substream or the root)', async function () {
+      const { creator, created } = await pendingItem();
+      const otherApp = await createAppAccess({ permissions: [{ streamId: '*', level: 'manage' }] });
+      const sharedRes = await coreRequest.post(accessesPath).set('Authorization', personalToken)
+        .send({ type: 'shared', name: 'ssrd-shared-' + cuid(), permissions: [{ streamId: '*', level: 'read' }] });
+      assert.strictEqual(sharedRes.status, 201, JSON.stringify(sharedRes.body));
+      const explicit = await createAppAccess({ permissions: [{ streamId: nsFor(creator.id), level: 'read' }] });
+      const rootGrant = await createAppAccess({ permissions: [{ streamId: NS_ROOT, level: 'read' }] });
+      for (const [label, token] of [['manage *', otherApp.token], ['shared *', sharedRes.body.access.token], ['explicit substream', explicit.token], ['root grant', rootGrant.token]]) {
+        const one = await coreRequest.get(eventsPath + '/' + created.id).set('Authorization', token);
+        assert.notStrictEqual(one.status, 200, label + ' getOne: ' + JSON.stringify(one.body));
+        assertRedacted(one.body, label + ' getOne');
+        for (const streams of [[nsFor(creator.id)], [NS_ROOT]]) {
+          const list = await coreRequest.get(eventsPath).set('Authorization', token).query({ streams });
+          assert.ok(list.status !== 200 || !(list.body.events ?? []).some((e) => e.id === created.id), label + ' ' + streams + ': ' + JSON.stringify(list.body));
+          assertRedacted(list.body, label + ' ' + streams);
+        }
+      }
+      const ok = await retrieve(created.key, { signature: { type: 'secret', payload: PASS_MARK } });
+      assert.strictEqual(ok.status, 200, 'untouched by the refused reads: ' + JSON.stringify(ok.body));
+    });
+
+    it('[SSRD3] the delete that discards a pending item returns it without the key hash; the secret is still kept at rest only while pending', async function () {
+      const { created } = await pendingItem();
+      const stored = await (await require('mall').getMall()).events.getOne(user.attrs.id, created.id);
+      assert.ok(JSON.stringify(stored.content).includes(SECRET_MARK), 'the payload is at rest while pending (retrieve needs it)');
+      const del = await coreRequest.delete(eventsPath + '/' + created.id).set('Authorization', personalToken);
+      assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+      assert.strictEqual(del.body.event.content.status, 'discarded');
+      assertRedacted(del.body, 'delete');
     });
   });
 

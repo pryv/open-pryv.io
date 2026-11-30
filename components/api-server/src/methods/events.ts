@@ -389,7 +389,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // Stored attachments always carry ids; the wire type keeps them optional.
     event.attachments = setFileReadToken(context.access, event.attachments as Array<{ id: string; readToken?: string }> | undefined);
     context.auditRecordCount = 1; // returned one record (breach-scope)
-    result.event = event;
+    // A shared-secret item reads without its secret, signature value and key hash.
+    result.event = sharedSecrets.redactForRead(event);
     return next();
   }
   async function includeHistoryIfRequested (context: MethodContext, params: EventsGetOneParams, result: EventsGetOneResult, next: MethodNext) {
@@ -407,7 +408,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         } else if (Array.isArray(e.streamIds) && await canReadEvent(context.access, e)) {
           // Each version is checked like the head: an event moved out of a
           // stream the access cannot read keeps its earlier versions there.
-          result.history!.push(e);
+          result.history!.push(sharedSecrets.redactForRead(e));
         }
       }
       // Breach-scope: includeHistory discloses N prior versions alongside the
@@ -1413,8 +1414,15 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         deleteWithData(context, params, result, next);
       }
     },
+    redactSharedSecretResult,
     notify
   );
+
+  /** A discarded shared-secret item is returned like any read of one (no key hash). */
+  function redactSharedSecretResult (context: MethodContext, params: EventsDeleteParams, result: EventsDeleteResult, next: MethodNext) {
+    if (result?.event != null) result.event = sharedSecrets.redactForRead(result.event);
+    next();
+  }
 
   /**
    * Block deletion of account events (system stream events).

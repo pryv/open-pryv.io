@@ -29,6 +29,15 @@
   `discarded` (info `expired`), as a retrieval of it would, dropping the secret and the signature value (at most
   1000 items per pass, the rest at the next one). A status read of such an item reports `expired: true`, like a
   status read of a pending item past its expiry. Nothing to configure.
+- **Shared secrets: an events read no longer returns the payload (fixed in this release).** `events.get` and
+  `events.getOne` (with `includeHistory` too), and the `events.delete` that discards a pending item, now return a
+  shared-secret item without `content.secret`, without the signature `value` and without `content.keyHash`, for
+  every reader, personal tokens included. Before, the account's personal token and the access that created an
+  item could read a pending item's secret and passphrase through these calls without consuming it. Status,
+  history, title, `onConsumed`, the signature type, ids, time and duration stay readable; `sharedSecrets.retrieve`
+  is the only way to the secret, once. The `integrity` returned is the stored row's: it does not verify against
+  the returned form. An operator backup (`bin/backup.js`) still holds the payload of pending items, like the rest
+  of the account's data.
 
 ### Administration: platform trail and session hardening
 
