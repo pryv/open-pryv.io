@@ -305,14 +305,25 @@ class MallUserStreams implements MallStreams {
       streamForStore.id = storeStreamId;
     }
     const streamsStore = this.streamsStores.get(storeId)!;
-    // 3 - Check if this Id has already been taken
+    // 3 - The parent must exist (a store root, `:store:`, always does). A
+    // stream written under an absent parent is never returned by any read:
+    // server-side creators get the refusal the streams API gives.
+    const parentAndSiblings = await this.get(userId, {
+      id: streamData.parentId ?? undefined,
+      childrenDepth: 1,
+      includeTrashed: true
+    });
+    if (streamData.parentId != null && parentStoreStreamId !== '*' && parentAndSiblings.length === 0) {
+      throw errorFactory.unknownReferencedResource('stream', 'parentId', streamData.parentId);
+    }
+    // 4 - Check if this Id has already been taken
     const existingStream = await streamsStore.getOne(userId, streamForStore.id, { includeTrashed: true });
     if (existingStream != null) {
       throw errorFactory.itemAlreadyExists('stream', { id: streamData.id });
     }
 
-    // 4- Check if a sibbling stream with the same name exists
-    const siblingNames = await this.getNamesOfChildren(userId, streamData.parentId, []);
+    // 5- Check if a sibbling stream with the same name exists
+    const siblingNames = namesOfChildren(parentAndSiblings, streamData.parentId, []);
     if (siblingNames.includes(streamForStore.name)) {
       throw errorFactory.itemAlreadyExists('stream', { name: streamData.name });
     }
@@ -408,18 +419,25 @@ class MallUserStreams implements MallStreams {
       childrenDepth: 1,
       includeTrashed: true
     });
-    let streamsToCheck: StreamLike[] = [];
-    if (streamId == null) {
-      // root
-      streamsToCheck = streams;
-    } else if (streams.length > 0) {
-      streamsToCheck = streams[0].children || [];
-    }
-    const names = streamsToCheck
-      .filter((s: StreamLike) => !exludedIds.includes(s.id))
-      .map((s: StreamLike) => s.name);
-    return names;
+    return namesOfChildren(streams, streamId, exludedIds);
   }
+}
+
+/**
+ * Names of the children of `streamId` (the roots when null), from the answer
+ * of `get({ id: streamId, childrenDepth: 1 })`.
+ */
+function namesOfChildren (streams: StreamLike[], streamId: string | null | undefined, exludedIds: string[]): Array<string | undefined> {
+  let streamsToCheck: StreamLike[] = [];
+  if (streamId == null) {
+    // root
+    streamsToCheck = streams;
+  } else if (streams.length > 0) {
+    streamsToCheck = streams[0].children || [];
+  }
+  return streamsToCheck
+    .filter((s: StreamLike) => !exludedIds.includes(s.id))
+    .map((s: StreamLike) => s.name);
 }
 export default MallUserStreams;
 export { MallUserStreams };
