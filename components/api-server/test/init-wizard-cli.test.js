@@ -268,6 +268,22 @@ describe('[INWZ] bin/init.js generated files', function () {
     }
   });
 
+  it('[INWZD] the appendix lists every services.email mail switch of default-config.yml, with its default, and no other', () => {
+    const res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
+    const switches = Object.keys(defaults.services.email).filter((k) => /^send[A-Z]/.test(k));
+    assert.ok(switches.length >= 15, 'default-config.yml mail switches: ' + switches.join(', '));
+    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
+    for (const key of switches) {
+      const line = new RegExp('^# {5}' + key + ': ' + String(defaults.services.email[key]) + '$', 'm');
+      assert.match(text, line, key + ' listed in the appendix with its default');
+    }
+    const listed = [...text.matchAll(/^# {5}(send[A-Za-z]+):/gm)].map((m) => m[1]);
+    assert.deepStrictEqual(listed.filter((k) => !switches.includes(k)), [], 'no switch default-config.yml does not have');
+    assert.strictEqual(new Set(listed).size, listed.length, 'each switch listed once');
+  });
+
   it('[INWZ7] dns-active: the default trustedApps include the register and access hosts', () => {
     const answers = ANSWERS.replace(/^dnsless:.*\n/m, 'dnsless: false\n')
       .replace(/^publicurl:.*\n/m, 'dnsdomain: example.invalid\npublicip: 192.0.2.10\n');

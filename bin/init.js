@@ -874,22 +874,36 @@ function buildOptionalAppendix ({ dnsLess, dataFolder, platformEngine = 'rqlite'
 #   email:
 #     # Whole-feature switch (a boolean): false sends no mail at all.
 #     enabled: true
-#     # One switch per mail, all on by default.
+#     # One switch per mail, all on by default (config/default-config.yml
+#     # describes each one).
 #     sendWelcome: true
 #     sendResetPassword: true
-#     # On by default. Needs auth.emailVerificationPageURL (asked by the
-#     # wizard) and a working mail setup; set false to turn it off.
+#     # Needs auth.emailVerificationPageURL (asked by the wizard) and a
+#     # working mail setup; set false to turn it off.
 #     sendVerifyEmail: true
 #     # Notice to the account's address when its MFA is enrolled, replaced,
 #     # turned off or recovered.
 #     sendMfaChange: true
-#     # The account auto-deletion mails (sendAccountDeletionScheduled,
-#     # sendAccountDeletionReminder, sendAccountDeletionBlocked) and the
-#     # account transfer mails (sendAccountTransferNamed,
-#     # sendAccountTransferClaim, sendAccountTransferStarted,
-#     # sendAccountTransferCancelled, sendAccountTransferLapsed,
-#     # sendAccountTransferCompleted) are on by default; a transfer needs the
-#     # named and claim mails to reach its beneficiary.
+#     # Notice to the account when an administrator releases one of its
+#     # external ids.
+#     sendExternalIdReleased: true
+#     # Account auto-deletion: confirmation of a schedule, reminders before
+#     # the deletion, notice of a deletion that could not be done.
+#     sendAccountDeletionScheduled: true
+#     sendAccountDeletionReminder: true
+#     sendAccountDeletionBlocked: true
+#     # Account transfer to a beneficiary: the named and claim mails are how
+#     # a transfer reaches its beneficiary, keep them on where transfers are
+#     # offered.
+#     sendAccountTransferNamed: true
+#     sendAccountTransferClaim: true
+#     sendAccountTransferStarted: true
+#     sendAccountTransferCancelled: true
+#     sendAccountTransferLapsed: true
+#     sendAccountTransferCompleted: true
+#     # Notice to a developer's account when a reviewer decides about one of
+#     # its OAuth applications or its publisher account.
+#     sendOauthReviewDecision: true
 #     method: in-process
 #     from:
 #       name: 'My Pryv'
