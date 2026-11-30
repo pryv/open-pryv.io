@@ -30,7 +30,7 @@ const { deleteDeveloperAccount, removeTesterEverywhere, renameTesterEverywhere }
 const REDIRECT = 'https://app.example.com/cb';
 const AUD = 'https://resource.example.com/base';
 const OWNER = { userId: 'u-owner', username: 'owner-one' };
-const DELEGATE = { userId: 'u-owner', username: 'owner-one', delegate: { username: 'carer', hostSlug: 'x-pryv-me' } };
+const DELEGATE = { userId: 'u-owner', username: 'owner-one', delegate: { relId: 'rel-carer-1', username: 'carer', hostSlug: 'x-pryv-me' } };
 const OTHER = { userId: 'u-other', username: 'other-one' };
 
 const toy = {
@@ -214,7 +214,7 @@ describe('[ODEV] developer space', function () {
       assert.match(out.app.clientId, /^dev-[a-z0-9]+$/);
       assert.equal(typeof out.clientSecret, 'string');
       const row = await getClient(platform, out.app.clientId);
-      assert.deepEqual([row.kind, row.origin, row.owner, row.status, row.registeredBy], ['registry', 'developer', { userId: 'u-owner' }, 'active', 'delegate:carer@x-pryv-me']);
+      assert.deepEqual([row.kind, row.origin, row.owner, row.status, row.registeredBy], ['registry', 'developer', { userId: 'u-owner' }, 'active', 'delegate:rel-carer-1']);
       assert.ok(row.clientSecretHash.startsWith('$2'), 'bcrypt hash');
       assert.ok(!JSON.stringify(out.app).includes(row.clientSecretHash), 'no hash in the view');
       assert.ok(!JSON.stringify(row).includes(out.clientSecret), 'no secret in the store');
@@ -351,7 +351,7 @@ describe('[ODEV] developer space', function () {
       draft('d1', id, { ...REG, redirectUris: [REDIRECT, 'https://app.example.com/cb2'] });
       await apps.submitApp(deps, DELEGATE, { clientId: id, draftModified: 1, draftEventId: 'd1' }, readDraft);
       const entry = (await getClient(platform, id)).statusLog.at(-1);
-      assert.deepEqual([entry.reason, entry.by, entry.from, entry.to, entry.fields], ['developer-submit', 'delegate:carer@x-pryv-me', 'active', 'active', ['redirectUris']]);
+      assert.deepEqual([entry.reason, entry.by, entry.from, entry.to, entry.fields], ['developer-submit', 'delegate:rel-carer-1', 'active', 'active', ['redirectUris']]);
       assert.deepEqual((await apps.getApp(deps, OWNER, id)).statusLog.at(-1).fields, ['redirectUris'], 'the owner sees it');
       for (let i = 0; i < 15; i++) {
         draft('d' + (i + 2), id, { ...REG, name: 'Name ' + i });
@@ -430,7 +430,10 @@ describe('[ODEV] developer space', function () {
       const row = await getClient(platform, id);
       assert.deepEqual(row.redirectUris, [REDIRECT, 'https://app.example.com/cb2']);
       assert.equal(row.status, 'active', 'no review hold');
-      assert.deepEqual([row.pending.digest, row.pending.eventId, row.pending.by], [cv.validationDigest(row), 'd1', 'delegate:carer@x-pryv-me']);
+      // A delegate is named by its relationship id, never by a username (the row is replicated).
+      assert.deepEqual([row.pending.digest, row.pending.eventId, row.pending.by], [cv.validationDigest(row), 'd1', 'delegate:rel-carer-1']);
+      assert.ok(!JSON.stringify(row).includes('carer@') && !JSON.stringify(row).includes('"carer"'), 'no delegate username on the row');
+      assert.equal(apps.actorTag({ ...DELEGATE, delegate: { username: 'carer' } }), 'delegate', 'a marker without its id names no one');
       draft('d2', id, { ...REG, name: 'Quiet change' });
       const quiet = await apps.submitApp(deps, OWNER, { clientId: id, draftModified: 1, draftEventId: 'd2', requestReview: false }, readDraft);
       assert.deepEqual([quiet.applied, quiet.pending], [true, false]);

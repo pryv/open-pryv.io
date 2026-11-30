@@ -373,7 +373,7 @@ export type PublisherStatus = 'none' | 'pending' | 'validated' | 'suspended';
 export type PublisherRow = { status: PublisherStatus; displayName?: string };
 
 /** One decision about a publisher (the reviewers' trail). */
-export type PublisherLogEntry = { at: number; by: string; from: PublisherStatus | 'absent'; to: PublisherStatus; reason: string };
+export type PublisherLogEntry = { at: number; by: string; from: PublisherStatus | 'absent' | 'unreadable'; to: PublisherStatus; reason: string };
 
 /**
  * The publisher row as the platform store holds it: the decision, the name
@@ -486,8 +486,8 @@ export function appendPublisherLog (log: PublisherLogEntry[] | undefined, entry:
 
 /** Why a publisher decision was refused (nothing was written). */
 export class PublisherDecisionError extends Error {
-  code: 'unknown-publisher' | 'invalid' | 'changed';
-  constructor (code: 'unknown-publisher' | 'invalid' | 'changed', message: string) {
+  code: 'unknown-publisher' | 'invalid' | 'changed' | 'unreadable';
+  constructor (code: 'unknown-publisher' | 'invalid' | 'changed' | 'unreadable', message: string) {
     super(message);
     this.name = 'PublisherDecisionError';
     this.code = code;
@@ -506,6 +506,8 @@ export type PublisherDecision = {
   allow?: (row: PublisherRecord | null) => boolean;
   /** The `updatedAt` of the row the reviewer read: the decision is refused (`changed`) when the row changed since. */
   ifUpdatedAt?: number;
+  /** A stored row that cannot be read is replaced only when this is true (else `unreadable`); `allow` judges it as no row. */
+  replaceUnreadable?: boolean;
   now?: number;
 };
 
@@ -525,6 +527,11 @@ export type PublisherDecision = {
  * `ifUpdatedAt` (the row as read: refused with `changed` when the account
  * changed it since). A row that does not exist yet, or a suspended one (the
  * account cannot write it), needs neither.
+ *
+ * A stored row that cannot be read (not JSON, or no known status) is never
+ * overwritten unseen: refused with `unreadable` unless `replaceUnreadable`,
+ * and `allow` judges it as no row (only a reviewer at scope platform may
+ * then decide). Its trail entry says `from: unreadable`.
  */
 export async function decidePublisher (platform: PlatformDB, userId: string, decision: PublisherDecision):
 Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean }> {
@@ -549,7 +556,12 @@ Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean
   let before: PublisherRecord | null = null;
   const done = await updatePlatformKv(platform as unknown as AdminStore, PREFIX_PUBLISHER + userId, (raw) => {
     before = parsePublisher(raw);
+    const unreadable = raw != null && before == null;
     if (decision.allow != null && !decision.allow(before)) throw new PublisherDecisionError('unknown-publisher', 'no publisher ' + userId);
+    if (unreadable && decision.replaceUnreadable !== true) {
+      throw new PublisherDecisionError('unreadable', 'the stored publisher row cannot be read: replacing it is a decision of its own ' +
+        '(replaceUnreadable), its trail and agreement are lost');
+    }
     if (decision.ifUpdatedAt !== undefined && (before?.updatedAt ?? null) !== decision.ifUpdatedAt) {
       throw new PublisherDecisionError('changed', 'the publisher row changed since it was read (updatedAt ' +
         JSON.stringify(before?.updatedAt ?? null) + '): read it again');
@@ -566,7 +578,7 @@ Promise<{ row: PublisherRecord; before: PublisherRecord | null; changed: boolean
     if (regions != null) next.regions = regions;
     const agreement = decision.agreement === undefined ? before?.agreement : decision.agreement;
     if (agreement != null) next.agreement = agreement;
-    const entry: PublisherLogEntry = { at: now, by: decision.by, from: before?.status ?? 'absent', to: next.status, reason: decision.reason };
+    const entry: PublisherLogEntry = { at: now, by: decision.by, from: unreadable ? 'unreadable' : (before?.status ?? 'absent'), to: next.status, reason: decision.reason };
     next.statusLog = appendPublisherLog(before?.statusLog, entry);
     next.updatedAt = now;
     return { next: JSON.stringify(next), result: next };

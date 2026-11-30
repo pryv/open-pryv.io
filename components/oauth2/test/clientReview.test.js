@@ -260,4 +260,150 @@ describe('[OCRV] OAuth2 review acts and publisher decisions', () => {
     assert.equal((await getClient(platform, 'dev-app')).validation, undefined);
     assert.equal((await review.setClientStatus(platform, 'dev-app', { status: 'suspended', by: 'u1' })).client.status, 'suspended');
   });
+
+  describe('submissions', () => {
+    const extension = require('../src/extension.ts');
+    const apps = require('../src/developer/apps.ts');
+    const toy = {
+      apiVersion: 1,
+      name: 'toy-review',
+      scopeGrammar: {
+        parse (s) {
+          const tokens = s.split(/\s+/).filter((t) => t !== '');
+          for (const t of tokens) if (!/^read\/[a-z]+$/.test(t)) return { ok: false, description: 'unknown token ' + t };
+          return { ok: true, tokens, offer: { permissions: tokens.map((t) => ({ streamId: t.slice(5), level: 'read' })) } };
+        },
+        echo: ({ requestedTokens }) => requestedTokens,
+      },
+    };
+    before(() => extension.setExtension(toy));
+    after(() => extension._resetForTests());
+
+    // The registration of the live row (BASE as a developer sets it).
+    const REG = { name: 'Review app', redirectUris: [REDIRECT], scope: ['read/a'], allowedAudiences: [AUD], subjectType: 'public', grantTypes: ['authorization_code'] };
+    const SUBMITTED_AT = 1_000_000;
+    const draftOf = (content, extra = {}) => ({ id: 'ev-1', type: apps.DRAFT_EVENT_TYPE, streamIds: [apps.appStreamId('dev-app')], content, modified: 900, ...extra });
+
+    /** A developer's client (App Validated when `validated`) waiting with the submission of `content`, as `oauthApps.submit` leaves it. */
+    async function submitted (platform, content, { validated = true, applied = false } = {}) {
+      await setClient(platform, developerClient({ name: 'Review app', redirectUris: [REDIRECT] }));
+      let row = await getClient(platform, 'dev-app');
+      if (validated) row = (await review.approveClient(platform, 'dev-app', { digest: cv.validationDigest(row), by: 'rev0' })).client;
+      const candidate = apps.draftCandidate(row, content, SUBMITTED_AT);
+      const base = applied ? { ...candidate.row } : row;
+      await setClient(platform, { ...base, pending: { digest: candidate.digest, submittedAt: SUBMITTED_AT, by: 'delegate:rel-1', eventId: 'ev-1' } });
+      return { row: await getClient(platform, 'dev-app'), digest: candidate.digest };
+    }
+
+    it('[OCRV9] approve a submission: the draft read gives the digest submitted, the row takes its content with a new review, pending cleared; stale, changed, gone or refused drafts write nothing', async () => {
+      const platform = fakePlatform();
+      const content = { ...REG, redirectUris: [REDIRECT, 'https://app.example.com/cb2'] };
+      const { row, digest } = await submitted(platform, content);
+      assert.deepEqual(row.redirectUris, [REDIRECT], 'the live row is untouched until approved');
+      const s = review.readSubmission(row, draftOf(content));
+      assert.deepEqual([s.digest, s.matches, s.applied, s.changedSinceSubmit, s.fields], [digest, true, false, false, ['redirectUris']]);
+      assert.deepEqual(s.candidate.redirectUris, [REDIRECT, 'https://app.example.com/cb2']);
+
+      const refusals = [
+        [{ digest: undefined, draft: draftOf(content) }, 'digest-required'],
+        [{ digest: 'x'.repeat(43), draft: draftOf(content) }, 'stale-digest'],
+        // The team changed the draft after the submit: refused, whatever it holds now.
+        [{ digest, draft: draftOf({ ...content, redirectUris: ['https://evil.example.com/cb'] }) }, 'submission-changed'],
+        [{ digest, draft: draftOf(content, { modified: SUBMITTED_AT / 1000 + 5 }) }, 'submission-changed'],
+        [{ digest, draft: null }, 'submission-gone'],
+        [{ digest, draft: draftOf(content, { trashed: true }) }, 'submission-gone'],
+        [{ digest, draft: draftOf(content, { streamIds: [apps.appStreamId('other-app')] }) }, 'submission-gone'],
+        [{ digest, draft: draftOf(content, { id: 'ev-2' }) }, 'submission-gone'],
+        [{ digest, draft: draftOf(content, { type: 'note/txt' }) }, 'submission-gone'],
+        [{ digest, draft: draftOf({ ...content, regions: ['eu'] }) }, 'invalid-submission'],
+      ];
+      for (const [opts, code] of refusals) {
+        await assert.rejects(review.approveSubmission(platform, 'dev-app', { ...opts, by: 'rev1' }), (e) => e.code === code, code + ' ' + JSON.stringify(opts.draft?.content ?? null));
+      }
+      await assert.rejects(review.approveSubmission(platform, 'dev-app', { digest, draft: draftOf(content), by: 'rev1', allow: () => false }), (e) => e.code === 'unknown-client');
+      assert.deepEqual(await getClient(platform, 'dev-app'), row, 'nothing written by a refusal');
+
+      const out = await review.approveSubmission(platform, 'dev-app', { digest, draft: draftOf(content), by: 'rev1', note: 'checked the new redirect' });
+      const after = await getClient(platform, 'dev-app');
+      assert.deepEqual(after.redirectUris, [REDIRECT, 'https://app.example.com/cb2']);
+      assert.equal(after.pending, undefined);
+      assert.equal(cv.reviewStands(after), true, 'App Validated on the content approved');
+      assert.deepEqual([after.validation.app.by, after.validation.app.digest], ['rev1', digest]);
+      assert.deepEqual(after.statusLog.at(-1), { at: after.statusLog.at(-1).at, by: 'rev1', from: 'active', to: 'active', reason: 'validate', note: 'checked the new redirect', fields: ['redirectUris'] });
+      assert.equal(out.changed, true);
+      assert.equal(after.owner.userId, OWNER, 'the owner never comes from a draft');
+      await assert.rejects(review.approveSubmission(platform, 'dev-app', { digest, draft: draftOf(content), by: 'rev1' }), (e) => e.code === 'no-submission');
+      await persistClient(platform, operatorClient());
+      await assert.rejects(review.approveSubmission(platform, 'op-app', { digest, draft: draftOf(content), by: 'rev1' }), (e) => e.code === 'not-applicable');
+    });
+
+    it('[OCRV10] reject a submission: pending cleared, the row otherwise untouched (applied content stays), the digest seen required; approving the row as it stands clears a submission it holds and keeps one it does not', async () => {
+      const platform = fakePlatform();
+      const content = { ...REG, name: 'Renamed app' };
+      let { row, digest } = await submitted(platform, content);
+      await assert.rejects(review.rejectSubmission(platform, 'dev-app', { digest: undefined, by: 'rev1' }), (e) => e.code === 'digest-required');
+      await assert.rejects(review.rejectSubmission(platform, 'dev-app', { digest: 'y'.repeat(43), by: 'rev1' }), (e) => e.code === 'stale-digest');
+      const r = await review.rejectSubmission(platform, 'dev-app', { digest, by: 'rev1', note: 'name taken by another app' });
+      const { pending: _p, statusLog: _l, updatedAt: _u, ...rest } = row;
+      const { pending: p2, statusLog, updatedAt: _u2, ...after } = r.client;
+      assert.deepEqual(after, rest, 'only pending and the trail changed');
+      assert.equal(p2, undefined);
+      assert.deepEqual([statusLog.at(-1).reason, statusLog.at(-1).note, statusLog.at(-1).from, statusLog.at(-1).to], ['reject', 'name taken by another app', 'active', 'active']);
+      assert.equal(cv.reviewStands(r.client), true, 'the live, reviewed version keeps serving');
+      await assert.rejects(review.rejectSubmission(platform, 'dev-app', { digest, by: 'rev1' }), (e) => e.code === 'no-submission');
+
+      // Applied at submit (no standing review): the row approved as it stands holds the submission, which is cleared.
+      ({ row, digest } = await submitted(platform, content, { validated: false, applied: true }));
+      assert.equal(review.readSubmission(row, draftOf(content)).applied, true);
+      let a = await review.approveClient(platform, 'dev-app', { digest: cv.validationDigest(row), by: 'rev2' });
+      assert.deepEqual([a.client.pending, cv.reviewStands(a.client)], [undefined, true]);
+      // Held content (App Validated): approving the row as it stands leaves the submission waiting.
+      ({ row, digest } = await submitted(platform, content));
+      a = await review.approveClient(platform, 'dev-app', { digest: cv.validationDigest(row), by: 'rev2' });
+      assert.equal(a.client.pending.digest, digest);
+      assert.equal(a.client.name, 'Review app');
+      // The queue: a validated client with a submission waits for a reviewer.
+      assert.equal(review.inReviewQueue(a.client, true), true);
+      assert.equal(review.inReviewQueue({ ...a.client, pending: undefined }, true), false);
+    });
+
+    it('[OCRV11] a client of any kind left under review is brought back by approve (and only then resumed)', async () => {
+      const platform = fakePlatform();
+      await setClient(platform, operatorClient({ kind: 'app-account', accountUserId: 'u-acc', status: 'review' }));
+      const row = await getClient(platform, 'op-app');
+      assert.equal(review.holdsChanges(row), true);
+      await assert.rejects(review.setClientStatus(platform, 'op-app', { status: 'active', by: 'u1' }), (e) => e.code === 'needs-approval');
+      const out = await review.approveClient(platform, 'op-app', { digest: cv.validationDigest(row), by: 'u1' });
+      assert.deepEqual([out.client.status, out.client.statusLog.at(-1).reason], ['active', 'approve']);
+      // A suspended client of another kind holds no unapproved changes.
+      assert.equal(review.holdsChanges({ ...row, status: 'suspended', statusLog: [{ reason: 'review', fields: ['scope'] }] }), false);
+    });
+
+    it('[OCRV12] a publisher row that cannot be read is never replaced unseen: refused unless replaceUnreadable, judged as no row by the caller\'s reach, its trail says so', async () => {
+      const platform = fakePlatform();
+      await platform.setPlatformKv('dev-publisher/' + OWNER, '{"status":"weird"');
+      const decision = { status: 'validated', displayName: 'Acme', reason: 'KYC', by: 'u1' };
+      await assert.rejects(cv.decidePublisher(platform, OWNER, decision), (e) => e.code === 'unreadable');
+      // A reviewer whose reach needs the row's regions (a regional one) does not reach it.
+      await assert.rejects(cv.decidePublisher(platform, OWNER, { ...decision, replaceUnreadable: true, allow: (r) => r != null }), (e) => e.code === 'unknown-publisher');
+      assert.equal(await platform.getPlatformKv('dev-publisher/' + OWNER), '{"status":"weird"', 'nothing written');
+      const d = await cv.decidePublisher(platform, OWNER, { ...decision, replaceUnreadable: true, allow: (r) => r == null });
+      assert.deepEqual([d.row.status, d.row.statusLog.at(-1).from, d.before], ['validated', 'unreadable', null]);
+    });
+
+    it('[OCRV13] the CLI rejects a submission as the routes do (apart from who and when), with a reason and the digest seen', async () => {
+      const viaCli = fakePlatform();
+      const viaFn = fakePlatform();
+      const content = { ...REG, name: 'Renamed app' };
+      const { digest } = await submitted(viaCli, content);
+      await submitted(viaFn, content);
+      await assert.rejects(quietly(() => cli.runRejectSubmission(viaCli, cli.parseArgs(['reject-submission', 'dev-app', '--digest', digest]))), /--reason/);
+      await assert.rejects(quietly(() => cli.runRejectSubmission(viaCli, cli.parseArgs(['reject-submission', 'dev-app', '--reason', 'no']))), /--digest/);
+      await assert.rejects(quietly(() => cli.runRejectSubmission(viaCli, cli.parseArgs(['reject-submission', 'dev-app', '--digest', 'z'.repeat(43), '--reason', 'no']))), /changed since/);
+      await quietly(() => cli.runRejectSubmission(viaCli, cli.parseArgs(['reject-submission', 'dev-app', '--digest', digest, '--reason', 'name taken'])));
+      await review.rejectSubmission(viaFn, 'dev-app', { digest, by: 'u1', note: 'name taken' });
+      assert.deepEqual(comparable(await getClient(viaCli, 'dev-app')), comparable(await getClient(viaFn, 'dev-app')));
+      assert.match((await getClient(viaCli, 'dev-app')).statusLog.at(-1).by, /^cli:/);
+    });
+  });
 });

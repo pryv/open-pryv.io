@@ -54,7 +54,7 @@ import { purgeClientGrants } from './helpers/oauthGrantPurge.ts';
 
 type Api = { register: (...args: unknown[]) => void };
 type MethodContext = BaseMethodContext & {
-  access?: { id?: string; isPersonal?: () => boolean; clientData?: { delegation?: { kind?: string; delegate?: { username?: string; hostSlug?: string } } } | null } | null;
+  access?: { id?: string; isPersonal?: () => boolean; clientData?: { delegation?: { kind?: string; relId?: string; delegate?: { username?: string; hostSlug?: string } } } | null } | null;
 };
 type Params = Record<string, unknown>;
 
@@ -113,7 +113,11 @@ function trailQuery (id: string, params: Params, result: ResultBag): Record<stri
 function actorOf (context: MethodContext): DeveloperActor {
   const marker = context.access?.clientData?.delegation;
   const delegate = marker?.kind === 'delegate-pat' && typeof marker.delegate?.username === 'string'
-    ? { username: marker.delegate.username, ...(typeof marker.delegate.hostSlug === 'string' ? { hostSlug: marker.delegate.hostSlug } : {}) }
+    ? {
+        username: marker.delegate.username,
+        ...(typeof marker.relId === 'string' ? { relId: marker.relId } : {}),
+        ...(typeof marker.delegate.hostSlug === 'string' ? { hostSlug: marker.delegate.hostSlug } : {})
+      }
     : null;
   return { userId: context.user.id as string, username: context.user.username as string, delegate };
 }
