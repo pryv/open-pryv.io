@@ -278,11 +278,22 @@ function _sendmailInProcess (emailSettings: EmailSettings, template: string, rec
 }
 type MailResponse = { ok: boolean; status: number; body: unknown };
 
+/**
+ * Ceiling on one HTTP send (Mandrill, mail microservice), answer body
+ * included: past it the send is a logged failure, never a hang. The
+ * in-process path relies on the SMTP transport's own timeouts.
+ */
+const MAIL_HTTP_TIMEOUT_MS = 30 * 1000;
+
+/** Exposed for tests: the ceiling `_sendmail` applies. */
+export const _internal = { httpTimeoutMs: MAIL_HTTP_TIMEOUT_MS };
+
 function _sendmail (url: string, data: MicroserviceData | MandrillData, cb: MailCallback): void {
   fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data)
+    body: JSON.stringify(data),
+    signal: AbortSignal.timeout(_internal.httpTimeoutMs)
   }).then(async (res) => {
     let body: unknown = null;
     try { body = await res.json(); } catch (_) { /* non-JSON response */ }
@@ -301,7 +312,9 @@ function parseError (url: string, err: Error | null, res: MailResponse | null): 
     // 2. HTTP-layer failure (fetch reject or non-2xx without error body)
     const errorMsg = err != null ? err.message : `HTTP ${res?.status ?? 'unknown'}`;
     let hint = '';
-    if (errorMsg.match(/certificate/i)) {
+    if (err != null && err.name === 'TimeoutError') {
+      hint = `No answer within ${_internal.httpTimeoutMs} ms: `;
+    } else if (errorMsg.match(/certificate/i)) {
       hint = 'Trying to do SSL but certificates are invalid: ';
     } else if (errorMsg.match(/not found|ENOTFOUND|ECONNREFUSED/i)) {
       hint = 'Endpoint seems unreachable: ';

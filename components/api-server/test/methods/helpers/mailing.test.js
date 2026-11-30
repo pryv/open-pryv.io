@@ -177,6 +177,42 @@ describe('[MAIL] Mailing helper methods', () => {
     });
   });
 
+  describe('[MLTO] an HTTP send without an answer ends as a logged failure', () => {
+    let savedTimeout;
+    before(() => {
+      savedTimeout = mailing._internal.httpTimeoutMs;
+      mailing._internal.httpTimeoutMs = 150;
+    });
+    after(() => {
+      mailing._internal.httpTimeoutMs = savedTimeout;
+    });
+
+    it('[MLTO0] the ceiling is bounded by default', () => {
+      assert.ok(Number.isFinite(savedTimeout) && savedTimeout > 0 && savedTimeout <= 60 * 1000, 'got ' + savedTimeout);
+    });
+
+    for (const [code, method, baseURL, path] of [
+      ['MLTO1', 'mandrill', 'https://mandrillapp-timeout.local', '/messages/send'],
+      ['MLTO2', 'microservice', 'https://mail-timeout.internal.example.com', '/' + template + '/' + lang]
+    ]) {
+      it(`[${code}] ${method}: a service that does not answer fails the send within the ceiling`, (done) => {
+        nock(baseURL).post(path).delay(5000).reply(200, {});
+        const url = method === 'mandrill' ? baseURL + path : baseURL + '/';
+        const started = Date.now();
+        mailing.sendmail({ method, url, key: 'k' }, template, recipient, substitutions, lang, (err, res) => {
+          try {
+            const elapsed = Date.now() - started;
+            assert.ok(err != null, 'expected a failure, got ' + JSON.stringify(res));
+            assert.match(err.message, /Sending email failed\. Please try again later or contact support\./);
+            assert.strictEqual(mailing.isLoggedMailFailure(err), true);
+            assert.ok(elapsed < 3000, 'ended after ' + elapsed + ' ms');
+            done();
+          } catch (e) { done(e); }
+        });
+      });
+    }
+  });
+
   describe('[MLRJ] telling a refused recipient from a deferred one and from a transport failure', () => {
     function smtpError (code, command, responseCode) {
       return Object.assign(new Error('failed'), { code, command }, responseCode != null ? { responseCode } : {});
