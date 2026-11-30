@@ -39,6 +39,8 @@
  *   OAUTH_PER_USER_ISSUER: optional '1': `oauth.perUserIssuer` on.
  *   OAUTH_AUDIENCE_BOUND_SESSIONS: optional 'false': `oauth.audienceBoundSessions`
  *                     off (the client's own token is read at the data API).
+ *   OAUTH_CLIENT_REGISTRATION_JSON: optional `oauth.clientRegistration` block
+ *                     (JSON), e.g. mode delegated for developers' applications.
  *   HOSTED_SITES_JSON: optional `hostedSites` block (JSON). When set, the core
  *                     runs the DNS topology (dnsLess off, sites matched by Host),
  *                     applies the same boot checks as the api-server (exit 1 on
@@ -229,10 +231,15 @@ const http = require('node:http');
     // `read/<s>` reads <s>; `ctx/user` and `ctx/pseudo` (see the module).
     require('oauth2').extension.setExtension(require('./oauth-toy-extension.cjs')());
   }
+  // Read at use: set once the extension is in (the boot check of mode
+  // delegated, made when the routes were mounted, needs one).
+  if (process.env.OAUTH_CLIENT_REGISTRATION_JSON) config.set('oauth:clientRegistration', JSON.parse(process.env.OAUTH_CLIENT_REGISTRATION_JSON));
 
   // Register API methods directly on the Application instance
   await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
   await require('api-server/src/methods/systemAdmin.ts').default(app.systemAPI);
+  await require('api-server/src/methods/systemAdminOauth.ts').default(app.systemAPI);
+  await require('api-server/src/methods/oauthApps.ts').default(app.api);
   await require('api-server/src/methods/utility.ts').default(app.api);
   await require('api-server/src/methods/auth/login.ts').default(app.api);
   await require('api-server/src/methods/auth/register.ts').default(app.api);
