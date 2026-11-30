@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Error log of administration routes
+
+- `errorHandling.logError` takes `{ adminRequest }`; the error middleware sets it when the request went through the
+  administrator gate (admin key or session). The logged message loses its quoted values (`Unknown user "..."`) and
+  the error data keeps its keys only, so a lookup of an account that does not exist (a mistyped name) no longer
+  lands the name in the log, in line with the request-trace redaction of 2.0.0-rc.93. The client answer is unchanged.
+
 ### OAuth developer API
 
 - `components/oauth2/src/developer/`: `apps.ts` (create, submit, withdraw, delete, rotate, testers, view;
