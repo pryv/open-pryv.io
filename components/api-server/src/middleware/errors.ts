@@ -66,7 +66,10 @@ function produceHandleErrorMiddleware (logging: { getLogger: (name: string) => L
     // an invalid header value) would be an unhandled rejection that ends the
     // worker and leaves the client waiting. Answer a plain 500 instead.
     try {
-      errorHandling.logError(error, req, logger);
+      // An administration route's error can name the account it looked for: logged without it.
+      const adminRequest = (req as { adminSubject?: unknown }).adminSubject != null ||
+        (req.context as { adminSubject?: unknown } | undefined)?.adminSubject != null;
+      errorHandling.logError(error, req, logger, { adminRequest });
       // A streamed response can fail after its headers (and some body) are on the
       // wire. The status can no longer change, and writing one throws inside this
       // async handler, i.e. an unhandled rejection that takes the worker down,
