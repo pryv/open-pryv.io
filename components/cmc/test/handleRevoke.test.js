@@ -58,6 +58,10 @@ function fakeFetch (responses) {
   };
 }
 
+// The live request's access, as dispatch hands it over: allowed to delete
+// the relationship accesses these tests revoke (a personal token's verdict).
+const CAN_DELETE = { canDeleteAccess: () => true };
+
 const SELF = { username: 'alice', host: 'example.com' };
 const PEER = { username: 'provider-a', host: 'provider.example.org' };
 
@@ -158,7 +162,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: { reason: { en: 'study ended' } },
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true);
       assert.equal(r.peerNotified, true);
@@ -190,7 +194,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true);
       assert.deepEqual(r.deletedAccessIds, ['acc-counterparty']);
@@ -207,7 +211,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true);
       assert.equal(r.peerNotified, false);
@@ -295,10 +299,11 @@ describe('[CMCHR] cmc/handleRevoke', () => {
       assert.equal(calls.length, 0);
     });
 
-    it('[HR-AUTH-SKIP] passes through when triggerAccess is absent (unit-test mocked deps)', async () => {
+    it('[HR-AUTH-NONE] fails closed when there is no writer to judge (no triggerAccess, no createdBy)', async () => {
       const mall = fakeMall([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
-      const { fetch } = fakeFetch({ status: 201, body: {} });
-      // No triggerAccess in deps — the chain check skips.
+      const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+      // A dispatch without the live request (retry replay) used to skip the
+      // check entirely; it now refuses when the writer cannot be resolved.
       const r = await handleRevoke({
         userId: 'u1',
         triggerEvent: {
@@ -309,7 +314,75 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         selfIdentity: SELF,
         deps: { mall, fetch },
       });
-      assert.equal(r.ok, true);
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, 'cmc-revoke-forbidden');
+      assert.equal(calls.length, 0);
+      assert.deepEqual(mall.calls.deleted, []);
+    });
+
+    describe('[HRRP] a replay (no live request) judges the writer named by createdBy', () => {
+      const PERSONAL_ROW = { id: 'acc-personal', type: 'personal', name: 'p' };
+      const APP_ROW = { id: 'acc-app', type: 'app', name: 'a', permissions: [{ streamId: ':_cmc:apps:my-app', level: 'manage' }] };
+      const TRIGGER = (createdBy) => ({
+        type: 'consent/revoke-cmc',
+        streamIds: [':_cmc:apps:my-app'],
+        content: { accessId: 'acc-counterparty' },
+        ...(createdBy != null ? { createdBy } : {}),
+      });
+      // canDeleteAccess as AccessLogic decides it for these rows.
+      const built = [];
+      const accessLogicFor = (userId, row) => {
+        built.push({ userId, id: row.id });
+        return {
+          canDeleteAccess: async (target) => row.type === 'personal' ||
+            (row.type === 'app' && target.type === 'shared' && String(target.createdBy ?? '').split(' ')[0] === row.id),
+        };
+      };
+      const retryContext = { attempts: 1, lastFailureReason: 'cmc-dispatch-self-identity-failed', lastFailureDetail: null };
+
+      it('[HRRP1] an app writer that did not create the relationship access is refused; an unknown writer too', async () => {
+        for (const createdBy of ['acc-app', 'acc-app caller-x', 'acc-gone', 'system']) {
+          const mall = fakeMall([{ ...COUNTERPARTY_ACCESS, createdBy: 'system' }, PERSONAL_ROW, APP_ROW]);
+          const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+          const r = await handleRevoke({
+            userId: 'u1',
+            triggerEvent: TRIGGER(createdBy),
+            selfIdentity: SELF,
+            deps: { mall, fetch, retryContext, accessLogicFor },
+          });
+          assert.equal(r.ok, false, createdBy);
+          assert.equal(r.reason, 'cmc-revoke-forbidden', createdBy);
+          assert.equal(calls.length, 0, createdBy);
+          assert.deepEqual(mall.calls.deleted, [], createdBy);
+        }
+      });
+
+      it('[HRRP2] the personal access as writer (caller id suffix included) passes, judged on its stored row', async () => {
+        built.length = 0;
+        const mall = fakeMall([COUNTERPARTY_ACCESS, PERSONAL_ROW, APP_ROW]);
+        const { fetch } = fakeFetch({ status: 201, body: {} });
+        const r = await handleRevoke({
+          userId: 'u1',
+          triggerEvent: TRIGGER('acc-personal my-caller'),
+          selfIdentity: SELF,
+          deps: { mall, fetch, retryContext, accessLogicFor },
+        });
+        assert.equal(r.ok, true, JSON.stringify(r));
+        assert.ok(mall.calls.deleted.some((d) => d.id === 'acc-counterparty'));
+        assert.deepEqual(built, [{ userId: 'u1', id: 'acc-personal' }]);
+      });
+
+      it('[HRRP3] without an injected factory the writer is judged by AccessLogic itself', async () => {
+        const mall = fakeMall([COUNTERPARTY_ACCESS, PERSONAL_ROW]);
+        const { fetch } = fakeFetch({ status: 201, body: {} });
+        const r = await handleRevoke({
+          userId: 'u1',
+          triggerEvent: TRIGGER('acc-personal'),
+          selfIdentity: SELF,
+          deps: { mall, fetch, retryContext },
+        });
+        assert.equal(r.ok, true, JSON.stringify(r));
+      });
     });
 
     it('[HR12] from-collectors-stream routes the same way', async () => {
@@ -323,7 +396,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true);
       assert.equal(calls.length, 1);
@@ -362,7 +435,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: { accessId: 'acc-counterparty' },
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true, 'local revocation happened and is authoritative');
       assert.ok(r.deletedAccessIds.includes('acc-counterparty'));
@@ -385,7 +458,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(calls.length, 2);
       assert.equal(r.peerNotified, true);
@@ -403,7 +476,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true);
       assert.equal(r.peerNotified, false);
@@ -422,7 +495,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(calls.length, 1);
       assert.equal(r.peerNotified, false);
@@ -439,7 +512,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
     it('[HR25] a peer still down after the in-request attempts gets the notice queued for the retry loop, endpoint and body included; the trigger says so', async () => {
       const mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
       const { fetch, calls } = fakeFetch(new Error('ECONNREFUSED'));
-      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch, enqueueRetries: true } });
+      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch, enqueueRetries: true } });
       assert.equal(r.ok, true);
       assert.equal(calls.length, 3, 'the in-request attempts first');
       assert.equal(r.peerNotified, false);
@@ -461,13 +534,13 @@ describe('[CMCHR] cmc/handleRevoke', () => {
 
     it('[HR26] nothing is queued for a 4xx (the peer answered), nor when the retry loop is off or the wiring says nothing; a loop re-dispatch still queues', async () => {
       let mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
-      let r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch: fakeFetch({ status: 400, body: {} }).fetch, enqueueRetries: true } });
+      let r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch: fakeFetch({ status: 400, body: {} }).fetch, enqueueRetries: true } });
       assert.equal(r.deliveryQueued, undefined);
       assert.equal(mall.calls.eventsCreated.length, 0);
 
       for (const enqueueRetries of [false, undefined]) {
         mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
-        r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch: fakeFetch({ status: 503, body: {} }).fetch, enqueueRetries } });
+        r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch: fakeFetch({ status: 503, body: {} }).fetch, enqueueRetries } });
         assert.equal(r.deliveryQueued, undefined);
         assert.equal(r.deliveryFailure?.status, 503, 'still reported');
         assert.equal(mall.calls.eventsCreated.length, 0, 'enqueueRetries ' + enqueueRetries);
@@ -478,7 +551,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         userId: 'u1',
         triggerEvent: TRIGGER,
         selfIdentity: SELF,
-        deps: { mall, fetch: fakeFetch({ status: 503, body: {} }).fetch, enqueueRetries: false, retryContext: { attempts: 2, lastFailureReason: 'cmc-revoke-delete-failed', lastFailureDetail: { accessIds: ['x'], peerNotified: false } } },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch: fakeFetch({ status: 503, body: {} }).fetch, enqueueRetries: false, retryContext: { attempts: 2, lastFailureReason: 'cmc-revoke-delete-failed', lastFailureDetail: { accessIds: ['x'], peerNotified: false } } },
       });
       assert.equal(r.deliveryQueued, true);
       assert.equal(mall.calls.eventsCreated.length, 1);
@@ -489,7 +562,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         const mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
         const { fetch, calls } = fakeFetch({ status, body: {}, headers: { 'retry-after': '600' } });
         const before = Date.now();
-        const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch, enqueueRetries: true } });
+        const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch, enqueueRetries: true } });
         assert.equal(r.ok, true);
         assert.equal(calls.length, 1, 'no in-request hammering of a peer that asked to wait');
         assert.equal(r.peerNotified, false);
@@ -500,7 +573,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         assert.ok(q.content.nextAttemptAfter >= before + 600_000, 'the Retry-After is the earliest next attempt');
       }
       const mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
-      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch: fakeFetch({ status: 403, body: {} }).fetch, enqueueRetries: true } });
+      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch: fakeFetch({ status: 403, body: {} }).fetch, enqueueRetries: true } });
       assert.equal(r.deliveryQueued, undefined);
       assert.equal(mall.calls.eventsCreated.length, 0);
     });
@@ -508,7 +581,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
     it('[CRL31] a 403 invalid-access-token (the peer revoked first) reports the peer as told, with no delivery failure and nothing queued', async () => {
       const mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
       const { fetch, calls } = fakeFetch({ status: 403, body: { error: { id: 'invalid-access-token' } } });
-      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch, enqueueRetries: true } });
+      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch, enqueueRetries: true } });
       assert.equal(r.ok, true);
       assert.equal(calls.length, 1);
       assert.equal(r.peerNotified, true);
@@ -523,7 +596,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
       const mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
       const { fetch, calls } = fakeFetch({ status: 503, body: {}, headers: { 'retry-after': '600' } });
       const before = Date.now();
-      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch, enqueueRetries: true } });
+      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch, enqueueRetries: true } });
       assert.equal(r.ok, true);
       assert.equal(calls.length, 1, 'a peer in maintenance is not called again within the request');
       assert.equal(r.deliveryQueued, true);
@@ -534,7 +607,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
 
       const mall2 = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
       const bare = fakeFetch({ status: 503, body: {} });
-      const r2 = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall: mall2, fetch: bare.fetch, enqueueRetries: true } });
+      const r2 = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall: mall2, fetch: bare.fetch, enqueueRetries: true } });
       assert.equal(r2.deliveryQueued, true);
       assert.ok(bare.calls.length > 1, 'a bare 503 keeps the in-request retries');
       assert.deepEqual(mall2.calls.eventsCreated[0].content.lastFailureDetail, { status: 503 });
@@ -544,7 +617,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
       const mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
       const refusal = Object.assign(new Error("peer call refused: address, host '10.0.0.1'"), { code: 'EPEERREFUSED', kind: 'address', host: '10.0.0.1' });
       const { fetch, calls } = fakeFetch(refusal);
-      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch, enqueueRetries: true } });
+      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch, enqueueRetries: true } });
       assert.equal(r.ok, true);
       assert.equal(calls.length, 1);
       assert.equal(r.peerNotified, false);
@@ -557,7 +630,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
       const mall = mallWithQueue([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
       mall.events.create = async () => { throw new Error('disk full'); };
       const errors = [];
-      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { mall, fetch: fakeFetch({ status: 503, body: {} }).fetch, enqueueRetries: true, logger: { error: (m) => errors.push(m), warn () {}, debug () {}, info () {} } } });
+      const r = await handleRevoke({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: SELF, deps: { triggerAccess: CAN_DELETE, mall, fetch: fakeFetch({ status: 503, body: {} }).fetch, enqueueRetries: true, logger: { error: (m) => errors.push(m), warn () {}, debug () {}, info () {} } } });
       assert.equal(r.ok, true);
       assert.equal(r.deliveryQueued, undefined);
       assert.ok(errors.some((m) => m.includes('could not be queued')));
@@ -595,7 +668,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: { accessId: 'acc-counterparty-2' },
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true);
       // The SECOND access (the explicit target) is torn down — not the
@@ -620,7 +693,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: { accessId: 'acc-already-deleted' },
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, false);
       assert.equal(r.reason, 'cmc-revoke-counterparty-access-not-found');
@@ -642,7 +715,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: { accessId: 'acc-counterparty' },
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true);
       assert.equal(r.peerNotified, true);
@@ -715,7 +788,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
     }
 
@@ -771,7 +844,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: { accessId: 'acc-counterparty' },
         },
         selfIdentity: SELF,
-        deps: { mall, fetch, logger: { warn () {} } },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch, logger: { warn () {} } },
       });
     }
 
@@ -825,7 +898,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         userId: 'u1',
         triggerEvent: { id: 'revoke-trigger-1', type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app'], content: { accessId: 'acc-counterparty' } },
         selfIdentity: SELF,
-        deps: { mall, fetch, retryContext },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch, retryContext },
       });
       assert.equal(r.ok, true);
       assert.equal(calls.length, 0, 'no second delivery');
@@ -850,7 +923,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           userId: 'u1',
           triggerEvent: { id: 'revoke-trigger-1', type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app'], content: { accessId: 'acc-counterparty' } },
           selfIdentity: SELF,
-          deps: { mall, fetch, retryContext },
+          deps: { triggerAccess: CAN_DELETE, mall, fetch, retryContext },
         });
         assert.equal(r.ok, true, JSON.stringify(retryContext));
         assert.equal(calls.length, 1, 'delivered: ' + JSON.stringify(retryContext));
@@ -870,7 +943,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         userId: 'u1',
         triggerEvent: { type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app:chats:provider-a--provider-example-org'], content: {} },
         selfIdentity: SELF,
-        deps: { mall, fetch, logger: { warn: (m) => warned.push(m) } },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch, logger: { warn: (m) => warned.push(m) } },
       });
       assert.equal(r.ok, true);
       assert.deepEqual(r.deletedAccessIds, ['acc-counterparty']);
@@ -925,7 +998,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           },
         },
         selfIdentity: SELF,
-        deps: { mall: fakeMall([]), fetch },
+        deps: { triggerAccess: CAN_DELETE, mall: fakeMall([]), fetch },
       });
       assert.equal(r.ok, false);
       assert.equal(r.reason, 'cmc-revoke-counterparty-access-not-found');
@@ -937,7 +1010,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         userId: 'u1',
         triggerEvent: { type: 'message/chat-cmc', content: {}, streamIds: [] },
         selfIdentity: SELF,
-        deps: { mall: fakeMall([]), fetch: fakeFetch({}).fetch },
+        deps: { triggerAccess: CAN_DELETE, mall: fakeMall([]), fetch: fakeFetch({}).fetch },
       });
       assert.equal(r.ok, false);
       assert.equal(r.reason, 'cmc-handler-wrong-type');
@@ -948,7 +1021,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         userId: 'u1',
         triggerEvent: { type: 'consent/revoke-cmc', content: {}, streamIds: ['some-other-stream'] },
         selfIdentity: SELF,
-        deps: { mall: fakeMall([]), fetch: fakeFetch({}).fetch },
+        deps: { triggerAccess: CAN_DELETE, mall: fakeMall([]), fetch: fakeFetch({}).fetch },
       });
       assert.equal(r.ok, false);
       assert.equal(r.reason, 'cmc-revoke-counterparty-missing');
@@ -963,7 +1036,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall: fakeMall([]), fetch: fakeFetch({}).fetch },
+        deps: { triggerAccess: CAN_DELETE, mall: fakeMall([]), fetch: fakeFetch({}).fetch },
       });
       assert.equal(r.ok, false);
       assert.equal(r.reason, 'cmc-revoke-counterparty-access-not-found');
@@ -1019,7 +1092,7 @@ describe('[CMCHR] cmc/handleRevoke', () => {
           content: {},
         },
         selfIdentity: SELF,
-        deps: { mall, fetch },
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
       });
       assert.equal(r.ok, true);
       assert.equal(calls.length, 1, 'expected exactly one delivery');

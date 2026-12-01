@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### CMC revoke: one permission rule at write, at dispatch and on replay
+
+- `cmc/src/handleRevoke.ts` exports `relationshipAccessById` (the target a revoke names) and `writerCanDeleteAccess`
+  (`AccessLogic.canDeleteAccess`, failing closed), used by the handler and by the new events.create hook
+  `createCmcRevokeAccessGateHook` (`cmcAcceptAccessGate.ts`, wired after the accept gate). Without a live
+  `triggerAccess` (a retry replay) the handler builds an `AccessLogic` from the account's live access named by the
+  trigger's `createdBy` (`deps.accessLogicFor` overrides it in unit tests); no writer means refused. Before, an
+  absent `triggerAccess` skipped the check. `cmc-revoke-forbidden` joins `NON_RETRYABLE_REASONS`.
+
+
 ### Event-types drift guard: pending fields
 
 - `just lint` (`lint-event-types`) failed on master since the published catalogue went back to the version without

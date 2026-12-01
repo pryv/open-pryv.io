@@ -58,6 +58,7 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
     await u.session(personalToken);
     alice = {
       username,
+      fixture: u,
       personalToken,
       streamsPath: '/' + username + '/streams',
       eventsPath: '/' + username + '/events',
@@ -236,6 +237,46 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
           content: { accessId: 'placeholder' },
         });
       assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    });
+  });
+
+  describe('[RVGT] consent/revoke-cmc naming an access the writer may not delete', function () {
+    it('[RVGT4] an app token revoking a back-channel the plugin minted is refused 403 cmc-revoke-forbidden, nothing stored, the access kept', async function () {
+      // A relationship access as the plugin mints it (back-channel of an
+      // accepted offer): shared, created by the system.
+      const backChannelId = 'c' + cuid().slice(-24);
+      await alice.fixture.access({
+        id: backChannelId,
+        type: 'shared',
+        name: 'back-channel-' + cuid().slice(-6),
+        createdBy: 'system',
+        modifiedBy: 'system',
+        permissions: [{ streamId: ':_cmc:apps:my-app', level: 'read' }],
+        clientData: { cmc: { role: 'counterparty', appCode: 'my-app', scopeStreamId: ':_cmc:apps:my-app', counterparty: { username: 'group-x', host: 'core.example.org' } } },
+      });
+      const app = await createAccess(alice.accessesPath, alice.personalToken, {
+        name: 'rvgt-app-' + cuid().slice(-6),
+        type: 'app',
+        permissions: [{ defaultName: 'cmc app scope', level: 'manage', streamId: ':_cmc:apps:my-app' }],
+      });
+      const res = await coreRequest.post(alice.eventsPath)
+        .set('Authorization', app.token)
+        .send({
+          streamIds: [':_cmc:apps:my-app'],
+          type: 'consent/revoke-cmc',
+          content: { accessId: backChannelId },
+        });
+      assert.strictEqual(res.status, 403, JSON.stringify(res.body));
+      assert.strictEqual(res.body?.error?.id, 'forbidden');
+      assert.strictEqual(res.body?.error?.data?.id, 'cmc-revoke-forbidden');
+      // Nothing stored, nothing deleted.
+      const events = await coreRequest.get(alice.eventsPath)
+        .set('Authorization', alice.personalToken)
+        .query({ streams: [':_cmc:apps:my-app'], types: ['consent/revoke-cmc'], limit: 100 });
+      assert.strictEqual(events.status, 200, JSON.stringify(events.body));
+      assert.strictEqual(events.body.events.filter((e) => e.content?.accessId === backChannelId).length, 0);
+      const accesses = await coreRequest.get(alice.accessesPath).set('Authorization', alice.personalToken);
+      assert.ok(accesses.body.accesses.some((a) => a.id === backChannelId), 'the back-channel is kept');
     });
   });
 

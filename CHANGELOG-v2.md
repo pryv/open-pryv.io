@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Security: a refused consent revoke could be carried out later by the retry loop
+
+- **Severity: medium (authorization bypass, integrity and availability; no data read).** A `consent/revoke-cmc`
+  written by an access that may not delete the relationship access it names was stored, answered `pending`, and
+  failed afterwards with `cmc-revoke-forbidden`. That failure was treated as retryable, and the retry loop
+  (`cmc.retryLoop.enabled`, on by default) replayed the trigger without the writer's access, so the permission check
+  was skipped and the revoke went through about a minute later. Any app or shared token able to write on a
+  `:_cmc:apps:*` stream could thereby end any consent relationship or group membership of the account by access id.
+- **Fixed:** the revoke is now refused at write, before anything is stored: `403 forbidden`,
+  `error.data = { id: 'cmc-revoke-forbidden', accessId }`, when its `content.accessId` names a relationship access
+  the writer may not delete (the `accesses.delete` rule: a personal token may delete any, an app token only the
+  shared accesses it created, an access itself unless `selfRevoke` is forbidden). `cmc-revoke-forbidden` is no longer
+  retried, and a replayed revoke is judged against the access that wrote it (named by its `createdBy`), refused when
+  that access no longer exists.
+- **Behaviour change for apps:** an app token revoking a relationship access the plugin created itself (the
+  back-channel on the accepting side, a membership seen from the member's side) now gets the 403 at write instead of
+  a `201` whose trigger later failed (or, on a core with the retry loop, later succeeded). Such a revoke needs a
+  personal token. Revokes by a personal token, and self-revokes, are unchanged.
+- **Operator action:** none required. Triggers already queued with this failure are refused when replayed (unless
+  their writer may delete the access).
+
+
 ### OAuth review: an administrator no longer reviews its own account's applications
 
 - The review acts of `/system/admin/oauth` (`approve`, `unvalidate`, `resume`, `submission/approve`,

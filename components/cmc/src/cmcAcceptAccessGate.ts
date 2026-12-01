@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import type { CmcAccessLike } from './_types.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -26,18 +27,18 @@ const require = createRequire(import.meta.url);
  * Apps without a personal token should hand off to app-web-user-account
  * via @pryv/cmc.requestAccept / requestScopeUpdate.
  *
- * **Revoke is NOT in this gate.** Revoke is a contraction, not an
- * escalation — the access being deleted bounds the impact. Revoke is
- * gated inside handleRevoke via the standard
- * `AccessLogic.canDeleteAccess` rule (the same rule the
- * `accesses.delete` route enforces), which honours the
- * `selfRevoke` feature permission. This means apps holding the
- * relationship's data-grant access can self-revoke without bouncing
- * through app-web-user-account — the natural Pryv access-management model.
+ * **Revoke is NOT in this gate** (no personal token required). Revoke is a
+ * contraction, not an escalation: the access being deleted bounds the
+ * impact. It has its own gate below (`createCmcRevokeAccessGateHook`), which
+ * applies the standard `AccessLogic.canDeleteAccess` rule (the same rule the
+ * `accesses.delete` route enforces, honouring the `selfRevoke` feature
+ * permission) at write time; handleRevoke applies it again at dispatch. Apps
+ * holding the relationship's access can self-revoke without bouncing through
+ * app-web-user-account, the natural Pryv access-management model.
  *
  * Out of this gate (un-gated at events.create — orchestrator may
  * apply per-handler permission checks):
- *   - consent/revoke-cmc — see handleRevoke's canDeleteAccess check.
+ *   - consent/revoke-cmc: see the revoke gate below and handleRevoke.
  *   - consent/request-cmc — publishing an offer mints nothing on the
  *     writer's account beyond the capability access (read on the offer
  *     stream, create-only on its responses stream); the offer's
@@ -59,6 +60,7 @@ const require = createRequire(import.meta.url);
 
 const C = require('./constants.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
+const { relationshipAccessById, writerCanDeleteAccess }: typeof import('./handleRevoke.ts') = require('./handleRevoke.ts');
 
 const GATED_EVENT_TYPES = new Set<string>([
   C.ET_ACCEPT,
@@ -144,4 +146,62 @@ function createCmcAcceptAccessGateHook (deps: Deps): Middleware {
   };
 }
 
-export { createCmcAcceptAccessGateHook, GATED_EVENT_TYPES };
+type RevokeGateDeps = {
+  errors: { forbidden: (message?: string, data?: unknown) => Error };
+  mall: { accesses: { get: (userId: string, query: Record<string, unknown>) => Promise<CmcAccessLike[]> } };
+};
+
+type RevokeGateContext = {
+  newEvent?: { streamIds?: string[]; type?: string; content?: Record<string, unknown> | null };
+  access?: AccessLike & {
+    canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean>;
+  };
+  user?: { id?: string };
+};
+
+/**
+ * events.create middleware: a `consent/revoke-cmc` naming a relationship
+ * access the writer may not delete is refused with 403 `forbidden`,
+ * `data.id: 'cmc-revoke-forbidden'`, before anything is stored.
+ *
+ * Without it the trigger was stored, answered `pending`, and failed later in
+ * handleRevoke, so a client that did not read the trigger status believed the
+ * relationship had ended. The rule is handleRevoke's own (the same target
+ * selection, the same `AccessLogic.canDeleteAccess` judgement, shared from
+ * handleRevoke.ts); the handler keeps applying it at dispatch.
+ *
+ * Not gated:
+ *   - a revoke on `:_cmc:inbox`, or one written by a relationship access
+ *     (counterparty, membership) or a capability: a peer delivery, routed to
+ *     handleIncomingRevoke, which deletes the access it arrived through;
+ *   - a revoke whose `content.accessId` names no relationship access: the
+ *     handler reports `cmc-revoke-counterparty-access-not-found` as before.
+ */
+function createCmcRevokeAccessGateHook (deps: RevokeGateDeps) {
+  return async function cmcRevokeAccessGateHook (context: RevokeGateContext, _params: unknown, _result: unknown, next: MwNext) {
+    const event = context?.newEvent;
+    if (event == null || event.type !== C.ET_REVOKE) return next();
+    if ((event.streamIds ?? []).includes(C.NS_INBOX)) return next();
+    const access = context?.access;
+    const cmcMeta = access?.clientData?.cmc;
+    if (cmcMeta?.kind === 'capability' || C.RELATIONSHIP_ROLES.includes(cmcMeta?.role)) return next();
+    const accessId = event.content?.accessId;
+    const userId = context?.user?.id;
+    if (typeof accessId !== 'string' || accessId.length === 0 || typeof userId !== 'string') return next();
+    let target: CmcAccessLike | null;
+    try {
+      target = relationshipAccessById(await deps.mall.accesses.get(userId, {}), accessId);
+    } catch (err: unknown) {
+      return next(err);
+    }
+    if (target == null) return next();
+    if (await writerCanDeleteAccess(access, target)) return next();
+    return next(deps.errors.forbidden(
+      'This access may not revoke the relationship access "' + accessId + '": ' +
+      'the relationship access is not one it may delete (see accesses.delete).',
+      { id: CmcErrorIds.REVOKE_FORBIDDEN, accessId }
+    ));
+  };
+}
+
+export { createCmcAcceptAccessGateHook, createCmcRevokeAccessGateHook, GATED_EVENT_TYPES };

@@ -145,8 +145,12 @@ type DispatchDeps = {
   // the mall bypass for any path that reaches handleAccept without the
   // gate (test fixtures, hypothetical future feature). Undefined in
   // unit-test contexts that mock dispatch directly — the chain check is
-  // skipped in that case (gate is the primary guard).
-  triggerAccess?: { canCreateAccess?: (payload: unknown) => boolean | Promise<boolean> };
+  // skipped in that case (gate is the primary guard). handleRevoke instead
+  // fails closed without it (see writerCanDeleteAccess there).
+  triggerAccess?: {
+    canCreateAccess?: (payload: unknown) => boolean | Promise<boolean>;
+    canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean>;
+  };
   // Account delegation (see handleAccept.ts): the delegation plugin's
   // lineage reader, and a check that a relationship still exists on the
   // account. Wired by the api-server for live and retry dispatch alike.
