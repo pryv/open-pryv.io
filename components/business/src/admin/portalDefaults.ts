@@ -26,7 +26,7 @@
 /** Pages base of the published portal builds (ends with `/`). */
 const PORTAL_PAGES_BASE = 'https://pryv.github.io/app-web-platform-portal/';
 /** Portal version matching this core release. */
-const PORTAL_VERSION = '0.1.0';
+const PORTAL_VERSION = '0.3.0';
 /** Portal contract this core implements (an integer, bumped on a non-additive change). */
 const PORTAL_CONTRACT = 1;
 /** Default hosted site name of the portal (the install wizard's default answer). */
