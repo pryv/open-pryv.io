@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Auth requests: consent check on accept
+
+- **Fixed:** an auth request carrying a `consent` sidecar whose `requestedPermissions` name a stream through a
+  store-prefixed or aliased id (`:local:diary`, `:local:` for the whole local store, `:account::system:email`, nested
+  prefixes such as `:local::local:diary`) could never be accepted. Access creation stores those ids in their canonical
+  form (`diary`, `*`, `:system:email`), and `POST /reg/access/:key` with `status: 'ACCEPTED'` compared that stored
+  access with the consent form spelling by spelling, so it answered `400 invalid-consent-grant` (`reason: 'not-subset'`)
+  for an access that matched the offer exactly. Both sides are now compared on canonical stream ids; an access that
+  differs from the offer (a stream never offered, another level, a dropped mandatory entry) is still refused as
+  before. In a refusal, `error.data.offending` now names streams by their canonical id. `mandatory` and `optIn` in the
+  sidecar still name entries by the exact id used in `requestedPermissions`.
+- **Fixed (low):** the same check read the access behind the posted token through the access cache. On a core
+  running several API workers, a copy cached just before the auth page changed that access (an in-place update of an
+  existing app access) could be judged instead of the stored one for a short window, accepting a grant wider than the
+  offer or refusing a valid one. The check now always reads the access from storage. When the account lives on
+  another core, that core's `access-info` still answers the check through its own cache.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

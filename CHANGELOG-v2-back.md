@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Auth-request consent check: canonical ids, storage read
+
+- `api-server/src/routes/reg/consentCheck.ts` maps both the granted permissions and the consent form to canonical
+  stream ids (`storeDataUtils.canonicalStreamId`, annotations kept) before `checkConsentGrant`. `permissionKey` in
+  `permissionSet.ts` is unchanged (it also serves the OAuth2 paths).
+- `api-server/src/routes/reg/accessLoader.ts` `loadLocalAccess` sets `bypassAccessCache` on its `MethodContext`, as
+  the OAuth2 and webhook-scope loaders do; the fresh read also refreshes the cache entry. The remote arm still goes
+  through `access-info` on the account's core, which serves its cache.
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
