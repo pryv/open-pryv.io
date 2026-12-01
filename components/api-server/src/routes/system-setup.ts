@@ -20,7 +20,10 @@ import methodCallback from './methodCallback.ts';
 import { contentType, setMethodId } from 'middleware';
 import { MethodContext } from 'business';
 import { getUsersRepository } from 'business/src/users/index.ts';
+import { isGenuineLoginAccess } from 'delegation';
+import { getLogger } from '@pryv/boiler';
 import { platform } from 'platform';
+import { hasDelegationRelationship, delegatedAccountRefused } from '../methods/helpers/adminDelegation.ts';
 
 /**
  * Setup, administrator sessions, roles and claim codes. The /system gate
@@ -99,6 +102,7 @@ function bareToken (raw: unknown): string | null {
 
 export default function systemSetup (expressApp: Application, app: AppLike) {
   const systemAPI = app.systemAPI;
+  const logger = getLogger('system-setup');
 
   function homeCoreError (coreId: string) {
     return errors.invalidOperation('This account\'s home core answers this request: send it there.', { homeCoreUrl: platform.coreIdToUrl(coreId) });
@@ -111,7 +115,15 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
     if (coreId != null && coreId !== platform.coreId) throw homeCoreError(coreId);
   }
 
-  /** A personal token of an account of this core; any failure is an unknown resource. */
+  /**
+   * A personal token of an account of this core, from a sign-in of that
+   * account itself; any failure is an unknown resource. A delegate token is
+   * personal too, but it is the delegate's, not the account's: it opens no
+   * administrator or setup session, claims no role and steps nothing up (the
+   * account's own second factor never stood behind it). An account that has a
+   * delegate is refused too, once its own sign-in is verified (the answer says
+   * to detach the delegates first; see helpers/adminDelegation.ts).
+   */
   async function verifyPersonal (req: AdminRequest, username: unknown, rawToken: unknown): Promise<AdminPersonal> {
     const token = bareToken(rawToken);
     if (typeof username !== 'string' || username.length === 0 || username.length > 100 || token == null) throw errors.unknownResource();
@@ -126,6 +138,13 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
       throw errors.unknownResource();
     }
     if (ctx.access == null || !ctx.access.isPersonal()) throw errors.unknownResource();
+    if (!isGenuineLoginAccess(ctx.access)) {
+      // A delegate token presented as the account's own credential: refused
+      // as any wrong token, and traced (never the token).
+      logger.warn('administrator route ' + req.path + ': a delegate token of account ' + ctx.user.id + ' refused (access ' + ctx.access.id + ')');
+      throw errors.unknownResource();
+    }
+    if (await hasDelegationRelationship(ctx.user.id)) throw delegatedAccountRefused();
     return {
       userId: ctx.user.id,
       username: ctx.user.username,

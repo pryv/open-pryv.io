@@ -390,4 +390,66 @@ describe('[DPAT] delegate PAT (in-process integration)', function () {
       await checkBatch('shared');
     });
   });
+
+  describe('[DPRN] a delegate token whose session ended is renewed', function () {
+    // Its own pair of accounts: these tests end the delegate token's session.
+    let owner, delegate;
+
+    before(async function () {
+      owner = await makeActor('dprnb-' + cuid().slice(-8));
+      delegate = await makeActor('dprna-' + cuid().slice(-8));
+      const asked = await coreRequest.post(owner.delegationsPath + '/attach-request')
+        .set('Authorization', owner.token).send({ delegateUsername: delegate.username });
+      assert.strictEqual(asked.status, 201, JSON.stringify(asked.body));
+      const accepted = await coreRequest.post(delegate.delegationsPath + '/controlled/' + owner.username + '/accept')
+        .set('Authorization', delegate.token).send({});
+      assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+    });
+
+    function issue () {
+      return coreRequest.post(delegate.delegationsPath + '/controlled/' + owner.username + '/token')
+        .set('Authorization', delegate.token).send({});
+    }
+
+    /** The answer works: access-info 200 with it, as the delegate token of the owner; the endpoint carries it. */
+    async function assertWorking (res) {
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.strictEqual(new URL(res.body.apiEndpoint).username, res.body.token, 'the endpoint user-info is the answered token');
+      const info = await coreRequest.get(owner.accessInfoPath).set('Authorization', res.body.token);
+      assert.strictEqual(info.status, 200, JSON.stringify(info.body));
+      assert.strictEqual(info.body.type, 'personal');
+      assert.strictEqual(info.body.user.username, owner.username);
+      assert.strictEqual(info.body.delegation?.delegate?.username, delegate.username);
+      return info.body.id;
+    }
+
+    it('[DPRN1] after a logout with the delegate token, the next issue answers a new token that works, on the same access; the old one stays refused', async function () {
+      const first = await issue();
+      const accessId = await assertWorking(first);
+      const out = await coreRequest.post('/' + owner.username + '/auth/logout').set('Authorization', first.body.token).send({});
+      assert.strictEqual(out.status, 200, JSON.stringify(out.body));
+      const ended = await coreRequest.get(owner.accessInfoPath).set('Authorization', first.body.token);
+      assert.ok([401, 403].includes(ended.status), 'the logged-out token is refused: ' + ended.status);
+
+      const second = await issue();
+      assert.notStrictEqual(second.body.token, first.body.token, 'a new session, a new token');
+      assert.strictEqual(await assertWorking(second), accessId, 'the same delegate access, its token rotated');
+      const old = await coreRequest.get(owner.accessInfoPath).set('Authorization', first.body.token);
+      assert.ok([401, 403].includes(old.status), 'the old token stays refused: ' + old.status);
+      // While the new session lives, issuing again answers the same token.
+      const third = await issue();
+      assert.strictEqual(third.body.token, second.body.token);
+      await assertWorking(third);
+    });
+
+    it('[DPRN2] after the session ended without a logout (idle expiry: the session is gone), the next issue answers a working token', async function () {
+      const first = await issue();
+      await assertWorking(first);
+      const sessionsStorage = (await require('storage').getStorageLayer()).sessions;
+      await new Promise((resolve, reject) => sessionsStorage.destroy(first.body.token, (err) => (err != null ? reject(err) : resolve())));
+      const second = await issue();
+      assert.notStrictEqual(second.body.token, first.body.token);
+      await assertWorking(second);
+    });
+  });
 });

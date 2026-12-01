@@ -99,7 +99,8 @@ describe('[ADMR] role management', function () {
   }
 
   it('[ADMR1] PUT /system/admin/roles/:userId with the admin key: grants a role at a scope with its expiry; bad role, scope, expiry, id or parameter answers 400', async () => {
-    const userId = 'admr-' + cuid().slice(-10).toLowerCase();
+    const user = await freshUser();
+    const userId = user.userId;
     const expiresAt = Date.now() + 2 * 3600 * 1000;
     const res = await put(userId, { role: 'support', scope: 'core:' + coreId, expiresAt }, asKey());
     assert.equal(res.status, 200, JSON.stringify(res.body));
@@ -116,7 +117,7 @@ describe('[ADMR] role management', function () {
     const one = await coreRequest.get('/system/admin/roles/' + userId).set(asKey());
     assert.equal(one.status, 200, JSON.stringify(one.body));
     assert.equal(one.body.role.grants.length, 2);
-    assert.equal(one.body.role.username, null, 'not an account of this core');
+    assert.equal(one.body.role.username, user.username);
     const list = await coreRequest.get('/system/admin/roles').set(asKey());
     const listed = list.body.roles.find((r) => r.userId === userId);
     assert.deepEqual(listed.grants.map((g) => g.scopeState).sort(), ['ok', 'orphan']);
@@ -175,7 +176,7 @@ describe('[ADMR] role management', function () {
     const a = await freshUser();
     const now = Date.now();
     await roles.grantRole(db, a.userId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now });
-    const b = 'admr-b-' + cuid().slice(-8).toLowerCase();
+    const b = (await freshUser()).userId;
     await roles.grantRole(db, b, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now, expiresAt: now + 3600 * 1000 });
     await roles.grantRole(db, b, { role: 'owner', scope: 'core:' + coreId, grantedBy: 'test', via: 'grant', now });
     const revoke = await coreRequest.delete('/system/admin/roles/' + a.userId).set(asKey());
@@ -272,7 +273,7 @@ describe('[ADMR] role management', function () {
     if (audit == null || auditStorage?.acceptsPlatformTrail?.() !== true) return this.skip();
     const actor = await freshUser();
     const token = await sessionOf(actor.userId, [['owner', 'platform']]);
-    const grantee = 'admr-t-' + cuid().slice(-8).toLowerCase();
+    const grantee = (await freshUser()).userId;
     let since = nowSeconds();
     assert.equal((await put(grantee, { role: 'viewer', scope: 'platform' }, asSession(token))).status, 200);
     const on = (userId) => (e) => e.content?.record?.target?.userId === userId;
@@ -397,6 +398,39 @@ describe('[ADMR] role management', function () {
     [rec] = await platformTrail('system.roles.delete', since, (e) => e.content?.record?.target?.userId === grantee && String(e.type).includes('error'));
     assert.ok(rec != null, 'the refusal is recorded');
     assert.ok(!JSON.stringify(rec.content.record).includes(junk), 'the junk is not in the record');
+  });
+
+  it('[ADMR12] PUT for an id that is no account of this core answers 404 and writes nothing (admin key or session); a row left by an earlier grant reads as no account and can still be revoked', async () => {
+    const actor = await freshUser();
+    const token = await sessionOf(actor.userId, [['owner', 'platform']]);
+    const ghosts = ['undefined', 'admr-ghost-' + cuid().slice(-10).toLowerCase()];
+    for (const id of ghosts) {
+      for (const auth of [asKey(), asSession(token)]) {
+        const res = await put(id, { role: 'app-reviewer', scope: 'platform' }, auth);
+        assert.equal(res.status, 404, id + ': ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'unknown-resource');
+      }
+      assert.equal(await roles.readRoleRow(db, id), null, id + ': nothing written');
+    }
+    const list = await coreRequest.get('/system/admin/roles').set(asKey());
+    assert.equal(list.status, 200);
+    assert.ok(!list.body.roles.some((r) => ghosts.includes(r.userId)), 'no grant listed for them');
+    // A pin: on a multi-core platform too, an id that is no account of this core is refused here (the grant is
+    // sent to the account's home core); the check never reads the core list.
+    Object.defineProperty(platform, 'isSingleCore', { value: false, configurable: true });
+    try {
+      assert.equal((await put(ghosts[1], { role: 'viewer', scope: 'platform' }, asKey())).status, 404);
+      const grantee = await freshUser();
+      assert.equal((await put(grantee.userId, { role: 'viewer', scope: 'platform' }, asKey())).status, 200, 'an account of this core');
+    } finally {
+      delete platform.isSingleCore;
+    }
+    await roles.grantRole(db, 'undefined', { role: 'app-reviewer', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() });
+    const stray = await coreRequest.get('/system/admin/roles/undefined').set(asKey());
+    assert.equal(stray.status, 200, JSON.stringify(stray.body));
+    assert.equal(stray.body.role.username, null, 'a stray row reads as no account of this core');
+    assert.equal((await coreRequest.delete('/system/admin/roles/undefined').set(asKey())).status, 200, 'a stray row is revoked');
+    assert.equal(await roles.readRoleRow(db, 'undefined'), null);
   });
 
   it('[ADMR6] claim codes: any role at any scope of the grammar; the messages list the roles and the scope grammar', async () => {
