@@ -554,6 +554,30 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.deepEqual(rec.content.record.target, { userId: target.userId, usernameHash: nameHashOf(target.username), hashKeyId: hashKeyId() });
   });
 
+  it('[SYAU20] a refused certificate renewal answers a Pryv error (id and message); its record keeps the subject and the host name, once', async () => {
+    // No cluster IPC under the tests: the renewal is refused as on a core that does not renew.
+    const renew = (body) => coreRequest.post('/system/admin/certs/force-renew').set('authorization', adminKey).send(body);
+    let since = now();
+    const refused = await renew({ hostname: 'syau20.example.com' });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.id, 'invalid-operation');
+    assert.equal(typeof refused.body.error.message, 'string');
+    assert.ok(refused.body.error.message.length > 0);
+    assert.equal(refused.body.ok, undefined, 'no { ok: false } body any more');
+    let rows = await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    rows = await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since);
+    assert.equal(rows.length, 1, 'one record');
+    assert.ok(String(rows[0].type).includes('error'), rows[0].type);
+    assert.deepEqual(rows[0].content.record.subject, { via: 'admin-key' });
+    assert.deepEqual(rows[0].content.record.target, { hostname: 'syau20.example.com' });
+    since = now();
+    const badHost = await renew({ hostname: 42 });
+    assert.equal(badHost.status, 400, JSON.stringify(badHost.body));
+    assert.equal(badHost.body.error.id, 'invalid-parameters-format');
+    assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since)).length, 1, 'recorded too');
+  });
+
   it('[SYAU17] the whole public traffic opted in: a refused MFA recovery stores no account name', async () => {
     const audit = require('audit').default;
     const target = await freshUser('syaumfa');

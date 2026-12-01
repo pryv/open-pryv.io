@@ -337,6 +337,7 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
       const v = blinded();
       const none = await release({ namespace: ns, blindedValue: v, reason: 'r' });
       assert.strictEqual(none.status, 404);
+      assert.deepStrictEqual(none.body.error.data, { id: 'unknown-external-id' }, 'a client matches the data, not the message');
       assert.ok(!JSON.stringify(none.body).includes(v));
       assert.strictEqual((await release({ namespace: 'no-such-ns', blindedValue: v, reason: 'r' })).status, 400);
       assert.strictEqual((await release({ namespace: ns, blindedValue: v })).status, 400, 'a reason is required');
@@ -357,6 +358,36 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
         assert.deepStrictEqual(Object.keys(res.body).filter((k) => k !== 'meta'), ['server']);
       } finally {
         await platform.deleteCoreRowIfValue('ext-id/', key, 'core-elsewhere');
+      }
+    });
+
+    it('[XIDAR7] held on another core, asked by an administrator session: 400 naming that core, no redirect', async function () {
+      const roles = require('business/src/admin/roles.ts');
+      const sessions = require('business/src/admin/sessions.ts');
+      const { KEYS } = require('business/src/admin/store.ts');
+      const db = require('storages').platformDB;
+      const { getExternalIdsService } = require('business/src/external-ids/service.ts');
+      const field = await (await getExternalIdsService()).parseFlowField({ namespace: ns, blindedValue: blinded() });
+      const platform = await require('platform').getPlatform();
+      const key = field.tokens.nsToken + '/' + field.tokens.valueToken;
+      const adminId = 'xidar' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+      await roles.grantRole(db, adminId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+      const { token } = await sessions.createAdminSession(db, { userId: adminId, homeCore: platform.coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 3600 * 1000 });
+      assert.strictEqual(await platform.claimCoreRow('ext-id/', key, 'core-elsewhere'), true);
+      try {
+        const res = await release({ namespace: ns, blindedValue: field.blindedValue, reason: 'r' }, 'AdminSession ' + token);
+        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'invalid-operation');
+        assert.strictEqual(res.body.error.data.homeCoreUrl, platform.coreIdToUrl('core-elsewhere'));
+        assert.strictEqual(res.headers.location, undefined);
+        assert.ok(!JSON.stringify(res.body).includes(field.blindedValue), 'no value');
+        // A session on the holding core's side: an id nobody holds answers the same 404 as the admin key.
+        const none = await release({ namespace: ns, blindedValue: blinded(), reason: 'r' }, 'AdminSession ' + token);
+        assert.strictEqual(none.status, 404, JSON.stringify(none.body));
+        assert.deepStrictEqual(none.body.error.data, { id: 'unknown-external-id' });
+      } finally {
+        await platform.deleteCoreRowIfValue('ext-id/', key, 'core-elsewhere');
+        await db.deletePlatformKv(KEYS.rolePrefix + adminId);
       }
     });
   });
@@ -381,6 +412,8 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
       assert.strictEqual(unknownNs.status, 404);
       assert.strictEqual(unclaimed.body.error.id, unknownNs.body.error.id);
       assert.strictEqual(unclaimed.body.error.message, unknownNs.body.error.message);
+      assert.deepStrictEqual(unclaimed.body.error.data, { id: 'unknown-external-id' });
+      assert.deepStrictEqual(unknownNs.body.error.data, unclaimed.body.error.data);
       assert.strictEqual((await coreRequest.get('/reg/ext-id/cores?namespace=' + ns)).status, 404);
     });
 

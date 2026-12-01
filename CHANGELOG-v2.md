@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Administration routes: answers an administrator session can use, bounded invitations, the portal's query kept from Pages
+
+- **Another core's account or external id, asked by an administrator session**
+  (`POST /system/admin/ext-id/release`, `POST /system/admin/auto-deletion/clear`): the answer is now
+  `400 invalid-operation` with `data.homeCoreUrl` (the core to ask), as `GET /system/admin/roles/by-username/:username`
+  already answered. A browser following the former `307` to another origin drops the session's `Authorization`
+  header, and with `redirect: manual` the body cannot be read. The admin key still gets the `307` with
+  `Location` and `{ server }`.
+- **External id nobody holds**: the `404 unknown-resource` of `POST /system/admin/ext-id/release` and of
+  `POST /reg/ext-id/cores` carries `data.id: 'unknown-external-id'`, so a client no longer matches the message text.
+  The message is unchanged; for the lookup, an unknown namespace and an unclaimed id still answer the same 404.
+- **`POST /system/admin/certs/force-renew`** (changed while 2.0 is a release candidate): its refusals are Pryv
+  errors: `400 invalid-operation` (not the renewer core, Let's Encrypt not enabled, an ACME failure; the reason in
+  `message`) instead of `{ ok: false, error: '<text>' }`, and `400 invalid-parameters-format` for a `hostname` that
+  is not a string instead of `{ error: '<text>' }`. The success answer is unchanged. The platform trail keeps one
+  record per refusal, with its subject and host name.
+- **Invitation tokens** (`POST /system/admin/invitations`): at most 10 000 rows are stored, consumed ones included
+  (every registration reads them all); a creation past it answers `409 invitations-limit` with
+  `data: { limit, stored }`. A `description` holding a control character (C0, DEL, C1) or a bidirectional control
+  (U+202A to U+202E, U+2066 to U+2069) is refused with `400 invalid-parameters-format`. The admin-key route
+  `/reg/admin/invitations` is unchanged.
+- **Hosted sites**: a proxy site takes `forwardQuery` (default `true`). Set to `false`, the upstream gets the path
+  alone, so the page's query (a portal section, list filters, a searched name) stays out of the upstream's logs.
+  `bin/init.js` writes `forwardQuery: false` for the administration portal proxied from GitHub Pages; an existing
+  install adds the line to its `hostedSites.<portal site>` entry by hand. Request headers sent upstream are still
+  the allow-list (no `Referer`, no cookie, no `Authorization`).
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

@@ -218,6 +218,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   ]],
   [YAML_PER_CORE, [
     'hostedSites', 'hostedSites.*.proxy', 'hostedSites.*.headers.**', 'hostedSites.*.frameAncestors', 'hostedSites.*.hsts',
+    'hostedSites.*.forwardQuery',
     'adapterRoutes', 'adapterRoutes.*.paths'
   ]],
   [YAML_KEY_SCOPE, ['auth.adminAccessKeyScope']],

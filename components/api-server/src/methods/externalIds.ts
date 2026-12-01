@@ -101,7 +101,11 @@ export default async function (api: Api) {
     async function lookupExternalIdCore (_context: MethodContext, params: { namespace: string, blindedValue: string }, result: ResultBag, next: Next) {
       try {
         const server = await (await getExternalIdsService()).lookupCoreUrl(params.namespace, params.blindedValue);
-        if (server == null) return next(errors.unknownResource('external id'));
+        if (server == null) {
+          const err = errors.unknownResource('external id');
+          err.data = { id: 'unknown-external-id' };
+          return next(err);
+        }
         result.server = server;
         next();
       } catch (err) {
