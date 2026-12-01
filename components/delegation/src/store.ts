@@ -85,6 +85,9 @@ type MallLike = {
     get: (userId: string, params?: Record<string, unknown>) => Promise<AccessRow[]>;
     update?: (userId: string, params: Record<string, unknown>) => Promise<unknown>;
     delete?: (userId: string, params: { id: string }) => Promise<unknown>;
+    // The one token write: a delegate token access only, compare-and-set on
+    // `previousToken` (the generic `update` never writes a token).
+    rotateDelegateToken?: (userId: string, params: { id: string; previousToken: string; token: string }) => Promise<{ rotated: boolean; access: AccessRow }>;
   };
 };
 
@@ -380,8 +383,22 @@ async function mintPersonalAccess (mall: MallLike, userId: string, params: {
 }
 
 /**
- * Update an existing access in place (token rotation + marker refresh on PAT
- * re-issue). Returns the persisted row with a freshly stamped `apiEndpoint`.
+ * Rotate a delegate PAT's token to a new session id (compare-and-set on the
+ * token read before). Returns the row as stored after the call, with its
+ * `apiEndpoint`: it carries the token another concurrent issue wrote when that
+ * issue won.
+ */
+async function rotateDelegatePatToken (mall: MallLike, userId: string, accessId: string, previousToken: string, token: string): Promise<AccessRow> {
+  if (mall.accesses.rotateDelegateToken == null) {
+    throw new Error('delegation-store: mall.accesses.rotateDelegateToken not available');
+  }
+  return (await mall.accesses.rotateDelegateToken(userId, { id: accessId, previousToken, token })).access;
+}
+
+/**
+ * Update an existing access in place (marker refresh on PAT re-issue; a token
+ * in `update` is never written, see rotateDelegatePatToken). Returns the
+ * persisted row with a freshly stamped `apiEndpoint`.
  */
 async function updateAccessFields (mall: MallLike, userId: string, accessId: string, update: Record<string, unknown>): Promise<AccessRow> {
   if (mall.accesses.update == null) {
@@ -493,6 +510,7 @@ export {
   deleteAccessById,
   findAccessByNameType,
   mintPersonalAccess,
+  rotateDelegatePatToken,
   updateAccessFields,
   patchEventContent,
 };

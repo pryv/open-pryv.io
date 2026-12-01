@@ -47,7 +47,7 @@ const WARNED_MAX = 1000;
 const WRITE_METHODS: Readonly<Record<string, ReadonlySet<string>>> = {
   events: new Set(['create', 'update', 'updateWithMerge']),
   streams: new Set(['create', 'update']),
-  accesses: new Set(['create', 'update']),
+  accesses: new Set(['create', 'update', 'rotateDelegateToken']),
 };
 
 class AccountGoneError extends Error {

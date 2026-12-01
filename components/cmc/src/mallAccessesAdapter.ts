@@ -92,9 +92,16 @@ const { managedAccessesOf } = require('business/src/accesses/refs.ts');
 /**
  * Fields an update through this adapter never writes: the plugin never
  * rotates a token (a link already handed out must keep answering), never
- * renames a row, and the storage computes `integrity` itself.
+ * renames a row, and the storage computes `integrity` itself. The one token
+ * write is `rotateDelegateToken`, for a delegate token access only.
  */
 const UPDATE_FORBIDDEN_FIELDS = ['token', 'id', 'integrity'];
+
+/**
+ * `clientData.delegation.kind` of a delegate token access (the delegation
+ * plugin's marker): the only access `rotateDelegateToken` writes a token to.
+ */
+const DELEGATE_PAT_KIND = 'delegate-pat';
 
 /** `update` without the forbidden fields, top level and under `$set` / `$unset`; the names dropped. */
 function withoutForbiddenFields (update: AccessUpdate): { update: AccessUpdate; dropped: string[] } {
@@ -250,6 +257,55 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
       if (reReadError != null) throw reReadError;
       if (after != null) return after;
       return { id: params.id, ...update } as AccessRow;
+    },
+
+    /**
+     * Rotate the token of a delegate token access (a `type: 'personal'`
+     * access carrying the delegation plugin's `delegate-pat` marker) to a new
+     * session id, the one path of this adapter that writes a token: `update`
+     * never does. The write is a compare-and-set on the token read by the
+     * caller (`previousToken`): when another issue rotated it first, nothing is
+     * written and the row is returned with the token it holds. Any other
+     * access (no marker, another kind, not personal) is refused with nothing
+     * written. Returns the row as stored after the call, with its
+     * `apiEndpoint`, and `rotated` saying whether this call wrote it. The old
+     * token is dropped from the access cache of every worker.
+     */
+    async rotateDelegateToken (userId: string, params: { id: string; previousToken: string; token: string }): Promise<{ rotated: boolean; access: AccessRow }> {
+      if (storageAccesses.updateOne == null || storageAccesses.findOne == null) {
+        throw new Error('cmc-mall-accesses-adapter: storageAccesses.updateOne / findOne not available');
+      }
+      if (typeof params.token !== 'string' || params.token === '' || typeof params.previousToken !== 'string' || params.previousToken === '') {
+        throw new Error('cmc-mall-accesses-adapter: rotateDelegateToken needs the previous and the new token');
+      }
+      const readRow = async (): Promise<AccessRow | null> => await fromCallback((cb: Cb<AccessRow | null>) =>
+        storageAccesses.findOne!({ id: userId }, { id: params.id }, { projection: { calls: 0, deleted: 0 } }, cb)) as AccessRow | null;
+      const row = await readRow();
+      if (row == null) throw new Error('cmc-mall-accesses-adapter: no access ' + params.id + ' to rotate');
+      const marker = (row.clientData as { delegation?: { kind?: unknown } } | null | undefined)?.delegation;
+      if (row.type !== 'personal' || marker == null || marker.kind !== DELEGATE_PAT_KIND) {
+        throw new Error('cmc-mall-accesses-adapter: only a delegate token access has its token rotated');
+      }
+      let rotated = false;
+      if (row.token === params.previousToken && params.token !== params.previousToken) {
+        const written = await fromCallback((cb: Cb<unknown>) =>
+          storageAccesses.updateOne!({ id: userId }, { id: params.id, token: params.previousToken }, { token: params.token, modified: Date.now() / 1000 }, cb));
+        rotated = written != null;
+      }
+      if (rotated) {
+        try {
+          await deps.invalidateAccessCache?.(userId, params.id, params.previousToken);
+        } catch (err: unknown) {
+          deps.logger?.warn?.('cmc/mall-accesses-adapter: cache invalidation failed (token rotation)', {
+            userId, accessId: params.id, error: String((err as Error)?.message || err),
+          });
+        }
+      }
+      const after = await readRow();
+      if (after == null) throw new Error('cmc-mall-accesses-adapter: access ' + params.id + ' vanished during its token rotation');
+      const username = await Promise.resolve(resolveUsername(userId));
+      if (username != null && after.token != null) after.apiEndpoint = apiEndpointBuild(username, after.token);
+      return { rotated, access: after };
     },
 
     /**

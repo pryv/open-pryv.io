@@ -156,7 +156,7 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
   // Create-or-update the personal access keyed on {name: appId, type: personal},
   // mirroring the login flow — including the duplicate-race recovery (a
   // concurrent issue between the lookup and the insert collides on the storage
-  // (type, name) uniqueness; re-look-up and update).
+  // (type, name) uniqueness; re-look-up and adopt its token).
   let pat = await store.findAccessByNameType(mall, params.bUserId, appId, 'personal');
   if (pat == null) {
     try {
@@ -168,19 +168,35 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
         pat = await store.findAccessByNameType(mall, params.bUserId, appId, 'personal');
       }
       if (pat == null) throw err;
+      // The concurrent issue's token is the live one: keep it, refresh the marker.
       pat = await store.updateAccessFields(mall, params.bUserId, pat.id, {
-        token, clientData: { delegation: clientDataDelegation },
+        clientData: { delegation: clientDataDelegation },
       });
     }
   } else {
-    // Existing PAT: rotate the token to the (re)resolved session id and refresh
-    // the marker. Re-issue extends the PAT exactly as a re-login would.
+    // Existing PAT. The session behind its token ended (a logout, an idle
+    // expiry) when the session mint answered another id: the session reuse
+    // matches on the same account and appId, so a live one would have been
+    // returned. Rotate the token to the new session id (compare-and-set: a
+    // concurrent issue that rotated first wins and its token is answered),
+    // then refresh the marker. Re-issue extends the PAT exactly as a re-login
+    // would. The generic access update never writes a token; the rotation is
+    // its own narrow path, for a delegate PAT only.
+    if (pat.token !== token) {
+      if (typeof pat.token !== 'string' || pat.token === '') {
+        throw delegationError(DelegationErrorIds.CREATION_FAILED,
+          'Could not provision the delegate token endpoint', 502);
+      }
+      pat = await store.rotateDelegatePatToken(mall, params.bUserId, pat.id, pat.token, token);
+    }
     pat = await store.updateAccessFields(mall, params.bUserId, pat.id, {
-      token, clientData: { delegation: clientDataDelegation },
+      clientData: { delegation: clientDataDelegation },
     });
   }
 
-  if (pat?.apiEndpoint == null) {
+  // What is answered is what the stored access holds: the endpoint and the
+  // token are read from the same row, so they never disagree.
+  if (pat?.apiEndpoint == null || typeof pat.token !== 'string' || pat.token === '') {
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
       'Could not provision the delegate token endpoint', 502);
   }
@@ -192,7 +208,7 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
     patAccessId: pat.id,
   });
 
-  return { token, apiEndpoint: pat.apiEndpoint };
+  return { token: pat.token, apiEndpoint: pat.apiEndpoint };
 }
 
 // ============================================================ A-side: wrapper

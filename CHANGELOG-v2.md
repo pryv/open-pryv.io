@@ -12,6 +12,12 @@
   administrator session, claim a role for it or make it the first administrator, without the account's password
   or, where administrators need no second factor, without its second factor. It now answers 404, as any refused
   credential on these routes.
+- **A renewed delegate token works** (regression of 2.0.0-rc.93): once the session behind a delegate token had ended (a logout with that
+  token by any of the delegate's clients, or the session's idle expiry), `POST /<delegate>/delegations/controlled/<account>/token`
+  answered 200 with a new `token` that every route refused (`invalid-access-token`), and an `apiEndpoint` still
+  carrying the old token, on every later call until the account detached and attached the delegate again. It now
+  answers a token that works, on the same delegate access, and the `apiEndpoint` always carries the answered
+  token. The old token stays refused.
 
 ### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
 
