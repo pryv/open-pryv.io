@@ -371,10 +371,8 @@ async function bestEffort (step: () => Promise<unknown>): Promise<boolean> {
  *   accept may have left;
  * - anchors (the requester's side): with their invite capability. Expiry is
  *   the anchor's `expiresAt`, else its capability's, else 30 days after the
- *   request (a missing capability counts only then). An invite sent for an
- *   account transfer is never deleted here: the transfer flow reads it as
- *   expired and withdraws it itself. Nothing is sent to the delegate's core:
- *   its mirror expires by the same rule.
+ *   request (a missing capability counts only then). Nothing is sent to the
+ *   delegate's core: its mirror expires by the same rule.
  */
 async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: string, rows: EventLike[], now: number): Promise<Set<string>> {
   const deleted = new Set<string>();
@@ -393,12 +391,10 @@ async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: st
     for (const r of expired) if (await bestEffort(() => deleteMirror(mall, userId, r))) deleted.add(String(r.id));
     return deleted;
   }
-  const candidates = pending.filter((r) => (r.content as AnchorContent).purpose !== C.PURPOSE_ACCOUNT_TRANSFER);
-  if (candidates.length === 0) return deleted;
   // The capabilities, by relationship: needed for an anchor without its own
   // expiry, and to delete the capability of an expired one.
   let capabilities: Map<string, AccessRow> | null = null;
-  const needCapabilities = candidates.some((r) => {
+  const needCapabilities = pending.some((r) => {
     const own = (r.content as AnchorContent).expiresAt;
     return typeof own !== 'number' || own <= now;
   });
@@ -413,7 +409,7 @@ async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: st
     if (!ok) return deleted;
   }
   const caps = capabilities as Map<string, AccessRow> | null;
-  const expired = candidates.filter((r) => {
+  const expired = pending.filter((r) => {
     const c = r.content as AnchorContent;
     if (typeof c.expiresAt === 'number') return c.expiresAt <= now;
     const capability = caps?.get(String(c.relId));
