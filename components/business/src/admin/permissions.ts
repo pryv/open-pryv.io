@@ -70,8 +70,9 @@ export type AdminPermission = typeof PERMISSIONS[number];
 /**
  * Acts that need a recent second factor (the session's `mfaAt` within
  * `admin.session.stepUpMinutes`), whatever the role, checked by the /system
- * gate. Some acts check it in their method instead, so that a refusal is
- * recorded in the platform trail with its subject and target: `users:erase`
+ * gate, which records a refusal in the platform trail with its subject (the
+ * api-server's `onStepUpRefused`). Some acts check it in their method instead,
+ * so that a refusal is recorded with its target too: `users:erase`
  * (`system.users.erase`), the observability and DNS record writes, and the
  * platform configuration keys marked so.
  */

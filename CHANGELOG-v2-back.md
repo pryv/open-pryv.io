@@ -113,6 +113,24 @@
   the OAuth2 and webhook-scope loaders do; the fresh read also refreshes the cache entry. The remote arm still goes
   through `access-info` on the account's core, which serves its cache.
 
+### Administration follow-ups (second pack): sweep guards, invitation rules, gate step-up record, CMC scope test
+
+- `api-server/src/methods/helpers/autoDeletionSweep.ts` `checkErasable`: `runDeletionGuards(..., { failClosed: true,
+  strict: true })`. The reason is `guard-unavailable` only when every objection says nothing but `unavailable` /
+  `uncheckedRelationships` / `guard` (`undecidedOnly`), else `deletion-guard`. Tests `[ADSW29]`, `[ADSW30]`.
+- `api-server/src/methods/helpers/invitationRules.ts` (new): `MAX_INVITATION_ROWS`, `MAX_DESCRIPTION_LENGTH`,
+  `hasControlCharacter`, `isValidInvitationDescription`, `invitationsLimitError`, moved out of `systemAdminOps.ts`
+  (which re-exports `MAX_INVITATION_ROWS`) and used by `routes/reg/legacy.ts` too. Test `[ADIV2]`.
+- `systemAdminOauth.ts` `system.publishers.list`: `result.total`. Test `[ADMO3]` extended.
+- `middleware/src/adminAuth.ts`: new option `onStepUpRefused(req, subject)`, awaited before the 403 (a throw is
+  ignored); the session subject is built once for both paths. `routes/system.ts` wires it to `recordAdminAct` on a
+  copy of the request context, with the route table's method id, outcome `error`, target `{ stepUp: true }`. Test
+  `[SYAU23]` (`system.roles.set`, `system.users.delete`).
+- Tests `[CNRE5]`, `[CNRE6]` (`cmc-ns.test.js`): a notification scope (`prepareWebhookScopes`, the step webhooks and
+  socket.io scopes share) on a removed `:_cmc:inbox` is prepared and the inbox recreated; during an erasure it is
+  refused and nothing is recreated.
+- `bin/check-config.js`: the hosted-site name note. Test `[CKPS4]`.
+
 ### Administration audit follow-ups: trail-read window, delegation log lines, tests
 
 - `api-server/src/methods/systemAdminAudit.ts` `recordTrailRead`: the window row is still reserved first (one record

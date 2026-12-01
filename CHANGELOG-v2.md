@@ -139,6 +139,33 @@ it on. Operator and integrator guide: `docs/managed-storage.md`.
   offer or refusing a valid one. The check now always reads the access from storage. When the account lives on
   another core, that core's `access-info` still answers the check through its own cache.
 
+### Administration follow-ups: strict guards in the auto-deletion sweep, legacy invitation cap, publishers total, step-up refusals recorded
+
+- **Auto-deletion sweep, behaviour change for operators:** the deletion guards now run strict in the sweep, as
+  they do for an erasure from an administrator session. A guard that cannot decide (for instance the delegation
+  guard when the core of an account this one controls does not answer) now holds the erasure, where it used to let
+  it go on. The account is kept, counted as blocked (not erased), logged once (`warn`, "is due but its deletion is
+  refused") and mailed once like any held erasure (`reason: guard-unavailable`); every later pass asks again and
+  erases it once the guard answers. An objection that names what it objects to while some relationships stayed
+  unchecked is recorded as `deletion-guard`. Watch the `blocked` count of the sweep's summary line after upgrading.
+- **`GET /reg/admin/invitations/post`** (admin key, legacy): the same limits as `POST /system/admin/invitations`.
+  At most 10 000 invitation rows stored, consumed ones included: past it `409 invitations-limit`,
+  `data: { limit, stored }`, nothing written. `message` must be a text of at most 500 characters without control
+  characters (C0, DEL, C1, bidirectional controls): `400 invalid-parameters-format` otherwise.
+- **`GET /system/admin/oauth/publishers`** answers `total`: the rows the `status` filter keeps, after the region
+  rule, before `skip` / `limit` (as `GET /system/admin/oauth/clients`).
+- **A step-up refusal of the `/system` gate is recorded:** an administrator session refused for want of a recent
+  second factor (403 `forbidden`, `data.stepUp: true`; the routes needing `roles:grant`, `claimCodes:mint`,
+  `users:delete`, `managedStorage:write`, `managedStorage:delete`) is now recorded in the platform trail as a refused
+  act of the route's method id, by the session (`subject` with its user id, role, scope and short session id, never
+  the token), the record's `target` being `{ stepUp: true }`. The refusals a method makes itself were already
+  recorded.
+- `bin/check-config.js`: when `hostedSites` names sites, one note says their names are not checked against the
+  accounts there (no database), that the core refuses to boot when an account (or a core id) holds one, and how to
+  check a name (`GET /reg/<name>/check_username`).
+- Docs (`docs/oauth2.md`): a client built on Node's `fetch` sends a request answered `421 not-home-core` once more
+  by itself, so one refused call can leave two refusal records; the answer stays a 421.
+
 ### Platform trail: the record of a trail read
 
 - The `system.audit.read` record (written at the first read of `GET /system/admin/audit` by a reader with a given

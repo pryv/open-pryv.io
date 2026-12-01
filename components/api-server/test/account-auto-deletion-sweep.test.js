@@ -695,6 +695,57 @@ describe('[ADSW] account auto-deletion sweep', function () {
     }
   });
 
+  it('[ADSW29] the guards run strict: one that cannot decide holds the erasure (guard-unavailable, logged, not counted as erased), the next pass retries it', async function () {
+    const u = await freshUser();
+    await state.setSetting(u.id, onDate(T0 + 20 * DAY), 'test');
+    let undecided = true;
+    // Undecided only in a strict check, as the delegation guard when another core does not answer.
+    setDeletionGuard('acsw-undecided-guard', async (account, options) => {
+      if (undecided && account.id === u.id && options?.strict === true) return { message: 'test: another core did not answer', data: { unavailable: true, uncheckedRelationships: ['acsw-rel'] } };
+      return null;
+    });
+    try {
+      const s = await sweepFor([u]);
+      for (const d of [0, 13, 19]) await s.run(T0 + d * DAY);
+      const r = await s.run(T0 + 20 * DAY);
+      assert.equal(r.erased, 0, 'not counted as erased');
+      assert.equal(r.blocked, 1);
+      assert.ok(await exists(u), 'held');
+      const b = await state.getBookkeeping(u.id);
+      assert.equal(b.blocked.reason, 'guard-unavailable');
+      assert.equal(b.blocked.guard, 'acsw-undecided-guard');
+      const held = s.lines.filter((l) => l.level === 'warn' && l.msg.includes(u.id) && l.msg.includes('deletion is refused'));
+      assert.equal(held.length, 1, JSON.stringify(s.lines.slice(-3)));
+      assert.ok(held[0].msg.includes('another core did not answer'), held[0].msg);
+      assert.equal((await s.run(T0 + 20.25 * DAY)).erased, 0, 'still held');
+      undecided = false;
+      assert.equal((await s.run(T0 + 20.5 * DAY)).erased, 1, 'retried');
+      assert.equal(await exists(u), false);
+    } finally {
+      undecided = false;
+    }
+  });
+
+  it('[ADSW30] an objection that names what it objects to, with some relationships unchecked, is a deletion-guard objection', async function () {
+    const u = await freshUser();
+    await state.setSetting(u.id, onDate(T0 + 20 * DAY), 'test');
+    let objecting = true;
+    setDeletionGuard('acsw-mixed-guard', async (account) => {
+      if (objecting && account.id === u.id) return { message: 'test: controlled accounts without email', data: { controlledAccountsWithoutEmail: ['acsw-c'], unavailable: true, uncheckedRelationships: ['acsw-rel'] } };
+      return null;
+    });
+    try {
+      const s = await sweepFor([u]);
+      for (const d of [0, 13, 19, 20]) await s.run(T0 + d * DAY);
+      assert.ok(await exists(u));
+      const b = await state.getBookkeeping(u.id);
+      assert.equal(b.blocked.reason, 'deletion-guard');
+      assert.equal(b.blocked.guard, 'acsw-mixed-guard');
+    } finally {
+      objecting = false;
+    }
+  });
+
   for (const [code, where] of [['ADSW24A', 'inside'], ['ADSW24B', 'after']]) {
     it(`[${code}] completing an erasure that failed ${where} the removal of the account leaves alone a new account that took the freed username`, async function () {
       const u = await freshUser();

@@ -22,6 +22,7 @@ const { coreIdProblem } = require('platform/src/coreIdentity.ts');
 const { countEmailLookup } = require('./emailLookupBudget.ts');
 const { getLogger } = require('@pryv/boiler');
 const { adminKeyAct, adminRoute, setRouteAct } = require('../../methods/helpers/adminAudit.ts') as typeof import('../../methods/helpers/adminAudit.ts');
+const { isValidInvitationDescription, invitationsLimitError, MAX_DESCRIPTION_LENGTH } = require('../../methods/helpers/invitationRules.ts') as typeof import('../../methods/helpers/invitationRules.ts');
 
 const logger = getLogger('routes:reg:admin');
 
@@ -380,7 +381,9 @@ export default function (expressApp: ExpressApp, app: App) {
   /**
    * GET /admin/invitations/post — generate new invitation tokens.
    * Query params: count (an integer from 1 to MAX_INVITATIONS_PER_CALL,
-   * default 1), message (optional description).
+   * default 1), message (optional description: at most 500 characters,
+   * no control characters). At most MAX_INVITATION_ROWS rows stored (409
+   * `invitations-limit`), as on /system/admin/invitations.
    */
   expressApp.get('/reg/admin/invitations/post', checkAdmin, adminKeyAct('system.reg.invitations.create', app.config), adminRoute(), unlessLocked('invitations'), async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -388,11 +391,18 @@ export default function (expressApp: ExpressApp, app: App) {
       if (!Number.isInteger(count) || count < 1 || count > MAX_INVITATIONS_PER_CALL) {
         return next(errors.invalidParametersFormat('count must be an integer from 1 to ' + MAX_INVITATIONS_PER_CALL));
       }
-      const message = (req.query.message as string) || '';
+      const message = req.query.message == null ? '' : req.query.message;
+      // The rules of /system/admin/invitations: the description, the stored rows.
+      if (!isValidInvitationDescription(message)) {
+        return next(errors.invalidParametersFormat('message must be a text of at most ' + MAX_DESCRIPTION_LENGTH + ' characters, without control characters'));
+      }
       // How many, never the tokens (nor the description: free text).
       setRouteAct(res, { diff: { count } });
       const { getPlatform } = require('platform');
       const platform = await getPlatform();
+      // Two creations at once may both pass: the count is read first.
+      const limitError = invitationsLimitError((await platform.getAllInvitationTokens()).length, count);
+      if (limitError != null) return next(limitError);
       const data = await platform.generateInvitationTokens(count, 'admin', message);
       res.json({ data });
     } catch (err) {

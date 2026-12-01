@@ -2284,7 +2284,7 @@ makes it, apart from `by` (the account id, or `admin-key`) and the reviewer's
 | `GET /system/admin/oauth/clients/:clientId/submission` (owner's home core) | `oauthClients:read` |
 | `POST /system/admin/oauth/clients/:clientId/submission/approve` `{ digest, reason? }` (owner's home core) | `oauthClients:review` |
 | `POST /system/admin/oauth/clients/:clientId/submission/reject` `{ digest, reason }` | `oauthClients:review` |
-| `GET /system/admin/oauth/publishers?status=` | `publishers:read` |
+| `GET /system/admin/oauth/publishers?status=&limit=&skip=` (answers `publishers` and `total`, the rows the filter keeps before the page) | `publishers:read` |
 | `GET /system/admin/oauth/publishers/:userId` | `publishers:read` |
 | `PUT /system/admin/oauth/publishers/:userId` `{ status, displayName?, regions?, reason, ifUpdatedAt?, replaceUnreadable? }` | `publishers:review` |
 
@@ -2337,7 +2337,10 @@ administrator session these acts are served by the owner's home core only**
 (its list of delegates, the record a delegate's token is issued from), as
 `submission` is. Any other core, the administrator's own included, answers
 `421 not-home-core` with `data.check: 'review-conflict'`: send the request to
-the owner's home core. What the administrator's own account records about its
+the owner's home core. A client built on Node's `fetch` (undici) sends a
+request that got a 421 once more on its own, so one refused call can leave
+two refusal records in the platform trail; the core still answers 421, not a
+redirect. What the administrator's own account records about its
 relationships is not read: the delegate's side grants nothing. A record without
 the delegate's account id (written when the delegate's core did not report it,
 for instance an older core), when neither that username nor the
@@ -2427,7 +2430,8 @@ delegate, never a username; `eventModified`: the `modified` of the draft event
 as submitted); the content is the draft event `eventId` in the owner's account.
 So **the owner's home core** serves `submission` and `submission/approve`;
 another core answers `421 not-home-core` (send the request to the account's
-core; the portal tries the cores it reaches). The region rule is applied
+core; the portal tries the cores it reaches; a `fetch` client may send it
+twice, see above). The region rule is applied
 first: a client out of the caller's reach answers 404 on every core, before
 the home-core rule. `submission` answers the client
 as above with `submission: { pending, digest, matches, changedSinceSubmit,

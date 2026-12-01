@@ -111,6 +111,17 @@ async function auditErasure (config: ConfigLike, account: SweepAccount, record: 
   }, ERASURE_AUDIT_ACTION, 'event', erasureRecordWait.ms);
 }
 
+const UNDECIDED_KEYS = new Set(['unavailable', 'uncheckedRelationships', 'guard']);
+/**
+ * An objection that only says its guard could not decide or failed
+ * (`guard-unavailable`); one that also names what it objects to (with some
+ * relationships unchecked) is a `deletion-guard` objection.
+ */
+function undecidedOnly (objection: { data?: Record<string, unknown> }): boolean {
+  const data = objection.data;
+  return data?.unavailable === true && Object.keys(data).every((k) => UNDECIDED_KEYS.has(k));
+}
+
 /**
  * The sweep's `loadFacts`, with the email rows read at most once per pass
  * (`beginPass` starts a pass): in cleartext mode the held-address check of
@@ -168,11 +179,12 @@ export async function createAccountAutoDeletionSweep (config: ConfigLike, overri
       await new Promise<void>((resolve, reject) => {
         deletion.validateUserFilepaths(context, {}, {}, (err?: unknown) => (err != null ? reject(err) : resolve()));
       });
-      // Fail closed: a guard that cannot answer holds the erasure, asked again next pass.
-      const objections = await runDeletionGuards(account, logger, { failClosed: true });
+      // Fail closed and strict: a guard that fails or cannot decide (another
+      // core does not answer) holds the erasure, asked again next pass.
+      const objections = await runDeletionGuards(account, logger, { failClosed: true, strict: true });
       if (objections.length === 0) return null;
       const message = objections.map((o) => o.message).join('; ');
-      const objected = objections.filter((o) => o.data?.unavailable !== true);
+      const objected = objections.filter((o) => !undecidedOnly(o));
       const first = objected[0] ?? objections[0];
       const guard = typeof first.data?.guard === 'string' ? first.data.guard : undefined;
       return { reason: objected.length > 0 ? 'deletion-guard' : 'guard-unavailable', message, guard };

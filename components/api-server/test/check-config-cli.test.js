@@ -296,6 +296,17 @@ describe('[CKPS] bin/check-config.js portal next to other hosted sites', functio
     }
   });
 
+  it('[CKPS4] hosted sites: one line says their names are not checked against the accounts here, that boot refuses a name an account holds, and how to check one', () => {
+    const ADVICE = /Hosted site name\(s\) 'admin', 'docs': not checked against the accounts here \(no database\)\. A site name must not be the username of an account of the platform nor a core id: the core refuses to boot otherwise\. Check a name on a running core with GET \/reg\/<name>\/check_username/;
+    const res = runCheck(BASE + sites(['admin', 'docs']));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout + res.stderr, ADVICE);
+    assert.strictEqual((res.stdout + res.stderr).match(/Hosted site name\(s\)/g).length, 1, 'one line');
+    const none = runCheck(BASE);
+    assert.strictEqual(none.status, 0, none.stdout + none.stderr);
+    assert.doesNotMatch(none.stdout + none.stderr, /Hosted site name\(s\)/);
+  });
+
   it('[CKPS2] DNS topology: each site has its own origin, no warning', () => {
     const dns = BASE.replace('  isActive: true\n', '  isActive: false\n') + 'dns:\n  domain: example.org\n' + sites(['admin', 'docs']);
     const res = runCheck(dns);

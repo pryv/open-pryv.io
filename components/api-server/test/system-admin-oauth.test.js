@@ -281,7 +281,7 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
     });
   });
 
-  it('[ADMO3] a client under review: resume refused, approve sets it active with its app review; publishers: decisions with their trail, the region rule, the badge follows', async () => {
+  it('[ADMO3] a client under review: resume refused, approve sets it active with its app review; publishers: decisions with their trail, the region rule, the list\'s total, the badge follows', async () => {
     const owner = await freshUser();
     publishers.push(owner.userId);
     await seedClients(owner.userId);
@@ -325,7 +325,17 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
       // The badge of its apps follows (an unreviewed one becomes Publisher Validated).
       assert.deepEqual((await get('/clients/' + ids.all, asKey())).body.validation, { level: 'publisherValidated', publisher: { name: 'Admo Co', validated: true } });
       assert.equal((await get('/publishers/' + owner.userId, asSession(euToken))).status, 200);
-      assert.ok((await get('/publishers', asSession(euToken))).body.publishers.some((p) => p.userId === owner.userId));
+      const euList = await get('/publishers', asSession(euToken));
+      assert.ok(euList.body.publishers.some((p) => p.userId === owner.userId));
+      assert.equal(euList.body.total, euList.body.publishers.length, 'the total counts the rows in reach');
+      // The total counts every row the filter keeps, before the page.
+      const all = await get('/publishers', asKey());
+      assert.ok(all.body.total >= 1);
+      const firstPage = await get('/publishers?limit=1', asKey());
+      assert.deepEqual([firstPage.body.publishers.length, firstPage.body.total], [1, all.body.total]);
+      const filtered = await get('/publishers?status=validated', asKey());
+      assert.equal(filtered.body.total, filtered.body.publishers.length);
+      assert.ok(filtered.body.publishers.every((p) => p.status === 'validated'));
       if (audit != null) {
         // (The creation may fall in the same second: the record of this decision.)
         const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.publishers.set', since)).find((e) => e.content.record.diff?.to?.status === 'validated');
@@ -343,7 +353,9 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
       const us = await freshUser();
       const usToken = await sessionOf(us.userId, [['app-reviewer', 'region:us']]);
       assert.equal((await get('/publishers/' + owner.userId, asSession(usToken))).status, 404);
-      assert.ok(!(await get('/publishers', asSession(usToken))).body.publishers.some((p) => p.userId === owner.userId));
+      const usList = await get('/publishers', asSession(usToken));
+      assert.ok(!usList.body.publishers.some((p) => p.userId === owner.userId));
+      assert.equal(usList.body.total, usList.body.publishers.length, 'a row out of reach is not counted');
       assert.equal((await put('/publishers/' + owner.userId, { status: 'suspended', regions: ['us'], reason: 'x' }, asSession(usToken))).status, 404);
       // The eu reviewer may not widen it to every region; suspending keeps name and regions.
       assert.equal((await put('/publishers/' + owner.userId, { status: 'validated', regions: null, reason: 'x' }, asSession(euToken))).status, 400);

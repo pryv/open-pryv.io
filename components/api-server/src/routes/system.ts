@@ -22,7 +22,7 @@ const { coreIdProblem } = require('platform/src/coreIdentity.ts');
 const { validateMailTemplate } = require('mail/src/templateValidator.ts');
 const { USERNAME_REGEXP_STR, USERNAME_MIN_LENGTH, USERNAME_MAX_LENGTH } = require('../schema/helpers.ts');
 const USERNAME_RE = new RegExp(USERNAME_REGEXP_STR);
-const { adminRoute, digestOf, setAuditDetails } = require('../methods/helpers/adminAudit.ts');
+const { adminRoute, digestOf, setAuditDetails, recordAdminAct } = require('../methods/helpers/adminAudit.ts');
 
 function errMessage (err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -99,6 +99,15 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       // No headers nor body in the log: a near-miss admin key or a client's
       // own token sent here by mistake would land in it.
       logger.warn('Unauthorized attempt to access system route', { url: redactUrl(req.url), ip: req.ip, reason });
+    },
+    // A session refused for want of a recent second factor: recorded as a
+    // refused act of the route's method, by the session (never its token).
+    onStepUpRefused: async (req: PryvRequest, subject: unknown) => {
+      const methodId = matchRoute(req.method, req.path)?.methodId;
+      if (methodId == null || req.context == null) return;
+      const context = Object.assign(Object.create(Object.getPrototypeOf(req.context)), req.context,
+        { adminSubject: subject, access: null, auditIntegrityPayload: undefined });
+      await recordAdminAct(context, methodId, { target: { stepUp: true }, result: { status: 403, error: 'forbidden' } }, 'error');
     }
   }), adminLockdown({ rule: ruleOf, config }));
   expressApp.post(Paths.System + '/create-user', contentType.json, setMethodId('system.createUser'), createUser);

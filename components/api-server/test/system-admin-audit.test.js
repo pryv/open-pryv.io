@@ -633,6 +633,35 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.equal((await mine(0)).length, 1);
   });
 
+  it('[SYAU23] a session the gate refuses for want of a recent second factor is recorded as a refused act of the route, by the session, never its token', async () => {
+    const admin = await freshUser('syausu');
+    const target = await freshUser('syausut');
+    await roles.grantRole(db, admin.userId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() });
+    roleRows.push(admin.userId);
+    const { token } = await sessions.createAdminSession(db, { userId: admin.userId, homeCore: coreId, mfaAt: Date.now() - 60 * MIN, now: Date.now(), ttlMs: 60 * MIN });
+    for (const [methodId, call] of [
+      ['system.roles.set', () => coreRequest.put('/system/admin/roles/' + target.userId).set(asSession(token)).send({ role: 'viewer', scope: 'platform' })],
+      ['system.users.delete', () => coreRequest.delete('/system/users/' + target.username).set(asSession(token)).query({ onlyReg: true })]
+    ]) {
+      const since = now();
+      const res = await call();
+      assert.equal(res.status, 403, methodId + ': ' + JSON.stringify(res.body));
+      assert.equal(res.body.error.data.stepUp, true);
+      const rows = (await trail(PLATFORM_TRAIL_USER_ID, methodId, since)).filter((r) => r.content.record?.subject?.userId === admin.userId);
+      assert.equal(rows.length, 1, methodId + ': one record');
+      const rec = rows[0];
+      assert.ok(String(rec.type).includes('error'), rec.type);
+      assert.ok(rec.streamIds.includes('access-admin-session'), JSON.stringify(rec.streamIds));
+      assert.equal(rec.content.id, 'forbidden');
+      assert.deepEqual(rec.content.record.target, { stepUp: true });
+      const subject = rec.content.record.subject;
+      assert.deepEqual([subject.via, subject.role, subject.scope], ['session', 'owner', 'platform']);
+      assert.equal(subject.sessionId.length, 16);
+      assert.ok(!JSON.stringify(rec).includes(token), 'never the token');
+    }
+    assert.ok(await usersRepository.getUserIdForUsername(target.username) != null, 'nothing deleted');
+  });
+
   it('[SYAU16] a handler route refused through the error answer names its account by id too, as a done act does', async () => {
     const target = await freshUser('syaurf');
     const since = now();

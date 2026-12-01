@@ -567,6 +567,12 @@ try {
   const report = describeHostedSites(hostedSitesInputFromConfig(configReader));
   for (const p of report.problems) problems.push(p);
   for (const w of report.warnings) warnings.push(w);
+  // What only boot can check: an account (or a core) holding a site's name.
+  const { hostedSiteNames } = require('../components/business/src/hostedSites.ts');
+  const siteNames = hostedSiteNames(configReader);
+  if (siteNames.length > 0) {
+    notes.push(`Hosted site name(s) ${siteNames.map((n) => `'${n}'`).join(', ')}: not checked against the accounts here (no database). A site name must not be the username of an account of the platform nor a core id: the core refuses to boot otherwise. Check a name on a running core with GET /reg/<name>/check_username (\`reserved: true\` when an account holds it or the name is otherwise reserved) before adding the site.`);
+  }
 } catch (err) {
   warnings.push(`hostedSites could not be checked here (${err.message}); master.js still checks it at boot.`);
 }

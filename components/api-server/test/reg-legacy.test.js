@@ -206,6 +206,34 @@ describe('[RGLG] Legacy register routes + invitations', () => {
       assert.strictEqual(res.body.data.length, 1, 'one token when count is absent');
     });
 
+    it('[ADIV2] the stored rows are capped as on /system/admin/invitations (409 invitations-limit); a description with a control character is refused; nothing written on a refusal', async () => {
+      const { MAX_INVITATION_ROWS } = require('api-server/src/methods/helpers/invitationRules.ts');
+      const platform = await require('platform').getPlatform();
+      const before = (await platform.getAllInvitationTokens()).length;
+      for (const message of ['line%0Abreak', 'bell%07', 'rtl%E2%80%AEoverride', 'x'.repeat(501)]) {
+        const res = await coreRequest.get('/reg/admin/invitations/post?count=1&message=' + message).set('Authorization', adminAccessKey);
+        assert.strictEqual(res.status, 400, message + ': ' + JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'invalid-parameters-format');
+      }
+      // The stored rows as the route reads them, without writing ten thousand rows.
+      const rows = Array.from({ length: MAX_INVITATION_ROWS - 2 }, (_, i) => ({ id: String(i), consumedAt: i % 2 === 0 ? Date.now() : null }));
+      const own = Object.hasOwn(platform, 'getAllInvitationTokens');
+      const original = platform.getAllInvitationTokens;
+      platform.getAllInvitationTokens = async () => rows;
+      try {
+        const refused = await coreRequest.get('/reg/admin/invitations/post?count=3').set('Authorization', adminAccessKey);
+        assert.strictEqual(refused.status, 409, JSON.stringify(refused.body));
+        assert.strictEqual(refused.body.error.id, 'invitations-limit');
+        assert.deepStrictEqual(refused.body.error.data, { limit: MAX_INVITATION_ROWS, stored: MAX_INVITATION_ROWS - 2 });
+        const admitted = await coreRequest.get('/reg/admin/invitations/post?count=2&message=adiv2').set('Authorization', adminAccessKey);
+        assert.strictEqual(admitted.status, 200, 'up to the limit: ' + JSON.stringify(admitted.body));
+      } finally {
+        if (own) platform.getAllInvitationTokens = original;
+        else delete platform.getAllInvitationTokens;
+      }
+      assert.strictEqual((await platform.getAllInvitationTokens()).length, before + 2, 'only the admitted ones were written');
+    });
+
     it('[LG44] must reject without admin auth', async () => {
       const res = await coreRequest.get('/reg/admin/invitations/post?count=1');
       assert.strictEqual(res.status, 404);

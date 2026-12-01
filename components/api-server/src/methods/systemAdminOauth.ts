@@ -56,7 +56,7 @@ import type { ReviewConflict } from './helpers/reviewConflict.ts';
  *   system.oauthClients.getSubmission       the submission a developer's client waits with, and its diff
  *   system.oauthClients.approveSubmission   approve that submission (the digest shown)
  *   system.oauthClients.rejectSubmission    reject it (the digest shown, a reason)
- *   system.publishers.list                  the publisher rows
+ *   system.publishers.list                  the publisher rows (a filter, a page, the total)
  *   system.publishers.get                   one publisher row and its trail
  *   system.publishers.set                   a decision about a publisher
  *
@@ -670,6 +670,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.publishers = entries
         .slice(page.skip, page.limit == null ? undefined : page.skip + page.limit)
         .map((e) => e.view);
+      // Every row the filters keep, after the region rule, before the page.
+      result.total = entries.length;
     }));
 
   systemAPI.register('system.publishers.get',

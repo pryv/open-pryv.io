@@ -97,6 +97,13 @@ export type AdminAuthOptions = {
   store: () => AdminStore;
   /** Called on each refusal (no header, no body: a near-miss credential must not land in a log). */
   onRefused?: (req: Request, reason: string) => void;
+  /**
+   * Called, and waited for, when an administrator session holding the
+   * route's permission is refused for want of a recent second factor (403
+   * `stepUp`), with that session as the subject: the refusal is recorded like
+   * other refused administration acts. Must not throw.
+   */
+  onStepUpRefused?: (req: Request, subject: AdminSubject) => void | Promise<void>;
   now?: () => number;
   /**
    * Hosts of this core's configured URLs besides `core.url` and
@@ -306,14 +313,7 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
         const resolved = await resolveAdminSession(store, credential.token, at,
           { core: coreContext(config), policy: readLocalPolicy(config) });
         if (resolved == null) return refuse('unknown or ended admin session');
-        if (rule.permission != null) {
-          if (!resolved.permissions.has(rule.permission)) return refuse('permission not held');
-          if (STEP_UP_PERMISSIONS.has(rule.permission) &&
-              !isStepUpFresh(resolved.session, at, readAdminConfig(config).session.stepUpMs)) {
-            return next(errors.forbidden('This act needs a recent second factor: renew it with POST /system/admin/session/step-up, then repeat the request.', { stepUp: true }));
-          }
-        }
-        return admit({
+        const subject: AdminSubject = {
           kind: 'session',
           userId: resolved.session.userId,
           permissions: resolved.permissions,
@@ -322,7 +322,20 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
           role: resolved.role,
           sessionId: hashToken(credential.token),
           token: credential.token
-        });
+        };
+        if (rule.permission != null) {
+          if (!resolved.permissions.has(rule.permission)) return refuse('permission not held');
+          if (STEP_UP_PERMISSIONS.has(rule.permission) &&
+              !isStepUpFresh(resolved.session, at, readAdminConfig(config).session.stepUpMs)) {
+            try {
+              await opts.onStepUpRefused?.(req, subject);
+            } catch {
+              // the refusal is answered whatever its record does
+            }
+            return next(errors.forbidden('This act needs a recent second factor: renew it with POST /system/admin/session/step-up, then repeat the request.', { stepUp: true }));
+          }
+        }
+        return admit(subject);
       }
       if (credential.kind === 'setup') {
         if (!accepts(rule, 'setup')) return refuse('setup session not accepted on this route');

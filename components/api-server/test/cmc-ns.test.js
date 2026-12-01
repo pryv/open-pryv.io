@@ -814,6 +814,40 @@ describe('[CMCNS] cmc namespace + write-hook integration', function () {
       assert.strictEqual(after.status, 200, JSON.stringify(after.body));
       assert.ok(await exists(v.username, C.NS_INBOX));
     });
+
+    /** A notification scope on `streams`, prepared as webhooks and socket.io scopes are, for the access of `token`. */
+    async function prepareScope (uname, utoken, streams) {
+      const { contextForAccess, prepareWebhookScopes } = require('api-server/src/methods/helpers/webhookScopes.ts');
+      const storageLayer = await require('storage').getStorageLayer();
+      const context = await contextForAccess({ name: 'test', ip: '127.0.0.1' }, uname, utoken, storageLayer);
+      return await prepareWebhookScopes(context, { inbox: { kind: 'events', query: { streams } } });
+    }
+
+    it('[CNRE5] a notification scope on a removed :_cmc:inbox is prepared, and the inbox is back', async function () {
+      const v = await makeMemoisedUser();
+      await removeStream(v.username, C.NS_INBOX);
+      const scopes = await prepareScope(v.username, v.token, [C.NS_INBOX]);
+      assert.ok(scopes?.inbox?.prepared != null, JSON.stringify(scopes));
+      assert.ok(JSON.stringify(scopes.inbox.prepared.streams).includes(C.NS_INBOX), JSON.stringify(scopes.inbox.prepared));
+      assert.ok(await exists(v.username, C.NS_INBOX), ':_cmc:inbox recreated');
+    });
+
+    it('[CNRE6] a notification scope on a removed reserved stream of an account being erased is refused, and nothing is recreated', async function () {
+      const v = await makeMemoisedUser();
+      await removeStream(v.username, C.NS_INBOX);
+      const erasures = await getErasuresLocal();
+      const now = Date.now();
+      await erasures.put({ userId: v.username, username: v.username, trigger: 'inactivity', startedAt: now, updatedAt: now, doneSteps: [], seriesNamespaces: null, attempts: 1, lastError: null });
+      try {
+        await assert.rejects(prepareScope(v.username, v.token, [C.NS_INBOX]), (err) => {
+          assert.strictEqual(err.id, 'unknown-referenced-resource', String(err?.message));
+          return true;
+        });
+        assert.strictEqual(await exists(v.username, C.NS_INBOX), false, 'nothing recreated during the erasure');
+      } finally {
+        await erasures.delete(v.username);
+      }
+    });
   });
 
   describe('[CMCNS-INTERNAL] the plugin-internal subtree is never leaked by client reads', function () {
