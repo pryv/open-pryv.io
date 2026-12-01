@@ -35,7 +35,11 @@
   (`eventsGetUtils.streamQueryCheckPermissionsAndReplaceStars`) recreate the tree once per request
   (`reservedStreamRecovery`, local store only) and look the stream up again before answering
   `unknown-referenced-resource` (`data.streamIds` / `data.streams`); nothing more is read while every stream is
-  found. Tests `[CMRP1-9]`, `[OCRP1]`, `[CNRE1-3]` (both engines).
+  found. These request-time recreations (and the `streams.create` one) never run for an account that is gone or
+  being erased: `cmcMall.ts` `cmcReservedRecoveryDeps` passes `accountActive` (users index entry present, no
+  erasure record), read only on a miss. Tests `[CMRP1-10]`, `[OCRP1]`, `[CNRE1-4]` (both engines), `[EGS3]`.
+- `test/maintenance-scope.test.js` `[MNSC4]`: the failure message names the statements issued outside the
+  maintenance scope (tells an erasure statement from other traffic of the process).
 
 ### `streams.get` result schema names `streamDeletions`
 

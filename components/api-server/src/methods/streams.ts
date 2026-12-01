@@ -16,7 +16,7 @@ const sharedSecrets = require('shared-secrets');
 const emailsGuards = require('business/src/emails/guards.ts');
 const { isStreamOutOfNonPersonalReach } = require('business/src/accesses/canReadEvent.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
-const { buildMallForCmc, buildBackgroundMallForCmc } = require('./helpers/cmcMall.ts');
+const { buildMallForCmc, buildBackgroundMallForCmc, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
 const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
 const methodsSchema = require('../schema/streamsMethods.ts');
 const streamSchema = require('../schema/stream.ts').default;
@@ -293,10 +293,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       });
       let parentResults = await readParent();
       // A reserved CMC parent (e.g. `:_cmc:apps`) removed after the plugin's
-      // per-process memo said the tree exists: recreate the tree once, read again.
+      // per-process memo said the tree exists: recreate the tree once, read again
+      // (never for an account that is gone or being erased).
       if (parentResults.length === 0 && cmc.isReservedTreeStreamId(params.parentId)) {
         try {
-          await cmc.recreateReservedParents({ mall, logger }, context.user.id);
+          await cmc.recreateReservedParents(cmcReservedRecoveryDeps(mall, logger), context.user.id);
           parentResults = await readParent();
         } catch (err) {
           logger.warn('cmc reserved parents not recreated: ' + (err as Error).message);

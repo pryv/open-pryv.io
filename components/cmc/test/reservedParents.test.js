@@ -243,6 +243,33 @@ describe('[CMRPA] cmc/reservedParents', () => {
     assert.equal(mall.ids.has(C.NS_INBOX), true);
   });
 
+  it('[CMRP10] never recreated for an account that is gone or being erased', async () => {
+    const mall = memoryMall();
+    await ensureReservedParentsOnce({ mall }, 'u1');
+    removeSubtree(mall, C.NS_APPS);
+    mall.ids.delete(C.NS_INBOX);
+    const creates = mall.calls.creates.length;
+    const asked = [];
+    const accountActive = async (userId) => { asked.push(userId); return false; };
+    const deps = { mall, accountActive, logger: { debug () {}, warn () {} } };
+
+    await assert.rejects(recreateReservedParents(deps, 'u1'), /gone or being erased/);
+    assert.equal(await reservedStreamRecovery(deps, 'u1')(C.NS_INBOX), false);
+    await assert.rejects(
+      createUnderReservedParent(deps, 'u1', { id: ':_cmc:apps:my-app', parentId: C.NS_APPS, name: 'my-app' }),
+      (err) => err.id === 'unknown-referenced-resource' && err.data.parentId === C.NS_APPS);
+    assert.deepEqual(asked, ['u1', 'u1', 'u1']);
+    // Only the refused create itself reached the mall: no reserved stream was written.
+    assert.deepEqual(mall.calls.creates.slice(creates), [':_cmc:apps:my-app']);
+    assert.equal(mall.ids.has(C.NS_APPS) || mall.ids.has(C.NS_INBOX), false);
+    assert.equal(_isEnsured('u1'), true, 'the memo is left as it was');
+
+    // Active: recreated as usual.
+    const active = { mall, accountActive: async () => true };
+    assert.equal(await reservedStreamRecovery(active, 'u1')(C.NS_INBOX), true);
+    assert.equal(mall.ids.has(C.NS_INBOX), true);
+  });
+
   it('[CMRP9] a failed recreation answers false and is logged, never thrown', async () => {
     const warns = [];
     const logger = { debug () {}, warn: (msg, data) => warns.push({ msg, data }) };

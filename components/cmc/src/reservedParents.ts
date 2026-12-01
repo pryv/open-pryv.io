@@ -36,6 +36,12 @@ type ReservedParentsLogger = {
 type ReservedParentsDeps = {
   mall: { streams: MallStreamsLike };
   logger?: ReservedParentsLogger;
+  /**
+   * When given, the reserved tree is recreated only while this answers true:
+   * never for an account that is gone or being erased (its streams are
+   * missing because the erasure removed them).
+   */
+  accountActive?: (userId: string) => Promise<boolean>;
 };
 
 // Per-process memo of users whose reserved tree is known to exist.
@@ -119,6 +125,9 @@ async function ensureReservedParentsOnce (deps: ReservedParentsDeps, userId: str
  * a reserved parent was found missing. Returns the ids it had to create.
  */
 async function recreateReservedParents (deps: ReservedParentsDeps, userId: string): Promise<string[]> {
+  if (deps.accountActive != null && !(await deps.accountActive(userId))) {
+    throw new Error('the account is gone or being erased: reserved parent streams not recreated');
+  }
   ensuredUsers.delete(userId);
   const created = await provisioning.provisionUserStreams({
     mall: deps.mall,

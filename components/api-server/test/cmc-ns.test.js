@@ -24,6 +24,7 @@ const require = createRequire(import.meta.url);
 
 const C = require('cmc');
 const { getMall } = require('mall');
+const { getErasuresLocal } = require('business/src/auth/erasures.ts');
 
 describe('[CMCNS] cmc namespace + write-hook integration', function () {
   let username, token, basePath, eventsPath;
@@ -780,6 +781,38 @@ describe('[CMCNS] cmc namespace + write-hook integration', function () {
       assert.strictEqual(write.status, 400, JSON.stringify(write.body));
       assert.strictEqual(write.body.error.id, 'unknown-referenced-resource');
       assert.strictEqual(await exists(v.username, C.NS_INBOX), false, 'no provisioning for a non-reserved miss');
+    });
+
+    it('[CNRE4] an account being erased gets nothing recreated: reads, writes and stream creates are refused', async function () {
+      const v = await makeMemoisedUser();
+      await removeStream(v.username, C.NS_APPS);
+      await removeStream(v.username, C.NS_INBOX);
+      const erasures = await getErasuresLocal();
+      const now = Date.now();
+      await erasures.put({ userId: v.username, username: v.username, trigger: 'inactivity', startedAt: now, updatedAt: now, doneSteps: [], seriesNamespaces: null, attempts: 1, lastError: null });
+      try {
+        const read = await coreRequest.get('/' + v.username + '/events').set('Authorization', v.token)
+          .query({ streams: [C.NS_INBOX], limit: 1 });
+        assert.strictEqual(read.status, 400, JSON.stringify(read.body));
+        assert.strictEqual(read.body.error.id, 'unknown-referenced-resource');
+        const write = await coreRequest.post('/' + v.username + '/events').set('Authorization', v.token)
+          .send({ streamIds: [C.NS_APPS], type: 'note/txt', content: 'during erasure' });
+        assert.strictEqual(write.status, 400, JSON.stringify(write.body));
+        assert.strictEqual(write.body.error.id, 'unknown-referenced-resource');
+        const stream = await coreRequest.post('/' + v.username + '/streams').set('Authorization', v.token)
+          .send({ id: C.NS_APPS + ':during-' + cuid().slice(-6), parentId: C.NS_APPS, name: 'during erasure' });
+        assert.strictEqual(stream.status, 400, JSON.stringify(stream.body));
+        assert.strictEqual(stream.body.error.id, 'unknown-referenced-resource');
+        assert.strictEqual(await exists(v.username, C.NS_INBOX), false, 'nothing recreated during the erasure');
+        assert.strictEqual(await exists(v.username, C.NS_APPS), false, 'nothing recreated during the erasure');
+      } finally {
+        await erasures.delete(v.username);
+      }
+      // Once no erasure is in progress, the next read recreates the tree.
+      const after = await coreRequest.get('/' + v.username + '/events').set('Authorization', v.token)
+        .query({ streams: [C.NS_INBOX], limit: 1 });
+      assert.strictEqual(after.status, 200, JSON.stringify(after.body));
+      assert.ok(await exists(v.username, C.NS_INBOX));
     });
   });
 
