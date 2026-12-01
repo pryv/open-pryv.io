@@ -20,7 +20,6 @@ type Options = FindOptions;
 type Update = UpdateData;
 
 const { BaseStorageSQLite } = require('./BaseStorageSQLite.ts') as typeof import('./BaseStorageSQLite.ts');
-const { UserBaseStorageDb } = require('../userBaseStorage/UserBaseStorageDb.ts');
 const timestamp = require('unix-timestamp');
 const { treeUtils } = require('utils');
 const { _internals } = require('../_internals.ts');
@@ -103,9 +102,9 @@ class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
 
   async _computePath (userId: string, stream: StreamItem): Promise<void> {
     if (stream.parentId) {
-      const udb = await UserBaseStorageDb.forUser(userId);
+      const udb = await this.openUserDb(userId);
       await udb.ensureTable(this.tableName, { withDeleted: this.hasDeletedCol, withHeadId: this.hasHeadIdCol });
-      const row = udb.db.prepare(
+      const row = udb.db.prepare<DbRow>(
         `SELECT * FROM ${this.tableName} WHERE id = ?`
       ).get(stream.parentId);
       let parentPath = '';

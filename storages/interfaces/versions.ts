@@ -20,7 +20,8 @@ const INTERFACE_VERSIONS: Readonly<Record<string, number>> = Object.freeze({
   platformStorage: 2,
   seriesStorage: 1,
   fileStorage: 1,
-  auditStorage: 1
+  auditStorage: 1,
+  managedStorage: 1
 });
 
 export { INTERFACE_VERSIONS };

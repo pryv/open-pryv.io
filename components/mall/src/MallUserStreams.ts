@@ -217,8 +217,9 @@ class MallUserStreams implements MallStreams {
     function getChildlessRootStreamsForOtherStores (self: MallUserStreams): StreamLike[] {
       const res: StreamLike[] = [];
       for (const [storeId, storeName] of self.storeNames) {
-        // Passthrough stores (local, account) don't get pseudo-root streams
-        if (!storeDataUtils.isPassthroughStore(storeId)) {
+        // Passthrough stores (local, account) don't get pseudo-root streams;
+        // the managed store is never listed implicitly (asked for by its root).
+        if (!storeDataUtils.isPassthroughStore(storeId) && storeId !== storeDataUtils.ManagedStoreId) {
           res.push(streamsUtils.createStoreRootStream({
             id: storeId,
             name: storeName

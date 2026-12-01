@@ -42,3 +42,4 @@ the host feature-detects are in no validator list and need no table change.
 | `seriesStorage` | 1 | the release introducing interface versions | initial |
 | `fileStorage` | 1 | the release introducing interface versions | initial |
 | `auditStorage` | 1 | the release introducing interface versions | initial |
+| `managedStorage` | 1 | the release introducing the managed store | initial: export `createManagedDataStore(options)`, a `@pryv/datastore` DataStore plus the `ManagedStorage` methods (see [`managedStorage/ManagedStorage.ts`](managedStorage/ManagedStorage.ts)); conformance `[MGE*]` |

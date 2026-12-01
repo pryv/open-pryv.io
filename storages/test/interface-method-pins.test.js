@@ -29,6 +29,7 @@ import { validateSeriesConnection } from '../interfaces/seriesStorage/SeriesConn
 import { validateEventFiles } from '../interfaces/fileStorage/EventFiles.ts';
 import { validateAuditStorage } from '../interfaces/auditStorage/AuditStorage.ts';
 import { validateUserAuditDatabase } from '../interfaces/auditStorage/UserAuditDatabase.ts';
+import { validateManagedStorage } from '../interfaces/managedStorage/ManagedStorage.ts';
 
 const PINS = {
   baseStorage: {
@@ -309,6 +310,25 @@ const PINS = {
         'updateEvent'
       ]
     }
+  },
+  managedStorage: {
+    version: 1,
+    exports: ['createManagedDataStore'],
+    // The DataStore part is the @pryv/datastore SDK's; these are the
+    // methods the managed store carries beyond it.
+    interfaces: {
+      ManagedStorage: [
+        'close',
+        'countUserData',
+        'getRetained',
+        'getRetainedEvents',
+        'getRetainedStreams',
+        'initStorage',
+        'listRetained',
+        'purgeUser',
+        'retainUser'
+      ]
+    }
   }
 };
 
@@ -356,6 +376,9 @@ const LIVE = {
   auditStorage: {
     AuditStorage: () => methodsCheckedBy(validateAuditStorage),
     UserAuditDatabase: () => methodsCheckedBy(validateUserAuditDatabase)
+  },
+  managedStorage: {
+    ManagedStorage: () => methodsCheckedBy(validateManagedStorage)
   }
 };
 

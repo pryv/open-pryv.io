@@ -90,6 +90,18 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['storages.engines.s3.keyPrefix', P, c],
   ['storages.engines.s3.accessKeyId', S, c],
   ['storages.engines.s3.secretAccessKey', S, c],
+  // The managed store's location: per core, like the engines it uses.
+  ['storages.managed.engine', P, c],
+  ['storages.managed.postgresql', P, c],
+  ['storages.managed.postgresql.host', P, c],
+  ['storages.managed.postgresql.port', P, c],
+  ['storages.managed.postgresql.database', P, c],
+  ['storages.managed.postgresql.user', S, c],
+  ['storages.managed.postgresql.password', S, c],
+  ['storages.managed.postgresql.max', P, c],
+  ['storages.managed.postgresql.statementTimeoutMs', P, c],
+  ['storages.managed.postgresql.idleInTransactionTimeoutMs', P, c],
+  ['storages.managed.sqlite.path', P, c],
 
   ['eventFiles.**', P, c],
   ['invitationTokens', S, p],
@@ -274,6 +286,13 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['audit.syslog.formats.*.plugin', P, c],
   ['audit.syslog.filter.methods.include', P, c],
   ['audit.syslog.filter.methods.exclude', P, c],
+
+  // Managed user storage: one policy for the whole platform.
+  ['managedStorage.active', P, p],
+  ['managedStorage.userAccess.permissions', P, p],
+  ['managedStorage.userAccess.permissions.**', P, p],
+  ['managedStorage.onUserDelete', P, p],
+  ['managedStorage.retentionDays', P, p],
 
   // OAuth: explicit leaves (the section holds signing keys and state keys).
   ['oauth.issuer', P, p],

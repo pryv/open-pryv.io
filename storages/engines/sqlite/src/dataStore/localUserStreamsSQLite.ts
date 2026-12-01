@@ -23,7 +23,12 @@ type StreamGetOptions = { includeTrashed?: boolean; childrenDepth?: number };
 type DeletionsQuery = { deletedSince: number };
 type DeletionsOptions = Record<string, unknown> | null;
 type NodeCallback<T = unknown> = (err: Error | null | undefined, value?: T) => void;
+type StreamsDb = { db: { prepare: (sql: string) => { get: (...a: unknown[]) => unknown, run: (...a: unknown[]) => unknown } }, ensureTable: (name: string, opts: { withDeleted: boolean, withHeadId: boolean }) => Promise<void> };
 type Store = {
+  /** The per-user streams tree cache key, or null to read storage every time. */
+  cacheStoreId: string | null;
+  /** The user's database holding the `streams` table (written directly by createDeleted). */
+  openDb: (userId: string) => Promise<StreamsDb>;
   userStreamsStorage: UserStorage;
   // own helper methods of the store literal, so `this.<helper>()` typechecks
   _getAllFromAccountAndCache (userId: string): Promise<StoredStream[]>;
@@ -60,7 +65,9 @@ function cloneStream (stream: StoredStream, childrenDepth: number): StoredStream
  * manifest); without that internal (standalone engine tests) every read goes
  * to storage.
  */
-const userStreams = ds.createUserStreams({
+const USER_STREAMS_IMPL = {
+  cacheStoreId: 'local' as string | null,
+  openDb: (userId: string): Promise<StreamsDb> => UserBaseStorageDb.forUser(userId),
   userStreamsStorage: null,
 
   init (this: Store, userStreamsStorage: UserStorage): void {
@@ -69,16 +76,17 @@ const userStreams = ds.createUserStreams({
 
   async _getAllFromAccountAndCache (this: Store, userId: string): Promise<StoredStream[]> {
     let cacheEpoch: number | undefined;
-    if (_internals.cache) {
-      const cached = _internals.cache.getStreams(userId, 'local');
+    const useCache = _internals.cache != null && this.cacheStoreId != null;
+    if (useCache) {
+      const cached = _internals.cache.getStreams(userId, this.cacheStoreId);
       if (cached != null) return cached;
       // Capture the cache epoch before the storage read so a concurrent invalidation
       // landing during the await does not get a stale tree re-inserted.
-      cacheEpoch = _internals.cache.getStreamsEpoch(userId, 'local');
+      cacheEpoch = _internals.cache.getStreamsEpoch(userId, this.cacheStoreId);
     }
     const all = await fromCallback((cb: NodeCallback<unknown[]>) =>
       this.userStreamsStorage.find({ id: userId }, {}, null, cb));
-    if (_internals.cache) _internals.cache.setStreams(userId, 'local', all, cacheEpoch);
+    if (useCache) _internals.cache.setStreams(userId, this.cacheStoreId, all, cacheEpoch);
     return all as StoredStream[];
   },
 
@@ -111,7 +119,7 @@ const userStreams = ds.createUserStreams({
   },
 
   async createDeleted (this: Store, userId: string, streamData: StoredStream): Promise<void> {
-    const udb = await UserBaseStorageDb.forUser(userId);
+    const udb = await this.openDb(userId);
     await udb.ensureTable('streams', { withDeleted: true, withHeadId: false });
 
     const dataJson = JSON.stringify({
@@ -176,6 +184,18 @@ const userStreams = ds.createUserStreams({
       this.userStreamsStorage.countAll(userId, cb));
     return { count: count as number };
   }
-});
+};
 
-export { userStreams };
+const userStreams = ds.createUserStreams(Object.assign({}, USER_STREAMS_IMPL));
+
+/**
+ * A streams implementation of its own over another per-user file holding a
+ * `streams` table of the same shape: `openDb` opens that file, `init()` takes
+ * a StreamsSQLite opening it too. With `cacheStoreId` null the tree is read
+ * from storage on every call.
+ */
+function createUserStreamsSQLite (opts: { cacheStoreId: string | null, openDb: (userId: string) => Promise<StreamsDb> }) {
+  return ds.createUserStreams(Object.assign({}, USER_STREAMS_IMPL, { cacheStoreId: opts.cacheStoreId, openDb: opts.openDb }));
+}
+
+export { userStreams, createUserStreamsSQLite };

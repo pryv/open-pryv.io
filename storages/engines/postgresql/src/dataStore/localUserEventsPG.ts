@@ -57,7 +57,16 @@ interface EventsFileStorageLike {
   removeAllForUser: (userId: string) => Promise<void>;
   getFileStorageInfos: (userId: string) => Promise<number>;
 }
+/**
+ * The tables an events store reads and writes: the local store's, or those of
+ * another store keeping its events in tables of the same shape (the managed
+ * store). `streams` is read for the materialized paths of `eventStreams`.
+ */
+type EventTables = { events: string; eventStreams: string; streams: string };
+const LOCAL_EVENT_TABLES: EventTables = Object.freeze({ events: 'events', eventStreams: 'event_streams', streams: 'streams' });
+
 type Store = {
+  t: EventTables;
   db: DbLike;
   eventsFileStorage: EventsFileStorageLike;
   settings: Settings;
@@ -159,8 +168,10 @@ function rowToEvent (row: Record<string, unknown> | null | undefined): EventLike
 /**
  * PostgreSQL data store: events implementation.
  * Implements the @pryv/datastore UserEvents interface.
+ * The methods name their tables through `this.t` (see `createUserEventsPG`).
  */
-const userEvents = ds.createUserEvents({
+const USER_EVENTS_IMPL = {
+  t: LOCAL_EVENT_TABLES,
   db: null,
   eventsFileStorage: null,
   deletionSettings: null,
@@ -187,7 +198,7 @@ const userEvents = ds.createUserEvents({
     // Return the event regardless of deletion status (matching MongoDB behavior).
     // Only exclude versioned copies (head_id IS NULL = current head).
     const res = await this.db.query(
-      'SELECT * FROM events WHERE user_id = $1 AND id = $2 AND head_id IS NULL',
+      `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2 AND head_id IS NULL`,
       [userId, eventId]
     );
     return res.rows.length > 0 ? rowToEvent(res.rows[0]) : null;
@@ -196,7 +207,7 @@ const userEvents = ds.createUserEvents({
   async get (this: Store, userId: string, query: unknown, options: unknown): Promise<EventLike[]> {
     const localQuery = localStoreEventQueries.localStorePrepareQuery(query);
     const localOptions = localStoreEventQueries.localStorePrepareOptions(options);
-    const { sql, params } = buildEventQuery(userId, localQuery, localOptions);
+    const { sql, params } = buildEventQuery(this.t, userId, localQuery, localOptions);
     const res = await this.db.query(sql, params);
     return res.rows.map(rowToEvent).filter((e): e is EventLike => e !== null);
   },
@@ -208,7 +219,7 @@ const userEvents = ds.createUserEvents({
   async getStreamed (this: Store, userId: string, query: unknown, options: unknown): Promise<ReadableType> {
     const localQuery = localStoreEventQueries.localStorePrepareQuery(query);
     const localOptions = localStoreEventQueries.localStorePrepareOptions(options);
-    const { sql, params } = buildEventQuery(userId, localQuery, localOptions);
+    const { sql, params } = buildEventQuery(this.t, userId, localQuery, localOptions);
     return readableStreamFromCursor(this.db, sql, params);
   },
 
@@ -217,7 +228,7 @@ const userEvents = ds.createUserEvents({
     const conditions: string[] = ['user_id = $1', 'head_id IS NULL', 'deleted > $2'];
     const params: unknown[] = [userId, query.deletedSince];
     let idx = 3;
-    let sql = `SELECT * FROM events WHERE ${conditions.join(' AND ')}`;
+    let sql = `SELECT * FROM ${this.t.events} WHERE ${conditions.join(' AND ')}`;
     // A page ends the order with the id, so that records sharing a deletion
     // time (a stream deleted with its events) come back in one order whatever
     // the plan, and pages read with skip neither repeat nor miss one. The
@@ -236,7 +247,7 @@ const userEvents = ds.createUserEvents({
 
   async getHistory (this: Store, userId: string, eventId: string): Promise<EventLike[]> {
     const res = await this.db.query(
-      'SELECT * FROM events WHERE user_id = $1 AND head_id = $2 ORDER BY modified ASC',
+      `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND head_id = $2 ORDER BY modified ASC`,
       [userId, eventId]
     );
     return res.rows.map((row: Record<string, unknown>) => {
@@ -255,7 +266,7 @@ const userEvents = ds.createUserEvents({
    */
   async _getAllStatesPage (this: Store, userId: string, afterId: string | null, limit: number): Promise<EventLike[]> {
     const res = await this.db.query(
-      'SELECT * FROM events WHERE user_id = $1 AND head_id IS NULL AND id > $2 ORDER BY id ASC LIMIT $3',
+      `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND id > $2 ORDER BY id ASC LIMIT $3`,
       [userId, afterId ?? '', limit]
     );
     return res.rows.map(rowToEvent).filter((e): e is EventLike => e !== null);
@@ -270,7 +281,7 @@ const userEvents = ds.createUserEvents({
    */
   async _getUnstampedPage (this: Store, userId: string, afterId: string | null, limit: number): Promise<EventLike[]> {
     const res = await this.db.query(
-      'SELECT * FROM events WHERE user_id = $1 AND head_id IS NULL AND deleted IS NULL' +
+      `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND deleted IS NULL` +
       ' AND (created IS NULL OR created_by IS NULL OR modified IS NULL OR modified_by IS NULL)' +
       ' AND id > $2 ORDER BY id ASC LIMIT $3',
       [userId, afterId ?? '', limit]
@@ -281,7 +292,7 @@ const userEvents = ds.createUserEvents({
   /** Number of the user's version rows (history) missing any of the four tracking columns. */
   async _countUnstampedVersionRows (this: Store, userId: string): Promise<number> {
     const res = await this.db.query(
-      'SELECT COUNT(*)::int AS n FROM events WHERE user_id = $1 AND head_id IS NOT NULL' +
+      `SELECT COUNT(*)::int AS n FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NOT NULL` +
       ' AND (created IS NULL OR created_by IS NULL OR modified IS NULL OR modified_by IS NULL)',
       [userId]
     );
@@ -308,7 +319,7 @@ const userEvents = ds.createUserEvents({
         idx++;
       }
 
-      const sql = `INSERT INTO events (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`;
+      const sql = `INSERT INTO ${this.t.events} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`;
       await queryFn(sql, vals);
 
       // Populate event_streams junction table
@@ -342,7 +353,7 @@ const userEvents = ds.createUserEvents({
       if (setClauses.length === 0) return false;
 
       const casClause = onlyIfNotTrashed ? ' AND (trashed IS NULL OR trashed = FALSE)' : '';
-      const sql = `UPDATE events SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2${casClause}`;
+      const sql = `UPDATE ${this.t.events} SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2${casClause}`;
       const res = await queryFn(sql, params);
       // No event updated (a CAS miss, or the event or its account is gone):
       // nothing to link in event_streams.
@@ -370,7 +381,7 @@ const userEvents = ds.createUserEvents({
   async updateWithMerge (this: Store, userId: string, eventId: string, merge: (stored: EventLike) => EventLike | null, transaction: Transaction, opts?: UpdateOpts): Promise<EventLike | null | false> {
     const run = async (queryFn: QueryFn): Promise<EventLike | null | false> => {
       const res = await queryFn(
-        'SELECT * FROM events WHERE user_id = $1 AND id = $2 AND head_id IS NULL FOR UPDATE',
+        `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2 AND head_id IS NULL FOR UPDATE`,
         [userId, eventId]
       );
       if (res.rows.length === 0) return false;
@@ -380,7 +391,7 @@ const userEvents = ds.createUserEvents({
       if (!opts?.skipVersioning) await this._generateVersionIfNeeded(userId, eventId, stored, queryFn);
       const { setClauses, params } = buildSetClauses(userId, { ...next, id: eventId });
       if (setClauses.length > 0) {
-        await queryFn(`UPDATE events SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2`, params);
+        await queryFn(`UPDATE ${this.t.events} SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2`, params);
       }
       if (next.streamIds) await this._syncEventStreams(userId, eventId, next.streamIds, queryFn);
       return { ...next, id: eventId };
@@ -408,7 +419,7 @@ const userEvents = ds.createUserEvents({
     // Handle history based on deletion mode
     if (this.deletionSettings.mode === 'keep-nothing') {
       await this.db.query(
-        'DELETE FROM events WHERE user_id = $1 AND head_id = $2',
+        `DELETE FROM ${this.t.events} WHERE user_id = $1 AND head_id = $2`,
         [userId, eventId]
       );
     }
@@ -418,7 +429,7 @@ const userEvents = ds.createUserEvents({
         .join(', ');
       if (unsetCols) {
         await this.db.query(
-          `UPDATE events SET ${unsetCols} WHERE user_id = $1 AND head_id = $2`,
+          `UPDATE ${this.t.events} SET ${unsetCols} WHERE user_id = $1 AND head_id = $2`,
           [userId, eventId]
         );
       }
@@ -456,13 +467,13 @@ const userEvents = ds.createUserEvents({
     }
 
     await this.db.query(
-      `UPDATE events SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2`,
+      `UPDATE ${this.t.events} SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2`,
       params
     );
 
     // Clean up event_streams junction
     await this.db.query(
-      'DELETE FROM event_streams WHERE user_id = $1 AND event_id = $2',
+      `DELETE FROM ${this.t.eventStreams} WHERE user_id = $1 AND event_id = $2`,
       [userId, eventId]
     );
   },
@@ -474,7 +485,7 @@ const userEvents = ds.createUserEvents({
       versionItem = structuredClone(originalEvent);
     } else {
       const res = await queryFn(
-        'SELECT * FROM events WHERE user_id = $1 AND id = $2',
+        `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2`,
         [userId, eventId]
       );
       if (res.rows.length === 0) return;
@@ -498,7 +509,7 @@ const userEvents = ds.createUserEvents({
     }
 
     await queryFn(
-      `INSERT INTO events (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`,
+      `INSERT INTO ${this.t.events} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`,
       vals
     );
   },
@@ -510,7 +521,7 @@ const userEvents = ds.createUserEvents({
   async _syncEventStreams (this: Store, userId: string, eventId: string, streamIds: string[], queryFn: QueryFn): Promise<void> {
     // Delete existing entries
     await queryFn(
-      'DELETE FROM event_streams WHERE user_id = $1 AND event_id = $2',
+      `DELETE FROM ${this.t.eventStreams} WHERE user_id = $1 AND event_id = $2`,
       [userId, eventId]
     );
     // Insert new entries
@@ -518,7 +529,7 @@ const userEvents = ds.createUserEvents({
     for (const streamId of streamIds) {
       // Look up stream path (or use streamId as fallback)
       const pathRes = await queryFn(
-        'SELECT path FROM streams WHERE user_id = $1 AND id = $2',
+        `SELECT path FROM ${this.t.streams} WHERE user_id = $1 AND id = $2`,
         [userId, streamId]
       );
       const streamPath = pathRes.rows.length > 0 ? pathRes.rows[0].path : streamId + '/';
@@ -528,9 +539,9 @@ const userEvents = ds.createUserEvents({
       // row; a link written after the event is gone stores nothing. (Same
       // lock argument as the users-index guard of the events table.)
       await queryFn(
-        'INSERT INTO event_streams (user_id, event_id, stream_id, stream_path) ' +
+        `INSERT INTO ${this.t.eventStreams} (user_id, event_id, stream_id, stream_path) ` +
         'SELECT $1::text, $2::text, $3::text, $4::text ' +
-        'WHERE EXISTS (SELECT 1 FROM events WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ' +
+        `WHERE EXISTS (SELECT 1 FROM ${this.t.events} WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ` +
         'ON CONFLICT DO NOTHING',
         [userId, eventId, streamId, streamPath]
       );
@@ -541,14 +552,14 @@ const userEvents = ds.createUserEvents({
     // Events first: a junction insert in flight holds its event row (see
     // _syncEventStreams), so this waits for it and the junction delete below
     // removes what it wrote.
-    await this.db.query('DELETE FROM events WHERE user_id = $1', [userId]);
-    await this.db.query('DELETE FROM event_streams WHERE user_id = $1', [userId]);
+    await this.db.query(`DELETE FROM ${this.t.events} WHERE user_id = $1`, [userId]);
+    await this.db.query(`DELETE FROM ${this.t.eventStreams} WHERE user_id = $1`, [userId]);
     await this.eventsFileStorage.removeAllForUser(userId);
   },
 
   async _getStorageInfos (this: Store, userId: string): Promise<{ count: number }> {
     const res = await this.db.query(
-      'SELECT COUNT(*)::int AS cnt FROM events WHERE user_id = $1',
+      `SELECT COUNT(*)::int AS cnt FROM ${this.t.events} WHERE user_id = $1`,
       [userId]
     );
     return { count: res.rows[0].cnt as number };
@@ -562,24 +573,24 @@ const userEvents = ds.createUserEvents({
   async removeAllNonAccountEventsForUser (this: Store, userId: string): Promise<void> {
     const allAccountStreamIds = this.accountStreamIds;
     if (allAccountStreamIds.length === 0) {
-      await this.db.query('DELETE FROM event_streams WHERE user_id = $1', [userId]);
-      await this.db.query('DELETE FROM events WHERE user_id = $1', [userId]);
+      await this.db.query(`DELETE FROM ${this.t.eventStreams} WHERE user_id = $1`, [userId]);
+      await this.db.query(`DELETE FROM ${this.t.events} WHERE user_id = $1`, [userId]);
     } else {
       // Delete events that do NOT have any account stream in their streamIds
       const placeholders = allAccountStreamIds.map((_, i) => `$${i + 2}`).join(', ');
       // Use the junction table to find events with account streams, then delete the rest
       await this.db.query(
-        `DELETE FROM event_streams WHERE user_id = $1
+        `DELETE FROM ${this.t.eventStreams} WHERE user_id = $1
          AND event_id NOT IN (
-           SELECT DISTINCT event_id FROM event_streams
+           SELECT DISTINCT event_id FROM ${this.t.eventStreams}
            WHERE user_id = $1 AND stream_id IN (${placeholders})
          )`,
         [userId, ...allAccountStreamIds]
       );
       await this.db.query(
-        `DELETE FROM events WHERE user_id = $1
+        `DELETE FROM ${this.t.events} WHERE user_id = $1
          AND id NOT IN (
-           SELECT DISTINCT event_id FROM event_streams
+           SELECT DISTINCT event_id FROM ${this.t.eventStreams}
            WHERE user_id = $1 AND stream_id IN (${placeholders})
          )`,
         [userId, ...allAccountStreamIds]
@@ -587,30 +598,42 @@ const userEvents = ds.createUserEvents({
     }
     await this.eventsFileStorage.removeAllForUser(userId);
   }
-});
+};
+
+const userEvents = ds.createUserEvents(Object.assign({}, USER_EVENTS_IMPL));
+
+/**
+ * An events implementation of its own over other tables of the same shape as
+ * the local store's (`events`, `event_streams`, `streams`): the same queries,
+ * one code path. Initialised with `init()` like the local one.
+ */
+function createUserEventsPG (tables: EventTables) {
+  return ds.createUserEvents(Object.assign({}, USER_EVENTS_IMPL, { t: Object.freeze(Object.assign({}, tables)) }));
+}
 
 // Expose rowToEvent for use by StorageLayer.iterateAllEvents
 // (also exported below as a named binding, but consumers reach for it via the userEvents namespace).
 const userEventsWithRow = Object.assign(userEvents, { rowToEvent });
 
-export { userEventsWithRow as userEvents, rowToEvent, convertJsonCondition };
+export { userEventsWithRow as userEvents, rowToEvent, convertJsonCondition, createUserEventsPG, LOCAL_EVENT_TABLES };
+export type { EventTables };
 
 // ---- Query building helpers ----
 
-function buildEventQuery (userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): { sql: string, params: unknown[] } {
+function buildEventQuery (t: EventTables, userId: string, localQuery: LocalQueryItem[], localOptions: LocalOptions): { sql: string, params: unknown[] } {
   const conditions: string[] = ['e.user_id = $1', 'e.deleted IS NULL', 'e.head_id IS NULL'];
   const params: unknown[] = [userId];
   let idx = 2;
 
   for (const item of localQuery) {
-    const result = convertQueryItem(item, idx, params);
+    const result = convertQueryItem(t, item, idx, params);
     if (result) {
       conditions.push(result.condition);
       idx = result.nextIdx;
     }
   }
 
-  let sql = `SELECT e.* FROM events e WHERE ${conditions.join(' AND ')}`;
+  let sql = `SELECT e.* FROM ${t.events} e WHERE ${conditions.join(' AND ')}`;
 
   // Sort
   if (localOptions.sort) {
@@ -641,7 +664,7 @@ function buildEventQuery (userId: string, localQuery: LocalQueryItem[], localOpt
   return { sql, params };
 }
 
-function convertQueryItem (item: LocalQueryItem, idx: number, params: unknown[]): { condition: string, nextIdx: number } | null {
+function convertQueryItem (t: EventTables, item: LocalQueryItem, idx: number, params: unknown[]): { condition: string, nextIdx: number } | null {
   const content = item.content as { field: string; value: unknown };
   switch (item.type) {
     case 'equal': {
@@ -704,7 +727,7 @@ function convertQueryItem (item: LocalQueryItem, idx: number, params: unknown[])
       };
     }
     case 'streamsQuery': {
-      return convertStreamsQuery(item.content as StreamFilterItem[][], idx, params);
+      return convertStreamsQuery(t, item.content as StreamFilterItem[][], idx, params);
     }
     case 'jsonCondition': {
       return convertJsonCondition(item.content as NormalizedCondition, idx, params);
@@ -784,7 +807,7 @@ function convertJsonCondition (condition: NormalizedCondition, idx: number, para
   }
 }
 
-function convertStreamsQuery (streamQueriesArray: StreamFilterItem[][], idx: number, params: unknown[]): { condition: string, nextIdx: number } | null {
+function convertStreamsQuery (t: EventTables, streamQueriesArray: StreamFilterItem[][], idx: number, params: unknown[]): { condition: string, nextIdx: number } | null {
   if (!streamQueriesArray || streamQueriesArray.length === 0) return null;
 
   const orParts: string[] = [];
@@ -801,7 +824,7 @@ function convertStreamsQuery (streamQueriesArray: StreamFilterItem[][], idx: num
           return `$${idx++}`;
         });
         andParts.push(
-          `EXISTS (SELECT 1 FROM event_streams es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')}))`
+          `EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')}))`
         );
       }
       if (item.not && item.not.length > 0) {
@@ -810,7 +833,7 @@ function convertStreamsQuery (streamQueriesArray: StreamFilterItem[][], idx: num
           return `$${idx++}`;
         });
         andParts.push(
-          `NOT EXISTS (SELECT 1 FROM event_streams es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')}))`
+          `NOT EXISTS (SELECT 1 FROM ${t.eventStreams} es WHERE es.user_id = e.user_id AND es.event_id = e.id AND es.stream_id IN (${placeholders.join(', ')}))`
         );
       }
     }

@@ -23,7 +23,7 @@
  *                       see interfaces/README.md
  */
 
-const VALID_STORAGE_TYPES = ['baseStorage', 'dataStore', 'platformStorage', 'seriesStorage', 'fileStorage', 'auditStorage'];
+const VALID_STORAGE_TYPES = ['baseStorage', 'dataStore', 'platformStorage', 'seriesStorage', 'fileStorage', 'auditStorage', 'managedStorage'];
 
 type EngineManifest = {
   storageTypes: string[];

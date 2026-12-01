@@ -90,9 +90,11 @@ type Store = {
 };
 
 /**
- * Local data store: events implementation.
+ * Local data store: events implementation. The per-user files come from the
+ * storage handed to `init()`; `createUserEventsSQLite` makes another instance
+ * for another storage (the managed store's).
  */
-const userEvents = ds.createUserEvents({
+const USER_EVENTS_IMPL = {
   storage: null,
   eventsFileStorage: null,
   deletionSettings: null,
@@ -304,6 +306,12 @@ const userEvents = ds.createUserEvents({
     await this.eventsFileStorage.removeAllForUser(userId);
     return res;
   }
-});
+};
 
-export { userEvents };
+const userEvents = ds.createUserEvents(Object.assign({}, USER_EVENTS_IMPL));
+
+function createUserEventsSQLite () {
+  return ds.createUserEvents(Object.assign({}, USER_EVENTS_IMPL));
+}
+
+export { userEvents, createUserEventsSQLite };

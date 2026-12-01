@@ -9,6 +9,7 @@ import { CONTAINER_STREAM_ID as EMAILS_ROOT } from '../emails/constants.ts';
 import { isCmcInternalStreamId } from 'cmc/src/constants.ts';
 import { isDelegationInternalStreamId } from 'delegation/src/constants.ts';
 import { storeDataUtils } from 'mall';
+import { isManagedStream } from './managedStorePolicy.ts';
 
 /**
  * Whether an access may read one event fetched by id.
@@ -22,7 +23,9 @@ import { storeDataUtils } from 'mall';
  *   - is governed by a `none` / `create-only` grant (own or inherited);
  * and, when the access carries forced streams, unless the event sits in each
  * of them. Otherwise at least one stream must be readable.
- * A personal access reads everything but hidden account streams.
+ * A personal access reads everything but hidden account streams, except in
+ * the managed store, where it is judged like any other access (its level
+ * there is the one the user policy gives).
  */
 
 export type CanReadEventAccess = {
@@ -47,7 +50,7 @@ async function canReadEvent (access: CanReadEventAccess, event: EventLike): Prom
   if (!Array.isArray(streamIds) || streamIds.length === 0) return false;
   const hidden: string[] = accountStreams.hiddenStreamIds ?? [];
   if (streamIds.some((id) => hidden.includes(id))) return false;
-  if (access.isPersonal()) return true;
+  if (access.isPersonal() && !streamIds.some(isManagedStream)) return true;
 
   for (const streamId of streamIds) {
     if (isEmailsStream(streamId) || isPluginInternalStream(streamId)) return false;
@@ -67,13 +70,13 @@ async function canReadEvent (access: CanReadEventAccess, event: EventLike): Prom
  * The write methods (events.update, events.delete, events.deleteAttachment)
  * refuse such an event the way events.getOne does, so an access cannot read,
  * change or delete by id an event it cannot read. Always false for a
- * personal access.
+ * personal access, but for an event in the managed store.
  */
 async function isEventHiddenByGrants (
   access: Pick<CanReadEventAccess, 'isPersonal' | 'isStreamForbiddenForReading' | 'getForcedStreamsGetEventsStreamIds' | 'isStreamWithin'>,
   streamIds: readonly string[]
 ): Promise<boolean> {
-  if (access.isPersonal()) return false;
+  if (access.isPersonal() && !streamIds.some(isManagedStream)) return false;
   if (await hasStreamForbiddenForReading(access, streamIds)) return true;
   return await isOutsideForcedStreams(access, streamIds);
 }

@@ -1,0 +1,237 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * Managed store conformance suite (storage type `managedStorage`): the
+ * DataStore part (streams and events as the mall hands them to a store) and
+ * the retention methods. Run by each engine declaring the type.
+ *
+ * @param {Function} getStore - async function returning an initialised managed store
+ *   (`createManagedDataStore(...)`, `initStorage()` and `init(params)` done)
+ * @param {Function} getUserId - function returning a fresh user id
+ * @param {string} prefix - test-code prefix of the engine's run (e.g. 'MGEP')
+ */
+export default function conformanceTests (getStore, getUserId, prefix) {
+  const assert = require('node:assert');
+  const { validateManagedStorage } = require('../ManagedStorage.ts');
+  const timestamp = require('unix-timestamp');
+  const code = (n) => `[${prefix}${n}]`;
+
+  function streamData (id, parentId, name) {
+    const now = timestamp.now();
+    return { id, name: name ?? id, parentId, created: now, createdBy: 'test', modified: now, modifiedBy: 'test', deleted: null };
+  }
+
+  // The shape the mall hands a store (see the mall's convertEventToStore).
+  function eventData (id, streamIds, overrides = {}) {
+    const now = timestamp.now();
+    return Object.assign({
+      id,
+      streamIds,
+      time: now,
+      endTime: now,
+      type: 'count/generic',
+      content: 1,
+      description: null,
+      attachments: null,
+      clientData: null,
+      trashed: false,
+      created: now,
+      createdBy: 'test',
+      modified: now,
+      modifiedBy: 'test',
+      integrity: null,
+      deleted: null
+    }, overrides);
+  }
+
+  async function expectRefusal (promise, what) {
+    await assert.rejects(promise, (err) => {
+      assert.ok(['invalid-operation', 'unsupported-operation'].includes(err.id), `${what}: unexpected error ${err.id} ${err.message}`);
+      return true;
+    });
+  }
+
+  function findIn (tree, id) {
+    for (const s of tree) {
+      if (s.id === id) return s;
+      const found = findIn(s.children ?? [], id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  describe('ManagedStorage conformance', function () {
+    let store, userId, otherUserId;
+
+    before(async () => {
+      store = await getStore();
+      userId = getUserId();
+      otherUserId = getUserId();
+    });
+
+    after(async () => {
+      if (store == null) return;
+      await store.purgeUser(userId);
+      await store.purgeUser(otherUserId);
+    });
+
+    it(code(1) + ' passes validateManagedStorage and is a DataStore that keeps nothing in the account report', async () => {
+      validateManagedStorage(store);
+      for (const m of ['init', 'supports', 'newTransaction', 'deleteUser', 'getUserStorageInfos']) {
+        assert.strictEqual(typeof store[m], 'function', m);
+      }
+      assert.strictEqual(typeof store.supports(), 'object');
+      assert.deepStrictEqual(await store.getUserStorageInfos(userId), {});
+    });
+
+    describe('streams', function () {
+      it(code(2) + ' stores a stream placed under the store root (`*`) as a root, and its child below it', async () => {
+        await store.streams.create(userId, streamData('usage', '*', 'Usage'));
+        await store.streams.create(userId, streamData('usage-llm', 'usage', 'LLM'));
+        const tree = await store.streams.get(userId, {});
+        const root = findIn(tree, 'usage');
+        assert.ok(root, 'root stream listed');
+        assert.ok(root.parentId == null, 'root has no parent, got ' + root.parentId);
+        const child = findIn(tree, 'usage-llm');
+        assert.strictEqual(child.parentId, 'usage');
+        const one = await store.streams.getOne(userId, 'usage', { childrenDepth: 0 });
+        assert.strictEqual(one.name, 'Usage');
+        assert.deepStrictEqual(one.children, []);
+      });
+
+      it(code(3) + ' updates, trashes and deletes a stream, keeping a deletion record', async () => {
+        await store.streams.create(userId, streamData('budget', null, 'Budget'));
+        await store.streams.update(userId, Object.assign(streamData('budget', '*', 'Budget 2'), { trashed: true }));
+        assert.strictEqual(await store.streams.getOne(userId, 'budget', {}), null, 'trashed hidden by default');
+        const trashed = await store.streams.getOne(userId, 'budget', { includeTrashed: true });
+        assert.strictEqual(trashed.name, 'Budget 2');
+        assert.ok(trashed.parentId == null);
+        await store.streams.delete(userId, 'budget');
+        assert.strictEqual(await store.streams.getOne(userId, 'budget', { includeTrashed: true }), null);
+        const deletions = await store.streams.getDeletions(userId, { deletedSince: 0 });
+        assert.ok(deletions.some((s) => s.id === 'budget' && s.deleted != null));
+        // the id can be used again after the deletion
+        await store.streams.create(userId, streamData('budget', null, 'Budget'));
+        assert.ok(await store.streams.getOne(userId, 'budget', {}));
+      });
+
+      it(code(4) + ' keeps each account apart', async () => {
+        assert.deepStrictEqual(await store.streams.get(otherUserId, {}), []);
+      });
+    });
+
+    describe('events', function () {
+      it(code(5) + ' creates, reads, queries, updates and deletes events', async () => {
+        const t0 = timestamp.now() - 1000;
+        await store.events.create(userId, eventData('ev1', ['usage-llm'], { time: t0, endTime: t0, content: 1532 }));
+        await store.events.create(userId, eventData('ev2', ['budget'], { type: 'money/chf', content: 20 }));
+        const one = await store.events.getOne(userId, 'ev1');
+        assert.strictEqual(one.content, 1532);
+        assert.deepStrictEqual(one.streamIds, ['usage-llm']);
+
+        const inLlm = await store.events.get(userId, { state: 'default', streams: [[{ any: ['usage-llm'] }]] }, { sortAscending: false });
+        assert.deepStrictEqual(inLlm.map((e) => e.id), ['ev1']);
+        const byType = await store.events.get(userId, { state: 'default', types: ['money/chf'] }, {});
+        assert.deepStrictEqual(byType.map((e) => e.id), ['ev2']);
+        const streamed = [];
+        for await (const e of await store.events.getStreamed(userId, { state: 'default' }, { sortAscending: true })) streamed.push(e.id);
+        assert.deepStrictEqual(streamed, ['ev1', 'ev2']);
+
+        assert.ok(await store.events.update(userId, eventData('ev2', ['budget'], { type: 'money/chf', content: 30 })));
+        assert.strictEqual((await store.events.getOne(userId, 'ev2')).content, 30);
+        const merged = await store.events.updateWithMerge(userId, 'ev2', (stored) => Object.assign(stored, { content: 40 }), null);
+        assert.strictEqual(merged.content, 40);
+        assert.strictEqual((await store.events.getOne(userId, 'ev2')).content, 40);
+
+        await store.events.delete(userId, await store.events.getOne(userId, 'ev2'));
+        const deletions = [];
+        for await (const e of await store.events.getDeletionsStreamed(userId, { deletedSince: 0 }, null)) deletions.push(e.id);
+        assert.deepStrictEqual(deletions, ['ev2']);
+        assert.deepStrictEqual((await store.events.get(userId, { state: 'all' }, {})).map((e) => e.id), ['ev1']);
+      });
+
+      it(code(6) + ' refuses high-frequency series types and attachments, writing nothing', async () => {
+        await expectRefusal(store.events.create(userId, eventData('evs', ['usage'], { type: 'series:mass/kg' })), 'series create');
+        assert.strictEqual(await store.events.getOne(userId, 'evs'), null);
+        await expectRefusal(store.events.create(userId, eventData('eva', ['usage'], { attachments: [{ id: 'f', fileName: 'x' }] })), 'attachments create');
+        assert.strictEqual(await store.events.getOne(userId, 'eva'), null);
+        await expectRefusal(store.events.update(userId, eventData('ev1', ['usage-llm'], { type: 'series:mass/kg' })), 'series update');
+        await expectRefusal(store.events.updateWithMerge(userId, 'ev1', (s) => Object.assign(s, { type: 'series:mass/kg' }), null), 'series merge');
+        assert.strictEqual((await store.events.getOne(userId, 'ev1')).type, 'count/generic');
+        await expectRefusal(store.events.addAttachment(userId, 'ev1', {}), 'addAttachment');
+        await expectRefusal(store.events.getAttachment(userId, 'ev1', 'f'), 'getAttachment');
+        await expectRefusal(store.events.deleteAttachment(userId, 'ev1', 'f'), 'deleteAttachment');
+      });
+
+      it(code(7) + ' writes inside a transaction', async () => {
+        const transaction = await store.newTransaction();
+        await transaction.exec(async () => {
+          await store.events.create(userId, eventData('evt', ['usage'], { content: 7 }), transaction);
+        });
+        assert.strictEqual((await store.events.getOne(userId, 'evt')).content, 7);
+      });
+
+      it(code(8) + ' deleteUser keeps the data (an account erasure decides through retainUser / purgeUser)', async () => {
+        await store.deleteUser(userId);
+        assert.ok(await store.events.getOne(userId, 'ev1'));
+        assert.deepStrictEqual(await store.countUserData(userId), { streams: 3, events: 2 });
+        assert.deepStrictEqual(await store.countUserData(otherUserId), { streams: 0, events: 0 });
+      });
+    });
+
+    describe('retention', function () {
+      it(code(9) + ' records, lists (oldest first, paged) and replaces retention records', async () => {
+        await store.retainUser(userId, { deletedAt: 2000, coreId: 'core-a', usernameHash: 'h1' });
+        await store.events.create(otherUserId, eventData('o1', ['other'], {}));
+        await store.retainUser(otherUserId, { deletedAt: 1000 });
+        const rec = await store.getRetained(userId);
+        assert.strictEqual(rec.userId, userId);
+        assert.strictEqual(rec.deletedAt, 2000);
+        assert.strictEqual(rec.coreId, 'core-a');
+        assert.strictEqual(rec.usernameHash, 'h1');
+        const all = (await store.listRetained()).filter((r) => [userId, otherUserId].includes(r.userId));
+        assert.deepStrictEqual(all.map((r) => r.userId), [otherUserId, userId]);
+        const everything = await store.listRetained();
+        const page = await store.listRetained({ skip: 1, limit: 1 });
+        assert.deepStrictEqual(page.map((r) => r.userId), [everything[1].userId]);
+        await store.retainUser(userId, { deletedAt: 3000 });
+        const replaced = await store.getRetained(userId);
+        assert.strictEqual(replaced.deletedAt, 3000);
+        assert.strictEqual(replaced.coreId, undefined);
+        assert.strictEqual(await store.getRetained(getUserId()), null);
+      });
+
+      it(code(10) + ' reads retained streams and events, a stream query covering the descendants', async () => {
+        const tree = await store.getRetainedStreams(userId);
+        assert.ok(findIn(tree, 'usage-llm'));
+        const underUsage = await store.getRetainedEvents(userId, { streams: ['usage'], sortAscending: true });
+        assert.deepStrictEqual(underUsage.map((e) => e.id).sort(), ['ev1', 'evt']);
+        const typed = await store.getRetainedEvents(userId, { types: ['count/generic'], limit: 1 });
+        assert.strictEqual(typed.length, 1);
+        assert.deepStrictEqual(await store.getRetainedEvents(userId, { streams: ['no-such-stream'] }), []);
+        assert.deepStrictEqual(await store.getRetainedStreams(getUserId()), []);
+        assert.deepStrictEqual(await store.getRetainedEvents(getUserId(), {}), []);
+      });
+
+      it(code(11) + ' purgeUser removes the streams, events and record of the account only', async () => {
+        await store.purgeUser(userId);
+        assert.deepStrictEqual(await store.countUserData(userId), { streams: 0, events: 0 });
+        assert.strictEqual(await store.getRetained(userId), null);
+        assert.deepStrictEqual(await store.getRetainedStreams(userId), []);
+        assert.ok(!(await store.listRetained()).some((r) => r.userId === userId));
+        assert.ok(await store.getRetained(otherUserId));
+        assert.deepStrictEqual(await store.countUserData(otherUserId), { streams: 0, events: 1 });
+        // purging twice, or an account without data, is not an error
+        await store.purgeUser(userId);
+      });
+    });
+  });
+}

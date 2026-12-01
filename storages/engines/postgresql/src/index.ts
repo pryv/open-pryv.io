@@ -418,6 +418,13 @@ function getTokensAtRest (): unknown {
   return require('./tokensAtRest.ts');
 }
 
+// -- ManagedStorage -----------------------------------------------------
+
+/** The managed store (storage type `managedStorage`): see `dataStore/managedDataStorePG.ts`. */
+function createManagedDataStore (options: unknown): unknown {
+  return require('./dataStore/managedDataStorePG.ts').createManagedDataStore(options);
+}
+
 /** The audit copies of the access hash removed (see `auditAccessIntegrityScrub.ts`); run when this engine holds the audit. */
 async function scrubAccessAuditIntegrity (options: { force?: boolean; auditStorage?: unknown } = {}): Promise<unknown> {
   return await require('./auditAccessIntegrityScrub.ts').scrubAccessAuditIntegrity(options);
@@ -434,6 +441,7 @@ export {
   getDeletionNoticesLocal,
   getErasuresLocal,
   getDataStoreModule,
+  createManagedDataStore,
   createPlatformDB,
   createSeriesConnection,
   createAuditStorage,

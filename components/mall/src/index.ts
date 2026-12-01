@@ -23,7 +23,7 @@ const storeDataUtils = require('./helpers/storeDataUtils.ts');
 export { getMall, storeDataUtils, planCustomStores, BUILT_IN_STORE_IDS };
 
 /** Ids of the stores the mall registers itself. */
-const BUILT_IN_STORE_IDS = ['local', 'account', '_audit'];
+const BUILT_IN_STORE_IDS = ['local', 'account', '_audit', '_managed'];
 
 type CustomStoreDef = { id: string; name: string; path: string; settings?: unknown; override?: boolean };
 
@@ -112,6 +112,18 @@ async function buildMall () {
   if (config.get('audit:active')) {
     const auditDataStore = require('audit/src/datastore/auditDataStore.ts').default;
     newMall.addStore(auditDataStore, { id: '_audit', name: 'Audit', settings: {} });
+  }
+
+  // managed: per-account streams and events the platform owner controls. Not
+  // covered by `*` (built-in), never listed at the root, never in a query
+  // without explicit `:_managed:` streams.
+  if (config.get('managedStorage:active') === true) {
+    if (storages.managedStore == null) throw new Error('managedStorage is active but the storages barrel built no managed store');
+    newMall.addStore(storages.managedStore, {
+      id: storeDataUtils.ManagedStoreId,
+      name: 'Managed',
+      settings: { versioning: config.get('versioning') }
+    });
   }
 
   // custom stores replacing a built-in one, registered last so they win the id

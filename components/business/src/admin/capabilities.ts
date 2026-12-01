@@ -41,7 +41,8 @@ const CAPABILITIES: readonly CapabilityDef[] = Object.freeze([
   { name: 'delegation', offered: (c) => c.get('delegation:active') !== false },
   { name: 'oauthClients' },
   { name: 'publishers' },
-  { name: 'bootstrap' }
+  { name: 'bootstrap' },
+  { name: 'managedStorage', offered: (c) => c.get('managedStorage:active') === true }
 ]);
 
 /** Every capability name this release knows. */

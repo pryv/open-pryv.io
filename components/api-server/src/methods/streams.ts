@@ -15,6 +15,7 @@ const delegation = require('delegation');
 const sharedSecrets = require('shared-secrets');
 const emailsGuards = require('business/src/emails/guards.ts');
 const { isStreamOutOfNonPersonalReach } = require('business/src/accesses/canReadEvent.ts');
+const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = require('business/src/accesses/managedStorePolicy.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { buildMallForCmc, buildBackgroundMallForCmc } = require('./helpers/cmcMall.ts');
 const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
@@ -136,13 +137,18 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // excludedIds comes from stored permissions, which cannot express "your own
     // shared-secret substream only" — so that rule is applied here.
     streams = sharedSecrets.filterVisibleStreams(streams, context.access);
+    const listsWholeRoot = streamId === '*' && await context.access.canListStream('*');
     if (streamId !== '*') {
       const fullStreamId = storeDataUtils.getFullItemId(storeId, streamId);
       const inResult = treeUtils.findById(streams, fullStreamId);
       if (!inResult) {
         return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', fullStreamId, null));
       }
-    } else if (!(await context.access.canListStream('*'))) {
+    } else if (listsWholeRoot) {
+      // The managed store is never listed implicitly (a personal token, a `*`
+      // grant): it is reached by naming `:_managed:` as parentId.
+      streams = streams.filter((s: StreamLike) => s.id !== MANAGED_STORE_ROOT);
+    } else {
       // request is "*" and not personal access
       // cherry pick accessible streams from result
       /********************************
@@ -156,6 +162,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       const filteredStreams: StreamLike[] = [];
       for (const listable of listables) {
         const listableFullStreamId = storeDataUtils.getFullItemId(listable.storeId, listable.streamId);
+        // An own grant on the managed store is capped by the user policy.
+        if (listable.storeId === MANAGED_STORE_ID && !(await context.access.canListStream(listableFullStreamId))) continue;
         const inResult = treeUtils.findById(streams, listableFullStreamId);
         if (inResult) {
           const copy = structuredClone(inResult);
@@ -281,7 +289,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     next();
   }
   async function applyPrerequisitesForCreation (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
-    if (!(await context.access.canCreateChildOnStream(params.parentId))) {
+    // A managed stream created at the top judges the managed store root (the
+    // account root is not where it goes).
+    const parentForCheck = params.parentId ?? (isManagedStream(params.id) ? MANAGED_STORE_ROOT : null);
+    if (!(await context.access.canCreateChildOnStream(parentForCheck))) {
       return process.nextTick(next.bind(null, errors.forbidden()));
     }
     // check if parentId is valid
@@ -376,7 +387,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     if (!stream) {
       return process.nextTick(next.bind(null, errors.unknownResource('stream', params.id)));
     }
-    if (!(await context.access.canUpdateStream(stream.id))) {
+    // Judged on the requested (canonical) id: a store answers its in-store id,
+    // which for another store than the local one would name a local stream.
+    if (!(await context.access.canUpdateStream(params.id!))) {
       return process.nextTick(next.bind(null, errors.forbidden()));
     }
     // A move needs `manage` on the target parent (the root when null); a
@@ -404,7 +417,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
           { id: 'delegation-reserved-stream', streamId: movedId, parentId: newParentId ?? null }));
       }
     }
-    if (parentChanges && !(await context.access.canCreateChildOnStream(params.update!.parentId))) {
+    // A managed stream moved to the top lands at the managed store root.
+    const newParentForCheck = params.update!.parentId ?? (isManagedStream(params.id) ? MANAGED_STORE_ROOT : null);
+    if (parentChanges && !(await context.access.canCreateChildOnStream(newParentForCheck))) {
       return process.nextTick(next.bind(null, errors.forbidden()));
     }
     if (parentChanges) {
@@ -424,7 +439,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       const newParentStreamId = params.update!.parentId == null ? null : storeDataUtils.parseStoreIdAndStoreItemId(params.update!.parentId)[1];
       const limitError = await streamTreeLimitError(context.user.id!, storeId, newParentStreamId, measureTree(subtree, null).height, 0);
       if (limitError != null) return next(limitError);
-      if (!context.access.isPersonal()) {
+      // (the personal access manages every stream, but in the managed store)
+      if (!context.access.isPersonal() || isManagedStream(params.id)) {
         for (const descendantId of streamAndDescendantIds) {
           if (!(await context.access.canUpdateStream(descendantId))) {
             return next(errors.forbidden());
@@ -506,7 +522,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     if (context.stream == null) {
       return process.nextTick(next.bind(null, errors.unknownResource('stream', params.id)));
     }
-    if (!(await context.access.canDeleteStream(context.stream.id))) {
+    // The requested (canonical) id, not the store's in-store id (see update).
+    if (!(await context.access.canDeleteStream(params.id!))) {
       return process.nextTick(next.bind(null, errors.forbidden()));
     }
     next();
@@ -559,7 +576,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // non-personal access must be able to manage every stream in it, not only
     // the target: a child granted at a lower level would otherwise be deleted
     // through its parent.
-    if (!context.access.isPersonal()) {
+    // (the personal access manages every stream, but in the managed store)
+    if (!context.access.isPersonal() || isManagedStream(params.id)) {
       for (const descendantId of streamAndDescendantIds) {
         if (!(await context.access.canDeleteStream(descendantId))) {
           return next(errors.forbidden());

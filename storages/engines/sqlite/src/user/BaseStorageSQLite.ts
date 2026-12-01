@@ -34,6 +34,8 @@ type SqliteStoredItem = StoredItemBase & { headId?: SqlParam, deleted?: SqlParam
 type DbRow = { id: string, head_id?: number | string | null, deleted?: number | null, data?: string, cnt?: number, [k: string]: unknown };
 /** The per-user handle returned by `userDb()` — only `.db` is touched downstream. */
 type UserDb = { db: SqliteDb, userId?: string | null, readyTables?: Set<string> };
+/** A user's database file as `openUserDb` gives it (UserBaseStorageDb). */
+type UserFileDb = UserDb & { ensureTable: (name: string | null, opts: { withDeleted: boolean, withHeadId: boolean }) => Promise<void> };
 
 /**
  * Columns stored as proper SQL columns (vs packed into `data` JSON).
@@ -128,9 +130,14 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
     return Object.assign({}, item) as TItem;
   }
 
+  /** The user's database file holding this collection's table (another store's file in a subclass). */
+  openUserDb (userId: string): Promise<UserFileDb> {
+    return UserBaseStorageDb.forUser(userId);
+  }
+
   private async userDb (userOrUserId: UserOrId): Promise<UserDb> {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
-    const udb = await UserBaseStorageDb.forUser(userId);
+    const udb = await this.openUserDb(userId);
     await udb.ensureTable(this.tableName, {
       withDeleted: this.hasDeletedCol,
       withHeadId: this.hasHeadIdCol
@@ -775,4 +782,4 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
 }
 
 export { BaseStorageSQLite, decorateSQLiteDuplicateError };
-export type { DbRow };
+export type { DbRow, UserFileDb };

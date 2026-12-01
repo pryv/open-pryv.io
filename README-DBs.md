@@ -148,3 +148,40 @@ Per-user audit trail. SQLite is the default (per-user file via the
 `userSQLite/Storage` abstraction). PostgreSQL is supported as an
 alternative for deployments standardising on a single relational
 backend.
+
+### Managed store storage
+
+base code: [storages/engines/postgresql/src/dataStore/managedDataStorePG.ts](storages/engines/postgresql/src/dataStore/managedDataStorePG.ts) and [storages/engines/sqlite/src/dataStore/managedDataStoreSQLite.ts](storages/engines/sqlite/src/dataStore/managedDataStoreSQLite.ts), contract in [storages/interfaces/managedStorage/ManagedStorage.ts](storages/interfaces/managedStorage/ManagedStorage.ts)
+
+The managed store (`:_managed:` streams, storage type `managedStorage`) holds,
+per account, streams and events the platform owner controls. It is used only
+when `managedStorage.active` is true. Its data lives apart from the account's
+own data: an account erasure does not reach it (the platform keeps it until it
+purges it), and it is backed up and restored on its own. The engine is
+`storages.managed.engine`, the base engine by default.
+
+- **PostgreSQL**: tables `managed_streams`, `managed_events`,
+  `managed_event_streams` (same columns as `streams`, `events`,
+  `event_streams`) and `managed_retained` (one retention record per erased
+  account). They are in the engine database, or in another database with a
+  pool of its own when `storages.managed.postgresql` is set (the keys of
+  `storages.engines.postgresql`, the ones not given taken from there). The
+  users-index guard is not installed on them: rows of an erased account are
+  expected there. Created at boot when the store is active.
+- **SQLite**: one file per account,
+  `<storages.managed.sqlite.path>/<userId>/managed-<version>.sqlite`
+  (tables `events` and `streams`), with `retained.json` beside it once the
+  account is erased. Default root `var-pryv/managed-users`; the boot refuses a
+  root inside the users directory, or containing it.
+
+Native backup and restore of this store alone:
+
+```bash
+# PostgreSQL, store in the engine database (restore: into a database
+# where these tables are absent or empty)
+pg_dump -t 'managed_*' -Fc pryv-node > managed.dump
+pg_restore -d pryv-node managed.dump
+# SQLite: copy the root directory while the cores are stopped (or with
+# `sqlite3 <file> ".backup <copy>"` per file while running)
+cp -a var-pryv/managed-users /backup/managed-users
+```

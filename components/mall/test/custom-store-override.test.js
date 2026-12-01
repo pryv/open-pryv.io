@@ -23,7 +23,7 @@ describe('[CSOV] custom:dataStores entries and the built-in store ids', () => {
 
   it('[CSOV2] an entry using a built-in id without `override: true` is ignored, whatever the id', () => {
     const plan = planCustomStores(BUILT_IN_STORE_IDS.map((id) => def(id)).concat([def('_audit', { override: 'yes' })]));
-    assert.deepStrictEqual(plan.ignored.map((d) => d.id), ['local', 'account', '_audit', '_audit']);
+    assert.deepStrictEqual(plan.ignored.map((d) => d.id), ['local', 'account', '_audit', '_managed', '_audit']);
     assert.deepStrictEqual(plan.before, []);
     assert.deepStrictEqual(plan.replacing, []);
   });

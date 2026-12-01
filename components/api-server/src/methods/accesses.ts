@@ -32,6 +32,7 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { validateAccountStreamPermissions, accountStreamIdForBareName } = require('business/src/accesses/accountStreamPermissions.ts');
 const { FEATURE_PERMISSION_NAMES, findUnknownFeature, unknownFeatureMessage } = require('business/src/accesses/permissionSet.ts');
 const { withoutInjectedPermissions } = require('business/src/accesses/injectedPermissions.ts');
+const { isManagedStream } = require('business/src/accesses/managedStorePolicy.ts');
 const { usageFromCalls } = require('business/src/accesses/methodClasses.ts') as typeof import('business/src/accesses/methodClasses.ts');
 
 const cache = require('cache').default;
@@ -640,6 +641,9 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // colon and fail valid permissions like `:_cmc:inbox` or
     // `:_cmc:apps:<app>` at access-create time.
     if (permission.streamId.startsWith(':_cmc:')) { return; }
+    // The managed store's streams are the platform's: an access request
+    // naming one never creates nor untrashes it.
+    if (isManagedStream(permission.streamId)) { return; }
     const existingStream = await context.streamForStreamId(permission.streamId, null);
     if (existingStream != null) {
       if (!existingStream.trashed) { return; }
@@ -1071,6 +1075,15 @@ export default async function produceAccessesApiMethods (api: { register (...arg
         }
       }
       if (target.type === 'app') {
+        // The owner hands an app at most what the user policy gives it on
+        // the managed store (an app is updated by the personal access only).
+        if (wantsPermChange && context.access.isPersonal() &&
+            !(await context.access.canManageAsChild({ type: 'app', permissions: after.permissions }))) {
+          return next(errors.invalidOperation(
+            'new permissions exceed what the account holder may grant on the managed store',
+            { managingAccessId: context.access.id }
+          ));
+        }
         // Rules B/C + D — narrowing parent rejects if any managed shared
         // would now sit outside the new scope/expiry.
         const wouldBe = new AccessLogic(context.user.id, after);

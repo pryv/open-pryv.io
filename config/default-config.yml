@@ -82,6 +82,25 @@ storages:
   #       types: ['medication/exposure-assertion-v1']
   contentIndexes: []
 
+  # === PER-CORE: managed store location (storage type managedStorage) ===
+  # Used only when `managedStorage.active` is true. The managed store keeps,
+  # per account, streams and events the platform owner controls, apart from
+  # the account's own data (they outlive an account erasure until purged), so
+  # they can be backed up and restored on their own.
+  managed:
+    engine: null            # null: the base engine (storages.base.engine); postgresql or sqlite
+    # PostgreSQL: null keeps the tables (managed_streams, managed_events,
+    # managed_event_streams, managed_retained) in the engine database. An
+    # object puts them in another database with a pool of its own: the keys of
+    # storages.engines.postgresql, the ones not given taken from there, e.g.
+    #   postgresql: { database: 'pryv-managed' }
+    postgresql: null
+    sqlite:
+      # Root of the per-account files `<path>/<userId>/managed-<v>.sqlite`.
+      # null: var-pryv/managed-users. Never inside storages.engines.sqlite.path
+      # (refused at boot): an account erasure wipes that directory.
+      path: null
+
   engines:
     postgresql:
       host: '127.0.0.1'
@@ -1502,6 +1521,28 @@ audit:
       methods:
         include: ['all']
         exclude: []
+
+# === PLATFORM-WIDE: managed user storage ===
+# The `_managed` store: per-account streams and events (usage records,
+# budgets, service secrets) under the control of the platform owner, reached
+# with `:_managed:` stream ids through the standard API. Not covered by a `*`
+# permission, never in a query without explicit `:_managed:` streams. Where
+# the data lives: storages.managed (per core).
+managedStorage:
+  active: false
+  # What the account holder may do on the managed store, in Access-permission
+  # format, stream permissions of `:_managed:` streams only, e.g.
+  #   - { streamId: ':_managed:ai-usage', level: read }
+  # Caps the personal token and every access the holder creates. [] (default):
+  # the holder sees nothing of the store.
+  userAccess:
+    permissions: []
+  # At account erasure: keep (default, the data stays for the platform, read
+  # and purged through /system routes) or erase.
+  onUserDelete: keep
+  # Retained data older than this many days is purged by a daily sweep.
+  # null (default): kept until purged.
+  retentionDays: null
 
 
 # --- OAuth 2.0 authorization server ---
