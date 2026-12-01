@@ -24,6 +24,27 @@
   after the parameter checks and the audit details (a refusal is recorded with its target) and answers
   `unknown-resource` (404) before any write when it is not an account here. Tests `[ADMR12]` (both engines);
   `[ADMR1]`, `[ADMR3]`, `[ADMR7]` and `[ADMC8]` now grant to fixture accounts instead of made-up ids.
+- No administration while delegated: `delegation/src/store.ts` `hasDelegationAnchor` (any anchor of the account,
+  read as stored; an account without the delegation streams has none, any other read failure throws) behind
+  `api-server/src/methods/helpers/adminDelegation.ts`, checked by `verifyPersonal` once the token is a genuine
+  sign-in (so the uniform 404 is unchanged for anyone else) and by `system.roles.set` after the account check;
+  `delegations.requestAttach` refuses an account holding an active grant (`hasActiveGrant`). A delegate token
+  presented to an administrator route is logged at warn (path, account id, access id; never the token).
+  `system.roles.set` reads the users index without swallowing a storage error (a failed read is a 5xx, not "no
+  such account"). Tests `[ADDG1-10]` (both engines; with the second factor required, an account without a grant,
+  a pending request, the attach refusal, and the detach that lifts the rule).
+- Delegate token issue: a stored token whose session is alive is kept (the session mint answered another live
+  session of the same account and appId, left by two issues that raced), as a login keeps a live token; the
+  session the issue minted and does not answer (kept token, lost compare-and-set, duplicate create) is ended, so
+  no session that no access carries is left to be handed to a later issue. New optional `sessionAlive` /
+  `destroySession` deps of `handleIssueToken`. `getMatching` on both session engines picks the latest-expiring
+  matching session (`ORDER BY expires DESC, id`) instead of an unordered first row. A personal access of the
+  delegate token's name that carries no `delegate-pat` marker is neither rotated nor stamped: 409
+  `delegation-creation-failed`. Tests `[DPRT4-5]`, `[DPRT2-3]` (the loser's session ended).
+- `bin/admin.js roles grant` resolves its target with `resolveAccountId`: a username of this core, or an id that
+  is an account of this core; anything else (an unknown id, a stray role row) is refused, nothing written. `roles
+  revoke` and `sessions revoke` keep the former resolution (a stray row stays revocable). Test `[ADMC11]`; the
+  other `[ADMC]` grants now use fixture accounts.
 
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 

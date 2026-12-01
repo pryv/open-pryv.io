@@ -400,7 +400,7 @@ describe('[ADMR] role management', function () {
     assert.ok(!JSON.stringify(rec.content.record).includes(junk), 'the junk is not in the record');
   });
 
-  it('[ADMR12] PUT for an id that is no account of this core answers 404 and writes nothing (admin key or session, also on a multi-core platform); a row left by an earlier grant can still be revoked', async () => {
+  it('[ADMR12] PUT for an id that is no account of this core answers 404 and writes nothing (admin key or session); a row left by an earlier grant reads as no account and can still be revoked', async () => {
     const actor = await freshUser();
     const token = await sessionOf(actor.userId, [['owner', 'platform']]);
     const ghosts = ['undefined', 'admr-ghost-' + cuid().slice(-10).toLowerCase()];
@@ -415,7 +415,8 @@ describe('[ADMR] role management', function () {
     const list = await coreRequest.get('/system/admin/roles').set(asKey());
     assert.equal(list.status, 200);
     assert.ok(!list.body.roles.some((r) => ghosts.includes(r.userId)), 'no grant listed for them');
-    // Another core may hold an account of that id: the grant is sent there (this core cannot tell).
+    // A pin: on a multi-core platform too, an id that is no account of this core is refused here (the grant is
+    // sent to the account's home core); the check never reads the core list.
     Object.defineProperty(platform, 'isSingleCore', { value: false, configurable: true });
     try {
       assert.equal((await put(ghosts[1], { role: 'viewer', scope: 'platform' }, asKey())).status, 404);
@@ -425,6 +426,9 @@ describe('[ADMR] role management', function () {
       delete platform.isSingleCore;
     }
     await roles.grantRole(db, 'undefined', { role: 'app-reviewer', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() });
+    const stray = await coreRequest.get('/system/admin/roles/undefined').set(asKey());
+    assert.equal(stray.status, 200, JSON.stringify(stray.body));
+    assert.equal(stray.body.role.username, null, 'a stray row reads as no account of this core');
     assert.equal((await coreRequest.delete('/system/admin/roles/undefined').set(asKey())).status, 200, 'a stray row is revoked');
     assert.equal(await roles.readRoleRow(db, 'undefined'), null);
   });

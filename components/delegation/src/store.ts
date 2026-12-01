@@ -175,6 +175,26 @@ async function listAnchorsStored (mall: MallLike, userId: string): Promise<Event
   return (events || []).filter((e) => e?.type === C.ET_ANCHOR);
 }
 
+/**
+ * Whether the account is the controlled side of any delegation relationship:
+ * an anchor in any status (a pending request, an active or a stale
+ * relationship), until the account detaches it. Read as stored, nothing
+ * opened. An account whose delegation streams do not exist has none; any
+ * other read failure throws (the callers refuse, they never assume "none").
+ */
+async function hasDelegationAnchor (mall: MallLike, userId: string): Promise<boolean> {
+  let anchors: EventLike[];
+  try {
+    anchors = await listAnchorsStored(mall, userId);
+  } catch (err: unknown) {
+    const e = err as { id?: string; data?: { id?: string } };
+    const id = e?.id || e?.data?.id;
+    if (id === 'unknown-referenced-resource' || id === 'unknown-resource') return false;
+    throw err;
+  }
+  return anchors.length > 0;
+}
+
 /** The mirror events of a user as stored (credentials not opened): the operator passes only. */
 async function listMirrorsStored (mall: MallLike, userId: string): Promise<EventLike[]> {
   const events = await mall.events.get(userId, {
@@ -490,6 +510,7 @@ export type { MallLike, EventLike, AccessRow };
 export {
   ensureParents,
   listAnchorsStored,
+  hasDelegationAnchor,
   listMirrorsStored,
   convertRecord,
   listAnchors,

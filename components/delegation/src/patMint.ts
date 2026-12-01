@@ -55,6 +55,20 @@ type IssueTokenDeps = {
    */
   mintSession: (username: string, appId: string, userId: string) => Promise<string>;
   /**
+   * Whether a session is alive (exists, not expired): a PAT whose token's
+   * session lives keeps it (another client of the delegate holds it), as a
+   * login keeps a live token. Absent → the stored token is treated as ended
+   * whenever the mint answers another id.
+   */
+  sessionAlive?: (sessionId: string) => Promise<boolean>;
+  /**
+   * End a session: the one this issue minted when another token is answered
+   * (a live stored token, a concurrent issue that won), so no live session is
+   * left that no access carries. Best effort. Absent → nothing ended.
+   */
+  destroySession?: (sessionId: string) => Promise<void>;
+  logger?: { warn?: (msg: string, ...rest: unknown[]) => void };
+  /**
    * True when the anchor's delegate account no longer exists: its name is
    * free, or held by an account other than the recorded one. A lookup failure
    * must throw, never answer true. Absent → no check.
@@ -168,26 +182,30 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
         pat = await store.findAccessByNameType(mall, params.bUserId, appId, 'personal');
       }
       if (pat == null) throw err;
+      assertDelegatePat(pat);
       // The concurrent issue's token is the live one: keep it, refresh the marker.
       pat = await store.updateAccessFields(mall, params.bUserId, pat.id, {
         clientData: { delegation: clientDataDelegation },
       });
     }
   } else {
-    // Existing PAT. The session behind its token ended (a logout, an idle
-    // expiry) when the session mint answered another id: the session reuse
-    // matches on the same account and appId, so a live one would have been
-    // returned. Rotate the token to the new session id (compare-and-set: a
-    // concurrent issue that rotated first wins and its token is answered),
-    // then refresh the marker. Re-issue extends the PAT exactly as a re-login
-    // would. The generic access update never writes a token; the rotation is
-    // its own narrow path, for a delegate PAT only.
+    // Existing PAT whose token is not the session this issue resolved. The
+    // session mint reuses a live session of the same account and appId, but
+    // two issues racing after the old session ended may each have generated
+    // one, so the stored token is checked as a login does: alive → kept (a
+    // client of the delegate holds it); ended → rotated to this issue's
+    // session (compare-and-set: a concurrent issue that rotated first wins and
+    // its token is answered). Then the marker is refreshed. The generic access
+    // update never writes a token; the rotation is its own narrow path, for a
+    // delegate PAT only.
+    assertDelegatePat(pat);
     if (pat.token !== token) {
       if (typeof pat.token !== 'string' || pat.token === '') {
         throw delegationError(DelegationErrorIds.CREATION_FAILED,
           'Could not provision the delegate token endpoint', 502);
       }
-      pat = await store.rotateDelegatePatToken(mall, params.bUserId, pat.id, pat.token, token);
+      const storedAlive = deps.sessionAlive != null && await deps.sessionAlive(pat.token);
+      if (!storedAlive) pat = await store.rotateDelegatePatToken(mall, params.bUserId, pat.id, pat.token, token);
     }
     pat = await store.updateAccessFields(mall, params.bUserId, pat.id, {
       clientData: { delegation: clientDataDelegation },
@@ -199,6 +217,15 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
   if (pat?.apiEndpoint == null || typeof pat.token !== 'string' || pat.token === '') {
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
       'Could not provision the delegate token endpoint', 502);
+  }
+  // This issue's own session is answered to nobody: end it, so it can never be
+  // handed to a later issue (and rotated over the live token).
+  if (pat.token !== token && deps.destroySession != null) {
+    try {
+      await deps.destroySession(token);
+    } catch (err) {
+      deps.logger?.warn?.('delegation: the unused session of a token issue could not be ended: ' + String((err as Error)?.message || err));
+    }
   }
 
   // Anchor bookkeeping: last issuance time + the PAT access id (used by the
@@ -265,6 +292,19 @@ async function getToken (deps: GetTokenDeps, params: {
 }
 
 // ------------------------------------------------------------------ helpers
+
+/**
+ * The personal access named after the delegate must be a delegate PAT: an
+ * unmarked one (a sign-in of the account with that app id) is neither
+ * rotated nor stamped with the marker.
+ */
+function assertDelegatePat (pat: { clientData?: unknown }): void {
+  const kind = (pat.clientData as { delegation?: { kind?: unknown } } | null | undefined)?.delegation?.kind;
+  if (kind !== C.CLIENTDATA_KIND.DELEGATE_PAT) {
+    throw delegationError(DelegationErrorIds.CREATION_FAILED,
+      'An access of the delegate token\'s name exists that is not a delegate token', 409);
+  }
+}
 
 /** Duplicate/uniqueness-violation classifier (personal access (type,name)). */
 function isDuplicateErr (err: unknown): boolean {

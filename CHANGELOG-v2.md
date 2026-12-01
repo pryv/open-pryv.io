@@ -4,26 +4,40 @@
 
 ### Security fixes
 
-- **Administrator routes refuse a delegate token** (released since 2.0.0-rc.91): `POST /system/admin/session`,
+- **Administrator routes refuse a delegate token** (affects 2.0.0-rc.91 to rc.94): `POST /system/admin/session`,
   `POST /system/admin/session/renew`, `POST /system/admin/session/step-up`, `POST /system/admin/roles/claim` and
   `POST /system/setup/first-admin` take only a personal token from a sign-in of the account itself. A delegate
-  token of the account (account delegation, `clientData.delegation.kind: delegate-pat`) is personal too and was
-  accepted, so the delegate of an administrator account could open (or renew, or step up) that account's
-  administrator session, claim a role for it or make it the first administrator, without the account's password
-  or, where administrators need no second factor, without its second factor. It now answers 404, as any refused
-  credential on these routes.
-- **A renewed delegate token works** (regression of 2.0.0-rc.93): once the session behind a delegate token had ended (a logout with that
-  token by any of the delegate's clients, or the session's idle expiry), `POST /<delegate>/delegations/controlled/<account>/token`
-  answered 200 with a new `token` that every route refused (`invalid-access-token`), and an `apiEndpoint` still
-  carrying the old token, on every later call until the account detached and attached the delegate again. It now
-  answers a token that works, on the same delegate access, and the `apiEndpoint` always carries the answered
-  token. The old token stays refused.
-- **A role is granted to an existing account only** (released since 2.0.0-rc.92): `PUT /system/admin/roles/:userId`
+  token (account delegation, `clientData.delegation.kind: delegate-pat`) is personal too and was accepted. So an
+  accepted delegate of an account holding an administrator grant (or able to claim one) could open or renew that
+  account's administrator session, with its permissions except the step-up-gated ones (granting or revoking roles,
+  minting claim codes, deleting accounts: the session it opened had no recent second factor and a step-up with
+  the delegate token was refused), claim a role for it or make it the first administrator. Where administrators'
+  second factor is required, opening a session, claiming and first administrator were refused (403
+  `mfaRequired`, which told that the account held a grant); renewing was not. A delegate token now answers 404 on
+  these routes, as a wrong token does, whatever the account's grants and the second-factor setting.
+- **No administration while delegated** (new rule): an account that has a delegate (the controlled side of a
+  delegation relationship: a pending request, an active or a stale relationship, until it is detached) opens,
+  renews or steps up no administrator session, claims no role and does not become the first administrator: with
+  its own sign-in these routes answer 400 `invalid-operation`, `data.id: account-has-delegate` (detach the
+  delegates, or cancel the request, first). `PUT /system/admin/roles/:userId` refuses such an account the same
+  way, and `POST /<username>/delegations/attach-request` by an account holding an active administrator grant
+  answers 400 `invalid-operation`, `data.id: account-holds-admin-role`. A delegate can reach a sign-in of the
+  account it acts for (an email change, then a password reset), so an account with a delegate is never an
+  administrator.
+- **A renewed delegate token works** (affects 2.0.0-rc.93 and rc.94): once the session behind a delegate token had
+  ended (a logout with that token by any of the delegate's clients, or the session's idle expiry),
+  `POST /<delegate>/delegations/controlled/<account>/token` answered 200 with a new `token` that every route
+  refused (`invalid-access-token`), and an `apiEndpoint` still carrying the old token, on every later call until
+  the account detached and attached the delegate again. It now answers a token that works, on the same delegate
+  access, and the `apiEndpoint` always carries the answered token. The old token stays refused. Two of the
+  delegate's clients asking at once both get the same live token (before, the second could replace the token
+  just given to the first).
+- **A role is granted to an existing account only** (affects 2.0.0-rc.92 to rc.94): `PUT /system/admin/roles/:userId`
   wrote a grant for any well-formed id, `undefined` included, which `GET /system/admin/roles` then listed as a
-  standing grant of no account (`username: null`), ready for whatever account would later get that id. It now
-  answers 404 `unknown-resource` and writes nothing when the id is no account of the core answering it. An account
-  id is known on its home core only: on a multi-core platform, send the grant to the account's home core (the
-  by-username read names it). A row written before this fix is still revoked with `DELETE`.
+  standing grant of no account (`username: null`). It now answers 404 `unknown-resource` and writes nothing when
+  the id is no account of the core answering it. An account id is known on its home core only: on a multi-core
+  platform, send the grant to the account's home core (the by-username read names it). `bin/admin.js roles grant`
+  refuses the same way. A row written before this fix is still revoked with `DELETE` (or `roles revoke`).
 
 ### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
 

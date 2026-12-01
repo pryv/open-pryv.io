@@ -46,6 +46,8 @@ const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed } = require
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
 const cmc = require('cmc');
 const delegation = require('delegation');
+const { readRoleRow, hasActiveGrant } = require('business/src/admin/roles.ts');
+const { adminAccountDelegationRefused } = require('./helpers/adminDelegation.ts');
 // Production id generator (the legacy `cuid` package is dev-only and is pruned
 // from production builds; `@paralleldrive/cuid2` is the shipped dependency).
 const { createId: createCuid } = require('@paralleldrive/cuid2');
@@ -156,6 +158,12 @@ export default async function produceDelegationsApiMethods (api: { register (...
     const existing = await fromCallback((cb: (e: unknown, id: string | null) => void) => sessionsStorage.getMatching(sessionData, cb)) as string | null;
     if (existing != null) return existing;
     return await fromCallback((cb: (e: unknown, id: string) => void) => sessionsStorage.generate(sessionData, null, cb)) as string;
+  }
+
+  /** Whether a session is alive (exists and not expired). */
+  async function sessionAlive (sessionId: string): Promise<boolean> {
+    const data = await fromCallback((cb: (e: unknown, d: unknown) => void) => sessionsStorage.get(sessionId, cb));
+    return data != null;
   }
 
   // ---- identity -----------------------------------------------------------
@@ -469,7 +477,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
       if (target.isSelf && target.userId != null) {
         try {
           const res = await delegation.handleIssueToken(
-            { mall, now: nowSeconds, mintSession, delegateGone },
+            { mall, now: nowSeconds, mintSession, sessionAlive, destroySession, delegateGone, logger },
             {
               bUserId: target.userId,
               bUsername: controlledUsername,
@@ -536,6 +544,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
     commonFns.requirePersonalAccess,
     async function (context: MethodContext, params: { delegateUsername?: string }, result: Record<string, unknown>, next: MethodNext) {
       try {
+        // An administrator account has no delegate (helpers/adminDelegation.ts).
+        if (hasActiveGrant(await readRoleRow(require('storages').platformDB, context.user.id), Date.now())) {
+          return next(adminAccountDelegationRefused());
+        }
         const self = await selfIdentity(context.user.username);
         const deps = {
           mall,
@@ -756,7 +768,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
       try {
         const marker = context.access?.clientData?.delegation;
         const res = await delegation.handleIssueToken(
-          { mall, now: nowSeconds, mintSession, delegateGone },
+          { mall, now: nowSeconds, mintSession, sessionAlive, destroySession, delegateGone, logger },
           {
             bUserId: context.user.id,
             bUsername: context.user.username,

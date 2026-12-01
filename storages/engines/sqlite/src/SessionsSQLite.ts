@@ -83,7 +83,7 @@ class SessionsSQLite {
       if (keys.length === 0) return callback(null, null);
       const where = keys.map((k) => `json_extract(data, '$.${k}') = ?`).join(' AND ');
       const values = keys.map((k) => data[k]);
-      const row = this.db.prepare<SessionRow>(`SELECT id, id_enc, expires FROM sessions WHERE ${where} LIMIT 1`).get(...values);
+      const row = this.db.prepare<SessionRow>(`SELECT id, id_enc, expires FROM sessions WHERE ${where} ORDER BY expires DESC, id LIMIT 1`).get(...values);
       if (!row) return callback(null, null);
       if (Date.now() >= row.expires) {
         this._destroyKey(row.id, () => callback(null, null));
