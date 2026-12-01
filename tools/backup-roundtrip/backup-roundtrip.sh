@@ -13,7 +13,9 @@
 #   require every seeded collection to be present in A.
 #
 # The fixture covers every collection a backup carries: events, streams,
-# accesses (personal + app), profile, a webhook, an attachment and HF series.
+# accesses (personal + app), profile, a webhook, an attachment and HF series;
+# with the managed store active, the account's managed streams and events and
+# the managed data retained for an erased account.
 #
 # ⚑ Destructive for the local dev data: each leg runs `just clean-test-data`
 # and the script temporarily replaces config/override-config.yml (restored on
@@ -53,6 +55,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 BACKUP_DIR="${PARENT_DIR%/}/rt-$TS"
+# The SQLite managed store's root (emptied at each leg, like the test data).
+MANAGED_DIR="$BACKUP_DIR/managed-users"
 
 TARGET="http://127.0.0.1:$PORT"
 OVERRIDE="$SC/config/override-config.yml"
@@ -166,11 +170,20 @@ services:
   email:
     sendWelcome: false
     sendResetPassword: false
+managedStorage:
+  active: true
+  # The fixture's personal token creates the managed streams and events.
+  userAccess:
+    permissions:
+      - { streamId: ':_managed:', level: manage }
 storages:
   base:
     engine: $ENGINE
   series:
     engine: $ENGINE
+  managed:
+    sqlite:
+      path: $MANAGED_DIR
   engines:
     sqlite:
       path: $SC/var-pryv/users
@@ -309,7 +322,40 @@ seed_fixture () {
     exit 1
   fi
 
-  echo "  ✓ seeded user=$USERNAME: 11 notes (1 with attachment), profile, app access + webhook, series event with 3 points" >&2
+  # Managed store (the override's user policy gives the personal token
+  # `manage` there): a stream tree, events, one trashed, one deleted.
+  local M_RES M_DEL_ID
+  M_RES=$(curl -sS -X POST "$TARGET/$USERNAME/" \
+    -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
+    -d '[{"method":"streams.create","params":{"id":":_managed:rt-usage","name":"RT usage","parentId":":_managed:"}},
+         {"method":"streams.create","params":{"id":":_managed:rt-usage-llm","name":"RT LLM","parentId":":_managed:rt-usage"}},
+         {"method":"events.create","params":{"streamIds":[":_managed:rt-usage-llm"],"type":"count/generic","content":1532}},
+         {"method":"events.create","params":{"streamIds":[":_managed:rt-usage-llm"],"type":"count/generic","content":42,"trashed":true}},
+         {"method":"events.create","params":{"streamIds":[":_managed:rt-usage"],"type":"count/generic","content":7}}]')
+  M_DEL_ID=$(echo "$M_RES" | node -e "let s='';process.stdin.on('data',d=>{s+=d}).on('end',()=>{try{const r=JSON.parse(s).results||[];console.log(r.length===5&&r.every(x=>!x.error)?r[4].event.id:'')}catch{console.log('')}})")
+  if [ -z "$M_DEL_ID" ]; then
+    echo "  ✗ failed to seed the managed store:" >&2
+    echo "$M_RES" >&2
+    exit 1
+  fi
+  # Trashed, then deleted: a deletion record.
+  for _ in 1 2; do
+    curl -sS -X POST "$TARGET/$USERNAME/" \
+      -H "Authorization: $TOKEN" -H 'Content-Type: application/json' \
+      -d "[{\"method\":\"events.delete\",\"params\":{\"id\":\"$M_DEL_ID\"}}]" >/dev/null
+  done
+
+  echo "  ✓ seeded user=$USERNAME: 11 notes (1 with attachment), profile, app access + webhook, series event with 3 points, managed streams and events" >&2
+}
+
+# Managed data retained for an erased account (written straight to the managed
+# store, as the account erasure leaves it): the backup's retained section.
+seed_retained () {
+  cd "$SC"
+  if ! NODE_ENV=production node "$SCRIPT_DIR/seed-managed-retained.js" rtretained0001 >> "$MASTER_LOG" 2>&1; then
+    echo "  ✗ failed to seed retained managed data (see $MASTER_LOG)"; exit 1
+  fi
+  echo "  ✓ seeded retained managed data of an erased account" >&2
 }
 
 run_leg () {
@@ -331,6 +377,7 @@ run_leg () {
   if ! just clean-test-data > "$BACKUP_DIR/clean-test-data.log" 2>&1; then
     echo "  ✗ just clean-test-data failed:"; tail -20 "$BACKUP_DIR/clean-test-data.log"; exit 1
   fi
+  rm -rf "$MANAGED_DIR"
   # The clean leaves this checkout's rqlited stopped; the master below uses it
   # as an external rqlited.
   if ! "$SC/scripts/test-rqlited" start >> "$BACKUP_DIR/clean-test-data.log" 2>&1; then
@@ -345,6 +392,7 @@ run_leg () {
     echo "[leg] seeding fixture user"
     seed_fixture
     stop_master
+    seed_retained
   elif [ "${ACTION%% *}" = "restore" ]; then
     local SRC="${ACTION#restore }"
     echo "[leg] restore from $SRC (no master needed; bin/backup.js standalone)"
@@ -380,7 +428,7 @@ echo "────────────────────────�
 echo " Diff: A vs B vs C vs D"
 echo "──────────────────────────────────────────────"
 node "$SCRIPT_DIR/backup-rt-diff.js" \
-  --require-nonzero events,streams,accesses,profile,webhooks,attachments,series,audit \
+  --require-nonzero events,streams,accesses,profile,webhooks,attachments,series,audit,managedStreams,managedEvents,managedRetained \
   "$BACKUP_DIR/A" "$BACKUP_DIR/B" "$BACKUP_DIR/C" "$BACKUP_DIR/D"
 
 echo ""

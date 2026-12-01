@@ -55,8 +55,14 @@ describe('[MSP] managed-store policy', () => {
   it('[MSP2] a platform access is read from the server-owned marker in its written shape only', () => {
     const marker = (m) => ({ managedStorage: m });
     assert.equal(platformAccessRole({ type: 'app', clientData: marker({ role: 'root' }) }), 'root');
-    assert.equal(platformAccessRole({ type: 'shared', clientData: marker({ role: 'child', rootId: 'r1' }) }), 'child');
+    assert.equal(platformAccessRole({ type: 'shared', createdBy: 'r1', clientData: marker({ role: 'child', rootId: 'r1' }) }), 'child');
+    assert.equal(platformAccessRole({ type: 'shared', createdBy: 'r1 caller', clientData: marker({ role: 'child', rootId: 'r1' }) }), 'child');
+    assert.equal(platformAccessRole({ type: 'shared', createdBy: 'r1:2', clientData: marker({ role: 'child', rootId: 'r1' }) }), 'child');
     const refused = [
+      // a child marker on an access its root did not create
+      { type: 'shared', clientData: marker({ role: 'child', rootId: 'r1' }) },
+      { type: 'shared', createdBy: 'system', clientData: marker({ role: 'child', rootId: 'r1' }) },
+      { type: 'shared', createdBy: 'r2', clientData: marker({ role: 'child', rootId: 'r1' }) },
       { type: 'shared', clientData: marker({ role: 'root' }) },
       { type: 'personal', clientData: marker({ role: 'root' }) },
       { type: 'app', clientData: marker({ role: 'child', rootId: 'r1' }) },

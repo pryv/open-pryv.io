@@ -18,12 +18,12 @@ import ds from '@pryv/datastore';
 import type { ManagedStorageOptions, RetentionRecord, RetainedEventsQuery, ManagedCounts } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
 import type { StoredEvent, StoredStream } from '../../../../interfaces/_shared/domain.ts';
 import { CONTENT_QUERY_SUPPORT } from '../../../../shared/contentQueryConditions.ts';
-import { applyManagedEventRules, applyManagedStreamRules, retainedEventsStoreQuery, NO_EVENT_FILES } from '../../../../shared/managedStore.ts';
+import { applyManagedEventRules, applyManagedStreamRules, retainedEventsStoreQuery, parentsFirst, NO_EVENT_FILES } from '../../../../shared/managedStore.ts';
 import { _internals } from '../_internals.ts';
 import { DatabasePG } from '../DatabasePG.ts';
 import { StreamsPG } from '../user/StreamsPG.ts';
 import { createUserStreamsPG } from './localUserStreamsPG.ts';
-import { createUserEventsPG } from './localUserEventsPG.ts';
+import { createUserEventsPG, rowToEvent } from './localUserEventsPG.ts';
 import { LocalTransactionPG } from './LocalTransactionPG.ts';
 
 const TABLES = Object.freeze({
@@ -109,6 +109,31 @@ CREATE TABLE IF NOT EXISTS managed_retained (
 CREATE INDEX IF NOT EXISTS idx_mretained_deleted_at ON managed_retained(deleted_at, user_id);
 `;
 
+// Restore (`importUserEvents`): event properties and the `managed_events`
+// columns they go to. A property of no column is not written (never a column
+// name taken from the backup).
+const EVENT_COLUMNS: Record<string, string> = {
+  headId: 'head_id',
+  streamIds: 'stream_ids',
+  endTime: 'end_time',
+  clientData: 'client_data',
+  createdBy: 'created_by',
+  modifiedBy: 'modified_by'
+};
+const EVENT_COLUMN_SET = new Set(['id', 'head_id', 'stream_ids', 'time', 'end_time', 'type', 'tags', 'content', 'description',
+  'client_data', 'attachments', 'integrity', 'trashed', 'created', 'created_by', 'modified', 'modified_by', 'deleted']);
+const EVENT_JSONB_COLUMNS = new Set(['stream_ids', 'tags', 'content', 'client_data', 'attachments']);
+// Restore (`importUserStreams`): the stream properties of a `managed_streams` column (the others are not written).
+const STREAM_PROPERTIES = ['id', 'name', 'parentId', 'clientData', 'singleActivity', 'trashed', 'created', 'createdBy', 'modified', 'modifiedBy', 'deleted'];
+
+function streamColumnsOnly (stream: StoredStream): StoredStream {
+  const out: Record<string, unknown> = {};
+  for (const prop of STREAM_PROPERTIES) {
+    if ((stream as Record<string, unknown>)[prop] !== undefined) out[prop] = (stream as Record<string, unknown>)[prop];
+  }
+  return out as StoredStream;
+}
+
 type PgDb = InstanceType<typeof DatabasePG>;
 type PgSettings = ConstructorParameters<typeof DatabasePG>[0];
 type Row = Record<string, unknown>;
@@ -135,6 +160,7 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
   const userStreams: UserStreamsImpl = applyManagedStreamRules(createUserStreamsPG({ table: TABLES.streams, cacheStoreId: null }));
   const userEvents: UserEventsImpl = applyManagedEventRules(createUserEventsPG({ events: TABLES.events, eventStreams: TABLES.eventStreams, streams: TABLES.streams }));
   let db: PgDb | null = null;
+  let streamsStorage: InstanceType<typeof StreamsPG> | null = null;
   let ownDb = false;
   let ready: Promise<void> | null = null;
 
@@ -157,7 +183,8 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     }
     db = current;
     await current.applySchemaStatements(MANAGED_SCHEMA_SQL);
-    userStreams.init(new StreamsPG(current as unknown as ConstructorParameters<typeof StreamsPG>[0], TABLES.streams));
+    streamsStorage = new StreamsPG(current as unknown as ConstructorParameters<typeof StreamsPG>[0], TABLES.streams);
+    userStreams.init(streamsStorage);
     // Until the mall's init() hands the versioning settings and the integrity
     // setter: enough for the retention reads, which write nothing.
     initEvents({}, () => {});
@@ -185,7 +212,7 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     await db!.query(
       `INSERT INTO ${TABLES.retained} (user_id, deleted_at, record) VALUES ($1, $2, $3) ` +
       'ON CONFLICT (user_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at, record = EXCLUDED.record',
-      [userId, deletedAt, JSON.stringify(rest)]
+      [userId, deletedAt, JSON.stringify(Object.assign(rest, { retainedAt: Date.now() / 1000 }))]
     );
   }
 
@@ -228,9 +255,62 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     });
   }
 
+  async function exportUserStreams (userId: string): Promise<StoredStream[]> {
+    await initStorage();
+    const rows = await new Promise<Array<StoredStream | null>>((resolve, reject) => {
+      streamsStorage!.exportAll(userId, (err, items) => err ? reject(err) : resolve(items ?? []));
+    });
+    return parentsFirst(rows.filter((s): s is StoredStream => s != null));
+  }
+
+  async function * exportUserEvents (userId: string): AsyncGenerator<StoredEvent> {
+    await initStorage();
+    for await (const row of db!.queryIterable(`SELECT * FROM ${TABLES.events} WHERE user_id = $1`, [userId])) {
+      const event = rowToEvent(row);
+      if (event != null) yield event as unknown as StoredEvent;
+    }
+  }
+
+  async function importUserStreams (userId: string, streams: StoredStream[]): Promise<void> {
+    await initStorage();
+    if (streams == null || streams.length === 0) return;
+    await new Promise<void>((resolve, reject) => {
+      streamsStorage!.importAll(userId, parentsFirst(streams.map(streamColumnsOnly)), (err) => err ? reject(err) : resolve());
+    });
+  }
+
+  async function importUserEvents (userId: string, events: StoredEvent[]): Promise<void> {
+    await initStorage();
+    for (const event of events ?? []) {
+      const cols: string[] = ['user_id'];
+      const vals: unknown[] = [userId];
+      for (const [prop, val] of Object.entries(event as Record<string, unknown>)) {
+        const col = EVENT_COLUMNS[prop] ?? prop;
+        if (!EVENT_COLUMN_SET.has(col)) continue;
+        cols.push(col);
+        vals.push(val === undefined ? null : (EVENT_JSONB_COLUMNS.has(col) && val != null ? JSON.stringify(val) : val));
+      }
+      const placeholders = cols.map((_c, i) => `$${i + 1}`);
+      await db!.query(`INSERT INTO ${TABLES.events} (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT DO NOTHING`, vals);
+      // The stream links of the event, with each stream's path (as the events code writes them).
+      for (const streamId of (event as { streamIds?: string[] }).streamIds ?? []) {
+        const res = await db!.query(`SELECT path FROM ${TABLES.streams} WHERE user_id = $1 AND id = $2`, [userId, streamId]);
+        const streamPath = res.rows.length > 0 ? res.rows[0].path : streamId + '/';
+        await db!.query(
+          `INSERT INTO ${TABLES.eventStreams} (user_id, event_id, stream_id, stream_path) ` +
+          'SELECT $1::text, $2::text, $3::text, $4::text ' +
+          `WHERE EXISTS (SELECT 1 FROM ${TABLES.events} WHERE user_id = $1::text AND id = $2::text FOR KEY SHARE) ` +
+          'ON CONFLICT DO NOTHING',
+          [userId, (event as { id: string }).id, streamId, streamPath]
+        );
+      }
+    }
+  }
+
   async function close (): Promise<void> {
     if (ownDb && db != null) await db.close();
     db = null;
+    streamsStorage = null;
     ownDb = false;
     ready = null;
   }
@@ -270,6 +350,10 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     getRetainedStreams,
     getRetainedEvents,
     purgeUser,
+    exportUserStreams,
+    exportUserEvents,
+    importUserStreams,
+    importUserEvents,
     close
   });
 }

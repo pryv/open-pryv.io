@@ -770,4 +770,5 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   require('./system-admin-config.ts').default(expressApp, app);
   require('./system-admin-oauth.ts').default(expressApp, app);
   require('./system-admin-ops.ts').default(expressApp, app);
+  require('./system-admin-managed-storage.ts').default(expressApp, app);
 }

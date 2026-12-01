@@ -467,6 +467,9 @@ export const addStoreStreams = async function (streams, storesId, atTheEnd) {
     const storeDataUtils = require('mall/src/helpers/storeDataUtils.ts');
     // Passthrough stores (local, account) don't have pseudo-root streams
     if (storeDataUtils.isPassthroughStore(storeId)) return false;
+    // The managed store's root is never listed with the other stores' roots
+    // (it is reached only by asking for it).
+    if (storeId === '_managed') return false;
     if (storesId == null) return true;
     return storesId.includes(storeId);
   }

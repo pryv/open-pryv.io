@@ -340,6 +340,9 @@ clean-test-data:
     # var-pryv/<dir> by default per override-config.yml, NOT under
     # users/, so the find above doesn't touch them).
     rm -rf ./var-pryv/attachments/* ./var-pryv/previews/* 2>/dev/null || true
+    # The SQLite managed store's default root (per-account files kept apart
+    # from users/, so the find above doesn't touch them either).
+    rm -rf ./var-pryv/managed-users 2>/dev/null || true
     # PostgreSQL databases — drop+recreate
     # both pryv-node-test (test harness) AND pryv-node (local dev /
     # bin/master.js). Tests re-run migrations on next startup; the

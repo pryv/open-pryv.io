@@ -257,6 +257,7 @@ describe('[AUG] accesses usage for the owner', function () {
       'system.certs.renew', 'system.mail.sendTest', 'system.users.validate', 'system.delegation.invite', 'system.cores.ack',
       // acts of the shell tool and admin-key writes under /reg (platform trail only)
       'admin.cli.setup.finished', 'admin.cli.role.granted', 'admin.cli.sessions.revoked', 'system.reg.servers.rename',
+      'admin.cli.managedStorage.rootCreated', 'admin.cli.managedStorage.rootDeleted',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission'];

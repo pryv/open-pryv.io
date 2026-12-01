@@ -96,8 +96,13 @@ for (const username of refUsernames) {
   }
 }
 
+// `managedRetained` is not a user stat: the number of retention records of
+// the managed data retained for erased accounts (`managed-retained/records`).
+const RETAINED_STAT = 'managedRetained';
+
 for (const u of manifests[0].manifest.users || []) {
   for (const stat of requireNonzero) {
+    if (stat === RETAINED_STAT) continue;
     if (!(u.stats?.[stat] > 0)) {
       divergences++;
       report.push(`  ! ${u.username || u.userId}: stats.${stat} is ${u.stats?.[stat] ?? 'absent'} in ${path.basename(bundles[0])}, expected > 0`);
@@ -194,6 +199,55 @@ for (const username of refUsernames) {
         report.push(`    ${path.basename(bundles[0])} only: ${onlyRef.join(' ').slice(0, 400)}`);
         report.push(`    ${path.basename(bundles[i])} only: ${onlyOther.join(' ').slice(0, 400)}`);
       });
+    }
+  }
+}
+
+// The managed data retained for erased accounts: one digest per collection
+// (records, then each account's streams and events). A restore writes the
+// record again, so its `retainedAt` (when the core wrote it) is left out.
+function retainedDigests (dir) {
+  const retainedDir = path.join(dir, 'managed-retained');
+  if (!fs.existsSync(retainedDir)) return {};
+  const records = {};
+  for (const rel of listFiles(retainedDir)) {
+    const parts = rel.split(path.sep);
+    const collection = parts[0] === 'users'
+      ? 'retained:' + parts[1] + ':' + parts[2].replace(/\.jsonl(\.gz)?$/, '')
+      : 'retained:' + parts[0].replace(/\.jsonl(\.gz)?$/, '');
+    const file = path.join(retainedDir, rel);
+    const raw = rel.endsWith('.gz') ? zlib.gunzipSync(fs.readFileSync(file)) : fs.readFileSync(file);
+    for (const line of raw.toString('utf8').split('\n')) {
+      if (line.trim() === '') continue;
+      const record = JSON.parse(line);
+      if (collection === 'retained:records') delete record.retainedAt;
+      (records[collection] ||= []).push(canonical(record));
+    }
+  }
+  const digests = {};
+  for (const [collection, list] of Object.entries(records)) {
+    list.sort();
+    digests[collection] = { list, hash: crypto.createHash('sha256').update(list.join('\n')).digest('hex').slice(0, 12) };
+  }
+  return digests;
+}
+
+const retainedPerBundle = manifests.map((m) => retainedDigests(m.dir));
+const retainedCollections = new Set(retainedPerBundle.flatMap((d) => Object.keys(d)));
+if (retainedCollections.size > 0 || requireNonzero.includes(RETAINED_STAT)) {
+  report.push('');
+  report.push('RETAINED MANAGED DATA');
+  for (const collection of [...retainedCollections].sort()) {
+    const hashes = retainedPerBundle.map((d) => d[collection]?.hash || '-');
+    report.push(fmt(collection, hashes));
+    if (new Set(hashes).size > 1) divergences++;
+  }
+  if (requireNonzero.includes(RETAINED_STAT)) {
+    const count = retainedPerBundle[0]['retained:records']?.list.length ?? 0;
+    report.push(fmt('records', retainedPerBundle.map((d) => d['retained:records']?.list.length ?? 0)));
+    if (!(count > 0)) {
+      divergences++;
+      report.push(`  ! no retained managed data in ${path.basename(bundles[0])}, expected > 0`);
     }
   }
 }

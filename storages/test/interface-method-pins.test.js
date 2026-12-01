@@ -320,9 +320,13 @@ const PINS = {
       ManagedStorage: [
         'close',
         'countUserData',
+        'exportUserEvents',
+        'exportUserStreams',
         'getRetained',
         'getRetainedEvents',
         'getRetainedStreams',
+        'importUserEvents',
+        'importUserStreams',
         'initStorage',
         'listRetained',
         'purgeUser',

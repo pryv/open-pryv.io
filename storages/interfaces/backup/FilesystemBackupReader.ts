@@ -6,6 +6,8 @@
  */
 
 import type { BackupReader, UserBackupReader } from './BackupReader.js';
+import type { ManagedRetainedRecord } from './BackupWriter.ts';
+import type { StoredEvent, StoredStream } from '../_shared/domain.ts';
 import type { BackupDecryptor, DecryptorSecrets, DecryptExpectation } from './BackupCipher.js';
 import type { Chain, ChainRun, DeletedUser, RunIntegrity } from './chain.ts';
 
@@ -29,6 +31,10 @@ const {
 
 // Open for reading without following a symbolic link (where the platform has the flag).
 const NO_FOLLOW_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+/** The run's directory of the managed data retained for erased accounts (see FilesystemBackupWriter). */
+const MANAGED_RETAINED_DIR = 'managed-retained';
+/** A user id names one directory of the backup. */
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{3,64}$/;
 
 type Manifest = { compressed?: boolean; users?: unknown; [k: string]: unknown };
 
@@ -361,6 +367,50 @@ function createFilesystemBackupReader (inputPath: string, options?: ReaderOption
       return createMergedUserBackupReader(userRuns);
     },
 
+    /**
+     * The retention records of the newest run that has them (a whole
+     * collection); each record's data from the newest run holding it (an
+     * incremental run writes the data of the records retained since the
+     * previous run only).
+     */
+    async * readManagedRetained () {
+      const runs = openRunsChecked();
+      let recordsRun: RunHandle | null = null;
+      for (let i = runs.length - 1; i >= 0 && recordsRun == null; i--) {
+        const dir = path.join(runs[i].dir, MANAGED_RETAINED_DIR);
+        if (isRealDirectory(dir) && fs.existsSync(path.join(dir, jsonlFileName('records', runs[i].compressed)))) recordsRun = runs[i];
+      }
+      if (recordsRun == null) return;
+      const recordsFile = path.join(recordsRun.dir, MANAGED_RETAINED_DIR, jsonlFileName('records', recordsRun.compressed));
+      for await (const item of readJsonlFile(recordsFile, recordsRun.compressed, recordsRun.files)) {
+        const record = item as ManagedRetainedRecord;
+        if (record == null || typeof record.userId !== 'string' || !SAFE_SEGMENT_RE.test(record.userId) || typeof record.deletedAt !== 'number') {
+          throw new BackupChainError('integrity', `Backup ${inputPath}: a retention record of the managed data names no valid account id or deletion date: refused`);
+        }
+        let dataRun: UserRun | null = null;
+        for (let i = runs.length - 1; i >= 0 && dataRun == null; i--) {
+          const h = runs[i];
+          const retainedDir = path.join(h.dir, MANAGED_RETAINED_DIR);
+          const usersDir = path.join(retainedDir, 'users');
+          const userDir = path.join(usersDir, record.userId);
+          if (!isRealDirectory(retainedDir) || !isRealDirectory(usersDir) || !isRealDirectory(userDir)) continue;
+          if (h.files.integrity != null) checkFilesUnder(h.dir, `${MANAGED_RETAINED_DIR}/users/${record.userId}/`, h.files.integrity, h.run.runId, inputPath);
+          dataRun = { userDir, compressed: h.compressed, files: h.files };
+        }
+        const source = dataRun;
+        yield {
+          record,
+          hasData: source != null,
+          readStreams: (): AsyncIterable<StoredStream> => source == null
+            ? emptyIterator() as AsyncIterable<StoredStream>
+            : readUserJsonl(source.userDir, 'streams', source.compressed, source.files) as AsyncIterable<StoredStream>,
+          readEvents: (): AsyncIterable<StoredEvent> => source == null
+            ? emptyIterator() as AsyncIterable<StoredEvent>
+            : readChunkedJsonl(path.join(source.userDir, 'events'), 'events', source.compressed, source.files) as AsyncIterable<StoredEvent>
+        };
+      }
+    },
+
     async close () { /* no-op for filesystem */ }
   });
 }
@@ -430,6 +480,14 @@ function createFilesystemUserBackupReader (userDir: string, manifest: Manifest |
 
     readSsoBindings () {
       return readUserJsonl(userDir, 'sso-bindings', compressed, files);
+    },
+
+    readManagedStreams () {
+      return readUserJsonl(userDir, 'managed-streams', compressed, files);
+    },
+
+    readManagedEvents () {
+      return readChunkedJsonl(path.join(userDir, 'managed-events'), 'managed-events', compressed, files);
     }
   });
 }
@@ -547,6 +605,14 @@ function createMergedUserBackupReader (runs: UserRun[]): UserBackupReader {
 
     readSsoBindings () {
       return newestFile('sso-bindings');
+    },
+
+    readManagedStreams () {
+      return newestFirstById(runs.map((r) => () => readUserJsonl(r.userDir, 'managed-streams', r.compressed, r.files)), itemId);
+    },
+
+    readManagedEvents () {
+      return newestFirstById(runs.map((r) => () => readChunkedJsonl(path.join(r.userDir, 'managed-events'), 'managed-events', r.compressed, r.files)), itemId);
     }
   });
 }

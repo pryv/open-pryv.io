@@ -202,10 +202,13 @@ export default function conformanceTests (getStore, getUserId, prefix) {
         const everything = await store.listRetained();
         const page = await store.listRetained({ skip: 1, limit: 1 });
         assert.deepStrictEqual(page.map((r) => r.userId), [everything[1].userId]);
-        await store.retainUser(userId, { deletedAt: 3000 });
+        const before = timestamp.now() - 1;
+        assert.ok(rec.retainedAt >= before - 60, 'stamped retainedAt');
+        await store.retainUser(userId, { deletedAt: 3000, retainedAt: 5 });
         const replaced = await store.getRetained(userId);
         assert.strictEqual(replaced.deletedAt, 3000);
         assert.strictEqual(replaced.coreId, undefined);
+        assert.ok(replaced.retainedAt >= before, 'retainedAt is the storage\'s, not the caller\'s');
         assert.strictEqual(await store.getRetained(getUserId()), null);
       });
 
@@ -231,6 +234,71 @@ export default function conformanceTests (getStore, getUserId, prefix) {
         assert.deepStrictEqual(await store.countUserData(otherUserId), { streams: 0, events: 1 });
         // purging twice, or an account without data, is not an error
         await store.purgeUser(userId);
+      });
+    });
+
+    describe('backup', function () {
+      let source, target;
+
+      before(() => {
+        source = getUserId();
+        target = getUserId();
+      });
+
+      after(async () => {
+        await store.purgeUser(source);
+        await store.purgeUser(target);
+      });
+
+      async function exportAll (id) {
+        const streams = await store.exportUserStreams(id);
+        const events = [];
+        for await (const e of store.exportUserEvents(id)) events.push(e);
+        return { streams, events };
+      }
+
+      const byId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+      it(code(12) + ' exports nothing (and creates nothing) for an account without managed data', async () => {
+        const fresh = getUserId();
+        assert.deepStrictEqual(await exportAll(fresh), { streams: [], events: [] });
+        assert.deepStrictEqual(await store.countUserData(fresh), { streams: 0, events: 0 });
+      });
+
+      it(code(13) + ' exports every row (trashed, deleted, deletion records), parents first, and imports them back unchanged', async () => {
+        await store.streams.create(source, streamData('b-root', '*', 'Root'));
+        await store.streams.create(source, streamData('b-child', 'b-root', 'Child'));
+        await store.streams.create(source, streamData('b-leaf', 'b-child', 'Leaf'));
+        await store.streams.create(source, streamData('b-gone', null, 'Gone'));
+        await store.streams.delete(source, 'b-gone');
+        await store.streams.create(source, streamData('b-bin', null, 'Bin'));
+        await store.streams.update(source, Object.assign(streamData('b-bin', '*', 'Bin'), { trashed: true }));
+        await store.events.create(source, eventData('b-e1', ['b-leaf'], { content: 1 }));
+        await store.events.create(source, eventData('b-e2', ['b-child'], { content: 2, trashed: true }));
+        await store.events.create(source, eventData('b-e3', ['b-root'], { content: 3 }));
+        await store.events.delete(source, await store.events.getOne(source, 'b-e3'));
+
+        const exported = await exportAll(source);
+        const ids = exported.streams.map((s) => s.id);
+        assert.deepStrictEqual([...ids].sort(), ['b-bin', 'b-child', 'b-gone', 'b-leaf', 'b-root']);
+        assert.ok(ids.indexOf('b-root') < ids.indexOf('b-child') && ids.indexOf('b-child') < ids.indexOf('b-leaf'), 'parents first: ' + ids);
+        assert.ok(exported.streams.find((s) => s.id === 'b-gone').deleted != null, 'deletion record exported');
+        assert.strictEqual(exported.streams.find((s) => s.id === 'b-bin').trashed, true);
+        assert.ok(exported.streams.every((s) => s.children == null), 'flat');
+        assert.deepStrictEqual(exported.events.map((e) => e.id).sort(), ['b-e1', 'b-e2', 'b-e3']);
+        assert.ok(exported.events.find((e) => e.id === 'b-e3').deleted != null, 'deleted event exported');
+
+        // Children before parents in the input: the import orders them.
+        await store.importUserStreams(target, [...exported.streams].reverse());
+        await store.importUserEvents(target, exported.events);
+        const imported = await exportAll(target);
+        assert.deepStrictEqual([...imported.streams].sort(byId), [...exported.streams].sort(byId));
+        assert.deepStrictEqual([...imported.events].sort(byId), [...exported.events].sort(byId));
+
+        // The imported account answers queries like the source (descendants included).
+        const underRoot = await store.events.get(target, { state: 'all', streams: [[{ any: ['b-root', 'b-child', 'b-leaf'] }]] }, {});
+        assert.deepStrictEqual(underRoot.map((e) => e.id).sort(), ['b-e1', 'b-e2']);
+        assert.deepStrictEqual(await store.countUserData(target), await store.countUserData(source));
       });
     });
   });

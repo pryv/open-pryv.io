@@ -13,6 +13,7 @@ import { OAUTH_ROUTES } from './systemRoutes/oauth.ts';
 import { INVITATION_ROUTES } from './systemRoutes/invitations.ts';
 import { OBSERVABILITY_ROUTES } from './systemRoutes/observability.ts';
 import { DNS_ROUTES } from './systemRoutes/dns.ts';
+import { MANAGED_STORAGE_ROUTES } from './systemRoutes/managedStorage.ts';
 
 /**
  * Every route under `/system` and what it accepts: the permission an
@@ -24,7 +25,7 @@ import { DNS_ROUTES } from './systemRoutes/dns.ts';
  *
  * The table is the main list below followed by one list per area, each in
  * its own file under `systemRoutes/` (roles, audit, platform configuration,
- * OAuth review, invitations, observability, DNS records). A route of an area
+ * OAuth review, invitations, observability, DNS records, managed store). A route of an area
  * goes in that area's list, never in this file. The matcher takes the first
  * entry that matches, in that order.
  *
@@ -111,7 +112,8 @@ export const SYSTEM_ROUTES: readonly SystemRouteEntry[] = Object.freeze([
   ...OAUTH_ROUTES,
   ...INVITATION_ROUTES,
   ...OBSERVABILITY_ROUTES,
-  ...DNS_ROUTES
+  ...DNS_ROUTES,
+  ...MANAGED_STORAGE_ROUTES
 ]);
 
 type Compiled = { entry: SystemRouteEntry; segments: string[] };

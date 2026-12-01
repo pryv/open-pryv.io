@@ -47,6 +47,9 @@ const WEBHOOKS_FORBIDDEN_MESSAGE = 'Webhooks are not allowed with this access: i
  */
 const ACCESS_CREATION_FORBIDDEN_MESSAGE = 'Creating accesses or webhooks is not allowed with this access: it carries the feature permission "accessCreation: forbidden".';
 
+/** Features a platform access never has, as if it carried them `forbidden` (see `_featureSetting`). */
+const PLATFORM_FORBIDDEN_FEATURES: ReadonlySet<string> = new Set(['webhooks', 'secretSharing']);
+
 /**
  * Reserved namespace holding one-time shared secrets, one substream per creating
  * access. Matched here as a literal rather than imported so the access layer
@@ -467,7 +470,10 @@ class AccessLogic {
   }
 
   // Whether the current access delete manage the given access
-  async canDeleteAccess (access: { type: string; id?: string; createdBy?: string }) {
+  async canDeleteAccess (access: { type: string; id?: string; createdBy?: string; clientData?: unknown }) {
+    // A platform access is out of reach of every other access of the
+    // account, the owner's included (the API answers as if it did not exist).
+    if (!this.isPlatformAccess() && managedStorePolicy.isPlatformAccess(access)) return false;
     // The account owner can do everything.
     if (this.isPersonal()) return true;
     // App and Shared accesses can delete themselves (selfRevoke)
@@ -501,6 +507,8 @@ class AccessLogic {
     if (parseAccessRef(target.id).base === this.id) return false;
     // Personal accesses are fully immutable via this method.
     if (target.type === 'personal') return false;
+    // A platform access is out of reach of every other access of the account.
+    if (!this.isPlatformAccess() && managedStorePolicy.isPlatformAccess(target)) return false;
     // Owner identity — personal accesses can update any non-personal access
     // they own (subject to chain rules applied at write time).
     if (this.isPersonal()) return true;
@@ -919,12 +927,12 @@ class AccessLogic {
       // branch the function returns undefined and canCreateAccess refuses an
       // access that merely wants to restrict its child.
       return this.canCreateSharedSecrets() ||
-        featurePermission.setting === this.featurePermissionsMap.secretSharing?.setting;
+        featurePermission.setting === this._featureSetting('secretSharing');
     }
     if (featurePermission.feature === 'webhooks') {
       // Same rule as secretSharing.
       return this.canUseWebhooks() ||
-        featurePermission.setting === this.featurePermissionsMap.webhooks?.setting;
+        featurePermission.setting === this._featureSetting('webhooks');
     }
     if (featurePermission.feature === 'accessCreation') {
       // Same rule as secretSharing.
@@ -979,9 +987,20 @@ class AccessLogic {
 
   /** @private Default allow: false only for an explicit `forbidden` setting. */
   _featureAllowed (name: string) {
+    return this._featureSetting(name) !== 'forbidden';
+  }
+
+  /**
+   * @private The setting this access carries for a feature (undefined: none).
+   * A platform access carries `webhooks: forbidden` and `secretSharing:
+   * forbidden` whatever its row says: webhook rows and secret items live in
+   * the account's own storage, listed to its holder.
+   */
+  _featureSetting (name: string): string | undefined {
+    if (this.isPlatformAccess() && PLATFORM_FORBIDDEN_FEATURES.has(name)) return 'forbidden';
     // The map is absent on accesses built without a permission set (personal
     // tokens in some paths), which means nothing was forbidden.
-    return this.featurePermissionsMap?.[name]?.setting !== 'forbidden';
+    return this.featurePermissionsMap?.[name]?.setting;
   }
 }
 

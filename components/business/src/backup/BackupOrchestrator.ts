@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
 const { fromCallback } = require('utils');
 const timestamp = require('unix-timestamp');
 const { sanitize } = require('storages/interfaces/backup/sanitize.ts');
-const { sinceByUser } = require('storages/interfaces/backup/chain.ts');
+const { sinceByUser, INCREMENTAL_OVERLAP_SECONDS } = require('storages/interfaces/backup/chain.ts');
 const { getAPIVersion } = require('middleware/src/project_version.ts');
 const { seriesNamespace, formerUsernames } = require('business/src/series/namespace.ts');
 const { ssoBindingsOf } = require('./ssoBindings.ts') as typeof import('./ssoBindings.ts');
@@ -61,6 +61,8 @@ class BackupOrchestrator {
   externalIds: Pick<ExternalIdsService, 'exportForUser'> | null = null;
   /** The storage form of the platform's values (not set: no SSO binding backed up). */
   platform: { hashFor (field: string, value: string): string } | null = null;
+  /** The managed store (`:_managed:`) when the platform runs it (not set: no managed data backed up). */
+  managedStore: ManagedStoreLike | null = null;
   logger!: Logger;
 
   async init () {
@@ -74,6 +76,7 @@ class BackupOrchestrator {
     this.platformDB = storages.platformDB;
     this.auditStorage = storages.auditStorage;
     this.seriesConnection = storages.seriesConnection;
+    this.managedStore = storages.managedStore ?? null;
     const { getExternalIdsService } = await import('business/src/external-ids/service.ts');
     this.externalIds = await getExternalIdsService();
     const { getPlatform } = require('platform');
@@ -119,6 +122,7 @@ class BackupOrchestrator {
     }
 
     await this._backupPlatform(writer);
+    await this._backupManagedRetained(writer, options);
 
     await writer.writeManifest({
       coreVersion,
@@ -246,6 +250,9 @@ class BackupOrchestrator {
 
     // Attachments — only for events in this backup (refs collected above)
     await this._backupAttachments(userWriter, userId, attachmentRefs);
+
+    // Managed store: the account's streams and events there, same filter.
+    await this._backupManagedUser(userWriter, userId, snapshotBefore, since);
 
     // Account data (no timestamps — always full export)
     const accountData = await this.userAccountStorage._exportAll(userId);
@@ -461,6 +468,71 @@ class BackupOrchestrator {
     }
   }
 
+  /**
+   * The account's data in the managed store, when the store is active and
+   * the account holds some (a stream row, a deletion record included: no
+   * event exists without a stream). Filtered like the account's own
+   * collections (snapshot, and `since` on an incremental run).
+   */
+  async _backupManagedUser (userWriter: UserWriter, userId: string, snapshotBefore: number, since: number | null) {
+    const store = this.managedStore;
+    if (store == null) return;
+    const rawStreams = await store.exportUserStreams(userId);
+    if (rawStreams.length === 0) return;
+    if (typeof userWriter.writeManagedStreams !== 'function' || typeof userWriter.writeManagedEvents !== 'function') {
+      this.logger.warn(`Managed data of user ${userId} NOT backed up: the backup writer does not support the managed store`);
+      return;
+    }
+    const streams = this._filterByTimestamp(rawStreams, snapshotBefore, since, 'managed streams');
+    await userWriter.writeManagedStreams(streams.map(sanitize));
+    await userWriter.writeManagedEvents(this._exportPipeline(store.exportUserEvents(userId), snapshotBefore, since, 'managed events'));
+  }
+
+  /**
+   * The managed data the core retains for erased accounts (a whole-core run
+   * only): every retention record, and the data of each record written since
+   * the previous whole-core run of the chain (all of them on a full run).
+   * Retained data is never written again once retained, so an earlier run's
+   * copy stands; a record rewritten (an erasure resumed, a restore) is
+   * written again with its data. Not filtered by the snapshot: a record is
+   * complete once written.
+   */
+  async _backupManagedRetained (writer: BackupWriter, options: BackupOptions) {
+    const store = this.managedStore;
+    if (store == null) return;
+    const records = await store.listRetained();
+    if (typeof writer.writeManagedRetainedRecords !== 'function' || typeof writer.writeManagedRetainedData !== 'function') {
+      if (records.length > 0) this.logger.warn(`Retained managed data of ${records.length} erased account(s) NOT backed up: the backup writer does not support the managed store`);
+      return;
+    }
+    const since = this._retainedSince(options);
+    let written = 0;
+    for (const record of records) {
+      const changedAt = Math.max(record.retainedAt ?? 0, record.deletedAt);
+      if (since != null && changedAt <= since) continue;
+      const streams = (await store.exportUserStreams(record.userId)).map(sanitize);
+      await writer.writeManagedRetainedData(record.userId, streams, this._exportPipeline(store.exportUserEvents(record.userId), Infinity, null, 'retained managed events'));
+      written++;
+    }
+    await writer.writeManagedRetainedRecords(records);
+    this.logger.info(`Retained managed data: ${records.length} record(s), data of ${written} written by this run`);
+  }
+
+  /**
+   * The time after which a retention record's data is written by this run:
+   * the snapshot of the latest whole-core run of the chain, minus the
+   * overlap; null (every record's data) on a full run, or when no earlier
+   * run covered the whole core.
+   */
+  _retainedSince (options: BackupOptions): number | null {
+    if (options.chain == null) return null;
+    let since: number | null = null;
+    for (const run of options.chain.runs) {
+      if (run.scope === 'all' && typeof run.snapshotBefore === 'number') since = run.snapshotBefore - INCREMENTAL_OVERLAP_SECONDS;
+    }
+    return since;
+  }
+
   async _backupPlatform (writer: BackupWriter) {
     if (!this.platformDB) return;
     const platformData: unknown[] = await this.platformDB.exportAll();
@@ -542,11 +614,23 @@ type UserWriter = {
   writeSeries (items: unknown[]): Promise<void>;
   writeExternalIds (items: unknown[]): Promise<void>;
   writeSsoBindings (items: unknown[]): Promise<void>;
+  /** Optional (feature-detected): the account's managed-store data. */
+  writeManagedStreams? (items: unknown[]): Promise<void>;
+  writeManagedEvents? (items: AsyncIterable<unknown> | unknown[]): Promise<void>;
   close (): Promise<UserManifest>;
 };
 type BackupWriter = {
   openUser (userId: string, username: string): Promise<UserWriter>;
   writePlatformData (data: unknown): Promise<void>;
+  /** Optional (feature-detected): the managed data retained for erased accounts. */
+  writeManagedRetainedData? (userId: string, streams: unknown[], events: AsyncIterable<unknown> | unknown[]): Promise<{ streams: number, events: number }>;
+  writeManagedRetainedRecords? (records: unknown[]): Promise<void>;
   writeManifest (manifest: unknown): Promise<void>;
+};
+/** The managed storage's methods the backup calls (storages/interfaces/managedStorage/ManagedStorage.ts). */
+type ManagedStoreLike = {
+  exportUserStreams (userId: string): Promise<unknown[]>;
+  exportUserEvents (userId: string): AsyncIterable<unknown>;
+  listRetained (): Promise<Array<{ userId: string, deletedAt: number, retainedAt?: number }>>;
 };
 type NodeCallback<T = unknown> = (err: Error | null | undefined, value?: T) => void;

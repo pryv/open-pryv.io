@@ -57,6 +57,12 @@ export type RetentionRecord = {
   /** Keyed hash of the username (never the username in clear). */
   usernameHash?: string | null;
   usernameHashKeyId?: string | null;
+  /**
+   * Seconds since the epoch: when the storage last wrote this record (set by
+   * `retainUser`, whatever the caller gives). An incremental backup writes the
+   * data of the records written since the previous run.
+   */
+  retainedAt?: number;
 };
 
 export type ManagedCounts = { streams: number; events: number };
@@ -77,7 +83,7 @@ export interface ManagedStorage {
   initStorage (): Promise<void>;
   /** Live (not deleted) streams and events of the account, trashed included. */
   countUserData (userId: string): Promise<ManagedCounts>;
-  /** Writes (or replaces) the retention record of an erased account's data. */
+  /** Writes (or replaces) the retention record of an erased account's data, stamped `retainedAt` now. */
   retainUser (userId: string, record: Record<string, unknown> & { deletedAt: number }): Promise<void>;
   getRetained (userId: string): Promise<RetentionRecord | null>;
   /** Retention records, oldest deletion first. */
@@ -88,6 +94,18 @@ export interface ManagedStorage {
   getRetainedEvents (userId: string, query?: RetainedEventsQuery): Promise<StoredEvent[]>;
   /** Removes every stream, event and the retention record of the account. */
   purgeUser (userId: string): Promise<void>;
+  /**
+   * Backup: every stream row of the account (trashed streams and deletion
+   * records included), flat (no `children`), parents before their children.
+   * Reading never creates the account's storage: no data, no rows.
+   */
+  exportUserStreams (userId: string): Promise<StoredStream[]>;
+  /** Backup: every event row of the account (trashed, deleted and history versions included), one at a time. */
+  exportUserEvents (userId: string): AsyncIterable<StoredEvent>;
+  /** Restore: writes stream rows as `exportUserStreams` gives them, to an account holding none of their ids. */
+  importUserStreams (userId: string, streams: StoredStream[]): Promise<void>;
+  /** Restore: writes event rows as `exportUserEvents` gives them, to an account holding none of their ids. */
+  importUserEvents (userId: string, events: StoredEvent[]): Promise<void>;
   close (): Promise<void>;
 }
 
@@ -100,6 +118,10 @@ const REQUIRED_METHODS = [
   'getRetainedStreams',
   'getRetainedEvents',
   'purgeUser',
+  'exportUserStreams',
+  'exportUserEvents',
+  'importUserStreams',
+  'importUserEvents',
   'close'
 ] as const;
 

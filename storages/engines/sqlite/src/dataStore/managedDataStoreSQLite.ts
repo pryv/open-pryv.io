@@ -26,7 +26,8 @@ import type { UserFileDb } from '../user/BaseStorageSQLite.ts';
 import { fileIdentity } from '../fileIdentity.ts';
 import { closeQuietly } from '../closeQuietly.ts';
 import { CONTENT_QUERY_SUPPORT } from '../../../../shared/contentQueryConditions.ts';
-import { applyManagedEventRules, applyManagedStreamRules, retainedEventsStoreQuery, NO_EVENT_FILES } from '../../../../shared/managedStore.ts';
+import { applyManagedEventRules, applyManagedStreamRules, retainedEventsStoreQuery, parentsFirst, NO_EVENT_FILES } from '../../../../shared/managedStore.ts';
+import * as eventsSchema from '../userSQLite/schema/events.ts';
 import { _internals } from '../_internals.ts';
 import { SqliteStorage } from '../userSQLite/Storage.ts';
 import { UserBaseStorageDb } from '../userBaseStorage/UserBaseStorageDb.ts';
@@ -205,6 +206,7 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
   let root: string | null = null;
   let eventsStorage: ManagedEventsStorage | null = null;
   let streamsDbs: ManagedStreamsDbs | null = null;
+  let streamsStorage: ManagedStreamsSQLite | null = null;
   const userStreams: UserStreamsImpl = applyManagedStreamRules(createUserStreamsSQLite({
     cacheStoreId: null,
     openDb: (userId: string) => streamsDbs!.forUser(userId)
@@ -221,7 +223,8 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     eventsStorage = new ManagedEventsStorage(root);
     await eventsStorage.init();
     streamsDbs = new ManagedStreamsDbs(root, eventsStorage.fileName());
-    userStreams.init(new ManagedStreamsSQLite(streamsDbs));
+    streamsStorage = new ManagedStreamsSQLite(streamsDbs);
+    userStreams.init(streamsStorage);
     // Until the mall's init() hands the versioning settings and the integrity
     // setter: enough for the retention reads, which write nothing.
     initEvents({}, () => {});
@@ -260,7 +263,7 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     await fs.mkdir(path.dirname(file), { recursive: true });
     // Written beside, then renamed: a reader never sees half a record.
     const tmp = file + '.tmp-' + process.pid;
-    await fs.writeFile(tmp, JSON.stringify(Object.assign({ userId }, rest)), { mode: 0o600 });
+    await fs.writeFile(tmp, JSON.stringify(Object.assign({ userId }, rest, { retainedAt: Date.now() / 1000 })), { mode: 0o600 });
     await fs.rename(tmp, file);
   }
 
@@ -314,10 +317,41 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     await fs.rm(dir, { recursive: true, force: true });
   }
 
+  async function exportUserStreams (userId: string): Promise<StoredStream[]> {
+    if (!(await hasFile(userId))) return [];
+    const rows = await new Promise<Array<StoredStream | null>>((resolve, reject) => {
+      streamsStorage!.exportAll(userId, (err, items) => err ? reject(err) : resolve((items ?? []) as Array<StoredStream | null>));
+    });
+    return parentsFirst(rows.filter((s): s is StoredStream => s != null));
+  }
+
+  async function * exportUserEvents (userId: string): AsyncGenerator<StoredEvent> {
+    if (!(await hasFile(userId))) return;
+    const udb = await eventsStorage!.forUser(userId) as unknown as { exportAllEventsStreamed: () => AsyncIterable<Record<string, unknown>> };
+    for await (const row of udb.exportAllEventsStreamed()) yield eventsSchema.fromDB(row) as StoredEvent;
+  }
+
+  async function importUserStreams (userId: string, streams: StoredStream[]): Promise<void> {
+    await initStorage();
+    if (streams == null || streams.length === 0) return;
+    await new Promise<void>((resolve, reject) => {
+      streamsStorage!.importAll(userId, parentsFirst(streams), (err) => err ? reject(err) : resolve());
+    });
+  }
+
+  async function importUserEvents (userId: string, events: StoredEvent[]): Promise<void> {
+    await initStorage();
+    if (events == null || events.length === 0) return;
+    const udb = await eventsStorage!.forUser(userId) as unknown as { importAllEvents: (rows: unknown[]) => Promise<void> };
+    // Rows of a backup, as `exportUserEvents` gives them (the shape `toDB` takes).
+    await udb.importAllEvents(events.map((event) => eventsSchema.toDB(event as unknown as Parameters<typeof eventsSchema.toDB>[0])));
+  }
+
   async function close (): Promise<void> {
     if (streamsDbs != null) streamsDbs.clear();
     if (eventsStorage?.initialized) eventsStorage.close();
     streamsDbs = null;
+    streamsStorage = null;
     eventsStorage = null;
     ready = null;
   }
@@ -361,6 +395,10 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     getRetainedStreams,
     getRetainedEvents,
     purgeUser,
+    exportUserStreams,
+    exportUserEvents,
+    importUserStreams,
+    importUserEvents,
     close,
 
     /** The root directory (resolved at `initStorage`). */

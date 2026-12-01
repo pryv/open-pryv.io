@@ -154,6 +154,31 @@ function retainedEventsStoreQuery (tree: StreamLike[], query: RetainedEventsQuer
   return { storeQuery, storeOptions, empty };
 }
 
+/**
+ * Flat stream rows ordered parents before their children (rows whose parent
+ * is not in the list, deletion records included, come first, in their order):
+ * an engine computing a stream's path from its parent's needs the parent
+ * written first.
+ */
+function parentsFirst<T extends { id?: string, parentId?: string | null }> (streams: T[]): T[] {
+  const byId = new Map<string, T>();
+  for (const s of streams) if (typeof s.id === 'string') byId.set(s.id, s);
+  const out: T[] = [];
+  const placed = new Set<T>();
+  const visiting = new Set<T>();
+  const place = (s: T): void => {
+    if (placed.has(s) || visiting.has(s)) return;
+    visiting.add(s);
+    const parent = s.parentId != null ? byId.get(s.parentId) : undefined;
+    if (parent != null && parent !== s) place(parent);
+    visiting.delete(s);
+    placed.add(s);
+    out.push(s);
+  };
+  for (const s of streams) place(s);
+  return out;
+}
+
 /** No attachments in the managed store: the events implementation's file storage does nothing. */
 const NO_EVENT_FILES = Object.freeze({
   async removeAllForEvent (): Promise<void> {},
@@ -161,4 +186,4 @@ const NO_EVENT_FILES = Object.freeze({
   async getFileStorageInfos (): Promise<number> { return 0; }
 });
 
-export { applyManagedEventRules, applyManagedStreamRules, expandStreamIds, retainedEventsStoreQuery, NO_EVENT_FILES, invalidOperation };
+export { applyManagedEventRules, applyManagedStreamRules, expandStreamIds, retainedEventsStoreQuery, parentsFirst, NO_EVENT_FILES, invalidOperation };

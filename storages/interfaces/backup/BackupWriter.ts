@@ -6,6 +6,7 @@
  */
 
 import type { Readable } from 'stream';
+import type { RetentionRecord } from '../managedStorage/ManagedStorage.ts';
 
 /** Per-user manifest returned by `UserBackupWriter.close()`. */
 export type UserManifest = {
@@ -55,9 +56,25 @@ export interface UserBackupWriter {
    * Written by single-account backups, which carry no platform rows.
    */
   writeSsoBindings (items: AsyncIterable<unknown> | unknown[]): Promise<void>;
+  /**
+   * Optional (feature-detected, absent from writers written before it): the
+   * account's streams in the managed store (`:_managed:`), flat rows as the
+   * managed storage exports them. Written only for an account holding managed
+   * data.
+   */
+  writeManagedStreams? (items: AsyncIterable<unknown> | unknown[]): Promise<void>;
+  /** Optional, with `writeManagedStreams`: the account's events in the managed store. Auto-chunks. */
+  writeManagedEvents? (items: AsyncIterable<unknown> | unknown[]): Promise<void>;
   /** Returns the user manifest (userId, username, chunk inventory, stats). */
   close (): Promise<UserManifest>;
 }
+
+/**
+ * The retention record of the managed data of an erased account, as the
+ * managed storage keeps it (`userId`, `deletedAt` in seconds, the rest kept as
+ * given: keyed username hash, core id).
+ */
+export type ManagedRetainedRecord = RetentionRecord;
 
 export interface BackupWriteManifestParams {
   coreVersion: string;
@@ -98,6 +115,18 @@ export type BackupManifest = {
 export interface BackupWriter {
   openUser (userId: string, username: string): Promise<UserBackupWriter>;
   writePlatformData (data: AsyncIterable<unknown> | unknown[]): Promise<void>;
+  /**
+   * Optional (feature-detected): the managed data the core retains for an
+   * erased account (no account, no users index entry), streams and events
+   * as the managed storage exports them. Returns the counts written.
+   */
+  writeManagedRetainedData? (userId: string, streams: AsyncIterable<unknown> | unknown[], events: AsyncIterable<unknown> | unknown[]): Promise<{ streams: number, events: number }>;
+  /**
+   * Optional, with `writeManagedRetainedData`: every retention record of the
+   * core (a whole collection: the restore takes the newest run that has it).
+   * The data of a record is in this run, or in an earlier run of the chain.
+   */
+  writeManagedRetainedRecords? (records: AsyncIterable<ManagedRetainedRecord> | ManagedRetainedRecord[]): Promise<void>;
   /** Must be called last — acts as completion marker. */
   writeManifest (params: BackupWriteManifestParams): Promise<void>;
   close (): Promise<void>;
@@ -106,6 +135,8 @@ export interface BackupWriter {
 /**
  * BackupWriter prototype object.
  * All backup writer implementations inherit from this via {@link createBackupWriter}.
+ * The optional methods are not on the prototypes (here and below): the
+ * validators require only these, the orchestrator feature-detects the others.
  */
 const BackupWriter: BackupWriter = {
   async openUser (userId: string, username: string): Promise<UserBackupWriter> { throw new Error('Not implemented'); },

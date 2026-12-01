@@ -55,7 +55,10 @@ export const PERMISSIONS = Object.freeze([
   'oauthClients:review',
   'publishers:read',
   'publishers:review',
-  'bootstrap:issue'
+  'bootstrap:issue',
+  'managedStorage:read',
+  'managedStorage:write',
+  'managedStorage:delete'
 ] as const);
 
 export type AdminPermission = typeof PERMISSIONS[number];
@@ -67,7 +70,10 @@ export type AdminPermission = typeof PERMISSIONS[number];
 export const STEP_UP_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<AdminPermission>([
   'roles:grant',
   'claimCodes:mint',
-  'users:delete'
+  'users:delete',
+  // a root access of an account's managed store; the purge of retained data
+  'managedStorage:write',
+  'managedStorage:delete'
 ]);
 
 /**

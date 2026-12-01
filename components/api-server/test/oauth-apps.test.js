@@ -87,6 +87,9 @@ describe('[OAPP] developer API', function () {
     // sure these two are there (api.register overwrites idempotently).
     await require('api-server/src/methods/oauthApps.ts').default(global.app.api);
     await require('api-server/src/methods/auth/delete.ts').default(global.app.api);
+    // `/system/portal/settings` (read by [OAPP1-2]): its method is registered
+    // by the system-admin methods, which this suite may run without.
+    if (!global.app.systemAPI.has('system.portalSettings.get')) await require('api-server/src/methods/systemAdmin.ts').default(global.app.systemAPI);
     fixtures = getNewFixture();
     platformDB = require('storages').platformDB;
     adminKey = (await require('@pryv/boiler').getConfig()).get('auth:adminAccessKey');

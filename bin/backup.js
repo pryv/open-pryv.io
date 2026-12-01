@@ -287,6 +287,7 @@ async function runRestore (args) {
     deleteOnSuccess: args.deleteOnSuccess,
     moveOnSuccess: args.moveOnSuccess,
     restoreErased: args.restoreErased,
+    skipManaged: args.skipManaged,
     // Marked restored below, once --verify-integrity (if asked) kept the account.
     deferRestoredStamp: true
   };
@@ -508,6 +509,13 @@ async function runRestore (args) {
       console.log(`    - ${r.alias} (of ${r.username})`);
     }
   }
+  const retained = report.managedRetained;
+  if (retained != null && retained.restored.length + retained.skipped.length > 0) {
+    console.log(`  Managed data retained for erased accounts: ${retained.restored.length} restored, ${retained.skipped.length} skipped`);
+    for (const s of retained.skipped) {
+      console.log(`    - ${s.userId}: ${s.reason}`);
+    }
+  }
   if (report.rolledBack && report.rolledBack.length > 0) {
     console.log(`  Rolled back (integrity failure): ${report.rolledBack.length} users`);
     for (const u of report.rolledBack) {
@@ -682,6 +690,7 @@ function parseArgs (argv) {
     signingKeyPassphrase: null,
     signingPubkey: null,
     restoreErased: false,
+    skipManaged: false,
     help: false
   };
 
@@ -776,6 +785,9 @@ function parseArgs (argv) {
       case '--restore-erased':
         args.restoreErased = true;
         break;
+      case '--skip-managed':
+        args.skipManaged = true;
+        break;
       case '--help':
       case '-h':
         args.help = true;
@@ -834,6 +846,10 @@ function parseArgs (argv) {
   }
   if (args.restoreErased && !args.restore) {
     console.error('Error: --restore-erased goes with --restore');
+    process.exit(1);
+  }
+  if (args.skipManaged && !args.restore) {
+    console.error('Error: --skip-managed goes with --restore');
     process.exit(1);
   }
 
@@ -947,6 +963,14 @@ Restore:
                             restored and its erasure record is kept, marked
                             restored once --verify-integrity (if given) kept the
                             account (with --user: that account only)
+  --skip-managed            Restore a backup holding managed-store data
+                            (managedStorage) into a core whose managed store is
+                            not active, without that data (refused by default:
+                            nothing restored). The managed data retained for
+                            erased accounts is restored with the whole backup
+                            only (no --user), never creating an account; with
+                            --overwrite it replaces the managed data this core
+                            holds for the same id
 
 Inspect (reads the directory only; no storage access):
   --inspect <path>          List the runs of a backup directory (id, type, scope,

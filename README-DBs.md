@@ -185,3 +185,28 @@ pg_restore -d pryv-node managed.dump
 # `sqlite3 <file> ".backup <copy>"` per file while running)
 cp -a var-pryv/managed-users /backup/managed-users
 ```
+
+`bin/backup.js` carries it too, engine-agnostic (a PostgreSQL backup restores
+into SQLite and back):
+- per account, `users/<id>/managed-streams.*` and `users/<id>/managed-events/`
+  (every row: trashed, deleted, deletion records), written only for an account
+  holding managed data and restored with the account. An incremental run
+  writes the rows changed since the previous run, as for the account's own
+  data;
+- per core (a backup of the whole core, not `--user`), `managed-retained/`:
+  `records.*` (every retention record) and `users/<id>/` (the data of each
+  record). An incremental run writes every record and the data of the records
+  written since the previous whole-core run (`retainedAt`, which the storage
+  stamps on each record). The restore puts them back without touching the
+  users index and never creates an account; an account the restore refuses
+  (erased after the backup) has its retained data restored all the same. An id
+  that is an account of the core is skipped, and so is an id the core already
+  holds managed data for, unless `--overwrite`.
+
+Data the core retains under a retention record is never cleared by a restore:
+an account restored over it (`--restore-erased`) keeps it and the backup's
+managed data for that account is not restored (said in the log). A core whose
+managed store is not active refuses a backup holding managed data
+(`--skip-managed` restores without it). Platform accesses (the accesses of the
+managed store) are rows of the account's accesses and travel with them, their
+`clientData.managedStorage` marker included.

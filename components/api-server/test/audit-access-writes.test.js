@@ -303,8 +303,10 @@ describe('[ASDW] audit records of the accesses the server writes', function () {
       })(root);
       return found;
     };
-    // The API route (its own row) and the recorded form.
-    assert.deepStrictEqual(count(/\bdeleteAccessChain\(/g), { 'methods/accesses.ts': 1, 'methods/helpers/accessWriteAudit.ts': 1 });
+    // The API route (its own row), the recorded form, and the deletion of a
+    // managed store's root access (its record: the platform trail's of
+    // system.managedStorage.deleteRoot, or of the shell tool's act).
+    assert.deepStrictEqual(count(/\bdeleteAccessChain\(/g), { 'methods/accesses.ts': 1, 'methods/helpers/accessWriteAudit.ts': 1, 'methods/helpers/managedStorageAccounts.ts': 1 });
     // Storage-direct writes of access rows. accessDeletion: under the two
     // above; oauthSessionReconcile: recorded; sessions.ts, oauthSessionRemoval
     // and revoke.ts: the `oauth.*` events and records of their callers; usage
@@ -315,6 +317,9 @@ describe('[ASDW] audit records of the accesses the server writes', function () {
   const STORAGE_WRITES = {
     'methods/accesses.ts': 2,
     'methods/helpers/accessDeletion.ts': 3,
+    // the root access of a managed store, minted by system.managedStorage.createRoot
+    // or the shell tool: recorded in the platform trail
+    'methods/helpers/managedStorageAccounts.ts': 1,
     'methods/helpers/oauthSessionReconcile.ts': 2,
     'methods/helpers/oauthSessionRemoval.ts': 1,
     'routes/oauth2/revoke.ts': 1,

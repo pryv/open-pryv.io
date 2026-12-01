@@ -41,7 +41,7 @@ export const POLICY_CONFIG_PATH = 'managedStorage:userAccess:permissions';
 export const ACTIVE_CONFIG_PATH = 'managedStorage:active';
 
 type MarkerRole = 'root' | 'child';
-type AccessLike = { type?: unknown; clientData?: unknown } | null | undefined;
+type AccessLike = { type?: unknown; clientData?: unknown; createdBy?: unknown } | null | undefined;
 /** In-store parent id of an in-store stream id (null at the store root or when unknown). */
 export type ParentIdOf = (inStoreStreamId: string) => Promise<string | null | undefined>;
 export type PolicyEntry = { streamId: string; level: PermissionLevel };
@@ -85,8 +85,19 @@ export function platformAccessRole (access: AccessLike): MarkerRole | null {
   if (marker == null || typeof marker !== 'object' || Array.isArray(marker)) return null;
   const { role, rootId } = marker as { role?: unknown; rootId?: unknown };
   if (role === 'root' && access.type === 'app') return 'root';
-  if (role === 'child' && access.type === 'shared' && typeof rootId === 'string' && rootId.length > 0) return 'child';
+  // A child is created by its root (`accesses.create` authenticated by it):
+  // a marker naming a root that did not create the access is not one.
+  if (role === 'child' && access.type === 'shared' && typeof rootId === 'string' && rootId.length > 0 &&
+      creatorBase(access.createdBy) === rootId) return 'child';
   return null;
+}
+
+/** The base id of the access that created one (`createdBy`: `<id>`, `<id> <callerId>`, `<id>:<serial>`), or null. */
+function creatorBase (createdBy: unknown): string | null {
+  if (typeof createdBy !== 'string' || createdBy.length === 0) return null;
+  const first = createdBy.split(' ')[0];
+  const colon = first.indexOf(':');
+  return colon === -1 ? first : first.slice(0, colon);
 }
 
 /** Whether the access is a platform access (root or child). */
