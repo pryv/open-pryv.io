@@ -21,6 +21,20 @@
   `none` children. An unknown level is refused. `cmc/src/handleMemberAccess.ts` `defaultMemberPermissions` derives
   the default member child from the offer the same way.
 
+### Security hardening: restore refuses item keys that are not column names (PostgreSQL)
+
+- On PostgreSQL the restore path built the column list of each INSERT from the keys of the backup's items
+  (`BaseStoragePG.insertMany`, behind `importAll` of streams, accesses, profile and webhooks, and
+  `storageLayer.events.importAll`), so a crafted backup could put its own SQL in the statement. A key is now checked
+  before it reaches the SQL text (`storages/engines/postgresql/src/columnNames.ts`, `checkedColumn`: the column it
+  maps to must be a plain lowercase snake_case identifier, as every column of the schema is). Anything else is
+  refused with an error that names the key (cut at 40 characters, code `invalid-column-name`), and since the whole
+  batch is built before the first write, nothing of a refused import is written. Valid backups import as before.
+  The same check guards the other inserts built from object keys: `insertOne` (base and webhooks), event creation
+  and event history rows (`localUserEventsPG`). The SQLite engine binds a fixed column list on these paths (the item
+  goes in a JSON column, events through a fixed mapping) and needed no change. Tests `[PGCG1-3]` (unit) and
+  `[RCG1-7]` (both engines: a crafted key on every restored collection, the truncated name, a normal round trip).
+
 ### Event-types drift guard: pending fields
 
 - `just lint` (`lint-event-types`) failed on master since the published catalogue went back to the version without

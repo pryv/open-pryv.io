@@ -14,6 +14,7 @@ import { SEALED_PREFIX } from '../../../../interfaces/_shared/tokenProtection.ts
 import {
   sealWebhookSecret, withOpenedWebhookSecret, refuseWebhookSecretCondition, webhookSecretContext, withoutReadMarker
 } from '../../../../interfaces/_shared/webhookSecret.ts';
+import { checkedColumn } from '../columnNames.ts';
 const require = createRequire(import.meta.url);
 
 const { BaseStoragePG } = require('./BaseStoragePG.ts') as typeof import('./BaseStoragePG.ts');
@@ -145,12 +146,16 @@ class WebhooksPG extends BaseStoragePG<StoredWebhook> {
     const placeholders: string[] = ['$1'];
     let idx = 2;
 
-    for (const [prop, val] of Object.entries(prepared)) {
-      const colName = prop === 'id' ? this.idField : this.toCol(prop);
-      cols.push(colName);
-      vals.push(this.toPGValue(colName, val));
-      placeholders.push(`$${idx}`);
-      idx++;
+    try {
+      for (const [prop, val] of Object.entries(prepared)) {
+        const colName = checkedColumn(prop === 'id' ? this.idField : this.toCol(prop), prop, `${this.tableName} insert`);
+        cols.push(colName);
+        vals.push(this.toPGValue(colName, val));
+        placeholders.push(`$${idx}`);
+        idx++;
+      }
+    } catch (err) {
+      return callback(err as Error);
     }
 
     const sql = `INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`;
