@@ -127,6 +127,7 @@ export const {
   createEnsureReservedParentsHook,
   createEnsureAcceptScopeHook,
   createCounterpartyFromStampingHook,
+  createChatServerOwnedFieldsHook,
   createCounterpartyFeatureGateHook,
   createEventUpdateGuardHook,
   createEventDeleteGuardHook,

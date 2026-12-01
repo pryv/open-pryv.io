@@ -727,9 +727,11 @@ Wire shapes: [IMPLEMENTERS-GUIDE.md](IMPLEMENTERS-GUIDE.md#reference-group-accou
 | Where | Behaviour for `role: 'member'` |
 |---|---|
 | `inboxWriteHook` | admitted for the inbox types (back-channel, revoke), like `counterparty` |
-| `createCounterpartyFromStampingHook` | `content.from` stamped from `clientData.cmc.counterparty` |
-| `createCounterpartyFeatureGateHook` | chat, alert and ack refused first, 403 `cmc-member-channel-not-supported`; other types pass |
-| `dispatch.isPeerDeliveredEvent` | true: a member's write of a loopable type is peer-delivered |
+| `createCounterpartyFromStampingHook` | `content.from` stamped from `clientData.cmc.counterparty`; on a chat, no `from` and `content.sentBy` stamped from it instead |
+| `createChatServerOwnedFieldsHook` (before the event-type validation) | a chat's client `from` and `sentBy` dropped; a counterparty keeps a `sentBy` of two stamp strings, every other writer's is dropped |
+| `createCounterpartyFeatureGateHook` | a chat create admitted only on one `<scope>:chats:<slug>` stream, slug neither its own nor a membership's, `canUpdateEventsOnStream` true, then one token of the registry's `chat` budget (429 `cmc-member-chat-rate-limited`); any other chat, a chat update, alert and ack refused, 403 `cmc-member-channel-not-supported` (`data.reason`); other types pass |
+| `createEventDeleteGuardHook` | a chat event: refused, `cmc-protected-event-write` |
+| `dispatch.isPeerDeliveredEvent` | true: a member's write of a loopable type is peer-delivered, except a chat (a local trigger: `handleChat` delivers it as the group with `sentBy`) |
 | `selectRelationshipAccess` callers (role `RELATIONSHIP_ROLES`) | `handleIncomingBackChannel` (stamping), `handleRevoke` (by id and by counterparty), `handleSystem` for alerts and acks to a member, `findDataGrantByAcceptEventId`; `handleChat` looks for a member after no counterparty matched and fails with `cmc-member-channel-not-supported`; scope requests and updates stay `counterparty` only |
 | `accessesDeleteHook`, `handleIncomingRevoke` (writer and sibling teardown), the account-deletion teardown filter, `detach.isConsentGrant` | both roles; the member is told like any peer |
 | `accessesUpdateHook` | runs for `member` (the `narrowed` sweep, then the usual notification) |

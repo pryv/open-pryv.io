@@ -25,6 +25,8 @@ const provisioning = require('./provisioning.ts');
 const { ensureReservedParentsOnce, createUnderReservedParent, _resetEnsuredUsersMemo }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
 const anchorStreams = require('./anchorStreams.ts');
 const relationshipKey = require('./relationshipKey.ts');
+const chatOrch = require('./chatOrchestration.ts');
+const slugMod = require('./slug.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 
 type MallAccessesLike = import('./_types.ts').MallAccessesLike;
@@ -34,6 +36,7 @@ type ErrorFactory = {
   invalidOperation: (message: string, details?: Record<string, unknown>) => ApiError;
   forbidden: (message?: string, details?: Record<string, unknown>) => ApiError;
   unknownResource?: (resource: string, id?: unknown) => ApiError;
+  tooManyAttempts?: (retryAfterSeconds?: number, options?: { message?: string; data?: unknown }) => ApiError;
 };
 
 type Deps = {
@@ -50,6 +53,7 @@ type MethodContext = {
     isPersonal?: () => boolean;
     canDeleteStream?: (streamId: string) => Promise<boolean>;
     canUpdateStream?: (streamId: string) => Promise<boolean>;
+    canUpdateEventsOnStream?: (streamId: string) => Promise<boolean>;
     clientData?: {
       cmc?: {
         role?: string;
@@ -700,6 +704,17 @@ function createStreamsGetInternalGuardHook (): Middleware {
  *     those (different rejection semantics on missing identity).
  *   - Otherwise: overwrite content.from with the access's stored
  *     counterparty identity.
+ *
+ * `message/chat-cmc` carries a second server-owned field, `sentBy` (the
+ * member of a group who wrote a chat the group's core relays as the group):
+ *   - a membership access writing a chat (create, off the inbox): no
+ *     `content.from` (a member must not write a message that reads as the
+ *     patient's), `content.sentBy` stamped from the membership's identity;
+ *   - a counterparty access (a peer's delivery): `from` stamped as above,
+ *     `sentBy` kept only when it is exactly `{ username, host }` of stamp
+ *     strings (named by the sending group's core), else dropped;
+ *   - any other writer, on create: `sentBy` dropped. An update keeps the
+ *     stored value (preserveServerOwnedContent).
  */
 function createCounterpartyFromStampingHook (deps: Deps): Middleware {
   const TYPES_WITH_FROM = new Set([
@@ -714,7 +729,10 @@ function createCounterpartyFromStampingHook (deps: Deps): Middleware {
     // A membership access delivers like a peer: its member identity is the
     // stamped counterparty too.
     const accessCmc = context?.access?.clientData?.cmc;
-    if (accessCmc == null || !C.RELATIONSHIP_ROLES.includes(accessCmc.role as string)) return next();
+    if (accessCmc == null || !C.RELATIONSHIP_ROLES.includes(accessCmc.role as string)) {
+      if (event.type === C.ET_CHAT && context.oldEvent == null) dropClientSentBy(event);
+      return next();
+    }
 
     const streamIds: string[] = Array.isArray(event.streamIds) ? event.streamIds : [];
     if (streamIds.includes(C.NS_INBOX)) return next();
@@ -730,11 +748,71 @@ function createCounterpartyFromStampingHook (deps: Deps): Middleware {
       ));
     }
 
-    event.content = {
+    if (event.type === C.ET_CHAT && accessCmc.role === C.ROLE_MEMBER) {
+      // A member's reply, relayed as the group: who wrote it is the member.
+      const content: Record<string, unknown> = { ...(event.content || {}) };
+      delete content.from;
+      content.sentBy = { username: counterparty.username, host: counterparty.host };
+      event.content = content;
+      context.newEvent = event;
+      return next();
+    }
+
+    const content: Record<string, unknown> = {
       ...(event.content || {}),
       from: { username: counterparty.username, host: counterparty.host },
     };
+    if (event.type === C.ET_CHAT && !isStampIdentity(content.sentBy)) delete content.sentBy;
+    event.content = content;
     context.newEvent = event;
+    next();
+  };
+}
+
+/** Exactly `{ username, host }`, both stamp strings (no space, no control character). */
+function isStampIdentity (v: unknown): v is { username: string; host: string } {
+  if (v == null || typeof v !== 'object' || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  return Object.keys(o).length === 2 && isStampString(o.username) && isStampString(o.host);
+}
+
+/** Remove a client-supplied `sentBy` from a chat being created. */
+function dropClientSentBy (event: NonNullable<MethodContext['newEvent']>): void {
+  const content = event.content;
+  if (content == null || typeof content !== 'object' || Array.isArray(content) || !('sentBy' in content)) return;
+  const copy = { ...content };
+  delete copy.sentBy;
+  event.content = copy;
+}
+
+/**
+ * events.create hook, before the event-type content validation: a chat's
+ * server-owned fields are settled before the published schema judges them,
+ * so a malformed `sentBy` is dropped rather than refused (and a member's
+ * `content.from`, which the member may not write, is removed). A counterparty
+ * keeps a `sentBy` of the right shape; every other writer's is dropped. The
+ * member's own `sentBy` is stamped later, by the from-stamping hook.
+ * Reads the event from the params (it runs before `context.newEvent` is set
+ * when wired early) and from `context.newEvent` alike.
+ */
+function createChatServerOwnedFieldsHook (): Middleware {
+  return function cmcChatServerOwnedFields (context, params, _result, next) {
+    const event = (context?.newEvent ?? params) as MethodContext['newEvent'] | null | undefined;
+    if (event == null || event.type !== C.ET_CHAT) return next();
+    const content = event.content;
+    if (content == null || typeof content !== 'object' || Array.isArray(content)) return next();
+    const accessCmc = context?.access?.clientData?.cmc;
+    const streamIds: string[] = Array.isArray(event.streamIds) ? event.streamIds : [];
+    const copy: Record<string, unknown> = { ...content };
+    if (accessCmc?.role === C.ROLE_MEMBER && !streamIds.includes(C.NS_INBOX)) {
+      delete copy.from;
+      delete copy.sentBy;
+    } else if (accessCmc?.role === C.ROLE_COUNTERPARTY) {
+      if ('sentBy' in copy && !isStampIdentity(copy.sentBy)) delete copy.sentBy;
+    } else {
+      delete copy.sentBy;
+    }
+    event.content = copy;
     next();
   };
 }
@@ -764,16 +842,91 @@ function createCounterpartyFromStampingHook (deps: Deps): Middleware {
  * without chat has no chat stream or permission, so its write fails earlier;
  * this hook is what protects relationships provisioned before that.
  */
-function createCounterpartyFeatureGateHook (deps: Deps): Middleware {
-  return function cmcCounterpartyFeatureGateHook (context, _params, _result, next) {
+type ChatBudget = {
+  reserve: (kind: 'chat', membershipAccessId: string) => Promise<{ ok: true } | { ok: false; retryAfterSeconds: number }>;
+};
+
+type FeatureGateDeps = Deps & {
+  // The per-membership chat budget (memberMintRegistry, kind `chat`). Absent:
+  // a member's chat is not rate limited (unit wiring).
+  registry?: ChatBudget;
+  // Read to refuse a chat addressed to another membership. Absent: not checked.
+  mall?: { accesses: Pick<MallAccessesLike, 'get'> };
+};
+
+/**
+ * Why a membership's chat create is refused, or null when it is a reply on a
+ * patient chat stream of its teams: exactly one stream, a
+ * `<scope>:chats:<slug>` stream whose slug is neither the member's own nor
+ * another membership's, on which the membership holds `contribute` or
+ * `manage` (it reads what it answers; `create-only` does not).
+ */
+async function memberChatRefusal (context: MethodContext, deps: FeatureGateDeps, streamIds: string[]): Promise<string | null> {
+  if (streamIds.length !== 1) return 'one-chat-stream-only';
+  const streamId = C.canonicalLocalStreamId(streamIds[0]) as string;
+  const parsed = chatOrch.parseChatStreamId(streamId);
+  if (parsed == null) return 'not-a-chat-stream';
+  const member = context.access?.clientData?.cmc?.counterparty;
+  if (typeof member?.username !== 'string' || typeof member?.host !== 'string') return 'membership-identity-missing';
+  let memberHostSlug: string | null = null;
+  try { memberHostSlug = slugMod.slugifyHost(member.host); } catch (_e) { /* compared below as null */ }
+  if (parsed.counterparty.username === member.username && parsed.counterparty.hostSlug === memberHostSlug) return 'own-chat-stream';
+  if (deps.mall != null && typeof context.user?.id === 'string') {
+    const accesses = await deps.mall.accesses.get(context.user.id, {});
+    const toMembership = relationshipKey.selectRelationshipAccess({
+      accesses,
+      role: C.ROLE_MEMBER,
+      counterparty: parsed.counterparty,
+      scopeStreamId: parsed.scopeStreamId,
+      appCode: parsed.appCode,
+    });
+    if (toMembership != null) return 'chat-to-a-membership';
+  }
+  const canUpdate = context.access?.canUpdateEventsOnStream;
+  if (typeof canUpdate !== 'function' || (await canUpdate.call(context.access, streamId)) !== true) return 'contribute-required';
+  return null;
+}
+
+function createCounterpartyFeatureGateHook (deps: FeatureGateDeps): Middleware {
+  return async function cmcCounterpartyFeatureGateHook (context, _params, _result, next) {
     const event = context?.newEvent;
     if (event == null) return next();
     const accessCmc = context?.access?.clientData?.cmc;
-    // A membership access has no chat or user-alert channel toward the group
-    // in this release: refused with its own id, before the feature contract.
+    // A membership access may reply on a patient's chat stream of its teams
+    // (created only, relayed as the group, rate limited per membership); it
+    // has no other chat, and no user-alert channel toward the group: refused
+    // with its own id, before the feature contract.
     if (accessCmc?.role === C.ROLE_MEMBER) {
+      if (event.type === C.ET_CHAT && context.oldEvent == null) {
+        const streamIds: string[] = Array.isArray(event.streamIds) ? event.streamIds : [];
+        let reason: string | null;
+        try {
+          reason = await memberChatRefusal(context, deps, streamIds);
+        } catch (err: unknown) {
+          return next(err);
+        }
+        if (reason != null) {
+          return next(deps.errors.forbidden('A member may only reply on a patient chat stream of its teams, with contribute there', {
+            id: CmcErrorIds.MEMBER_CHANNEL_NOT_SUPPORTED,
+            eventType: event.type,
+            reason,
+          }));
+        }
+        const membershipAccessId = context.access?.id;
+        if (deps.registry != null && typeof membershipAccessId === 'string') {
+          const budget = await deps.registry.reserve('chat', membershipAccessId);
+          if (!budget.ok) {
+            const message = 'Too many chat messages for this membership; write again in ' + budget.retryAfterSeconds + ' s';
+            const data = { id: CmcErrorIds.MEMBER_CHAT_RATE_LIMITED, retryAfterSeconds: budget.retryAfterSeconds };
+            return next(deps.errors.tooManyAttempts != null
+              ? deps.errors.tooManyAttempts(budget.retryAfterSeconds, { message, data })
+              : deps.errors.forbidden(message, data));
+          }
+        }
+        return next();
+      }
       if (event.type === C.ET_CHAT || event.type === C.ET_SYSTEM_ALERT || event.type === C.ET_SYSTEM_ACK) {
-        return next(deps.errors.forbidden('A member has no chat or alert channel to the group', {
+        return next(deps.errors.forbidden('A member has no chat or alert channel to the group, and cannot edit a chat message', {
           id: CmcErrorIds.MEMBER_CHANNEL_NOT_SUPPORTED,
           eventType: event.type,
         }));
@@ -852,6 +1005,14 @@ function createEventDeleteGuardHook (deps: Deps): Middleware {
     if (typeof oldEvent.type === 'string' && MEMBER_RECORD_TYPES.has(oldEvent.type)) {
       return next(deps.errors.forbidden(
         'The server\'s records (' + oldEvent.type + ') are deleted by the owner only',
+        { id: CmcErrorIds.PROTECTED_EVENT_WRITE, eventType: oldEvent.type }
+      ));
+    }
+    // A membership cannot trash or delete a chat message: a member's reply
+    // carries its attribution on the group side.
+    if (oldEvent.type === C.ET_CHAT && context?.access?.clientData?.cmc?.role === C.ROLE_MEMBER) {
+      return next(deps.errors.forbidden(
+        'A member cannot delete a chat message',
         { id: CmcErrorIds.PROTECTED_EVENT_WRITE, eventType: oldEvent.type }
       ));
     }
@@ -1347,6 +1508,8 @@ export {
   streamsParamReferencesCmc,
   _resetEnsuredUsersMemo,
   createCounterpartyFromStampingHook,
+  createChatServerOwnedFieldsHook,
+  isStampIdentity,
   createCounterpartyFeatureGateHook,
   createEventUpdateGuardHook,
   createEventDeleteGuardHook,

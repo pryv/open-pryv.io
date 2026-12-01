@@ -276,7 +276,7 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.equal(err?.details?.id, 'cmc-event-type-not-allowed');
     });
 
-    it('[MB21] a chat or a user alert written by a member is refused with cmc-member-channel-not-supported; a scope request passes', async () => {
+    it('[MB21] a member\'s chat off a patient chat stream, a user alert or ack are refused with cmc-member-channel-not-supported; a scope request passes', async () => {
       const { factory } = fakeErrors();
       const gate = hooks.createCounterpartyFeatureGateHook({ errors: factory });
       for (const type of [C.ET_CHAT, C.ET_SYSTEM_ALERT, C.ET_SYSTEM_ACK]) {
@@ -351,6 +351,169 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       const mall2 = { accesses: { async get () { return [membership, patientRel]; }, async delete (u, p) { deleted.push(p.id); } }, events: { async updateWithMerge () { return null; }, async getOne () { return null; }, async update () {} } };
       const rr = await handleIncomingRevoke({ userId: 'group', event: { type: C.ET_REVOKE, streamIds: [':_cmc:inbox'], createdBy: 'acc-m', content: {} }, deps: { mall: mall2 } });
       assert.deepEqual(rr.deletedAccessIds, ['acc-m'], 'the patient relationship of the same person stays');
+    });
+  });
+
+  describe('[CMCMB-CHAT] a member replies on a patient chat stream of its teams', () => {
+    const PATIENT_ID = { username: 'pat', host: 'patient.example.com' };
+    const PATIENT_SLUG = 'pat--patient-example-com';
+    const MEMBER_SLUG = 'dr-amy--member-example-com';
+    const PATIENT_CHAT = TEAM_A + ':chats:' + PATIENT_SLUG;
+    // The membership as the request sees it: its AccessLogic answers the level.
+    const membershipWith = (levelOk, over = {}) => ({ ...MEMBERSHIP_ACCESS, canUpdateEventsOnStream: async (s) => levelOk && s.startsWith(TEAM_A), ...over });
+    const RELATIONSHIP = {
+      id: 'acc-rel',
+      type: 'shared',
+      clientData: { cmc: { role: 'counterparty', appCode: 'practice', scopeStreamId: TEAM_A, features: { chat: true, systemMessaging: true }, counterparty: { ...PATIENT_ID, apiEndpoint: 'https://patient.example.com/', remoteChatStreamId: TEAM_A + ':chats:practice--group-example-com' } } },
+      peerEndpoints: { counterparty: 'https://grant-tok@patient.example.com/' },
+    };
+    const OTHER_MEMBERSHIP = { id: 'acc-other-m', clientData: { cmc: { role: 'member', scopeStreamId: TEAM_A, counterparty: { username: 'dr-bob', host: 'member.example.com' } } } };
+    function chatBudget (allowed = Infinity) {
+      const taken = [];
+      return {
+        taken,
+        async reserve (kind, id) { taken.push([kind, id]); return taken.length <= allowed ? { ok: true } : { ok: false, retryAfterSeconds: 7 }; },
+      };
+    }
+    function errorsWith429 () {
+      const e = fakeErrors();
+      e.factory.tooManyAttempts = (retryAfterSeconds, options) => { const err = new Error(options.message); err.details = options.data; err.kind = 'tooManyAttempts'; err.retryAfterSeconds = retryAfterSeconds; return err; };
+      return e;
+    }
+    const gateMall = { accesses: { async get () { return [MEMBERSHIP_ACCESS, OTHER_MEMBERSHIP, RELATIONSHIP]; } } };
+
+    it('[MBCH1] the gate passes a member\'s chat on a patient chat stream under its team and takes one chat token', async () => {
+      const { factory } = errorsWith429();
+      const registry = chatBudget();
+      const gate = hooks.createCounterpartyFeatureGateHook({ errors: factory, registry, mall: gateMall });
+      const err = await run(gate, { user: { id: 'group' }, newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hello' } }, access: membershipWith(true) }, {}, {});
+      assert.equal(err, undefined, String(err?.message));
+      assert.deepEqual(registry.taken, [['chat', 'acc-membership']]);
+    });
+
+    it('[MBCH2] still refused: the member\'s own slug, another membership, two streams, an alert, an ack, a chat update, a create-only membership', async () => {
+      const { factory } = errorsWith429();
+      const registry = chatBudget();
+      const gate = hooks.createCounterpartyFeatureGateHook({ errors: factory, registry, mall: gateMall });
+      const cases = [
+        [{ type: C.ET_CHAT, streamIds: [TEAM_A + ':chats:' + MEMBER_SLUG] }, membershipWith(true), 'own-chat-stream'],
+        [{ type: C.ET_CHAT, streamIds: [TEAM_A + ':chats:dr-bob--member-example-com'] }, membershipWith(true), 'chat-to-a-membership'],
+        [{ type: C.ET_CHAT, streamIds: [PATIENT_CHAT, TEAM_A] }, membershipWith(true), 'one-chat-stream-only'],
+        [{ type: C.ET_CHAT, streamIds: [PATIENT_CHAT] }, membershipWith(false), 'contribute-required'],
+        [{ type: C.ET_CHAT, streamIds: [PATIENT_CHAT] }, { ...MEMBERSHIP_ACCESS }, 'contribute-required'],
+        [{ type: C.ET_SYSTEM_ALERT, streamIds: [PATIENT_CHAT] }, membershipWith(true), undefined],
+        [{ type: C.ET_SYSTEM_ACK, streamIds: [PATIENT_CHAT] }, membershipWith(true), undefined],
+      ];
+      for (const [newEvent, access, reason] of cases) {
+        const err = await run(gate, { user: { id: 'group' }, newEvent: { ...newEvent, content: { content: 'x' } }, access }, {}, {});
+        assert.equal(err?.kind, 'forbidden', JSON.stringify(newEvent));
+        assert.equal(err?.details?.id, CmcErrorIds.MEMBER_CHANNEL_NOT_SUPPORTED, JSON.stringify(newEvent));
+        assert.equal(err?.details?.reason, reason, JSON.stringify(newEvent));
+      }
+      // An update of a chat (the merged event, the stored one loaded): refused.
+      const upd = await run(gate, { user: { id: 'group' }, oldEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT] }, newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'edited' } }, access: membershipWith(true) }, {}, {});
+      assert.equal(upd?.details?.id, CmcErrorIds.MEMBER_CHANNEL_NOT_SUPPORTED);
+      assert.deepEqual(registry.taken, [], 'no token taken for a refused write');
+    });
+
+    it('[MBCH3] stamp: sentBy set from the membership; the client\'s from and sentBy removed', async () => {
+      const { factory } = fakeErrors();
+      const early = hooks.createChatServerOwnedFieldsHook();
+      const stamp = hooks.createCounterpartyFromStampingHook({ errors: factory });
+      const ctx = { newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hi', from: { ...PATIENT_ID }, sentBy: { username: 'someone-else', host: 'x' } } }, access: MEMBERSHIP_ACCESS };
+      assert.equal(await run(early, ctx, {}, {}), undefined);
+      assert.deepEqual(ctx.newEvent.content, { content: 'hi' }, 'nothing of the client\'s left before the content validation');
+      assert.equal(await run(stamp, ctx, {}, {}), undefined);
+      assert.deepEqual(ctx.newEvent.content, { content: 'hi', sentBy: MEMBER_ID });
+    });
+
+    it('[MBCH4] sentBy dropped for app and personal writers on create; kept from storage on update', async () => {
+      const { factory } = fakeErrors();
+      const early = hooks.createChatServerOwnedFieldsHook();
+      const stamp = hooks.createCounterpartyFromStampingHook({ errors: factory });
+      for (const access of [{ id: 'app', type: 'app' }, { id: 'p', type: 'personal', isPersonal: () => true }, undefined]) {
+        const ctx = { newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hi', sentBy: MEMBER_ID } }, access };
+        await run(early, ctx, {}, {});
+        assert.equal(ctx.newEvent.content.sentBy, undefined, JSON.stringify(access));
+        ctx.newEvent.content.sentBy = MEMBER_ID;
+        await run(stamp, ctx, {}, {});
+        assert.equal(ctx.newEvent.content.sentBy, undefined, 'the stamping hook drops it too: ' + JSON.stringify(access));
+      }
+      const { preserveServerOwnedContent } = require('../src/acceptServerOwnedFieldsHook.ts');
+      const stored = { type: C.ET_CHAT, content: { content: 'hi', sentBy: MEMBER_ID } };
+      assert.deepEqual(preserveServerOwnedContent(stored, { type: C.ET_CHAT, content: { content: 'edited', sentBy: { username: 'x', host: 'y' } } }), { content: 'edited', sentBy: MEMBER_ID });
+      assert.deepEqual(preserveServerOwnedContent({ type: C.ET_CHAT, content: { content: 'hi' } }, { type: C.ET_CHAT, content: { content: 'edited', sentBy: MEMBER_ID } }), { content: 'edited' });
+    });
+
+    it('[MBCH5] dispatch takes a member\'s chat as outbound: handleChat delivers { from: group, sentBy, content } through the group\'s relationship', async () => {
+      const mall = {
+        accesses: { async get () { return [MEMBERSHIP_ACCESS, RELATIONSHIP]; } },
+        events: { async updateWithMerge (...a) { return fakeUpdateWithMerge(this, ...a); }, async getOne () { return { id: 'ch1', type: C.ET_CHAT, content: { content: 'how are you?' } }; }, async update () {} },
+      };
+      const { fetch, calls } = fakeFetch({ status: 201, body: { event: { id: 'remote-1' } } });
+      const r = await dispatch({
+        userId: 'group',
+        event: { id: 'ch1', type: C.ET_CHAT, streamIds: [PATIENT_CHAT], createdBy: 'acc-membership', content: { content: 'how are you?', sentBy: MEMBER_ID } },
+        deps: { mall, fetch, selfIdentityFor: () => GROUP_ID, enqueueRetries: false },
+      });
+      assert.equal(r.status, 'completed', JSON.stringify(r));
+      assert.equal(calls.length, 1);
+      const sent = JSON.parse(calls[0].init.body);
+      assert.deepEqual(sent.streamIds, [TEAM_A + ':chats:practice--group-example-com']);
+      assert.deepEqual(sent.content, { from: GROUP_ID, content: 'how are you?', sentBy: MEMBER_ID });
+      // An owner's chat carries no sentBy (nor a malformed one).
+      const { fetch: fetch2, calls: calls2 } = fakeFetch({ status: 201, body: {} });
+      await handleChat({
+        userId: 'group',
+        triggerEvent: { id: 'ch2', type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'x', sentBy: { username: 'a b', host: 'h' } } },
+        selfIdentity: GROUP_ID,
+        deps: { mall, fetch: fetch2 },
+      });
+      assert.equal(JSON.parse(calls2[0].init.body).content.sentBy, undefined);
+    });
+
+    it('[MBCH6] patient core: a counterparty keeps a valid sentBy and has from stamped; a malformed one is dropped before the content validation', async () => {
+      const { factory } = fakeErrors();
+      const early = hooks.createChatServerOwnedFieldsHook();
+      const stamp = hooks.createCounterpartyFromStampingHook({ errors: factory });
+      const GRANT = { id: 'acc-grant', clientData: { cmc: { role: 'counterparty', counterparty: { ...GROUP_ID } } } };
+      const ok = { newEvent: { type: C.ET_CHAT, streamIds: [':_cmc:apps:practice:team-a:chats:practice--group-example-com'], content: { content: 'hi', from: { username: 'forged', host: 'x' }, sentBy: MEMBER_ID } }, access: GRANT };
+      await run(early, ok, {}, {});
+      await run(stamp, ok, {}, {});
+      assert.deepEqual(ok.newEvent.content, { content: 'hi', from: GROUP_ID, sentBy: MEMBER_ID });
+      for (const bad of [{ username: 'dr amy', host: 'h' }, { username: 'a' }, { username: 'a', host: 'h', extra: 1 }, 'dr-amy', { username: 'a‮', host: 'h' }, { username: '', host: 'h' }]) {
+        const ctx = { newEvent: { type: C.ET_CHAT, streamIds: ok.newEvent.streamIds, content: { content: 'hi', sentBy: bad } }, access: GRANT };
+        await run(early, ctx, {}, {});
+        assert.equal('sentBy' in ctx.newEvent.content, false, JSON.stringify(bad));
+        assert.equal(V.validate(C.ET_CHAT, ctx.newEvent.content).valid, true);
+      }
+    });
+
+    it('[MBCH7] a member cannot delete or trash a chat message; the owner\'s token is unchanged', async () => {
+      const { factory } = fakeErrors();
+      const guard = hooks.createEventDeleteGuardHook({ errors: factory });
+      const err = await run(guard, { oldEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT] }, access: MEMBERSHIP_ACCESS }, {}, {});
+      assert.equal(err?.details?.id, CmcErrorIds.PROTECTED_EVENT_WRITE);
+      assert.equal(await run(guard, { oldEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT] }, access: { id: 'app', type: 'app' } }, {}, {}), undefined);
+      assert.equal(await run(guard, { oldEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT] }, access: { isPersonal: () => true } }, {}, {}), undefined);
+    });
+
+    it('[MBCH8] past the membership\'s chat budget: 429 cmc-member-chat-rate-limited with Retry-After', async () => {
+      const { factory } = errorsWith429();
+      const { MemberMintRegistry, memberMintLimitsFromConfig } = require('../src/memberMintRegistry.ts');
+      const limits = memberMintLimitsFromConfig({ get: (k) => ({ 'cmc:memberAccess:chatBurst': 2, 'cmc:memberAccess:chatRatePerMinute': 1 })[k] });
+      assert.deepEqual(limits.chat, { burst: 2, perMinute: 1 });
+      const defaults = memberMintLimitsFromConfig({ get: () => undefined });
+      assert.deepEqual(defaults.chat, { burst: 120, perMinute: 60 });
+      const registry = new MemberMintRegistry({ limits, maxInFlightPerMembership: 1 });
+      const gate = hooks.createCounterpartyFeatureGateHook({ errors: factory, registry, mall: gateMall });
+      const ctx = () => ({ user: { id: 'group' }, newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'x' } }, access: membershipWith(true) });
+      assert.equal(await run(gate, ctx(), {}, {}), undefined);
+      assert.equal(await run(gate, ctx(), {}, {}), undefined);
+      const err = await run(gate, ctx(), {}, {});
+      assert.equal(err?.kind, 'tooManyAttempts');
+      assert.equal(err?.details?.id, CmcErrorIds.MEMBER_CHAT_RATE_LIMITED);
+      assert.ok(err.retryAfterSeconds >= 1);
     });
   });
 

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### CMC member chat reply: where it is decided
+
+- `createCounterpartyFeatureGateHook({ errors, registry, mall })`: a membership's chat create is admitted on a
+  patient chat stream (`memberChatRefusal`: one stream, `parseChatStreamId`, not its own slug, not a membership's,
+  `canUpdateEventsOnStream`), then takes a token of the new `chat` budget of `memberMintRegistry` (keys
+  `cmc-member-chat/<membership>`, limits from `cmc:memberAccess:chatBurst` / `chatRatePerMinute`). New
+  `createChatServerOwnedFieldsHook`, wired before `validateEventContentAndCoerce` on `events.create`, so a
+  malformed `sentBy` is dropped before the published chat schema could refuse it. The from-stamping hook stamps
+  `sentBy` for a member; `CHAT_SERVER_OWNED_FIELDS` joins `preserveServerOwnedContent`; `isPeerDeliveredEvent`
+  takes the event type (a member's chat is a local trigger); `handleChat` forwards a stamp-shaped `sentBy` through
+  `deliverChatToPeer`. The delete guard refuses a membership on a chat event.
+
 ### CMC relationship record: where it is written
 
 - New module `cmc/src/relationshipRecord.ts`: `recordIdOf` (a derived event id, `cmcrl_` + 32 hex of the SHA-256 of

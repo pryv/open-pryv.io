@@ -291,7 +291,9 @@ const MEMBER_ATTRIBUTION_NAME_ONLY = 'name-only';
 // Config keys (`cmc:memberAccess:*`) with the values used when unset.
 // The budgets (memberMintRegistry.ts) are per membership, for the whole core:
 // `ratePerMinute` / `mintBurst` count new member accesses, `askRatePerMinute`
-// / `askBurst` count requests of any kind (a re-ask of a live access too).
+// / `askBurst` count requests of any kind (a re-ask of a live access too),
+// `chatRatePerMinute` / `chatBurst` count the chat replies a membership
+// writes on patient chat streams.
 const MEMBER_ACCESS_CONFIG_DEFAULTS = {
   defaultTtl: 86400,
   minTtl: 60,
@@ -300,6 +302,8 @@ const MEMBER_ACCESS_CONFIG_DEFAULTS = {
   mintBurst: 5000,
   askRatePerMinute: 3000,
   askBurst: 10000,
+  chatRatePerMinute: 60,
+  chatBurst: 120,
   maxInFlightPerMembership: 1,
   allowNameOnly: true,
   sweepIntervalMs: 60000,
@@ -324,6 +328,11 @@ const ET_INVALIDATE_LINK = 'consent/invalidate-link-cmc';
 // kept up to date by the server (live / ended). A client create is refused for
 // every token; an update or a delete by an app or shared access too.
 const ET_RELATIONSHIP = 'consent/relationship-cmc';
+// Content fields of a `message/chat-cmc` only the server writes: `sentBy`, the
+// member who wrote a chat the group's core relays as the group (stamped from
+// the membership access on the group's core, checked on the receiving core).
+// A client value is dropped on create; the stored one is kept on update.
+const CHAT_SERVER_OWNED_FIELDS: readonly string[] = ['sentBy'];
 
 const EVENT_TYPES_LIFECYCLE = [ET_REQUEST, ET_ACCEPT, ET_REFUSE, ET_REVOKE, ET_BACK_CHANNEL];
 // Group-account triggers: the mint (client-written on the group's scope
@@ -445,6 +454,7 @@ export {
   ET_BACK_CHANNEL,
   ET_INVALIDATE_LINK,
   ET_RELATIONSHIP,
+  CHAT_SERVER_OWNED_FIELDS,
   EVENT_TYPES_RECORD,
   EVENT_TYPES_LIFECYCLE,
   EVENT_TYPES_INBOX,

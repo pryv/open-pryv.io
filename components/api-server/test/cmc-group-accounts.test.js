@@ -129,11 +129,11 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
    * access as the group sees it (back-channel stamped) and the member's
    * token on it.
    */
-  async function joinGroup (team, { accepterToken = group.token, granted } = {}) {
+  async function joinGroup (team, { accepterToken = group.token, granted, who = member } = {}) {
     const teamStream = APP_ROOT + ':' + team;
-    await ensureStream(member.streamsPath, member.token, { id: APP_ROOT, parentId: ':_cmc:apps', name: APP });
-    await ensureStream(member.streamsPath, member.token, { id: teamStream, parentId: APP_ROOT, name: team });
-    const reqRes = await coreRequest.post(member.eventsPath).set('Authorization', member.token).send({
+    await ensureStream(who.streamsPath, who.token, { id: APP_ROOT, parentId: ':_cmc:apps', name: APP });
+    await ensureStream(who.streamsPath, who.token, { id: teamStream, parentId: APP_ROOT, name: team });
+    const reqRes = await coreRequest.post(who.eventsPath).set('Authorization', who.token).send({
       streamIds: [teamStream],
       type: 'consent/request-cmc',
       content: {
@@ -147,7 +147,7 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
           permissions: [{ streamId: teamStream, level: 'contribute' }],
           features: { chat: false, systemMessaging: true },
         },
-        requesterMeta: { username: member.username, appId: APP, displayName: 'Member of ' + team },
+        requesterMeta: { username: who.username, appId: APP, displayName: 'Member of ' + team },
       },
     });
     assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
@@ -162,7 +162,7 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
     // The mirror of THIS request (several joins land in the same inbox).
     const requestEventId = reqRes.body.event.id;
     const mirror = await pollUntil('membership accept in the member inbox', async () => {
-      const r = await coreRequest.get(member.eventsPath).set('Authorization', member.token)
+      const r = await coreRequest.get(who.eventsPath).set('Authorization', who.token)
         .query({ streams: [':_cmc:inbox'], types: ['consent/accept-cmc'], limit: 100 });
       return (r.body?.events || []).find((e) => e.content?.inviteEventId === requestEventId && e.content?.from?.username === group.username &&
         e.content?.membership === true && typeof e.content?.grantedAccess?.apiEndpoint === 'string' && e.content.grantedAccess.apiEndpoint.includes('@'));
@@ -181,7 +181,7 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
    * through the membership) and accepted by the patient. Returns the group's
    * relationship access (its grant endpoint stamped) and the patient's grant.
    */
-  async function invitePatient (teamStream, inviterToken, { accessType = 'app', permissions, sub } = {}) {
+  async function invitePatient (teamStream, inviterToken, { accessType = 'app', permissions, sub, chat = false } = {}) {
     const inviteStream = sub != null ? teamStream + ':' + sub : teamStream;
     if (sub != null) await ensureStream(group.streamsPath, inviterToken, { id: inviteStream, parentId: teamStream, name: sub });
     const reqRes = await coreRequest.post(group.eventsPath).set('Authorization', inviterToken).send({
@@ -196,7 +196,7 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
           consent: { en: 'I consent.' },
           accessType,
           permissions: permissions ?? [{ streamId: 'vitals', level: 'contribute' }, { streamId: 'notes', level: 'read' }],
-          features: { chat: false },
+          features: { chat },
         },
         requesterMeta: { username: group.username, appId: APP },
       },
@@ -939,6 +939,68 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(ended.content.endedBy, 'counterparty');
       assert.ok(ended.content.endedAt >= ended.content.acceptedAt);
       assert.strictEqual(ended.modifiedBy, 'system');
+    });
+  });
+
+  describe('[CMCGA-CHAT] a member replies on a patient chat', function () {
+    it('[MBCH9] the reply lands on the patient from the group with sentBy the member; the patient\'s answer is read by a second member; another team is refused', async function () {
+      const m = await joinGroup('team-chat');
+      const member2 = await makeActor('bea-' + cuid().slice(-8));
+      const m2 = await joinGroup('team-chat', { who: member2 });
+      const p = await invitePatient(m.teamStream, m.membershipToken, { chat: true });
+      const patientSlug = C.slug.counterpartySlug({ username: patient.username, host: TEST_HOST });
+      const groupSlug = C.slug.counterpartySlug({ username: group.username, host: TEST_HOST });
+      const groupChat = p.inviteStream + ':chats:' + patientSlug;
+      const patientChat = p.inviteStream + ':chats:' + groupSlug;
+      const reply = await coreRequest.post(group.eventsPath).set('Authorization', m.membershipToken).send({
+        streamIds: [groupChat],
+        type: 'message/chat-cmc',
+        content: { content: 'Your results are in.', from: { username: patient.username, host: TEST_HOST }, sentBy: { username: 'someone-else', host: TEST_HOST } },
+      });
+      assert.strictEqual(reply.status, 201, JSON.stringify(reply.body));
+      assert.deepStrictEqual(reply.body.event.content.sentBy, { username: member.username, host: TEST_HOST });
+      assert.strictEqual(reply.body.event.content.from, undefined, 'no from on the member\'s write');
+      // On the patient's account: from the group, sent by the member.
+      const arrived = await pollUntil('the reply on the patient chat stream', async () => {
+        const r = await coreRequest.get(patient.eventsPath).set('Authorization', patient.token)
+          .query({ streams: [patientChat], types: ['message/chat-cmc'], limit: 20 });
+        return (r.body.events || []).find((e) => e.content?.content === 'Your results are in.');
+      });
+      assert.deepStrictEqual(arrived.content.from, { username: group.username, host: TEST_HOST });
+      assert.deepStrictEqual(arrived.content.sentBy, { username: member.username, host: TEST_HOST });
+      assert.strictEqual(arrived.createdBy.split(' ')[0], p.grant.id, 'written through the group\'s grant');
+      const trigger = await pollUntil('the reply trigger completed', async () => {
+        const r = await coreRequest.get(group.eventsPath + '/' + reply.body.event.id).set('Authorization', m.membershipToken);
+        return r.body.event?.content?.status === 'completed' ? r.body.event : null;
+      });
+      assert.strictEqual(trigger.createdBy.split(' ')[0], m.membershipAccess.id);
+      // The patient answers: a second member of the team reads it.
+      const answer = await coreRequest.post(patient.eventsPath).set('Authorization', patient.token).send({
+        streamIds: [patientChat], type: 'message/chat-cmc', content: { content: 'Thank you!' },
+      });
+      assert.strictEqual(answer.status, 201, JSON.stringify(answer.body));
+      const seen = await pollUntil('the answer read by the second member', async () => {
+        const r = await coreRequest.get(group.eventsPath).set('Authorization', m2.membershipToken)
+          .query({ streams: [groupChat], types: ['message/chat-cmc'], limit: 20 });
+        return (r.body.events || []).find((e) => e.content?.content === 'Thank you!');
+      });
+      assert.deepStrictEqual(seen.content.from, { username: patient.username, host: TEST_HOST });
+      // The member cannot edit nor delete its reply.
+      const edit = await coreRequest.put(group.eventsPath + '/' + reply.body.event.id).set('Authorization', m.membershipToken)
+        .send({ content: { content: 'edited' } });
+      assert.strictEqual(edit.status, 403, JSON.stringify(edit.body));
+      assert.strictEqual(edit.body.error?.data?.id, C.CmcErrorIds.MEMBER_CHANNEL_NOT_SUPPORTED);
+      const del = await coreRequest.delete(group.eventsPath + '/' + reply.body.event.id).set('Authorization', m.membershipToken);
+      assert.strictEqual(del.status, 403, JSON.stringify(del.body));
+      assert.strictEqual(del.body.error?.data?.id, 'cmc-protected-event-write');
+      // A member of another team: refused by the stream permission (plain forbidden).
+      const other = await joinGroup('team-chat-other');
+      const refused = await coreRequest.post(group.eventsPath).set('Authorization', other.membershipToken).send({
+        streamIds: [groupChat], type: 'message/chat-cmc', content: { content: 'not mine' },
+      });
+      assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
+      assert.strictEqual(refused.body.error?.id, 'forbidden');
+      assert.strictEqual(refused.body.error?.data?.id, undefined);
     });
   });
 

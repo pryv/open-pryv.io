@@ -318,7 +318,7 @@ async function dispatch (params: {
   // work — it enforces the revocation locally — so it is routed on the inbox
   // stream as well, see below.
   if (OUTBOUND_LOOPABLE_TYPES.has(event.type)) {
-    const peerDelivered = await isPeerDeliveredEvent(userId, event.createdBy, deps);
+    const peerDelivered = await isPeerDeliveredEvent(userId, event.createdBy, deps, event.type);
     // A revoke sitting on `:_cmc:inbox` is peer-delivered by construction:
     // `inboxWriteHook` refuses any write there that does not come from a
     // counterparty-marked access. The test is that stream exactly, not
@@ -763,7 +763,8 @@ const OUTBOUND_LOOPABLE_TYPES = new Set<string>([
 async function isPeerDeliveredEvent (
   userId: string,
   createdBy: string | undefined,
-  deps: DispatchDeps
+  deps: DispatchDeps,
+  eventType?: string
 ): Promise<boolean> {
   if (typeof createdBy !== 'string' || createdBy.length === 0) return false;
   const mallAccesses = deps.mall.accesses;
@@ -786,8 +787,12 @@ async function isPeerDeliveredEvent (
       acc = Array.isArray(list) ? list.find((a) => a?.id === createdByAccessId) : null;
     }
     // A membership access is a peer for protocol deliveries: what it writes
-    // on the group account came from the member's plugin.
-    return C.RELATIONSHIP_ROLES.includes(acc?.clientData?.cmc?.role);
+    // on the group account came from the member's plugin. Except a chat: a
+    // member's reply on a patient chat stream is a local trigger, relayed to
+    // the patient as the group.
+    const role = acc?.clientData?.cmc?.role;
+    if (role === C.ROLE_MEMBER && eventType === C.ET_CHAT) return false;
+    return C.RELATIONSHIP_ROLES.includes(role);
   } catch (_e) {
     return false;
   }

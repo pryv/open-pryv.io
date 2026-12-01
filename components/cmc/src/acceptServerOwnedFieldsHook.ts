@@ -119,7 +119,9 @@ function preserveServerOwnedContent (storedEvent: EventLike | null | undefined, 
     ? [...C.CMC_SERVER_OWNED_FIELDS, ...C.ACCEPT_SERVER_OWNED_FIELDS, ...C.ACCEPT_UPDATE_PRESERVED_FIELDS]
     : event.type === C.ET_MEMBER_ACCESS
       ? [...C.CMC_SERVER_OWNED_FIELDS, ...C.MEMBER_ACCESS_SERVER_OWNED_FIELDS]
-      : C.CMC_SERVER_OWNED_FIELDS;
+      : event.type === C.ET_CHAT
+        ? [...C.CMC_SERVER_OWNED_FIELDS, ...C.CHAT_SERVER_OWNED_FIELDS]
+        : C.CMC_SERVER_OWNED_FIELDS;
   // Copy: the merged event may share the content object with the update.
   const content: Record<string, unknown> = { ...event.content };
   for (const field of fields) {

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Group accounts: a member can reply on a patient's chat
+
+- A member can reply on a patient's chat stream of its teams. The message is sent as the group and carries
+  `sentBy`, the member, set by the platform and forwarded to the patient. Members cannot update or delete chat
+  messages (changed: deleting was possible). New refusal `cmc-member-chat-rate-limited` (HTTP 429) and settings
+  `cmc.memberAccess.chatRatePerMinute` / `chatBurst`.
+- The write: `message/chat-cmc` through the membership on `<invite scope>:chats:<patient slug>`, one stream, with
+  `contribute` or `manage` there (a `create-only` membership is refused). The group's core removes a client
+  `content.from` and `content.sentBy` and stamps `sentBy: { username, host }` from the membership; the patient's
+  core keeps a delivered `sentBy` only when it is exactly two plain strings, else drops it (never refuses it). A
+  `sentBy` sent by any other writer is dropped on create, and an update keeps the stored value. Still refused with
+  `cmc-member-channel-not-supported` (403, `error.data.reason`): a chat on the member's own slug or another
+  membership's, alerts and acks, and any chat update by a membership. A membership's delete or trash of a chat
+  message: 403 `cmc-protected-event-write`. Budget per membership for the whole core: `chatBurst` (120) from idle,
+  then `chatRatePerMinute` (60), answered `429` `too-many-attempts` with `Retry-After` and
+  `error.data.retryAfterSeconds`. A patient core older than this release stores `sentBy` as sent.
+
 ### Cross-account messaging: a record of each accepted relationship (`consent/relationship-cmc`)
 
 - The requester's core now keeps one `consent/relationship-cmc` event per accepted relationship on the invite's
