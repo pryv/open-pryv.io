@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### OAuth review list: filters counted after the region rule
+
+- `methods/systemAdminOauth.ts` `system.oauthClients.list`: the loop no longer stops at `limit`; it reads every
+  row once, applies the region rule (`coversRegions` over the caller's grants holding `oauthClients:read`) first,
+  then the filters (`origin`, `status`, `pending`, `owner`, `region`, then `queue` / `level`, which need the row's
+  review), counts the kept rows in `total` and answers the page `skip` / `limit` of them. The review of a row is
+  resolved only when a filter needs it or the row is answered. Tests `[ADMO4]` (filters, paging, a `region:eu`
+  reviewer gets the same answers as for rows that do not exist), `[ADMO5]` (a metadata-document client listed,
+  read, suspended and resumed by its `url~` key; its URL and malformed keys `404`).
+- `methods/oauthApps.ts`: `recordAgreement` takes the actor tag of `oauth2/src/developer/apps.ts` (`actorTag`) for
+  a delegate. Test `[OAPT3]`; `[OAPP6]` asserts `by: 'owner'`.
+
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 
 - `MallUserStreams.create` reads the parent (`get({ id: parentId, childrenDepth: 1, includeTrashed: true })`) and

@@ -84,6 +84,7 @@ describe('[OAPT] developer API with a group account and its team', function () {
     if (restoreConfig != null) restoreConfig();
     const platformDB = require('storages').platformDB;
     for (const id of created) { try { await storage.deleteClient(platformDB, id); } catch (_e) { /* best-effort */ } }
+    if (group != null) { try { await platformDB.deletePlatformKv('dev-publisher/' + group.fixture.attrs.id); } catch (_e) { /* best-effort */ } }
     if (fixtures != null) { try { await fixtures.clean(); } catch (_e) { /* best-effort */ } }
   });
 
@@ -95,7 +96,14 @@ describe('[OAPT] developer API with a group account and its team', function () {
     return { username, token, fixture: u, base: '/' + username };
   }
 
+  // The delegate's token, obtained once (the delegation is attached once).
+  let delegatePat = null;
   async function delegateToken () {
+    delegatePat ??= await attachDelegate();
+    return delegatePat;
+  }
+
+  async function attachDelegate () {
     const reqRes = await coreRequest.post(group.base + '/delegations/attach-request').set('Authorization', group.token).send({ delegateUsername: admin.username });
     assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
     const accRes = await coreRequest.post(admin.base + '/delegations/controlled/' + group.username + '/accept').set('Authorization', admin.token).send({});
@@ -262,5 +270,23 @@ describe('[OAPT] developer API with a group account and its team', function () {
     // Genuine notices: both fields `system`. The record stays the client row (and the account's trail).
     assert.deepStrictEqual((await list()).filter((e) => e.createdBy === 'system' && e.modifiedBy === 'system'), []);
     assert.strictEqual((await coreRequest.get(group.base + '/oauth-apps/' + cid).set('Authorization', group.token)).body.app.pending?.digest, pending.digest);
+  });
+
+  it('[OAPT3] the delegate accepts the developer terms: the agreement event names it as the publisher row does (delegate and relationship id), never by username', async () => {
+    const pat = await delegateToken();
+    const terms = { url: 'https://terms.teams.test/v7', version: 'v7-' + cuid().slice(-6) };
+    await require('test-helpers').withInjectedConfig({ oauth: { developerTerms: terms } }, async () => {
+      const res = await coreRequest.post(group.base + '/oauth-publisher/request').set('Authorization', pat).send({ termsVersion: terms.version });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const events = await coreRequest.get(group.base + '/events').set('Authorization', group.token).query({ streams: [APP_ROOT], types: ['oauth-publisher/agreement'], limit: 100 });
+      assert.strictEqual(events.status, 200, JSON.stringify(events.body));
+      const agreement = events.body.events.find((e) => e.content.version === terms.version);
+      assert.ok(agreement != null, JSON.stringify(events.body.events));
+      const row = await require('oauth2/src/clientValidation.ts').readPublisher(require('storages').platformDB, group.fixture.attrs.id);
+      const request = row.statusLog.filter((e) => e.reason === 'request').at(-1);
+      assert.match(request.by, /^delegate:./);
+      assert.strictEqual(agreement.content.by, request.by);
+      assert.ok(!JSON.stringify(agreement.content).includes(admin.username), 'no username in the record');
+    });
   });
 });

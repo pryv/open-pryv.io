@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### OAuth review over HTTP: client list filters and total, metadata-document clients by their key
+
+- **`GET /system/admin/oauth/clients`** takes three more filters: `level` (`nonValidated`, `publisherValidated`,
+  `appValidated`: the level the client has now), `region` (a region key: the clients whose `regions` list it; `-`:
+  the clients listing none) and `owner` (an account id: the developer clients it owns). They combine with `queue`,
+  `pending`, `origin`, `status`, `limit` and `skip`; a malformed value answers `400`. The answer gains `total`: the
+  number of clients every filter keeps, before `skip` / `limit`. Filters and `total` apply after the region rule:
+  a reviewer scoped to a region neither sees nor counts a client out of its reach.
+- **Metadata-document clients**: their line in the list now also carries `metadataUrl` (the client's id on the
+  wire); `clientId` stays the row key `url~<40 hex>`, the id every `/system/admin/oauth/clients/:clientId` route
+  takes (read, suspend, resume). Their URL is not an address there (`404`).
+- **Developer terms accepted by a delegate**: the `oauth-publisher/agreement` event written in the publisher
+  account names the delegate `delegate:<relationship id>`, as the platform rows do, instead of
+  `delegate:<username>`. Events written before keep their content.
+
 ### Mail and streams: subjects in plain text, bounded HTTP sends, no orphan streams
 
 - **Mail subjects** (`services.email.method: in-process`): a subject interpolating free text (an app name, a reason)

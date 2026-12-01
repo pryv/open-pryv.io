@@ -22,7 +22,8 @@ import type { PlatformDB } from '../../../../storages/interfaces/platformStorage
 import { getClient, listClientIds } from 'oauth2/src/clientRegistry.ts';
 import {
   resolveClientValidation, reviewStands, validationDigest, readPublisher, listPublishers, listUnreadablePublishers, decidePublisher,
-  PublisherDecisionError, PUBLISHER_STATUSES, PREFIX_PUBLISHER, publisherIdProblem, publisherRegionsProblem, reviewReasonProblem
+  PublisherDecisionError, PUBLISHER_STATUSES, PREFIX_PUBLISHER, publisherIdProblem, publisherRegionsProblem, reviewReasonProblem,
+  VALIDATION_LEVELS
 } from 'oauth2/src/clientValidation.ts';
 import type { PublisherRecord } from 'oauth2/src/clientValidation.ts';
 import {
@@ -44,7 +45,7 @@ import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
  * methods/helpers/adminAudit.ts. The acts themselves are the ones the CLI
  * runs (oauth2/src/clientReview.ts, `decidePublisher`).
  *
- *   system.oauthClients.list                the clients (queue: those waiting for a reviewer)
+ *   system.oauthClients.list                the clients (queue: those waiting for a reviewer; filters, a page, the total)
  *   system.oauthClients.get                 one client as `show` prints it, its level, digest and trail
  *   system.oauthClients.approve             validate it as reviewed (the digest shown) and approve held changes
  *   system.oauthClients.unvalidate          withdraw a developer's client app review
@@ -104,6 +105,10 @@ const LIST_LIMIT_MAX = 1000;
 const ORIGINS = ['operator', 'metadata-document', 'developer'];
 const STATUSES = ['active', 'suspended', 'review'];
 const BOOLEANS: readonly unknown[] = ['true', 'false', true, false];
+/** The `region` filter: a region key as a row lists it, or `-` for the rows listing none (every region). */
+const REGION_FILTER_RE = /^(-|[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+/** The `owner` filter: an account id, as a developer's client names its owner. */
+const OWNER_FILTER_RE = /^[A-Za-z0-9.~-]{1,64}$/;
 
 /**
  * The scopes of the caller's grants that give `permission` (empty: none). A
@@ -349,24 +354,34 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.oauthClients.list',
     auditAs('subject'),
     wrap(async (context: OauthContext, params, result: ResultBag) => {
-      const bad = unknownParams(params, ['queue', 'pending', 'origin', 'status', 'limit', 'skip']);
+      const bad = unknownParams(params, ['queue', 'pending', 'origin', 'status', 'level', 'region', 'owner', 'limit', 'skip']);
       if (bad != null) return bad;
       const page = pageOf(params);
       if (!page.ok) return page.error;
-      const { queue, origin, status } = params;
+      const { queue, origin, status, level, region, owner } = params;
       if (queue != null && !BOOLEANS.includes(queue)) return errors.invalidParametersFormat('`queue` must be true or false.', { queue });
       if (params.pending != null && !BOOLEANS.includes(params.pending)) {
         return errors.invalidParametersFormat('`pending` must be true or false.', { pending: params.pending });
       }
       if (origin != null && !ORIGINS.includes(origin as string)) return errors.invalidParametersFormat('`origin` must be one of: ' + ORIGINS.join(', ') + '.', { origin });
       if (status != null && !STATUSES.includes(status as string)) return errors.invalidParametersFormat('`status` must be one of: ' + STATUSES.join(', ') + '.', { status });
+      if (level != null && !(VALIDATION_LEVELS as readonly unknown[]).includes(level)) {
+        return errors.invalidParametersFormat('`level` must be one of: ' + VALIDATION_LEVELS.join(', ') + '.', { level });
+      }
+      if (region != null && !(typeof region === 'string' && REGION_FILTER_RE.test(region))) {
+        return errors.invalidParametersFormat('`region` must be a region key, or `-` for the clients listing no region.', { region });
+      }
+      if (owner != null && !(typeof owner === 'string' && OWNER_FILTER_RE.test(owner))) {
+        return errors.invalidParametersFormat('`owner` must be an account id.', { owner });
+      }
       const onlyQueue = queue === true || queue === 'true';
       const pendingFilter = params.pending == null ? null : params.pending === true || params.pending === 'true';
       const scopes = reviewScopes(context.adminSubject, 'oauthClients:read');
       const clients = [];
-      let toSkip = page.skip;
+      // Every row the filters keep, counted after the region rule only: a
+      // row out of the caller's reach is never counted, as it is never listed.
+      let total = 0;
       for (const id of await listClientIds(platform())) {
-        if (page.limit != null && clients.length >= page.limit) break;
         let c: OAuthClient | null;
         try {
           c = await getClient(platform(), id);
@@ -377,16 +392,24 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         if (origin != null && (c.origin ?? 'operator') !== origin) continue;
         if (status != null && (c.status ?? 'active') !== status) continue;
         if (pendingFilter != null && (c.pending != null) !== pendingFilter) continue;
-        const review = await reviewOf(c);
-        if (onlyQueue && !review.inQueue) continue;
-        if (toSkip > 0) {
-          toSkip--;
-          continue;
+        if (owner != null && c.owner?.userId !== owner) continue;
+        if (region != null) {
+          const listed = Array.isArray(c.regions) ? c.regions : [];
+          if (region === '-' ? listed.length > 0 : !listed.includes(region as string)) continue;
         }
+        // The review (its level, the queue) only when a filter needs it, else for the rows answered.
+        let review = onlyQueue || level != null ? await reviewOf(c) : null;
+        if (review != null && onlyQueue && !review.inQueue) continue;
+        if (review != null && level != null && review.validation.level !== level) continue;
+        total++;
+        if (total <= page.skip || (page.limit != null && clients.length >= page.limit)) continue;
+        review ??= await reviewOf(c);
         clients.push({
           clientId: c.clientId,
           kind: c.kind ?? 'app-account',
           origin: c.origin ?? 'operator',
+          // A metadata-document client: its id on the wire (the `clientId` here is its row key, the one the routes take).
+          ...(c.origin === 'metadata-document' && typeof c.metadataUrl === 'string' ? { metadataUrl: c.metadataUrl } : {}),
           ...(c.owner != null ? { owner: c.owner } : {}),
           name: displayName(c),
           status: c.status ?? 'active',
@@ -398,6 +421,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         });
       }
       result.clients = clients;
+      result.total = total;
     }));
 
   systemAPI.register('system.oauthClients.get',

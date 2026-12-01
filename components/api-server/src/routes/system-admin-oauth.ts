@@ -14,8 +14,11 @@ import { contentType, setMethodId } from 'middleware';
  * OAuth client and publisher review routes. Each route has its entry in
  * `systemRoutes/oauth.ts`; the /system gate authenticated the caller first.
  *
- *   GET  /system/admin/oauth/clients?queue=&pending=&origin=&status=   oauthClients:read
+ *   GET  /system/admin/oauth/clients?queue=&pending=&origin=&status=&level=&region=&owner=&limit=&skip=   oauthClients:read
  *   GET  /system/admin/oauth/clients/:clientId                   oauthClients:read
+ *
+ * `:clientId` is the row key: a metadata-document client's is `url~<digest>`
+ * (as the list answers it), never its URL.
  *   POST /system/admin/oauth/clients/:clientId/approve    { digest, reason? }   oauthClients:review
  *   POST /system/admin/oauth/clients/:clientId/unvalidate { reason }            oauthClients:review
  *   POST /system/admin/oauth/clients/:clientId/suspend    { reason }            oauthClients:review

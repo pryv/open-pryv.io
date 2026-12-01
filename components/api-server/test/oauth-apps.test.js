@@ -324,7 +324,7 @@ describe('[OAPP] developer API', function () {
       assert.deepEqual([ok.body.publisher.status, ok.body.publisher.displayName, ok.body.publisher.agreement.version], ['pending', 'Dev Co', 'v3']);
       const events = await coreRequest.get(who.base + '/events').set('Authorization', who.token).query({ streams: [APP_ROOT], types: ['oauth-publisher/agreement'] });
       assert.equal(events.status, 200, JSON.stringify(events.body));
-      assert.deepEqual(events.body.events.map((e) => [e.content.version, e.content.url]), [['v3', 'https://terms.developer.test/v3']]);
+      assert.deepEqual(events.body.events.map((e) => [e.content.version, e.content.url, e.content.by]), [['v3', 'https://terms.developer.test/v3', 'owner']]);
       const pubGet = await coreRequest.get(who.base + '/oauth-publisher').set('Authorization', who.token);
       assert.deepEqual([pubGet.status, pubGet.body.terms.version, pubGet.body.policy.whoMayRegister], [200, 'v3', 'validatedPublishers']);
     } finally {
