@@ -1934,6 +1934,80 @@ describe('[RG2C] Two-core integration tests', function () {
         else await platformDB.setPlatformKv(KEYS.setupState, setupBefore);
       }
     });
+
+    it('[2C83] separation of duties across cores: the owner refused everywhere; a reviewer of Core B acting for no account passes there; once a delegate of the owner, refused on the owner\'s core (Core A), 421 on its own core, suspend still open; detached, it reviews again', async () => {
+      const roles = require('business/src/admin/roles.ts');
+      const sessions = require('business/src/admin/sessions.ts');
+      const setup = require('business/src/admin/setupState.ts');
+      const { KEYS } = require('business/src/admin/store.ts');
+      const setupBefore = await platformDB.getPlatformKv(KEYS.setupState);
+      if ((await setup.readSetupState(platformDB))?.state === 'pending') await setup.recordLegacyReady(platformDB, { coreId: CORE_A_ID, now: Date.now() });
+      // A reviewer whose account is on Core B; its id read from an application it registers there.
+      const rname = 'trvd' + Date.now().toString(36);
+      const reg = await httpRequest(CORE_B_PORT, 'POST', '/users', {
+        appId: 'test-2core',
+        username: rname,
+        password: 'testpassw0rd',
+        email: rname + '@test.example.com',
+        insurancenumber: String(Math.floor(Math.random() * 900) + 100),
+        language: 'en',
+        hosting: CORE_B_HOSTING
+      });
+      assert.strictEqual(reg.status, 201, JSON.stringify(reg.body));
+      const rev = { username: rname, token: new URL(reg.body.apiEndpoint).username };
+      const own = await httpRequest(CORE_B_PORT, 'POST', '/' + rname + '/oauth-apps', REG, { Authorization: rev.token });
+      assert.strictEqual(own.status, 201, JSON.stringify(own.body));
+      const revApp = own.body.app.clientId;
+      const revId = (await oauthStorage.getClient(platformDB, revApp)).owner.userId;
+      const ownerId = (await oauthStorage.getClient(platformDB, clientId)).owner.userId;
+      try {
+        const now = Date.now();
+        for (const id of [revId, ownerId]) await roles.grantRole(platformDB, id, { role: 'app-reviewer', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+        const tokenOf = async (userId, homeCore) => 'AdminSession ' + (await sessions.createAdminSession(platformDB, { userId, homeCore, mfaAt: now, now: now + 1, ttlMs: 10 * 60 * 1000 })).token;
+        const asRev = await tokenOf(revId, CORE_B_ID);
+        const asOwner = await tokenOf(ownerId, CORE_A_ID);
+        const call = (port, auth, method, p, body) => httpRequest(port, method, '/system/admin/oauth/clients/' + clientId + p, body, { Authorization: auth });
+        const digestOn = async (port, auth) => (await call(port, auth, 'GET', '')).body.digest;
+
+        // The owner, on either core: refused, whatever the core holds.
+        for (const port of [CORE_A_PORT, CORE_B_PORT]) {
+          const r = await call(port, asOwner, 'POST', '/unvalidate', { reason: 'mine' });
+          assert.deepStrictEqual([r.status, r.body.error?.id, r.body.error?.data?.reason], [403, 'review-conflict-of-interest', 'own-account'], JSON.stringify(r.body));
+          const p = await httpRequest(port, 'PUT', '/system/admin/oauth/publishers/' + ownerId, { status: 'validated', reason: 'mine' }, { Authorization: asOwner });
+          assert.deepStrictEqual([p.status, p.body.error?.id], [403, 'review-conflict-of-interest'], JSON.stringify(p.body));
+        }
+        // The reviewer of Core B acts for no account: it reviews there (its home core) and on Core A (the owner's).
+        const u = await call(CORE_B_PORT, asRev, 'POST', '/unvalidate', { reason: 'policy page gone' });
+        assert.strictEqual(u.status, 200, JSON.stringify(u.body));
+        const a = await call(CORE_A_PORT, asRev, 'POST', '/approve', { digest: await digestOn(CORE_A_PORT, asRev) });
+        assert.strictEqual(a.status, 200, JSON.stringify(a.body));
+
+        // The owner (Core A) attaches the reviewer (Core B) as its delegate.
+        const ask = await httpRequest(CORE_A_PORT, 'POST', '/' + dev.username + '/delegations/attach-request', { delegateUsername: rname }, { Authorization: dev.token });
+        assert.strictEqual(ask.status, 201, JSON.stringify(ask.body));
+        const accepted = await httpRequest(CORE_B_PORT, 'POST', '/' + rname + '/delegations/controlled/' + dev.username + '/accept', {}, { Authorization: rev.token });
+        assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+        const onA = await call(CORE_A_PORT, asRev, 'POST', '/unvalidate', { reason: 'x' });
+        assert.deepStrictEqual([onA.status, onA.body.error?.id, onA.body.error?.data?.reason], [403, 'review-conflict-of-interest', 'delegate-of-owner'], JSON.stringify(onA.body));
+        const onB = await call(CORE_B_PORT, asRev, 'POST', '/unvalidate', { reason: 'x' });
+        assert.deepStrictEqual([onB.status, onB.body.error?.id, onB.body.error?.data?.check], [421, 'not-home-core', 'review-conflict'], JSON.stringify(onB.body));
+        const sus = await call(CORE_B_PORT, asRev, 'POST', '/suspend', { reason: 'leaked secret' });
+        assert.strictEqual(sus.status, 200, JSON.stringify(sus.body));
+        const res = await call(CORE_A_PORT, asRev, 'POST', '/resume', {});
+        assert.deepStrictEqual([res.status, res.body.error?.id], [403, 'review-conflict-of-interest'], JSON.stringify(res.body));
+
+        // Detached by the owner: the former delegate reviews again on the owner's core.
+        const det = await httpRequest(CORE_A_PORT, 'DELETE', '/' + dev.username + '/delegations/delegates/' + rname, null, { Authorization: dev.token });
+        assert.strictEqual(det.status, 200, JSON.stringify(det.body));
+        const back = await call(CORE_A_PORT, asRev, 'POST', '/resume', {});
+        assert.strictEqual(back.status, 200, JSON.stringify(back.body));
+      } finally {
+        for (const id of [revId, ownerId]) await platformDB.deletePlatformKv(KEYS.rolePrefix + id).catch(() => {});
+        try { await oauthStorage.deleteClient(platformDB, revApp); } catch (_) { /* best-effort */ }
+        if (setupBefore == null) await platformDB.deletePlatformKv(KEYS.setupState).catch(() => {});
+        else await platformDB.setPlatformKv(KEYS.setupState, setupBefore);
+      }
+    });
   });
 
   describe('Erasure ledger across cores', () => {

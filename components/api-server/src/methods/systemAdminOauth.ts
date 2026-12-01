@@ -36,6 +36,7 @@ import { audiencesOutsideBound } from 'oauth2/src/developer/config.ts';
 import { computeThumbprint, validatePublicJwk } from 'oauth2/src/jwks.ts';
 import { noticeDecision, localUsernameOf } from './helpers/oauthReviewNotice.ts';
 import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
+import { reviewConflictOf, conflictRefusal } from './helpers/reviewConflict.ts';
 
 /**
  * Methods of the OAuth client and publisher review (routes in
@@ -92,6 +93,14 @@ import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
  * A publisher decision counts for every client of the account on every
  * core: creating a publisher row needs scope `platform`; a reviewer scoped to
  * a region decides the rows assigned to its region.
+ *
+ * Separation of duties (helpers/reviewConflict.ts): an administrator session
+ * whose account owns the client or is the publisher, or is an active delegate
+ * of that account, is refused every act but `suspend` (403
+ * `review-conflict-of-interest`, `data.reason`); when this core cannot tell,
+ * 421 `not-home-core` (the owner's home core decides). `suspend` stays open to
+ * it: it only stops a client, and lifting it (`resume`) is refused to it. The
+ * admin key holds no account and is not concerned.
  */
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -415,9 +424,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   /**
    * A review act on a client: params checked, the row reached by region, the
-   * act done under the same check, recorded (and noticed to the owner).
+   * reviewer's separation from the owner checked (unless `separation` is
+   * false: `suspend`), the act done under the same region check, recorded
+   * (and noticed to the owner).
    */
-  function clientAct (act: string, known: string[], reasonRequired: boolean, run: ClientActRun) {
+  function clientAct (act: string, known: string[], reasonRequired: boolean, run: ClientActRun, separation = true) {
     return wrap(async (context: OauthContext, params, result: ResultBag) => {
       const bad = unknownParams(params, ['clientId', 'reason', ...known]);
       if (bad != null) return bad;
@@ -427,6 +438,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // Out of reach answers as missing, before any parameter is judged.
       const reached = await reachableClient(context, clientId, 'oauthClients:review');
       if (reached == null) return errors.unknownResource('oauth client', clientId);
+      if (separation) {
+        const refusal = conflictRefusal(await reviewConflictOf(context.adminSubject, reached.owner?.userId), 'this application', { clientId });
+        if (refusal != null) return refusal;
+      }
       const reason = reasonParam(params, reasonRequired);
       if (!reason.ok) return reason.error;
       if (params.digest != null && typeof params.digest !== 'string') {
@@ -465,7 +480,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   systemAPI.register('system.oauthClients.suspend',
     auditAs('subject'),
-    clientAct('suspend', [], true, (clientId, opts) => setClientStatus(platform(), clientId, { ...opts, status: 'suspended' })),
+    // Open to a reviewer of the owner's side: it only stops the client (lifting it is `resume`, refused to it).
+    clientAct('suspend', [], true, (clientId, opts) => setClientStatus(platform(), clientId, { ...opts, status: 'suspended' }), false),
     inActorTrail());
 
   systemAPI.register('system.oauthClients.resume',
@@ -646,6 +662,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // Out of reach answers as missing, before any parameter is judged.
       const allow = (row: PublisherRecord | null) => coversRegions(scopes, row?.regions ?? null, config);
       if (!allow(await readPublisher(platform(), userId))) return errors.unknownResource('publisher', userId);
+      const refusal = conflictRefusal(await reviewConflictOf(context.adminSubject, userId), 'the publisher row', { publisherUserId: userId });
+      if (refusal != null) return refusal;
       if (!PUBLISHER_STATUSES.includes(params.status as string)) {
         return errors.invalidParametersFormat('`status` must be one of: ' + PUBLISHER_STATUSES.join(', ') + '.', { status: params.status });
       }

@@ -2310,6 +2310,32 @@ so creating a publisher row (none stored yet) needs scope `platform`, and a
 reviewer scoped to a region decides only the rows a platform reviewer
 assigned to its region (for another account it gets 404).
 
+**Separation of duties.** An administrator does not decide about its own
+account's applications. An administrator session whose account owns the
+client (a developer's client) or is the publisher, or is an **active
+delegate** of that account (a delegate's token is a personal token of the
+account), is refused `approve`, `unvalidate`, `resume`, `submission/approve`,
+`submission/reject` and every publisher decision: `403
+review-conflict-of-interest`, `data: { clientId | publisherUserId, reason }`
+with `reason` `own-account`, `delegate-of-owner` or `delegation-unverified`
+(below); nothing is written and the refusal is recorded in the platform trail
+like other refused acts. `suspend` stays open to it: it only stops a client
+(for instance on a leaked key), and lifting the suspension (`resume`) is left
+to another reviewer. The admin key holds no account and is not concerned; a
+client without owner (an operator's) is never concerned. The check comes after
+the region rule (out of reach: 404). A relationship that is invited, stale or
+detached does not count. The delegation records live in the owner's account:
+the check is made on **the owner's home core** (its list of delegates, the
+record a delegate's token is issued from), or on **the administrator's home
+core** when that account acts for no account of another core. On any other
+core these acts answer `421 not-home-core` with `data.check: 'review-conflict'`
+(send the request to the owner's home core, as for `submission`). A delegate
+recorded by username only (a relationship made by an earlier release), when
+neither that name nor the administrator's account is on the core deciding,
+cannot be told apart from the administrator: refused as
+`delegation-unverified`. A lookup that fails is never read as "no
+relationship": the act is not done.
+
 **A client** is answered as `show` prints it: `{ client, validation, digest,
 reviewStands, inQueue }`, where `client` is the row with `"clientSecretHash":
 "(set)"` (never the hash), key sets by thumbprint, a capability URL's token
@@ -2384,7 +2410,8 @@ with the reviewed `fields` changed) and `pending` is cleared.
 clears `pending` (entry `reject` with the reason), nothing else: the live
 version keeps serving, and content already applied at submit stays (suspend
 the client to stop it); the answer says so with `applied: true` (the notice
-too). It needs no account data and is valid on any core.
+too). It needs no account data and is valid on any core (for an
+administrator session, once the separation of duties above is checked).
 
 **Notices to the developer.** A decision about a developer's client
 (`approve`, `submission/approve`, `submission/reject`, `unvalidate`,

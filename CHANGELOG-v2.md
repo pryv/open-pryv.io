@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### OAuth review: an administrator no longer reviews its own account's applications
+
+- The review acts of `/system/admin/oauth` (`approve`, `unvalidate`, `resume`, `submission/approve`,
+  `submission/reject`) and the publisher decisions (`PUT /system/admin/oauth/publishers/:userId`) are refused to an
+  administrator session whose account owns the client or is the publisher, or is an active delegate of that
+  account: `403 review-conflict-of-interest`, `data: { clientId | publisherUserId, reason }`, `reason` one of
+  `own-account`, `delegate-of-owner`, `delegation-unverified` (a delegate recorded by username only that this core
+  cannot tell apart from the administrator). Nothing is written; the refusal is recorded in the platform trail like
+  other refused acts. `suspend` stays open to such an administrator (it only stops the client); lifting it
+  (`resume`) is not. The admin key holds no account and is not concerned.
+- The delegation records live in the owner's account, so the check is made on the owner's home core, or on the
+  administrator's home core when that account acts for no account of another core. On any other core these acts
+  answer `421 not-home-core` with `data.check: 'review-conflict'`: send the request to the owner's home core (as
+  for `submission`). Before, they were served on every core.
+
 ### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
 
 - `POST /reg/access` accepts an optional `requesterDisplay: { name, logoUri?, purpose? }`: the name, logo and one
