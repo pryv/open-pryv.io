@@ -35,7 +35,10 @@ function isValidHeaderValue (name: string, value: string): boolean {
  * `X-Frame-Options: DENY`); `frameAncestors` lists the CSP source expressions
  * allowed to frame the site instead. `hsts` decides when the answers carry
  * Strict-Transport-Security: `auto` (default) when this core terminates TLS,
- * `always` (a proxy in front terminates TLS), `never`.
+ * `always` (a proxy in front terminates TLS), `never`. `forwardQuery`
+ * (proxy sites only, default true) set to false keeps the page's query string
+ * (filters, sections of a single-page app) out of the upstream's request and
+ * logs: the upstream then gets the path alone.
  *
  * The name set is platform-wide (every core refuses it as a username and the
  * embedded DNS answers it with the cores that advertise it); `static` paths
@@ -54,7 +57,8 @@ const HSTS_MODES: HstsMode[] = ['auto', 'always', 'never'];
  * `hsts` is set only when configured; unset means `auto`.
  */
 type StaticSite = { name: string; kind: 'static'; root: string; headers: Record<string, string>; frameAncestors?: string[]; hsts?: HstsMode };
-type ProxySite = { name: string; kind: 'proxy'; upstream: string; headers: Record<string, string>; frameAncestors?: string[]; hsts?: HstsMode };
+/** `forwardQuery` is set only when configured; unset means the query goes upstream. */
+type ProxySite = { name: string; kind: 'proxy'; upstream: string; headers: Record<string, string>; frameAncestors?: string[]; hsts?: HstsMode; forwardQuery?: boolean };
 type HostedSite = StaticSite | ProxySite;
 
 type HostedSitesInput = {
@@ -158,14 +162,25 @@ function describeHostedSites (input: HostedSitesInput): HostedSitesReport {
       continue;
     }
     for (const key of Object.keys(entry)) {
-      if (!['static', 'proxy', 'headers', 'frameAncestors', 'hsts'].includes(key)) {
-        siteProblems.push(`${where}.${key}: unknown key (expected static, proxy, headers, frameAncestors or hsts)`);
+      if (!['static', 'proxy', 'headers', 'frameAncestors', 'hsts', 'forwardQuery'].includes(key)) {
+        siteProblems.push(`${where}.${key}: unknown key (expected static, proxy, headers, frameAncestors, hsts or forwardQuery)`);
       }
     }
     const hasStatic = entry.static != null && entry.static !== '';
     const hasProxy = entry.proxy != null && entry.proxy !== '';
     if (hasStatic === hasProxy) {
       siteProblems.push(`${where}: set exactly one of "static" (a folder) or "proxy" (an upstream URL)`);
+    }
+
+    let forwardQuery: boolean | null = null;
+    if (entry.forwardQuery != null) {
+      if (typeof entry.forwardQuery !== 'boolean') {
+        siteProblems.push(`${where}.forwardQuery must be true (the request's query string goes to the upstream, the default) or false (the path alone)`);
+      } else if (!hasProxy) {
+        siteProblems.push(`${where}.forwardQuery applies to a proxy site only`);
+      } else {
+        forwardQuery = entry.forwardQuery;
+      }
     }
 
     const headers: Record<string, string> = {};
@@ -254,6 +269,7 @@ function describeHostedSites (input: HostedSitesInput): HostedSitesReport {
     if (site != null) {
       if (frameAncestors != null) site.frameAncestors = frameAncestors;
       if (hsts != null) site.hsts = hsts;
+      if (forwardQuery != null && site.kind === 'proxy') site.forwardQuery = forwardQuery;
       sites.set(name, site);
     }
   }

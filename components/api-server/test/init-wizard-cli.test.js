@@ -598,6 +598,7 @@ describe('[INWP] bin/init.js profiles, diagnostics, cluster gating, PaaS mode an
       const { portalPagesUrl, PORTAL_VERSION } = createRequire(import.meta.url)('business/src/admin/portalDefaults.ts');
       assert.strictEqual(config.hostedSites.admin.proxy, `https://pryv.github.io/app-web-platform-portal/${PORTAL_VERSION}/`);
       assert.strictEqual(config.hostedSites.admin.proxy, portalPagesUrl());
+      assert.strictEqual(config.hostedSites.admin.forwardQuery, false, 'the page query stays out of the Pages logs');
       const csp = config.hostedSites.admin.headers['content-security-policy'];
       assert.match(csp, /default-src 'self'/);
       assert.match(csp, /connect-src 'self';/);
@@ -622,6 +623,7 @@ describe('[INWP] bin/init.js profiles, diagnostics, cluster gating, PaaS mode an
       const config = readConfig(configDir);
       assert.deepStrictEqual(config.portal, { site: 'console' });
       assert.strictEqual(config.hostedSites.console.static, path.join(configDir, 'sites', 'console'));
+      assert.strictEqual(config.hostedSites.console.forwardQuery, undefined, 'a proxy-only setting');
       assert.strictEqual(config.hostedSites.admin, undefined);
       assert.match(res.output, /No index\.html in/);
     });

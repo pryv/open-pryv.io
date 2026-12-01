@@ -197,6 +197,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['hostedSites.*.headers.**', P, p],
   ['hostedSites.*.frameAncestors', P, p],
   ['hostedSites.*.hsts', P, p],
+  ['hostedSites.*.forwardQuery', P, p],
   ['portal.site', P, p],
   ['portal.cors.allowedOrigins', P, p],
   ['portal.url', P, p],

@@ -178,6 +178,23 @@ describe('[HSCF] hostedSites configuration', function () {
     assert.throws(() => parseHostedSites(cfg), (err) => err.message.includes('hostedSites.a.hsts'));
   });
 
+  it('[HSCQ1] forwardQuery: a boolean on a proxy site, kept only when set; refused on a static site or as another type', function () {
+    const r = describeHostedSites(dnsInput({
+      a: { proxy: 'https://e.org/a/', forwardQuery: false },
+      b: { proxy: 'https://e.org/b/', forwardQuery: true },
+      c: { proxy: 'https://e.org/c/' }
+    }));
+    assert.deepEqual(r.problems, []);
+    assert.equal(r.sites.get('a').forwardQuery, false);
+    assert.equal(r.sites.get('b').forwardQuery, true);
+    assert.equal('forwardQuery' in r.sites.get('c'), false);
+    for (const bad of ['false', 0, 1, [], {}]) {
+      const p = problemsOf({ a: { proxy: 'https://e.org/', forwardQuery: bad } });
+      assert.ok(p.some((m) => m.startsWith('hostedSites.a.forwardQuery must be')), JSON.stringify(bad) + ': ' + p.join('|'));
+    }
+    assert.ok(problemsOf({ a: { static: '/srv/x', forwardQuery: false } }).includes('hostedSites.a.forwardQuery applies to a proxy site only'));
+  });
+
   it('[HSCA] parseHostedSites throws one error listing every problem; hostedSiteNames never throws', function () {
     const cfg = configOf({
       hostedSites: { reg: { static: '/srv/x' }, b: {} },

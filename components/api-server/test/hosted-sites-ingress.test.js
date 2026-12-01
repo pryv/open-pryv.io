@@ -379,6 +379,32 @@ describe('[HSTI] hosted sites in-process dispatcher', function () {
       assert.equal((await get('//evil.example/x')).body, 'upstream:/docs/evil.example/x');
     });
 
+    it('[HSFQ1] forwardQuery false: the upstream gets the path alone; a Referer never reaches it', async function () {
+      const quiet = buildHostedSitesIngress({
+        sites: sitesOf({ portal: { proxy: `http://127.0.0.1:${upstreamPort}/docs`, forwardQuery: false } }),
+        domain: DOMAIN,
+        dnsLess: false,
+        logger: quietLogger
+      });
+      const quietFront = await listen((req, res) => quiet(req, res, (rq, rs) => { rs.end('api'); }));
+      try {
+        const r = await request(quietFront.address().port, {
+          path: '/users/?section=x&search=alice',
+          host: 'portal.' + DOMAIN,
+          headers: { referer: 'https://portal.' + DOMAIN + '/users/?search=alice' }
+        });
+        assert.equal(r.status, 200);
+        assert.equal(lastUpstream.url, '/docs/users/');
+        assert.equal(lastUpstream.headers.referer, undefined);
+        assert.equal(r.body, 'upstream:/docs/users/');
+      } finally {
+        quietFront.closeAllConnections();
+        await close(quietFront);
+      }
+      // By default the query goes upstream.
+      assert.equal((await get('/users/?section=x')).body, 'upstream:/docs/users/?section=x');
+    });
+
     it('[HSTJ] forwards only the allow-listed request headers; Host is the upstream', async function () {
       await get('/p', {
         headers: {

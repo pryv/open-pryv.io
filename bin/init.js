@@ -2290,8 +2290,9 @@ async function main () {
   // The portal entry, checked by the same validator as boot and check-config.
   let portalHostedSites = null;
   if (portalMode !== 'none') {
+    // The portal's page query (sections, list filters) stays out of the Pages logs.
     const entry = portalMode === 'pages'
-      ? { proxy: portalDefaults.portalPagesUrl() }
+      ? { proxy: portalDefaults.portalPagesUrl(), forwardQuery: false }
       : { static: portalStatic };
     entry.headers = { 'content-security-policy': portalDefaults.portalSiteCsp({ dnsLess, dnsDomain }) };
     portalHostedSites = { [portalSite]: entry };
