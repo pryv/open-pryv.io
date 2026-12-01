@@ -20,6 +20,7 @@ import methodCallback from './methodCallback.ts';
 import { contentType, setMethodId } from 'middleware';
 import { MethodContext } from 'business';
 import { getUsersRepository } from 'business/src/users/index.ts';
+import { isGenuineLoginAccess } from 'delegation/src/detach.ts';
 import { platform } from 'platform';
 
 /**
@@ -111,7 +112,13 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
     if (coreId != null && coreId !== platform.coreId) throw homeCoreError(coreId);
   }
 
-  /** A personal token of an account of this core; any failure is an unknown resource. */
+  /**
+   * A personal token of an account of this core, from a sign-in of that
+   * account itself; any failure is an unknown resource. A delegate token is
+   * personal too, but it is the delegate's, not the account's: it opens no
+   * administrator or setup session, claims no role and steps nothing up (the
+   * account's own second factor never stood behind it).
+   */
   async function verifyPersonal (req: AdminRequest, username: unknown, rawToken: unknown): Promise<AdminPersonal> {
     const token = bareToken(rawToken);
     if (typeof username !== 'string' || username.length === 0 || username.length > 100 || token == null) throw errors.unknownResource();
@@ -125,7 +132,7 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
     } catch {
       throw errors.unknownResource();
     }
-    if (ctx.access == null || !ctx.access.isPersonal()) throw errors.unknownResource();
+    if (ctx.access == null || !ctx.access.isPersonal() || !isGenuineLoginAccess(ctx.access)) throw errors.unknownResource();
     return {
       userId: ctx.user.id,
       username: ctx.user.username,

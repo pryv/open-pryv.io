@@ -100,7 +100,9 @@ checked against `auth.trustedApps` as any other.
 
 A refused credential answers 404, as an unknown route does. A personal token is valid on its account's home core
 only: elsewhere these routes answer an error naming the home core's URL. An app or shared access of an
-administrator opens nothing: only a personal access does. `GET /system/setup/status` answers the state, whether a
+administrator opens nothing: only a personal access from a sign-in of the account itself does. A delegate token of
+the account (account delegation) is personal but is refused too (404), on every route above that takes a personal
+token: the delegate acts on the account's data, never as its administrator. `GET /system/setup/status` answers the state, whether a
 code is pending and the setup addresses, not when setup was done.
 
 ## Administrator sessions

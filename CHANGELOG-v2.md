@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Security fixes
+
+- **Administrator routes refuse a delegate token** (released since 2.0.0-rc.91): `POST /system/admin/session`,
+  `POST /system/admin/session/renew`, `POST /system/admin/session/step-up`, `POST /system/admin/roles/claim` and
+  `POST /system/setup/first-admin` take only a personal token from a sign-in of the account itself. A delegate
+  token of the account (account delegation, `clientData.delegation.kind: delegate-pat`) is personal too and was
+  accepted, so the delegate of an administrator account could open (or renew, or step up) that account's
+  administrator session, claim a role for it or make it the first administrator, without the account's password
+  or, where administrators need no second factor, without its second factor. It now answers 404, as any refused
+  credential on these routes.
+
 ### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
 
 - `POST /reg/access` accepts an optional `requesterDisplay: { name, logoUri?, purpose? }`: the name, logo and one
