@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 30 (2026-11-30), covering releases 2.0.0-rc.40 to 2.0.0-rc.93.
+**Report revision:** 31 (2026-12-01), covering releases 2.0.0-rc.40 to 2.0.0-rc.94.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -150,6 +150,7 @@ its applicability is stated with it.
 | 2.0.0-rc.91 | 2026-11-27 | no new finding; new administration surface, reviewed before merge (platform setup with a one-time code, administrator sessions with step-up and roles on every `/system` route, an origin rule on `/system`, an opt-in break-glass scope for the admin key) and OAuth2 client validation levels; hardening: a fresh install keeps registration closed until its setup is finished, MFA confirmation and sign-in sessions are checked by kind, storage engines' interface versions are checked at boot; lower-severity fixes (the reference nginx sample's OAuth2 locations missed other spellings of the routes; the audit trail kept under `audit.onUserDelete: keep` records deletions and restores, keeps no username and is no longer removed by a restore; `bin/migrate-platform.js` copies every platform row; a mail switch that is not a boolean is refused); operator action: replace a `services.email.enabled` object with the flat `services.email.send...` switches before upgrading (the core refuses to start otherwise; `bin/check-config.js` reports it); an existing platform is recorded as set up at its first boot, with nothing to do; update a copy of `docs/nginx-ingress-sample.conf`; update or remove engine folders under `storages/engines/` that this release does not ship; audit filters that list methods one by one add `account.deleted` and `account.restored`; scripts that parse `bin/oauth-client.js list` handle two more columns (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-27) |
 | 2.0.0-rc.92 | 2026-11-28 | no new counted finding; two fixes rated Medium and not counted (the event write methods ignored the read-hiding rule of stream permissions, reported privately by an implementer, advisory GHSA-8h6c-499p-m7mv; a restore on the PostgreSQL audit engine wrote a backup's audit records under the account ids stored in the backup); the hashed token storage planned in section 5 since the first revision (access tokens and personal session ids stored as a keyed hash and an encrypted copy, the stored access `integrity` sealed, audit records of access writes without the integrity hash, no token kept for deleted accesses, pending deletion notices sealed); new administration surface, reviewed before merge (six administrator roles with grant scopes, a per-core local policy, the platform trail of administration acts, platform-wide configuration in the platform store with a per-core lockdown, OAuth2 app review over HTTP, public portal settings); lower-severity fixes (a restore into a running core left its caches stale; audit filters `include: ['all']` with an `exclude` selected nothing; PostgreSQL migrations run one at a time, and a starting process no longer breaks a concurrent index build; hosted-site proxies no longer pass a redirect off the upstream); port 80 bound only for the http-01 challenge; operator action: nothing to configure for the token storage; with `migrations.autoRunOnStart: false` run `node bin/migrate.js up` before starting; before rolling back to an earlier image run `node bin/access-tokens.js unprotect --yes` with this image and the core stopped; changing `auth.accessTokensKey` (or `auth.adminAccessKey` while it is unset) needs `bin/access-tokens.js rekey`; a core that never ran `bin/hfs-author-scrub.js` runs it with this image before the first start; treat earlier dumps and `bin/backup.js` output as credential stores; rename duplicate zone or hosting keys in `hostings`; check hosted sites whose `proxy:` upstream redirects elsewhere; on a large PostgreSQL database allow for the index builds of the first start (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-28) |
 | 2.0.0-rc.93 | 2026-11-30 | no new counted finding; one fix rated Medium and not counted (telemetry sends followed HTTP redirects with the backend's credential headers, which could relay them past the endpoint policy); hardening of the platform trail and administrator sessions (request logs no longer name the account an administrator reads or searches for; `bin/admin.js` refuses an act whose platform-trail record it cannot write; a trail search by account name also needs `users:read`; refused administrator session requests make no platform write); new administration surface, reviewed before merge (administrator-session routes for invitation tokens, observability settings and DNS records, an ACME challenge name refused before the second factor is asked for); lower-severity hardening (the consent plugin's accesses adapter never writes a token, id or integrity through its update path; the private-host check of the event types download made on the connection's own address); operator action: run `bin/admin.js` as the server's user (`docker exec -u node` in the image); search the platform trail by account id where a local policy withholds `users:read`; give a telemetry endpoint that redirects its final address; set the endpoint in the files of a core whose files set OTLP headers without one before setting an endpoint through the new route (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-30) |
+| 2.0.0-rc.94 | 2026-12-01 | no new counted finding; the credentials listed in section 5 as still in clear sealed at rest (the peer credentials of consent relationships, moved out of the access's `clientData` into a server-only property bound to its access; the consent retry queue), with webhook signing secrets and the credentials of delegation records; expired shared secrets scrubbed, and event reads no longer return a pending shared secret's payload nor accept a content condition that could test it; new opt-in surface (OAuth applications registered by developers, off unless `oauth.clientRegistration.mode: delegated`); lower-severity hardening (the error log of administration routes no longer names an account that does not exist; the optional requester name, logo and purpose of access requests shown as self-declared, logos only from `access:logoHosts`; mail subjects in plain text); dependency updates, not audit findings: `engine.io` 6.6.13 (GHSA-v775-f652-7rv6, high, runtime: the socket.io server) and `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m, critical, Windows only, no runtime exposure: development tools and an e-mail preview module the server turns off); operator action: run `node bin/access-tokens.js seal-records` once after the upgrade, then check `status`; before rolling back to an earlier image run `node bin/access-tokens.js unprotect --yes` with this image; roll back, or change the token key, while the consent retry queue is quiet; an app that read a peer token from `clientData.cmc` takes it from the accept in its `:_cmc:inbox`; a backup taken by this release does not restore on an earlier one (see that release below), pull the new image, or `npm install` on a native install | yes (2026-12-01) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -3259,6 +3260,133 @@ lower-severity hardening.
   the connection, and the download is capped at 32 MiB.
 - **Operator action:** none.
 
+### Fixed in 2.0.0-rc.94 (deployed)
+
+2.0.0-rc.94 carries no new counted finding. It seals at rest the credentials that section 5 listed
+as still held in clear (the peer credentials of consent relationships, which leave the access's
+`clientData`, and the consent retry queue), together with webhook signing secrets and the
+credentials of delegation records; drops the payload of expired shared secrets and withholds a
+pending shared secret's payload from event reads; adds an opt-in surface for OAuth applications
+registered by developers; carries lower-severity hardening; and updates two dependencies.
+
+#### Consent relationships, webhook secrets and delegation records: credentials sealed at rest
+
+- **Hardening** (for the peer credentials, an item planned in section 5); not a counted finding.
+- **What changed:**
+  - On a consent (CMC) relationship access, `clientData.cmc.counterparty.apiEndpoint` and
+    `clientData.cmc.backChannelApiEndpoint` no longer carry the other account's token, for any
+    caller (the account owner and the managing app included): they name the endpoint without its
+    user part. The token-bearing URLs the core calls the peer with are a server-only property of
+    the access, stored as one value sealed with the access-token protection of 2.0.0-rc.92 and bound
+    to the account and to the access row holding it: a sealed value copied to another access does
+    not open there. The property is never returned by any API result, is not covered by the access
+    integrity, and is dropped with the access and its history rows at deletion. The integrity of
+    every relationship access is recomputed once, in place.
+  - Webhook signing secrets are stored sealed, bound to the account. A stored secret that does not
+    open makes the webhook read `inactive` and unsigned, and it makes no call until
+    `webhooks.rotateSecret`.
+  - The credentials kept by account-delegation records (the notify endpoint, the control endpoint
+    and, during an invite, the capability URL) are stored sealed, bound to the account, the record
+    and the field. No API result ever returned them. A value that does not open reads absent and
+    makes that delegation unusable until it is made again.
+  - `bin/access-tokens.js status` reports the three (`accessPeerEndpoints`, with the values that
+    do not open bound to their access; `webhookSecrets`; `delegationRecords`), `rekey` re-seals
+    them, and `unprotect` writes them back in clear for a rollback.
+- **Residual:** the access integrity does not cover the sealed peer endpoints: with write access to
+  the database, an older value of the same access (same relationship, same peer) can be put back.
+  Still in clear at rest: the payload of a shared secret until it is retrieved or expires; the
+  accept mirrored to the requester's `:_cmc:inbox` (delivered to the requester's app by contract);
+  the invite's capability URL on the request event (the account's own capability, read back by its
+  app); on a core with `versioning.forceKeepHistory`, the history versions of delegation records
+  written before the upgrade, and the deletion records of delegation records deleted before the
+  upgrade under `versioning.deletionMode: keep-everything`. Dumps and backups taken before the
+  upgrade, an unencrypted backup taken after it, and free database pages until vacuum still hold
+  these values.
+- **Operator action:** run `node bin/access-tokens.js seal-records` once after the upgrade (the core
+  may be running), then check `status` (`delegationRecords`); records written by an earlier release
+  are otherwise sealed only at their first read. Before rolling back to an earlier release, run
+  `node bin/access-tokens.js unprotect --yes`: without it the earlier release cannot call the peers,
+  webhook receivers refuse its signatures and delegated logins fail. An app that read a peer token
+  from `clientData.cmc` (no published reader is known) takes it from the accept in its
+  `:_cmc:inbox`. A backup taken by this release cannot be restored on an earlier one.
+
+#### Consent retry queue and shared secrets
+
+- **Hardening** (an item planned in section 5) and a lower-severity fix; not counted.
+- **What changed:**
+  - A record waiting in an account's consent (CMC) retry queue holds credentials (a counterparty's
+    endpoint with its token, the account's own back-channel endpoint, an invite's capability URL).
+    They are stored sealed under the core's token key, and a record that ends (delivered, settled,
+    failed for good, retired) keeps no credential URL. Records of an earlier release are sealed at
+    their next write, and an ended record kept with a clear credential is scrubbed at the first
+    pass of the retry loop. A pending record whose credential does not open (the key was changed,
+    the core ran an earlier release and came back, a backup was restored on another core) is
+    retired unsent (`cmc-retry-credential-unreadable`) and logged.
+  - A shared secret nobody retrieves before its `ttl` no longer keeps its payload at rest: after
+    each pass of the account auto-deletion sweep (every 6 hours by default, whether auto-deletion
+    is enabled or not), pending items past their expiry are discarded, their secret and signature
+    value dropped.
+  - `events.get`, `events.getOne` (history included) and the `events.delete` that discards a
+    pending item return a shared-secret item without its secret, signature value and key hash, for
+    every reader. Until this release the account's personal token and the access that created an
+    item could read a pending item's secret and passphrase through these calls without consuming
+    it; other accesses were already refused the item. A read whose streams can reach shared-secret
+    items may carry `content` conditions on readable metadata only, and any other condition is
+    refused (`shared-secret-content-query`), so that no condition can test the withheld values; the
+    same rule applies to the scopes of socket.io subscriptions and webhooks. `sharedSecrets.retrieve`
+    is the only way to the secret, once.
+- **Residual:** with the retry loop off, nothing rewrites the queue: records of an earlier release
+  keep their clear credentials until a loop runs. An operator backup (`bin/backup.js`) still holds
+  the payload of pending shared secrets.
+- **Operator action:** nothing to configure. Roll back, or change the token key, while the retry
+  queue is quiet: a pending record whose credential no longer opens is retired, and its counterparty
+  never gets that notice.
+
+#### OAuth applications registered by developers
+
+- **New surface** (off by default); not a counted finding.
+- **What changed:** with `oauth.clientRegistration.mode: delegated` (under the default, `curated`,
+  every new account method answers `451`), accounts register their own OAuth applications through
+  new account routes (`/<username>/oauth-apps`, `/<username>/oauth-publisher`), usable with a
+  personal token or a delegate's token only (app and shared tokens answer `403`), and
+  administrators review the submissions over
+  `/system/admin/oauth/clients/<clientId>/submission`. A client secret is answered once and only
+  its hash is stored; redirect URIs must be https, or http on a loopback host, without fragment or
+  user information; audiences must be entries of the operator's
+  `oauth.clientRegistration.audiences`, empty by default, so that no application can be registered
+  until the operator lists them; creations, secret rotations and publisher requests are limited.
+- **Operator action:** none while the mode stays `curated`.
+
+#### Lower-severity hardening in 2.0.0-rc.94
+
+- **Error log of administration routes:** for a request that went through the administrator gate
+  (admin key or session), the logged error message loses its quoted values and the error data
+  keeps its keys only, so a lookup of an account that does not exist (a mistyped name) no longer
+  puts the name in the log. This completes the request-log redaction of 2.0.0-rc.93; the client
+  answer is unchanged.
+- **Access requests, requester display:** access requests may carry a self-declared name, logo and
+  purpose (`requesterDisplay`), shown on the auth page as an unverified claim next to the app id;
+  invisible and format characters refused, logos only from operator-listed hosts
+  (`access:logoHosts`, empty by default), stored in canonical URL form.
+- **Mail subjects:** a subject that interpolates free text is sent as plain text; control
+  characters, line breaks included, become a space, so an interpolated value never starts another
+  header.
+- **Operator action:** none; list in `access:logoHosts` the hosts whose declared logos the auth page
+  may show.
+
+#### Dependency updates in 2.0.0-rc.94
+
+- Dependency updates, not audit findings, in the release lockfile:
+  - `engine.io` 6.6.13 (was 6.6.11; GHSA-v775-f652-7rv6, high, fixed in 6.6.12): a runtime
+    dependency, under the socket.io server of the API. The advisory describes an unhandled socket
+    error, raised by an unauthenticated upgrade request to a path other than Engine.IO's that the
+    client cuts short, which stops the process.
+  - `cross-spawn` 7.1.2 (was 7.0.6; GHSA-ghv9-86vm-4v8m, critical, fixed in 7.1.0): command
+    injection through the arguments of a batch file, on Windows only. It is used by development
+    tools (lint, test coverage); in the installed server it sits only under an optional e-mail
+    preview module that the server turns off (`preview: false`). No runtime exposure on a core.
+- **Operator action:** pull the new image, or `npm install` on a native install.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -3314,12 +3442,13 @@ and on the destination's clock being within a minute of the host's.
 - Token hardening: since 2.0.0-rc.92 access tokens and personal session ids are stored as a keyed
   hash and an encrypted copy, the stored access `integrity` is sealed, deleted accesses keep no
   token and pending deletion notices are sealed (section 4); the minimum length for caller-chosen
-  access tokens and signed webhook calls ship in 2.0.0-rc.90. Planned: the credentials still held
-  in clear elsewhere in the stores (the credential URLs consent peers keep in an access's
-  `clientData`, the retry queue of an account's consent deliveries, a token handed over through a
-  one-time shared secret until it is consumed). Backups written by `bin/backup.js` hold tokens in
-  clear: encrypt them. Keys stored at rest are written with authenticated
-  data since 2.0.0-rc.90 (read since 2.0.0-rc.86); envelopes written by earlier releases (version 1)
+  access tokens and signed webhook calls ship in 2.0.0-rc.90. Since 2.0.0-rc.94 the credential URLs
+  of consent peers (no longer in an access's `clientData`), the retry queue of an account's consent
+  deliveries, webhook signing secrets and the credentials of delegation records are sealed too
+  (section 4, with the residuals). Planned: a token handed over through a one-time shared secret,
+  held in clear until it is retrieved or expires (since 2.0.0-rc.94 an expired one is dropped).
+  Backups written by `bin/backup.js` hold tokens in clear: encrypt them. Keys stored at rest are
+  written with authenticated data since 2.0.0-rc.90 (read since 2.0.0-rc.86); envelopes written by earlier releases (version 1)
   are still read, and a row moves to the new envelope only when it is written again. The new
   envelope binds an authenticator secret to its purpose, not to its account.
 
@@ -3389,3 +3518,4 @@ This report is updated with every release that carries a security fix:
 | 28 | 2026-11-27 | 2.0.0-rc.40 to 2.0.0-rc.91 | Adds 2.0.0-rc.91: no new finding, counts unchanged (74, 24 High); new administration surface reviewed before merge (platform setup with a one-time code, administrator sessions with step-up and roles, an origin rule on `/system`, an opt-in break-glass scope for the admin key) and OAuth2 client validation levels; hardening (registration closed on a fresh install until setup, MFA sessions checked by kind, storage engine interface versions checked at boot); lower-severity fixes (reference nginx OAuth2 locations, the audit trail kept under `keep`, `bin/migrate-platform.js` copying every platform row, mail switches that are not booleans refused); sections 3.1, 3.2, 3.3 and 4.1 add the administration surface; section 5 notes the break-glass scope under the core-to-core credential item. Deployed on the maintainers' platforms (2026-11-27). |
 | 29 | 2026-11-28 | 2.0.0-rc.40 to 2.0.0-rc.92 | Adds 2.0.0-rc.92: no new counted finding, counts unchanged (74, 24 High); two fixes rated Medium and not counted, found outside the review (the event write methods ignored the read-hiding rule of stream permissions, reported privately by an implementer; a restore on the PostgreSQL audit engine wrote a backup's audit records under the account ids stored in the backup; section 4.1 qualified); the hashed token storage planned in section 5 ships (access tokens and personal session ids stored as a keyed hash and an encrypted copy, access integrity sealed, audit records of access writes without the integrity hash, no token kept for deleted accesses, pending deletion notices sealed); new administration surface reviewed before merge (administrator roles with grant scopes, a per-core local policy, the platform trail, platform-wide configuration with a per-core lockdown, OAuth2 app review over HTTP, public portal settings); lower-severity fixes (restore cache invalidation, audit filters with `all` and `exclude`, PostgreSQL migrations one at a time and index builds no longer broken by a starting process, hosted-site proxy redirects, port 80 bound for http-01 only); sections 3.1, 3.2, 3.3 and 4.1 updated; section 5 updates the token hardening item and the access deletion records. Deployed on the maintainers' platforms (2026-11-28). |
 | 30 | 2026-11-30 | 2.0.0-rc.40 to 2.0.0-rc.93 | Adds 2.0.0-rc.93: no new counted finding, counts unchanged (74, 24 High); one fix rated Medium and not counted, found outside the review (telemetry sends followed HTTP redirects with the backend's credential headers); hardening of the platform trail and administrator sessions (request logs without the account names of administration reads and searches, `bin/admin.js` refusing an act it cannot record, the trail search by name needing `users:read`, no platform write for refused session requests); new administration surface reviewed before merge (administrator-session routes for invitation tokens, observability settings and DNS records); lower-severity hardening (the consent plugin's accesses adapter, the private-host check of the event types download); section 5 notes the opt-in settings of 2.0.0-rc.93 under the rqlite and core-to-core credential items. Deployed on the maintainers' platforms (2026-11-30). |
+| 31 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.94 | Adds 2.0.0-rc.94: no new counted finding, counts unchanged (74, 24 High); credentials sealed at rest (the peer credentials of consent relationships, moved out of the access's `clientData` into a server-only property bound to its access; webhook signing secrets; the credentials of delegation records; the consent retry queue); expired shared secrets scrubbed, and a pending shared secret's payload withheld from event reads and content conditions; new opt-in surface (OAuth applications registered by developers); lower-severity hardening (the error log of administration routes, the self-declared requester display of access requests, plain-text mail subjects); `engine.io` 6.6.13 and `cross-spawn` 7.1.2 (dependency updates); section 5 updates the token hardening item. Deployed on the maintainers' platforms (2026-12-01). |
