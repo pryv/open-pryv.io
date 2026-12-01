@@ -83,6 +83,26 @@ class PlainSubjectEmailTemplates extends EmailTemplates {
  *          (signatures are in the TS types below; tmpDir is the current
  *          directory, it changes on refresh)
  */
+/**
+ * The bound, in milliseconds, of each wait of the SMTP transport (opening the
+ * connection, the server's greeting, any silence afterwards) when the
+ * configuration sets none: a relay that stops answering fails the send
+ * within it instead of holding the request for minutes (nodemailer's own
+ * defaults are 2 and 10 minutes). Mutable for tests.
+ */
+const _internal = { smtpTimeoutMs: 30 * 1000 };
+const SMTP_TIMEOUT_KEYS = ['connectionTimeout', 'greetingTimeout', 'socketTimeout'];
+
+/** The transport configuration with `SMTP_TIMEOUT_KEYS` set where it sets none (a transport object is left as is). */
+function withTimeouts (smtp: Record<string, unknown>): Record<string, unknown> {
+  if (typeof smtp.sendMail === 'function' || typeof smtp.send === 'function') return smtp;
+  const out = { ...smtp };
+  for (const key of SMTP_TIMEOUT_KEYS) {
+    if (typeof out[key] !== 'number') out[key] = _internal.smtpTimeoutMs;
+  }
+  return out;
+}
+
 type TemplateRow = { type: string; lang: string; part: string; pug: string };
 type MailFrom = string | { name?: string; address: string };
 type DeliveryOpts = {
@@ -118,7 +138,7 @@ async function createEmailTemplatesDelivery (opts: DeliveryOpts): Promise<Delive
         // No compiled-template cache: every refresh brings new file names, so
         // a cache would only grow. Compiling per send is cheap at mail volume.
         views: { root: dir, locals: { cache: false } },
-        transport: smtp,
+        transport: withTimeouts(smtp),
         preview: false,
         send: true,
         // CSS inlining only: never fetch or read a stylesheet, script or image a
@@ -207,4 +227,4 @@ function formatFrom (from: MailFrom | undefined): string | undefined {
   return from.address;
 }
 
-export { createEmailTemplatesDelivery, plainTextSubject };
+export { createEmailTemplatesDelivery, plainTextSubject, _internal };

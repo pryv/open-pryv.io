@@ -106,6 +106,24 @@ function oauthExtensionConfigured (config: LocalReader): boolean {
   return typeof path === 'string' && path.trim() !== '';
 }
 
+/** Why a level's scope template cannot apply in this process, or null (see `setScopeTemplateChecker`). */
+export type ScopeTemplateChecker = (level: string, value: unknown) => string | null;
+let scopeTemplateChecker: ScopeTemplateChecker | null = null;
+
+/**
+ * Installed by oauth2 (clientValidation.ts, when it loads): the grammar of
+ * the OAuth extension this process installed refuses a level's template. A
+ * process that never loads it (the command-line tools), or has no extension,
+ * cannot tell and applies the row.
+ */
+export function setScopeTemplateChecker (checker: ScopeTemplateChecker | null): void {
+  scopeTemplateChecker = checker;
+}
+
+function scopeTemplateCheck (level: string): KeyDef['localCheck'] {
+  return (_config, value) => scopeTemplateChecker == null ? null : scopeTemplateChecker(level, value);
+}
+
 const OAUTH = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
   ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'oauthClients', ...extra });
 
@@ -120,7 +138,7 @@ const OAUTH_KEYS: Record<string, KeyDef> = {
   'oauth.clientRegistration.whoMayRegister': OAUTH({ enum: ['anyAccount', 'validatedPublishers'] }),
   ...Object.fromEntries(CLIENT_REGISTRATION_LEVELS.flatMap((level) => [
     ['oauth.clientRegistration.levels.' + level + '.consent', OAUTH({ enum: ['allow', 'testers', 'refuse'] })],
-    ['oauth.clientRegistration.levels.' + level + '.scopeTemplate', OAUTH(SCOPE_TEMPLATE_VALUE)],
+    ['oauth.clientRegistration.levels.' + level + '.scopeTemplate', OAUTH(SCOPE_TEMPLATE_VALUE, { localCheck: scopeTemplateCheck(level) })],
     ['oauth.clientRegistration.levels.' + level + '.maxGrants', OAUTH({ type: 'integer', minimum: 1, maximum: MAX_GRANTS_LIMIT })]
   ]))
 };

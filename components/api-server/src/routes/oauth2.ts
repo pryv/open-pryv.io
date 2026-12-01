@@ -277,4 +277,11 @@ export default function mountOAuth2 (expressApp: ExpressApp, app: AppLike): void
     // Asked only while `oauth:perUserIssuer` is on (see perUserIssuer.ts).
     perUserIssuerOf: perUserIssuerResolver(config, logger),
   });
+
+  // A scope template held in the platform store is checked against the
+  // grammar of the extension just installed: the store is loaded again, so a
+  // template this grammar refuses leaves the files' value in force here.
+  if (oauth2.extension.getExtension() != null) {
+    require('business/src/platformConfig/boot.ts').reloadLoadedScope(config, logger);
+  }
 }

@@ -1350,7 +1350,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # bin/erasures.js; bin/backup.js --restore refuses an account erased after
 # # its backup unless --restore-erased. hmacKey: base64 of 32 bytes, the same
 # # on every core (empty = derived from auth.adminAccessKey: set it before
-# # rotating the admin key). Platform-wide: the same values on every core.
+# # rotating the admin key); this wizard writes a generated one above (section
+# # "Erasure ledger key"): keep it. Platform-wide: the same values on every core.
 # # accountErasure:
 # #   ledger:
 # #     enabled: true
@@ -2556,6 +2557,11 @@ async function main () {
     piiHmacKey: genSecrets ? genSecret(32) : await askNonEmpty('  platform.piiHmacKey (base64 of 32 random bytes — pepper for HMAC pseudonymisation of PlatformDB rows; identical on every core)', undefined, 'platform.piihmackey'),
     piiAlgorithm: 'hmac-sha256'
   };
+  // The erasure ledger key, generated whatever the secrets answer (as the
+  // cluster credentials): without it the key is derived from the admin key,
+  // and a later rotation of that key would leave the ledger rows unmatched.
+  // A core that joins later receives it in its bootstrap bundle (v5).
+  config.accountErasure = { ledger: { hmacKey: genSecret(32) } };
 
   if (tlsStrategy === 'letsEncrypt') {
     // master.js's selfSignedPlaceholder + ACME orchestrator both need
@@ -2686,6 +2692,13 @@ async function main () {
       'or paste the same value into each override-config.yml). Losing the pepper',
       'strands every routing-index row.'],
     { platform: config.platform });
+
+  yamlBody += section(yaml, 'Erasure ledger key',
+    ['hmacKey keys the erasure ledger (the record of each erased account) and the',
+      'account-name hashes of the administration trail. IDENTICAL on every core: a',
+      'core that joins later receives it in its bootstrap bundle (v5). Set once:',
+      'records written under an earlier key are no longer matched by id or name.'],
+    { accountErasure: config.accountErasure });
 
   yamlBody += section(yaml, 'Auth secrets + trusted apps',
     ['adminAccessKey + filesReadTokenSecret MUST be backed up — losing them locks',
@@ -3035,6 +3048,7 @@ async function main () {
   }
   if (rqlitePassword != null) generated.push(['storages.engines.rqlite.auth.password', rqlitePassword]);
   generated.push(['cluster.peerKey', clusterPeerKey]);
+  generated.push(['accountErasure.ledger.hmacKey', config.accountErasure.ledger.hmacKey]);
   if (OPTS.dryRun || OPTS.nonInteractive) {
     const names = generated.map(([name]) => name).join(', ');
     if (OPTS.dryRun) {

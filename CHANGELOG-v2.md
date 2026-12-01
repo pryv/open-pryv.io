@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+### Administration follow-ups: trail reads recorded, erasure ledger key distributed, stored scope templates checked per core, breach-scope trail section, SMTP timeouts
+
+- **Reads of the platform trail are recorded** in that trail, as `system.audit.read`: the first read
+  (`GET /system/admin/audit`) of an administrator session (or of the admin key, the setup session) with a given
+  filter set (`methodId`, `subject`, `target`, `targetUsername`) in an hour on that core; paging and refreshing add
+  nothing. The record holds who read (as every administration record), the filters and the time range of that read,
+  never the results. A filter naming an account is recorded by the account id when it is an account of this core
+  (also as the record's `target`, so `?methodId=system.audit.read&target=<id>` lists who read about it), any other
+  `target` value by its keyed hash (`targetHash`), a `targetUsername` by its keyed hash (`usernameHash`,
+  `hashKeyId`), never in clear. `system.audit.get` itself stays unrecorded; a refused read is not recorded.
+- **Erasure ledger key** (`accountErasure.ledger.hmacKey`): the install wizard now generates it on the first core (a
+  single core or a new platform), whatever the secrets answer, and the join bundle carries it to the cores that join
+  later (bundle **version 5**: issue and consume it with this release or a later one; an earlier release refuses it
+  rather than derive another key). Existing platforms keep what they have: nothing is written at upgrade, and
+  `check-config`'s warning stays on a core where the key is missing. INSTALL documents what a key change does to the
+  ledger rows (kept and listed, no longer matched by id or name) and to the trail's name hashes.
+- **Error log, administration requests** (`/system/*`, `/reg/admin/*`): the summary of the request body no longer
+  carries `username`; these paths are treated as administration requests even when the gate refused the call (the
+  error message's quoted values and the error data's values were already left out for an authenticated
+  administrator). User-facing routes keep the field.
+
+- **Platform store, `oauth.clientRegistration.levels.<level>.scopeTemplate`**: a stored template that a core's OAuth
+  extension refuses is no longer loaded on that core, which keeps its files' template. Before, every client of the
+  level was then refused at `/oauth2/authorize` (`invalid_scope`), with no line at write or load time. The
+  platform configuration routes show such a row with `source: local` and `notApplied` (the grammar's refusal), the
+  core logs `[platform-config-not-applicable]` once. A core without an OAuth extension loads the row as before.
+- **Platform store rows**: the `updatedBy` of a row is answered in its documented shape only (`kind`, `coreId`,
+  optional `userId`); a row stored with another shape reads as `{ kind: 'cli', coreId: 'unknown' }`.
+- **Registration**: `platform-trail` (the id the core gives its administration trail) is refused as a new username,
+  as the other reserved names are. An existing account of that name keeps working and restores.
+- **In-process mail** (`services.email.method: in-process`): each wait of the SMTP transport (connection, greeting,
+  silence afterwards) now ends after 30 s unless `services.email.smtp` sets `connectionTimeout`, `greetingTimeout`
+  or `socketTimeout` itself. Before, a relay that stopped answering could hold the send for up to 10 minutes.
+- **`bin/breach-scope.js`**, section "Administration acts on the account": the report no longer gives the
+  administrators' account ids (who acted is shown by role and scope; `--with-admin-ids` adds the ids, and
+  `administratorIds: shown | withheld` says which); each record says whether it names the account as the one acted
+  on or as a delegate (`as: account | delegate`); records of the window that name an account by a name hash made
+  with an earlier key are counted (`otherKeyRecords`), as a search by name cannot match them.
+- **INSTALL**: a section on invitation tokens (when registration falls back to `invitationTokens`, why it must be the
+  same on every core, the per-core id of a seeded token); the lockdown section says that locking `users` or
+  `delegation` also refuses the calls other cores make for those writes, and that a `platformConfig.readonly` key
+  unknown to a release stops that release at boot (also in the `gitops` profile header).
+
 ### OAuth review over HTTP: client list filters and total, metadata-document clients by their key
 
 - **`GET /system/admin/oauth/clients`** takes three more filters: `level` (`nonValidated`, `publisherValidated`,

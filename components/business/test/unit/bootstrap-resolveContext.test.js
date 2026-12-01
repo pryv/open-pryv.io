@@ -42,7 +42,8 @@ describe('[BRCX] bootstrap resolveContext', () => {
         letsEncryptAtRestKey: null,
         piiHmacKey: null,
         peer: null,
-        rqliteAuth: null
+        rqliteAuth: null,
+        ledgerHmacKey: null
       },
       rqlite: { raftPort: 4002, httpPort: 4001 }
     });
@@ -102,6 +103,15 @@ describe('[BRCX] bootstrap resolveContext', () => {
     const placeholders = resolveContext(configOf({ 'letsEncrypt:atRestKey': 'REPLACE ME', 'platform:piiHmacKey': 'REPLACE ME' }), {});
     assert.equal(placeholders.secrets.letsEncryptAtRestKey, null);
     assert.equal(placeholders.secrets.piiHmacKey, null);
+  });
+
+  it('[BRCX8] bundle v5: carries accountErasure.ledger.hmacKey only when it is a valid key', () => {
+    const KEY = Buffer.alloc(32, 3).toString('base64');
+    assert.equal(resolveContext(configOf({ 'accountErasure:ledger:hmacKey': KEY }), {}).secrets.ledgerHmacKey, KEY);
+    assert.equal(resolveContext(configOf({ 'accountErasure:ledger:hmacKey': ' ' + KEY + ' ' }), {}).secrets.ledgerHmacKey, KEY, 'trimmed');
+    for (const value of [undefined, '', 'REPLACE ME', 'too-short-for-a-key', Buffer.alloc(16, 3).toString('base64')]) {
+      assert.equal(resolveContext(configOf({ 'accountErasure:ledger:hmacKey': value }), {}).secrets.ledgerHmacKey, null, String(value));
+    }
   });
 
   it('[BRCX7] flags win over config for the CA and token paths; rqlite ports follow the config', () => {

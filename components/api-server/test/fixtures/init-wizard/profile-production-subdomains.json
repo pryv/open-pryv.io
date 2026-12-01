@@ -62,6 +62,11 @@
       "piiHmacKey": "<secret>",
       "piiAlgorithm": "hmac-sha256"
     },
+    "accountErasure": {
+      "ledger": {
+        "hmacKey": "<secret>"
+      }
+    },
     "auth": {
       "adminAccessKey": "<secret>",
       "adminAccessKeyScope": "full",

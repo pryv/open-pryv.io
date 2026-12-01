@@ -46,11 +46,13 @@ import type { OAuthClient } from './storage.ts';
 import type { ExtPermission } from './extension.ts';
 import { VETTED_FIELDS, MAX_STATUS_LOG, vettedValue, localizedTextProblem } from './clientRegistry.ts';
 import { updatePlatformKv } from 'business/src/admin/store.ts';
+import { setScopeTemplateChecker } from 'business/src/platformConfig/schema.ts';
 import type { AdminStore } from 'business/src/admin/store.ts';
 import { canonicalJson, checkMaxSet, permissionsWithin } from './scopeGrammar.ts';
 import { clientMetadataSettings, hostListed } from './clientMetadataConfig.ts';
 import type { ClientStamp } from './clientMetadataId.ts';
 import { clientStamp } from './clientMetadataId.ts';
+import { getExtension } from './extension.ts';
 import { logServerWarning } from './serverLog.ts';
 
 type ConfigReader = { get (key: string): unknown };
@@ -259,6 +261,26 @@ export function checkClientRegistrationAtBoot (config: ConfigReader, extensionIn
     }
   }
 }
+
+/**
+ * Why the scope template `value` of a level cannot apply on this core, or
+ * null: the OAuth extension installed in this process refuses it. Null too
+ * when no extension is installed (the template is then not read, and a
+ * process without one cannot tell). Read by the platform-store check of the
+ * `scopeTemplate` keys, so a stored template this core's grammar refuses
+ * leaves the files' value in force here instead of refusing every client of
+ * the level.
+ */
+export function scopeTemplateProblem (level: string, value: unknown): string | null {
+  if (getExtension() == null || !VALIDATION_LEVELS.includes(level as ValidationLevel)) return null;
+  const tokens = scopeTokens(value);
+  if (tokens == null || tokens.length === 0) return 'the scope template is empty';
+  const max = templateMaxSet(level as ValidationLevel, tokens);
+  return max.ok ? null : 'the OAuth extension of this core refuses this scope template (' + max.description + ')';
+}
+
+// The platform store's `scopeTemplate` keys check their rows with it.
+setScopeTemplateChecker(scopeTemplateProblem);
 
 /**
  * The maximum permission set of a level's template, parsed once with a

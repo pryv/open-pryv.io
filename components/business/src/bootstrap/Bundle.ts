@@ -42,9 +42,15 @@ import type {} from 'node:fs';
  *     secret set; joiner copies them into its bootstrap config, so it signs
  *     and accepts the same core-to-core calls and its rqlited presents the
  *     credentials when it joins a cluster that requires them.
+ * v5: optional `platformSecrets.accountErasure.ledger.hmacKey`: base64
+ *     32-byte key of the erasure ledger (and of the account-name hashes of
+ *     the platform trail). Issuing core embeds it when its own config has it
+ *     set; joiner copies it into its bootstrap config, so every core matches
+ *     the same ledger rows. A v4 joiner refuses a v5 bundle rather than drop
+ *     the key and derive another one.
  */
 
-const BUNDLE_VERSION = 4;
+const BUNDLE_VERSION = 5;
 
 // The values of `cluster.peerAuth` and the rule of `storages.engines.rqlite.auth.username`
 // (kept here so this module stays free of dependencies).
@@ -97,6 +103,7 @@ type AssembleInput = {
     platform?: { piiHmacKey?: string };
     cluster?: PeerSecrets | null;
     rqlite?: { auth?: RqliteAuthSecrets | null } | null;
+    accountErasure?: { ledger?: { hmacKey?: string | null } | null } | null;
   };
   rqlite?: { raftPort?: number; httpPort?: number };
 };
@@ -107,6 +114,7 @@ type PlatformSecretsAssembled = {
   platform?: { piiHmacKey: string };
   cluster?: PeerSecrets;
   rqlite?: { auth: RqliteAuthSecrets };
+  accountErasure?: { ledger: { hmacKey: string } };
 };
 
 type BundleShape = {
@@ -152,6 +160,10 @@ function assemble (input: AssembleInput): BundleShape {
     platformSecrets.rqlite = {
       auth: { username: rqliteAuth.username, password: rqliteAuth.password, enforce: rqliteAuth.enforce !== false }
     };
+  }
+  const ledgerHmacKey = input.platformSecrets.accountErasure?.ledger?.hmacKey;
+  if (ledgerHmacKey != null) {
+    platformSecrets.accountErasure = { ledger: { hmacKey: ledgerHmacKey } };
   }
   return {
     version: BUNDLE_VERSION,
@@ -227,8 +239,22 @@ function validate (bundleIn: unknown): BundleShape {
   }
   validatePeerSecrets(bundle.platformSecrets.cluster);
   validateRqliteAuthSecrets(bundle.platformSecrets.rqlite);
+  validateLedgerSecrets(bundle.platformSecrets.accountErasure);
   requireAll(bundle.rqlite, REQUIRED_RQLITE, 'bundle.rqlite');
   return bundle;
+}
+
+/** v5 `platformSecrets.accountErasure`, when present: `ledger.hmacKey`, a non-empty string. */
+function validateLedgerSecrets (accountErasure: unknown): void {
+  if (accountErasure == null) return;
+  const isMap = (v: unknown): v is Record<string, unknown> => v != null && typeof v === 'object' && !Array.isArray(v);
+  if (!isMap(accountErasure) || !isMap(accountErasure.ledger)) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.accountErasure must be { ledger: { hmacKey } }');
+  }
+  const hmacKey = accountErasure.ledger.hmacKey;
+  if (typeof hmacKey !== 'string' || hmacKey.length === 0) {
+    throw new Error('Bundle.validate: bundle.platformSecrets.accountErasure.ledger.hmacKey must be a non-empty string');
+  }
 }
 
 /** v4 `platformSecrets.cluster`, when present: a key and a known mode. */

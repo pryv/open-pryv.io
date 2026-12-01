@@ -11,6 +11,7 @@
  */
 
 import { weakSecretReason } from '../secretValues.ts';
+import { explicitKeyBytes } from '../erasureLedger/config.ts';
 import { readPeerAuth } from '../auth/peerSignature.ts';
 import { readAuthConfig } from 'storages/engines/rqlite/src/auth.ts';
 
@@ -32,6 +33,7 @@ export interface BootstrapContext {
     piiHmacKey: string | null;
     peer: { peerKey: string; peerAuth: string } | null;
     rqliteAuth: { username: string; password: string; enforce: boolean } | null;
+    ledgerHmacKey: string | null;
   };
   rqlite: { raftPort: number; httpPort: number };
 }
@@ -81,6 +83,13 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
   const auth = readAuthConfig(config.get('storages:engines:rqlite:auth'));
   const rqliteAuth = auth != null && isUsableSecret(auth.password) ? auth : null;
 
+  // Bundle v5: the erasure ledger key, when this core has one set (a valid
+  // one: an invalid value stops the issuing core at boot anyway). A platform
+  // whose ledger key is derived from the admin key sends none: the joiner
+  // derives the same one from the admin key the bundle carries.
+  const rawLedgerKey = config.get('accountErasure:ledger:hmacKey');
+  const ledgerHmacKey = isUsableSecret(rawLedgerKey) && explicitKeyBytes(rawLedgerKey) != null ? rawLedgerKey.trim() : null;
+
   const rawRaftPort = config.get('storages:engines:rqlite:raftPort');
   // A number, or the digits of an environment override.
   const raftPort = typeof rawRaftPort === 'number'
@@ -93,7 +102,7 @@ export function resolveContext (config: ConfigReader, args: CliArgs): BootstrapC
     tokensPath,
     dnsDomain,
     ackUrlBase,
-    secrets: { adminAccessKey, filesReadTokenSecret, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth },
+    secrets: { adminAccessKey, filesReadTokenSecret, letsEncryptAtRestKey, piiHmacKey, peer, rqliteAuth, ledgerHmacKey },
     rqlite: { raftPort, httpPort }
   };
 }

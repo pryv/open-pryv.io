@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+### Trail reads recorded, erasure ledger key in the bundle, platform-config checks, reserved trail id, breach-scope trail section, SMTP timeouts
+
+- `api-server/src/methods/systemAdminAudit.ts`: before reading, `recordTrailRead` reserves the window in the
+  platform's expiring state (`setAccessStateIfAbsent('admin-trail-read/<coreId>/<digest>', ..., now + 1 h)`, digest
+  = HMAC under the ledger key of the reader (`session:<hashed token>`, `setup:...`, `key`, `peer`) and the four
+  filters, SHA-256 without a key), then writes the record through `recordAdminAct` on a copy of the call's context
+  (`auditAs('subject')` with the method's own id for the grant, `originalQuery` replaced by the scrubbed filters):
+  the call itself stays unrecorded. `audit/src/apiMethods/adminAudit.ts`: `system.audit.read` in `all` and
+  `withoutUser`. Best-effort (a failure is logged, the read answers). Test `[SYAU20]`; `[AUG8]` lists the id as
+  `other` on purpose (the account app's method-class fixture may want the same line).
+- Bundle v5 (`business/src/bootstrap/Bundle.ts`, `BUNDLE_VERSION` 5): optional
+  `platformSecrets.accountErasure.ledger.hmacKey`, validated when present. `resolveContext` reads it when it is a
+  valid key (`explicitKeyBytes`, trimmed), `cliOps.newCore` (`secrets.ledgerHmacKey`) puts it in the bundle,
+  `applyBundle` writes `accountErasure.ledger.hmacKey` into the joiner's bootstrap config (an operator override of
+  it is reported like the other bundle keys). `bin/init.js`: `config.accountErasure.ledger.hmacKey = genSecret(32)`
+  on single and new-platform runs (a join run writes nothing), its own section "Erasure ledger key", named in the
+  generated-secrets summary; the appendix comment says it is written above. Tests `[BV51]`, `[BV52]`, `[BRCX8]`,
+  `[BV41]` (cliOps), `[BV53]` (applyBundle), `[INWZE]`; `[INWZC]` and the init snapshots follow.
+- `errors/src/errorHandling.ts`: `summarizeBody` leaves `username` out when `adminRequest`;
+  `api-server/src/middleware/errors.ts` sets `adminRequest` also from the path (`isAdministrationPath`:
+  `/system/`, `/reg/admin/`, `/admin/`, on `originalUrl` or `url`). Tests `[UNKR5]`, `[AELP1]`.
+
+- `business/src/platformConfig/schema.ts`: the three `oauth.clientRegistration.levels.<level>.scopeTemplate` keys
+  get a `localCheck` that asks the checker `oauth2/src/clientValidation.ts` installs when it loads
+  (`setScopeTemplateChecker(scopeTemplateProblem)`; new export: the level's template parsed by the installed
+  grammar, as `checkClientRegistrationAtBoot` does). No checker (a process that never loads oauth2: the
+  command-line tools) or no extension installed: the check answers null. The boot step loads the
+  store before the OAuth routes install the extension: `platformConfig/boot.ts` `reloadLoadedScope(config,
+  logger)` (new; a no-op in a process that never loaded the scope, errors logged) is called by
+  `api-server/src/routes/oauth2.ts` right after `registerRoutes` when an extension is installed. Test `[SYPC19]`.
+- `business/src/platformConfig/index.ts` `parseRow`: `updatedBy` goes through `parseUpdatedBy` (a known `kind`, a
+  non-empty `coreId` and optional `userId` of at most 200 characters, other fields dropped), else
+  `{ kind: 'cli', coreId: 'unknown' }`. Test `[PLATCFG14]` (rqlite and PostgreSQL platform engines).
+- `platform/src/Platform.ts`: `INTERNAL_ACCOUNT_IDS` (`platform-trail`) joins `isUsernameInReservedList` (new
+  names: registration, rename, delegation accounts); not `isUsernameRoutingReserved` (the restore and boot paths).
+  Test `[PLRR3]`.
+- `api-server/src/methods/systemAdminAudit.ts`: `TrailQuery.namedUnderOtherKey` (a key id; tools only, not a
+  route parameter) matches records whose target holds `usernameHash` or `delegateUsernameHash` with another
+  `hashKeyId`. `bin/breach-scope.js` reads them in a third pass and reports their count; records carry `as`
+  (`delegate` when every target field naming the account is a `delegate*` field); `subject.userId` is null unless
+  `--with-admin-ids`. `audit/src/breachScopeReport.ts`: `PlatformTrailSection` gains `administratorIds`,
+  `otherKeyRecords` and `as`; the Markdown table gains an "account named as" column. Test `[BRSC9]`.
+- `mail/src/emailTemplatesDelivery.ts`: the transport config handed to `email-templates` gets `connectionTimeout`,
+  `greetingTimeout` and `socketTimeout` of `_internal.smtpTimeoutMs` (30 s) where `services.email.smtp` sets no
+  number (a transport object is passed as is; the configuration object is not changed). Test `[MADP13]` (a TCP
+  server that never greets).
+
 ### OAuth review list: filters counted after the region rule
 
 - `methods/systemAdminOauth.ts` `system.oauthClients.list`: reads every client row in one query

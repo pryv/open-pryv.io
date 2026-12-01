@@ -37,6 +37,10 @@ const ROUTE_SEGMENT_NAMES = new Set(['users', 'oauth2', 'previews', 'series', 's
 // `lsc.` for cluster discovery): an account under one of them would not be
 // reachable at `<username>.<domain>`.
 const DNS_SERVICE_NAMES = new Set(['reg', 'access', 'mfa', 'lsc']);
+// Ids the core uses for its own records, not accounts (`platform-trail`: the
+// trail of the administration acts, audit storage). Refused for new names only,
+// so the command-line tools that take an id or a name never meet both.
+const INTERNAL_ACCOUNT_IDS = new Set(['platform-trail']);
 // The shape of a minted alias: refused as a new username, so no account can
 // take a name an alias may later be minted as.
 const { ALIAS_SHAPE_RE } = require('business/src/users/aliasShape.ts');
@@ -1867,7 +1871,8 @@ class Platform {
    */
   isUsernameInReservedList (username: string): boolean {
     if (this.isUsernameRoutingReserved(username)) return true;
-    return reservedWords.has(username.toLowerCase());
+    const lower = username.toLowerCase();
+    return reservedWords.has(lower) || INTERNAL_ACCOUNT_IDS.has(lower);
   }
 
   /**

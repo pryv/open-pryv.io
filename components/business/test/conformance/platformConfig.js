@@ -286,6 +286,29 @@ export default function platformConfigConformance (getDB) {
       assert.equal(await pc.currentRev(db), 3, 'no bump for a write that did not land');
     });
 
+    it('[PLATCFG14] a stored `updatedBy` of another shape reads as an unknown writer, the value is kept', async () => {
+      const unknown = { kind: 'cli', coreId: 'unknown' };
+      const cases = [
+        [{ kind: 'session', userId: 'u1', coreId: 'core-b', extra: '<script>' }, { kind: 'session', userId: 'u1', coreId: 'core-b' }],
+        [{ kind: 'admin-key', coreId: 'core-b' }, { kind: 'admin-key', coreId: 'core-b' }],
+        [{ kind: 'root', coreId: 'core-b' }, unknown],
+        [{ kind: 'cli', coreId: 42 }, unknown],
+        [{ kind: 'cli', coreId: '' }, unknown],
+        [{ kind: 'session', userId: { $gt: '' }, coreId: 'core-b' }, unknown],
+        [{ kind: 'cli', coreId: 'x'.repeat(201) }, unknown],
+        [['cli'], unknown],
+        ['cli', unknown],
+        [null, unknown]
+      ];
+      for (const [stored, expected] of cases) {
+        await db.setPlatformKv(pc.ROW_PREFIX + 'service.name', JSON.stringify({ value: 'Stored', updatedAt: 1, updatedBy: stored }));
+        const read = await pc.getEntry(db, 'service.name');
+        assert.equal(read.value, 'Stored');
+        assert.deepEqual(read.updatedBy, expected, JSON.stringify(stored));
+        assert.deepEqual((await pc.listEntries(db))[0].updatedBy, expected);
+      }
+    });
+
     it('[PLATCFG11] a write whose revision bump fails still answers; the periodic full reload loads the row', async () => {
       // A store whose writes of the revision row fail (the row writes go through).
       const failRev = (key) => { if (key === pc.REV_KEY) throw new Error('store unavailable (test)'); };
