@@ -62,11 +62,6 @@
       "piiHmacKey": "<secret>",
       "piiAlgorithm": "hmac-sha256"
     },
-    "accountErasure": {
-      "ledger": {
-        "hmacKey": "<secret>"
-      }
-    },
     "auth": {
       "adminAccessKey": "<secret>",
       "adminAccessKeyScope": "full",
@@ -153,8 +148,7 @@
     },
     "hostedSites": {
       "admin": {
-        "proxy": "https://pryv.github.io/app-web-platform-portal/0.1.0/",
-        "forwardQuery": false,
+        "proxy": "https://pryv.github.io/app-web-platform-portal/0.3.0/",
         "headers": {
           "content-security-policy": "default-src 'self'; connect-src 'self' https://*.example.invalid; object-src 'none'; base-uri 'self'; form-action 'self'"
         }
