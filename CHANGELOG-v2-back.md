@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Test coverage: administrator OAuth review across cores, focused runs, component runner
+
+- `[2C82]` (two-core suite) asserts the platform trail of the core that is not the owner's home core: each refused
+  submission read (421 `not-home-core`) is one `audit-log/pryv-api-error` record of
+  `system.oauthClients.getSubmission` with the administrator and `target { clientId, draftEventId }`, never the
+  draft's content; a session whose grant does not reach that core is refused by the `/system` gate and leaves no
+  record; the 421 body never names the home core (id, URL, hosting). The calls go through `node:http`: Node's
+  `fetch` sends a request answered 421 a second time (two records). The test child core
+  (`test/helpers/core-process.js`) takes `AUDIT_ACTIVE=1` to keep its audit (off by default, syslog off) and
+  registers the trail read method; core B of the suite runs with it.
+- `[2C83]`: `POST /oauth2/clients/validation` answers at the account's own host (`<username>.<domain>`) as at the
+  core's root, the address the account app reads it from.
+- `[OAPP]` registers the administration methods in its `before`, so `[OAPP1]` / `[OAPP2]` (the public portal
+  settings) pass in a focused `--grep OAPP` run.
+- `scripts/components-run`: a `COMPONENT` the run does not have fails with exit 1 instead of running nothing and
+  exiting 0; a base storage engine left out by `STORAGE_ENGINE` names the recipe to use (`just test storages:sqlite`
+  says `just test-sqlite storages:sqlite`).
+
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 
 - `MallUserStreams.create` reads the parent (`get({ id: parentId, childrenDepth: 1, includeTrashed: true })`) and

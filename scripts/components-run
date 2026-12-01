@@ -68,23 +68,40 @@ if (fs.existsSync(path.join(storagesPath, 'package.json'))) {
 }
 const enginesDir = path.join(storagesPath, 'engines');
 const storageEngine = process.env.STORAGE_ENGINE || '';
+// Base storage engines left out because they are not the run's STORAGE_ENGINE.
+const skippedBaseEngines = [];
 if (fs.existsSync(enginesDir)) {
   for (const eng of fs.readdirSync(enginesDir)) {
     const dir = path.join(enginesDir, eng);
     if (!fs.existsSync(path.join(dir, 'package.json'))) continue;
     // Skip engine test suites that don't match the active STORAGE_ENGINE.
-    // e.g. when STORAGE_ENGINE=postgresql, skip storages:mongodb and vice versa.
+    // e.g. when STORAGE_ENGINE=postgresql, skip storages:sqlite and vice versa.
     if (storageEngine && eng !== storageEngine) {
       const manifestPath = path.join(dir, 'manifest.json');
       if (fs.existsSync(manifestPath)) {
         const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
         if (manifest.storageTypes && manifest.storageTypes.includes('baseStorage')) {
+          skippedBaseEngines.push(eng);
           continue; // this is a primary storage engine that doesn't match — skip
         }
       }
     }
     entries.push({ name: `storages:${eng}`, dir });
   }
+}
+
+// A named component this run does not have: say so and fail, rather than run
+// nothing and exit 0 (e.g. `just test storages:sqlite`, whose engine only runs
+// under the SQLite recipe).
+if (singleComponent && !entries.some((e) => e.name === singleComponent)) {
+  const skippedEngine = skippedBaseEngines.find((eng) => singleComponent === `storages:${eng}`);
+  if (skippedEngine != null) {
+    const recipe = skippedEngine === 'sqlite' ? 'just test-sqlite' : 'just test';
+    logError(`${singleComponent} is not run with STORAGE_ENGINE=${storageEngine}: use \`${recipe} ${singleComponent}\``);
+  } else {
+    logError(`unknown component: ${singleComponent} (known: ${entries.map((e) => e.name).join(', ')})`);
+  }
+  process.exit(1);
 }
 
 // The sequential suites use this checkout's rqlited (the platform DB), which
