@@ -267,7 +267,7 @@ The patient's app renders the consent screen.
 >
 > **A delegate may accept for the account it manages.** On a platform with account delegation, a carer's delegate token for a managed account is personal-type and may write `consent/accept-cmc` there. The data grant then carries the delegation lineage (`clientData.delegation = { kind: 'delegated-child', relId, delegate, viaAccessId }`, from the delegate token, never from the content): `access-info` with the grant's token reports `delegation.isDelegatedAccess: true` with the delegate, and detaching the delegate deletes the grant and sends you `consent/revoke-cmc`. The accept event records `content.approvedBy = { delegate: { username, hostSlug }, relId }`, server-stamped (a client-supplied one is dropped). An accept still being processed when the delegation is detached fails with `cmc-handler-delegation-ended` and leaves no grant. `consent/request-cmc` and `consent/scope-update-cmc` stay reserved to the account owner for a delegate token (`delegation-grant-requires-owner`).
 >
-> **Revoke (`consent/revoke-cmc`) uses the standard access-permission gate, not the personal-token gate.** `handleRevoke` runs `triggerAccess.canDeleteAccess(target)` (the same primitive `accesses.delete` uses), which honours the `selfRevoke` feature permission on the target access. Apps holding a relationship's data-grant access can self-revoke directly via [`pryv.cmc.revokeAcceptance(...)`](https://github.com/pryv/lib-js/tree/master/components/pryv-cmc), no hand-off needed. A revoke naming a relationship access the writer may not delete is refused at write: `403 forbidden`, `error.data.id === 'cmc-revoke-forbidden'`, nothing stored. Note that the relationship accesses the plugin mints itself (a back-channel, a membership seen from the member's side) are created by the system, so an app token may not delete them: hand off to a personal token. The revoke is otherwise processed after the write answers (`content.status: 'pending'`): read the trigger's final status (the `@pryv/cmc` helpers wait for it) before telling the person the relationship has ended.
+> **Revoke (`consent/revoke-cmc`) uses the standard access-permission gate, not the personal-token gate.** `handleRevoke` runs `triggerAccess.canDeleteAccess(target)` (the same primitive `accesses.delete` uses), which honours the `selfRevoke` feature permission on the target access. Apps holding a relationship's data-grant access can self-revoke directly via [`pryv.cmc.revokeAcceptance(...)`](https://github.com/pryv/lib-js/tree/master/components/pryv-cmc), no hand-off needed. An app access holding `contribute` or `manage` on a relationship's scope stream may also end that relationship (a `counterparty` relationship; never a membership seen from the group's side, which stays an administrator's act): the relationship accesses the plugin mints itself (a back-channel, a membership seen from the member's side) are created by the system, so this is how an app without a personal token leaves (a member's app leaving its group, for one). A shared access never may by that rule. A revoke naming a relationship access the writer may not revoke is refused at write: `403 forbidden`, `error.data.id === 'cmc-revoke-forbidden'`, nothing stored. The revoke is otherwise processed after the write answers (`content.status: 'pending'`): read the trigger's final status (the `@pryv/cmc` helpers wait for it) before telling the person the relationship has ended.
 >
 > **Any revocation path is forwarded, including plain `accesses.delete`.** When a CMC relationship access is removed by a generic `accesses.delete` (e.g. an account's "connected apps" screen) rather than a `consent/revoke-cmc` trigger, the server still delivers the `consent/revoke-cmc` to the counterparty's `:_cmc:inbox`, carrying `content.accessId` (the revoked access) plus `appCode` / `offerEventId` / `acceptEventId` when resolvable. From the counterparty's point of view the two paths are indistinguishable, so your inbox observation logic needs no special-casing. The `content.accessId` on a revoke trigger is the authoritative selector of WHICH relationship to revoke, always send it (the `@pryv/cmc` helpers do); a revoke whose `accessId` no longer resolves fails with `cmc-revoke-counterparty-access-not-found` rather than guessing another relationship with the same counterparty.
 >
@@ -1001,9 +1001,12 @@ Sent and received chat events live in the same per-counterparty stream on each s
 // (server-stamped on delivery)
 {
   from: { username, host },
-  content: string
+  content: string,
+  sentBy?: { username, host }                  // set by the platform: the group member who wrote a reply relayed as the group
 }
 ```
+
+`sentBy` is server-owned: a client value is dropped on create and the stored one kept on update (see [Replying to a patient](#replying-to-a-patient)). Always show `from`, and `sentBy` under it as a statement of `from`'s core ("<from>, written by <sentBy>"), never as the author on its own.
 
 ## Family 3: System messages, incl. scope-update (anchored at `:_cmc:apps:<app-code>:[<path>:]collectors:<counterparty-slug>`)
 
@@ -1372,6 +1375,25 @@ const accepters = accesses
 
 Combined with the capability `state` (`'open'` / `'invalidated'`), this gives a one-round-trip view of the open-link lifecycle. `@pryv/cmc` wraps it as `listInviteAccepters`.
 
+## The relationship record: `consent/relationship-cmc`
+
+The requester's core also keeps one `consent/relationship-cmc` event per accepted relationship, on the scope stream the invite was published on, for single-use and open-link invites alike (and on the member's account for a membership, with `membership: true`). It is readable with `events.get` by any access that reads that stream (`types: ['consent/relationship-cmc']`), which makes it the roster of an open link for a token that cannot list accesses, such as a group member's membership.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `counterparty` | `{ username, host }` | Who accepted (the host as stored, not a slug). |
+| `scopeStreamId` | string | The relationship's scope, the event's stream. |
+| `appCode` | string | The app scope. |
+| `inviteEventId` | string or null | The `consent/request-cmc` the latest accept answered. |
+| `mode` | `'single-use'`, `'open-link'` or null | The invite's mode; null when the accept came without a capability. |
+| `membership` | boolean | `true`: this account joined `counterparty` (a group). |
+| `features` | `{ chat, systemMessaging }` | The resolved features. |
+| `state` | `'live'` or `'ended'` | |
+| `acceptedAt` | number | The latest accept (the event's `time` is the first one). |
+| `endedAt`, `endedBy` | number, `'self'` / `'counterparty'` / `'unknown'` | When ended: `self` (a revoke or `accesses.delete` on this account), `counterparty` (the peer's revoke received), `unknown` (found stale, for instance by a member access request that found no relationship). |
+
+One record per (scope, counterparty): a new accept by the same account (a re-accept after a revoke, another invite on the same scope) updates it and marks it `live` again. It holds no endpoint, token or access id. The server writes it: a create is refused for every token, an update or a delete for app and shared accesses (403 `cmc-protected-event-write`); the owner's personal token may delete it (the next accept then writes a new one, up to three times: after a fourth deletion no record is written for that counterparty on that scope) and its updates keep the stored content. A record the owner trashed stays the record: a later accept updates it and it stays trashed, so `events.get` lists it only with `state: 'trashed'` or `'all'`. Relationships accepted before the core release that brought the record have none (use the relationship accesses above, or the single-use invite's `acceptedBy`).
+
 ---
 
 # Reference: Group accounts
@@ -1440,13 +1462,27 @@ The hand-off is the **capability URL** (QR code or link) the member shows to an 
 
 The granted team streams are created on the group account if missing. On the member's account, the accept mirrored into `:_cmc:inbox` carries `membership: true` and `grantedAccess.apiEndpoint`, the membership's endpoint: the member's app opens a `pryv.Connection` on it to act in the group. Match the mirror on `from` (the group) and `requesterAppCode`, and require `membership: true` when present.
 
-What a membership can do on the group account: read and write events in its teams (patient invites, mint triggers). What it cannot: accept invites or scope updates, read the group's other accesses, read `:_cmc:inbox`, chat with the group or send it alerts (`cmc-member-channel-not-supported`, 403).
+What a membership can do on the group account: read and write events in its teams (patient invites, mint triggers), and reply on the chat stream of a patient of its teams (see [Replying to a patient](#replying-to-a-patient)). What it cannot: accept invites or scope updates, read the group's other accesses, read `:_cmc:inbox`, chat with the group or send it alerts (`cmc-member-channel-not-supported`, 403), edit or delete a chat message.
 
-**Leaving** = the member revokes its own half of the relationship (`consent/revoke-cmc` with the `backChannelAccessId` of the mirror); the group's core deletes the membership and sweeps. An unaccepted request simply expires.
+**Leaving** = the member revokes its own half of the relationship (`consent/revoke-cmc` with the `backChannelAccessId` of the mirror), with the personal token or an app token holding `contribute` or `manage` on the membership's scope stream on the member's account; the group's core deletes the membership and sweeps, and the member's `consent/relationship-cmc` record of the membership turns `ended`. An unaccepted request simply expires.
 
 ## Inviting a patient
 
 The member writes a `consent/request-cmc` on a team stream **of the group account**, through the membership, with `request.accessType: 'app'` (a delegable grant). The requester is the group. Members of a team see each other's invites, capability URLs included; give each member a sub-stream of the team for isolation.
+
+Single-use or open-link: either. Who accepted is the `consent/relationship-cmc` record the group's core writes on the invite's stream for each patient (see [The relationship record](#the-relationship-record-consentrelationship-cmc)); a membership reads the records of the streams it covers, ended ones included.
+
+## Replying to a patient
+
+When the patient's relationship has chat, a member writes a `message/chat-cmc` through the membership on the group's chat stream for that patient, `<invite scope>:chats:<patient slug>`, under its teams; the group's core sends it to the patient **as the group** (`content.from` is the group on the patient's side) with **`content.sentBy: { username, host }`**, the member. `sentBy` is set by the platform: on the group's core from the membership's own identity (any value the client sends is dropped, and so is a client `content.from`), and on the patient's core it is kept only when it is exactly two plain strings (otherwise dropped, never refused). A patient core older than this release stores it as sent. **Always show `from`; show `sentBy` under it, never as the author on its own** ("<from>, written by <sentBy>"): beside a `from`, `sentBy` is a statement by the core of `from` (the group's), not verified by the receiving core. A core of this release drops a delivered `sentBy` that names the receiving account itself or one of its own members, so a patient cannot make its message read as written by a member of the group. A `sentBy` without `from` (a member's reply as stored on the group account) is the group core's own stamp. The patient's answers arrive on the same stream and every member of the team reads them.
+
+Limits:
+- the membership needs `contribute` or `manage` on the chat stream (a `create-only` membership cannot answer what it cannot read); a member of another team is refused by the stream permission (`forbidden`);
+- refused with `cmc-member-channel-not-supported` (403, `error.data.reason` says why): a chat on a stream that is not a patient chat stream, on the member's own slug or another membership's, alerts and acks, and any update of a chat message by a membership;
+- a membership cannot delete or trash a chat message (`cmc-protected-event-write`); the owner's tokens can;
+- per membership, for the whole core: `cmc:memberAccess:chatBurst` (120) messages from idle, then `chatRatePerMinute` (60) a minute; past it `429` with `Retry-After` and `cmc-member-chat-rate-limited`.
+
+A chat stream whose patient relationship is gone: the event is stored and its trigger fails (`cmc-chat-counterparty-access-not-found`), as for the owner's apps.
 
 ## Opening a patient's data: `consent/member-access-cmc`
 
@@ -1587,7 +1623,8 @@ Recorded on the trigger, in `content.failure.reason` (the answer then has no `me
 | `cmc-member-access-not-retryable` | A mint is never replayed from the retry queue. |
 | `cmc-member-access-rate-limited` | The membership's new-access budget was spent and the ask was admitted because its patient had a live member access, which turned out to need replacing: ask again after `detail.retryAfterMs` (milliseconds, as for `cmc-member-access-peer-unreachable`). |
 | `cmc-member-revoke-residual` | (sweep record) At least one access could not be deleted; see `residuals`. |
-| `cmc-member-channel-not-supported` | A chat addressed to a member (on the trigger), or a chat / alert / ack written by a member (403 at write). |
+| `cmc-member-channel-not-supported` | A chat addressed to a member (on the trigger), or, written by a member (403 at write, `error.data.reason`): an alert or ack, a chat that is not a reply on a patient chat stream of its teams (its own slug, another membership's, `create-only` there), any chat update. |
+| `cmc-member-chat-rate-limited` | The chat budget of this membership is spent, for the whole core (`chatBurst`, then `chatRatePerMinute`). Answered `429` `too-many-attempts` with a `Retry-After` header and `error.data.retryAfterSeconds`; nothing is stored. |
 
 "Ask again shortly" means `cmc-member-access-in-flight` and `cmc-member-access-peer-unreachable`; `cmc-member-access-rate-limited` means after the wait it carries. The units differ by where the answer lands: on the 429 it is seconds (`Retry-After`, `error.data.retryAfterSeconds`), recorded on the trigger it is milliseconds (`content.failure.detail.retryAfterMs`, like every wait recorded there).
 
@@ -1602,7 +1639,7 @@ The new-access budget is not what bounds the group core's work for a runaway cli
 - **Patient's core of an earlier release** refuses the member stamp with `cmc-clientdata-cmc-forbidden`. The group's core then creates the access once more without the stamp and reports `attribution: 'name-only'` (the name still names the member) when `cmc:memberAccess:allowNameOnly` is true (the default for now), and fails the trigger with `cmc-member-access-peer-rejected` otherwise. Any other refusal is a failure, never a silent fallback. On such a core, accesses removed by the consent pages leave no deletion record.
 - **Patient's core older than 2.0.0-rc.52** does not delete the member accesses when the patient withdraws through `consent/revoke-cmc`: they live until they expire.
 
-Configuration of the group's core (`cmc:memberAccess:*`): `defaultTtl` 86400, `minTtl` 60, `maxTtl` 604800, `ratePerMinute` 1000 and `mintBurst` 5000 (new member accesses per membership, for the whole core: the burst from idle, then the rate a minute), `askRatePerMinute` 3000 and `askBurst` 10000 (requests of any kind per membership, re-asks included, for the whole core; raised to the new-access budget when set lower), `maxInFlightPerMembership` 1 (per membership and patient, per server process), `allowNameOnly` true, `sweepIntervalMs` 60000 (periodic ledger pass, run with the retry loop).
+Configuration of the group's core (`cmc:memberAccess:*`): `defaultTtl` 86400, `minTtl` 60, `maxTtl` 604800, `ratePerMinute` 1000 and `mintBurst` 5000 (new member accesses per membership, for the whole core: the burst from idle, then the rate a minute), `askRatePerMinute` 3000 and `askBurst` 10000 (requests of any kind per membership, re-asks included, for the whole core; raised to the new-access budget when set lower), `chatRatePerMinute` 60 and `chatBurst` 120 (chat replies per membership on patient chat streams, for the whole core), `maxInFlightPerMembership` 1 (per membership and patient, per server process), `allowNameOnly` true, `sweepIntervalMs` 60000 (periodic ledger pass, run with the retry loop).
 
 **Trust boundary.** Any access with `read` on the group's `:_cmc:inbox` holds every patient grant (the accept mirrors keep `grantedAccess.apiEndpoint`), and so do the group's owner and delegates; a membership can never be granted it. Members of a team read the team's mint triggers (who opened which patient, when, with the access id and expiry, never the token).
 

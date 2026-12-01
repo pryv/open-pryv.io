@@ -444,6 +444,82 @@ describe('[CMCHR] cmc/handleRevoke', () => {
       });
     });
 
+    describe('[HRAP] an app access holding the relationship\'s scope may end it', () => {
+      const SCOPE = ':_cmc:apps:my-app:study';
+      const BACK_CHANNEL = {
+        id: 'acc-bc',
+        type: 'shared',
+        createdBy: 'system',
+        clientData: { cmc: { role: 'counterparty', appCode: 'my-app', scopeStreamId: SCOPE, capabilityId: null, counterparty: { ...PEER, apiEndpoint: 'https://provider.example.org/' } } },
+        peerEndpoints: { counterparty: 'https://peer-tok@provider.example.org/' },
+      };
+      const MEMBERSHIP = { ...BACK_CHANNEL, id: 'acc-mb', clientData: { cmc: { ...BACK_CHANNEL.clientData.cmc, role: 'member' } } };
+      // A writer as AccessLogic answers: an app or shared access, its level per stream.
+      const writer = (type, levels) => ({
+        canDeleteAccess: async () => false,
+        isApp: () => type === 'app',
+        canUpdateEventsOnStream: async (s) => ['contribute', 'manage'].includes(levels[s]),
+      });
+      async function revoke (target, triggerAccess) {
+        const mall = fakeMall([target]);
+        const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+        const r = await handleRevoke({
+          userId: 'u1',
+          triggerEvent: { id: 'rev', type: 'consent/revoke-cmc', streamIds: [SCOPE], content: { accessId: target.id } },
+          selfIdentity: SELF,
+          deps: { mall, fetch, triggerAccess },
+        });
+        return { r, mall, calls };
+      }
+
+      it('[HRAP1] an app with contribute on the back-channel\'s scope leaves: deleted, the peer told', async () => {
+        for (const level of ['contribute', 'manage']) {
+          const { r, mall, calls } = await revoke(BACK_CHANNEL, writer('app', { [SCOPE]: level }));
+          assert.equal(r.ok, true, JSON.stringify(r));
+          assert.deepEqual(mall.calls.deleted.map((d) => d.id), ['acc-bc']);
+          assert.equal(r.peerNotified, true);
+          assert.equal(calls.length, 1);
+        }
+      });
+
+      it('[HRAP2] an app with another scope, read or create-only on it: refused, nothing deleted', async () => {
+        for (const levels of [{ ':_cmc:apps:my-app:other': 'manage' }, { [SCOPE]: 'read' }, { [SCOPE]: 'create-only' }]) {
+          const { r, mall, calls } = await revoke(BACK_CHANNEL, writer('app', levels));
+          assert.equal(r.reason, 'cmc-revoke-forbidden', JSON.stringify(levels));
+          assert.deepEqual(mall.calls.deleted, []);
+          assert.equal(calls.length, 0);
+        }
+      });
+
+      it('[HRAP3] a shared access (a membership) with contribute on the scope: refused', async () => {
+        const { r, mall } = await revoke(BACK_CHANNEL, writer('shared', { [SCOPE]: 'contribute' }));
+        assert.equal(r.reason, 'cmc-revoke-forbidden');
+        assert.deepEqual(mall.calls.deleted, []);
+      });
+
+      it('[HRAP4] an app cannot revoke a member-role access, even holding its scope; the write gate says the same', async () => {
+        const app = writer('app', { [SCOPE]: 'manage' });
+        const { r, mall } = await revoke(MEMBERSHIP, app);
+        assert.equal(r.reason, 'cmc-revoke-forbidden');
+        assert.deepEqual(mall.calls.deleted, []);
+        const { mayRevokeRelationship } = require('../src/handleRevoke.ts');
+        assert.equal(await mayRevokeRelationship(app, MEMBERSHIP), false);
+        assert.equal(await mayRevokeRelationship(app, BACK_CHANNEL), true);
+        assert.equal(await mayRevokeRelationship(app, { ...BACK_CHANNEL, clientData: { cmc: { role: 'counterparty' } } }), false, 'no scope: refused');
+        assert.equal(await mayRevokeRelationship(null, BACK_CHANNEL), false);
+        const { createCmcRevokeAccessGateHook } = require('../src/cmcAcceptAccessGate.ts');
+        const gate = createCmcRevokeAccessGateHook({
+          errors: { forbidden: (message, data) => Object.assign(new Error(message), { data }) },
+          mall: { accesses: { async get () { return [BACK_CHANNEL, MEMBERSHIP]; } } },
+        });
+        const at = (accessId, access) => new Promise((resolve) => gate({ user: { id: 'u1' }, access, newEvent: { type: 'consent/revoke-cmc', streamIds: [SCOPE], content: { accessId } } }, {}, {}, resolve));
+        assert.equal(await at('acc-bc', app), undefined, 'the gate admits the app holding the scope');
+        assert.equal((await at('acc-mb', app))?.data?.id, 'cmc-revoke-forbidden');
+        assert.equal((await at('acc-bc', writer('app', { [SCOPE]: 'create-only' })))?.data?.id, 'cmc-revoke-forbidden');
+        assert.equal((await at('acc-bc', writer('shared', { [SCOPE]: 'contribute' })))?.data?.id, 'cmc-revoke-forbidden');
+      });
+    });
+
     it('[HR12] from-collectors-stream routes the same way', async () => {
       const mall = fakeMall([COUNTERPARTY_ACCESS, DATA_GRANT_ACCESS]);
       const { fetch, calls } = fakeFetch({ status: 201, body: {} });

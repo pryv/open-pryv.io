@@ -40,6 +40,7 @@
 
 import { withoutInjectedPermissions } from 'business/src/accesses/injectedPermissions.ts';
 import { checkConsentGrant } from 'business/src/accesses/permissionSet.ts';
+import { canonicalStreamId } from 'mall/src/helpers/storeDataUtils.ts';
 import { loadAccessForUser, type AppLike, type UnavailableReason, type AccessLoaderDeps } from './accessLoader.ts';
 
 import type { Permission } from 'business/src/types/public.ts';
@@ -96,8 +97,15 @@ export async function checkAcceptedGrant (
   }
 
   // Step 4: the one grant rule, the same one the CMC and OAuth2 accept
-  // paths call.
-  const check = checkConsentGrant(granted, consentForm.permissions, consentForm.allowUserChoice === true);
+  // paths call. Both sides are compared on canonical stream ids: the form
+  // keeps the app's spelling (`:local:diary`, `:account::system:email`),
+  // while the stored access holds the canonical one (`diary`,
+  // `:system:email`) because access creation rewrites every permission id.
+  const check = checkConsentGrant(
+    withCanonicalStreamIds(granted),
+    withCanonicalStreamIds(consentForm.permissions),
+    consentForm.allowUserChoice === true
+  );
   if (check.ok) {
     // An "offered versus granted" audit record would be emitted here, if
     // recording refusals were in scope. It deliberately is not: see the
@@ -105,4 +113,18 @@ export async function checkAcceptedGrant (
     return { ok: true };
   }
   return { ok: false, kind: 'grant', reason: check.reason, offending: check.offending };
+}
+
+/**
+ * Copies of `permissions` whose stream ids are in canonical form, every
+ * other field (display names, consent annotations) kept. Feature entries
+ * and entries without a string stream id are returned unchanged.
+ */
+function withCanonicalStreamIds<T extends Permission> (permissions: T[]): T[] {
+  return permissions.map((p) => {
+    const streamId = (p as { streamId?: unknown }).streamId;
+    if (typeof streamId !== 'string') return p;
+    const canonical = canonicalStreamId(streamId);
+    return canonical === streamId ? p : { ...p, streamId: canonical };
+  });
 }

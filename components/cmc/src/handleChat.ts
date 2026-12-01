@@ -36,6 +36,7 @@ const chatOrch = require('./chatOrchestration.ts');
 const relationshipKey = require('./relationshipKey.ts');
 const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
+const { isStampIdentity }: { isStampIdentity: (v: unknown) => v is Counterparty } = require('./hooks.ts');
 
 type Counterparty = { username: string; host: string };
 
@@ -156,6 +157,9 @@ async function handleChat (params: {
   // Body shape mirrors chatOrchestration.deliverChatToPeer but we pass the
   // full payload through so apps can attach metadata (attachments, etc.).
   const content = triggerEvent.content?.content;
+  // A member's reply relayed as the group: who wrote it travels with it
+  // (stamped on this core from the membership, never client-supplied).
+  const sentBy = triggerEvent.content?.sentBy;
   let delivery: DeliveryResult;
   try {
     delivery = await chatOrch.deliverChatToPeer({
@@ -163,6 +167,7 @@ async function handleChat (params: {
       remoteChatStreamId,
       content,
       selfIdentity,
+      sentBy: isStampIdentity(sentBy) ? sentBy : null,
       deps,
     });
   } catch (err) {

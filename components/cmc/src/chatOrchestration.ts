@@ -131,6 +131,9 @@ type DeliverChatParams = {
   remoteChatStreamId: string;
   content: string;
   selfIdentity: Counterparty;
+  // The member of a group who wrote the message the group relays (absent
+  // for any other sender).
+  sentBy?: Counterparty | null;
   deps: {
     fetch: (url: string, init?: Record<string, unknown>) => Promise<Response>;
     timeoutMs?: number;
@@ -145,7 +148,7 @@ type DeliverChatParams = {
  * Returns outbound.postToPeer's discriminated-union result.
  */
 async function deliverChatToPeer (params: DeliverChatParams): Promise<DeliverResult> {
-  const { remoteApiEndpoint, remoteChatStreamId, content, selfIdentity, deps } = params;
+  const { remoteApiEndpoint, remoteChatStreamId, content, selfIdentity, sentBy, deps } = params;
   return outbound.postToPeer({
     apiEndpoint: remoteApiEndpoint,
     path: 'events',
@@ -155,6 +158,7 @@ async function deliverChatToPeer (params: DeliverChatParams): Promise<DeliverRes
       content: {
         from: selfIdentity,
         content,
+        ...(sentBy != null ? { sentBy: { username: sentBy.username, host: sentBy.host } } : {}),
       },
     },
     deps,

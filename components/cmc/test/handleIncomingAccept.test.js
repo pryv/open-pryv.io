@@ -317,7 +317,8 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         selfIdentity: SELF,
         deps: { mall },
       });
-      assert.equal(mall.calls.eventsCreated.length, 0);
+      // The relationship record only: no mirror.
+      assert.deepEqual(mall.calls.eventsCreated.map((e) => e.type), ['consent/relationship-cmc']);
     });
 
     it('[IA03] falls back to a synthetic scope when request lookup fails', async () => {

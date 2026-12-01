@@ -658,7 +658,7 @@ describe('[RGAC] Register access authorization', () => {
     // These exercise the real check: a real user, real app accesses minted
     // in storage, and the server reading the access behind the posted token
     // through the same loader `access-info` runs.
-    let fixtures, fixtureUser, username;
+    let fixtures, fixtureUser, username, personalToken;
     let counter = 0;
 
     const OFFER = [
@@ -676,6 +676,9 @@ describe('[RGAC] Register access authorization', () => {
       await fixtureUser.stream({ id: 'diary', name: 'Journal' });
       await fixtureUser.stream({ id: 'weight', name: 'Weight' });
       await fixtureUser.stream({ id: 'secret', name: 'Secret' });
+      personalToken = 'personal-' + cuid();
+      await fixtureUser.access({ id: 'personal-main-' + cuid(), type: 'personal', token: personalToken });
+      await fixtureUser.session(personalToken);
     });
 
     after(async function () {
@@ -701,15 +704,28 @@ describe('[RGAC] Register access authorization', () => {
       return token;
     }
 
-    async function createRequest (consent) {
+    async function createRequest (consent, offer = OFFER) {
       const res = await coreRequest.post('/reg/access')
         .send({
           requestingAppId: 'test-app',
-          requestedPermissions: OFFER,
+          requestedPermissions: offer,
           ...(consent !== undefined ? { consent } : {})
         });
-      assert.strictEqual(res.status, 201);
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
       return res.body.key;
+    }
+
+    /** Mint an app access through the API, as the auth page does, so the
+     * stored row holds what access creation makes of the requested ids
+     * (their canonical form), not the spelling the app used. */
+    async function mintAppViaApi (permissions) {
+      const n = ++counter;
+      const token = 'tok-' + n + '-' + cuid();
+      const res = await coreRequest.post('/' + username + '/accesses')
+        .set('Authorization', personalToken)
+        .send({ type: 'app', name: 'test-app-api-' + n, token, permissions });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      return { token, access: res.body.access };
     }
 
     function accept (key, token) {
@@ -895,6 +911,148 @@ describe('[RGAC] Register access authorization', () => {
       // A personal token grants everything; it is not what a page mints for
       // an app, so it is refused on the access TYPE, before any comparison.
       assert.strictEqual(res.body.error.data.reason, 'not-app-access');
+    });
+
+    it('[RA79] must accept an access minted from store-prefixed or aliased stream ids, and still refuse a real mismatch', async () => {
+      // The page mints what the app asked for, and access creation stores
+      // every permission id in its canonical form (`:local:diary` -> `diary`,
+      // `:account::system:email` -> `:system:email`). The check must compare
+      // the form and the stored access on that same form.
+      const offer = [
+        { streamId: ':local:diary', level: 'read' },
+        { streamId: ':account::system:email', level: 'read' },
+        { streamId: ':local::local:weight', level: 'read' }
+      ];
+      const key = await createRequest({ mandatory: [':local:diary'] }, offer);
+      const { token, access } = await mintAppViaApi(offer);
+      const storedIds = access.permissions.map((p) => p.streamId);
+      assert.ok(storedIds.includes('diary') && storedIds.includes(':system:email') && storedIds.includes('weight'),
+        'access creation stores canonical ids: ' + JSON.stringify(storedIds));
+      const res = await accept(key, token);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.strictEqual(res.body.status, 'ACCEPTED');
+
+      // The store root (`:local:`) is the star permission once stored.
+      const starKey = await createRequest({ mandatory: [':local:'] }, [{ streamId: ':local:', level: 'read' }]);
+      const star = await mintAppViaApi([{ streamId: ':local:', level: 'read' }]);
+      assert.deepStrictEqual(star.access.permissions.filter((p) => p.streamId === '*').map((p) => p.level), ['read']);
+      const starRes = await accept(starKey, star.token);
+      assert.strictEqual(starRes.status, 200, JSON.stringify(starRes.body));
+
+      // A real mismatch is still refused: a stream never offered, and an
+      // offered stream at another level.
+      const wider = await mintAppViaApi([...offer, { streamId: ':local:secret', level: 'read' }]);
+      const widerRes = await accept(await createRequest({ mandatory: [':local:diary'] }, offer), wider.token);
+      assert.strictEqual(widerRes.status, 400, JSON.stringify(widerRes.body));
+      assert.strictEqual(widerRes.body.error.id, 'invalid-consent-grant');
+      assert.strictEqual(widerRes.body.error.data.reason, 'not-subset');
+      assert.deepEqual(widerRes.body.error.data.offending, [{ streamId: 'secret', level: 'read' }]);
+
+      const higher = await mintAppViaApi([
+        { streamId: ':local:diary', level: 'contribute' },
+        { streamId: ':account::system:email', level: 'read' },
+        { streamId: ':local::local:weight', level: 'read' }
+      ]);
+      const higherRes = await accept(await createRequest({ mandatory: [':local:diary'] }, offer), higher.token);
+      assert.strictEqual(higherRes.status, 400, JSON.stringify(higherRes.body));
+      assert.strictEqual(higherRes.body.error.data.reason, 'not-subset');
+    });
+
+    it('[RAC01] must apply user choice and mandatory entries named by a store-prefixed id', async () => {
+      const offer = [
+        { streamId: ':local:diary', level: 'read' },
+        { streamId: ':local:weight', level: 'read' },
+        { streamId: ':account::system:email', level: 'read' }
+      ];
+      const sidecar = { allowUserChoice: true, mandatory: [':local:diary'], optIn: [':local:weight'] };
+
+      // Dropping the opt-in entry: accepted.
+      const okKey = await createRequest(sidecar, offer);
+      const kept = await mintAppViaApi([offer[0], offer[2]]);
+      const okRes = await accept(okKey, kept.token);
+      assert.strictEqual(okRes.status, 200, JSON.stringify(okRes.body));
+
+      // Dropping the mandatory entry: refused as such, not as a mismatch.
+      const badKey = await createRequest(sidecar, offer);
+      const dropped = await mintAppViaApi([offer[1], offer[2]]);
+      const badRes = await accept(badKey, dropped.token);
+      assert.strictEqual(badRes.status, 400, JSON.stringify(badRes.body));
+      assert.strictEqual(badRes.body.error.id, 'invalid-consent-grant');
+      assert.strictEqual(badRes.body.error.data.reason, 'mandatory-refused');
+    });
+
+    describe('reading the access behind the token', () => {
+      // The access cache is shared per worker and evicted by a message from
+      // the worker that changed the access. The check must not depend on that
+      // message having arrived: it reads the access from storage.
+      const cache = require('cache').default;
+
+      /** Rewrite an access row in storage WITHOUT evicting it from the cache,
+       * as when the eviction message from another worker has not arrived. */
+      async function rewriteInStorageOnly (accessId, permissions) {
+        const repo = require('storages').storageLayer.accesses;
+        const user = { id: fixtureUser.attrs.id, username };
+        const stored = await new Promise((resolve, reject) => repo.findOne(user, { id: accessId }, null,
+          (err, found) => (err != null ? reject(err) : resolve(found))));
+        const seeded = { ...stored, permissions };
+        require('business').integrity.accesses.set(seeded);
+        await new Promise((resolve, reject) => repo.updateOne(user, { id: accessId },
+          { permissions, ...(seeded.integrity != null ? { integrity: seeded.integrity } : {}) },
+          (err) => (err != null ? reject(err) : resolve())));
+      }
+
+      /** Use the token once, so this worker's cache holds its access. */
+      async function warmCache (token) {
+        const res = await coreRequest.get('/' + username + '/access-info').set('Authorization', token);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.ok(cache.getAccessLogicForToken(fixtureUser.attrs.id, token) != null, 'the access is cached');
+      }
+
+      function cachedStreamIds (token) {
+        return cache.getAccessLogicForToken(fixtureUser.attrs.id, token).permissions
+          .map((p) => p.streamId).filter((id) => id != null);
+      }
+
+      it('[RAC02] must refuse when storage holds a grant wider than the offer, even if the cache still holds the old one', async () => {
+        const key = await createRequest(SIDECAR);
+        const n = ++counter;
+        const token = 'tok-' + n + '-' + cuid();
+        const accessId = 'acc-' + n + '-' + cuid();
+        await fixtureUser.access({ id: accessId, type: 'app', name: 'test-app-' + n, token, permissions: [{ streamId: 'diary', level: 'read' }] });
+        await warmCache(token);
+        await rewriteInStorageOnly(accessId, [
+          { streamId: 'diary', level: 'read' },
+          { streamId: 'secret', level: 'read' }
+        ]);
+        assert.ok(!cachedStreamIds(token).includes('secret'), 'the cache still holds the old row');
+
+        const res = await accept(key, token);
+        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'invalid-consent-grant');
+        assert.strictEqual(res.body.error.data.reason, 'not-subset');
+        assert.deepEqual(res.body.error.data.offending, [{ streamId: 'secret', level: 'read' }]);
+      });
+
+      it('[RAC03] must accept when storage holds a grant inside the offer, even if the cache still holds a wider one', async () => {
+        const key = await createRequest(SIDECAR);
+        const n = ++counter;
+        const token = 'tok-' + n + '-' + cuid();
+        const accessId = 'acc-' + n + '-' + cuid();
+        await fixtureUser.access({
+          id: accessId,
+          type: 'app',
+          name: 'test-app-' + n,
+          token,
+          permissions: [{ streamId: 'diary', level: 'read' }, { streamId: 'secret', level: 'read' }]
+        });
+        await warmCache(token);
+        await rewriteInStorageOnly(accessId, [{ streamId: 'diary', level: 'read' }]);
+        assert.ok(cachedStreamIds(token).includes('secret'), 'the cache still holds the old row');
+
+        const res = await accept(key, token);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.body.status, 'ACCEPTED');
+      });
     });
   });
 

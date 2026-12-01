@@ -1412,8 +1412,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # seconds (24 h, 60 s, 7 d), the budgets per membership for the whole core
 # # (new member accesses: ratePerMinute sustained after a mintBurst from
 # # idle; requests of any kind, re-asks of a live access included:
-# # askRatePerMinute after an askBurst; a spent budget answers 429 with
-# # Retry-After), concurrent mints per (membership, patient) per worker,
+# # askRatePerMinute after an askBurst; chat replies of a member on patient
+# # chat streams: chatRatePerMinute after a chatBurst; a spent budget
+# # answers 429 with Retry-After), concurrent mints per (membership,
+# # patient) per worker,
 # # whether to mint on a patient core that refuses the member stamp (older
 # # release; the access then names the member only), and the ledger pass
 # # interval.
@@ -1431,6 +1433,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     mintBurst: 5000
 # #     askRatePerMinute: 3000
 # #     askBurst: 10000
+# #     chatRatePerMinute: 60
+# #     chatBurst: 120
 # #     maxInFlightPerMembership: 1
 # #     allowNameOnly: true
 # #     sweepIntervalMs: 60000

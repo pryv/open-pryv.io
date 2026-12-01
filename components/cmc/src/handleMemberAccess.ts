@@ -89,6 +89,7 @@ import * as outbound from './outbound.ts';
 import * as slugMod from './slug.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import * as ledger from './memberLedger.ts';
+import * as relationshipRecord from './relationshipRecord.ts';
 import { coveredScopesOf } from './accessesUpdateHook.ts';
 import { CmcErrorIds } from './errorIds.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
@@ -231,18 +232,32 @@ async function resolveMintTarget (params: {
   } catch (_e) {
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND, detail: { reason: 'counterparty-host-invalid' } };
   }
+  // Usernames are compared lowercased, as the relationship record keys them:
+  // a case variant must find the relationship (and so never reach the
+  // self-heal below with the id of a live record).
+  const patientUsername = patient.username.toLowerCase();
   const all = await deps.mall.accesses.get(userId, {});
   const candidates = (Array.isArray(all) ? all : []).filter((a) => {
     const c = a?.clientData?.cmc;
     if (c?.role !== C.ROLE_COUNTERPARTY) return false;
     const cp = c.counterparty;
-    if (cp?.username !== patient.username || typeof cp.host !== 'string') return false;
+    if (typeof cp?.username !== 'string' || cp.username.toLowerCase() !== patientUsername || typeof cp.host !== 'string') return false;
     try { if (slugMod.slugifyHost(cp.host) !== patientHostSlug) return false; } catch (_e) { return false; }
     const scope = relationshipKey.scopeOfAccess(a);
     if (scope == null) return false;
     return askedScope != null ? scope === askedScope : isUnder(scope, triggerScope);
   });
   if (candidates.length === 0) {
+    // No relationship with this patient under the scope: a record still
+    // `live` there is stale (a teardown whose end was not recorded), marked
+    // `ended` now. Best-effort.
+    await relationshipRecord.endRecord({
+      userId,
+      scopeStreamId: askedScope ?? triggerScope,
+      counterparty: { username: patientUsername, host: patient.host },
+      endedBy: 'unknown',
+      deps: { mall: deps.mall, logger: deps.logger, now: deps.now },
+    });
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND, detail: { scopeStreamId: askedScope ?? triggerScope } };
   }
   // A relationship whose handshake completed (it knows the grant). Without a
