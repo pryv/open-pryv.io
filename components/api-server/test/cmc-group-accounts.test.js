@@ -424,6 +424,34 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(r.body.error?.data?.id, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
     });
 
+    it('[GA1C] a grant offering a stream at create-only: the default child writes there and cannot read it, and reads what the offer reads', async function () {
+      await ensureStream(patient.streamsPath, patient.token, { id: 'received', name: 'Received' });
+      const m6 = await joinGroup('team-co');
+      await invitePatient(m6.teamStream, m6.membershipToken, {
+        permissions: [{ streamId: 'received', level: 'create-only' }, { streamId: 'notes', level: 'read' }],
+      });
+      const { res } = await mint(m6.teamStream, m6.membershipToken);
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const ma = res.body.memberAccess;
+      assert.ok(ma != null, JSON.stringify(res.body));
+      const childToken = new URL(ma.apiEndpoint).username;
+      const { accesses } = await accessesOf(patient);
+      const child = accesses.find((a) => a.id === ma.accessId);
+      assert.ok(child.permissions.some((x) => x.streamId === 'received' && x.level === 'create-only'), JSON.stringify(child.permissions));
+      assert.ok(child.permissions.some((x) => x.streamId === 'notes' && x.level === 'read'), JSON.stringify(child.permissions));
+      const write = await coreRequest.post(patient.eventsPath).set('Authorization', childToken)
+        .send({ streamIds: ['received'], type: 'note/txt', content: 'from the practice' });
+      assert.strictEqual(write.status, 201, JSON.stringify(write.body));
+      const readBack = await coreRequest.get(patient.eventsPath).set('Authorization', childToken).query({ streams: ['received'] });
+      assert.strictEqual(readBack.status, 403, JSON.stringify(readBack.body));
+      const notes = await coreRequest.get(patient.eventsPath).set('Authorization', childToken).query({ streams: ['notes'] });
+      assert.strictEqual(notes.status, 200, JSON.stringify(notes.body));
+      // Asking more than create-only there is refused at write.
+      const more = (await mint(m6.teamStream, m6.membershipToken, { permissions: [{ streamId: 'received', level: 'read' }] })).res;
+      assert.strictEqual(more.status, 400, JSON.stringify(more.body));
+      assert.strictEqual(more.body.error?.data?.id, C.CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
+    });
+
     it('[GA13] a patient core of an older release refuses the stamp: the access is minted name-only', async function () {
       const m3 = await joinGroup('team-old');
       await invitePatient(m3.teamStream, m3.membershipToken);

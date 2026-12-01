@@ -27,6 +27,7 @@ const { createId: cuid } = require('@paralleldrive/cuid2');
 const ds = require('@pryv/datastore');
 const errors = ds.errors;
 const { DatabasePG } = require('../DatabasePG.ts');
+const { checkedColumn } = require('../columnNames.ts');
 const timestamp = require('unix-timestamp');
 const { DeletionModesFields } = require('../../../../shared/DeletionModesFields.ts');
 const { localStoreEventQueries } = require('../../../../shared/localStoreEventQueries.ts');
@@ -297,12 +298,8 @@ const userEvents = ds.createUserEvents({
       let idx = 2;
 
       for (const [prop, val] of Object.entries(event)) {
-        if (prop === 'id') {
-          cols.push('id');
-        } else {
-          cols.push(toCol(prop));
-        }
-        const colName = prop === 'id' ? 'id' : toCol(prop);
+        const colName = checkedColumn(prop === 'id' ? 'id' : toCol(prop), prop, 'events insert');
+        cols.push(colName);
         vals.push(toPGValue(colName, val));
         placeholders.push(`$${idx}`);
         idx++;
@@ -490,7 +487,7 @@ const userEvents = ds.createUserEvents({
     let idx = 3;
 
     for (const [prop, val] of Object.entries(versionItem)) {
-      const col = toCol(prop);
+      const col = checkedColumn(toCol(prop), prop, 'events version insert');
       cols.push(col);
       vals.push(toPGValue(col, val));
       placeholders.push(`$${idx}`);

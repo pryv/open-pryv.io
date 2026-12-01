@@ -530,6 +530,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // require a personal token. Non-personal tokens hand off to
   // app-web-user-account via @pryv/cmc helpers. Reuses AccessLogic.isPersonal().
   const cmcAcceptAccessGateHook = cmc.createCmcAcceptAccessGateHook({ errors });
+  // A revoke naming a relationship access the writer may not delete is
+  // refused before it is stored (the accesses.delete rule, as handleRevoke
+  // applies it at dispatch).
+  const cmcRevokeAccessGateHook = cmc.createCmcRevokeAccessGateHook({ errors, mall: mallForCmc });
   // A scope update widens a data grant outside accesses.create, with no
   // delegation lineage: refuse it to a token obtained through account
   // delegation. Publishing an offer too: its capability access, and the
@@ -715,6 +719,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // mint token when it fails (settleMemberMintOnFailure above).
     ...[
       cmcAcceptAccessGateHook,
+      cmcRevokeAccessGateHook,
       // After the gate, so a refused write is never stamped; before the store.
       cmcAcceptStampingHook,
       cmcCapabilityMintHook,

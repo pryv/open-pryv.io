@@ -18,6 +18,7 @@ import type { UserOrId } from '../../../interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 const { _internals } = require('./_internals.ts');
+const { checkedColumn } = require('./columnNames.ts');
 
 /**
  * Receive host internals from the barrel.
@@ -152,6 +153,10 @@ function initStorageLayer (storageLayer: StorageLayer, connection: PgConnection,
       };
 
       (async () => {
+        // The events come from a backup file: every statement is built (and
+        // every key checked as a column name) before the first one runs, so a
+        // crafted key refuses the whole import with nothing written.
+        const statements: Array<{ event: EventRow, sql: string, vals: unknown[] }> = [];
         for (const event of items) {
           const cols: string[] = ['user_id'];
           const vals: unknown[] = [userId];
@@ -159,17 +164,21 @@ function initStorageLayer (storageLayer: StorageLayer, connection: PgConnection,
           let idx = 2;
 
           for (const [prop, val] of Object.entries(event)) {
-            const col = prop === 'id' ? 'id' : mapCol(prop);
+            const col = checkedColumn(prop === 'id' ? 'id' : mapCol(prop), prop, 'events import');
             cols.push(col);
             vals.push(mapVal(col, val));
             placeholders.push(`$${idx}`);
             idx++;
           }
-
-          await connection.query(
-            `INSERT INTO events (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT DO NOTHING`,
+          statements.push({
+            event,
+            sql: `INSERT INTO events (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT DO NOTHING`,
             vals
-          );
+          });
+        }
+
+        for (const { event, sql, vals } of statements) {
+          await connection.query(sql, vals);
 
           // Populate event_streams junction table
           if (event.streamIds && event.streamIds.length > 0) {

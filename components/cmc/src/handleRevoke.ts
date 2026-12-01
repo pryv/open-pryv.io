@@ -86,6 +86,11 @@ type Counterparty = { username: string; host: string };
 
 type MallLike = { accesses: MallAccessesLike; events?: MallEventsLike };
 
+// What decides whether a writer may delete an access: an AccessLogic, whose
+// `canDeleteAccess` is the rule the accesses.delete route enforces.
+type AccessDeleteJudge = { canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean> };
+type AccessLogicFactory = (userId: string, row: AccessLike) => AccessDeleteJudge | Promise<AccessDeleteJudge>;
+
 type RevokeHandlerResult =
   | {
     ok: true;
@@ -127,10 +132,15 @@ type RevokeHandlerResult =
  */
 async function handleRevoke (params: {
   userId: string;
-  triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[] };
+  triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[]; createdBy?: string };
   selfIdentity: Counterparty;
   deps: {
     mall: MallLike;
+    // The live request's access (its AccessLogic). Absent on a retry replay.
+    triggerAccess?: AccessDeleteJudge;
+    // Builds the judge of a stored writer row on a replay; defaults to
+    // AccessLogic. Injected by unit tests.
+    accessLogicFor?: AccessLogicFactory;
     // Set on a re-dispatch by the retry loop (see peerAlreadyNotified).
     retryContext?: RetryContext;
     // True when the retry loop runs (from `cmc.retryLoop.enabled`): a notice
@@ -220,12 +230,7 @@ async function handleRevoke (params: {
   const accesses = await mall.accesses.get(userId, {});
   let counterpartyAccess: AccessLike | null = null;
   if (explicitAccessId != null) {
-    const byId = accesses.find((a) => a.id === explicitAccessId) ?? null;
-    // A membership access is revoked the same way (the group offboards a
-    // member); its sweep is the dispatch loop's job once it is gone.
-    if (byId != null && C.RELATIONSHIP_ROLES.includes(byId.clientData?.cmc?.role)) {
-      counterpartyAccess = byId;
-    }
+    counterpartyAccess = relationshipAccessById(accesses, explicitAccessId);
     if (counterpartyAccess == null) {
       return {
         ok: false,
@@ -285,18 +290,18 @@ async function handleRevoke (params: {
   // `:_cmc:inbox` (the latter keeps holding once the incoming handler has
   // deleted the access `createdBy` named). So we don't need to special-case
   // counterparty/capability accesses here.
-  const triggerAccess = (deps as { triggerAccess?: { canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean> } })?.triggerAccess;
-  async function canTriggerDelete (target: { type?: string; id?: string; createdBy?: string }): Promise<boolean> {
-    if (triggerAccess?.canDeleteAccess == null) return true;
-    if (typeof target.type !== 'string' || typeof target.id !== 'string') return true;
-    try {
-      return await triggerAccess.canDeleteAccess({ type: target.type, id: target.id, createdBy: target.createdBy });
-    } catch (_e) {
-      return false;
-    }
-  }
+  //
+  // The writer is the live request's access. A retry-loop replay carries
+  // none: the writer is then rebuilt from the stored trigger's `createdBy`
+  // (still on the account), and judged by the same rule. A writer that cannot
+  // be resolved (deleted since, expired since, server-written, no
+  // `createdBy`) is refused: the check fails closed, it is never skipped.
+  // Before this, a replay ran with no check at all, so a refused revoke
+  // queued for retry deleted its target a minute later.
+  const writer = deps.triggerAccess ?? await replayWriterOf(userId, accesses, triggerEvent.createdBy, deps.accessLogicFor);
+  const canTriggerDelete = (target: AccessLike) => writerCanDeleteAccess(writer, target);
   if (dataGrantAccess != null) {
-    const ok = await canTriggerDelete(dataGrantAccess as { type?: string; id?: string; createdBy?: string });
+    const ok = await canTriggerDelete(dataGrantAccess);
     if (!ok) {
       return {
         ok: false,
@@ -306,7 +311,7 @@ async function handleRevoke (params: {
     }
   }
   {
-    const ok = await canTriggerDelete(counterpartyAccess as { type?: string; id?: string; createdBy?: string });
+    const ok = await canTriggerDelete(counterpartyAccess);
     if (!ok) {
       return {
         ok: false,
@@ -699,8 +704,74 @@ function findPairedDataGrant (
   });
 }
 
+/**
+ * The relationship access a revoke names by `content.accessId`, or null when
+ * the id resolves to no access or to one that is not a CMC relationship
+ * access (a membership access counts: the group offboards a member this way).
+ * Shared by handleRevoke and the events.create revoke gate, so both select
+ * the same target.
+ */
+function relationshipAccessById (accesses: AccessLike[], accessId: string): AccessLike | null {
+  const byId = accesses.find((a) => a.id === accessId) ?? null;
+  if (byId != null && C.RELATIONSHIP_ROLES.includes(byId.clientData?.cmc?.role)) return byId;
+  return null;
+}
+
+/**
+ * Whether `writer` may delete `target`, by `AccessLogic.canDeleteAccess` (the
+ * accesses.delete rule; no second definition here). Fails closed: no writer,
+ * a target without type or id, or a judge that throws all read as "no".
+ * Shared by handleRevoke and the events.create revoke gate.
+ */
+async function writerCanDeleteAccess (writer: AccessDeleteJudge | null | undefined, target: AccessLike): Promise<boolean> {
+  if (writer?.canDeleteAccess == null) return false;
+  if (typeof target.type !== 'string' || typeof target.id !== 'string') return false;
+  try {
+    return (await writer.canDeleteAccess({ type: target.type, id: target.id, createdBy: target.createdBy })) === true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+/**
+ * The judge of a revoke replayed without its live request: the access named
+ * by the stored trigger's `createdBy` (`<accessId>` or `<accessId> <callerId>`),
+ * looked up among the account's live accesses (the storage lists no deleted
+ * row). Null when it is not there, when it has expired since (the token could
+ * no longer write the revoke, so its replay is not carried out either), or
+ * when its judge cannot be built.
+ */
+async function replayWriterOf (userId: string, accesses: AccessLike[], createdBy: unknown, factory?: AccessLogicFactory, now: number = Date.now() / 1000): Promise<AccessDeleteJudge | null> {
+  if (typeof createdBy !== 'string' || createdBy.length === 0) return null;
+  const separatorIndex = createdBy.indexOf(' ');
+  const accessId = separatorIndex === -1 ? createdBy : createdBy.slice(0, separatorIndex);
+  const row = accesses.find((a) => a.id === accessId);
+  if (row == null) return null;
+  if (typeof row.expires === 'number' && row.expires <= now) return null;
+  const build: AccessLogicFactory = factory ?? defaultAccessLogicFor;
+  try {
+    return await build(userId, structuredClone(row));
+  } catch (_e) {
+    return null;
+  }
+}
+
+/**
+ * An AccessLogic for a stored row, its permissions loaded as for a live
+ * request (the self-revoke rule reads the feature permissions). A load that
+ * fails throws: the caller refuses.
+ */
+async function defaultAccessLogicFor (userId: string, row: AccessLike): Promise<AccessDeleteJudge> {
+  const { AccessLogic } = require('business/src/accesses/AccessLogic.ts');
+  const logic = new AccessLogic(userId, row);
+  await logic.loadPermissions();
+  return logic;
+}
+
 export {
   handleRevoke,
+  relationshipAccessById,
+  writerCanDeleteAccess,
   parseChatsOrCollectorsStreamId,
   findCounterpartyAccess,
   findPairedDataGrant,

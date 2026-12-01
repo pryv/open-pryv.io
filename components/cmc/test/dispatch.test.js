@@ -1201,7 +1201,7 @@ describe('[CMCDISP] cmc/dispatch', () => {
           streamIds: [':_cmc:apps:my-app'],
           content: { accessId: 'acc-grant' },
         },
-        deps: makeDeps({ mall, fetch }),
+        deps: { ...makeDeps({ mall, fetch }), triggerAccess: { canDeleteAccess: () => true } },
       });
       assert.equal(r.status, 'failed');
       assert.equal(r.reason, 'cmc-revoke-delete-failed');
@@ -1229,8 +1229,11 @@ describe('[CMCDISP] cmc/dispatch', () => {
           },
         },
       };
+      // The writer: the personal access, on the account for the replay to
+      // judge (the retry loop dispatches without the live request).
+      const personal = { id: 'acc-personal', type: 'personal', name: 'p' };
       let present = true;
-      mall.accesses.get = async () => (present ? [grant] : []);
+      mall.accesses.get = async () => (present ? [grant, personal] : [personal]);
       let failDelete = true;
       mall.accesses.delete = async () => {
         if (failDelete) throw new Error('storage down');
@@ -1242,8 +1245,8 @@ describe('[CMCDISP] cmc/dispatch', () => {
       const deps = makeDeps({ mall, fetch });
       const first = await dispatch({
         userId: 'u1',
-        event: { id: 'evt-revoke', type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app'], content: { accessId: 'acc-grant' } },
-        deps,
+        event: { id: 'evt-revoke', type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app'], content: { accessId: 'acc-grant' }, createdBy: 'acc-personal' },
+        deps: { ...deps, triggerAccess: { canDeleteAccess: () => true } },
       });
       assert.equal(first.status, 'failed');
       const retryEvent = created.find((e) => e.type === 'cmc-internal/retry-cmc');
@@ -1275,6 +1278,69 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.equal(deliveriesBeforeRetry, 1);
       assert.equal(deliveriesTotal, 2, 'the retry tries the peer again');
       assert.equal(retried.outcome, 'succeeded');
+    });
+
+    it('[RQRF1] a revoke the writer may not carry out is not retryable: no retry is queued, nothing deleted', async () => {
+      const { isRetryableReason } = require('../src/retryQueue.ts');
+      assert.equal(isRetryableReason('cmc-revoke-forbidden'), false);
+      const mall = fakeMall();
+      const backChannel = {
+        id: 'acc-back-channel',
+        type: 'shared',
+        createdBy: 'system',
+        clientData: { cmc: { role: 'counterparty', appCode: 'my-app', counterparty: { username: 'provider-a', host: 'example.com' } } },
+      };
+      mall.accesses.get = async () => [backChannel];
+      const deleted = [];
+      mall.accesses.delete = async (userId, params) => { deleted.push(params.id); };
+      const created = [];
+      mall.events.create = async (userId, params) => { created.push(params); return { id: 'retry-1', ...params }; };
+      const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+      const r = await dispatch({
+        userId: 'u1',
+        event: { id: 'evt-revoke', type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app'], content: { accessId: 'acc-back-channel' }, createdBy: 'acc-app' },
+        // An app token: it may delete only the shared accesses it created.
+        deps: { ...makeDeps({ mall, fetch }), enqueueRetries: true, triggerAccess: { canDeleteAccess: async (t) => t.createdBy === 'acc-app' } },
+      });
+      assert.equal(r.status, 'failed');
+      assert.equal(r.reason, 'cmc-revoke-forbidden');
+      assert.equal(created.filter((e) => e.type === 'cmc-internal/retry-cmc').length, 0, 'no retry is queued');
+      assert.deepEqual(deleted, []);
+      assert.equal(calls.length, 0);
+    });
+
+    // The retry loop dispatches without the live request: the writer is
+    // rebuilt from its stored row and judged by AccessLogic itself.
+    it('[CD28] a replayed revoke is judged by the real AccessLogic: an app writer that did not create the access is refused, one that did passes', async () => {
+      require('test-helpers/src/api-server-tests-config.ts');
+      await require('business/src/system-streams/index.ts').init();
+      const appRow = { id: 'acc-app', type: 'app', name: 'a', permissions: [{ streamId: ':_cmc:apps:my-app', level: 'manage' }] };
+      const target = (createdBy) => ({
+        id: 'acc-back-channel',
+        type: 'shared',
+        createdBy,
+        clientData: { cmc: { role: 'counterparty', appCode: 'my-app', counterparty: { username: 'provider-a', host: 'example.com', apiEndpoint: 'https://peer-tok@example.com/' } } },
+      });
+      const retryContext = { attempts: 1, lastFailureReason: 'cmc-dispatch-self-identity-failed', lastFailureDetail: null };
+      for (const [createdBy, expected] of [['system', 'failed'], ['acc-other', 'failed'], ['acc-app caller-x', 'completed']]) {
+        const mall = fakeMall();
+        mall.accesses.get = async () => [target(createdBy), appRow];
+        const deleted = [];
+        mall.accesses.delete = async (userId, params) => { deleted.push(params.id); };
+        const { fetch } = fakeFetch({ status: 201, body: {} });
+        const r = await dispatch({
+          userId: 'u1',
+          event: { id: 'evt-revoke', type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app'], content: { accessId: 'acc-back-channel' }, createdBy: 'acc-app' },
+          deps: { ...makeDeps({ mall, fetch }), retryContext },
+        });
+        assert.equal(r.status, expected, createdBy + ': ' + JSON.stringify(r));
+        if (expected === 'failed') {
+          assert.equal(r.reason, 'cmc-revoke-forbidden', createdBy);
+          assert.deepEqual(deleted, [], createdBy);
+        } else {
+          assert.deepEqual(deleted, ['acc-back-channel']);
+        }
+      }
     });
   });
 });

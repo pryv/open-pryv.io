@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Security: a refused consent revoke could be carried out later by the retry loop
+
+- **Severity: medium (authorization bypass, integrity and availability; no data read).** A `consent/revoke-cmc`
+  written by an access that may not delete the relationship access it names was stored, answered `pending`, and
+  failed afterwards with `cmc-revoke-forbidden`. That failure was treated as retryable, and the retry loop
+  (`cmc.retryLoop.enabled`, on by default) replayed the trigger without the writer's access, so the permission check
+  was skipped and the revoke went through about a minute later. Any app or shared token able to write on a
+  `:_cmc:apps:*` stream could thereby end any consent relationship or group membership of the account by access id.
+- **Fixed:** the revoke is now refused at write, before anything is stored: `403 forbidden`,
+  `error.data = { id: 'cmc-revoke-forbidden', accessId }`, when its `content.accessId` names a relationship access
+  the writer may not delete (the `accesses.delete` rule: a personal token may delete any, an app token only the
+  shared accesses it created, an access itself unless `selfRevoke` is forbidden). `cmc-revoke-forbidden` is no longer
+  retried, and a replayed revoke is judged against the access that wrote it (named by its `createdBy`), refused when
+  that access no longer exists or has expired.
+- **Behaviour change for apps:** an app token revoking a relationship access the plugin created itself (the
+  back-channel on the accepting side, a membership seen from the member's side) now gets the 403 at write instead of
+  a `201` whose trigger later failed (or, on a core with the retry loop, later succeeded). Such a revoke needs a
+  personal token. Revokes by a personal token, and self-revokes, are unchanged.
+- **Operator action:** nothing to change; check for past use. Triggers already queued with this failure are refused
+  when replayed (unless their writer may delete the access). To find revokes carried out before this release: on each
+  account, the retry records (type `cmc-internal/retry-cmc`, stream `:_cmc:_internal:retries`, read with the storage
+  tools, not the API) whose `originalType` is `consent/revoke-cmc`, whose `lastFailureReason` was
+  `cmc-revoke-forbidden` and whose `status` is `succeeded` (as long as they are kept); or the `consent/revoke-cmc` triggers that ended
+  `completed` while their `createdBy` names an app or shared access that did not create the access they deleted
+  (the access's deletion record keeps its `createdBy`). A relationship or membership ended this way stays ended:
+  the parties re-establish it (a new invite or membership request).
+
+### Accesses: a `create-only` access may create `create-only` accesses
+
+- An app access holding `create-only` on a stream can now create a shared access with `create-only` (or `none`) on
+  that stream. Before, an app access could create no access at all on a stream it held at `create-only`. Asking
+  `read`, `contribute` or `manage` there is still refused (`403 forbidden`): a created access may hold no capability
+  its creator lacks on a stream (`create-only` writes without reading). Other parents are unaffected.
+- Group accounts: a member access asked through a grant that offers a stream at `create-only` can now be minted.
+  Without `permissions`, `consent/member-access-cmc` now asks each offered stream at `read` where the offer reads
+  it, at `create-only` where it offers only that, and skips the offer's `none` entries (before: every offered stream
+  at `read`, which a `create-only` or `none` entry made fail with `cmc-member-access-permissions-not-subset`).
+
 ### OAuth review: an administrator no longer reviews its own account's applications
 
 - The review acts of `/system/admin/oauth` (`approve`, `unvalidate`, `resume`, `submission/approve`,

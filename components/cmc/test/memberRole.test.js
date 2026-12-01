@@ -531,7 +531,8 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
         userId: 'group',
         triggerEvent: { id: 'rv', type: 'consent/revoke-cmc', streamIds: [TEAM_A], content: { accessId: 'acc-membership' } },
         selfIdentity: GROUP_ID,
-        deps: { mall, fetch },
+        // The group's personal token wrote the revoke.
+        deps: { mall, fetch, triggerAccess: { canDeleteAccess: () => true } },
       });
       assert.equal(r.ok, true, JSON.stringify(r));
       assert.deepEqual(mall.calls.deleted, ['acc-membership']);

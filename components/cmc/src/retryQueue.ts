@@ -1185,6 +1185,7 @@ async function runRetryLoop (params: {
  *   - cmc-chat-no-remote-*
  *   - cmc-revoke-counterparty-missing
  *   - cmc-revoke-counterparty-access-not-found
+ *   - cmc-revoke-forbidden (the writer may not delete the access)
  *
  * Retryable: the delivery-failed family (5xx / network / timeout) +
  * data-grant-create-failed (transient storage hiccup) +
@@ -1234,6 +1235,10 @@ const NON_RETRYABLE_REASONS = new Set([
   'cmc-chat-stream-not-chat',
   'cmc-revoke-counterparty-missing',
   'cmc-revoke-counterparty-access-not-found',
+  // The writer may not delete the relationship access. A replay runs without
+  // the writer's request; re-running can only reach the same verdict, and a
+  // replay must never be what carries out a revoke the writer was refused.
+  CmcErrorIds.REVOKE_FORBIDDEN,
   // Wrong delivery stream is a property of the event, not of the moment —
   // re-running it can only reach the same verdict. Retrying would also hand a
   // peer probing this path six attempts instead of one.
