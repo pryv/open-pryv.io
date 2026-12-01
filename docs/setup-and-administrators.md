@@ -142,7 +142,11 @@ or as an owner in the portal; the person claims it with `POST /system/admin/role
 account's home core. The grant records `via: claim-code` and who minted it.
 
 Roles are stored in the platform store under `admin-role/<userId>` (the account id, never a username or an email;
-no credential in it). **The last lasting owner grant** (`owner` at scope `platform`, without expiry) cannot be
+no credential in it). `PUT /system/admin/roles/:userId` grants a role to an account of the core that answers it:
+an id that is no account of that core answers 404 `unknown-resource` and nothing is written. An account id is
+known on its home core only, so on a multi-core platform the grant is sent to the account's home core
+(`GET /system/admin/roles/by-username/:username` names it when asked elsewhere); the administrator session is
+accepted there too. **The last lasting owner grant** (`owner` at scope `platform`, without expiry) cannot be
 revoked nor replaced by an expiring one: the route answers 400 `invalid-operation` with `data.id: last-owner`;
 `bin/admin.js roles revoke --force` does it anyway, after which the platform is administered with the admin key and
 a claim code. Role rows are updated with a compare-and-set, and two revocations racing to remove the last two

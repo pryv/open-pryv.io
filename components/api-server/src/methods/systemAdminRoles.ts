@@ -23,14 +23,14 @@ import * as storages from 'storages';
  * ids declared in audit/src/apiMethods/adminRoles.ts). Audit steps:
  * methods/helpers/adminAudit.ts.
  *
- *   system.roles.set              grant a role at a scope to an account (or replace that grant)
+ *   system.roles.set              grant a role at a scope to an account of this core (or replace that grant)
  *   system.roles.get              one account's grants
  *   system.roles.getByUsername    the same by username, on the account's home core
  *
  * Only a platform owner manages roles: `roles:grant` is given by grants at
- * scope `platform` only (the /system gate checks it). A grant is recorded in
- * the acting administrator's own trail and, when the account is on this core,
- * in the grantee's trail.
+ * scope `platform` only (the /system gate checks it). A grant names an
+ * account of this core (an unknown id answers 404, nothing written) and is
+ * recorded in the acting administrator's own trail and in the grantee's.
  */
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -111,6 +111,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }
       // The platform trail names the account and the grant, also when the act is refused.
       setAuditDetails(context, { target: { userId }, diff: { role, scope, expiresAt: (expiresAt as number | null | undefined) ?? null } });
+      // A grant is for an existing account, read on this core: an account id is
+      // known on its home core only (no platform index holds it), so an account
+      // of another core is granted on that core, as its by-username read is.
+      const username = await localUsernameOf(userId);
+      if (username == null) {
+        return errors.unknownResource('account', userId);
+      }
       const subject = context.adminSubject;
       let row: RoleRow;
       try {
@@ -126,7 +133,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         if (err instanceof LastOwnerError) return errors.invalidOperation(err.message, { id: err.id });
         throw err;
       }
-      result.role = await roleView(userId, row, await localUsernameOf(userId));
+      result.role = await roleView(userId, row, username);
       const fields = { target: userId, role, scope, expiresAt: expiresAt ?? null };
       await auditAdminAct(subject?.userId, 'admin.role.created', fields);
       await auditAdminAct(userId, 'admin.role.granted', { role, scope, expiresAt: expiresAt ?? null, grantedBy: actorOf(subject) });
