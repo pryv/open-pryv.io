@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### OAuth review separation of duties: where the check is made
+
+- `api-server/src/methods/helpers/reviewConflict.ts`: `reviewConflictOf(subject, ownerUserId)` answers `clear`,
+  `conflict` (with its reason), `elsewhere` (421) or `unavailable` (503). Only an administrator session is checked
+  (one without an account is never cleared). Same account id: conflict on every core. Owner of this core: its
+  delegation records as stored (`listAnchorsStored`, nothing opened nor written), an `active` one whose
+  `delegate.userId` is the administrator's; a record without `userId` is matched through the username resolved on
+  this core, and counts as `delegation-unverified` when neither that name nor the administrator resolves here; a
+  read returning the store's limit (1000 records) counts as `delegation-unverified`. Owner of another core:
+  `elsewhere`, whatever the administrator's own records say (the delegate's side of a relationship grants nothing
+  and is not read). A lookup that throws is logged and gives `unavailable`. Called by `systemAdminOauth.ts`
+  `clientAct` (every act but `suspend`; a developer's client without `owner.userId` is refused to a session) and
+  `system.publishers.set`, after the region check (a row out of reach still answers 404). The 421 of the
+  submission routes and of this check share one builder (`ownerNotHere`). The platform trail records a refusal as
+  other refused acts (who tried, the target, the error id); it keeps no error message, so the target carries
+  `conflict`: the reason, `elsewhere` (421) or `unavailable` (503). Tests `[RCON1-9]`
+  (unit), `[ASEP1-6]` (both engines: a stale or deleted delegate-side record still refused, HTTP fail-closed,
+  trail records of the 403, 421 and 503), and `[2C83]` on two cores (the reviewer of the other core gets 421 on its
+  own core; attached as a delegate across cores, 403 on the owner's core, also after dropping its own record of
+  the relationship, whose delegate token keeps working; detached, it reviews again).
+- Test harness: the child cores of the two-core suite (`test/helpers/core-process.js`) register the
+  `delegations.*` methods, as `server.ts` does.
+
 ### Account erasure by an administrator session: one more entry point to the shared erasure
 
 - `api-server/src/methods/systemAdminErasure.ts` registers `system.users.erase` on the system API: `auditAs`, a
@@ -67,7 +90,7 @@
   `fetch` sends a request answered 421 a second time (two records). The test child core
   (`test/helpers/core-process.js`) takes `AUDIT_ACTIVE=1` to keep its audit (off by default, syslog off) and
   registers the trail read method; core B of the suite runs with it.
-- `[2C83]`: `POST /oauth2/clients/validation` answers at the account's own host (`<username>.<domain>`) as at the
+- `[2C84]`: `POST /oauth2/clients/validation` answers at the account's own host (`<username>.<domain>`) as at the
   core's root, the address the account app reads it from.
 - `[OAPP]` registers the administration methods in its `before`, so `[OAPP1]` / `[OAPP2]` (the public portal
   settings) pass in a focused `--grep OAPP` run.

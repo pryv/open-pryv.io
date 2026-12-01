@@ -265,6 +265,8 @@ const http = require('node:http');
   await require('api-server/src/methods/profile.ts').default(app.api);
   await require('api-server/src/methods/streams.ts').default(app.api);
   await require('api-server/src/methods/events.ts').default(app.api);
+  // As server.ts: the account delegations (same-core and across cores).
+  await require('api-server/src/methods/delegations.ts').default(app.api);
 
   // Hosted sites in front of express, with the api-server's boot checks
   let requestHandler = app.expressApp;
