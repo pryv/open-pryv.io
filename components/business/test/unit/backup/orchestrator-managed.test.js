@@ -285,7 +285,7 @@ describe('[MGB] managed store in backups', function () {
 
   it('[MGB11] retained data: managed rows without a record are never purged by a restore; an id holding deletion records only is restored', async function () {
     const source = memoryManagedStore();
-    for (const id of ['mgb11-orphan', 'mgb11-records-only']) {
+    for (const id of ['mgb11-orphan', 'mgb11-records-only', 'mgb11-record-no-rows']) {
       source.put(id, managedRows.streams, managedRows.events);
       await source.retainUser(id, { deletedAt: 100 });
     }
@@ -293,12 +293,17 @@ describe('[MGB] managed store in backups', function () {
     const target = memoryManagedStore();
     target.put('mgb11-orphan', [{ id: 'orphan-row', name: 'O' }], []);
     target.put('mgb11-records-only', [{ id: 'old', deleted: 5 }], [{ id: 'old-e', deleted: 5 }]);
+    // a retention record whose data holds deletion records only: the record still decides
+    target.put('mgb11-record-no-rows', [{ id: 'old', deleted: 5 }], []);
+    await target.retainUser('mgb11-record-no-rows', { deletedAt: 7 });
     const restore = restoreOrchestrator(target);
     for (const overwrite of [false, true]) {
       const summary = await restore._restoreManagedRetained(createFilesystemBackupReader(tmp), { overwrite });
       const orphan = summary.skipped.find((s) => s.userId === 'mgb11-orphan');
       assert.ok(orphan != null, 'overwrite ' + overwrite + ': ' + JSON.stringify(summary));
       assert.match(orphan.reason, /without a retention record/);
+      assert.ok(summary.skipped.some((s) => s.userId === 'mgb11-record-no-rows'), 'a record is kept, overwrite ' + overwrite);
+      assert.strictEqual((await target.getRetained('mgb11-record-no-rows')).deletedAt, 7);
       assert.deepStrictEqual(ids(await target.exportUserStreams('mgb11-orphan')), ['orphan-row'], 'the orphan rows are kept');
       assert.strictEqual(await target.getRetained('mgb11-orphan'), null, 'no record written over them');
       if (!overwrite) {
