@@ -110,6 +110,56 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   before it completed is checked the same way when it is repeated. Ordinary delegation invites are
   not affected.
 
+### Cross-account messaging: an app access holding a relationship's scope can end it
+
+- `consent/revoke-cmc`: an app access holding `contribute` or `manage` on a relationship's scope stream can now end
+  that relationship (a member's app can leave a group without the personal token).
+- The rule, at write and at dispatch alike: the writer may delete the relationship access (the `accesses.delete`
+  rule, unchanged), or it is an `app` access, the target is a `counterparty` relationship (never a membership seen
+  from the group's side) whose scope is known, and the writer holds `contribute` or `manage` on that scope
+  (`create-only` and `read` do not suffice). Shared accesses, a membership included, never take the second branch.
+  Refusals keep `cmc-revoke-forbidden`. Applies on both sides of a relationship. A `*` permission at `contribute`
+  or `manage` counts as holding every scope: an app with `*` at `contribute` or `manage` can end every relationship
+  of the account.
+- This widens the revoke rule of 2.0.0-rc.96 ("a refused consent revoke could be carried out later by the retry
+  loop"): an app token revoking a relationship access the plugin created itself (the back-channel on the accepting
+  side, a membership seen from the member's side) no longer needs a personal token when it holds `contribute` or
+  `manage` on the relationship's scope stream; an app without either is still refused at write with
+  `cmc-revoke-forbidden`, and shared accesses never take this branch.
+
+### Group accounts: a member can reply on a patient's chat
+
+- A member can reply on a patient's chat stream of its teams. The message is sent as the group and carries
+  `sentBy`, the member, set by the platform and forwarded to the patient. Members cannot update or delete chat
+  messages (changed: deleting was possible). New refusal `cmc-member-chat-rate-limited` (HTTP 429) and settings
+  `cmc.memberAccess.chatRatePerMinute` / `chatBurst`.
+- The write: `message/chat-cmc` through the membership on `<invite scope>:chats:<patient slug>`, one stream, with
+  `contribute` or `manage` there (a `create-only` membership is refused). The group's core removes a client
+  `content.from` and `content.sentBy` and stamps `sentBy: { username, host }` from the membership; the patient's
+  core keeps a delivered `sentBy` only when it is exactly two plain strings and names neither the receiving account
+  nor one of its own members, else drops it (never refuses it). Readers always show `from`, and `sentBy` under it
+  as the statement of `from`'s core, never as the author on its own. A
+  `sentBy` sent by any other writer is dropped on create, and an update keeps the stored value. Still refused with
+  `cmc-member-channel-not-supported` (403, `error.data.reason`): a chat on the member's own slug or another
+  membership's, alerts and acks, and any chat update by a membership. A membership's delete or trash of a chat
+  message: 403 `cmc-protected-event-write`. Budget per membership for the whole core: `chatBurst` (120) from idle,
+  then `chatRatePerMinute` (60), answered `429` `too-many-attempts` with `Retry-After` and
+  `error.data.retryAfterSeconds`. A patient core older than this release stores `sentBy` as sent.
+
+### Cross-account messaging: a record of each accepted relationship (`consent/relationship-cmc`)
+
+- The requester's core now keeps one `consent/relationship-cmc` event per accepted relationship on the invite's
+  stream (who accepted, through which invite, `live` or `ended`), for single-use and open-link invites. On a group
+  account, members read it with `events.get`: this is the roster of an open link. Written by the platform only
+  (`cmc-protected-event-write`). Relationships accepted before this release have no record.
+- Content: `counterparty { username, host }`, `scopeStreamId`, `appCode`, `inviteEventId`, `mode` (`single-use`,
+  `open-link` or null), `membership` (true on a member's account for its group), `features`, `state`, `acceptedAt`,
+  and when ended `endedAt` and `endedBy` (`self`, `counterparty`, `unknown`). No endpoint, token or access id. One
+  record per (scope, counterparty): a later accept by the same account marks it `live` again. A client create is
+  refused for every token, an update or a delete for app and shared accesses; the owner's personal token may delete
+  it, and its updates keep the stored content. The event type is in the event-types catalogue 1.5.0, which this
+  release bundles (with `from` and `sentBy` on `message/chat-cmc`).
+
 ## 2.0.0-rc.96 - 2026-12-01
 
 ### Security: a refused consent revoke could be carried out later by the retry loop

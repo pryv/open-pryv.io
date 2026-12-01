@@ -933,10 +933,10 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
 
     it('[MA25] the budgets from config: defaults, the ask budget raised to the mint budget, one notice when a membership falls below half its mint burst', async () => {
       const d = memberMintLimitsFromConfig({ get: () => undefined });
-      assert.deepEqual(d, { mint: { burst: 5000, perMinute: 1000 }, ask: { burst: 10000, perMinute: 3000 }, clamped: [] });
+      assert.deepEqual(d, { mint: { burst: 5000, perMinute: 1000 }, ask: { burst: 10000, perMinute: 3000 }, chat: { burst: 120, perMinute: 60 }, clamped: [] });
       const values = { 'cmc:memberAccess:mintBurst': 50, 'cmc:memberAccess:ratePerMinute': 20, 'cmc:memberAccess:askBurst': 10, 'cmc:memberAccess:askRatePerMinute': -1 };
       const c = memberMintLimitsFromConfig({ get: (k) => values[k] });
-      assert.deepEqual(c, { mint: { burst: 50, perMinute: 20 }, ask: { burst: 50, perMinute: 3000 }, clamped: ['askBurst'] });
+      assert.deepEqual(c, { mint: { burst: 50, perMinute: 20 }, ask: { burst: 50, perMinute: 3000 }, chat: { burst: 120, perMinute: 60 }, clamped: ['askBurst'] });
       const lines = [];
       const reg = registryOf({ limits: { mint: { burst: 4, perMinute: 1 } }, logger: { info: (m, f) => lines.push([m, f]) } });
       for (let i = 0; i < 4; i++) await reg.reserve('mint', 'm-bulk');

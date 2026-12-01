@@ -1311,7 +1311,7 @@ describe('[CMCDISP] cmc/dispatch', () => {
 
     // The retry loop dispatches without the live request: the writer is
     // rebuilt from its stored row and judged by AccessLogic itself.
-    it('[CD28] a replayed revoke is judged by the real AccessLogic: an app writer that did not create the access is refused, one that did passes', async () => {
+    it('[CD29] a replayed revoke is judged by the real AccessLogic: an app writer that did not create the access is refused, one that did passes', async () => {
       require('test-helpers/src/api-server-tests-config.ts');
       await require('business/src/system-streams/index.ts').init();
       const appRow = { id: 'acc-app', type: 'app', name: 'a', permissions: [{ streamId: ':_cmc:apps:my-app', level: 'manage' }] };

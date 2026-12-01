@@ -575,6 +575,51 @@ function validateMemberRevoke (content: unknown): ValidationResult {
   return errors.length === 0 ? ok() : fail(...errors);
 }
 
+const RELATIONSHIP_STATES = new Set(['live', 'ended']);
+const RELATIONSHIP_MODES = new Set(['single-use', 'open-link']);
+const RELATIONSHIP_ENDED_BY = new Set(['self', 'counterparty', 'unknown']);
+
+/**
+ * `consent/relationship-cmc`, as the server writes it (relationshipRecord.ts;
+ * a client create is refused before validation). Judged for completeness.
+ */
+function validateRelationship (content: unknown): ValidationResult {
+  if (!isPlainObject(content)) return fail('content must be an object');
+  const errors: string[] = [];
+  const cp = content.counterparty;
+  if (!isPlainObject(cp) || typeof cp.username !== 'string' || cp.username.length === 0 ||
+      typeof cp.host !== 'string' || cp.host.length === 0) {
+    errors.push('content.counterparty.{username,host}: required non-empty strings');
+  }
+  if (typeof content.scopeStreamId !== 'string' || content.scopeStreamId.length === 0) {
+    errors.push('content.scopeStreamId: required non-empty string');
+  }
+  if (typeof content.appCode !== 'string' || content.appCode.length === 0) {
+    errors.push('content.appCode: required non-empty string');
+  }
+  if (typeof content.state !== 'string' || !RELATIONSHIP_STATES.has(content.state)) {
+    errors.push('content.state: must be one of ' + [...RELATIONSHIP_STATES].join(', '));
+  }
+  if (content.inviteEventId != null && typeof content.inviteEventId !== 'string') {
+    errors.push('content.inviteEventId: must be a string or null');
+  }
+  if (content.mode != null && (typeof content.mode !== 'string' || !RELATIONSHIP_MODES.has(content.mode))) {
+    errors.push('content.mode: must be one of ' + [...RELATIONSHIP_MODES].join(', ') + ', or null');
+  }
+  if (content.membership != null && typeof content.membership !== 'boolean') {
+    errors.push('content.membership: must be a boolean if present');
+  }
+  if (content.endedBy != null && (typeof content.endedBy !== 'string' || !RELATIONSHIP_ENDED_BY.has(content.endedBy))) {
+    errors.push('content.endedBy: must be one of ' + [...RELATIONSHIP_ENDED_BY].join(', '));
+  }
+  for (const field of ['acceptedAt', 'endedAt']) {
+    if (content[field] != null && (typeof content[field] !== 'number' || !Number.isFinite(content[field]))) {
+      errors.push('content.' + field + ': must be a number if present');
+    }
+  }
+  return errors.length === 0 ? ok() : fail(...errors);
+}
+
 // --- Dispatcher ---
 
 function validateBackChannel (raw: unknown): ValidationResult {
@@ -610,6 +655,7 @@ const VALIDATORS: { [k: string]: (content: unknown, opts?: ValidateOptions) => V
   [C.ET_BACK_CHANNEL]: validateBackChannel,
   [C.ET_MEMBER_ACCESS]: validateMemberAccess,
   [C.ET_MEMBER_REVOKE]: validateMemberRevoke,
+  [C.ET_RELATIONSHIP]: validateRelationship,
 };
 
 function isKnownEventType (eventType: string): boolean {
@@ -638,6 +684,7 @@ export {
   validateBackChannel,
   validateMemberAccess,
   validateMemberRevoke,
+  validateRelationship,
   membershipOfferViolations,
   offerPermissionViolations,
   verifiedEmailOfferViolations,

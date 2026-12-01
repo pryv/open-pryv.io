@@ -343,6 +343,11 @@ const CmcErrorIds = {
   // fails its trigger with this id and `retryAfterMs` in the detail (the
   // unit of the other waits recorded on the trigger).
   MEMBER_ACCESS_RATE_LIMITED: 'cmc-member-access-rate-limited',
+  // The chat budget of this membership is spent, for the whole core
+  // (`chatBurst`, then `chatRatePerMinute`): a member's reply on a patient chat
+  // stream. Answered 429 `too-many-attempts` with a `Retry-After` header and
+  // `error.data.retryAfterSeconds`; nothing is stored.
+  MEMBER_CHAT_RATE_LIMITED: 'cmc-member-chat-rate-limited',
   // A mint for the same (membership, relationship) is in flight on this
   // worker. Ask again shortly.
   MEMBER_ACCESS_IN_FLIGHT: 'cmc-member-access-in-flight',
@@ -369,7 +374,10 @@ const CmcErrorIds = {
   // the child's own expiry bounds its life.
   MEMBER_REVOKE_RESIDUAL: 'cmc-member-revoke-residual',
   // A chat or user alert between a member and the group through the
-  // membership access: not supported in this release.
+  // membership access: not supported in this release. Also a member's chat
+  // that is not a reply on a patient chat stream of its teams (its own slug,
+  // another membership's, a `create-only` membership there), and any chat
+  // update by a membership (403 at write, `data.reason` says which).
   MEMBER_CHANNEL_NOT_SUPPORTED: 'cmc-member-channel-not-supported',
   // `consent/invalidate-link-cmc` written on a stream that does not hold the
   // invite it names (or the invite cannot be found to tell).

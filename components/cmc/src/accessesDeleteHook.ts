@@ -56,6 +56,7 @@ import * as outbound from './outbound.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import * as inviteState from './inviteState.ts';
 import * as acceptWithdrawal from './acceptWithdrawal.ts';
+import * as relationshipRecord from './relationshipRecord.ts';
 import * as retryQueue from './retryQueue.ts';
 import { isAccountGoneError } from './accountWriteGuard.ts';
 import { peerApiEndpointOf } from './peerEndpoints.ts';
@@ -138,6 +139,10 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
         continue;
       }
 
+      // The access is deleted already (this is the post-hook): the relationship
+      // record's `endedAt`, read before the sweep below calls patient cores.
+      const deletedAt = Date.now() / 1000;
+
       // Group accounts: the sweep, before the peer is told (a patient
       // relationship's grant must still be live on the patient core for the
       // children to be reachable through it).
@@ -192,6 +197,18 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
         withdrawalStamped = withdrawal.ok && withdrawal.written;
       }
       const stampedField = withdrawalStamped !== undefined ? { withdrawalStamped } : {};
+
+      // On the requester side, the relationship record turns `ended`
+      // (relationshipRecord.ts). Best-effort; skipped without a `mall`.
+      if (deps.mall != null) {
+        await relationshipRecord.recordEnd({
+          userId,
+          access,
+          endedBy: 'self',
+          endedAt: deletedAt,
+          deps: { mall: deps.mall, logger: deps.logger, notifyEventChanged },
+        });
+      }
 
       // A self-relationship (an account that accepted its own invite) has no
       // peer: its endpoint is the access just deleted.

@@ -578,8 +578,14 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // through unchanged — they aren't a cross-actor forge vector.
   const cmcCounterpartyFromStampingHook = cmc.createCounterpartyFromStampingHook({ errors });
   // A counterparty's direct chat (or user alert / ack) write is refused when
-  // the relationship's features turn it off: 403, `data.id` the CMC id.
-  const cmcCounterpartyFeatureGateHook = cmc.createCounterpartyFeatureGateHook({ errors });
+  // the relationship's features turn it off: 403, `data.id` the CMC id. A
+  // membership's chat is admitted only as a reply on a patient chat stream of
+  // its teams, within the membership's chat budget (shared with the mint's
+  // registry, `cmc:memberAccess:chatRatePerMinute` / `chatBurst`).
+  const cmcCounterpartyFeatureGateHook = cmc.createCounterpartyFeatureGateHook({ errors, registry: cmcMemberMintRegistry, mall: mallForCmc });
+  // A chat's server-owned `sentBy` (and a member's `content.from`) settled
+  // before the event-type content validation judges the content.
+  const cmcChatServerOwnedFieldsHook = cmc.createChatServerOwnedFieldsHook({ mall: mallForCmc });
   // App and shared accesses: the plugin-internal subtree only through the
   // capability's own responses stream (create), and the create-time CMC
   // protections on update (no inbox / internal records, no protocol retyping,
@@ -699,6 +705,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     applyPrerequisitesForCreation,
     // Refused for a delegation-derived token whatever the content says.
     delegationDelegatedGrantGuardHook,
+    cmcChatServerOwnedFieldsHook,
     validateEventContentAndCoerce,
     // Reject user writes into the account-delegation namespace (streams or
     // delegation/* types) before any stream resolution runs.

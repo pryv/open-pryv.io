@@ -37,6 +37,40 @@
 - The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
   `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
 
+### CMC revoke: one predicate for the app-token leave
+
+- `cmc/src/handleRevoke.ts` exports `mayRevokeRelationship(writer, target)`: `writerCanDeleteAccess`, or an app writer
+  (`isApp()`) with `canUpdateEventsOnStream(scopeOfAccess(target))` on a `counterparty` target. Used by the
+  events.create revoke gate and by `handleRevoke` (live writer and the replay judge, whose permissions are loaded).
+
+### CMC member chat reply: where it is decided
+
+- `createCounterpartyFeatureGateHook({ errors, registry, mall })`: a membership's chat create is admitted on a
+  patient chat stream (`memberChatRefusal`: one stream, `parseChatStreamId`, not its own slug, not a membership's,
+  `canUpdateEventsOnStream`), then takes a token of the new `chat` budget of `memberMintRegistry` (keys
+  `cmc-member-chat/<membership>`, limits from `cmc:memberAccess:chatBurst` / `chatRatePerMinute`). New
+  `createChatServerOwnedFieldsHook({ mall })`, wired before `validateEventContentAndCoerce` on `events.create`, so a
+  malformed `sentBy` is dropped before the published chat schema could refuse it, and a peer's `sentBy` naming the
+  receiving account or one of its members (a `member` access with that identity) is dropped too. The from-stamping hook stamps
+  `sentBy` for a member; `CHAT_SERVER_OWNED_FIELDS` joins `preserveServerOwnedContent`; `isPeerDeliveredEvent`
+  takes the event type (a member's chat is a local trigger); `handleChat` forwards a stamp-shaped `sentBy` through
+  `deliverChatToPeer`. The delete guard refuses a membership on a chat event.
+
+### CMC relationship record: where it is written
+
+- New module `cmc/src/relationshipRecord.ts`: `recordIdOf` (a derived event id, `cmcrl_` + 32 hex of the SHA-256 of
+  scope, username and host slug, with `_1` to `_3` past an id the owner deleted, which keeps its id), `findRecord`
+  (one read by id per suffix), `recordAccept`, `recordEnd`, `endRecord`. Writes go through the mall with
+  `createdBy` / `modifiedBy` `system`, versioning on, best-effort (a failure is a warn). `handleIncomingAccept`
+  records after the mint or heal (skipped for the `unknown` scope fallback); `handleRevoke`, `handleIncomingRevoke`
+  and `accessesDeleteHook` end it after the delete, requester side only (the relationship access carries the
+  `capabilityId` key); an end older than the record's `acceptedAt` is skipped. `resolveMintTarget` marks a live
+  record `ended` / `unknown` when no relationship matches (the patient username compared lowercased, as the
+  record keys it; `endRecord` leaves a record naming another counterparty as it is). `endedAt` is read by each
+  caller right after its delete and passed in. `consent/relationship-cmc` joins `ALL_EVENT_TYPES`
+  (`EVENT_TYPES_RECORD`), the server-only create guard and the owner-only update / delete guards; the dispatch
+  skips it (`server-record`); `preserveServerOwnedContent` keeps it whole.
+
 ## 2.0.0-rc.96 - 2026-12-01
 
 ### CMC revoke: one permission rule at write, at dispatch and on replay

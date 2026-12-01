@@ -81,6 +81,7 @@ const inviteState = require('./inviteState.ts');
 const acceptWithdrawal: typeof import('./acceptWithdrawal.ts') = require('./acceptWithdrawal.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 const retryQueue: typeof import('./retryQueue.ts') = require('./retryQueue.ts');
+const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./relationshipRecord.ts');
 
 type Counterparty = { username: string; host: string };
 
@@ -88,7 +89,13 @@ type MallLike = { accesses: MallAccessesLike; events?: MallEventsLike };
 
 // What decides whether a writer may delete an access: an AccessLogic, whose
 // `canDeleteAccess` is the rule the accesses.delete route enforces.
-type AccessDeleteJudge = { canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean> };
+// `isApp` and `canUpdateEventsOnStream` serve the app-token leave rule
+// (`mayRevokeRelationship`).
+type AccessDeleteJudge = {
+  canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean>;
+  isApp?: () => boolean;
+  canUpdateEventsOnStream?: (streamId: string) => boolean | Promise<boolean>;
+};
 type AccessLogicFactory = (userId: string, row: AccessLike) => AccessDeleteJudge | Promise<AccessDeleteJudge>;
 
 type RevokeHandlerResult =
@@ -299,7 +306,7 @@ async function handleRevoke (params: {
   // Before this, a replay ran with no check at all, so a refused revoke
   // queued for retry deleted its target a minute later.
   const writer = deps.triggerAccess ?? await replayWriterOf(userId, accesses, triggerEvent.createdBy, deps.accessLogicFor);
-  const canTriggerDelete = (target: AccessLike) => writerCanDeleteAccess(writer, target);
+  const canTriggerDelete = (target: AccessLike) => mayRevokeRelationship(writer, target);
   if (dataGrantAccess != null) {
     const ok = await canTriggerDelete(dataGrantAccess);
     if (!ok) {
@@ -457,9 +464,12 @@ async function handleRevoke (params: {
 
   // Step 5: delete the counterparty-access.
   let counterpartyDeleteThrew = false;
+  // When the relationship access was deleted (the record's `endedAt`).
+  let counterpartyDeletedAt: number | undefined;
   if (mall.accesses.delete != null) {
     try {
       await mall.accesses.delete(userId, { id: counterpartyAccess.id });
+      counterpartyDeletedAt = Date.now() / 1000;
       deletedIds.push(counterpartyAccess.id);
     } catch (err: unknown) {
       counterpartyDeleteThrew = true;
@@ -482,6 +492,18 @@ async function handleRevoke (params: {
         accessId: counterpartyAccess.id, error: String((err as Error)?.message || err),
       });
     }
+  }
+
+  // Step 5c: on the requester side, the relationship record turns `ended`
+  // (relationshipRecord.ts), once the access is gone. Best-effort.
+  if (counterpartyDeleted) {
+    await relationshipRecord.recordEnd({
+      userId,
+      access: counterpartyAccess,
+      endedBy: 'self',
+      endedAt: counterpartyDeletedAt,
+      deps: { mall, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
+    });
   }
 
   // Step 6: on the requester side, mark the single-use invite this relationship
@@ -734,6 +756,33 @@ async function writerCanDeleteAccess (writer: AccessDeleteJudge | null | undefin
 }
 
 /**
+ * Whether `writer` may end the relationship `target` through
+ * `consent/revoke-cmc`: it may delete the access (`writerCanDeleteAccess`, the
+ * accesses.delete rule), or it is an app access holding `contribute` or
+ * `manage` on the relationship's scope stream and the target is a
+ * `counterparty` relationship (never a membership: offboarding a member stays
+ * an administrator's act). That authority publishes the invites of the scope
+ * and reads everything under it; ending a relationship widens nothing and the
+ * peer is told. Shared accesses (a membership included) never take the second
+ * branch, and a target whose scope cannot be resolved is refused. A `*`
+ * permission at `contribute` or `manage` covers every scope stream. Fails
+ * closed. Shared by handleRevoke and the events.create revoke gate.
+ */
+async function mayRevokeRelationship (writer: AccessDeleteJudge | null | undefined, target: AccessLike): Promise<boolean> {
+  if (await writerCanDeleteAccess(writer, target)) return true;
+  if (writer == null || typeof writer.isApp !== 'function' || typeof writer.canUpdateEventsOnStream !== 'function') return false;
+  if (target.clientData?.cmc?.role !== C.ROLE_COUNTERPARTY) return false;
+  const scope = relationshipKey.scopeOfAccess(target);
+  if (typeof scope !== 'string' || scope.length === 0) return false;
+  try {
+    if (writer.isApp() !== true) return false;
+    return (await writer.canUpdateEventsOnStream(scope)) === true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+/**
  * The judge of a revoke replayed without its live request: the access named
  * by the stored trigger's `createdBy` (`<accessId>` or `<accessId> <callerId>`),
  * looked up among the account's live accesses (the storage lists no deleted
@@ -772,6 +821,7 @@ export {
   handleRevoke,
   relationshipAccessById,
   writerCanDeleteAccess,
+  mayRevokeRelationship,
   parseChatsOrCollectorsStreamId,
   findCounterpartyAccess,
   findPairedDataGrant,

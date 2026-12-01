@@ -59,6 +59,8 @@
   "cmc.memberAccess.allowNameOnly",
   "cmc.memberAccess.askBurst",
   "cmc.memberAccess.askRatePerMinute",
+  "cmc.memberAccess.chatBurst",
+  "cmc.memberAccess.chatRatePerMinute",
   "cmc.memberAccess.defaultTtl",
   "cmc.memberAccess.maxInFlightPerMembership",
   "cmc.memberAccess.maxTtl",

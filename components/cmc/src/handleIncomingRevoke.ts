@@ -50,6 +50,7 @@ import * as inviteState from './inviteState.ts';
 import * as acceptWithdrawal from './acceptWithdrawal.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import * as slugMod from './slug.ts';
+import * as relationshipRecord from './relationshipRecord.ts';
 import { CmcErrorIds } from './errorIds.ts';
 
 import type { LogFn } from '@pryv/boiler';
@@ -196,6 +197,8 @@ async function handleIncomingRevoke (params: {
     logger,
   });
   const deletedAccessIds = teardown.deleted;
+  // When the teardown deleted them (the relationship records' `endedAt`).
+  const tornDownAt = Date.now() / 1000;
 
   // Step 1b (group accounts). A member leaving: everything minted for them is
   // swept now that the membership is gone. A patient revoking: the grant on
@@ -219,6 +222,20 @@ async function handleIncomingRevoke (params: {
         });
       }
     }
+  }
+
+  // Step 1c: on the requester side, the record of each relationship the
+  // teardown ended turns `ended` (relationshipRecord.ts). Best-effort.
+  for (const accessId of deletedAccessIds) {
+    const deleted = accessId === createdByAccess.id ? createdByAccess : accessList.find((a) => a?.id === accessId);
+    if (deleted == null) continue;
+    await relationshipRecord.recordEnd({
+      userId,
+      access: deleted,
+      endedBy: 'counterparty',
+      endedAt: tornDownAt,
+      deps: { mall, logger, notifyEventChanged: deps.notifyEventChanged },
+    });
   }
 
   // Step 2 — BOOKKEEP. On the requester side, mark the single-use invite this

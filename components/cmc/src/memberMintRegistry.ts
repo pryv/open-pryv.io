@@ -9,12 +9,15 @@
  * CMC plugin, group accounts: the bookkeeping of member access mints, two
  * things in one object:
  *
- *   - the budgets of a membership access, two token buckets per membership:
+ *   - the budgets of a membership access, three token buckets per membership:
  *       `mint`: new member accesses (`mintBurst` from idle, then
  *               `ratePerMinute` sustained);
  *       `ask`:  member access requests of any kind, a re-ask answered with
  *               a live access included (`askBurst`, then
- *               `askRatePerMinute`).
+ *               `askRatePerMinute`);
+ *       `chat`: chat replies the membership writes on patient chat streams
+ *               (`chatBurst`, then `chatRatePerMinute`; taken at write, never
+ *               given back).
  *     A bucket refills continuously (`perMinute / 60` tokens a second) up to
  *     its burst. The buckets live in a key/value store shared by the API
  *     workers of the core (`store`, the cluster key/value store in the
@@ -48,9 +51,9 @@
 import * as C from './constants.ts';
 import type { CmcLogger } from './_types.ts';
 
-type BudgetKind = 'mint' | 'ask';
+type BudgetKind = 'mint' | 'ask' | 'chat';
 type BucketLimits = { burst: number; perMinute: number };
-type BudgetLimits = { mint: BucketLimits; ask: BucketLimits };
+type BudgetLimits = { mint: BucketLimits; ask: BucketLimits; chat: BucketLimits };
 
 /** The subset of the cluster key/value client the budgets use. */
 type BudgetStore = {
@@ -82,7 +85,7 @@ const DEFAULT_STALE_MS = 60_000;
 const CAS_TRIES = 20;
 // The half-burst notice is given at most once per membership in this time.
 const NOTICE_EVERY_MS = 60_000;
-const KEY_PREFIX: Record<BudgetKind, string> = { mint: 'cmc-member-mint/', ask: 'cmc-member-ask/' };
+const KEY_PREFIX: Record<BudgetKind, string> = { mint: 'cmc-member-mint/', ask: 'cmc-member-ask/', chat: 'cmc-member-chat/' };
 
 function isBucket (v: unknown): v is Bucket {
   return v != null && typeof v === 'object' &&
@@ -137,6 +140,7 @@ function defaultLimits (): BudgetLimits {
   return {
     mint: { burst: d.mintBurst, perMinute: d.ratePerMinute },
     ask: { burst: d.askBurst, perMinute: d.askRatePerMinute },
+    chat: { burst: d.chatBurst, perMinute: d.chatRatePerMinute },
   };
 }
 
@@ -150,10 +154,11 @@ function memberMintLimitsFromConfig (config: { get: (key: string) => unknown }):
   const read = (key: string, fallback: number): number => positive(config.get('cmc:memberAccess:' + key), fallback);
   const mint = { burst: read('mintBurst', d.mint.burst), perMinute: read('ratePerMinute', d.mint.perMinute) };
   const ask = { burst: read('askBurst', d.ask.burst), perMinute: read('askRatePerMinute', d.ask.perMinute) };
+  const chat = { burst: read('chatBurst', d.chat.burst), perMinute: read('chatRatePerMinute', d.chat.perMinute) };
   const clamped: string[] = [];
   if (ask.burst < mint.burst) { ask.burst = mint.burst; clamped.push('askBurst'); }
   if (ask.perMinute < mint.perMinute) { ask.perMinute = mint.perMinute; clamped.push('askRatePerMinute'); }
-  return { mint, ask, clamped };
+  return { mint, ask, chat, clamped };
 }
 
 class MemberMintRegistry {
