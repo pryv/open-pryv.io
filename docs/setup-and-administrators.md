@@ -101,8 +101,29 @@ checked against `auth.trustedApps` as any other.
 
 A refused credential answers 404, as an unknown route does. A personal token is valid on its account's home core
 only: elsewhere these routes answer an error naming the home core's URL. An app or shared access of an
-administrator opens nothing: only a personal access does. `GET /system/setup/status` answers the state, whether a
-code is pending and the setup addresses, not when setup was done.
+administrator opens nothing: only a personal access from a sign-in of the account itself does. A delegate token of
+the account (account delegation) is personal but is refused too (404), on every route above that takes a personal
+token: the delegate acts on the account's data, never as its administrator. `GET /system/setup/status` answers
+the state, whether a code is pending and the setup addresses, not when setup was done.
+
+**No administration while delegated.** A delegate acts as the account's owner on its data, and can reach a sign-in
+of it (it can change the account's email, then reset its password). So an account that has a delegate, as the
+controlled side of a delegation relationship in any status (a pending request, an active or a stale relationship),
+is not used for administration:
+
+- with the account's own sign-in, `POST /system/admin/session`, `.../session/renew`, `.../session/step-up`,
+  `POST /system/admin/roles/claim` and `POST /system/setup/first-admin` answer 400 `invalid-operation` with
+  `data.id: account-has-delegate` (the message says to detach the delegates, or cancel the pending request, first;
+  a wrong or delegate token still gets the uniform 404, so nothing is told to anyone but the account itself);
+- `PUT /system/admin/roles/:userId` for such an account answers the same 400, nothing written;
+- an account holding an active administrator grant cannot ask for a delegate
+  (`POST /<username>/delegations/attach-request` answers 400 `invalid-operation`, `data.id:
+  account-holds-admin-role`): its role is revoked first.
+
+The relationship is read on the account's own core, which is where these routes run. An administrator session
+opened before the account had a delegate stays valid until it expires (`admin.session.ttlMinutes`) but is not
+renewed; `bin/admin.js sessions revoke` stops it at once. `bin/admin.js roles grant` (the operator's tool, run
+on a core's shell) does not check delegation.
 
 ## Administrator sessions
 
@@ -141,7 +162,13 @@ or as an owner in the portal; the person claims it with `POST /system/admin/role
 account's home core. The grant records `via: claim-code` and who minted it.
 
 Roles are stored in the platform store under `admin-role/<userId>` (the account id, never a username or an email;
-no credential in it). **The last lasting owner grant** (`owner` at scope `platform`, without expiry) cannot be
+no credential in it). `PUT /system/admin/roles/:userId` grants a role to an account of the core that answers it:
+an id that is no account of that core answers 404 `unknown-resource` and nothing is written. An account id is
+known on its home core only, so on a multi-core platform the grant is sent to the account's home core
+(`GET /system/admin/roles/by-username/:username` names it when asked elsewhere); the administrator session is
+accepted there too. `bin/admin.js roles grant` takes the same rule: a username or an id of an account of its core,
+anything else is refused (a stray row is still revoked with `roles revoke`). An account with a delegate is granted
+no role (see § Routes). **The last lasting owner grant** (`owner` at scope `platform`, without expiry) cannot be
 revoked nor replaced by an expiring one: the route answers 400 `invalid-operation` with `data.id: last-owner`;
 `bin/admin.js roles revoke --force` does it anyway, after which the platform is administered with the admin key and
 a claim code. Role rows are updated with a compare-and-set, and two revocations racing to remove the last two

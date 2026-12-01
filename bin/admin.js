@@ -271,7 +271,7 @@ async function grantCommand (ctx, a, roles) {
   if (a.scope == null || !roles.isScope(a.scope)) throw new Error('--scope must be ' + SCOPE_GRAMMAR);
   const now = Date.now();
   const expiresAt = a.expires != null ? parseExpiry(a.expires, now) : null;
-  const userId = await resolveUserId(a.target);
+  const userId = await resolveAccountId(a.target);
   if (refusedUnrecorded(ctx.config, 'role.granted')) return 1;
   try {
     await roles.grantRole(ctx.db, userId, { role: a.role, scope: a.scope, grantedBy: 'cli', via: 'grant', now, expiresAt, force: a.force });
@@ -392,6 +392,20 @@ async function resolveUserId (target) {
   if (id != null) return id;
   if (/^[A-Za-z0-9._-]{1,128}$/.test(target)) return target;
   throw new Error('not a user id, nor a username of this core: ' + target);
+}
+
+/**
+ * The id of an account of this core, given as its username or its id: a
+ * grant names an existing account (as `PUT /system/admin/roles/:userId`
+ * does); an account of another core is granted on its home core.
+ */
+async function resolveAccountId (target) {
+  const { getUsersRepository } = require('business/src/users/index.ts');
+  const repository = await getUsersRepository();
+  const id = await repository.getUserIdForUsername(target.toLowerCase()).catch(() => null);
+  if (id != null) return id;
+  if (/^[A-Za-z0-9._-]{1,128}$/.test(target) && (await repository.getUsernameForUserId(target)) != null) return target;
+  throw new Error('not an account of this core (give its username or its id; an account of another core is granted on its home core): ' + target);
 }
 
 async function localUsername (userId) {
