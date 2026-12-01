@@ -146,4 +146,22 @@ describe('[RALG] credentials kept out of the server logs', function () {
     assert.ok(traces.some((l) => l.text.includes('/reg/unknown-route-ral4')), inspect(traces));
     assert.deepStrictEqual(lines.filter((l) => l.text.includes(token)), []);
   });
+
+  it('[RAL5] the name and purpose an app declares (requesterDisplay) are never logged', async function () {
+    const name = 'ral5-name-' + cuid().slice(-8);
+    const purpose = 'ral5-purpose-' + cuid().slice(-8);
+    const lines = await captureLogs(async () => {
+      const key = await createRequest({ requesterDisplay: { name, purpose } });
+      assert.strictEqual((await coreRequest.get('/reg/access/' + key)).body.requesterDisplay.name, name);
+      // A refused one goes through the 400 path.
+      const bad = await coreRequest.post('/reg/access')
+        .send({ requestingAppId: 'test-app', requestedPermissions: OFFER, requesterDisplay: { name, purpose: purpose + String.fromCharCode(10) } });
+      assert.strictEqual(bad.status, 400);
+      const refused = await coreRequest.post('/reg/access/' + key)
+        .send({ status: 'REFUSED', reasonId: 'ral5', message: 'no' });
+      assert.strictEqual(refused.body.status, 'REFUSED', JSON.stringify(refused.body));
+    });
+    assert.ok(lines.length > 0, 'logs were captured');
+    assert.deepStrictEqual(lines.filter((l) => l.text.includes(name) || l.text.includes(purpose)), []);
+  });
 });

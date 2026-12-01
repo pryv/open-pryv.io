@@ -1234,6 +1234,12 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # access.openedOnlyByAuthPage: only the auth page's read (?authPage=1, sent
 # # by app-web-user-account) opens a request, not the app's polls (default
 # # false; turn on once your auth page sends the flag).
+# # access.requesterDisplay: 'declared' (default) lets the auth page show the
+# # name, logo and purpose line an app declares on its access request, marked
+# # as self-declared next to the app id; 'off' ignores them.
+# # access.logoHosts: hosts a declared logo may come from (host, or host:port
+# # for another port than 443; an international name in its xn-- form); the
+# # user's browser fetches it there. Empty (default): no declared logo.
 # # access:
 # #   trustedAuthUrls:
 # #     - https://auth.example.com/my-auth/
@@ -1245,6 +1251,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   maxLiveRequestsPerIp: 50
 # #   unopenedRequestTtl: 600
 # #   openedOnlyByAuthPage: false
+# #   requesterDisplay: declared
+# #   logoHosts: []
 
 # # accesses.deletionRecords.retentionDays — days a deleted access is kept as a
 # # deletion record (with its earlier versions and its access-index row) before

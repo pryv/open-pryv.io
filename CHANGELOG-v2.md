@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
+
+- `POST /reg/access` accepts an optional `requesterDisplay: { name, logoUri?, purpose? }`: the name, logo and one
+  purpose line the app declares for itself. `name` (required in the object) is a text of 1 to 64 UTF-16 code
+  units once trimmed and NFC-normalised (most characters count one, emoji two), with at least one letter or digit
+  of any script, or a map of such texts by language code (at most 32); `purpose` the same with 140 code units and
+  no letter requirement. Refused characters, anywhere in the text as sent: control, format, private-use,
+  surrogate, unassigned, line and paragraph separator (newline, zero-width, bidi overrides, soft hyphen, tag
+  characters, ...), and the marks and letters that render as nothing (variation selectors, Hangul fillers,
+  Braille blank, ...). The emoji presentation selector U+FE0F is refused only at the start of a text or right
+  after a letter or digit, so emoji presentation sequences stay valid. Zero-width joiner and non-joiner are
+  refused on purpose, at the cost of some Persian and Indic spellings and of emoji ZWJ sequences. Ordinary and
+  no-break spaces are accepted. Texts are stored trimmed and NFC-normalised; unknown keys inside the object are
+  ignored; `null` is "not sent".
+- A malformed value (wrong shape, too long, a refused character, a name without a letter or digit, a `logoUri`
+  that is not https or carries user information or a fragment) is refused with `400 invalid-parameters`; the
+  message names the key, never the value.
+- A logo is kept only when its host (`host`, or `host:port`) is listed in the new per-core `access:logoHosts`
+  (default `[]`: no declared logo is served): the user's browser fetches it from there. It is stored and served in
+  its canonical URL form (as the URL parser writes it, at most 2048 characters), so what was checked is what is
+  served. A logo on another host is dropped and the request still succeeds. A `logoHosts` entry that cannot match
+  a URL host (a scheme, a path, port 443, a trailing dot, an international name not in its `xn--` form), or a
+  value that is not a list, gets a boot warning.
+- The 201 answer echoes `requesterDisplay` in its stored form when kept (the app's detection signal); the
+  `NEED_SIGNIN` poll carries it for the auth page. It is absent from `ACCEPTED`, `REFUSED` and `ERROR` polls, it
+  is not copied to the created access, and the outcome post cannot set or change it.
+- Nothing proves who sent an access request, so the auth page shows these as a claim of the app, next to its
+  `requestingAppId`. New per-core `access:requesterDisplay`: `declared` (default) keeps and serves them; `off`
+  accepts and ignores them (no echo, nothing stored; a malformed value is still refused). Unset reads as
+  `declared`; any other value counts as `off`, with a boot warning.
+
 ### Mail and streams: subjects in plain text, bounded HTTP sends, no orphan streams
 
 - **Mail subjects** (`services.email.method: in-process`): a subject interpolating free text (an app name, a reason)

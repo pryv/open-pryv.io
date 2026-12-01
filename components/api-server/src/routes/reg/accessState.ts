@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import type { StoredRequesterDisplay } from './requesterDisplay.ts';
 const require = createRequire(import.meta.url);
 /**
  * Access-request state store, core-local, backed by `cluster_kv` (a
@@ -85,6 +86,11 @@ type BuildStateParams = {
    * value is a claim credential: it goes back only to the auth page, in the
    * pending poll body. */
   externalId?: StoredExternalId;
+  /** Name, logo and purpose line the app declares for itself (a claim the
+   * auth page shows as such), validated by the route (`requesterDisplay.ts`);
+   * set only when sent and kept by the operator mode. Not updatable, and not
+   * carried past the decision. */
+  requesterDisplay?: StoredRequesterDisplay;
 };
 
 type StoredExternalId = { namespace: string; label: string; blindedValue: string; mode: 'hint' | 'forced' };
@@ -130,6 +136,8 @@ type AccessState = {
   externalId?: StoredExternalId;
   /** Set on an ACCEPTED state when the user declined to link the external id. */
   externalIdDeclined?: true;
+  /** See `BuildStateParams.requesterDisplay`. */
+  requesterDisplay?: StoredRequesterDisplay;
   [k: string]: unknown;
 };
 
@@ -239,6 +247,7 @@ function buildState (params: BuildStateParams, opts: { unopenedTtlMs?: number } 
   if (params.credentialHandoff === 'shared-secret') state.credentialHandoff = 'shared-secret';
   if (params.cmcInvites !== undefined) state.cmcInvites = params.cmcInvites;
   if (params.externalId !== undefined) state.externalId = params.externalId;
+  if (params.requesterDisplay !== undefined) state.requesterDisplay = params.requesterDisplay;
   return { key, state, expiresAt };
 }
 
@@ -425,7 +434,7 @@ async function moveIpPlace (ipRef: string, key: string, expiresAt: number): Prom
  *
  * The server's record of what the APP asked for (`requestedPermissions`,
  * `consent`, `requestingAppId`, the URLs, the expiry) is not the poster's
- * to change.
+ * to change, nor is the identity the app declared (`requesterDisplay`).
  *
  * `delegation` is the display hint an auth page posts when it granted the
  * access on an account the user controls; the route validates its shape
