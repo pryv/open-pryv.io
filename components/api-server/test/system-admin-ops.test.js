@@ -165,12 +165,38 @@ describe('[SYOP] administration operations routes: invitations, observability, D
 
   it('[SYOP3] invitations: refused counts and parameters', async () => {
     const auth = await session('support');
-    for (const body of [{ count: 0 }, { count: 101 }, { count: 2.5 }, { count: '3' }, { count: 1, description: 3 }, { count: 1, description: 'x'.repeat(501) }, { count: 1, other: true }]) {
+    const controls = ['line\nbreak', 'bell\u0007', 'del\u007f', 'c1\u0085', 'rtl‮override', 'isolate⁦x⁩'];
+    for (const body of [{ count: 0 }, { count: 101 }, { count: 2.5 }, { count: '3' }, { count: 1, description: 3 }, { count: 1, description: 'x'.repeat(501) }, { count: 1, other: true }, ...controls.map((description) => ({ count: 1, description }))]) {
       const res = await coreRequest.post(INVITATIONS).set('authorization', auth).send(body);
       assert.equal(res.status, 400, JSON.stringify(body) + ': ' + JSON.stringify(res.body));
     }
+    assert.equal((await db.getAllInvitationTokens()).length, 0, 'nothing written on a refusal');
     assert.equal((await coreRequest.post(INVITATIONS).set('authorization', auth).send({ count: 100 })).status, 201, '100 is the most');
     assert.equal((await db.getAllInvitationTokens()).length, 100);
+    assert.equal((await coreRequest.post(INVITATIONS).set('authorization', auth).send({ count: 1, description: 'Cohort née 2026, phase "B"' })).status, 201, 'printable text of any script passes');
+  });
+
+  it('[SYOP20] invitations: at most 10 000 rows stored, consumed ones included; past it a creation answers 409 invitations-limit', async () => {
+    const { MAX_INVITATION_ROWS } = require('api-server/src/methods/systemAdminOps.ts');
+    assert.equal(MAX_INVITATION_ROWS, 10000);
+    const auth = await session('support');
+    // The stored rows as the method reads them, without writing ten thousand rows.
+    const rows = Array.from({ length: MAX_INVITATION_ROWS - 2 }, (_, i) => ({ id: String(i), consumedAt: i % 2 === 0 ? Date.now() : null }));
+    const own = Object.hasOwn(platform, 'getAllInvitationTokens');
+    const original = platform.getAllInvitationTokens;
+    platform.getAllInvitationTokens = async () => rows;
+    try {
+      const refused = await coreRequest.post(INVITATIONS).set('authorization', auth).send({ count: 3 });
+      assert.equal(refused.status, 409, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'invitations-limit');
+      assert.deepEqual(refused.body.error.data, { limit: MAX_INVITATION_ROWS, stored: MAX_INVITATION_ROWS - 2 });
+      const admitted = await coreRequest.post(INVITATIONS).set('authorization', adminKey).send({ count: 2 });
+      assert.equal(admitted.status, 201, 'up to the limit, also with the admin key: ' + JSON.stringify(admitted.body));
+    } finally {
+      if (own) platform.getAllInvitationTokens = original;
+      else delete platform.getAllInvitationTokens;
+    }
+    assert.equal((await db.getAllInvitationTokens()).length, 2, 'only the admitted ones were written');
   });
 
   it('[SYOP4] invitations: the last stored token is kept while `invitationTokens` is not set (registration would open)', async () => {
@@ -567,6 +593,33 @@ describe('[SYOP] administration operations routes: invitations, observability, D
     assert.deepEqual(ops[4].record.target, { subdomain: 'syop-audit' });
     assert.deepEqual(ops[4].record.diff, { recordTypes: ['a'] });
     assert.deepEqual(ops[5].record.target, { subdomain: 'syop-audit2' }, 'a refusal names its object');
+  });
+
+  it('[SYOP21] the platform trail records a write refused for its parameters (400) too, never the refused value', async function () {
+    if (config.get('audit:active') !== true) return this.skip();
+    const auth = await session();
+    const answers = [];
+    const records = await recording('system.', async () => {
+      answers.push(await coreRequest.post(INVITATIONS).set('authorization', auth).send({ count: 0 }));
+      answers.push(await coreRequest.post(INVITATIONS).set('authorization', auth).send({ count: 1, description: 'syop-refused‮text' }));
+      answers.push(await coreRequest.put(OBSERVABILITY).set('authorization', auth).send({ logLevel: 'syop-loud' }));
+      answers.push(await coreRequest.post(DNS).set('authorization', auth).send({ subdomain: 'syop-bad', records: { a: 'syop-not-an-address' } }));
+    });
+    assert.deepEqual(answers.map((r) => r.status), [400, 400, 400, 400], JSON.stringify(answers.map((r) => r.body)));
+    const ops = records.filter((r) => /^system\.(invitations|observability|dnsRecords)\./.test(r.methodId));
+    assert.deepEqual(ops.map((r) => r.methodId + ':' + r.outcome), [
+      'system.invitations.create:error',
+      'system.invitations.create:error',
+      'system.observability.set:error',
+      'system.dnsRecords.set:error'
+    ]);
+    for (const r of ops) {
+      assert.equal(r.access, 'admin-session');
+      assert.equal(r.record.subject.via, 'session');
+      const text = JSON.stringify(r.record);
+      for (const value of ['syop-refused', 'syop-loud', 'syop-not-an-address']) assert.ok(!text.includes(value), r.methodId + ' records ' + value);
+    }
+    assert.equal((await db.getAllInvitationTokens()).length, 0);
   });
 
   // ----------------------------------------------------- custom capabilities
