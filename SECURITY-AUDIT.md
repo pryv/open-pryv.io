@@ -3534,6 +3534,9 @@ review routes, all made in December 2026.
   existing install adds `forwardQuery: false` to its `hostedSites.<portal site>` entry by hand.
 - **Cross-account messaging:** reserved streams named by an event are not recreated for an account that is gone or
   being erased.
+- **Account app** (released on its own, app-web-user-account 0.41.0, deployed with this release): on an access
+  request, the auth page names a catalogued app only for a browser arriving from that app's listed origins;
+  any other request shows the requester as self-declared.
 - **Rule change, on purpose:** an app access holding `create-only` on a stream may create a shared access with
   `create-only` (or `none`) on that stream, never more; a created access still holds no capability its creator lacks.
 
