@@ -107,6 +107,9 @@
     "js-yaml@^3": {
       "argparse": "^2.0.1"
     },
+    "test-exclude": {
+      "glob": "^14.0.6"
+    },
     "@protobufjs/utf8": "^1.1.1",
     "diff": "^8.0.3",
     "axios": "^1.16.0",

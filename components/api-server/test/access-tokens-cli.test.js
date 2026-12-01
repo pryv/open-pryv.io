@@ -65,7 +65,8 @@ storages:
     const res = runCli(['status', '--config', hostConfig]);
     assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     assert.doesNotMatch(res.stderr, /Unknown argument/);
-    assert.match(res.stdout, new RegExp('^kid: ' + createTokenProtection(adminKey).kid + '$', 'm'), res.stdout);
+    // The YAML output quotes a key id made only of digits (`kid: '17348677'`).
+    assert.match(res.stdout, new RegExp("^kid: '?" + createTokenProtection(adminKey).kid + "'?$", 'm'), res.stdout);
     assert.ok(fs.existsSync(path.join(tmpDir, 'users')), 'the users directory of the file was used');
   });
 
