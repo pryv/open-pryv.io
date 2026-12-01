@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Event-types drift guard: pending fields
+
+- `just lint` (`lint-event-types`) failed on master since the published catalogue went back to the version without
+  the account-transfer fields, which master vendors ahead of their release. The guard now reads
+  `scripts/event-types-pending.json`: exact replacements (a value or a removal) applied to both vendored copies before
+  comparing. Today it lists the 7 transfer-only differences in `audit-log/account` and
+  `audit-log/account-auto-deletion`; any other drift in those types is still reported, a missing parent is an error,
+  and a release branch without the transfer is unaffected (removing an absent field changes nothing). When the full
+  catalogue is published, the guard reports drift again: delete the file then.
+
 ### OAuth review separation of duties: where the check is made
 
 - `api-server/src/methods/helpers/reviewConflict.ts`: `reviewConflictOf(subject, ownerUserId)` answers `clear`,

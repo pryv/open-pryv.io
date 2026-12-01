@@ -1,0 +1,85 @@
+{
+  "comment": "Account transfer: the vendored catalogue carries the transfer fields that master ships, the published catalogue does not until the transfer is released. The drift guard applies these exact replacements to the vendored copies before comparing. Remove this file when the full catalogue is published (the guard then reports the drift, which is the signal).",
+  "entries": [
+    {
+      "type": "audit-log/account",
+      "path": [
+        "properties",
+        "record",
+        "properties",
+        "trigger",
+        "description"
+      ],
+      "value": "Deletion: what decided it, the word the erasure ledger keeps (`holder`, `admin`, `date`, `inactivity`, `ledger-replay`, `unfinished-registration`, `system` or `unknown`)"
+    },
+    {
+      "type": "audit-log/account-auto-deletion",
+      "path": [
+        "properties",
+        "record",
+        "properties",
+        "trigger",
+        "description"
+      ],
+      "value": "Deletion: what decided it (`date` or `inactivity`)"
+    },
+    {
+      "type": "audit-log/account-auto-deletion",
+      "path": [
+        "properties",
+        "record",
+        "properties",
+        "transferCancelled"
+      ],
+      "remove": true
+    },
+    {
+      "type": "audit-log/account-auto-deletion",
+      "path": [
+        "properties",
+        "record",
+        "properties",
+        "completedTransfer"
+      ],
+      "remove": true
+    },
+    {
+      "type": "audit-log/account-auto-deletion",
+      "path": [
+        "properties",
+        "record",
+        "properties",
+        "was",
+        "properties",
+        "action",
+        "description"
+      ],
+      "value": "What happens at the deadline: `delete`"
+    },
+    {
+      "type": "audit-log/account-auto-deletion",
+      "path": [
+        "properties",
+        "record",
+        "properties",
+        "was",
+        "properties",
+        "transferStatus"
+      ],
+      "remove": true
+    },
+    {
+      "type": "audit-log/account-auto-deletion",
+      "path": [
+        "properties",
+        "record",
+        "properties",
+        "now",
+        "properties",
+        "action",
+        "description"
+      ],
+      "value": "What happens at the deadline: `delete`"
+    }
+  ]
+}
