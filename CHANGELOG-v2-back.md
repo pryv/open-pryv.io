@@ -28,6 +28,19 @@
 - The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
   `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
 
+### CMC reserved streams named by an event: recreated when found missing
+
+- The reserved-parent recovery (`cmc/src/reservedParents.ts`) also holds where an event names a reserved stream
+  itself (e.g. `:_cmc:inbox`): `events.create` / `events.update` (`normalizeStreamIdAndStreamIds`) and `events.get`
+  and notification scopes (`eventsGetUtils.streamQueryCheckPermissionsAndReplaceStars`) recreate the tree once per
+  request (`reservedStreamRecovery`, local store only) and look the stream up again before answering
+  `unknown-referenced-resource` (`data.streamIds` / `data.streams`); nothing more is read while every stream is
+  found. These request-time recreations (and the `streams.create` one) never run for an account that is gone or
+  being erased: `cmcMall.ts` `cmcReservedRecoveryDeps` passes `accountActive` (users index entry present, no
+  erasure record), read only on a miss. Tests `[CMRP8-10]`, `[CNRE1-4]` (both engines), `[EGS3]`.
+- `test/maintenance-scope.test.js` `[MNSC4]`: the failure message names the statements issued outside the
+  maintenance scope (tells an erasure statement from other traffic of the process).
+
 ## 2.0.0-rc.94 - 2026-12-01
 
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
@@ -58,16 +71,7 @@
   per-process memo was set) drops the account's memo entry, provisions the reserved tree again and retries once: the
   plugin's app-scope, accept-scope, anchor, membership-scope, ledger and capability-mint creates, and `streams.create`
   under a reserved parent (the OAuth consent flow's `:_cmc:apps:oauth`); no read in the normal case, no restart
-  needed. The same holds where an event names a reserved stream itself (e.g. `:_cmc:inbox`): `events.create` /
-  `events.update` (`normalizeStreamIdAndStreamIds`) and `events.get` and notification scopes
-  (`eventsGetUtils.streamQueryCheckPermissionsAndReplaceStars`) recreate the tree once per request
-  (`reservedStreamRecovery`, local store only) and look the stream up again before answering
-  `unknown-referenced-resource` (`data.streamIds` / `data.streams`); nothing more is read while every stream is
-  found. These request-time recreations (and the `streams.create` one) never run for an account that is gone or
-  being erased: `cmcMall.ts` `cmcReservedRecoveryDeps` passes `accountActive` (users index entry present, no
-  erasure record), read only on a miss. Tests `[CMRP1-10]`, `[OCRP1]`, `[CNRE1-4]` (both engines), `[EGS3]`.
-- `test/maintenance-scope.test.js` `[MNSC4]`: the failure message names the statements issued outside the
-  maintenance scope (tells an erasure statement from other traffic of the process).
+  needed. Tests `[CMRP1-7]`, `[OCRP1]` (both engines).
 
 ### `streams.get` result schema names `streamDeletions`
 
