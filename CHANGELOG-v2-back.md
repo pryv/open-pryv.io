@@ -2,16 +2,6 @@
 
 ## Unreleased
 
-### Event-types drift guard: pending fields
-
-- `just lint` (`lint-event-types`) failed on master since the published catalogue went back to the version without
-  the account-transfer fields, which master vendors ahead of their release. The guard now reads
-  `scripts/event-types-pending.json`: exact replacements (a value or a removal) applied to both vendored copies before
-  comparing. Today it lists the 7 transfer-only differences in `audit-log/account` and
-  `audit-log/account-auto-deletion`; any other drift in those types is still reported, a missing parent is an error,
-  and a release branch without the transfer is unaffected (removing an absent field changes nothing). When the full
-  catalogue is published, the guard reports drift again: delete the file then.
-
 ### OAuth review separation of duties: where the check is made
 
 - `api-server/src/methods/helpers/reviewConflict.ts`: `reviewConflictOf(subject, ownerUserId)` answers `clear`,
@@ -229,6 +219,65 @@
   erasure record), read only on a miss. Tests `[CMRP8-10]`, `[CNRE1-4]` (both engines), `[EGS3]`.
 - `test/maintenance-scope.test.js` `[MNSC4]`: the failure message names the statements issued outside the
   maintenance scope (tells an erasure statement from other traffic of the process).
+
+## 2.0.0-rc.95 - 2026-12-01
+
+### Event-types drift guard: pending fields
+
+- `lint-event-types` compares the vendored catalogue with the published one, which does not carry the
+  account-transfer fields the vendored copies still describe. The guard now reads `scripts/event-types-pending.json`:
+  exact replacements (a value or a removal) applied to both vendored copies before comparing. It lists the 7
+  transfer-only differences in `audit-log/account` and `audit-log/account-auto-deletion`; any other drift is still
+  reported. When the full catalogue is published, the guard reports drift again: delete the file then.
+
+### Security fixes
+
+- `routes/system-setup.ts` `verifyPersonal` (the one check behind every administrator route that takes a personal
+  token: session create, renew, step-up, role claim, first administrator) also requires
+  `delegation.isGenuineLoginAccess`: a personal access carrying a `clientData.delegation` marker is refused with the
+  same 404. Tests `[ADDG1-4]` (each fails without the check).
+- Delegate token rotation: `delegation/src/patMint.ts` rotated an existing delegate token access through the
+  generic `mall.accesses.update`, which drops `token` (`cmc/src/mallAccessesAdapter.ts` `UPDATE_FORBIDDEN_FIELDS`),
+  so the stored token stayed the dead session's while the new session id was answered. The generic path is
+  unchanged (still never writes a token); a new `rotateDelegateToken(userId, { id, previousToken, token })` on the
+  adapter writes a token only to a `type: personal` access carrying the `delegate-pat` marker, as a compare-and-set
+  on the previous token (a concurrent issue that rotated first wins, its token is answered), and drops the old
+  token from the access cache of every worker; the account write guard covers it like `create` / `update`. The
+  issue answers the token and the endpoint read from the stored row, so they always agree (also on the
+  duplicate-create race, where the concurrent issue's live token is now answered instead of the caller's own).
+  Rotating in place keeps the access id: the anchor's `patAccessId`, the audit stream and what the delegate
+  created stay attached. Tests `[DPRN1-2]` (integration, both engines), `[DPRT1-3]`, `[MADR1-3]`; the unit fake of
+  the mall now drops a token on `update`, as the adapter does.
+- `methods/systemAdminRoles.ts` `system.roles.set` resolves the id on this core's users (`getUsernameForUserId`)
+  after the parameter checks and the audit details (a refusal is recorded with its target) and answers
+  `unknown-resource` (404) before any write when it is not an account here. Tests `[ADMR12]` (both engines);
+  `[ADMR1]`, `[ADMR3]`, `[ADMR7]` and `[ADMC8]` now grant to fixture accounts instead of made-up ids.
+- No administration while delegated: `delegation/src/store.ts` `hasDelegationAnchor` (any anchor of the account,
+  read as stored; an account without the delegation streams has none, any other read failure throws) behind
+  `api-server/src/methods/helpers/adminDelegation.ts`, checked by `verifyPersonal` once the token is a genuine
+  sign-in (so the uniform 404 is unchanged for anyone else) and by `system.roles.set` after the account check;
+  `delegations.requestAttach` refuses an account holding an active grant (`hasActiveGrant`). A delegate token
+  presented to an administrator route is logged at warn (path, account id, access id; never the token).
+  `system.roles.set` reads the users index without swallowing a storage error (a failed read is a 5xx, not "no
+  such account"). Tests `[ADDG1-10]` (both engines; with the second factor required, an account without a grant,
+  a pending request, the attach refusal, and the detach that lifts the rule).
+- Delegate token issue: a stored token whose session is alive is kept (the session mint answered another live
+  session of the same account and appId, left by two issues that raced), as a login keeps a live token; the
+  session the issue minted and does not answer (kept token, lost compare-and-set, duplicate create) is ended, so
+  no session that no access carries is left to be handed to a later issue. New optional `sessionAlive` /
+  `destroySession` deps of `handleIssueToken`. `getMatching` on both session engines picks the latest-expiring
+  matching session (`ORDER BY expires DESC, id`) instead of an unordered first row. A personal access of the
+  delegate token's name that carries no `delegate-pat` marker is neither rotated nor stamped: 409
+  `delegation-creation-failed`. Tests `[DPRT4-5]`, `[DPRT2-3]` (the loser's session ended).
+- `bin/admin.js roles grant` resolves its target with `resolveAccountId`: a username of this core, or an id that
+  is an account of this core; anything else (an unknown id, a stray role row) is refused, nothing written. `roles
+  revoke` and `sessions revoke` keep the former resolution (a stray row stays revocable). Test `[ADMC11]`; the
+  other `[ADMC]` grants now use fixture accounts.
+
+### Portal default version 0.3.1
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.3.1 (the published portal whose role grant goes to the
+  account's home core); the three init-wizard profile snapshots follow.
 
 ## 2.0.0-rc.94 - 2026-12-01
 
