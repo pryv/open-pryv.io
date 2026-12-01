@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Account erasure by an administrator session: one more entry point to the shared erasure
+
+- `api-server/src/methods/systemAdminErasure.ts` registers `system.users.erase` on the system API: `auditAs`, a
+  request check (parameters, `user-account.delete`, the session's second factor, the home core through
+  `platform.getUserCore`), then `Deletion.validateUserExists` and `validateUserFilepaths`, an account check
+  (`userId` match, an active role row needs `roles:grant` or the key, a dry run reads the erasure record younger
+  than `STALE_ERASURE_MS`, then `runDeletionGuards(..., { failClosed: true, strict: true })`: any objection
+  refuses), every step of `Deletion.erasureSteps()` (teardown included; each skipped on a dry run, otherwise
+  unchanged: same maintenance scope wrapper), the answer (adds `result.rolesRevoked` to the record),
+  `inActorTrail()`. No erasure code is duplicated; `deletion.ts` is unchanged.
+- The second factor is checked by the method, not by the gate's `STEP_UP_PERMISSIONS`, so that its refusal reaches
+  the platform trail with its subject and target (the gate's refusals carry no method id and are not recorded).
+  `stepUpMissing` fails closed: only the admin key skips it; a session without its row, or any other or missing
+  subject, is refused.
+- `business/src/auth/deletionTeardown.ts`: a deletion guard now gets `(account, { strict })`;
+  `runDeletionGuards` takes `strict` (default false) and passes it. The delegation guard, when strict, objects
+  (`unavailable: true`, `uncheckedRelationships`: relationship ids) for an active relationship whose controlled
+  account it could not check (another core unreachable, a non-OK or malformed answer, no control endpoint);
+  without `strict`, as before (`DELETE /users/:username`, the auto-deletion sweep). A fail-closed objection no
+  longer carries the error text (logged only).
+- Route table: new area list `routes/systemRoutes/accountErasure.ts` (one entry, not break-glass), served by
+  `routes/system-admin-erasure.ts`; audit ids in `audit/src/apiMethods/adminErasure.ts` (recorded, without a user).
+- `business/src/admin/permissions.ts`: `users:erase` in `PERMISSIONS` and `OWNER_ONLY_PERMISSIONS` (the `owner`
+  bundle is the whole catalogue), not in `PLATFORM_ONLY_WRITES` nor `STEP_UP_PERMISSIONS`.
+- Tests `[ADER1-21]` (both engines; `[ADER10]`, every DELETE / DROP of the route's erasure issued in the
+  maintenance scope, PostgreSQL only; `[ADER20]` the strict delegation guard against a controlled account's core
+  that does not answer, and the lenient check kept for the other paths), `[ADRO21]`.
+
 ### Developer API: a delegate publishing for a group account, pinned end to end
 
 - Security hardening, delegation error answers: a delegation call whose peer or same-core step throws no longer

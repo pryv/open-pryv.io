@@ -80,7 +80,12 @@ async function runDeletionTeardownSteps (account: DeletedAccount, logger: WarnLo
  * objection (an admin-key deletion goes through, logged).
  */
 type DeletionObjection = { message: string; data: Record<string, unknown> };
-type DeletionGuard = (account: DeletedAccount) => Promise<DeletionObjection | null>;
+/**
+ * `strict`: a guard that cannot decide (another core does not answer) objects
+ * (`data.unavailable: true`) instead of letting the deletion go on.
+ */
+type DeletionGuardOptions = { strict: boolean };
+type DeletionGuard = (account: DeletedAccount, options: DeletionGuardOptions) => Promise<DeletionObjection | null>;
 const guards = new Map<string, DeletionGuard>();
 
 function setDeletionGuard (name: string, guard: DeletionGuard): void {
@@ -91,13 +96,17 @@ function setDeletionGuard (name: string, guard: DeletionGuard): void {
  * `failClosed`: a guard that fails objects (`data.unavailable: true`) instead
  * of being skipped, and every objection names its guard (`data.guard`). For
  * deletions nobody asked for at that moment (a sweep), which can simply try
- * again later.
+ * again later. The error itself is logged, never put in the objection.
+ * `strict`: passed to the guards, which then object when they cannot decide
+ * (see DeletionGuardOptions); asked by account erasure from an administrator
+ * session. Without it, as before: an undecided guard does not hold the deletion.
  */
-async function runDeletionGuards (account: DeletedAccount, logger: WarnLogger, options: { failClosed?: boolean } = {}): Promise<DeletionObjection[]> {
+async function runDeletionGuards (account: DeletedAccount, logger: WarnLogger, options: { failClosed?: boolean; strict?: boolean } = {}): Promise<DeletionObjection[]> {
   const objections: DeletionObjection[] = [];
+  const guardOptions: DeletionGuardOptions = { strict: options.strict === true };
   for (const [name, guard] of guards) {
     try {
-      const objection = await guard(account);
+      const objection = await guard(account, guardOptions);
       if (objection != null) objections.push(options.failClosed === true ? { ...objection, data: { ...objection.data, guard: name } } : objection);
     } catch (err) {
       const error = String((err as Error)?.message ?? err);
@@ -106,7 +115,7 @@ async function runDeletionGuards (account: DeletedAccount, logger: WarnLogger, o
         error,
       });
       if (options.failClosed === true) {
-        objections.push({ message: 'the deletion check "' + name + '" could not be done: ' + error, data: { guard: name, unavailable: true } });
+        objections.push({ message: 'the deletion check "' + name + '" could not be done (see the server log)', data: { guard: name, unavailable: true } });
       }
     }
   }
@@ -114,5 +123,5 @@ async function runDeletionGuards (account: DeletedAccount, logger: WarnLogger, o
 }
 
 export { setDeletionTeardownStep, runDeletionTeardownSteps, trackTeardownDelivery, setDeletionGuard, runDeletionGuards };
-export type { DeletionObjection };
+export type { DeletionObjection, DeletionGuardOptions };
 export type { DeletedAccount, TeardownStep };

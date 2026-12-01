@@ -658,7 +658,9 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
           'cascading delete (base storage + attachments + HF + audit + sessions ' +
           '+ platform fields + index), use DELETE /users/:username on the ' +
           'user\'s core with the admin key in the Authorization header — ' +
-          'enabled when `user-account.delete` includes \'adminToken\' (the default).'
+          'enabled when `user-account.delete` includes \'adminToken\' (the default), ' +
+          'or POST /system/admin/users/erase on the user\'s core from an administrator ' +
+          'session holding `users:erase` (owner).'
         ));
       }
 
@@ -773,4 +775,5 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   require('./system-admin-config.ts').default(expressApp, app);
   require('./system-admin-oauth.ts').default(expressApp, app);
   require('./system-admin-ops.ts').default(expressApp, app);
+  require('./system-admin-erasure.ts').default(expressApp, app);
 }

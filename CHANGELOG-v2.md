@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+### Administration: full account erasure from an administrator session (`users:erase`)
+
+- New route `POST /system/admin/users/erase { username, userId?, dryRun? }`: erases an account for good (GDPR Art. 17
+  handled by the operator) with the same erasure as `DELETE /users/:username` with the admin key (relationship
+  teardown, the erasure record resumed when it stops midway, the erasure ledger row with trigger `admin`). Until
+  now an administrator session reached only the registry-only `DELETE /system/users/:username?onlyReg=true`; a
+  full erasure needed the admin key, which `auth.adminAccessKeyScope: break-glass` takes away.
+- New administrator permission `users:erase`, held by the `owner` role only (a public name, added to the
+  catalogue). It is not a platform-only write: an owner grant scoped to a core, or a local owner grant, gives it on
+  that core, for accounts that hold no administrator role; `admin.localPolicy.requireLocalScope: [users:erase]`
+  keeps it from replicated grants. Sessions of owners now list it among their permissions.
+- The account of an administrator (an active role grant) is erased only by a subject holding `roles:grant` (a
+  platform owner) or the admin key; anyone else gets 400 `invalid-operation`, `data.id: administrator-account`.
+  The erasure revokes its roles, recorded as `result.rolesRevoked` (role and scope).
+- Always a recent second factor for a session (403 `forbidden`, `data.stepUp: true`), whatever the role. The
+  admin key in full scope reaches the route; under `break-glass` it does not (404); `admin.lockdown` with the
+  `users` capability not editable refuses it (403 `admin-lockdown-capability`), key included; `user-account.delete`
+  without `adminToken` refuses it (403, `data.setting: user-account.delete`).
+- Served by the account's home core only: another core answers 400 `invalid-operation` with `data.homeCoreUrl`.
+  Unknown account: 404 `unknown-resource`.
+- The deletion guards run strict and fail closed: an objection (400 `invalid-operation` with the guard's `data`,
+  e.g. `id: last-owner`, and `guard`), a guard that fails, and a guard that cannot decide (the account controls
+  an account on a core that does not answer: `data.unavailable: true`, `uncheckedRelationships`) refuse it,
+  whoever the subject. No override on this route; the admin key keeps its override on `DELETE /users/:username`,
+  unchanged.
+- `userId` (optional): the id a dry run answered; when the name resolves to another account by then, 400
+  `invalid-operation`, `data.id: account-changed`.
+- `dryRun: true` runs every check (an erasure already in progress included) and erases nothing. Answers:
+  `{ erasure: { userId, username, dryRun, roleGrants } }` (the canonical name, the active role grants), plus
+  `userDeletion: { username }` once erased.
+- Recorded in the platform trail (method id `system.users.erase`, in the `admin-acts` group), done or refused by
+  its method (second factor, setting, home core, unknown account, administrator account, guard, parameters), by
+  the account's id and the keyed hash of its name, never the name; once done, also in the acting administrator's
+  own trail. The gate's 404 and the lockdown's 403 come first and are not recorded, as on every administration
+  route.
+- Account deletion guards (all paths): a guard that fails and is checked fail-closed (the auto-deletion sweep, this
+  route) answers `the deletion check "<guard>" could not be done (see the server log)`, without the error text.
+- `DELETE /system/users/:username` without `onlyReg=true` names the new route in its refusal message (same id and
+  status). `DELETE /users/:username` is unchanged.
+
 ### Administration follow-ups: trail reads recorded, erasure ledger key distributed, stored scope templates checked per core, breach-scope trail section, SMTP timeouts
 
 - **Reads of the platform trail are recorded** in that trail, as `system.audit.read`: the first read
