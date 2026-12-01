@@ -287,6 +287,20 @@ describe('[OAPT] developer API with a group account and its team', function () {
       assert.match(request.by, /^delegate:./);
       assert.strictEqual(agreement.content.by, request.by);
       assert.ok(!JSON.stringify(agreement.content).includes(admin.username), 'no username in the record');
+      // The account still maps the relationship id to its delegate once the delegation is detached.
+      const relId = agreement.content.by.slice('delegate:'.length);
+      const detach = await coreRequest.delete(group.base + '/delegations/delegates/' + admin.username).set('Authorization', group.token);
+      assert.strictEqual(detach.status, 200, JSON.stringify(detach.body));
+      delegatePat = null;
+      const after = await coreRequest.get(group.base + '/accesses').set('Authorization', group.token).query({ includeDeletions: true });
+      assert.strictEqual(after.status, 200, JSON.stringify(after.body));
+      const live = (after.body.accesses ?? []).filter((a) => a.clientData?.delegation?.relId === relId);
+      assert.deepStrictEqual(live, [], 'no live access of the relationship');
+      const deleted = (after.body.accessDeletions ?? []).filter((a) => a.clientData?.delegation?.relId === relId);
+      // The deleted control access and delegate token keep their marker: relationship id and delegate (the invite capability names none).
+      const named = deleted.filter((a) => ['control', 'delegate-pat'].includes(a.clientData.delegation.kind));
+      assert.deepStrictEqual(named.map((a) => a.clientData.delegation.kind).sort(), ['control', 'delegate-pat'], JSON.stringify(after.body.accessDeletions));
+      assert.ok(named.every((a) => a.clientData.delegation.delegate?.username === admin.username), JSON.stringify(named));
     });
   });
 });

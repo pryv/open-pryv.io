@@ -785,3 +785,8 @@ export async function removeClient (platform: PlatformDB, clientId: string): Pro
 export async function listClientIds (platform: PlatformDB): Promise<string[]> {
   return storage.listClientIds(platform);
 }
+
+/** Every client row in one query, sorted by id (see `storage.listClients`). */
+export async function listClients (platform: PlatformDB): Promise<OAuthClient[]> {
+  return storage.listClients(platform);
+}

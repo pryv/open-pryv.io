@@ -2321,13 +2321,16 @@ review does not stand or that wait with a submission (`pending`, § 3e), and
 clients under review; `pending=true` keeps the clients with a submission
 waiting (`false`: those without). Further filters of the client list:
 `level` (`nonValidated`, `publisherValidated` or `appValidated`, the level the
-row has now), `region` (a region key: the clients whose `regions` list it;
-`-`: the clients listing none, served in every region) and `owner` (an
-account id: the developer clients it owns). A malformed filter answers `400`.
+row has now), `region` (a region key, in the grammar of a client row's
+`regions`, a letter or digit then up to 63 of letters, digits, `.`, `_`, `-`:
+the clients whose `regions` list it; `-`: the clients listing none, served in
+every region) and `owner` (an account id: the developer clients it owns). A
+malformed filter answers `400`.
 The list answers one line per client (id, kind, origin, owner, name, status,
 regions, `pending: { digest, submittedAt, by }` when a submission waits, the
 same review fields) in `clients`, and in `total` the number of clients every
-filter keeps, before `skip` and `limit`. The filters and `total` apply after
+filter keeps at the time of the call, before `skip` and `limit` (a client
+added or removed between two calls shifts the pages). The filters and `total` apply after
 the region rule: a row out of the caller's reach is neither listed nor
 counted. Both lists take `limit` (1 to 1000) and `skip`; without them every
 row is answered. A legacy row's account username is never answered.
@@ -2653,9 +2656,12 @@ developer terms set, `termsVersion` must be their current version (`400
 developer-terms-version-mismatch`) and the row records `agreement: { version,
 acceptedAt }`, also written as an event `oauth-publisher/agreement` in the
 account (stream `:_cmc:apps:pryv-platform-portal`) when that version was not
-accepted yet: content `{ version, url, acceptedAt, by }`, `by` being `owner`,
-or `delegate:<relationship id>` for a delegate (as on the platform rows,
-never a username). A new version of the terms is accepted again before the next
+accepted yet: content `{ version, url, acceptedAt, by }`. `by` is `owner`
+when the account's own token accepted, `delegate:<relationship id>` when a
+delegate's token did (the tag the platform rows give a delegate; they name the
+owner by its account id instead), or the bare `delegate` for a delegate token
+whose marker carries no relationship id. Events written before this form hold
+`delegate:<username>`. A new version of the terms is accepted again before the next
 `create` or `submit`. Refused for a suspended publisher. A request that
 changes nothing (same status, name and terms version) writes nothing; at most
 10 requests a day change the row (`429`, `data.id` `too-many-requests`); the

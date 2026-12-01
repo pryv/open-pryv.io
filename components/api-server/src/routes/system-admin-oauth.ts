@@ -16,9 +16,6 @@ import { contentType, setMethodId } from 'middleware';
  *
  *   GET  /system/admin/oauth/clients?queue=&pending=&origin=&status=&level=&region=&owner=&limit=&skip=   oauthClients:read
  *   GET  /system/admin/oauth/clients/:clientId                   oauthClients:read
- *
- * `:clientId` is the row key: a metadata-document client's is `url~<digest>`
- * (as the list answers it), never its URL.
  *   POST /system/admin/oauth/clients/:clientId/approve    { digest, reason? }   oauthClients:review
  *   POST /system/admin/oauth/clients/:clientId/unvalidate { reason }            oauthClients:review
  *   POST /system/admin/oauth/clients/:clientId/suspend    { reason }            oauthClients:review
@@ -29,6 +26,9 @@ import { contentType, setMethodId } from 'middleware';
  *   GET  /system/admin/oauth/publishers                          publishers:read
  *   GET  /system/admin/oauth/publishers/:userId                  publishers:read
  *   PUT  /system/admin/oauth/publishers/:userId { status, displayName?, regions?, reason, ifUpdatedAt?, replaceUnreadable? }   publishers:review
+ *
+ * `:clientId` is the row key: a metadata-document client's is `url~<digest>`
+ * (as the list answers it), never its URL.
  */
 export default function systemAdminOauth (expressApp: Application, app: { systemAPI: { call: (...args: unknown[]) => unknown } }): void {
   const systemAPI = app.systemAPI;

@@ -386,7 +386,8 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
     assert.ok(op.body.clients.some((c) => c.clientId === ids.op), JSON.stringify(op.body));
     assert.equal(op.body.total, op.body.clients.length);
     // Malformed filters: 400.
-    for (const bad of ['level=great', 'region=-eu', 'region=' + encodeURIComponent('e/u'), 'owner=' + encodeURIComponent('a/b'), 'owner=a&owner=b', 'region=']) {
+    for (const bad of ['level=great', 'region=-eu', 'region=' + encodeURIComponent('e/u'), 'owner=' + encodeURIComponent('a/b'), 'owner=a&owner=b', 'region=',
+      'owner[k]=v', 'level[]=appValidated', 'region[]=eu']) {
       assert.equal((await q(bad)).status, 400, bad);
     }
 
@@ -400,6 +401,20 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
         const r = await q(o + '&' + query, asSession(euToken));
         assert.deepEqual([r.status, r.body.clients, r.body.total], [200, [], 0], query);
       }
+      // Filters that keep a row in reach: only that row is listed and counted (`both` lists eu but is out of reach).
+      for (const query of ['level=appValidated', 'region=eu', 'limit=1']) {
+        const r = await q(o + '&' + query, asSession(euToken));
+        assert.deepEqual([r.status, idsOf(r), r.body.total], [200, [ids.eu], 1], query);
+      }
+      const past = await q(o + '&limit=1&skip=1', asSession(euToken));
+      assert.deepEqual([past.status, past.body.clients, past.body.total], [200, [], 1], 'the total counts the rows in reach, not the page');
+      // Grants at region:eu and region:us: each row whose regions one grant covers whole (never `both`, nor `all`).
+      const two = await freshUser();
+      const twoToken = await sessionOf(two.userId, [['viewer', 'region:eu'], ['viewer', 'region:us']]);
+      const both = await q(o, asSession(twoToken));
+      assert.deepEqual([both.status, idsOf(both), both.body.total], [200, [ids.eu, ids.us].sort(), 2], JSON.stringify(both.body));
+      const second = await q(o + '&limit=1&skip=1', asSession(twoToken));
+      assert.deepEqual([second.body.clients.map((c) => c.clientId), second.body.total], [[idsOf(both)[1]], 2]);
       // Its whole list: every row counted is in its region.
       const all = await q('', asSession(euToken));
       assert.equal(all.body.total, all.body.clients.length);

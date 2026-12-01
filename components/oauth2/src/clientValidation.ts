@@ -365,7 +365,8 @@ const MAX_PUBLISHER_NAME = 128;
 const MAX_PUBLISHER_REGIONS = 32;
 const MAX_REASON_LENGTH = 500;
 const PUBLISHER_ID_RE = /^[A-Za-z0-9.~-]{1,64}$/;
-const REGION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+/** A region key as a client or publisher row lists it (the client registry holds rows to the same grammar). */
+export const REGION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 export type PublisherStatus = 'none' | 'pending' | 'validated' | 'suspended';
 
