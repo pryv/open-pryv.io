@@ -927,9 +927,14 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // its delegate has no usable password until its owner sets one): the
   // deletion is held until an email is set on it. On another core the
   // controlled account's core is asked through the control access; a core
-  // that cannot answer (older version, unreachable) does not hold it.
-  setDeletionGuard('delegation', async function controlledAccountsWithoutEmail (account: { id: string; username: string }) {
+  // that cannot answer (older version, unreachable) does not hold it, except
+  // in a strict check (account erasure by an administrator session), where
+  // an account that could not be checked holds it (`unavailable`, with the
+  // relationship ids, never the peer's answer).
+  setDeletionGuard('delegation', async function controlledAccountsWithoutEmail (account: { id: string; username: string }, options?: { strict?: boolean }) {
+    const strict = options?.strict === true;
     const withoutEmail: string[] = [];
+    const unchecked: string[] = [];
     for (const mirror of await delegation.store.listMirrors(mall, account.id)) {
       const m = mirror.content;
       if (m?.status !== delegation.STATUS.ACTIVE) continue;
@@ -941,7 +946,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
         if (!(await accountHasEmail(target.userId))) withoutEmail.push(controlledUsername);
         continue;
       }
-      if (m.controlApiEndpoint == null) continue;
+      if (m.controlApiEndpoint == null) {
+        if (strict) unchecked.push(String(m.relId ?? ''));
+        continue;
+      }
       const r = await postToPeer({
         apiEndpoint: m.controlApiEndpoint,
         path: 'delegations/controlled-side/status',
@@ -952,14 +960,23 @@ export default async function produceDelegationsApiMethods (api: { register (...
       if (r.ok && hasEmail === false) {
         withoutEmail.push(controlledUsername);
       } else if (!r.ok || typeof hasEmail !== 'boolean') {
-        logger.warn('account deletion: could not check whether a controlled account on another core has an email (not holding the deletion)', { relId: m.relId, status: r.status });
+        logger.warn('account deletion: could not check whether a controlled account on another core has an email (' + (strict ? 'holding the deletion' : 'not holding the deletion') + ')', { relId: m.relId, status: r.status });
+        if (strict) unchecked.push(String(m.relId ?? ''));
       }
     }
-    if (withoutEmail.length === 0) return null;
-    return {
-      message: 'This account controls accounts with no email, which would be left without any way in: set an email on them first.',
-      data: { controlledAccountsWithoutEmail: withoutEmail },
-    };
+    if (withoutEmail.length > 0) {
+      return {
+        message: 'This account controls accounts with no email, which would be left without any way in: set an email on them first.',
+        data: { controlledAccountsWithoutEmail: withoutEmail, ...(unchecked.length > 0 ? { unavailable: true, uncheckedRelationships: unchecked } : {}) },
+      };
+    }
+    if (unchecked.length > 0) {
+      return {
+        message: 'Whether the accounts this account controls on another core have an email could not be checked (their core did not answer): try again later.',
+        data: { unavailable: true, uncheckedRelationships: unchecked },
+      };
+    }
+    return null;
   });
 
   // What a deleted account's relationships left on OTHER accounts. As a

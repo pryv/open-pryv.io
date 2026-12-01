@@ -95,7 +95,7 @@ checked against `auth.trustedApps` as any other.
 | `POST /system/admin/roles/claim { username, code }` | the account's personal token, on its home core |
 | `GET /system/admin/roles` | `roles:read` or admin key |
 | `DELETE /system/admin/roles/:userId[?role=&scope=]` | `roles:grant` (step-up) or admin key |
-| `POST /system/admin/users/erase { username, dryRun? }` | `users:erase` (`owner`; step-up) or admin key (not break-glass), on the account's home core |
+| `POST /system/admin/users/erase { username, userId?, dryRun? }` | `users:erase` (`owner`; step-up; an administrator's account needs `roles:grant`) or admin key (not break-glass), on the account's home core |
 | `GET /system/admin/portal/context` | any administrator subject |
 | `GET /system/portal/settings` | none; answers `{ contract, spaces, modules: { disabled, order } }` from `portal.*` |
 
@@ -153,7 +153,7 @@ deletion goes through, logged.
 
 ## Erasing an account from an administrator session
 
-`POST /system/admin/users/erase { username, dryRun? }` erases an account for good (GDPR Art. 17 handled by the
+`POST /system/admin/users/erase { username, userId?, dryRun? }` erases an account for good (GDPR Art. 17 handled by the
 operator): its data, attachments, series, its own audit trail (unless `audit.onUserDelete: keep`), its platform
 rows, its relationships with other accounts (delegations, consent grants, apps), then the erasure ledger row. It is
 the same erasure as `DELETE /users/:username` with the admin key: same steps in the same order, resumed by the core
@@ -165,29 +165,52 @@ when it stops midway, every step outside the database time limits of request han
 | Second factor | recent (step-up), checked by the gate | recent (step-up), checked by the method | none |
 | What goes | the account's unique and indexed platform rows only: the account stays hosted and usable | everything (see above), ledger row with trigger `admin` | everything, ledger row with trigger `admin` |
 | Core | the core holding the account | the account's home core only (elsewhere 400 with `data.homeCoreUrl`) | the core holding the account |
-| Deletion guards (last owner, a controlled account left without a way in) | not run | any objection refuses, also for the admin key; a guard that cannot answer refuses too | logged, the erasure goes on |
+| Deletion guards (last owner, a controlled account left without a way in) | not run | run strict: any objection refuses, also for the admin key; a guard that fails, or that cannot decide (a controlled account's core that does not answer), refuses too; no override | logged, the erasure goes on |
+| The account of an administrator (an active role grant) | its platform rows only | only by a subject holding `roles:grant` (a platform owner) or the admin key; the erasure revokes its roles | erased, its roles revoked |
 | `auth.adminAccessKeyScope: break-glass` | key refused | key refused, a session still erases | key refused |
 | `admin.lockdown` capability `users` not editable | refused | refused (403 `admin-lockdown-capability`), key included | refused |
-| `user-account.delete` without `adminToken` | not read | refused (403) | refused |
+| `user-account.delete` without `adminToken` | not read | refused (403, `data.setting: user-account.delete`) | refused |
 
 - `username` in the body, never in the path: no request log or proxy log holds it.
-- `dryRun: true` runs every check (second factor, home core, the account exists, the deletion guards) and erases
-  nothing: `{ erasure: { userId, dryRun: true } }`. A done erasure answers `{ erasure: { userId, dryRun: false },
-  userDeletion: { username } }`.
-- Refusals: 403 `forbidden` with `data.stepUp: true` (no recent second factor: `POST /system/admin/session/step-up`,
-  then repeat); 400 `invalid-operation` with `data.homeCoreUrl` (another core hosts the account: send it there);
-  404 `unknown-resource` (no such account on this core); 400 `invalid-operation` with the guard's `data` (`id:
-  last-owner` and `guard`); 400 `invalid-operation` when an erasure of the account is already running; 400
-  `invalid-parameters-format` for a missing name or an unknown parameter. A caller without `users:erase` gets 404,
-  as on every administration route.
+- `dryRun: true` runs every check (second factor, home core, the account exists, an administrator's account, an
+  erasure of it already in progress, the deletion guards) and erases nothing. Both answer `{ erasure: { userId,
+  username, dryRun, roleGrants } }`: the account's id and canonical name (a former name or an alias resolves to
+  it) and its active role grants (`[{ role, scope }]`); a done erasure adds `userDeletion: { username }`.
+- `userId`: send back the id the dry run answered. When the name resolves to another account by then (erased and
+  registered again, or a former name), the erasure is refused (400 `invalid-operation`, `data.id: account-changed`).
+- Refusals:
+  - 403 `forbidden` with `data.stepUp: true`: no recent second factor (`POST /system/admin/session/step-up`, then
+    repeat). 403 `forbidden` with `data.setting: user-account.delete`: administrator deletion is switched off on
+    this core.
+  - 400 `invalid-operation` with `data.homeCoreUrl`: another core hosts the account, send it there.
+  - 404 `unknown-resource`: no such account on this core.
+  - 400 `invalid-operation` with `data.id: administrator-account`: the account holds a role and the caller cannot
+    revoke roles (an owner scoped to a core, or a local owner grant). A platform owner erases it, or revokes its
+    roles first.
+  - 400 `invalid-operation` with the guard's `data` and `guard`. How to lift each objection (there is no override
+    on this route): `id: last-owner`, grant `owner` at scope `platform` to another account first;
+    `controlledAccountsWithoutEmail`, set an email on those accounts (or erase them first); `unavailable: true`
+    (a guard failed, or the core of a controlled account did not answer, `uncheckedRelationships`), try again
+    later. With the admin key in full scope, `DELETE /users/:username` still erases despite an objection, logged.
+  - 400 `invalid-operation`: an erasure of the account is already running (also on a dry run).
+  - 400 `invalid-parameters-format`: a missing name, a malformed `userId` or `dryRun`, an unknown parameter.
+  - 500: the account's previews directory exists but cannot be written (fix the permissions), or a step failed
+    midway: the erasure is recorded as unfinished and the core completes it (its sweep resumes erasures stopped
+    for 15 minutes); repeating the request before that answers "already running".
+  - A caller without `users:erase` gets 404, as on every administration route.
 - `users:erase` is not a platform-only write: an `owner` grant scoped to a core, or a local `owner` grant of that
-  core (`admin.localPolicy.localGrants`), gives it on that core. A core keeps it from replicated grants with
-  `admin.localPolicy.requireLocalScope: [users:erase]`.
-- Audit: each call, done or refused by the route's method, is recorded in the platform trail with the administrator, the
-  account's id and the keyed hash of its name (never the name) and `dryRun`; also in the acting administrator's own
-  trail. The erased account's own trail gets the deletion record only where it outlives the account
-  (`audit.onUserDelete: keep`). The gate's refusals (404) and the lockdown's (403) come before the method and are
-  not recorded, as on every administration route.
+  core (`admin.localPolicy.localGrants`), gives it on that core, for the accounts that hold no role. A core keeps it
+  from replicated grants with `admin.localPolicy.requireLocalScope: [users:erase]`.
+- Audit: each call, done or refused by the route's method, is recorded in the platform trail with the administrator,
+  the account's id and the keyed hash of its name (never the name), `dryRun` and, once done, the role grants it
+  revoked (`result.rolesRevoked`). A done erasure is also recorded in the acting administrator's own trail when that
+  account is on this core. The erased account's own trail gets the deletion record only where it outlives the
+  account (`audit.onUserDelete: keep`). The gate's refusals (404) and the lockdown's (403) come before the method
+  and are not recorded, as on every administration route. A record that cannot be written after a done erasure is
+  counted as lost by the audit (`GET /system/audit-status`); the erasure ledger row remains its proof.
+- Two owners erased at the same moment (each other, or each its own account) may both pass the last-owner check:
+  the platform is then left without a lasting owner. Recover with the admin key and a claim code
+  (`bin/admin.js claim-code --role owner`).
 
 ## The admin key: `auth.adminAccessKeyScope`
 
