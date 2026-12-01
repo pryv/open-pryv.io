@@ -1205,6 +1205,8 @@ curl -fsS -H "Authorization: $ADMIN_KEY" https://core.example.com/system/migrati
    With subdomains, the `connect-src` part is `connect-src 'self' https://*.<domain>`. Add `pryv-platform-portal@<portal origin>` to `auth.trustedApps` (the `<publicUrl>` origin in dnsLess, `https://admin.<domain>` with subdomains).
 3. Restart. An upgraded platform is recorded as set up: its first administrator comes from a claim code (`node bin/admin.js claim-code --role owner`). Its admin key stays `full`; set `auth.adminAccessKeyScope: break-glass` once administrators are in place and no script needs the key.
 
+**Portal entry written by the 2.0.0-rc.91 to 2.0.0-rc.93 wizard.** It names portal `0.1.0/`, a version that was never published, so the site answers 404. Change the version in the `proxy:` address to the one of your core release (0.4.0 from 2.0.0-rc.96) on every core, then restart. On every core upgrade, check that address: the wizard pins a version and nothing moves it later.
+
 `GET /system/migrations-status` answers 200 with `{ migrations: { autoRunOnStart, upToDate, pending, engines: [{ id,
 currentVersion, targetVersion, pending: [filenames] }] } }`; the state is read on every call, so it follows a
 `bin/migrate.js up` run from another process. Without the admin key it answers 404, as does a core older than this
