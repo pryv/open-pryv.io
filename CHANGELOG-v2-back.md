@@ -2,6 +2,13 @@
 
 ## 2.0.0-rc.94 - 2026-12-01
 
+### Security fixes
+
+- `routes/system-setup.ts` `verifyPersonal` (the one check behind every administrator route that takes a personal
+  token: session create, renew, step-up, role claim, first administrator) also requires
+  `delegation.isGenuineLoginAccess`: a personal access carrying a `clientData.delegation` marker is refused with the
+  same 404. Tests `[ADDG1-4]` (each fails without the check).
+
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 
 - `MallUserStreams.create` reads the parent (`get({ id: parentId, childrenDepth: 1, includeTrashed: true })`) and
