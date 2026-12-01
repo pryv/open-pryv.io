@@ -161,12 +161,6 @@ export const MAIL_KINDS = {
   accountDeletionScheduled: 'auto-deletion confirmation',
   accountDeletionReminder: 'auto-deletion reminder',
   accountDeletionBlocked: 'auto-deletion on-hold',
-  accountTransferNamed: 'transfer beneficiary named',
-  accountTransferClaim: 'transfer claim link',
-  accountTransferStarted: 'transfer started',
-  accountTransferCancelled: 'transfer cancelled',
-  accountTransferLapsed: 'transfer lapsed',
-  accountTransferCompleted: 'transfer completed',
   oauthReviewDecision: 'OAuth review decision'
 } as const;
 
