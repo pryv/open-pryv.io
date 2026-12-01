@@ -66,6 +66,14 @@ describe('[ADMC] bin/admin.js', function () {
     }
   });
 
+  /** The id of a new account of this core (a grant names an existing account). */
+  async function account (prefix) {
+    const fixtures = globalThis.getNewFixture();
+    cleanUps.push(() => fixtures.clean());
+    const name = (prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)).slice(0, 23);
+    return (await fixtures.user(name)).attrs.id;
+  }
+
   it('[ADMC1] --help prints the usage; an unknown command exits 2', () => {
     const help = runCli(['--help']);
     assert.strictEqual(help.status, 0);
@@ -160,13 +168,15 @@ describe('[ADMC] bin/admin.js', function () {
 
   it('[ADMC7] roles grant: a role at a scope, with an expiry; bad role, scope or expiry refused; the last lasting owner kept unless --force; orphan scopes flagged', async () => {
     const now = Date.now();
-    const ok = runCli(['roles', 'grant', 'adcl-support-1', '--role', 'support', '--scope', 'core:' + coreId, '--expires', '2d']);
+    const support1 = await account('adclsupport');
+    const owner2 = await account('adclowner');
+    const ok = runCli(['roles', 'grant', support1, '--role', 'support', '--scope', 'core:' + coreId, '--expires', '2d']);
     assert.strictEqual(ok.status, 0, ok.stderr);
     assert.match(ok.stdout, /Granted: support @ core:/);
-    const row = await roles.readRoleRow(db, 'adcl-support-1');
+    const row = await roles.readRoleRow(db, support1);
     assert.deepStrictEqual(row.grants.map((g) => [g.role, g.scope, g.via, g.grantedBy]), [['support', 'core:' + coreId, 'grant', 'cli']]);
     assert.ok(row.grants[0].expiresAt > now + 47 * 3600000 && row.grants[0].expiresAt < now + 49 * 3600000, 'two days');
-    const orphan = runCli(['roles', 'grant', 'adcl-support-1', '--role', 'viewer', '--scope', 'zone:nowhere']);
+    const orphan = runCli(['roles', 'grant', support1, '--role', 'viewer', '--scope', 'zone:nowhere']);
     assert.strictEqual(orphan.status, 0, orphan.stderr);
     assert.match(orphan.stdout, /names no region, zone, hosting or core/);
     const list = runCli(['roles', 'list']);
@@ -181,14 +191,32 @@ describe('[ADMC] bin/admin.js', function () {
     assert.strictEqual(runCli(['roles', 'grant', 'adcl-x', '--role', 'viewer']).status, 1, 'no scope');
     assert.strictEqual(await roles.readRoleRow(db, 'adcl-x'), null, 'nothing written on a refusal');
     // The last lasting owner: replacing its grant by an expiring one needs --force.
-    await roles.grantRole(db, 'adcl-owner-2', { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now });
-    const kept = runCli(['roles', 'grant', 'adcl-owner-2', '--role', 'owner', '--scope', 'platform', '--expires', '1h']);
+    await roles.grantRole(db, owner2, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+    const kept = runCli(['roles', 'grant', owner2, '--role', 'owner', '--scope', 'platform', '--expires', '1h']);
     assert.strictEqual(kept.status, 1);
     assert.match(kept.stderr, /last lasting owner/);
-    assert.strictEqual((await roles.readRoleRow(db, 'adcl-owner-2')).grants[0].expiresAt, undefined, 'unchanged');
-    const forced = runCli(['roles', 'grant', 'adcl-owner-2', '--role', 'owner', '--scope', 'platform', '--expires', '1h', '--force']);
+    assert.strictEqual((await roles.readRoleRow(db, owner2)).grants[0].expiresAt, undefined, 'unchanged');
+    const forced = runCli(['roles', 'grant', owner2, '--role', 'owner', '--scope', 'platform', '--expires', '1h', '--force']);
     assert.strictEqual(forced.status, 0, forced.stderr);
-    assert.ok((await roles.readRoleRow(db, 'adcl-owner-2')).grants[0].expiresAt > now);
+    assert.ok((await roles.readRoleRow(db, owner2)).grants[0].expiresAt > now);
+  });
+
+  it('[ADMC11] roles grant names an account of this core: an id or a name that is none is refused, nothing written; a stray row is not taken for an account', async () => {
+    for (const ghost of ['adcl-ghost-' + Date.now(), 'undefined']) {
+      const refused = runCli(['roles', 'grant', ghost, '--role', 'owner', '--scope', 'platform']);
+      assert.strictEqual(refused.status, 1, ghost + ': ' + refused.stdout);
+      assert.match(refused.stderr, /not an account of this core/);
+      assert.strictEqual(await roles.readRoleRow(db, ghost), null, ghost + ': nothing written');
+    }
+    const stray = 'adcl-stray-' + Date.now();
+    await roles.grantRole(db, stray, { role: 'viewer', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() });
+    const onStray = runCli(['roles', 'grant', stray, '--role', 'owner', '--scope', 'platform']);
+    assert.strictEqual(onStray.status, 1, onStray.stdout);
+    assert.deepStrictEqual((await roles.readRoleRow(db, stray)).grants.map((g) => g.role), ['viewer'], 'unchanged');
+    assert.strictEqual(runCli(['roles', 'revoke', stray]).status, 0, 'a stray row is still revoked');
+    const id = await account('adclreal');
+    const byId = runCli(['roles', 'grant', id, '--role', 'viewer', '--scope', 'platform']);
+    assert.strictEqual(byId.status, 0, byId.stderr);
   });
 
   it('[ADMC8] audit tail: the last records of the platform trail, by method and time, oldest first; bad options refused', async function () {
@@ -275,7 +303,7 @@ describe('[ADMC] bin/admin.js', function () {
       const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
       return (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + methodId] }]] }] })).filter((e) => e.time >= since);
     };
-    const id = 'adcl-trail-' + Date.now();
+    const id = await account('adcltrail');
     assert.strictEqual(runCli(['roles', 'grant', id, '--role', 'viewer', '--scope', 'platform']).status, 0);
     assert.strictEqual(runCli(['sessions', 'revoke', id]).status, 0);
     assert.strictEqual(runCli(['roles', 'revoke', id]).status, 0);
@@ -309,7 +337,7 @@ describe('[ADMC] bin/admin.js', function () {
     await storage.forUser(PLATFORM_TRAIL_USER_ID); // the trail file exists
     const file = storage.existingPathForUser(PLATFORM_TRAIL_USER_ID);
     const mode = fs.statSync(file).mode & 0o777;
-    const id = 'adcl-ro-' + Date.now();
+    const id = await account('adclro');
     fs.chmodSync(file, 0o444);
     try {
       const granted = runCli(['roles', 'grant', id, '--role', 'viewer', '--scope', 'platform']);
