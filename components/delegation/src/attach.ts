@@ -239,12 +239,13 @@ async function requestAttach (deps: RequestAttachDeps, params: {
   let delivered: PeerResult;
   try {
     delivered = await deps.deliverInvite(target, invitePayload);
-  } catch (err) {
+  } catch {
+    // No detail in the answer: what the delivery throws may quote an endpoint
+    // with its token or an internal error. The host logs it (api-server).
     await store.deleteAccessById(mall, params.bUserId, capability.id);
     await store.deleteAnchor(mall, params.bUserId, anchor);
     throw delegationError(DelegationErrorIds.DELIVERY_FAILED,
-      'Could not deliver the delegation invite to the delegate core', 503,
-      { cause: String((err as Error)?.message || err) });
+      'Could not deliver the delegation invite to the delegate core', 503);
   }
   if (!delivered.ok) {
     await store.deleteAccessById(mall, params.bUserId, capability.id);
@@ -351,10 +352,11 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
       delegate: { username: params.aUsername, hostSlug: self.hostSlug, userId: params.aUserId },
       notifyApiEndpoint,
     });
-  } catch (err) {
+  } catch {
+    // No detail in the answer: the call carries the invite capability and the
+    // notify endpoint, which what it throws may quote. The host logs it.
     throw delegationError(DelegationErrorIds.DELIVERY_FAILED,
-      'Could not reach the controlled account core to accept', 503,
-      { cause: String((err as Error)?.message || err) });
+      'Could not reach the controlled account core to accept', 503);
   }
   if (!peer.ok) {
     // 4xx here means the invite is gone/expired on B's side.

@@ -104,6 +104,11 @@ type SystemCreateAccountDeps = {
    * fails. Best-effort; never throws through the caller's error.
    */
   rollbackAccount: (username: string, userId: string) => Promise<void>;
+  /**
+   * Record an unexpected failure of the provisioning (its detail is not
+   * answered to the calling core). The host removes credentials before logging.
+   */
+  logFailure?: (err: unknown) => void;
 };
 
 // ------------------------------------------------------------------- payloads
@@ -186,11 +191,12 @@ async function createAccount (deps: CreateAccountDeps, params: {
   let peer: PeerResult;
   try {
     peer = await deps.callCreateAccount(target, payload);
-  } catch (err) {
+  } catch {
+    // No detail in the answer: the call carries the notify endpoint and the
+    // new account's password, which what it throws may quote. The host logs it.
     await sweepNotify(mall, params.aUserId, relId);
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
-      'Could not reach the target core to create the delegated account', 502,
-      { cause: String((err as Error)?.message || err) });
+      'Could not reach the target core to create the delegated account', 502);
   }
   if (!peer.ok) {
     await sweepNotify(mall, params.aUserId, relId);
@@ -326,9 +332,11 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
     // data. Best-effort — the original failure must surface.
     try { await deps.rollbackAccount(payload.username, userId); } catch (_e) { /* surface original */ }
     if (isDelegationErr(err)) throw err;
+    // The detail is logged by the host, never answered: it may quote the
+    // notify endpoint (a credential on the delegate's account) or an internal error.
+    try { deps.logFailure?.(err); } catch (_e) { /* surface the answer */ }
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
-      'Could not provision the delegation relationship for the new account', 502,
-      { cause: String((err as Error)?.message || err) });
+      'Could not provision the delegation relationship for the new account', 502);
   }
 }
 

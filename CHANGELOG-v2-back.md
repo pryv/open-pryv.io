@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Developer API: a delegate publishing for a group account, pinned end to end
+
+- Security hardening, delegation error answers: a delegation call whose peer or same-core step throws no longer
+  answers the thrown message in `data.cause` (it could quote an endpoint with its token, a password, or an
+  internal storage or session error): `getToken` (`503 delegation-delivery-failed`, the control call),
+  `requestAttach` (`503`, the invite delivery), `acceptAttach` (`503`, the controlled-side call),
+  `createAccount` (`502 delegation-creation-failed`, the call to the target core) and the target core's
+  provisioning (`502`, `handleSystemCreateAccount` and `provisionAccount`). The api-server logs the detail instead,
+  every URL's user-info removed (`methods/helpers/urlCredentials.ts` `withoutUrlCredentials`; the peer callers of
+  `methods/delegations.ts` through `logThrown`, the provisioning through the new optional `logFailure` dep). No
+  path known today puts a credential in such a message on the supported Node version (the cross-core transports
+  return their HTTP failures as values, `new URL` no longer quotes its input); the same-core paths forwarded raw
+  storage errors. Tests `[DPTC1-5]` (delegation, each failing on the previous code), `[DLOG1-2]` (api-server unit).
+
+- `api-server/test/oauth-apps-delegate.test.js` `[ODLG1-7]` (both engines), no behaviour change: the
+  `delegations.getToken` answer (`{ token, apiEndpoint }`, the endpoint's user-info being the same token, a second
+  call answering the same token, 404 for an unknown relationship); `access-info` of the delegate token (`type:
+  personal`, `delegation { isDelegatedAccess, controlledUsername, delegate { username, hostSlug } }`,
+  `clientData.delegation.relId`) and `delegations/delegates` read with it; the terms accepted by the delegate (event
+  `by: delegate:<username>`, publisher row `delegate:<relId>`, trail stamp); create, app stream, draft and submit by
+  the delegate (`owner.userId` the group account, `registeredBy`, `pending.by` and `statusLog` `delegate:<relId>`,
+  trail stamps on `oauthApps.create` / `oauthApps.submit`); an app token the delegate grants answered 403; a member
+  accepted and its membership ended (`consent/revoke-cmc`) with the delegate token; after the detach the token is
+  refused and `getToken` answers 404 on the same core (the mirror is dropped; 410 when the mirror outlived the detach).
+- `docs/oauth2.md` § 3e: "Acting for a publisher account as its delegate" (the two delegation routes, what the token
+  is, never logged out by one client, the `access-info` shape to check, the errors).
+
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 
 - `MallUserStreams.create` reads the parent (`get({ id: parentId, childrenDepth: 1, includeTrashed: true })`) and

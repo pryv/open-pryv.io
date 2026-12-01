@@ -281,6 +281,50 @@ describe('delegation create-from-delegate', function () {
     assert.equal(controls.length, 0, 'no control access left on B');
   });
 
+  it('[DPTC4] an account creation call that throws answers 502 without its detail: no notify token nor password reaches the caller', async function () {
+    const mall = makeFakeMall();
+    const { systemDeps } = makeProvisioning(mall);
+    let sent = null;
+    const deps = {
+      ...createDeps(mall, systemDeps),
+      callCreateAccount: async (_target, payload) => {
+        sent = payload;
+        throw new Error('fetch failed while posting ' + JSON.stringify(payload));
+      },
+    };
+    await assert.rejects(
+      createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B, password: 'pw-not-to-show' }),
+      (e) => {
+        assert.deepEqual([e.id, e.httpStatus], ['delegation-creation-failed', 502]);
+        const answered = JSON.stringify({ message: e.message, data: e.data ?? null });
+        const notifyToken = new URL(sent.notifyApiEndpoint).username;
+        assert.ok(notifyToken.length > 0, 'premise: the payload carried the notify endpoint with its token');
+        assert.equal(answered.includes(notifyToken), false, answered);
+        assert.equal(answered.includes('pw-not-to-show'), false, answered);
+        assert.equal(answered.includes('fetch failed'), false, answered);
+        return true;
+      });
+  });
+
+  it('[DPTC5] a provisioning failure after the account exists answers 502 without its detail, the detail handed to the host log', async function () {
+    const mall = makeFakeMall({ failControlMint: true });
+    const { systemDeps } = makeProvisioning(mall);
+    const logged = [];
+    const notifyApiEndpoint = 'https://ntf-token@' + HOST + '/' + NAME_A + '/';
+    await assert.rejects(
+      createAccountMod.handleSystemCreateAccount({ ...systemDeps, logFailure: (err) => logged.push(err) }, {
+        relId: 'rel-y', username: NAME_B, delegate: { username: NAME_A, hostSlug: HOST_SLUG }, notifyApiEndpoint,
+      }),
+      (e) => {
+        assert.deepEqual([e.id, e.httpStatus], ['delegation-creation-failed', 502]);
+        const answered = JSON.stringify({ message: e.message, data: e.data ?? null });
+        assert.equal(answered.includes('control mint blew up'), false, answered);
+        assert.equal(answered.includes('ntf-token'), false, answered);
+        return true;
+      });
+    assert.deepEqual(logged.map((err) => err.message), ['control mint blew up']);
+  });
+
   it('[DLOR1] a created relationship is stored and listed as "created" on both sides', async function () {
     const mall = makeFakeMall();
     const { systemDeps } = makeProvisioning(mall);
