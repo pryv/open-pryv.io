@@ -20,6 +20,10 @@
   Rotating in place keeps the access id: the anchor's `patAccessId`, the audit stream and what the delegate
   created stay attached. Tests `[DPRN1-2]` (integration, both engines), `[DPRT1-3]`, `[MADR1-3]`; the unit fake of
   the mall now drops a token on `update`, as the adapter does.
+- `methods/systemAdminRoles.ts` `system.roles.set` resolves the id on this core's users (`getUsernameForUserId`)
+  after the parameter checks and the audit details (a refusal is recorded with its target) and answers
+  `unknown-resource` (404) before any write when it is not an account here. Tests `[ADMR12]` (both engines);
+  `[ADMR1]`, `[ADMR3]`, `[ADMR7]` and `[ADMC8]` now grant to fixture accounts instead of made-up ids.
 
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 

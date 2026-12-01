@@ -18,6 +18,12 @@
   carrying the old token, on every later call until the account detached and attached the delegate again. It now
   answers a token that works, on the same delegate access, and the `apiEndpoint` always carries the answered
   token. The old token stays refused.
+- **A role is granted to an existing account only** (released since 2.0.0-rc.92): `PUT /system/admin/roles/:userId`
+  wrote a grant for any well-formed id, `undefined` included, which `GET /system/admin/roles` then listed as a
+  standing grant of no account (`username: null`), ready for whatever account would later get that id. It now
+  answers 404 `unknown-resource` and writes nothing when the id is no account of the core answering it. An account
+  id is known on its home core only: on a multi-core platform, send the grant to the account's home core (the
+  by-username read names it). A row written before this fix is still revoked with `DELETE`.
 
 ### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
 

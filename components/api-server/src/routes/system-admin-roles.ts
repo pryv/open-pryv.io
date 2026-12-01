@@ -16,7 +16,7 @@ import { contentType, setMethodId } from 'middleware';
  *
  *   GET /system/admin/roles/by-username/:username   roles:read, the account's home core
  *   GET /system/admin/roles/:userId                 roles:read (break-glass)
- *   PUT /system/admin/roles/:userId { role, scope, expiresAt? }   roles:grant (step-up)
+ *   PUT /system/admin/roles/:userId { role, scope, expiresAt? }   roles:grant (step-up), an account of this core
  *
  * The role list, the revocation and the claim codes are served by
  * system-setup.ts.

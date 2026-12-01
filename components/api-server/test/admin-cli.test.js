@@ -59,6 +59,13 @@ describe('[ADMC] bin/admin.js', function () {
 
   afterEach(reset);
 
+  const cleanUps = [];
+  after(async () => {
+    for (const cleanUp of cleanUps) {
+      try { await cleanUp(); } catch (_e) { /* best-effort */ }
+    }
+  });
+
   it('[ADMC1] --help prints the usage; an unknown command exits 2', () => {
     const help = runCli(['--help']);
     assert.strictEqual(help.status, 0);
@@ -191,7 +198,11 @@ describe('[ADMC] bin/admin.js', function () {
     const app = globalThis.app;
     if (!app.systemAPI.has('system.roles.set')) await require('api-server/src/methods/systemAdminRoles.ts').default(app.systemAPI);
     const adminKey = config.get('auth:adminAccessKey');
-    const ids = ['adcl-tail-1-' + Date.now(), 'adcl-tail-2-' + Date.now()];
+    // A grant names an account of this core.
+    const fixtures = globalThis.getNewFixture();
+    cleanUps.push(() => fixtures.clean());
+    const ids = [];
+    for (const name of ['adcltaila', 'adcltailb']) ids.push((await fixtures.user(name + Date.now().toString(36))).attrs.id);
     for (const id of ids) {
       const res = await globalThis.coreRequest.put('/system/admin/roles/' + id).set('authorization', adminKey).send({ role: 'viewer', scope: 'platform' });
       assert.strictEqual(res.status, 200, JSON.stringify(res.body));
