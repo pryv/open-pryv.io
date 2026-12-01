@@ -29,6 +29,10 @@ const {
 const { FORMAT_VERSION } = require('./BackupCipher.ts');
 
 const DEFAULT_MAX_CHUNK_SIZE = 50 * 1024 * 1024; // 50 MB of raw (pre-gzip) bytes per chunk
+/** The run's directory of the managed data retained for erased accounts. */
+const MANAGED_RETAINED_DIR = 'managed-retained';
+/** A user id names one directory of the backup. */
+const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{3,64}$/;
 
 /**
  * The run of a backup chain this writer writes. The full run writes at the
@@ -257,6 +261,25 @@ function createFilesystemBackupWriter (outputPath: string, options?: WriterOptio
       await writeJsonlFile(filePath, data, opts.compress, opts);
     },
 
+    // `managed-retained/users/<userId>/`: `streams` and chunked `events/`.
+    async writeManagedRetainedData (userId: string, streams: AsyncIterable<unknown> | unknown[], events: AsyncIterable<unknown> | unknown[]) {
+      if (!SAFE_SEGMENT_RE.test(userId)) throw new Error('Backup writer: invalid user id for retained managed data: ' + JSON.stringify(userId));
+      const userDir = path.join(runDir, MANAGED_RETAINED_DIR, 'users', userId);
+      makePrivateDir(userDir);
+      const streamCount = await writeJsonlFile(path.join(userDir, jsonlFileName('streams', opts.compress)), streams, opts.compress, opts);
+      const eventsDir = path.join(userDir, 'events');
+      makePrivateDir(eventsDir);
+      const result = await writeChunkedJsonlFiles(eventsDir, 'events', events, opts);
+      return { streams: streamCount, events: result.totalCount };
+    },
+
+    // `managed-retained/records`: every retention record of the core.
+    async writeManagedRetainedRecords (records: AsyncIterable<unknown> | unknown[]) {
+      const dir = path.join(runDir, MANAGED_RETAINED_DIR);
+      makePrivateDir(dir);
+      await writeJsonlFile(path.join(dir, jsonlFileName('records', opts.compress)), records, opts.compress, opts);
+    },
+
     async writeManifest (params: BackupWriteManifestParams) {
       // Every file of the run directory must be one this run wrote: a file
       // dropped there meanwhile would make the run one no restore accepts.
@@ -364,6 +387,9 @@ interface UserStats {
   attachments: number;
   externalIds: number;
   ssoBindings: number;
+  /** Set only for an account whose managed data is written. */
+  managedStreams?: number;
+  managedEvents?: number;
 }
 
 function createFilesystemUserBackupWriter (userDir: string, userId: string, username: string, opts: ResolvedWriterOptions): UserBackupWriter {
@@ -451,6 +477,19 @@ function createFilesystemUserBackupWriter (userDir: string, userId: string, user
     async writeSsoBindings (items: AsyncIterable<unknown> | unknown[]) {
       const filePath = path.join(userDir, jsonlFileName('sso-bindings', opts.compress));
       stats.ssoBindings = await writeJsonlFile(filePath, items, opts.compress, opts);
+    },
+
+    async writeManagedStreams (items: AsyncIterable<unknown> | unknown[]) {
+      const filePath = path.join(userDir, jsonlFileName('managed-streams', opts.compress));
+      stats.managedStreams = await writeJsonlFile(filePath, items, opts.compress, opts);
+    },
+
+    async writeManagedEvents (items: AsyncIterable<unknown> | unknown[]) {
+      const eventsDir = path.join(userDir, 'managed-events');
+      makePrivateDir(eventsDir);
+      const result = await writeChunkedJsonlFiles(eventsDir, 'managed-events', items, opts);
+      stats.managedEvents = result.totalCount;
+      chunks.managedEvents = result.chunkFiles;
     },
 
     async close () {

@@ -287,6 +287,7 @@ async function runRestore (args) {
     deleteOnSuccess: args.deleteOnSuccess,
     moveOnSuccess: args.moveOnSuccess,
     restoreErased: args.restoreErased,
+    skipManaged: args.skipManaged,
     // Marked restored below, once --verify-integrity (if asked) kept the account.
     deferRestoredStamp: true
   };
@@ -317,24 +318,30 @@ async function runRestore (args) {
     const unverifiedUsers = [];
     for (const { userId, username } of report.restored) {
       const intReport = await checker.checkUser(userId);
-      const errorCount = intReport.events.errors.length + intReport.accesses.errors.length;
+      const managedErrors = intReport.managedEvents?.errors ?? [];
+      const errorCount = intReport.events.errors.length + intReport.accesses.errors.length + managedErrors.length;
       if (!intReport.ok) {
-        console.log(`  [FAIL] ${username} — ${errorCount} integrity error(s)`);
+        console.log(`  [FAIL] ${username}: ${errorCount} integrity error(s)`);
         for (const err of intReport.events.errors.slice(0, 3)) {
           console.log(`    Event ${err.eventId}: ${err.error}`);
         }
         for (const err of intReport.accesses.errors.slice(0, 3)) {
           console.log(`    Access ${err.accessId}: ${err.error}`);
         }
+        for (const err of managedErrors.slice(0, 3)) {
+          console.log(`    Managed event ${err.eventId}: ${err.error}`);
+        }
         failedUsers.push({ userId, username, intReport });
       } else if (!intReport.verified) {
         // No errors, but at least one store was not actually checked (integrity
         // inactive or store unavailable). A restore that verified nothing must
         // NOT read as [OK].
-        console.log(`  [NOT VERIFIED] ${username} — events=${storeCheckDetail(intReport.events)} accesses=${storeCheckDetail(intReport.accesses)}`);
+        console.log(`  [NOT VERIFIED] ${username}: events=${storeCheckDetail(intReport.events)} accesses=${storeCheckDetail(intReport.accesses)}` +
+          (intReport.managedEvents != null ? ` managed-events=${storeCheckDetail(intReport.managedEvents)}` : ''));
         unverifiedUsers.push({ userId, username, intReport });
       } else {
-        console.log(`  [OK] ${username} — events=${intReport.events.checked} accesses=${intReport.accesses.checked}`);
+        console.log(`  [OK] ${username}: events=${intReport.events.checked} accesses=${intReport.accesses.checked}` +
+          (intReport.managedEvents != null ? ` managed-events=${intReport.managedEvents.checked}` : ''));
       }
     }
 
@@ -506,6 +513,13 @@ async function runRestore (args) {
     console.log(`  Aliases: ${aliases.restored} restored, ${aliases.refused.length} held by another account or core (not restored)`);
     for (const r of aliases.refused) {
       console.log(`    - ${r.alias} (of ${r.username})`);
+    }
+  }
+  const retained = report.managedRetained;
+  if (retained != null && retained.restored.length + retained.skipped.length > 0) {
+    console.log(`  Managed data retained for erased accounts: ${retained.restored.length} restored, ${retained.skipped.length} skipped`);
+    for (const s of retained.skipped) {
+      console.log(`    - ${s.userId}: ${s.reason}`);
     }
   }
   if (report.rolledBack && report.rolledBack.length > 0) {
@@ -682,6 +696,7 @@ function parseArgs (argv) {
     signingKeyPassphrase: null,
     signingPubkey: null,
     restoreErased: false,
+    skipManaged: false,
     help: false
   };
 
@@ -776,6 +791,9 @@ function parseArgs (argv) {
       case '--restore-erased':
         args.restoreErased = true;
         break;
+      case '--skip-managed':
+        args.skipManaged = true;
+        break;
       case '--help':
       case '-h':
         args.help = true;
@@ -834,6 +852,10 @@ function parseArgs (argv) {
   }
   if (args.restoreErased && !args.restore) {
     console.error('Error: --restore-erased goes with --restore');
+    process.exit(1);
+  }
+  if (args.skipManaged && !args.restore) {
+    console.error('Error: --skip-managed goes with --restore');
     process.exit(1);
   }
 
@@ -947,6 +969,15 @@ Restore:
                             restored and its erasure record is kept, marked
                             restored once --verify-integrity (if given) kept the
                             account (with --user: that account only)
+  --skip-managed            Restore a backup holding managed-store data
+                            (managedStorage) into a core whose managed store is
+                            not active, without that data (refused by default:
+                            nothing restored). The managed data retained for
+                            erased accounts is restored with the whole backup
+                            only (no --user), never creating an account, and
+                            never over managed data this core holds for the
+                            same id (even with --overwrite: purge it through
+                            the retained managed-storage route first)
 
 Inspect (reads the directory only; no storage access):
   --inspect <path>          List the runs of a backup directory (id, type, scope,

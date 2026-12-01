@@ -32,6 +32,8 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { validateAccountStreamPermissions, accountStreamIdForBareName } = require('business/src/accesses/accountStreamPermissions.ts');
 const { FEATURE_PERMISSION_NAMES, findUnknownFeature, unknownFeatureMessage } = require('business/src/accesses/permissionSet.ts');
 const { withoutInjectedPermissions } = require('business/src/accesses/injectedPermissions.ts');
+const { isManagedStream } = require('business/src/accesses/managedStorePolicy.ts');
+const platformAccess = require('business/src/accesses/platformAccess.ts') as typeof import('business/src/accesses/platformAccess.ts');
 const { usageFromCalls } = require('business/src/accesses/methodClasses.ts') as typeof import('business/src/accesses/methodClasses.ts');
 
 const cache = require('cache').default;
@@ -167,6 +169,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     const withUsage = reportsUsage(context);
     try {
       let accesses: AccessLike[] = await fromCallback((cb: NodeCallback) => accessesRepository.find(context.user, {}, findOptionsFor(withUsage), cb));
+      accesses = withoutHiddenPlatformAccesses(currentAccess, accesses);
       if (!currentAccess.canListAnyAccess()) {
         // app -> only the accesses it created, including those created under
         // a caller id (`createdBy` is then `<id> <callerId>`)
@@ -200,6 +203,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     const withUsage = reportsUsage(context);
     try {
       let deletions: AccessLike[] = await fromCallback((cb: NodeCallback) => accessesRepository.findDeletionRecords(context.user, {}, deletionFindOptionsFor(withUsage), cb));
+      deletions = withoutHiddenPlatformAccesses(currentAccess, deletions || []);
       if (!currentAccess.canListAnyAccess()) {
         // app -> only the accesses it created (caller-id forms included)
         deletions = (deletions || []).filter((d: AccessLike) => isManagedBy(d, currentAccess.id));
@@ -237,7 +241,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     } catch (err) {
       return next(errors.unexpectedError(err));
     }
-    if (head == null) return next(errors.unknownResource('access', params.id));
+    if (head == null || isHiddenPlatformAccess(context.access, head)) return next(errors.unknownResource('access', params.id));
     // Visibility — app callers can only see accesses they manage.
     if (!context.access.canListAnyAccess()) {
       const createdByBase = typeof head.createdBy === 'string'
@@ -304,6 +308,97 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     next();
   }
 
+  // PLATFORM ACCESSES
+
+  /**
+   * Whether `access` is a platform access the caller may not see: every
+   * platform access, for a caller that is not one (the account holder
+   * included). Answered as if it did not exist.
+   */
+  function isHiddenPlatformAccess (caller: { isPlatformAccess?: () => boolean } | null | undefined, access: unknown): boolean {
+    return caller?.isPlatformAccess?.() !== true && platformAccess.isPlatformAccess(access as never);
+  }
+
+  function withoutHiddenPlatformAccesses<T> (caller: { isPlatformAccess?: () => boolean } | null | undefined, accesses: T[]): T[] {
+    if (caller?.isPlatformAccess?.() === true) return accesses;
+    return accesses.filter((a) => !platformAccess.isPlatformAccess(a as never));
+  }
+
+  const MANAGED_STORE_HINT = 'stream ids starting with ":_managed:"';
+  const MARKER_REFUSAL = 'clientData.managedStorage is written by the server only (platform accesses) and cannot be set through the API.';
+  const RESERVED_NAME_REFUSAL = 'Access names starting with "' + platformAccess.PLATFORM_NAME_PREFIX + '" are reserved to the platform.';
+
+  /**
+   * The managed store's platform accesses on accesses.create (after the ids
+   * are canonical, before any permission check):
+   *   - the marker `clientData.managedStorage` is refused from any body;
+   *   - a `platform:` name is refused to every creator but a platform access;
+   *   - an access created by a platform access is one too: the server stamps
+   *     its lineage (`{ role: 'child', rootId }`) and prefixes its name, and
+   *     refuses stream permissions outside the managed store and `randomAlias`
+   *     (an alias is a routing name of the account).
+   */
+  function platformAccessCreateHook (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
+    if (platformAccess.namesMarker(params.clientData)) return next(errors.forbidden(MARKER_REFUSAL));
+    const creator = context.access;
+    if (creator?.isPlatformAccess?.() !== true) {
+      if (platformAccess.isReservedName(params.name)) return next(errors.forbidden(RESERVED_NAME_REFUSAL));
+      return next();
+    }
+    const outside = platformAccess.streamsOutsideManagedStore(params.permissions);
+    if (outside.length > 0) {
+      return next(errors.invalidOperation('A platform access holds stream permissions of the managed store only (' + MANAGED_STORE_HINT + ').', { streamIds: outside }));
+    }
+    if (params.randomAlias === true) {
+      return next(errors.invalidOperation('A platform access carries no alias: create it without "randomAlias".'));
+    }
+    const rootId = platformAccess.rootIdOf(creator);
+    if (rootId == null) return next(errors.unexpectedError(new Error('platform access without a root id')));
+    params.name = platformAccess.platformName(params.name);
+    params.clientData = { ...(params.clientData ?? {}), [platformAccess.MARKER_KEY]: platformAccess.childMarker(rootId) };
+    next();
+  }
+
+  /** accesses.update, before the target is loaded: the marker is refused from any body. */
+  function platformAccessUpdateForgeHook (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
+    if (platformAccess.namesMarker(params.update?.clientData)) return next(errors.forbidden(MARKER_REFUSAL));
+    next();
+  }
+
+  /**
+   * accesses.update, once the target is loaded (and judged visible): a
+   * platform target keeps its marker (storage merges `clientData` one level
+   * deep and a null `clientData` would drop it), keeps a `platform:` name and
+   * stream permissions of the managed store only; any other target may not
+   * take a `platform:` name.
+   */
+  function platformAccessUpdateHook (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
+    const target = params.targetAccess;
+    const update = params.update;
+    if (!platformAccess.isPlatformAccess(target as never)) {
+      if (update?.name !== undefined && platformAccess.isReservedName(update.name)) return next(errors.forbidden(RESERVED_NAME_REFUSAL));
+      return next();
+    }
+    if (Array.isArray(update?.permissions)) {
+      const outside = platformAccess.streamsOutsideManagedStore(update.permissions);
+      if (outside.length > 0) {
+        return next(errors.invalidOperation('A platform access holds stream permissions of the managed store only (' + MANAGED_STORE_HINT + ').', { streamIds: outside }));
+      }
+    }
+    if (update?.name !== undefined) update.name = platformAccess.platformName(update.name);
+    if (update != null && update.clientData !== undefined) {
+      const stored = (target!.clientData ?? {}) as Record<string, unknown>;
+      let appData = update.clientData as Record<string, unknown> | null;
+      if (appData === null) {
+        // "clear clientData": every other key removed (a null entry removes it in the merge)
+        appData = {};
+        for (const key of Object.keys(stored)) if (key !== platformAccess.MARKER_KEY) appData[key] = null;
+      }
+      update.clientData = { ...appData, [platformAccess.MARKER_KEY]: stored[platformAccess.MARKER_KEY] };
+    }
+    next();
+  }
+
   // CREATION
 
   const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({ errors });
@@ -353,6 +448,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     cmcAccessCreateForgePreventionHook,
     delegationAccessCreateForgePreventionHook,
     delegationAccessCreateLineageHook,
+    platformAccessCreateHook,
     dpopBindingCreateGuard,
     applyPrerequisitesForCreation, applyAccountStreamsValidation,
     refuseAccountFieldNameCollision,
@@ -640,6 +736,9 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // colon and fail valid permissions like `:_cmc:inbox` or
     // `:_cmc:apps:<app>` at access-create time.
     if (permission.streamId.startsWith(':_cmc:')) { return; }
+    // The managed store's streams are the platform's: an access request
+    // naming one never creates nor untrashes it.
+    if (isManagedStream(permission.streamId)) { return; }
     const existingStream = await context.streamForStreamId(permission.streamId, null);
     if (existingStream != null) {
       if (!existingStream.trashed) { return; }
@@ -804,8 +903,12 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       const wire = composeWireAccess(newAccess);
       wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
       result.access = wire;
-      pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCESSES_CHANGED);
-      notifyScopedAccessChange(context.user.username, wire, 'create');
+      // A platform access is invisible to the account's other accesses: no
+      // change signal tells them one was created.
+      if (!platformAccess.isPlatformAccess(newAccess as never)) {
+        pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCESSES_CHANGED);
+        notifyScopedAccessChange(context.user.username, wire, 'create');
+      }
       // Populate the breach-scope reverse-index from the authoritative stored
       // row (base id, no token). Awaited-but-non-fatal (never rejects).
       reindexAccessNonFatal(context.user.username, newAccess as IndexAccessInput).then(() => next());
@@ -838,11 +941,13 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     canonicalizePermissionStreamIdsForUpdate,
     cmcAccessUpdateForgePreventionHook,
     delegationAccessUpdateForgePreventionHook,
+    platformAccessUpdateForgeHook,
     loadAccessForUpdate,
     refuseUnknownFeaturePermissionsForUpdate,
     cmcAccessUpdateStampGuardHook,
     delegationAccessesUpdateGuardHook,
     delegationAccessesUpdateMarkerPreserveHook,
+    platformAccessUpdateHook,
     dpopBindingUpdateGuard,
     oauthNameUpdateGuard,
     applyAccountStreamsValidationForUpdate,
@@ -931,7 +1036,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // findOne filters head_id IS NULL + deleted IS NULL, so a soft-deleted
     // access also returns null and is reported as unknownResource, the same
     // as one that never existed. No info leak via differentiated error.
-    if (access == null) {
+    if (access == null || isHiddenPlatformAccess(context.access, access)) {
       return next(errors.unknownResource('access', params.id));
     }
     const accessSerial = (access.serial == null) ? null : access.serial;
@@ -1071,6 +1176,15 @@ export default async function produceAccessesApiMethods (api: { register (...arg
         }
       }
       if (target.type === 'app') {
+        // The owner hands an app at most what the user policy gives it on
+        // the managed store (an app is updated by the personal access only).
+        if (wantsPermChange && context.access.isPersonal() &&
+            !(await context.access.canManageAsChild({ type: 'app', permissions: after.permissions }))) {
+          return next(errors.invalidOperation(
+            'new permissions exceed what the account holder may grant on the managed store',
+            { managingAccessId: context.access.id }
+          ));
+        }
         // Rules B/C + D — narrowing parent rejects if any managed shared
         // would now sit outside the new scope/expiry.
         const wouldBe = new AccessLogic(context.user.id, after);
@@ -1207,6 +1321,11 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   }
 
   function emitUpdateNotifications (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
+    // A platform access is invisible to the account's other accesses: no change signal.
+    if (platformAccess.isPlatformAccess(params.targetAccess as never)) {
+      delete result.__updateNotification;
+      return next();
+    }
     // Coarse-grained event — existing subscribers refetch on any access
     // change. String payload matches the legacy create/delete shape so
     // `Manager.pubsubMessageToSocket` translates it to `accessesChanged`.
@@ -1354,7 +1473,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     } catch (err) {
       return next(errors.unexpectedError(err));
     }
-    if (access == null) { return next(errors.unknownResource('access', params.id)); }
+    if (access == null || isHiddenPlatformAccess(currentAccess, access)) { return next(errors.unknownResource('access', params.id)); }
     const accessSerial = (access.serial == null) ? null : access.serial;
     if ((accessSerial == null && ref.serial != null) ||
         (accessSerial != null && ref.serial !== accessSerial)) {
@@ -1458,8 +1577,10 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       name: params.requestingAppId,
       deviceName: params.deviceName || null
     };
-    accessesRepository.findOne(context.user, query, dbFindOptions, function (err: Error | null, access: AccessLike | null) {
+    accessesRepository.findOne(context.user, query, dbFindOptions, function (err: Error | null, found: AccessLike | null) {
       if (err != null) { return next(errors.unexpectedError(err)); }
+      // A platform access never matches, nor shows as the mismatching one.
+      const access = isHiddenPlatformAccess(context.access, found) ? null : found;
       // Do we have a match? (A delegate only matches app accesses it created:
       // otherwise the flow creates its own, removed with the delegation.)
       const usable = access != null && mayShowCredentials(context, access);

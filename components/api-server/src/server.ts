@@ -244,6 +244,7 @@ class Server {
     await require('./methods/systemAdminOauth.ts').default(app.systemAPI);
     await require('./methods/systemAdminOps.ts').default(app.systemAPI);
     await require('./methods/systemAdminErasure.ts').default(app.systemAPI);
+    await require('./methods/systemManagedStorage.ts').default(app.systemAPI);
     await require('./methods/utility.ts').default(app.api);
     await require('./methods/auth/login.ts').default(app.api);
     await require('./methods/auth/register.ts').default(app.api);

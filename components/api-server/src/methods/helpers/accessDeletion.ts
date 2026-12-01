@@ -14,6 +14,7 @@ import { getUsersRepository } from 'business/src/users/index.ts';
 import { isAddressAliasShape } from 'business/src/users/aliasShape.ts';
 import { managedAccessesOf, isManagedBy, parseAccessRef } from 'business/src/accesses/refs.ts';
 import { withoutCredentialUrls } from 'business/src/accesses/credentialUrls.ts';
+import { isPlatformAccess } from 'business/src/accesses/managedStorePolicy.ts';
 import WebhooksRepository from 'business/src/webhooks/repository.ts';
 import { tombstoneAccessesNonFatal } from 'platform/src/accessIndex.ts';
 import * as storages from 'storages';
@@ -453,8 +454,12 @@ async function deleteAccessChain (user: DeletionUser, params: {
   // reverse-index: the row is retained with a `deleted` timestamp so a breach
   // scoped after revocation still resolves the accessId. Non-fatal.
   await tombstoneAccessesNonFatal(user.username, rowsToTombstone, timestamp.now());
-  pubsub.notifications.emit(user.username, USERNAME_BASED_ACCESSES_CHANGED);
-  notifyScopedAccessChange(user.username, { id: params.id }, 'delete');
+  // A platform access (and what it manages) is invisible to the account's
+  // other accesses: no change signal tells them one was deleted.
+  if (!isPlatformAccess(accessToDelete as never)) {
+    pubsub.notifications.emit(user.username, USERNAME_BASED_ACCESSES_CHANGED);
+    notifyScopedAccessChange(user.username, { id: params.id }, 'delete');
+  }
   return {
     deleted: true,
     accessToDelete,

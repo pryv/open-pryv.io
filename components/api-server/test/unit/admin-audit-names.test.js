@@ -48,7 +48,8 @@ describe('[ADAN] account names in administration records', function () {
     const ALLOWED = new Set([
       ...Object.keys(ACCOUNT_NAME_KEYS), ...ACCOUNT_NAME_PART_KEYS,
       'hostname', // a certificate's hostname
-      'namespace' // an external-id namespace
+      'namespace', // an external-id namespace
+      'usernameHash' // a keyed hash already (the managed store's retention record), never a name
     ]);
     const CALLS = /\b(setAuditDetails|setRouteAct|setAdminAct|recordAdminAct|auditTarget)\(/g;
     const roots = ['api-server/src/routes', 'api-server/src/methods', 'business/src/auth'].map((r) => path.join(COMPONENTS, r));

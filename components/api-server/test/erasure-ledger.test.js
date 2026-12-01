@@ -49,7 +49,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // Synthetic rows of the route and tool tests: erased "in 2096", after any
 // row a real erasure of the test run writes.
 const FUTURE = 4e12;
-const STEPS_BEFORE_LEDGER = ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments', 'deleteAuditDataStorage', 'deleteUser', 'deleteAuditDataStorageAgain', 'deleteAuditData', 'dropHFDataAgain'];
+const STEPS_BEFORE_LEDGER = ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments', 'deleteAuditDataStorage', 'deleteUser', 'deleteAuditDataStorageAgain', 'deleteAuditData', 'retainManagedData', 'dropHFDataAgain'];
 
 function runCli (cli, args) {
   const env = { ...process.env, ...childStorageEngineEnv() };
@@ -242,8 +242,12 @@ describe('[ERLG] erasure ledger', function () {
       for (const clear of [u.id, u.username, u.streamId, email].filter((s) => typeof s === 'string' && s.length > 0)) {
         assert.ok(!raw.toLowerCase().includes(clear.toLowerCase()), `"${clear}" is not in the stored record: ${raw}`);
       }
-      assert.deepEqual(Object.keys(JSON.parse(raw)).sort(),
-        ['attempts', 'auditMode', 'coreId', 'deletedAt', 'keyId', 'serverVersion', 'startedAt', 'stepsCompleted', 'trigger', 'usernameHash', 'v']);
+      // `managedData`: on a core that mounts the managed store
+      const stored = JSON.parse(raw);
+      const mounted = require('storages').managedStore != null;
+      assert.deepEqual(Object.keys(stored).sort(),
+        ['attempts', 'auditMode', 'coreId', 'deletedAt', 'keyId', ...(mounted ? ['managedData'] : []), 'serverVersion', 'startedAt', 'stepsCompleted', 'trigger', 'usernameHash', 'v']);
+      if (mounted) assert.equal(stored.managedData, 'none');
     } finally {
       await cleanUp(u);
     }

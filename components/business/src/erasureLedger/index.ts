@@ -70,6 +70,14 @@ export type ErasureLedgerRow = {
    */
   firstDeletedAt?: number;
   firstTrigger?: string;
+  /**
+   * What became of the account's managed data (the `_managed` store):
+   * `none` (it had none), `erased`, `retained` (kept under a retention
+   * record, see business/src/managedStorage/retention.ts). Absent on rows
+   * written by an earlier version, or by a core without the managed store.
+   * Additive: the row version is unchanged (readers keep unknown fields).
+   */
+  managedData?: 'none' | 'erased' | 'retained';
 };
 
 export type ErasureLedgerEntry = ErasureLedgerRow & { userIdHash: string };
@@ -140,6 +148,8 @@ export type ErasureFacts = {
   serverVersion: string | null;
   /** Set only for a record written already marked restored (an unfinished erasure a restore overrode). */
   restoredAt?: number;
+  /** What became of the managed data; left out when unknown. */
+  managedData?: 'none' | 'erased' | 'retained';
 };
 
 /**
@@ -176,6 +186,7 @@ export async function writeErasureRecord (kv: LedgerKv, k: LedgerKey, facts: Era
     row.firstTrigger = existing.firstTrigger ?? existing.trigger;
   }
   if (facts.restoredAt != null) row.restoredAt = facts.restoredAt;
+  if (facts.managedData != null) row.managedData = facts.managedData;
   await kv.setPlatformKv(LEDGER_PREFIX + hash, JSON.stringify(row));
   return { userIdHash: hash, ...row };
 }

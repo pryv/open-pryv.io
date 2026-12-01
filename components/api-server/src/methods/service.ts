@@ -105,6 +105,13 @@ export default function (api: { register: (...args: unknown[]) => void }) {
     if (serviceInfo.features.delegation === undefined) {
       serviceInfo.features.delegation = config.get('delegation:active') !== false;
     }
+    // The managed store (`:_managed:`, platform-controlled per-account streams
+    // and events): advertised when this platform turned it on, so an export
+    // tool knows to ask for it (it is never part of a default query). Absent
+    // otherwise. An explicit `service.features.managedStorage` wins.
+    if (serviceInfo.features.managedStorage === undefined && config.get('managedStorage:active') === true) {
+      serviceInfo.features.managedStorage = true;
+    }
     // Account auto-deletion: what a holder may set on this core. Absent when
     // the operator turned the feature off, and when a holder could set
     // nothing (no action offered, or no own date or period allowed) while no

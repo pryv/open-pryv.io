@@ -20,6 +20,7 @@ admin:
       bootstrap: hidden
     platformConfig:
       readonly:
+        - managedStorage.userAccess.permissions
         - oauth.clientRegistration.levels.appValidated.consent
         - oauth.clientRegistration.levels.appValidated.maxGrants
         - oauth.clientRegistration.levels.appValidated.scopeTemplate

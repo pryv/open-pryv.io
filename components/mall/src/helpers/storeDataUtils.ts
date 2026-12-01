@@ -15,11 +15,13 @@ Object.assign(dataStoreErrors, apiErrors);
 
 const LOCAL_STORE_ID = 'local';
 const ACCOUNT_STORE_ID = 'account';
+const MANAGED_STORE_ID = '_managed';
 const STORE_ID_MARKER = ':';
 
 const LocalStoreId = LOCAL_STORE_ID;
 const AccountStoreId = ACCOUNT_STORE_ID;
-export { LocalStoreId, AccountStoreId, parseStoreIdAndStoreItemId, getFullItemId, isPassthroughStore, canonicalStreamId, throwAPIError };
+const ManagedStoreId = MANAGED_STORE_ID;
+export { LocalStoreId, AccountStoreId, ManagedStoreId, parseStoreIdAndStoreItemId, getFullItemId, isPassthroughStore, canonicalStreamId, throwAPIError };
 
 /**
  * The canonical form of a stream id: the one string a guard can compare,
@@ -121,6 +123,15 @@ function parseStoreIdAndStoreItemId (fullItemId: string): [string, string] {
     storeItemId = '*';
   } else {
     storeItemId = fullItemId.substring(endMarkerIndex + 1);
+  }
+  // A local-store prefix wrapped around a managed-store id (`:local::_managed:x`,
+  // repeated or not) routes to the managed store, as `canonicalStreamId`
+  // resolves it: the store a write reaches and the id every guard judges are
+  // then the same. (The local store never holds an id starting with a colon
+  // outside its namespaces, so nothing routed there before is moved.)
+  if (storeId === LOCAL_STORE_ID && storeItemId.startsWith(STORE_ID_MARKER)) {
+    const inner = parseStoreIdAndStoreItemId(storeItemId);
+    if (inner[0] === MANAGED_STORE_ID) return inner;
   }
   return [storeId, storeItemId];
 }

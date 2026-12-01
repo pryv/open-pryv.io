@@ -83,6 +83,16 @@ if (process.env.STORAGE_ENGINE) {
   // this module requires — no need to repeat it here.)
 }
 
+// The managed store (`:_managed:`) is mounted in the api-server test core, so
+// its suites run with the others. Set in the memory scope at module load
+// (before the storages barrel and the mall are built, and surviving the
+// `injectTestConfig({})` resets some suites do). `PRYV_TEST_MANAGED_STORAGE=0`
+// runs the suites without it.
+if (process.env.PRYV_TEST_MANAGED_STORAGE !== '0') {
+  const { getConfigUnsafe } = require('@pryv/boiler');
+  getConfigUnsafe(true).set('managedStorage:active', true);
+}
+
 if (isAuditMode) {
   testConfig.audit = {
     active: true,

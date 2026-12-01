@@ -1358,6 +1358,31 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     retentionDays: 1825
 # #     hmacKey: ''
 
+# # managedStorage: per-account streams and events the platform controls
+# # (usage records, budgets), reached as :_managed: streams through the
+# # standard API (docs/managed-storage.md). active is read at boot: the same
+# # value on every core. userAccess.permissions is what the account holder may
+# # do there (stream permissions of :_managed: streams; [] = nothing); it is
+# # platform-wide, also settable through /system/admin/platform-config.
+# # onUserDelete keep (the data outlives an account erasure, for the platform)
+# # or erase; retentionDays purges retained data that old (null = until purged).
+# # storages.managed: where it lives, per core, never shared between cores
+# # (PostgreSQL: the engine database, or postgresql: { database: ... } for a
+# # database of its own; SQLite: sqlite.path, outside the users directory and
+# # on a persistent volume).
+# # managedStorage:
+# #   active: false
+# #   userAccess:
+# #     permissions: []
+# #   onUserDelete: keep
+# #   retentionDays: null
+# # storages:
+# #   managed:
+# #     engine: null
+# #     postgresql: null
+# #     sqlite:
+# #       path: null
+
 # # audit.platformTrail.filter: which calls without an account of this core
 # # (GET /system/admin/audit, bin/admin.js audit tail) are stored, among those
 # # audit.storage.filter selects. Default "admin-acts": the administration

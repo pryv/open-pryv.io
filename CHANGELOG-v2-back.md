@@ -2,6 +2,101 @@
 
 ## Unreleased
 
+### Managed user storage: storage type, store, authorization, erasure step, backup sections
+
+- **New storage type `managedStorage`** (interface version 1, `storages/interfaces/managedStorage/ManagedStorage.ts`,
+  required export `createManagedDataStore`, declared by the `postgresql` and `sqlite` manifests; engine from
+  `storages.managed.engine`, default the base engine). The store answers the `@pryv/datastore` contract plus the
+  retention and backup methods (`retainUser`, `getRetained`, `listRetained`, `getRetainedStreams`,
+  `getRetainedEvents`, `purgeUser`, `countUserData`, `exportUserStreams`, `exportUserEvents`, `importUserStreams`,
+  `importUserEvents`; `listUserIdsWithData` for the orphan pass). Its `deleteUser` is a no-op and
+  `getUserStorageInfos` answers `{}` (the managed data never counts in the account's storage report). Shared
+  DataStore rules (v1 refusals of attachments and `series:*` types, the store root stored as a null parent):
+  `storages/shared/managedStore.ts`.
+- **Engines reuse the local code through factories, the local store's SQL unchanged.** PostgreSQL:
+  `localUserEventsPG.ts` became `USER_EVENTS_IMPL` with a table set (`LOCAL_EVENT_TABLES`; the managed instance
+  names `managed_events`, `managed_event_streams`, `managed_streams`), `StreamsPG` takes a table name,
+  `createUserStreamsPG({ table, cacheStoreId })`; tables `managed_*` plus `managed_retained` created at boot
+  (idempotent DDL under the schema advisory lock, no migration), in the engine database or in a database of its
+  own (`storages.managed.postgresql`, `DatabasePG` option `withoutMainSchema`); the users-index guard is not
+  installed on them. SQLite: `ManagedEventsStorage extends SqliteStorage` (own root, no users-directory init),
+  `BaseStorageSQLite.openUserDb` seam used by `ManagedStreamsSQLite`, `retained.json` beside each account's file;
+  the root is refused inside the users directory. The managed streams are read without the streams cache
+  (`cacheStoreId: null`: the cross-process bust covers the `local` key only); `AccessLogic` reads the account's
+  managed tree once per access object for its permission walks (`_managedParents`, same lifetime as the
+  managed level cache: the object is dropped on any stream write of the account, in every process), a stream
+  missing from it read on its own. **Core stamp:** `ManagedStorageOptions.coreId` (the boot passes `core.id`,
+  `single` when unset): `initStorage` writes it on first use (PostgreSQL table `managed_meta`, insert-if-absent;
+  SQLite `<root>/.core-id`, linked in place) and throws `coreStampMismatch`'s error on another core's id; a
+  store built without it (tools, conformance) reads no stamp. SQLite `listRetained` leaves out (with a warning)
+  a `retained.json` that does not read as a record; `getRetained` of that id throws.
+- **Mall.** `_managed` in `BUILT_IN_STORE_IDS`, registered with `includeInStarPermission: false` when
+  `managedStorage.active`; `parseStoreIdAndStoreItemId(':local::_managed:x')` routes to the store (as
+  `canonicalStreamId` does); the `:_managed:` pseudo-root is never listed among the other stores' roots;
+  attachments refused before the event is written. `eventsGetUtils.ts` skips the store in an implicit query, beside
+  `_audit`.
+- **Authorization.** `business/src/accesses/managedStorePolicy.ts` (`isManagedStream`, `platformAccessRole`,
+  `userPolicyLevel` with an injectable parent resolver, policy cache invalidated by revision) and `AccessLogic`
+  (`_managedStoreLevel`, tested before the `isPersonal()` shortcut in every `can*`, the permission level, the
+  whole-store read and the list helpers; per-access managed level cache keyed on the policy revision).
+  `streams.update` / `streams.delete` now judge the requested canonical id rather than the in-store id the store
+  answers (before, a personal token's check on a non-local stream judged the local stream of that name); stream
+  create or move with `parentId: null` on a managed id judges `:_managed:`; `ensurePermissionStream` skips managed
+  ids. Platform accesses: `business/src/accesses/platformAccess.ts` (marker, reserved `platform:` names, root row),
+  hooks in `methods/accesses.ts` (forge refusal on create and update, lineage stamp, marker kept on update, name
+  prefix, store-only permissions, hiding in list / getOne / update / delete / checkApp and in the notifications),
+  `AccessLogic.canUpdateAccess` / `canDeleteAccess` refuse them to other accesses (the plugins' checks too); a child
+  marker counts only on a `shared` access whose `createdBy` is its root. A managed stream withheld from an
+  access that is no platform access (no level or `none`: `AccessLogic.isManagedStreamWithheld`) answers as an
+  absent one in `events.get`, `events.create` / `update` (`normalizeStreamIdAndStreamIds`), `streams.get`
+  parentId, `streams.create` / `update` parentId (absent or withheld, decided before the permission check) and
+  `streams.update` / `delete`; other stores unchanged. Scoped notifications: `NotificationEngine` subscribers
+  may carry `admit(payload)`, asked before delivering a change of the managed store (webhooks: the access as
+  it is now, `Repository.accessLogicOf`; socket.io: the socket's access). `scopeQueryUtils.toStreamGroups`
+  writes the expanded ids of a non-passthrough store back with their store prefix (the expansion answers in-store
+  ids, a change signal the API's: such a scope never matched). `platformName` writes the prefix in
+  lower case. Platform-config schema key
+  `managedStorage.userAccess.permissions` (live, step-up, capability `managedStorage`); `managedStorage.active`
+  YAML-only; capability `managedStorage` in `admin/capabilities.ts`; permissions in `admin/permissions.ts`
+  (`managedStorage:write` and `:delete` step-up). Every new configuration key classified in
+  `effectiveConfig/classification.ts`.
+- **Routes and methods.** `routes/systemRoutes/managedStorage.ts` (`MANAGED_STORAGE_ACCOUNT_ROUTES`,
+  `MANAGED_STORAGE_RETAINED_ROUTES`), handlers `routes/system-admin-managed-storage.ts`, methods
+  `methods/systemManagedStorage.ts`, helpers `methods/helpers/managedStorageAccounts.ts` (root minted
+  storage-direct, reindexed in the access index, idempotent under a concurrent insert; `RootNameTakenError`
+  when an access that is no platform access holds the root's name, `reservedNameHolders` for the CLI) and
+  `managedStorageRetained.ts` (an id that is a live account, or whose liveness cannot be read, is never retained
+  data). Audit ids in `audit/src/apiMethods/managedStorage.ts`.
+- **Erasure step `retainManagedData`** (`business/src/auth/deletion.ts`, after `deleteAuditData`, before
+  `dropHFDataAgain`, so that no access of the account can still write to the store; logic
+  `business/src/managedStorage/retention.ts` `settleManagedData`, idempotent on a resumed erasure with the
+  erasure's start as `deletedAt`). The step does nothing when the store is not mounted. Erasure ledger
+  `managedData` field written without a `ROW_VERSION` bump (readers keep unknown fields). Boot check
+  `checkManagedStorageRetention` (`config/plugins/config-validation.js`).
+- **Retention and orphan passes** in `api-server/src/methods/helpers/autoDeletionSweep.ts`, after the ledger
+  retention pass, in the sweep's worker and in `runMaintenance`: `purgeExpiredManagedData`
+  (`managedStorage.retentionDays`) and the orphan adoption pass (an id with managed rows, not live on this core,
+  not retained and with no erasure in progress is adopted on its second sighting by the process; liveness read
+  once per pass, a failed read ends it; an id with deletion records only is cleaned without a record).
+- **Backup and restore.** Optional, feature-detected methods on the backup writer and reader (no interface bump;
+  `validate*` unchanged): user writer `writeManagedStreams` / `writeManagedEvents`, writer
+  `writeManagedRetainedData` / `writeManagedRetainedRecords`, readers `readManagedStreams` / `readManagedEvents` /
+  `readManagedRetained`. Layout `users/<id>/managed-streams.*`, `users/<id>/managed-events/`,
+  `managed-retained/records.*`, `managed-retained/users/<id>/`. `retainUser` stamps `retainedAt` so incremental
+  runs pick up data retained since the previous whole-core run. The retained section's restore skips an id the
+  core holds managed data for (a record, or rows without one) whatever `overwrite` says; it only clears an id
+  holding deletion records alone. `restoreReadme.ts` gains a "Managed store"
+  section. `just test-backup-roundtrip` seeds a root and a child through the route, managed streams and events and
+  a retained account, and compares them (`platformAccesses` pseudo-stat).
+- **Integrity.** `IntegrityCheck.checkUser` adds `managedEvents` when the store is mounted (rows converted with
+  `convertEventFromStore('_managed', ...)`); a retained id gets a managed-only check (`checkRetained`).
+- **Tests.** `[MGEP*]` / `[MGES*]` engine and conformance (`[MGEP23]` / `[MGES26]` core stamp, `[MGES25]`
+  unreadable record), `[MGM1-11]` mall, `[MSP*]` policy, `[MSA*]` AccessLogic, `[MGU1-13]` personal-token API
+  matrix (`[MGU11]` withheld as absent, `[MGU12]` one tree read per walk, `[MGU13]` scoped webhook after the
+  policy narrows), `[MGR1-5]` `[MGC1-4]` `[MGV1-8]` `[MGS1-7]` `[MGI1]` platform accesses and routes,
+  `[MGD1-11]` `[MGN1-9]` `[MGW1-3]` `[MGK1]` retention, `[MGB1-11]` backup, `[SNED8-9]` notification admission. The api-server test helpers turn
+  the store on (`PRYV_TEST_MANAGED_STORAGE=0` opts out); `just clean-test-data` removes `var-pryv/managed-users`.
+
 ### Auth-request consent check: canonical ids, storage read
 
 - `api-server/src/routes/reg/consentCheck.ts` maps both the granted permissions and the consent form to canonical

@@ -29,9 +29,10 @@ const { treeUtils } = require('utils');
  * PostgreSQL persistence for streams.
  */
 class StreamsPG extends BaseStoragePG<StreamLike> {
-  constructor (db: PgDbLike) {
+  /** @param tableName another table of the same shape as `streams` (the managed store's) */
+  constructor (db: PgDbLike, tableName: string = 'streams') {
     super(db);
-    this.tableName = 'streams';
+    this.tableName = tableName;
     this.hasDeletedCol = true;
     this.hasHeadIdCol = false;
     this.defaultSort = 'name ASC';
@@ -96,7 +97,7 @@ class StreamsPG extends BaseStoragePG<StreamLike> {
   async _computePath (userId: string, stream: StreamLike): Promise<void> {
     if (stream.parentId) {
       const res = await this.db.query(
-        'SELECT path FROM streams WHERE user_id = $1 AND id = $2',
+        `SELECT path FROM ${this.tableName} WHERE user_id = $1 AND id = $2`,
         [userId, stream.parentId]
       );
       const parentPath = res.rows.length > 0 ? res.rows[0].path : '';

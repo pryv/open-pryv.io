@@ -1345,6 +1345,12 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       const recoverReservedStream = cmc.reservedStreamRecovery(cmcReservedRecoveryDeps(mall, logger), context.user.id);
       for (const fullStreamId of event.streamIds) {
         const [storeId, streamId] = storeDataUtils.parseStoreIdAndStoreItemId(fullStreamId);
+        // A managed stream withheld from this access is answered as an
+        // absent one, whether it exists or not (no existence oracle).
+        if (typeof context.access?.isManagedStreamWithheld === 'function' && await context.access.isManagedStreamWithheld(fullStreamId)) {
+          streamIdsNotFoundList.push(streamId);
+          continue;
+        }
         let stream = await context.streamForStreamId(streamId, storeId);
         if (!stream && storeId === storeDataUtils.LocalStoreId && await recoverReservedStream(streamId)) {
           stream = await context.streamForStreamId(streamId, storeId);

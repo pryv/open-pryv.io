@@ -167,7 +167,40 @@ const PORTAL_KEYS: Record<string, KeyDef> = {
   'portal.modules.order': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config' }
 };
 
-export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS });
+/**
+ * The user policy of the managed store (`managedStorage.userAccess.permissions`):
+ * the stream permissions of the managed store the account holder gets, and
+ * the most any access the holder creates may hold there. Read at use: a
+ * change applies at once to every account. A list in Access-permission
+ * format, stream permissions of `:_managed:` only; at use, a value that fails
+ * the full check (an id naming the same stream twice) gives nothing.
+ * Capability `managedStorage`, a write needs a recent second factor.
+ */
+// Stream ids inside the store follow the creation rule of the local store.
+const MANAGED_STREAM_ID_VALUE = Object.freeze({ type: 'string', maxLength: 110, pattern: '^:_managed:[a-z0-9-]{0,100}$' });
+const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
+  'managedStorage.userAccess.permissions': {
+    schema: {
+      type: 'array',
+      maxItems: 100,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['streamId', 'level'],
+        properties: {
+          streamId: MANAGED_STREAM_ID_VALUE,
+          level: { enum: ['read', 'contribute', 'manage', 'create-only', 'none'] }
+        }
+      }
+    },
+    appliesAt: 'live',
+    sensitive: false,
+    stepUp: true,
+    capability: 'managedStorage'
+  }
+};
+
+export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS, ...MANAGED_STORAGE_KEYS });
 
 /**
  * Key names: dotted segments of letters, digits and `-`. No `_` nor `%`
@@ -202,6 +235,8 @@ const YAML_CODE = 'YAML-only by decision: loads code at boot';
 const YAML_SOURCE = 'YAML-only by decision: where the service information is fetched from at boot';
 const YAML_PEER_AUTH = 'YAML-only by decision: governs core-to-core authentication, read at boot';
 const YAML_STORE_ACCESS = 'YAML-only by decision: how a core reaches the platform store, read at boot before the platform store';
+const YAML_MOUNT = 'YAML-only by decision: mounts the managed store at boot, on every core alike';
+const LIST_ITEMS = 'held by the list key in the schema: its items are written with it, never one by one';
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [SECRET, [
@@ -242,6 +277,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [YAML_KEY_SCOPE, ['auth.adminAccessKeyScope']],
   [YAML_CODE, ['custom.dataStores', 'custom.dataStores.*.id', 'custom.dataStores.*.name', 'custom.dataStores.*.path']],
   [YAML_SOURCE, ['serviceInfoUrl']],
+  [YAML_MOUNT, ['managedStorage.active']],
+  [LIST_ITEMS, ['managedStorage.userAccess.permissions.**']],
   [DEVELOPER, ['oauth.developerTerms.**', 'oauth.clientRegistration.limits.**', 'oauth.clientRegistration.audiences']],
   [UNSCHEDULED, [
     'reporting.**', 'storages.contentIndexes.**',
@@ -255,7 +292,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'account.**', 'accountErasure.ledger.enabled', 'accountErasure.ledger.retentionDays', 'access.returnOrigins',
     'setup.codeTtlHours', 'setup.registrationWhilePending', 'portal.customCapabilities',
     'admin.session.ttlMinutes', 'admin.session.stepUpMinutes', 'admin.session.requireMfa',
-    'audit.onUserDelete',
+    'audit.onUserDelete', 'managedStorage.onUserDelete', 'managedStorage.retentionDays',
     'oauth.**', 'sharedSecrets.**', 'delegation.**', 'cmc.**'
   ]]
 ];

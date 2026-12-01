@@ -33,6 +33,7 @@ type Instances = {
   auditStorage: unknown;
   seriesConnection: unknown;
   dataStoreModule: unknown;
+  managedStore: unknown;
 };
 
 /**
@@ -233,6 +234,13 @@ async function _doInit (config?: BoilerConfig) {
   const dsModule = pluginLoader.getEngineModule(baseEngine);
   const dataStoreModule = dsModule.getDataStoreModule();
 
+  // 10. Managed store (storage type managedStorage), only when the platform
+  // turned it on: the mall registers it as `_managed`.
+  let managedStore: unknown = null;
+  if (cfg.get('managedStorage:active') === true) {
+    managedStore = await createManagedStore(cfg, baseEngine);
+  }
+
   instances = {
     databasePG,
     connection,
@@ -242,9 +250,32 @@ async function _doInit (config?: BoilerConfig) {
     platformDB,
     auditStorage,
     seriesConnection,
-    dataStoreModule
+    dataStoreModule,
+    managedStore
   };
   _refreshExports();
+}
+
+/**
+ * The managed store of `storages.managed.engine` (default: the base engine),
+ * its tables or directory created. Exported so tools and tests can build one
+ * outside the boot.
+ */
+async function createManagedStore (cfg: BoilerConfig, baseEngine: string): Promise<unknown> {
+  const engine = pluginLoader.getEngineFor('managedStorage') ?? baseEngine;
+  const manifest = pluginLoader.getManifest(engine);
+  if (manifest == null || !manifest.storageTypes.includes('managedStorage')) {
+    throw new Error(`managedStorage is active but engine "${engine}" does not declare storageType "managedStorage"`);
+  }
+  const { validateManagedStorage } = require('storages/interfaces/managedStorage/ManagedStorage.ts');
+  const mod = pluginLoader.getEngineModule(engine);
+  // The location is stamped with this core's id (`core.id`, `single` when
+  // unset, as the platform reads it): a location of another core refuses to mount.
+  const coreId = String(cfg.get('core:id') || 'single');
+  const store = mod.createManagedDataStore({ config: cfg.get('storages:managed') || {}, coreId });
+  validateManagedStorage(store);
+  await (store as { initStorage: () => Promise<void> }).initStorage();
+  return store;
 }
 
 /**
@@ -253,6 +284,9 @@ async function _doInit (config?: BoilerConfig) {
 function reset () {
   if (instances?.auditStorage) {
     try { (instances.auditStorage as { close: () => void }).close(); } catch (e) { /* ignore */ }
+  }
+  if (instances?.managedStore) {
+    (instances.managedStore as { close: () => Promise<void> }).close().catch(() => { /* ignore */ });
   }
   instances = null;
   initializing = false;
@@ -277,6 +311,7 @@ let platformDB: unknown;
 let auditStorage: unknown;
 let seriesConnection: unknown;
 let dataStoreModule: unknown;
+let managedStore: unknown;
 
 function _refreshExports (): void {
   databasePG = instances?.databasePG ?? _earlyDatabasePG ?? undefined;
@@ -288,6 +323,7 @@ function _refreshExports (): void {
   auditStorage = instances?.auditStorage;
   seriesConnection = instances?.seriesConnection;
   dataStoreModule = instances?.dataStoreModule;
+  managedStore = instances?.managedStore ?? undefined;
 }
 
 /**
@@ -384,5 +420,7 @@ export {
   auditStorage,
   seriesConnection,
   dataStoreModule,
+  managedStore,
+  createManagedStore,
   _setPlatformDBForTest
 };

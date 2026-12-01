@@ -148,3 +148,69 @@ Per-user audit trail. SQLite is the default (per-user file via the
 `userSQLite/Storage` abstraction). PostgreSQL is supported as an
 alternative for deployments standardising on a single relational
 backend.
+
+### Managed store storage
+
+base code: [storages/engines/postgresql/src/dataStore/managedDataStorePG.ts](storages/engines/postgresql/src/dataStore/managedDataStorePG.ts) and [storages/engines/sqlite/src/dataStore/managedDataStoreSQLite.ts](storages/engines/sqlite/src/dataStore/managedDataStoreSQLite.ts), contract in [storages/interfaces/managedStorage/ManagedStorage.ts](storages/interfaces/managedStorage/ManagedStorage.ts)
+
+The managed store (`:_managed:` streams, storage type `managedStorage`) holds,
+per account, streams and events the platform owner controls. It is used only
+when `managedStorage.active` is true. Its data lives apart from the account's
+own data: an account erasure does not reach it (the platform keeps it until it
+purges it), and it is backed up and restored on its own. The engine is
+`storages.managed.engine`, the base engine by default.
+
+- **PostgreSQL**: tables `managed_streams`, `managed_events`,
+  `managed_event_streams` (same columns as `streams`, `events`,
+  `event_streams`), `managed_retained` (one retention record per erased
+  account) and `managed_meta` (the id of the core the tables belong to, written
+  at the first boot; another core refuses to mount them). They are in the
+  engine database, or in another database with a
+  pool of its own when `storages.managed.postgresql` is set (the keys of
+  `storages.engines.postgresql`, the ones not given taken from there). The
+  users-index guard is not installed on them: rows of an erased account are
+  expected there. Created at boot when the store is active.
+- **SQLite**: one file per account,
+  `<storages.managed.sqlite.path>/<userId>/managed-<version>.sqlite`
+  (tables `events` and `streams`), with `retained.json` beside it once the
+  account is erased, and `.core-id` at the root (the id of the core the root
+  belongs to, written at the first boot; another core refuses to mount it).
+  Default root `var-pryv/managed-users`; the boot refuses a root inside the
+  users directory, or containing it.
+
+Native backup and restore of this store alone:
+
+```bash
+# PostgreSQL, store in the engine database (restore: into a database
+# where these tables are absent or empty)
+pg_dump -t 'managed_*' -Fc pryv-node > managed.dump
+pg_restore -d pryv-node managed.dump
+# SQLite: copy the root directory while the cores are stopped (or with
+# `sqlite3 <file> ".backup <copy>"` per file while running)
+cp -a var-pryv/managed-users /backup/managed-users
+```
+
+`bin/backup.js` carries it too, engine-agnostic (a PostgreSQL backup restores
+into SQLite and back):
+- per account, `users/<id>/managed-streams.*` and `users/<id>/managed-events/`
+  (every row: trashed, deleted, deletion records), written only for an account
+  holding managed data and restored with the account. An incremental run
+  writes the rows changed since the previous run, as for the account's own
+  data;
+- per core (a backup of the whole core, not `--user`), `managed-retained/`:
+  `records.*` (every retention record) and `users/<id>/` (the data of each
+  record). An incremental run writes every record and the data of the records
+  written since the previous whole-core run (`retainedAt`, which the storage
+  stamps on each record). The restore puts them back without touching the
+  users index and never creates an account; an account the restore refuses
+  (erased after the backup) has its retained data restored all the same. An id
+  that is an account of the core is skipped, and so is an id the core already
+  holds managed data for, unless `--overwrite`.
+
+Data the core retains under a retention record is never cleared by a restore:
+an account restored over it (`--restore-erased`) keeps it and the backup's
+managed data for that account is not restored (said in the log). A core whose
+managed store is not active refuses a backup holding managed data
+(`--skip-managed` restores without it). Platform accesses (the accesses of the
+managed store) are rows of the account's accesses and travel with them, their
+`clientData.managedStorage` marker included.

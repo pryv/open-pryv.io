@@ -21,6 +21,9 @@
 //   node bin/admin.js roles revoke <userId | username> [--role <r>] [--scope <s>] [--force]
 //   node bin/admin.js sessions revoke <userId | username>
 //   node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since 1h] [--limit 50]
+//   node bin/admin.js managed-storage status <username>
+//   node bin/admin.js managed-storage root create <username>   # the root access (its token printed)
+//   node bin/admin.js managed-storage root delete <username>   # the root and its children; the data stays
 //
 // A multi-core joiner that layers a host-config file passes it with
 // `--config <file>`, as for bin/master.js. A code is printed once and never
@@ -72,7 +75,10 @@ require('@pryv/boiler').init({
     file: path.resolve(__dirname, '../config/plugins/default-path.js')
   }, {
     plugin: require('../config/plugins/core-identity')
-  }, ...(args.config != null
+  }, ...(args.command === 'managed-storage'
+    // `service.api` (the apiEndpoint of a root access), as bin/master.js loads it
+    ? [{ scope: 'serviceInfo', key: 'service', urlFromKey: 'serviceInfoUrl' }]
+    : []), ...(args.config != null
     ? [{ scope: 'host-config', file: path.resolve(process.cwd(), args.config) }]
     : [])]
 });
@@ -93,6 +99,7 @@ require('@pryv/boiler').init({
       case 'roles': status = await rolesCommand(ctx, args); break;
       case 'sessions': status = await sessionsCommand(ctx, args); break;
       case 'audit': status = await auditTailCommand(ctx, args); break;
+      case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
       default: throw new Error('unknown command');
     }
     process.exit(status);
@@ -380,6 +387,80 @@ async function sessionsCommand (ctx, a) {
   return 0;
 }
 
+/**
+ * `managed-storage status <username>`, `managed-storage root create|delete <username>`:
+ * an account's managed store (platform-controlled streams and events), as the
+ * `/system/admin/managed-storage/accounts/*` routes do it. Accounts of this
+ * core only. The root's token is printed (also for a root that existed, the
+ * print recorded in the platform trail with `created: false`): keep the output
+ * out of shared logs.
+ */
+async function managedStorageCommand ({ config }, a) {
+  const accounts = require('../components/api-server/src/methods/helpers/managedStorageAccounts.ts');
+  if (!accounts.managedStoreMounted()) {
+    console.error('admin: this core does not mount the managed store (managedStorage.active is not true in its configuration).');
+    return 1;
+  }
+  const account = await accounts.localAccount(a.target);
+  if (account == null) {
+    console.error('admin: not an account of this core: ' + a.target + ' (run this on the account\'s core).');
+    return 1;
+  }
+  if (a.sub === 'status') {
+    const s = await accounts.accountStatus(account);
+    console.log('account   ' + s.userId + ' (' + account.username + ')');
+    console.log('enabled   ' + (s.enabled ? 'yes (it holds a root access)' : 'no (no root access)'));
+    console.log('streams   ' + s.streams);
+    console.log('events    ' + s.events);
+    const blockers = await accounts.reservedNameHolders(account);
+    if (blockers.length > 0) {
+      console.log('reserved  ' + blockers.length + ' access(es) named platform:... that are not platform accesses (created before the name was reserved): ' +
+        blockers.map((b) => b.id + ' "' + b.name + '"').join(', ') + (blockers.some((b) => b.blocksRoot) ? '; one holds the root\'s name and blocks its creation' : ''));
+    }
+    return 0;
+  }
+  if (a.action === 'create') {
+    if (refusedUnrecorded(config, 'managed-storage.root.created')) return 1;
+    let minted;
+    try {
+      minted = await accounts.createOrGetRoot(account);
+    } catch (err) {
+      if (!(err instanceof accounts.RootNameTakenError)) throw err;
+      console.error('admin: ' + err.message);
+      return 1;
+    }
+    const { created, access } = minted;
+    // Recorded whenever a token is printed, an existing root's too: every
+    // disclosure of a root token is in the platform trail.
+    await recordAct(config, 'managed-storage.root.created', { target: account.id, accessId: access.id, created: created ? 'true' : 'false' });
+    const rule = '='.repeat(72);
+    process.stdout.write([
+      '',
+      rule,
+      '  MANAGED STORE ROOT ACCESS of ' + account.username + ' (account ' + account.id + ')' + (created ? '' : ', existing'),
+      '',
+      '  access id     ' + access.id,
+      '  apiEndpoint   ' + access.apiEndpoint,
+      '',
+      '  It holds `manage` on :_managed: of this account and creates the service',
+      '  accesses with POST /accesses. Hand it to the platform service directly.',
+      rule,
+      ''
+    ].join('\n') + '\n');
+    return 0;
+  }
+  if (refusedUnrecorded(config, 'managed-storage.root.deleted')) return 1;
+  const deleted = await accounts.deleteRoot(account);
+  if (deleted == null) {
+    console.error('admin: ' + account.username + ' holds no root access.');
+    return 1;
+  }
+  await recordAct(config, 'managed-storage.root.deleted', { target: account.id, accessId: deleted.accessDeletion.id, children: String(deleted.relatedDeletions.length) });
+  console.log('Deleted: the root access ' + deleted.accessDeletion.id + ' of ' + account.username + ' and ' + deleted.relatedDeletions.length +
+    ' access(es) it created. The managed data stays. A running core may still accept a deleted token until its access cache expires (one minute by default).');
+  return 0;
+}
+
 // ------------------------------------------------------------ helpers
 
 /** A user id given as is, or the id of a username of this core. */
@@ -469,14 +550,16 @@ function removeSetupCodeFile () {
   }
 }
 
-/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts). */
+/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts and managedStorage.ts). */
 const ACT_METHOD_IDS = Object.freeze({
   'setup-code.replaced': 'admin.cli.setupCode.replaced',
   'setup.finished': 'admin.cli.setup.finished',
   'claim-code.created': 'admin.cli.claimCode.created',
   'role.granted': 'admin.cli.role.granted',
   'role.deleted': 'admin.cli.role.deleted',
-  'sessions.revoked': 'admin.cli.sessions.revoked'
+  'sessions.revoked': 'admin.cli.sessions.revoked',
+  'managed-storage.root.created': 'admin.cli.managedStorage.rootCreated',
+  'managed-storage.root.deleted': 'admin.cli.managedStorage.rootDeleted'
 });
 
 /**
@@ -604,7 +687,7 @@ async function storeAct (config, act, fields) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, limit: null, username: null, account: null, config: null };
+  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, limit: null, username: null, account: null, config: null };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -656,6 +739,14 @@ function parseArgs (list) {
       out.sub = rest.shift() ?? null;
       if (out.sub === 'tail' && rest.length === 0) break;
       throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]');
+    case 'managed-storage':
+      out.sub = rest.shift() ?? null;
+      if (out.sub === 'status' && rest.length === 1) { out.target = rest[0]; break; }
+      if (out.sub === 'root') {
+        out.action = rest.shift() ?? null;
+        if ((out.action === 'create' || out.action === 'delete') && rest.length === 1) { out.target = rest[0]; break; }
+      }
+      throw new Error('managed-storage status <username> | managed-storage root create <username> | managed-storage root delete <username>');
     default:
       throw new Error('unknown command ' + JSON.stringify(out.command));
   }
@@ -693,6 +784,14 @@ function printUsage (stream) {
     '                                                hash of its name: the trail never holds the name); a name',
     '                                                given here lands in your shell history: prefer --account,',
     '                                                or --username - to read the name from the standard input',
+    '  node bin/admin.js managed-storage status <username>',
+    '                                                the account\'s managed store: enabled (root access), counts',
+    '  node bin/admin.js managed-storage root create <username>',
+    '                                                the account\'s root access (created, or the existing one);',
+    '                                                its token is printed: keep the output out of shared logs',
+    '  node bin/admin.js managed-storage root delete <username>',
+    '                                                delete the root access and the accesses it created; the',
+    '                                                managed data stays',
     '',
     'Roles: owner, operator, support, auditor, app-reviewer, viewer.',
     'Scopes: platform, region:<id>, zone:<id>, hosting:<id>, core:<id>.',

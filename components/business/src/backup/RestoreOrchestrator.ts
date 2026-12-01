@@ -9,6 +9,7 @@ import type { Logger } from '@pryv/boiler';
 import type { PlatformDB, PlatformEntry } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { ExternalIdsService, ExternalIdRestoreSummary } from '../external-ids/service.ts';
 import type { ErasuresLocalDB, AccountErasureRow } from '../../../../storages/interfaces/baseStorage/ErasuresLocalDB.ts';
+import type { RetentionRecord } from '../../../../storages/interfaces/managedStorage/ManagedStorage.ts';
 import type { LedgerKv, LedgerKey } from '../erasureLedger/index.ts';
 import { erasureLedgerConfig } from '../erasureLedger/config.ts';
 import { ledgerKey, readErasureRecord, writeErasureRecord, erasedAfter, markRestored, mergeErasureLedgerRows, isErasureLedgerEntry, otherKeyRecordCount, otherKeyWarning } from '../erasureLedger/index.ts';
@@ -85,6 +86,8 @@ class RestoreOrchestrator {
   seriesConnection: SeriesConnectionLike | null = null;
   /** Links the backed-up external ids again (not set: none restored). */
   externalIds: Pick<ExternalIdsService, 'restoreForUser'> | null = null;
+  /** The managed store (`:_managed:`) when this core runs it (not set: managed data is not restored). */
+  managedStore: ManagedStoreLike | null = null;
   logger!: Logger;
   /** Replaces the platform's routing-name check when set (tests). */
   isReservedUsername: ((name: string) => boolean) | null = null;
@@ -137,6 +140,7 @@ class RestoreOrchestrator {
     this.platformDB = storages.platformDB;
     this.auditStorage = storages.auditStorage;
     this.seriesConnection = storages.seriesConnection;
+    this.managedStore = storages.managedStore ?? null;
     const { getExternalIdsService } = await import('business/src/external-ids/service.ts');
     this.externalIds = await getExternalIdsService();
     const { getErasuresLocal, STALE_ERASURE_MS } = await import('business/src/auth/erasures.ts');
@@ -173,6 +177,7 @@ class RestoreOrchestrator {
     assertRestorableUsernames(manifest.users.map((u: UserManifest) => u.username), isReserved, 'user entry(ies) of the backup manifest');
     assertRestorableUsernames(manifest.users.flatMap(aliasesOf), isReserved, 'alias(es) of the backup manifest');
     await this._warnListedUsernames(manifest.users.map((u: UserManifest) => u.username));
+    await this._assertManagedRestorable(reader, manifest.users, opts, true);
     // Platform rows are read and checked before any user is restored, and
     // written after them.
     const platformRead = opts.skipPlatform ? null : await this._readPlatform(reader, isReserved);
@@ -196,8 +201,8 @@ class RestoreOrchestrator {
     const localConflicts = await this._detectConflicts(users);
     const locallyConflicting = new Set(localConflicts.map((c) => c.userId));
     const conflicts = [...localConflicts, ...await this._detectOtherCoreAccounts(users.filter((u: UserManifest) => !locallyConflicting.has(u.userId)))];
-    const report: { restored: UserManifest[], skipped: UserManifest[], conflicts: ConflictRef[], deleted: DeletedUserRef[], extIdNamespaceSaltMismatch: string[], uniqueValuesLost: number, emailsHeldElsewhere: AccountRef[], externalIds: ExternalIdRestoreSummary, aliases: AliasRestoreSummary, erasuresWithdrawn: AccountErasureRow[], erasedSince: ErasedSinceRef[], erasedRestored: ErasedSinceRef[], restoredStampFailed: ErasedSinceRef[] } =
-      { restored: [], skipped: [], conflicts, deleted, extIdNamespaceSaltMismatch: [], uniqueValuesLost: 0, emailsHeldElsewhere: [], externalIds: emptyExtIdSummary(), aliases: emptyAliasSummary(), erasuresWithdrawn: [], erasedSince: erased.refused, erasedRestored: [], restoredStampFailed: [] };
+    const report: { restored: UserManifest[], skipped: UserManifest[], conflicts: ConflictRef[], deleted: DeletedUserRef[], extIdNamespaceSaltMismatch: string[], uniqueValuesLost: number, emailsHeldElsewhere: AccountRef[], externalIds: ExternalIdRestoreSummary, aliases: AliasRestoreSummary, erasuresWithdrawn: AccountErasureRow[], erasedSince: ErasedSinceRef[], erasedRestored: ErasedSinceRef[], restoredStampFailed: ErasedSinceRef[], managedRetained: ManagedRetainedSummary } =
+      { restored: [], skipped: [], conflicts, deleted, extIdNamespaceSaltMismatch: [], uniqueValuesLost: 0, emailsHeldElsewhere: [], externalIds: emptyExtIdSummary(), aliases: emptyAliasSummary(), erasuresWithdrawn: [], erasedSince: erased.refused, erasedRestored: [], restoredStampFailed: [], managedRetained: emptyManagedRetainedSummary() };
     const imported: ImportedAccount[] = [];
     const pendingAliases: PendingAliases[] = [];
 
@@ -225,6 +230,11 @@ class RestoreOrchestrator {
         pendingAliases.push({ userId, username, aliases: aliasesOf(userManifest) });
         report.restored.push({ userId, username });
       }
+
+      // The managed data retained for erased accounts: no account, no users
+      // index entry; an account refused above (erased since the backup) has
+      // its retained data restored here all the same.
+      report.managedRetained = await this._restoreManagedRetained(reader, opts);
 
       if (platformRead != null) {
         // Only the rows of the accounts restored: the others keep their current rows.
@@ -285,6 +295,7 @@ class RestoreOrchestrator {
     assertRestorableUsernames([username], isReserved, 'user entry(ies) of the backup manifest');
     assertRestorableUsernames(aliasesOf(userManifest), isReserved, 'alias(es) of the backup manifest');
     await this._warnListedUsernames([username]);
+    await this._assertManagedRestorable(reader, [userManifest], opts, false);
 
     // Check conflicts
     const conflicts = await this._detectConflicts([{ userId: targetUserId, username }]);
@@ -669,6 +680,9 @@ class RestoreOrchestrator {
     if (events.length > 0) {
       await this._importEvents(user, events);
     }
+
+    // Managed store (streams and events the platform controls)
+    await this._restoreManagedUser(userReader, targetUserId);
 
     // Attachments (a file no restored event references is not restored)
     let unreferencedAttachments = 0;
@@ -1139,6 +1153,115 @@ class RestoreOrchestrator {
     }
   }
 
+  /**
+   * Refuses the restore (nothing written) when the backup holds managed-store
+   * data this core cannot take (its managed store is not active), unless
+   * `skipManaged`: the data would be lost unnoticed. An account holds managed
+   * data in the backup when its manifest entry counts managed streams;
+   * `withRetained`: the backup's retained data counts too.
+   */
+  async _assertManagedRestorable (reader: BackupReaderLike, users: UserManifest[], opts: RestoreOptions, withRetained: boolean): Promise<void> {
+    if (this.managedStore != null || opts.skipManaged === true) return;
+    const withManaged = users.filter((u) => typeof u.stats?.managedStreams === 'number').map((u) => u.username);
+    let retained = false;
+    if (withRetained && typeof reader.readManagedRetained === 'function') {
+      // One entry is enough: the iterator is closed after it.
+      const entries = reader.readManagedRetained()[Symbol.asyncIterator]();
+      retained = (await entries.next()).done !== true;
+      await entries.return?.();
+    }
+    if (withManaged.length === 0 && !retained) return;
+    throw new Error('Restore aborted: the backup holds managed-store data (' +
+      [withManaged.length > 0 ? `${withManaged.length} account(s): ${withManaged.join(', ')}` : null, retained ? 'data retained for erased accounts' : null].filter((s) => s != null).join('; ') +
+      ') and the managed store is not active on this core (managedStorage.active). Turn it on, or pass --skip-managed to restore without that data. Nothing was restored.');
+  }
+
+  /**
+   * Restore an account's managed-store data. Data this core retains under a
+   * retention record for the same id (an erased account restored since) is
+   * kept as it is and the backup's is not restored: retained data is the
+   * platform's, purged only through its own route. Leftovers without a record
+   * are replaced, like the account's other data.
+   */
+  async _restoreManagedUser (userReader: UserReader, userId: string): Promise<void> {
+    if (typeof userReader.readManagedStreams !== 'function' || typeof userReader.readManagedEvents !== 'function') return;
+    const streams: unknown[] = [];
+    for await (const stream of userReader.readManagedStreams()) streams.push(stream);
+    if (streams.length === 0) return;
+    const store = this.managedStore;
+    if (store == null) {
+      this.logger.warn(`Managed data of user ${userId} NOT restored (--skip-managed: the managed store is not active on this core)`);
+      return;
+    }
+    if (await store.getRetained(userId) != null) {
+      this.logger.warn(`Managed data of user ${userId} NOT restored: this core retains managed data under a retention record for this id (kept as it is; ` +
+        'purge it through the retained managed-storage route, then restore the account again with --overwrite, to take the backup\'s)');
+      return;
+    }
+    const events: unknown[] = [];
+    for await (const event of userReader.readManagedEvents()) events.push(event);
+    await store.purgeUser(userId);
+    await store.importUserStreams(userId, streams);
+    await store.importUserEvents(userId, events);
+  }
+
+  /**
+   * Restore the managed data a backup retained for erased accounts. The
+   * users index is never touched and no account is created. Skipped,
+   * whatever `overwrite` says: an id that is an account of this core (its
+   * own data is its account's); an id this core retains data for under a
+   * record (retained data is final once retained, so the backup's copy is
+   * never newer: it is purged through the retained route, recorded, before
+   * a restore may replace it); an id this core holds managed rows for without
+   * a record (never purged by inference: the sweep adopts them into
+   * retention). The record is written first, so data restored in part is
+   * never taken for an account's.
+   */
+  async _restoreManagedRetained (reader: BackupReaderLike, _opts: RestoreOptions): Promise<ManagedRetainedSummary> {
+    const summary = emptyManagedRetainedSummary();
+    if (typeof reader.readManagedRetained !== 'function') return summary;
+    const store = this.managedStore;
+    for await (const entry of reader.readManagedRetained()) {
+      const { record } = entry;
+      const userId = record?.userId;
+      // The id names the account's managed file or rows: one safe segment, never the platform trail's.
+      if (!isRestorableUser({ userId, username: 'retained' }) || typeof record.deletedAt !== 'number') {
+        throw new Error(`Restore stopped: a retention record of the backup's managed data names an invalid account id ${JSON.stringify(userId)} or no deletion date`);
+      }
+      if (store == null) {
+        summary.skipped.push({ userId, reason: 'the managed store is not active on this core (--skip-managed)' });
+        continue;
+      }
+      if (await this._isIndexed(userId)) {
+        summary.skipped.push({ userId, reason: 'an account of this core has this id' });
+        continue;
+      }
+      if (await store.getRetained(userId) != null) {
+        summary.skipped.push({ userId, reason: 'this core retains managed data for this id under a retention record (kept: purge it through the retained managed-storage route first to take the backup\'s)' });
+        continue;
+      }
+      const counts = await store.countUserData(userId);
+      if (counts.streams > 0 || counts.events > 0) {
+        summary.skipped.push({ userId, reason: 'this core holds managed data for this id without a retention record (kept: the sweep adopts it into retention; purge it through the retained managed-storage route first to take the backup\'s)' });
+        continue;
+      }
+      // Deletion records or an empty file only: nothing to keep.
+      await store.purgeUser(userId);
+      await store.retainUser(userId, record);
+      const streams: unknown[] = [];
+      for await (const stream of entry.readStreams()) streams.push(stream);
+      const events: unknown[] = [];
+      for await (const event of entry.readEvents()) events.push(event);
+      await store.importUserStreams(userId, streams);
+      await store.importUserEvents(userId, events);
+      summary.restored.push({ userId, streams: streams.length, events: events.length, hasData: entry.hasData });
+      if (!entry.hasData) this.logger.warn(`Retained managed data of erased account ${userId}: no run of the backup holds its data, the retention record alone is restored`);
+    }
+    for (const s of summary.skipped) this.logger.warn(`Retained managed data of erased account ${s.userId} not restored: ${s.reason}`);
+    this.logger.info(`Retained managed data: ${summary.restored.length} erased account(s) restored, ${summary.skipped.length} skipped`);
+    return summary;
+  }
+
   async _restoreAudit (targetUserId: string, auditEvents: unknown[]) {
     // `AuditStorage.forUser` is async (returns Promise<UserAuditDatabase>). The
     // backup/export path awaits it; this restore path must do the same. Without
@@ -1232,6 +1355,12 @@ class RestoreOrchestrator {
 
     // Clear account data
     await this.userAccountStorage._clearAll(userId);
+
+    // Clear the account's managed data, never data the core retains under a
+    // retention record (an erased account's: the platform's to purge).
+    if (this.managedStore != null && await this.managedStore.getRetained(userId) == null) {
+      await this.managedStore.purgeUser(userId);
+    }
 
     // Clear attachments
     if (typeof this.eventFiles.removeAllForUser === 'function') {
@@ -1662,6 +1791,10 @@ function emptyAliasSummary (): AliasRestoreSummary {
   return { restored: 0, refused: [] };
 }
 
+function emptyManagedRetainedSummary (): ManagedRetainedSummary {
+  return { restored: [], skipped: [] };
+}
+
 function emptyExtIdSummary (): ExternalIdRestoreSummary {
   return { restored: 0, lost: 0, namespaceMissing: 0, invalid: 0 };
 }
@@ -1750,7 +1883,28 @@ type SeriesConnectionLike = {
   importDatabase (namespace: string, data: { measurements: unknown[] }): Promise<unknown>;
   dropDatabase (namespace: string): Promise<unknown>;
 };
-type UserManifest = { userId: string; username: string; aliases?: unknown };
+type UserManifest = { userId: string; username: string; aliases?: unknown; stats?: Record<string, unknown> };
+/** The managed storage's methods the restore calls (storages/interfaces/managedStorage/ManagedStorage.ts). */
+type ManagedStoreLike = {
+  getRetained (userId: string): Promise<unknown | null>;
+  countUserData (userId: string): Promise<{ streams: number, events: number }>;
+  retainUser (userId: string, record: Record<string, unknown> & { deletedAt: number }): Promise<void>;
+  purgeUser (userId: string): Promise<void>;
+  importUserStreams (userId: string, streams: unknown[]): Promise<void>;
+  importUserEvents (userId: string, events: unknown[]): Promise<void>;
+};
+/** The managed data retained for an erased account, as a backup reader yields it. */
+type ManagedRetainedEntryLike = {
+  record: RetentionRecord;
+  hasData: boolean;
+  readStreams (): AsyncIterable<unknown>;
+  readEvents (): AsyncIterable<unknown>;
+};
+/** What the restore of the backup's retained managed data did. */
+type ManagedRetainedSummary = {
+  restored: Array<{ userId: string; streams: number; events: number; hasData: boolean }>;
+  skipped: Array<{ userId: string; reason: string }>;
+};
 /** The aliases of a restored account, reserved after the platform rows. */
 type PendingAliases = { userId: string; username: string; aliases: string[] };
 type AliasRestoreSummary = { restored: number; refused: Array<{ userId: string; username: string; alias: string }> };
@@ -1823,6 +1977,8 @@ type UserReader = {
   readSeries (): AsyncIterable<unknown>;
   readExternalIds? (): AsyncIterable<unknown>;
   readSsoBindings? (): AsyncIterable<unknown>;
+  readManagedStreams? (): AsyncIterable<unknown>;
+  readManagedEvents? (): AsyncIterable<unknown>;
 };
 /**
  * A restored account, as its import read it: its external ids (`entries`,
@@ -1838,6 +1994,8 @@ type BackupReaderLike = {
   openUser (userId: string): Promise<UserReader>;
   readPlatformData (): AsyncIterable<{ username?: string; field?: string; value?: string; isUnique?: boolean; key?: string }>;
   readServerMappings (): AsyncIterable<{ username: string; server?: string }>;
+  /** Optional (feature-detected): the managed data retained for erased accounts. */
+  readManagedRetained? (): AsyncIterable<ManagedRetainedEntryLike>;
 };
 type RestoreOptions = {
   overwrite?: boolean;
@@ -1854,5 +2012,7 @@ type RestoreOptions = {
    * passed (bin/backup.js, after --verify-integrity).
    */
   deferRestoredStamp?: boolean;
+  /** Restore without the backup's managed-store data when this core does not run the managed store (refused otherwise). */
+  skipManaged?: boolean;
 };
 type NodeCallback<T = unknown> = (err: Error | null | undefined, value?: T) => void;

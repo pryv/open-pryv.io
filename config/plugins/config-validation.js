@@ -665,6 +665,15 @@ function checkErasureLedger (config, problems) {
   }
 }
 
+// managedStorage.onUserDelete (keep | erase) and managedStorage.retentionDays
+// (whole days >= 1, or null): a typo must not erase, nor keep forever.
+function checkManagedStorageRetention (config, problems) {
+  const { describeManagedRetentionConfig } = require('../../components/business/src/managedStorage/retention.ts');
+  for (const p of describeManagedRetentionConfig(config).problems) {
+    problems.push({ message: p.path.join('.') + ' ' + p.message, path: p.path, payload: {} });
+  }
+}
+
 // account.storageUsed.intervalHours: hours between two storage-size passes,
 // 0 turns the job off. A typo must not silently turn it off.
 function checkStorageUsed (config, problems) {
@@ -775,6 +784,11 @@ function checkRqliteAuth (config, problems) {
 // checked; a named volume, a bind mount or an anonymous volume all count as
 // mounted. Raw installs never see PRYV_IMAGE_TAG, where "mount point /" is a
 // real disk, so the check must stay behind it.
+// The managed store's SQLite root (`storages.managed.sqlite.path`, default
+// var-pryv/managed-users, outside the users directory by design) is checked
+// the same way when the store is mounted on the SQLite engine.
+const MANAGED_SQLITE_DEFAULT_ROOT = path.resolve(__dirname, '../../var-pryv/managed-users');
+
 function checkUserDataRootPersistence (config, problems, deps = {}) {
   const env = deps.env || process.env;
   if (typeof env.PRYV_IMAGE_TAG !== 'string' || env.PRYV_IMAGE_TAG === '') return;
@@ -785,11 +799,33 @@ function checkUserDataRootPersistence (config, problems, deps = {}) {
     audit: config.get('storages:audit:engine'),
     series: config.get('storages:series:engine')
   };
+  const roots = [];
   const usesRoot = engines.base === 'sqlite' || engines.file === 'filesystem' ||
     engines.audit === 'sqlite' || engines.series === 'sqlite';
-  if (!usesRoot) return;
   const rootSetting = config.get('storages:engines:sqlite:path');
-  if (typeof rootSetting !== 'string' || rootSetting === '') return;
+  if (usesRoot && typeof rootSetting === 'string' && rootSetting !== '') {
+    roots.push({
+      dataRoot: path.resolve(rootSetting),
+      path: ['storages', 'engines', 'sqlite', 'path'],
+      what: "user data root 'storages.engines.sqlite.path'",
+      lost: 'per-user databases, attachments and the SQLite audit log written there are lost when the container is recreated',
+      example: "'storages.engines.sqlite.path: /app/data/users'"
+    });
+  }
+  if (config.get('managedStorage:active') === true) {
+    const managedEngine = config.get('storages:managed:engine') || engines.base;
+    if (managedEngine === 'sqlite') {
+      const managedSetting = config.get('storages:managed:sqlite:path');
+      roots.push({
+        dataRoot: typeof managedSetting === 'string' && managedSetting !== '' ? path.resolve(managedSetting) : MANAGED_SQLITE_DEFAULT_ROOT,
+        path: ['storages', 'managed', 'sqlite', 'path'],
+        what: "managed store root 'storages.managed.sqlite.path'",
+        lost: 'the managed data of every account (and the data retained for erased accounts) written there is lost when the container is recreated',
+        example: "'storages.managed.sqlite.path: /app/data/managed-users'"
+      });
+    }
+  }
+  if (roots.length === 0) return;
   let mountinfo;
   try {
     mountinfo = (deps.readMountinfo || (() => fs.readFileSync('/proc/self/mountinfo', 'utf8')))();
@@ -797,7 +833,19 @@ function checkUserDataRootPersistence (config, problems, deps = {}) {
     logger?.debug('user data root check skipped, mount table unreadable: ' + (err instanceof Error ? err.message : String(err)));
     return;
   }
-  const dataRoot = path.resolve(rootSetting);
+  for (const root of roots) {
+    const best = mountOf(root.dataRoot, mountinfo);
+    if (best == null || (best.mountPoint !== '/' && best.fstype !== 'tmpfs')) continue;
+    problems.push({
+      message: `${root.what} (${root.dataRoot}) is on the container's ephemeral filesystem (${best.mountPoint}, ${best.fstype}): ${root.lost}. Point it at a mounted volume, e.g. ${root.example} with '-v /host/pryv/data:/app/data', or set PRYV_EPHEMERAL_DATA_OK=true for a throwaway container.`,
+      path: root.path,
+      payload: { path: root.dataRoot, mountPoint: best.mountPoint, fstype: best.fstype, engines }
+    });
+  }
+}
+
+// The mount `dataRoot` lands on, from a /proc/self/mountinfo text; null when none covers it.
+function mountOf (dataRoot, mountinfo) {
   let best = null;
   for (const line of mountinfo.split('\n')) {
     if (line === '') continue;
@@ -811,12 +859,7 @@ function checkUserDataRootPersistence (config, problems, deps = {}) {
       best = { mountPoint, fstype: fields[separator + 1] };
     }
   }
-  if (best == null || (best.mountPoint !== '/' && best.fstype !== 'tmpfs')) return;
-  problems.push({
-    message: `user data root 'storages.engines.sqlite.path' (${dataRoot}) is on the container's ephemeral filesystem (${best.mountPoint}, ${best.fstype}): per-user databases, attachments and the SQLite audit log written there are lost when the container is recreated. Point it at a mounted volume, e.g. 'storages.engines.sqlite.path: /app/data/users' with '-v /host/pryv/data:/app/data', or set PRYV_EPHEMERAL_DATA_OK=true for a throwaway container.`,
-    path: ['storages', 'engines', 'sqlite', 'path'],
-    payload: { path: dataRoot, mountPoint: best.mountPoint, fstype: best.fstype, engines }
-  });
+  return best;
 }
 
 async function validate (config) {
@@ -860,6 +903,7 @@ async function validate (config) {
   checkIntegrityAlgorithm(config, problems);
   checkAutoDeletion(config, problems);
   checkErasureLedger(config, problems);
+  checkManagedStorageRetention(config, problems);
   checkStorageUsed(config, problems);
   checkPasswordCheckLimit(config, problems);
   checkPgTimeLimits(config, problems);
@@ -1257,6 +1301,7 @@ module.exports = {
   checkIntegrityAlgorithm,
   checkAutoDeletion,
   checkErasureLedger,
+  checkManagedStorageRetention,
   checkPgTimeLimits,
   checkUserDataRootPersistence,
   checkCoreIdentity,

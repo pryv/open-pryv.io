@@ -45,6 +45,7 @@ type AccessLike = {
   getForcedStreamsGetEventsStreamIds: (storeId: string | undefined) => string[];
   getForbiddenGetEventsStreamIds: (storeId: string | undefined) => string[];
   isPersonal: () => boolean;
+  isManagedStreamWithheld: (streamId: string) => Promise<boolean>;
   id?: string;
   token?: string;
   _streamByStorePermissionsMap?: Record<string, Array<{ streamId: string }>>;
@@ -73,6 +74,7 @@ let configGet: (key: string) => unknown = () => undefined;
 const { finished } = require('node:stream');
 const { acquireCallSlotWaiting, readAuditReadLimit, readAuditReadWaitMs } = require('../../callLimits.ts');
 const AUDIT_STORE_ID = '_audit';
+const { MANAGED_STORE_ID } = require('business/src/accesses/managedStorePolicy.ts');
 
 const { validateAndNormalizeConditions } = require('storages/shared/contentQueryConditions.ts');
 
@@ -293,6 +295,12 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
     const cleanStreamId = hasDoNotExpandMarker(streamId)
       ? stripDoNotExpandMarker(streamId)
       : streamId;
+    // A managed stream withheld from this access is answered as an absent
+    // one, whether it exists or not (no existence oracle).
+    if (storeId === MANAGED_STORE_ID && await context.access.isManagedStreamWithheld(storeDataUtils.getFullItemId(storeId, cleanStreamId))) {
+      unAccessibleStreamIds.push(cleanStreamId);
+      return;
+    }
     let stream = await context.streamForStreamId(cleanStreamId, storeId);
     if (stream == null && storeId === storeDataUtils.LocalStoreId && await recoverReservedStream(cleanStreamId)) {
       stream = await context.streamForStreamId(cleanStreamId, storeId);
@@ -336,6 +344,8 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
         if (params.arrayOfStreamQueriesWithStoreId.some((q: StreamQueryItem) => q.storeId === otherStoreId)) continue;
         // Skip audit store — audit events should only appear via explicit :_audit: queries
         if (otherStoreId === '_audit') continue;
+        // Same for the managed store (high-volume platform records): explicit :_managed: queries only
+        if (otherStoreId === MANAGED_STORE_ID) continue;
         const otherStreamIds: string[] = [];
         for (const perm of Object.values(perms)) {
           if (await context.access.canGetEventsOnStream(perm.streamId, otherStoreId)) {

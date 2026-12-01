@@ -158,8 +158,14 @@ class DatabasePG {
   // then a distinct, unlimited one.
   limited: boolean;
   _maintenancePool: PgPool | null;
+  /** Set for a database holding only another store's tables (see `applySchemaStatements`). */
+  _withoutMainSchema: boolean;
 
-  constructor (settings: PgSettings) {
+  /**
+   * @param options.withoutMainSchema the connection never creates the main
+   *   schema (a database of its own for the managed store's tables)
+   */
+  constructor (settings: PgSettings, options: { withoutMainSchema?: boolean } = {}) {
     this.logger = _internals.getLogger('database-pg');
     this.poolConfig = {
       host: settings.host,
@@ -184,6 +190,7 @@ class DatabasePG {
     this.connected = false;
     this._connectingPromise = null;
     this._schemaReady = false;
+    this._withoutMainSchema = options.withoutMainSchema === true;
   }
 
   /**
@@ -500,7 +507,7 @@ class DatabasePG {
    * PostgreSQL fail one of them with 23505 on pg_type.
    */
   async _initSchemaOnce (): Promise<void> {
-    if (this._schemaReady) return;
+    if (this._schemaReady || this._withoutMainSchema) return;
     // From the unlimited pool: waiting for the lock is a statement too, and
     // another process may hold it for a long index build.
     const client = this._guardClient(await this._maintenance().connect());
@@ -521,6 +528,25 @@ class DatabasePG {
     }
     this._schemaReady = true;
     this.logger.info('PostgreSQL schema initialized');
+  }
+
+  /**
+   * Run idempotent DDL (the tables of another store) under the schema advisory
+   * lock, as the boot runs the main schema.
+   */
+  async applySchemaStatements (sql: string): Promise<void> {
+    await this.ensureConnect();
+    const client = this._guardClient(await this._maintenance().connect());
+    try {
+      await client.query('SELECT pg_advisory_lock($1)', [SCHEMA_INIT_LOCK_KEY]);
+      try {
+        await client.query(createIndexesOnlyIfMissing(sql));
+      } finally {
+        await client.query('SELECT pg_advisory_unlock($1)', [SCHEMA_INIT_LOCK_KEY]);
+      }
+    } finally {
+      client.release();
+    }
   }
 
   /**

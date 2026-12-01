@@ -257,6 +257,10 @@ describe('[AUG] accesses usage for the owner', function () {
       'system.certs.renew', 'system.mail.sendTest', 'system.users.validate', 'system.delegation.invite', 'system.cores.ack', 'system.audit.read',
       // acts of the shell tool and admin-key writes under /reg (platform trail only)
       'admin.cli.setup.finished', 'admin.cli.role.granted', 'admin.cli.sessions.revoked', 'system.reg.servers.rename',
+      'admin.cli.managedStorage.rootCreated', 'admin.cli.managedStorage.rootDeleted',
+      // retained data of erased accounts: a lookup by an administrator, a purge by the retention pass,
+      // an adoption by the orphan pass
+      'system.managedStorage.lookupRetained', 'admin.managedStorage.retentionExpired', 'admin.managedStorage.orphanAdopted',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission'];

@@ -25,6 +25,10 @@ type DeletionsQuery = { deletedSince: number };
 type DeletionsOptions = Record<string, unknown> | null;
 type NodeCallback<T = unknown> = (err: Error | null | undefined, value?: T) => void;
 type Store = {
+  /** The streams table of `userStreamsStorage` (written directly by createDeleted). */
+  table: string;
+  /** The per-user streams tree cache key, or null to read storage every time. */
+  cacheStoreId: string | null;
   userStreamsStorage: UserStreamsStoragePG;
   // own helper methods of the store literal, so `this.<helper>()` typechecks
   _getAllFromAccountAndCache (userId: string): Promise<StoredStream[]>;
@@ -48,7 +52,9 @@ const STREAM_PROPERTIES = [
 /**
  * PostgreSQL data store: streams implementation.
  */
-const userStreams = ds.createUserStreams({
+const USER_STREAMS_IMPL = {
+  table: 'streams',
+  cacheStoreId: 'local' as string | null,
   userStreamsStorage: null,
 
   init (this: Store, userStreamsStorage: UserStreamsStoragePG): void {
@@ -87,15 +93,19 @@ const userStreams = ds.createUserStreams({
   },
 
   async _getAllFromAccountAndCache (this: Store, userId: string): Promise<StoredStream[]> {
-    let allStreamsForAccount = _internals.cache.getStreams(userId, 'local');
+    if (this.cacheStoreId == null) {
+      return (await fromCallback((cb: NodeCallback<unknown[]>) =>
+        this.userStreamsStorage.find({ id: userId }, {}, null, cb))) as StoredStream[];
+    }
+    let allStreamsForAccount = _internals.cache.getStreams(userId, this.cacheStoreId);
     if (allStreamsForAccount != null) return allStreamsForAccount;
 
     // Capture the cache epoch before the storage read so a concurrent invalidation
     // landing during the await does not get a stale tree re-inserted (setAccessLogic-style fence).
-    const cacheEpoch = _internals.cache.getStreamsEpoch(userId, 'local');
+    const cacheEpoch = _internals.cache.getStreamsEpoch(userId, this.cacheStoreId);
     allStreamsForAccount = (await fromCallback((cb: NodeCallback<unknown[]>) =>
       this.userStreamsStorage.find({ id: userId }, {}, null, cb))) as StoredStream[];
-    _internals.cache.setStreams(userId, 'local', allStreamsForAccount, cacheEpoch);
+    _internals.cache.setStreams(userId, this.cacheStoreId, allStreamsForAccount, cacheEpoch);
     return allStreamsForAccount;
   },
 
@@ -109,17 +119,17 @@ const userStreams = ds.createUserStreams({
     const db = this.userStreamsStorage.db;
     try {
       const existing = await db.query(
-        'SELECT id FROM streams WHERE user_id = $1 AND id = $2',
+        `SELECT id FROM ${this.table} WHERE user_id = $1 AND id = $2`,
         [userId, streamData.id]
       );
       if (existing.rows.length > 0) {
         await db.query(
-          'UPDATE streams SET deleted = $2, name = NULL, parent_id = NULL WHERE user_id = $1 AND id = $3',
+          `UPDATE ${this.table} SET deleted = $2, name = NULL, parent_id = NULL WHERE user_id = $1 AND id = $3`,
           [userId, streamData.deleted, streamData.id]
         );
       } else {
         await db.query(
-          `INSERT INTO streams (user_id, id, name, path, deleted)
+          `INSERT INTO ${this.table} (user_id, id, name, path, deleted)
            VALUES ($1, $2, $3, $4, $5)`,
           [userId, streamData.id, streamData.name || null, streamData.id + '/', streamData.deleted]
         );
@@ -168,9 +178,20 @@ const userStreams = ds.createUserStreams({
       this.userStreamsStorage.countAll(userId, cb));
     return { count: count as number };
   }
-});
+};
 
-export { userStreams };
+const userStreams = ds.createUserStreams(Object.assign({}, USER_STREAMS_IMPL));
+
+/**
+ * A streams implementation of its own over another streams table of the same
+ * shape (`init()` takes a StreamsPG bound to that table). With `cacheStoreId`
+ * null the tree is read from storage on every call.
+ */
+function createUserStreamsPG (opts: { table: string, cacheStoreId: string | null }) {
+  return ds.createUserStreams(Object.assign({}, USER_STREAMS_IMPL, { table: opts.table, cacheStoreId: opts.cacheStoreId }));
+}
+
+export { userStreams, createUserStreamsPG };
 
 function cloneStream (stream: StoredStream, childrenDepth: number): StoredStream {
   if (childrenDepth === -1) {

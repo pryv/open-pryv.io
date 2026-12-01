@@ -324,6 +324,7 @@ describe('[SYLK] /system lockdown', function () {
     it('[SL17] the non-GET routes whose permission is a read are exactly the known POST reads', () => {
       assert.deepEqual(nonGet.filter((e) => e.rule.permission?.endsWith(':read')).map(name).sort(), [
         'POST /system/admin/erasures/lookup',
+        'POST /system/admin/managed-storage/retained/lookup',
         'POST /system/ext-id/holds'
       ], 'a new write must not carry a :read permission (lockdown never refuses those); a real POST read goes in this list');
     });

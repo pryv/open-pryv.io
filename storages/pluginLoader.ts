@@ -58,7 +58,8 @@ const REQUIRED_EXPORTS = {
   dataStore: ['getDataStoreModule'],
   seriesStorage: ['createSeriesConnection'],
   fileStorage: ['createFileStorage'],
-  auditStorage: ['createAuditStorage']
+  auditStorage: ['createAuditStorage'],
+  managedStorage: ['createManagedDataStore']
 };
 
 /**
@@ -185,7 +186,8 @@ const SHORT_NAMES = {
   platformStorage: 'platform',
   seriesStorage: 'series',
   fileStorage: 'file',
-  auditStorage: 'audit'
+  auditStorage: 'audit',
+  managedStorage: 'managed' // null or absent: the base engine (see storages/index.ts)
 };
 
 /**

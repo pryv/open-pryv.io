@@ -333,6 +333,13 @@ function getDataStoreModule () {
   return require('./dataStore/index.ts').dataStore;
 }
 
+// -- ManagedStorage -----------------------------------------------------
+
+/** The managed store (storage type `managedStorage`): see `dataStore/managedDataStoreSQLite.ts`. */
+function createManagedDataStore (options: unknown): unknown {
+  return require('./dataStore/managedDataStoreSQLite.ts').createManagedDataStore(options);
+}
+
 // -- AuditStorage -------------------------------------------------------
 
 function createAuditStorage () {
@@ -356,4 +363,4 @@ function getTokensAtRest (): unknown {
   return require('./tokensAtRest.ts');
 }
 
-export { init, initStorageLayer, getTokensAtRest, getUserAccountStorage, getUsersLocalIndex, getExternalIdsLocal, getDeletionNoticesLocal, getErasuresLocal, getDataStoreModule, createAuditStorage, scrubAccessAuditIntegrity, createSeriesConnection };
+export { init, initStorageLayer, getTokensAtRest, getUserAccountStorage, getUsersLocalIndex, getExternalIdsLocal, getDeletionNoticesLocal, getErasuresLocal, getDataStoreModule, createManagedDataStore, createAuditStorage, scrubAccessAuditIntegrity, createSeriesConnection };

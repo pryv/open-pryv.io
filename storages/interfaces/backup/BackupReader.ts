@@ -8,7 +8,7 @@
 import type { Readable } from 'stream';
 import type { StoredItem } from '../_shared/types.ts';
 import type { StoredEvent, StoredStream, StoredAccess } from '../_shared/domain.ts';
-import type { BackupManifest, UserManifest } from './BackupWriter.ts';
+import type { BackupManifest, UserManifest, ManagedRetainedRecord } from './BackupWriter.ts';
 import type { UserAccountStorageExport } from '../baseStorage/UserAccountStorage.ts';
 import type { AuditExportRow } from '../auditStorage/UserAuditDatabase.ts';
 
@@ -48,7 +48,24 @@ export interface UserBackupReader {
   readExternalIds (): AsyncIterable<unknown>;
   /** The account's SSO bindings (`{ field, value }`); nothing for a backup written without them. */
   readSsoBindings (): AsyncIterable<unknown>;
+  /**
+   * Optional (feature-detected, absent from readers written before it): the
+   * account's streams in the managed store; nothing for an account (or a
+   * backup) without managed data.
+   */
+  readManagedStreams? (): AsyncIterable<StoredStream>;
+  /** Optional, with `readManagedStreams`: the account's events in the managed store. */
+  readManagedEvents? (): AsyncIterable<StoredEvent>;
 }
+
+/** The managed data retained for one erased account, as `BackupReader.readManagedRetained` yields it. */
+export type ManagedRetainedEntry = {
+  record: ManagedRetainedRecord;
+  /** False when no run of the backup holds the account's data (the record alone is restored). */
+  hasData: boolean;
+  readStreams (): AsyncIterable<StoredStream>;
+  readEvents (): AsyncIterable<StoredEvent>;
+};
 
 /**
  * Top-level reader for a portable backup archive produced by a BackupWriter.
@@ -63,6 +80,12 @@ export interface BackupReader {
   readServerMappings (): AsyncIterable<{ username: string, server: string }>;
   /** Open a user context for reading backup data. */
   openUser (userId: string): Promise<UserBackupReader>;
+  /**
+   * Optional (feature-detected): the managed data the core retained for
+   * erased accounts, one entry per retention record; nothing for a backup
+   * written without it.
+   */
+  readManagedRetained? (): AsyncIterable<ManagedRetainedEntry>;
   /** Finalize and close. Release resources. */
   close (): Promise<void>;
 }
@@ -70,6 +93,8 @@ export interface BackupReader {
 /**
  * BackupReader prototype object.
  * All backup reader implementations inherit from this via {@link createBackupReader}.
+ * The optional methods are not on the prototypes (here and below): the
+ * validators require only these, the orchestrator feature-detects the others.
  */
 const BackupReader: BackupReader = {
   async readManifest (): Promise<BackupManifest> { throw new Error('Not implemented'); },

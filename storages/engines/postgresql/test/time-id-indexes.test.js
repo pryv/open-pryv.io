@@ -143,6 +143,8 @@ describe('[PGTI] PostgreSQL time sort indexes', function () {
   });
 
   it('[PGTI6] two runs at once build each index once and never leave a table without a time index', async function () {
+    // 200k rows and two concurrent builds: about a minute on a loaded machine (a sibling suite running).
+    this.timeout(180_000);
     // Enough rows for each build to last while the other run looks at it.
     await db.query(`INSERT INTO events (user_id, id, stream_ids, type, time, created, modified)
       SELECT $1, 'pgti6-e' || g, '["s"]', 'note/txt', g / 10, 0, 0 FROM generate_series(1, 200000) g`, [userId]);

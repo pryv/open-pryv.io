@@ -254,6 +254,7 @@ class MallUserEvents implements MallEvents {
 
   async addAttachment (userId: string, eventId: string, attachmentItem: AttachmentItem, mallTransaction?: Transaction): Promise<EventLike> {
     const [storeId, storeEventId] = storeDataUtils.parseStoreIdAndStoreItemId(eventId);
+    refuseManagedAttachments(storeId);
     const eventsStore = this.eventsStores.get(storeId);
     const storeEvent = await eventsStore.addAttachment(userId, storeEventId, attachmentItem);
     const event = eventsUtils.convertEventFromStore(storeId, storeEvent);
@@ -282,6 +283,11 @@ class MallUserEvents implements MallEvents {
   }
 
   async createWithAttachments (userId: string, eventDataWithoutAttachments: Partial<EventLike>, attachmentsItems: AttachmentItem[], mallTransaction?: Transaction): Promise<EventLike> {
+    // Refused before the event is written, not after (no event left without its files).
+    if (attachmentsItems.length > 0) {
+      const ref = eventDataWithoutAttachments.id ?? eventDataWithoutAttachments.streamIds?.[0];
+      if (ref != null) refuseManagedAttachments(storeDataUtils.parseStoreIdAndStoreItemId(ref)[0]);
+    }
     let event = await this.create(userId, eventDataWithoutAttachments);
     for (const attachmentItem of attachmentsItems) {
       event = await this.addAttachment(userId, event.id, attachmentItem);
@@ -538,6 +544,13 @@ class MallUserEvents implements MallEvents {
     return await localEventsStore.removeAllNonAccountEventsForUser(userId);
   }
 }
+/** The managed store holds no attachments (v1): refused with `invalid-operation`. */
+function refuseManagedAttachments (storeId: string): void {
+  if (storeId === storeDataUtils.ManagedStoreId) {
+    throw errorFactory.invalidOperation('Attachments are not supported in the managed store');
+  }
+}
+
 /**
  * Account events live in the local MongoDB store (account store only provides
  * stream definitions). Remap any account-store params into local-store params.
