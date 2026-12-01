@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
+  "version": "1.5.0",
   "types": {
     "absorbed-dose/gy": {
       "description": "Gray",
@@ -1944,6 +1944,105 @@
         "records"
       ]
     },
+    "consent/relationship-cmc": {
+      "description": "Record of one accepted relationship, kept by the requester's core: who accepted, through which invite, and whether the relationship is `live` or `ended`. Written by the platform on the invite's scope stream, one event per scope stream and counterparty, for single-use and open-link invites alike (and on a member's account, with `membership: true`, when it joins a group). A new accept of the same counterparty on the same scope updates the same event, and every relationship teardown (revoke on either side, `accesses.delete`) marks it `ended`. Written by the platform; a client write is refused with `cmc-protected-event-write`, and every field is server-owned (a personal-token update keeps the stored content). It carries identities and state only, never an endpoint, token or access id. Read access follows the stream's permissions: on a group account, a membership reads the records of the streams its teams cover (the roster of an open link). Relationships accepted before the core release that introduced it have no record. The event's `time` is the first accept.",
+      "type": "object",
+      "properties": {
+        "counterparty": {
+          "type": "object",
+          "description": "The other side of the relationship: the accepter, or the group joined when `membership` is true.",
+          "properties": {
+            "username": {
+              "type": "string",
+              "minLength": 1
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The counterparty's canonical host, exactly as stored on the relationship access (`clientData.cmc.counterparty.host`), not a slug."
+            }
+          },
+          "required": [
+            "username",
+            "host"
+          ]
+        },
+        "scopeStreamId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Scope stream of the relationship: the stream the invite was published on, which is also the event's stream."
+        },
+        "appCode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "inviteEventId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The `consent/request-cmc` event the latest accept answered."
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "single-use",
+            "open-link",
+            null
+          ],
+          "description": "The kind of invite the latest accept answered."
+        },
+        "membership": {
+          "type": "boolean",
+          "description": "`true`: this account joined `counterparty`, a group account."
+        },
+        "features": {
+          "type": "object",
+          "description": "The features resolved for the relationship.",
+          "properties": {
+            "chat": {
+              "type": "boolean"
+            },
+            "systemMessaging": {
+              "type": "boolean"
+            }
+          }
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "live",
+            "ended"
+          ]
+        },
+        "acceptedAt": {
+          "type": "number",
+          "description": "Unix timestamp (seconds) of the latest accept."
+        },
+        "endedAt": {
+          "type": "number",
+          "description": "Unix timestamp (seconds), present when `state` is `ended`."
+        },
+        "endedBy": {
+          "type": "string",
+          "enum": [
+            "self",
+            "counterparty",
+            "unknown"
+          ],
+          "description": "Present when `state` is `ended`. `self`: revoked or deleted on this account. `counterparty`: the counterparty's revoke notice was received. `unknown`: found gone without a notice (the relationship access no longer exists)."
+        }
+      },
+      "required": [
+        "counterparty",
+        "scopeStreamId",
+        "appCode",
+        "state"
+      ]
+    },
     "contact/facebook": {
       "type": "object",
       "description": "A Facebook user as specified in the Graph API: https://developers.facebook.com/docs/reference/api/user/",
@@ -2505,13 +2604,47 @@
       ]
     },
     "message/chat-cmc": {
-      "description": "Chat message exchanged on a CMC consent's per-counterparty chat stream (`cmc/chat-v1` lineage). Plain string up to 10 KB; the plugin handles delivery to the peer's matching chat stream.",
+      "description": "Chat message exchanged on a CMC consent's per-counterparty chat stream (`cmc/chat-v1` lineage). Plain string up to 10 KB; the plugin handles delivery to the peer's matching chat stream. `from` and `sentBy` are set by the platform: on a group account, a member's reply is sent as the group (`from`) and names the member who wrote it (`sentBy`).",
       "type": "object",
       "properties": {
         "content": {
           "type": "string",
           "minLength": 1,
           "maxLength": 10240
+        },
+        "from": {
+          "type": "object",
+          "description": "Set by the platform on a message received from the counterparty: the sender's identity, taken from the counterparty access it was written with (a value supplied by the writer is replaced). The platform does not set it on a message written on this account; on a group account, a member's reply never carries one (the platform removes it).",
+          "properties": {
+            "username": {
+              "type": "string"
+            },
+            "host": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "username",
+            "host"
+          ]
+        },
+        "sentBy": {
+          "type": "object",
+          "description": "Set by the platform: the group member who wrote the message, when a member replied on a group account's chat stream. On the group account it is taken from the member's membership access; on the receiving account it is the value the group's core forwarded, kept only when well formed. A client-supplied value is discarded on create, and the stored value is kept on update. Absent on any other message.",
+          "properties": {
+            "username": {
+              "type": "string",
+              "minLength": 1
+            },
+            "host": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "username",
+            "host"
+          ]
         }
       },
       "required": [
