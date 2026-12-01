@@ -2,6 +2,14 @@
 
 ## 2.0.0-rc.95 - 2026-12-01
 
+### Event-types drift guard: pending fields
+
+- `lint-event-types` compares the vendored catalogue with the published one, which does not carry the
+  account-transfer fields the vendored copies still describe. The guard now reads `scripts/event-types-pending.json`:
+  exact replacements (a value or a removal) applied to both vendored copies before comparing. It lists the 7
+  transfer-only differences in `audit-log/account` and `audit-log/account-auto-deletion`; any other drift is still
+  reported. When the full catalogue is published, the guard reports drift again: delete the file then.
+
 ### Security fixes
 
 - `routes/system-setup.ts` `verifyPersonal` (the one check behind every administrator route that takes a personal

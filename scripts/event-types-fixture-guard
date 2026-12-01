@@ -26,6 +26,14 @@
 #
 # Refresh both with:  just update-event-types
 #
+# Pending fields: `scripts/event-types-pending.json`, when present, lists exact
+# replacements (a value, or a removal) for definitions that master ships ahead of
+# the published catalogue (a feature merged but not released). They are applied to
+# both vendored copies before comparing, so only those exact differences are
+# tolerated; any other drift in the same types is still reported. Once the
+# catalogue is published with those fields, the comparison fails again: remove
+# the file then.
+#
 # Network policy: the seed is always checked, against the published catalogue
 # when it can be fetched and against the test fixture otherwise, so that part
 # never depends on the network. The fixture itself needs the published file: the
@@ -56,6 +64,7 @@ if [ "$CURL_EXIT" -ne 0 ] || { [ "$HTTP_CODE" != "000" ] && [ "$HTTP_CODE" -ge 4
 fi
 
 node --input-type=module -e '
+import fs from "node:fs";
 import { FIXTURE_PATH, SEED_PATH, canonical, loadCatalogue, applyToSeed, describeDifference } from "./scripts/event-types-catalogue.mjs";
 
 const [publishedPath, url, fetchSkipReason] = process.argv.slice(1);
@@ -73,6 +82,37 @@ for (const [path, assign] of [[FIXTURE_PATH, (v) => { fixture = v; }], [SEED_PAT
     process.exit(1);
   }
 }
+
+// Pending fields (see the header): exact replacements applied to the vendored
+// copies before comparing. A missing parent is an error, not a silent no-op; a
+// removal of a field already absent (a release branch without the feature) and a
+// replacement by the value already there change nothing.
+const PENDING_PATH = "scripts/event-types-pending.json";
+let pending = [];
+if (fs.existsSync(PENDING_PATH)) {
+  try {
+    pending = JSON.parse(fs.readFileSync(PENDING_PATH, "utf8")).entries ?? [];
+  } catch (err) {
+    console.error(`event-types catalogue guard: cannot read ${PENDING_PATH}: ${err.message}`);
+    process.exit(1);
+  }
+}
+const applyPending = (catalogue, label) => {
+  const copy = structuredClone(catalogue);
+  for (const { type, path, value, remove } of pending) {
+    let node = copy.types[type];
+    for (const key of path.slice(0, -1)) node = node?.[key];
+    const last = path[path.length - 1];
+    if (node == null || typeof node !== "object" || (!remove && !(last in node))) {
+      console.error(`event-types catalogue guard: ${PENDING_PATH} names ${type} ${path.join(".")}, absent from ${label}; update or remove the file`);
+      process.exit(1);
+    }
+    if (remove) delete node[last]; else node[last] = value;
+  }
+  return copy;
+};
+fixture = applyPending(fixture, FIXTURE_PATH);
+seed = applyPending(seed, SEED_PATH);
 
 let published = null;
 if (fetchSkipReason) {
@@ -124,5 +164,5 @@ if (canonical(expectedSeed) !== canonical(seed)) {
 
 if (drift) process.exit(1);
 const legacy = Object.keys(seed.types).filter((t) => !(t in reference.types));
-console.log(`event-types catalogue guard: OK against ${published != null ? "the published catalogue" : "the test fixture only"} (${typeCount(reference)} types, version ${reference.version}; runtime seed keeps ${legacy.length} legacy type(s)${legacy.length > 0 ? ": " + legacy.join(", ") : ""})`);
+console.log(`event-types catalogue guard: OK against ${published != null ? "the published catalogue" : "the test fixture only"} (${typeCount(reference)} types, version ${reference.version}; runtime seed keeps ${legacy.length} legacy type(s)${legacy.length > 0 ? ": " + legacy.join(", ") : ""}${pending.length > 0 ? `; ${pending.length} pending field(s) from ${PENDING_PATH}` : ""})`);
 ' "$TMP" "$SCHEMA_URL" "$SKIP_REASON"
