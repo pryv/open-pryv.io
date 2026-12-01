@@ -665,6 +665,15 @@ function checkErasureLedger (config, problems) {
   }
 }
 
+// managedStorage.onUserDelete (keep | erase) and managedStorage.retentionDays
+// (whole days >= 1, or null): a typo must not erase, nor keep forever.
+function checkManagedStorageRetention (config, problems) {
+  const { describeManagedRetentionConfig } = require('../../components/business/src/managedStorage/retention.ts');
+  for (const p of describeManagedRetentionConfig(config).problems) {
+    problems.push({ message: p.path.join('.') + ' ' + p.message, path: p.path, payload: {} });
+  }
+}
+
 // account.storageUsed.intervalHours: hours between two storage-size passes,
 // 0 turns the job off. A typo must not silently turn it off.
 function checkStorageUsed (config, problems) {
@@ -860,6 +869,7 @@ async function validate (config) {
   checkIntegrityAlgorithm(config, problems);
   checkAutoDeletion(config, problems);
   checkErasureLedger(config, problems);
+  checkManagedStorageRetention(config, problems);
   checkStorageUsed(config, problems);
   checkPasswordCheckLimit(config, problems);
   checkPgTimeLimits(config, problems);
@@ -1257,6 +1267,7 @@ module.exports = {
   checkIntegrityAlgorithm,
   checkAutoDeletion,
   checkErasureLedger,
+  checkManagedStorageRetention,
   checkPgTimeLimits,
   checkUserDataRootPersistence,
   checkCoreIdentity,

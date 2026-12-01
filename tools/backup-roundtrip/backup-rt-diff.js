@@ -99,10 +99,14 @@ for (const username of refUsernames) {
 // `managedRetained` is not a user stat: the number of retention records of
 // the managed data retained for erased accounts (`managed-retained/records`).
 const RETAINED_STAT = 'managedRetained';
+// `platformAccesses` is not a user stat either: the accesses carrying the
+// managed store's marker (`clientData.managedStorage`, root and children),
+// counted in every bundle (the content digests below compare them).
+const PLATFORM_ACCESSES_STAT = 'platformAccesses';
 
 for (const u of manifests[0].manifest.users || []) {
   for (const stat of requireNonzero) {
-    if (stat === RETAINED_STAT) continue;
+    if (stat === RETAINED_STAT || stat === PLATFORM_ACCESSES_STAT) continue;
     if (!(u.stats?.[stat] > 0)) {
       divergences++;
       report.push(`  ! ${u.username || u.userId}: stats.${stat} is ${u.stats?.[stat] ?? 'absent'} in ${path.basename(bundles[0])}, expected > 0`);
@@ -248,6 +252,44 @@ if (retainedCollections.size > 0 || requireNonzero.includes(RETAINED_STAT)) {
     if (!(count > 0)) {
       divergences++;
       report.push(`  ! no retained managed data in ${path.basename(bundles[0])}, expected > 0`);
+    }
+  }
+}
+
+/** The accesses of every user of a bundle that carry the managed store's marker, by role. */
+function platformAccessCounts (dir) {
+  const counts = { root: 0, child: 0 };
+  const usersDir = path.join(dir, 'users');
+  if (!fs.existsSync(usersDir)) return counts;
+  for (const rel of listFiles(usersDir)) {
+    if (!/(^|\/)accesses[^/]*\.jsonl(\.gz)?$/.test(rel.split(path.sep).join('/'))) continue;
+    const file = path.join(usersDir, rel);
+    const raw = rel.endsWith('.gz') ? zlib.gunzipSync(fs.readFileSync(file)) : fs.readFileSync(file);
+    for (const line of raw.toString('utf8').split('\n')) {
+      if (line.trim() === '') continue;
+      const access = JSON.parse(line);
+      let clientData = access.clientData;
+      if (typeof clientData === 'string') {
+        try { clientData = JSON.parse(clientData); } catch (e) { clientData = null; }
+      }
+      const role = clientData?.managedStorage?.role;
+      if (role === 'root' || role === 'child') counts[role]++;
+    }
+  }
+  return counts;
+}
+
+if (requireNonzero.includes(PLATFORM_ACCESSES_STAT)) {
+  const perBundle = manifests.map((m) => platformAccessCounts(m.dir));
+  report.push('');
+  report.push('PLATFORM ACCESSES (managed store marker)');
+  for (const role of ['root', 'child']) {
+    const values = perBundle.map((c) => c[role]);
+    report.push(fmt(role, values));
+    if (new Set(values).size > 1) divergences++;
+    if (!(values[0] > 0)) {
+      divergences++;
+      report.push(`  ! no ${role} platform access in ${path.basename(bundles[0])}, expected > 0`);
     }
   }
 }

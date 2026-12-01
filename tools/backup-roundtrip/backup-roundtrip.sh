@@ -14,8 +14,9 @@
 #
 # The fixture covers every collection a backup carries: events, streams,
 # accesses (personal + app), profile, a webhook, an attachment and HF series;
-# with the managed store active, the account's managed streams and events and
-# the managed data retained for an erased account.
+# with the managed store active, the account's managed streams and events, its
+# platform accesses (root and one service access, carrying the store's marker)
+# and the managed data retained for an erased account.
 #
 # ⚑ Destructive for the local dev data: each leg runs `just clean-test-data`
 # and the script temporarily replaces config/override-config.yml (restored on
@@ -345,7 +346,27 @@ seed_fixture () {
       -d "[{\"method\":\"events.delete\",\"params\":{\"id\":\"$M_DEL_ID\"}}]" >/dev/null
   done
 
-  echo "  ✓ seeded user=$USERNAME: 11 notes (1 with attachment), profile, app access + webhook, series event with 3 points, managed streams and events" >&2
+  # Platform accesses: the account's root access minted by the administration
+  # route, and one service access the root creates (both carry the managed
+  # store's marker, which must travel with the accesses).
+  local ROOT_RES ROOT_TOKEN CHILD_RES
+  ROOT_RES=$(curl -sS -X POST "$TARGET/system/admin/managed-storage/accounts/$USERNAME/root" -H "Authorization: $ADMIN")
+  ROOT_TOKEN=$(echo "$ROOT_RES" | node -e "let s='';process.stdin.on('data',d=>{s+=d}).on('end',()=>{try{console.log(JSON.parse(s).access.token||'')}catch{console.log('')}})")
+  if [ -z "$ROOT_TOKEN" ]; then
+    echo "  ✗ failed to mint the platform root access:" >&2
+    echo "$ROOT_RES" | sed -E 's/"token":"[^"]*"/"token":"<redacted>"/g' >&2
+    exit 1
+  fi
+  CHILD_RES=$(curl -sS -X POST "$TARGET/$USERNAME/accesses" \
+    -H "Authorization: $ROOT_TOKEN" -H 'Content-Type: application/json' \
+    -d '{"name":"rt-service","type":"shared","permissions":[{"streamId":":_managed:rt-usage","level":"contribute"}]}')
+  if ! echo "$CHILD_RES" | grep -q '"rootId"'; then
+    echo "  ✗ failed to create the platform service access:" >&2
+    echo "$CHILD_RES" | sed -E 's/"token":"[^"]*"/"token":"<redacted>"/g' >&2
+    exit 1
+  fi
+
+  echo "  ✓ seeded user=$USERNAME: 11 notes (1 with attachment), profile, app access + webhook, series event with 3 points, managed streams and events, platform root + service access" >&2
 }
 
 # Managed data retained for an erased account (written straight to the managed
@@ -428,7 +449,7 @@ echo "────────────────────────�
 echo " Diff: A vs B vs C vs D"
 echo "──────────────────────────────────────────────"
 node "$SCRIPT_DIR/backup-rt-diff.js" \
-  --require-nonzero events,streams,accesses,profile,webhooks,attachments,series,audit,managedStreams,managedEvents,managedRetained \
+  --require-nonzero events,streams,accesses,profile,webhooks,attachments,series,audit,managedStreams,managedEvents,managedRetained,platformAccesses \
   "$BACKUP_DIR/A" "$BACKUP_DIR/B" "$BACKUP_DIR/C" "$BACKUP_DIR/D"
 
 echo ""

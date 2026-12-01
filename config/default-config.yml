@@ -1537,10 +1537,14 @@ managedStorage:
   # the holder sees nothing of the store.
   userAccess:
     permissions: []
-  # At account erasure: keep (default, the data stays for the platform, read
-  # and purged through /system routes) or erase.
+  # At account erasure: keep (default, the data stays for the platform under a
+  # retention record naming the account by id and keyed name hash, read and
+  # purged through the /system/admin/managed-storage/retained routes of the
+  # core that held it) or erase.
   onUserDelete: keep
-  # Retained data older than this many days is purged by a daily sweep.
+  # Retained data whose erasure is older than this many days (a whole number
+  # >= 1) is purged by the pass that follows each account auto-deletion sweep
+  # (account.autoDeletion.sweepIntervalMs, every 6 hours by default).
   # null (default): kept until purged.
   retentionDays: null
 

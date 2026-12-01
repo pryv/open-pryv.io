@@ -30,14 +30,20 @@ type AccessLike = { id?: string; _id?: unknown; __v?: unknown; userId?: string; 
 type StoreCheckStatus = 'checked' | 'inactive' | 'unavailable';
 /** Errors of a stored token that does not open, or of a database under another key. */
 const UNREADABLE_ERROR_NAMES = new Set(['TokenUnreadableError', 'ForeignTokenKeyError']);
+type StoreReport = { status: StoreCheckStatus; checked: number; errors: Array<Record<string, unknown>> };
 type Report = {
   userId: string;
   username?: string;
   ok: boolean;          // no integrity errors found — says nothing about coverage
-  verified: boolean;    // every store was actually checked (both statuses 'checked')
-  events: { status: StoreCheckStatus; checked: number; errors: Array<Record<string, unknown>> };
-  accesses: { status: StoreCheckStatus; checked: number; errors: Array<Record<string, unknown>> };
+  verified: boolean;    // every store was actually checked (all statuses 'checked')
+  events: StoreReport;
+  accesses: StoreReport;
+  /** The account's events in the managed store; present when this core mounts it. */
+  managedEvents?: StoreReport;
 };
+/** What the managed store gives here (see storages/interfaces/managedStorage). */
+type ManagedEventsSource = { exportUserEvents: (userId: string) => AsyncIterable<EventLike> };
+const MANAGED_STORE_ID = '_managed';
 
 class IntegrityCheck {
   // Set by init() before any check* method runs — the `!` uses rely on it.
@@ -80,9 +86,49 @@ class IntegrityCheck {
       await this._checkUserAccesses(userId, report);
     }
 
-    report.ok = report.events.errors.length === 0 && report.accesses.errors.length === 0;
-    report.verified = report.events.status === 'checked' && report.accesses.status === 'checked';
+    const managed = managedEventsSource();
+    if (managed != null) {
+      report.managedEvents = { status: 'inactive', checked: 0, errors: [] };
+      if (this.integrity!.events.isActive) await this._checkUserManagedEvents(managed, userId, report.managedEvents);
+    }
+
+    const stores = [report.events, report.accesses, ...(report.managedEvents != null ? [report.managedEvents] : [])];
+    report.ok = stores.every((s) => s.errors.length === 0);
+    report.verified = stores.every((s) => s.status === 'checked');
     return report;
+  }
+
+  /**
+   * The account's events in the managed store. Their integrity was computed
+   * on the event as the API shows it (store id prefixed): each row is
+   * converted the same way before it is recomputed. (Works on any id the
+   * store holds data for, a retained one included; `checkUser` itself reads
+   * the account's own storage first, which an erased account no longer has.)
+   */
+  async _checkUserManagedEvents (source: ManagedEventsSource, userId: string, report: StoreReport) {
+    const { convertEventFromStore } = require('mall/src/helpers/eventsUtils.ts');
+    report.status = 'checked';
+    for await (const row of source.exportUserEvents(userId)) {
+      const stored = Object.assign({}, row);
+      let originalId: string | undefined;
+      if (stored.headId != null) {
+        // History entries: computed with their head's id (as in the local check).
+        if (!stored.integrity) continue;
+        originalId = stored.id;
+        stored.id = stored.headId;
+        delete stored.headId;
+      }
+      const event: EventLike = convertEventFromStore(MANAGED_STORE_ID, stored);
+      report.checked++;
+      if (event.integrity === undefined) {
+        report.errors.push({ eventId: originalId ?? event.id, error: 'missing integrity property' });
+        continue;
+      }
+      const computed = this.integrity!.events.compute(event);
+      if (computed.integrity !== event.integrity) {
+        report.errors.push({ eventId: originalId ?? event.id, error: 'integrity mismatch', expected: computed.integrity, actual: event.integrity });
+      }
+    }
   }
 
   /**
@@ -255,6 +301,12 @@ class IntegrityCheck {
   }
 }
 
+/** The managed store of this core, when mounted. */
+function managedEventsSource (): ManagedEventsSource | null {
+  const store = require('storages').managedStore as Partial<ManagedEventsSource> | null | undefined;
+  return store != null && typeof store.exportUserEvents === 'function' ? store as ManagedEventsSource : null;
+}
+
 export default IntegrityCheck;
 export { IntegrityCheck };
 /**
@@ -265,4 +317,5 @@ export { IntegrityCheck };
  * @property {boolean} verified - every store was actually checked (both statuses 'checked')
  * @property {{status: string, checked: number, errors: Array}} events
  * @property {{status: string, checked: number, errors: Array}} accesses
+ * @property {{status: string, checked: number, errors: Array}} [managedEvents] - when the core mounts the managed store
  */

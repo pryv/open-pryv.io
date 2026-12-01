@@ -8,7 +8,8 @@
  */
 
 // Standalone CLI for data integrity verification.
-// Recomputes the integrity checksums of events and accesses (unkeyed hashes:
+// Recomputes the integrity checksums of events (those of the managed store
+// too, when this core mounts it) and accesses (unkeyed hashes:
 // they detect corruption, not a change made by someone who can write the
 // storage) and reports mismatches,
 // and checks this core's copy of the platform DB (structure + duplicate keys).
@@ -158,9 +159,10 @@ require('@pryv/boiler').init({
  */
 function userReportLine (report, userId) {
   const name = report.username || userId;
-  const detail = `events=${storeCheckDetail(report.events)} accesses=${storeCheckDetail(report.accesses)}`;
+  const detail = `events=${storeCheckDetail(report.events)} accesses=${storeCheckDetail(report.accesses)}` +
+    (report.managedEvents != null ? ` managed-events=${storeCheckDetail(report.managedEvents)}` : '');
   if (!report.ok) {
-    const errorCount = report.events.errors.length + report.accesses.errors.length;
+    const errorCount = report.events.errors.length + report.accesses.errors.length + (report.managedEvents?.errors.length ?? 0);
     return `[ERRORS] ${name} — ${detail} (${errorCount} errors)`;
   }
   if (!report.verified) return `[NOT VERIFIED] ${name} — ${detail}`;
@@ -178,14 +180,18 @@ function printReport (reports) {
   console.log('\n--- Integrity Check Report ---\n');
 
   let totalEvents = 0;
+  let totalManaged = 0;
   let totalAccesses = 0;
   let totalErrors = 0;
   let unverified = 0;
+  const withManaged = reports.some((r) => r.managedEvents != null);
 
   for (const r of reports) {
     totalEvents += r.events.checked;
+    totalManaged += r.managedEvents?.checked ?? 0;
     totalAccesses += r.accesses.checked;
-    const errors = r.events.errors.length + r.accesses.errors.length;
+    const managedErrors = r.managedEvents?.errors ?? [];
+    const errors = r.events.errors.length + r.accesses.errors.length + managedErrors.length;
     totalErrors += errors;
     if (!r.verified) unverified++;
 
@@ -193,6 +199,11 @@ function printReport (reports) {
       console.log(`User: ${r.username || r.userId} — FAILED`);
       for (const err of r.events.errors) {
         console.log(`  Event ${err.eventId}: ${err.error}`);
+        if (err.expected) console.log(`    expected: ${err.expected}`);
+        if (err.actual) console.log(`    actual:   ${err.actual}`);
+      }
+      for (const err of managedErrors) {
+        console.log(`  Managed event ${err.eventId}: ${err.error}`);
         if (err.expected) console.log(`    expected: ${err.expected}`);
         if (err.actual) console.log(`    actual:   ${err.actual}`);
       }
@@ -204,7 +215,7 @@ function printReport (reports) {
     }
   }
 
-  console.log(`\nSummary: ${reports.length} users, ${totalEvents} events, ${totalAccesses} accesses checked`);
+  console.log(`\nSummary: ${reports.length} users, ${totalEvents} events, ` + (withManaged ? `${totalManaged} managed events, ` : '') + `${totalAccesses} accesses checked`);
   if (totalErrors > 0) {
     console.log(`  ${totalErrors} integrity error(s) found`);
   }

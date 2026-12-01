@@ -459,7 +459,7 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       const { ALL_METHODS_MAP, WITHOUT_USER_METHODS, AUDITED_METHODS } = require('audit/src/ApiMethods.ts');
       const { ADMIN_ACT_METHODS } = require('audit/src/AuditFilter.ts');
       const { STEP_UP_PERMISSIONS, PLATFORM_ONLY_WRITES, isPermission } = require('business/src/admin/permissions.ts');
-      const ours = SYSTEM_ROUTES.filter((e) => e.path.startsWith('/system/admin/managed-storage/'));
+      const ours = SYSTEM_ROUTES.filter((e) => e.path.startsWith('/system/admin/managed-storage/accounts/'));
       assert.deepEqual(ours.map((e) => e.method + ' ' + e.path + ' ' + e.rule.permission + ' ' + e.methodId).sort(), [
         'DELETE /system/admin/managed-storage/accounts/:username/root managedStorage:write system.managedStorage.deleteRoot',
         'GET /system/admin/managed-storage/accounts/:username managedStorage:read system.managedStorage.getAccount',

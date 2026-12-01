@@ -29,6 +29,11 @@ import { defaultIsLoopWorker } from 'cmc/src/bootRetryLoop.ts';
 import { erasureLedgerConfig } from 'business/src/erasureLedger/config.ts';
 import { purgeExpiredErasureRecords } from 'business/src/erasureLedger/index.ts';
 import { scrubExpiredSharedSecrets } from './sharedSecretsExpiry.ts';
+import { managedRetentionConfig, purgeExpiredRetained } from 'business/src/managedStorage/retention.ts';
+import { managedStoreMounted } from './managedStorageAccounts.ts';
+import { managedStorage, isLiveAccount } from './managedStorageRetained.ts';
+import { recordAdminAct } from './adminAudit.ts';
+import type { AdminAuditContext } from './adminAudit.ts';
 
 /**
  * The auto-deletion sweep of this core, wired to storage, mail, the deletion
@@ -192,13 +197,53 @@ export async function purgeErasureLedger (config: ConfigLike, now: number = Date
   return removed;
 }
 
+export const RETENTION_EXPIRED_ACT = 'admin.managedStorage.retentionExpired';
+const NO_TRACING = Object.freeze({ startSpan () {}, finishSpan () {}, logForSpan () {} });
+
+/**
+ * Purge the retained managed data (data of erased accounts) older than
+ * `managedStorage.retentionDays` (null: kept until purged through the
+ * /system route), on this core, when it mounts the managed store. A record
+ * whose id is a live account of this core is skipped (logged). Each purge is
+ * recorded in the platform trail (`admin.managedStorage.retentionExpired`,
+ * subject `system`, the account by id). Run after each sweep pass, whatever
+ * the auto-deletion setting. Returns how many accounts' data went.
+ */
+export async function purgeExpiredManagedData (config: ConfigLike, now: number = timestamp.now()): Promise<number> {
+  const { retentionDays } = managedRetentionConfig(config);
+  if (retentionDays == null || !managedStoreMounted()) return 0;
+  const logger = getLogger('managed-storage');
+  const { purged, skippedLive } = await purgeExpiredRetained(managedStorage(), {
+    retentionDays,
+    now,
+    isLive: isLiveAccount,
+    onPurged: async (p) => {
+      const context: AdminAuditContext & Record<string, unknown> = {
+        methodId: RETENTION_EXPIRED_ACT,
+        access: { id: 'system' },
+        auditIntegrityPayload: { subject: { via: 'system' } },
+        source: { name: 'system' },
+        tracing: NO_TRACING
+      };
+      // Never throws (a record not written is logged): the pass goes on.
+      await recordAdminAct(context, RETENTION_EXPIRED_ACT, { target: { userId: p.userId }, result: { deletedAt: p.deletedAt, streams: p.streams, events: p.events } });
+    }
+  });
+  if (skippedLive.length > 0) {
+    logger.warn(`managed storage retention: ${skippedLive.length} retention record(s) older than ${retentionDays} days left alone: their id is a live account of this core (${skippedLive.join(', ')})`);
+  }
+  if (purged.length > 0) logger.info(`managed storage retention: the retained data of ${purged.length} erased account(s) older than ${retentionDays} days purged`);
+  return purged.length;
+}
+
 /**
  * Start the sweep: first pass after a boot delay, then one pass every
  * `sweepIntervalMs` after the previous one ended (passes never overlap).
  * With the feature off (`account.autoDeletion.enabled: false`) a pass only
  * completes the account erasures left unfinished (by `auth.delete` too).
- * Each pass is followed by the erasure ledger retention and the scrub of
- * expired shared secrets (both run whatever the feature setting).
+ * Each pass is followed by the erasure ledger retention, the retention of the
+ * managed data of erased accounts and the scrub of expired shared secrets
+ * (all run whatever the feature setting).
  */
 export async function startAccountAutoDeletionSweep (config: ConfigLike, options: { firstPassDelayMs?: number } = {}): Promise<{ stop: () => void; sweep: AutoDeletionSweep }> {
   const logger = getLogger('account-auto-deletion');
@@ -217,6 +262,9 @@ export async function startAccountAutoDeletionSweep (config: ConfigLike, options
         .catch((err: unknown) => logger.error('account auto-deletion sweep failed: ' + (err instanceof Error ? err.message : String(err))))
         .then(() => purgeErasureLedger(config))
         .catch((err: unknown) => logger.error('erasure ledger retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
+        // Retained managed data past managedStorage.retentionDays.
+        .then(() => runMaintenance(() => purgeExpiredManagedData(config)))
+        .catch((err: unknown) => logger.error('managed storage retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
         // Expired shared secrets nobody retrieved: their payload is dropped.
         .then(() => runMaintenance(() => scrubExpiredSharedSecrets()))
         .catch((err: unknown) => logger.error('expired shared secrets pass failed: ' + (err instanceof Error ? err.message : String(err))))

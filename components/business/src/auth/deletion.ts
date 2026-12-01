@@ -9,7 +9,9 @@ import type { ConfigLike as Config, Logger } from '@pryv/boiler';
 import type { DeletionObjection } from './deletionTeardown.ts';
 import type { AccountErasureRow } from 'storages/interfaces/baseStorage/ErasuresLocalDB.ts';
 import { erasureLedgerConfig } from '../erasureLedger/config.ts';
-import { writeErasureRecord, ledgerKey } from '../erasureLedger/index.ts';
+import { writeErasureRecord, ledgerKey, usernameHash } from '../erasureLedger/index.ts';
+import { settleManagedData, managedRetentionConfig } from '../managedStorage/retention.ts';
+import type { ManagedDataOutcome, ManagedRetentionStore } from '../managedStorage/retention.ts';
 import { recordAccountDeleted as writeAccountDeletedRecord } from './accountAudit.ts';
 import { scrubAccountNames } from '../admin/accountNames.ts';
 const require = createRequire(import.meta.url);
@@ -58,9 +60,16 @@ type MethodContext = {
   // Set once the record is no longer this erasure's: withdrawn by a restore,
   // or taken over by an erasure that found this one stopped.
   erasureLost?: boolean;
+  // Set by retainManagedData (this run), read by writeErasureLedger.
+  managedData?: ManagedDataOutcome;
 };
 type StepFn = (context: MethodContext, params: unknown, result: ResultBag, next: Next) => unknown;
-type StepName = 'runTeardownSteps' | 'recordAccountDeleted' | 'deleteUserFiles' | 'deleteHFData' | 'deleteAttachments' | 'deleteAuditDataStorage' | 'deleteUser' | 'deleteAuditDataStorageAgain' | 'deleteAuditData' | 'dropHFDataAgain' | 'writeErasureLedger';
+type StepName = 'runTeardownSteps' | 'recordAccountDeleted' | 'deleteUserFiles' | 'deleteHFData' | 'deleteAttachments' | 'deleteAuditDataStorage' | 'deleteUser' | 'deleteAuditDataStorageAgain' | 'deleteAuditData' | 'retainManagedData' | 'dropHFDataAgain' | 'writeErasureLedger';
+
+/** The managed store of this core, when mounted (`managedStorage.active` at boot). */
+function managedStore (): ManagedRetentionStore | null {
+  return (require('storages').managedStore as ManagedRetentionStore | null | undefined) ?? null;
+}
 
 // The series namespaces of `namespaces` whose name is not held by another
 // account (see MethodContext.foreignNames).
@@ -321,6 +330,7 @@ class Deletion {
       let serverVersion: string | null = null;
       try { serverVersion = String(await getAPIVersion()); } catch { serverVersion = null; }
       const now = Date.now();
+      const managedData = await this.#managedDataOutcome(context);
       const entry = await writeErasureRecord(platform, ledgerKey(this.config), {
         userId: context.user.id,
         username: context.user.username,
@@ -331,7 +341,8 @@ class Deletion {
         stepsCompleted: record?.doneSteps ?? [],
         auditMode: this.onUserDeleteMode() === 'keep' ? 'keep' : 'erase',
         attempts: record?.attempts ?? 1,
-        serverVersion
+        serverVersion,
+        ...(managedData != null ? { managedData } : {})
       });
       // One structured line per record: a log shipper keeps a second copy.
       this.logger.info('account erased', { userIdHash: entry.userIdHash, trigger, coreId: entry.coreId });
@@ -340,6 +351,67 @@ class Deletion {
       return next(errors.unexpectedError(err));
     }
     next();
+  }
+
+  // The account's managed data (the `_managed` store: streams and events the
+  // platform owner controls, kept apart from the account's own data), as
+  // `managedStorage.onUserDelete` says: kept under a retention record
+  // (`keep`, the default: read and purged through the /system routes of this
+  // core only) or purged (`erase`); an account without any leaves nothing.
+  // Runs once the account's accesses are gone (deleteUser): from then on no
+  // access of the account, its platform accesses included, writes there, so
+  // the outcome is final (a call already past its checks may still land:
+  // kept with the rest under `keep`). The record names the account by id and
+  // by the erasure ledger's keyed hash of its username, never by its name;
+  // its `deletedAt` is the erasure's start, the same for a resumed erasure.
+  // Nothing to do on a core that does not mount the managed store.
+  async retainManagedData (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
+    const store = managedStore();
+    if (store == null) return next();
+    try {
+      let hash: string | null = null;
+      let keyId: string | null = null;
+      try {
+        const key = ledgerKey(this.config);
+        hash = usernameHash(key, context.user.username);
+        keyId = key.keyId;
+      } catch (err: unknown) {
+        this.logger.warn(`managed data of account ${context.user.id}: no keyed hash of its username in the retention record (${errorText(err)})`);
+      }
+      let coreId: string | null = null;
+      try {
+        coreId = (await require('platform').getPlatform()).coreId ?? null;
+      } catch {
+        coreId = null;
+      }
+      const { onUserDelete } = managedRetentionConfig(this.config);
+      context.managedData = await settleManagedData(store, context.user, {
+        mode: onUserDelete,
+        deletedAt: (context.erasure?.startedAt ?? Date.now()) / 1000,
+        coreId,
+        usernameHash: hash,
+        usernameHashKeyId: keyId
+      });
+      if (context.managedData !== 'none') this.logger.info(`managed data of account ${context.user.id}: ${context.managedData}`);
+    } catch (err: unknown) {
+      this.logger.error(err, err);
+      return next(errors.unexpectedError(err));
+    }
+    next();
+  }
+
+  // The outcome for the ledger: this run's, else (a resumed erasure that
+  // settled it in an earlier attempt) `retained` when a retention record is
+  // there; unknown otherwise (left out). Null on a core without the store.
+  async #managedDataOutcome (context: MethodContext): Promise<ManagedDataOutcome | null> {
+    if (context.managedData != null) return context.managedData;
+    const store = managedStore();
+    if (store == null) return null;
+    try {
+      return (await store.getRetained(context.user.id)) != null ? 'retained' : null;
+    } catch {
+      return null;
+    }
   }
 
   // Engine-agnostic attachment erasure. The user-directory wipe in
@@ -466,6 +538,8 @@ class Deletion {
       'deleteUser',
       'deleteAuditDataStorageAgain',
       'deleteAuditData',
+      // Once no access of the account is left (deleteUser).
+      'retainManagedData',
       // Last: points written while the steps above ran, through a series
       // credential still cached by a high-frequency worker.
       'dropHFDataAgain',

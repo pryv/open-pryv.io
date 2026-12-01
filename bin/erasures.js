@@ -95,7 +95,8 @@ require('@pryv/boiler').init({
 
 function describe (entry) {
   return `${new Date(entry.deletedAt).toISOString()}  trigger ${entry.trigger}  core ${entry.coreId ?? 'unknown'}  ` +
-    `audit ${entry.auditMode}  id-hash ${entry.userIdHash.slice(0, 16)}...  key ${entry.keyId}` +
+    `audit ${entry.auditMode}  ` + (entry.managedData != null ? `managed ${entry.managedData}  ` : '') +
+    `id-hash ${entry.userIdHash.slice(0, 16)}...  key ${entry.keyId}` +
     (entry.restoredAt != null ? `  restored ${new Date(entry.restoredAt).toISOString()}` : '');
 }
 
