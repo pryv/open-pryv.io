@@ -33,6 +33,11 @@
   accepts and ignores them (no echo, nothing stored; a malformed value is still refused). Unset reads as
   `declared`; any other value counts as `off`, with a boot warning.
 
+### Portal: platform portal 0.3.0
+
+- The default portal entry serves the published platform portal 0.3.0
+  (https://pryv.github.io/app-web-platform-portal/0.3.0/).
+
 ### Mail and streams: subjects in plain text, bounded HTTP sends, no orphan streams
 
 - **Mail subjects** (`services.email.method: in-process`): a subject interpolating free text (an app name, a reason)
