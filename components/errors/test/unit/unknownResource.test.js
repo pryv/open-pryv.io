@@ -47,4 +47,17 @@ describe('[UNKR] unknown resource errors', function () {
     errorHandling.logError(err, { url: '/alice/streams', method: 'GET' }, logger);
     assert.match(lines[0].msg, /Unknown stream "diary"/);
   });
+
+  it('[UNKR5] the body summary of an administration request leaves out the account name; a user-facing request keeps it', function () {
+    const err = factory.invalidOperation('refused');
+    const body = { username: 'named-account-unkr5', appId: 'unkr5-app' };
+    const admin = capturingLogger();
+    errorHandling.logError(err, { url: '/system/create-user', method: 'POST', body }, admin.logger, { adminRequest: true });
+    const logged = JSON.stringify(admin.lines);
+    assert.ok(!logged.includes('named-account-unkr5'), logged);
+    assert.deepStrictEqual(admin.lines[0].meta.context.data, { keys: ['username', 'appId'], appId: 'unkr5-app' });
+    const user = capturingLogger();
+    errorHandling.logError(err, { url: '/users', method: 'POST', body }, user.logger);
+    assert.strictEqual(user.lines[0].meta.context.data.username, 'named-account-unkr5');
+  });
 });

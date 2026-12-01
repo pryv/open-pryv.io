@@ -18,10 +18,20 @@ const { isCapacityRefusal } = require('utils').concurrencyLimit;
 const { isPlatformNoAnswer } = require('storages/interfaces/platformStorage/noAnswer.ts');
 
 export default produceHandleErrorMiddleware;
-export { produceHandleErrorMiddleware };
+export { produceHandleErrorMiddleware, isAdministrationPath };
 (async () => {
   await commonMeta.loadSettings();
 })();
+
+/**
+ * The administration routes: `/system/*` and `/reg/admin/*` (`/admin/*`
+ * behind the register host).
+ */
+const ADMINISTRATION_PATH_RE = /^(?:\/system\/|(?:\/reg)?\/admin\/)/i;
+
+function isAdministrationPath (url: string | undefined): boolean {
+  return typeof url === 'string' && ADMINISTRATION_PATH_RE.test(url);
+}
 
 /**
  * Error route handling.
@@ -67,8 +77,10 @@ function produceHandleErrorMiddleware (logging: { getLogger: (name: string) => L
     // worker and leaves the client waiting. Answer a plain 500 instead.
     try {
       // An administration route's error can name the account it looked for: logged without it.
+      // By path too, so a request the gate refused (no subject) is logged the same way.
       const adminRequest = (req as { adminSubject?: unknown }).adminSubject != null ||
-        (req.context as { adminSubject?: unknown } | undefined)?.adminSubject != null;
+        (req.context as { adminSubject?: unknown } | undefined)?.adminSubject != null ||
+        isAdministrationPath(req.originalUrl) || isAdministrationPath(req.url);
       errorHandling.logError(error, req, logger, { adminRequest });
       // A streamed response can fail after its headers (and some body) are on the
       // wire. The status can no longer change, and writing one throws inside this

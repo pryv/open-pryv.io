@@ -67,6 +67,8 @@ interface NewCoreOpts {
     peer?: { peerKey: string; peerAuth: string } | null;
     /** `storages.engines.rqlite.auth` of the issuing core. */
     rqliteAuth?: { username: string; password: string; enforce: boolean } | null;
+    /** `accountErasure.ledger.hmacKey` of the issuing core. */
+    ledgerHmacKey?: string | null;
   };
   rqlite: { raftPort: number; httpPort: number };
   coreId: string;
@@ -128,6 +130,7 @@ const OVERRIDE_HEADER_SUFFIX =
  * @param [opts.secrets.piiHmacKey=null] - propagated to bundle.platformSecrets.platform.piiHmacKey when set
  * @param [opts.secrets.peer=null] - propagated to bundle.platformSecrets.cluster when set
  * @param [opts.secrets.rqliteAuth=null] - propagated to bundle.platformSecrets.rqlite.auth when set
+ * @param [opts.secrets.ledgerHmacKey=null] - propagated to bundle.platformSecrets.accountErasure.ledger.hmacKey when set
  * @param opts.rqlite
  * @param opts.rqlite.raftPort
  * @param opts.rqlite.httpPort
@@ -200,6 +203,7 @@ async function newCore (opts: NewCoreOpts) {
       platform?: { piiHmacKey: string };
       cluster?: { peerKey: string; peerAuth: string };
       rqlite?: { auth: { username: string; password: string; enforce: boolean } };
+      accountErasure?: { ledger: { hmacKey: string } };
     } = {
       auth: {
         adminAccessKey: secrets.adminAccessKey,
@@ -217,6 +221,9 @@ async function newCore (opts: NewCoreOpts) {
     }
     if (secrets.rqliteAuth != null) {
       platformSecrets.rqlite = { auth: { ...secrets.rqliteAuth } };
+    }
+    if (secrets.ledgerHmacKey != null) {
+      platformSecrets.accountErasure = { ledger: { hmacKey: secrets.ledgerHmacKey } };
     }
     const bundle = Bundle.assemble({
       cluster: {

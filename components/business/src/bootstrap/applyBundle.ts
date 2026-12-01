@@ -51,6 +51,7 @@ interface BundleShape {
     platform?: { piiHmacKey?: string };
     cluster?: { peerKey: string; peerAuth: string };
     rqlite?: { auth: { username: string; password: string; enforce: boolean } };
+    accountErasure?: { ledger?: { hmacKey?: string } };
   };
   [k: string]: unknown;
 }
@@ -340,6 +341,12 @@ function bootstrapConfig (bundle: BundleShape, tlsPaths: TlsPaths, asNonVoter: b
   // which core wrote the row.
   if (bundle.platformSecrets?.platform?.piiHmacKey) {
     override.platform = { piiHmacKey: bundle.platformSecrets.platform.piiHmacKey };
+  }
+
+  // Bundle v5: the erasure ledger key of the issuing core, so the joiner
+  // matches the same ledger rows and account-name hashes.
+  if (bundle.platformSecrets?.accountErasure?.ledger?.hmacKey) {
+    override.accountErasure = { ledger: { hmacKey: bundle.platformSecrets.accountErasure.ledger.hmacKey } };
   }
   return override;
 }

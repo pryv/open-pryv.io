@@ -103,7 +103,7 @@ function listTree (dir) {
 // install directory, generated secrets and the date masked.
 // UPDATE_INIT_SNAPSHOTS=1 rewrites them.
 const SNAPSHOT_DIR = path.resolve(__dirname, 'fixtures/init-wizard');
-const SECRET_KEYS = new Set(['adminAccessKey', 'filesReadTokenSecret', 'stateKey', 'piiHmacKey', 'atRestKey', 'peerKey', 'password']);
+const SECRET_KEYS = new Set(['adminAccessKey', 'filesReadTokenSecret', 'stateKey', 'piiHmacKey', 'atRestKey', 'peerKey', 'password', 'hmacKey']);
 
 function snapshotOf (configDir) {
   const mask = (v, key) => {
@@ -239,7 +239,7 @@ describe('[INWZ] bin/init.js generated files', function () {
     for (const secret of [password, peerKey]) assert.ok(!others.includes(secret), 'a secret of its own');
     assert.notStrictEqual(password, peerKey);
     // --non-interactive: named in the summary, never printed
-    assert.match(res.output, /Generated secrets \([^)]*storages\.engines\.rqlite\.auth\.password, cluster\.peerKey\) were written to/);
+    assert.match(res.output, /Generated secrets \([^)]*storages\.engines\.rqlite\.auth\.password, cluster\.peerKey, accountErasure\.ledger\.hmacKey\) were written to/);
     assert.ok(!res.output.includes(password) && !res.output.includes(peerKey), 'values not printed');
     // documented in the appendix (the defaults, commented out)
     const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
@@ -262,10 +262,31 @@ describe('[INWZ] bin/init.js generated files', function () {
       const c2 = readConfig(typedDir);
       assert.ok(c2.storages.engines.rqlite.auth.password.length >= 32);
       assert.ok(c2.cluster.peerKey.length >= 32);
-      assert.match(r2.output, /Generated secrets \(storages\.engines\.rqlite\.auth\.password, cluster\.peerKey\) were written to/);
+      assert.match(r2.output, /Generated secrets \(storages\.engines\.rqlite\.auth\.password, cluster\.peerKey, accountErasure\.ledger\.hmacKey\) were written to/);
+      assert.ok(c2.accountErasure.ledger.hmacKey.length >= 43, 'the erasure ledger key too');
     } finally {
       fs.rmSync(typedDir, { recursive: true, force: true });
     }
+  });
+
+  it('[INWZE] a new install gets an erasure ledger key of its own: valid, not printed, and check-config no longer warns that it is missing', () => {
+    const res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    const config = readConfig(configDir);
+    const key = config.accountErasure.ledger.hmacKey;
+    const { explicitKeyBytes } = createRequire(import.meta.url)('business/src/erasureLedger/config.ts');
+    assert.ok(explicitKeyBytes(key) != null, 'base64 of 32 bytes: ' + String(key).length);
+    const others = [config.auth.adminAccessKey, config.auth.filesReadTokenSecret, config.platform.piiHmacKey, config.cluster.peerKey];
+    assert.ok(!others.includes(key), 'a key of its own');
+    assert.ok(!res.output.includes(key), 'not printed');
+    const check = checkConfig(configDir);
+    assert.strictEqual(check.status, 0, check.output);
+    assert.doesNotMatch(check.output, /hmacKey is not set/);
+    // Without it (a config written before), the warning stays.
+    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8').replace(/^( {4}hmacKey: ).*$/m, "$1''");
+    fs.writeFileSync(path.join(configDir, 'pryv-config.yml'), text, { mode: 0o600 });
+    assert.equal(readConfig(configDir).accountErasure.ledger.hmacKey, '');
+    assert.match(checkConfig(configDir).output, /hmacKey is not set/);
   });
 
   it('[INWZD] the appendix lists every services.email mail switch of default-config.yml, with its default, and no other', () => {

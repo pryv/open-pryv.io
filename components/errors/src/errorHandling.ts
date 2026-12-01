@@ -23,9 +23,9 @@ type PublicErrorData = { id: string, message: string, data?: unknown };
 /**
  * `adminRequest`: the call came through an administration route. Its error
  * can name the account or the record looked for (`Unknown user "<name>"`,
- * a subdomain): the log keeps the message without its quoted values and the
- * error data's keys only, in line with the platform trail. The client
- * answer is unchanged.
+ * a subdomain): the log keeps the message without its quoted values, the
+ * error data's keys only and the request body's summary without its
+ * `username`, in line with the platform trail. The client answer is unchanged.
  */
 type LogErrorOptions = { adminRequest?: boolean };
 interface ErrorHandling {
@@ -41,13 +41,16 @@ export type { ErrorHandling };
 // invitation tokens...), so an error log keeps the body's keys and only the
 // values of the fields below, which never hold one.
 const LOGGABLE_BODY_FIELDS = ['appId', 'username', 'method', 'type', 'id', 'streamIds', 'streamId', 'name', 'languageCode'];
+// On an administration request the account a body names is not logged either
+// (the administration records name an account by its keyed hash only).
+const LOGGABLE_ADMIN_BODY_FIELDS = LOGGABLE_BODY_FIELDS.filter((f) => f !== 'username');
 
-function summarizeBody (body: unknown): unknown {
+function summarizeBody (body: unknown, adminRequest: boolean): unknown {
   if (body == null || typeof body !== 'object') return body == null ? body : typeof body;
-  if (Array.isArray(body)) return body.map((item) => summarizeBody(item));
+  if (Array.isArray(body)) return body.map((item) => summarizeBody(item, adminRequest));
   const record = body as Record<string, unknown>;
   const summary: Record<string, unknown> = { keys: Object.keys(record) };
-  for (const field of LOGGABLE_BODY_FIELDS) {
+  for (const field of adminRequest ? LOGGABLE_ADMIN_BODY_FIELDS : LOGGABLE_BODY_FIELDS) {
     const value = record[field];
     if (typeof value === 'string' || typeof value === 'number' || (Array.isArray(value) && value.every((v) => typeof v === 'string'))) {
       summary[field] = value;
@@ -105,7 +108,7 @@ errorHandling.logError = function (error: Error, req: ReqLike, logger: LoggerLik
     metadata.context = {
       location: redactUrl(req.url),
       method: req.method,
-      data: summarizeBody(req.body)
+      data: summarizeBody(req.body, adminRequest)
     };
   }
   if (error instanceof APIError) {

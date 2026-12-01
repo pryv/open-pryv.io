@@ -168,7 +168,12 @@ describe('[PLCS] platform configuration schema', function () {
     assert.match(def.localCheck(reader(null), 'delegated'), /stays curated/);
     assert.equal(def.localCheck(reader('/opt/ext/oauth.js'), 'delegated'), null);
     assert.equal(def.localCheck(reader(''), 'curated'), null);
-    for (const [key, d] of Object.entries(SCHEMA)) if (key !== 'oauth.clientRegistration.mode') assert.equal(d.localCheck, undefined, key);
+    const checked = (key) => key === 'oauth.clientRegistration.mode' || /^oauth\.clientRegistration\.levels\.[A-Za-z]+\.scopeTemplate$/.test(key);
+    for (const [key, d] of Object.entries(SCHEMA)) if (!checked(key)) assert.equal(d.localCheck, undefined, key);
+    // The scope templates: checked by the installed OAuth grammar; with none installed (here), never refused.
+    for (const [key, d] of Object.entries(SCHEMA)) {
+      if (key.endsWith('.scopeTemplate')) assert.equal(d.localCheck(reader(''), 'any:token'), null, key);
+    }
   });
 
   it('[PLCS12] the portal keys: what the schema accepts the administration configuration accepts', () => {

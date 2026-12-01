@@ -183,6 +183,52 @@ describe('[BRSC] bin/breach-scope.js CLI', function () {
     assert.match(md.stdout, /system\.getUserInfo/);
   });
 
+  it('[BRSC9] administrators\' ids are withheld unless asked, a delegate match is told apart, records hashed under another key are counted', async function () {
+    const storage = require('storages').auditStorage;
+    if (storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    const C = require('audit/src/Constants.ts').default;
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const userId = await (await getUsersRepository()).getUserIdForUsername(username);
+    assert.ok(userId != null);
+    const trail = await storage.forUser(C.PLATFORM_TRAIL_USER_ID);
+    const now = Date.now() / 1000;
+    const record = (methodId, subject, target) => ({
+      id: cuid(),
+      createdBy: 'system',
+      modifiedBy: 'system',
+      streamIds: [C.ACCESS_STREAM_ID_PREFIX + 'admin-test', C.ACTION_STREAM_ID_PREFIX + methodId],
+      time: now,
+      endTime: now,
+      created: now,
+      modified: now,
+      trashed: false,
+      type: C.EVENT_TYPE_VALID,
+      content: { action: methodId, source: { name: 'admin-test' }, record: { subject, target } }
+    });
+    await trail.createEvent(record('system.brscOnAccount', { via: 'session', userId: 'brscadmin1', role: 'support', scope: 'platform' }, { userId }));
+    await trail.createEvent(record('system.brscAsDelegate', { via: 'admin-key' }, { userId: 'brsc-other-account', delegateUserId: userId }));
+    await trail.createEvent(record('system.brscOtherKey', { via: 'admin-key' }, { usernameHash: 'f'.repeat(64), hashKeyId: 'brsc-older-key' }));
+    const until = new Date(Date.now() + 60000).toISOString();
+    const res = runCli(['--access', appAccessId, '--since', sinceIso, '--until', until, '--json']);
+    assert.strictEqual(res.status, 0, res.stderr);
+    const section = JSON.parse(res.stdout).platformTrail;
+    const byMethod = (s, m) => s.records.find((r) => r.methodId === m);
+    assert.strictEqual(section.administratorIds, 'withheld');
+    assert.deepStrictEqual(byMethod(section, 'system.brscOnAccount').subject, { via: 'session', userId: null, role: 'support', scope: 'platform' });
+    assert.strictEqual(byMethod(section, 'system.brscOnAccount').as, 'account');
+    assert.strictEqual(byMethod(section, 'system.brscAsDelegate').as, 'delegate');
+    assert.strictEqual(byMethod(section, 'system.brscOtherKey'), undefined, 'not matched by the current key');
+    assert.ok(section.otherKeyRecords >= 1, JSON.stringify(section));
+    assert.ok(!res.stdout.includes('brscadmin1'), 'no administrator id in the report');
+    const shown = JSON.parse(runCli(['--access', appAccessId, '--since', sinceIso, '--until', until, '--json', '--with-admin-ids']).stdout).platformTrail;
+    assert.strictEqual(shown.administratorIds, 'shown');
+    assert.strictEqual(byMethod(shown, 'system.brscOnAccount').subject.userId, 'brscadmin1');
+    const md = runCli(['--access', appAccessId, '--since', sinceIso, '--until', until]).stdout;
+    assert.match(md, /\| delegate \|/);
+    assert.match(md, /--with-admin-ids/);
+    assert.match(md, /name hash made with another key/);
+  });
+
   it('[BRSC3] exits 3 when the accessId is not in the index', function () {
     const res = runCli(['--access', 'cnot-indexed-' + cuid(), '--since', sinceIso, '--json']);
     assert.strictEqual(res.status, 3, res.stderr);
