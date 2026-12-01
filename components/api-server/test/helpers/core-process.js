@@ -48,6 +48,8 @@
  *   ADAPTER_ROUTES_JSON: optional `adapterRoutes` block (JSON). When set, the
  *                     core serves the routes in front of everything else, with
  *                     the api-server's boot check and per-user address reading.
+ *   AUDIT_ACTIVE:   optional '1': audit on (off by default), so the core keeps
+ *                     its platform trail.
  *
  * Sends IPC 'ready' message when server is listening.
  */
@@ -207,7 +209,11 @@ const http = require('node:http');
   if (process.env.OAUTH_ISSUER) config.set('oauth:issuer', process.env.OAUTH_ISSUER);
   if (process.env.OAUTH_PER_USER_ISSUER === '1') config.set('oauth:perUserIssuer', true);
   if (process.env.OAUTH_AUDIENCE_BOUND_SESSIONS === 'false') config.set('oauth:audienceBoundSessions', false);
-  config.set('audit:active', false);
+  // Audit off unless asked: AUDIT_ACTIVE '1' keeps this core's records (its
+  // platform trail among them, read with GET /system/admin/audit).
+  config.set('audit:active', process.env.AUDIT_ACTIVE === '1');
+  // The stored records only: no syslog from a child core.
+  config.set('audit:syslog:active', false);
   config.set('webhooks:inProcess', false);
   config.set('http:ssl:backloop.dev', false);
   config.set('http:ssl:keyFile', null);
@@ -239,6 +245,7 @@ const http = require('node:http');
   await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
   await require('api-server/src/methods/systemAdmin.ts').default(app.systemAPI);
   await require('api-server/src/methods/systemAdminOauth.ts').default(app.systemAPI);
+  await require('api-server/src/methods/systemAdminAudit.ts').default(app.systemAPI);
   await require('api-server/src/methods/oauthApps.ts').default(app.api);
   await require('api-server/src/methods/utility.ts').default(app.api);
   await require('api-server/src/methods/auth/login.ts').default(app.api);
