@@ -553,7 +553,7 @@
               "type": "string"
             },
             "trigger": {
-              "description": "Deletion: what decided it (`date` or `inactivity`)",
+              "description": "Deletion: what decided it (`date`, `inactivity` or `transfer-fallback`)",
               "type": "string"
             },
             "source": {
@@ -589,6 +589,14 @@
               "description": "Reset: whether the holder's own setting was removed",
               "type": "boolean"
             },
+            "transferCancelled": {
+              "description": "Reset: whether a pending transfer of the account was cancelled",
+              "type": "boolean"
+            },
+            "completedTransfer": {
+              "description": "Reset refused because the account had been transferred: the transfer was completed",
+              "type": "boolean"
+            },
             "was": {
               "description": "Reset: the schedule before",
               "type": "object",
@@ -602,7 +610,7 @@
                   "type": "string"
                 },
                 "action": {
-                  "description": "What happens at the deadline: `delete`",
+                  "description": "What happens at the deadline, for example `delete` or `transfer`",
                   "type": "string"
                 },
                 "deleteAt": {
@@ -622,6 +630,13 @@
                 "remindersSent": {
                   "description": "The number of reminders sent",
                   "type": "number"
+                },
+                "transferStatus": {
+                  "description": "The status of the transfer, when there was one",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               }
             },
@@ -638,7 +653,7 @@
                   "type": "string"
                 },
                 "action": {
-                  "description": "What happens at the deadline: `delete`",
+                  "description": "What happens at the deadline, for example `delete` or `transfer`",
                   "type": "string"
                 },
                 "deleteAt": {
@@ -780,7 +795,7 @@
               "type": "string"
             },
             "trigger": {
-              "description": "Deletion: what decided it, the word the erasure ledger keeps (`holder`, `admin`, `date`, `inactivity`, `ledger-replay`, `unfinished-registration`, `system` or `unknown`)",
+              "description": "Deletion: what decided it, the word the erasure ledger keeps (`holder`, `admin`, `date`, `inactivity`, `transfer-fallback`, `ledger-replay`, `unfinished-registration`, `system` or `unknown`)",
               "type": "string"
             },
             "backupDate": {
