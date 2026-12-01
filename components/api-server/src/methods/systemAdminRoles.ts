@@ -15,6 +15,7 @@ import type { ScopeState } from 'business/src/admin/scopes.ts';
 import { factory as errors } from 'errors';
 import { ready } from '@pryv/boiler';
 import { getUsersRepository } from 'business/src/users/index.ts';
+import { hasDelegationRelationship, delegatedAccountGrantRefused } from './helpers/adminDelegation.ts';
 import { platform } from 'platform';
 import * as storages from 'storages';
 
@@ -29,8 +30,9 @@ import * as storages from 'storages';
  *
  * Only a platform owner manages roles: `roles:grant` is given by grants at
  * scope `platform` only (the /system gate checks it). A grant names an
- * account of this core (an unknown id answers 404, nothing written) and is
- * recorded in the acting administrator's own trail and in the grantee's.
+ * account of this core (an unknown id answers 404, nothing written) that has
+ * no delegate (400 `account-has-delegate` otherwise), and is recorded in the
+ * acting administrator's own trail and in the grantee's.
  */
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -114,10 +116,13 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // A grant is for an existing account, read on this core: an account id is
       // known on its home core only (no platform index holds it), so an account
       // of another core is granted on that core, as its by-username read is.
-      const username = await localUsernameOf(userId);
+      // A failed read of the users index surfaces (5xx), never as "no such account".
+      const username = (await usersRepository.getUsernameForUserId(userId)) ?? null;
       if (username == null) {
         return errors.unknownResource('account', userId);
       }
+      // No administration while delegated (helpers/adminDelegation.ts).
+      if (await hasDelegationRelationship(userId)) return delegatedAccountGrantRefused();
       const subject = context.adminSubject;
       let row: RoleRow;
       try {

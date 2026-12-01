@@ -269,7 +269,10 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
      * access (no marker, another kind, not personal) is refused with nothing
      * written. Returns the row as stored after the call, with its
      * `apiEndpoint`, and `rotated` saying whether this call wrote it. The old
-     * token is dropped from the access cache of every worker.
+     * token is dropped from the access cache of every worker. `modifiedBy` is
+     * left as it is and no access-write record is made: the token issue that
+     * calls this is itself audited on the account, and a token is never part
+     * of a record.
      */
     async rotateDelegateToken (userId: string, params: { id: string; previousToken: string; token: string }): Promise<{ rotated: boolean; access: AccessRow }> {
       if (storageAccesses.updateOne == null || storageAccesses.findOne == null) {

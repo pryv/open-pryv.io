@@ -102,7 +102,7 @@ function makeFakeMall () {
         // As the adapter: the generic update never writes a token, an id or an integrity.
         const { token: _t, id: _i, integrity: _g, ...allowed } = params.update || {};
         const merged = { ...list[idx], ...allowed };
-        merged.apiEndpoint = endpoint(userId, merged.token);
+        if (merged.token != null) merged.apiEndpoint = endpoint(userId, merged.token);
         list[idx] = merged;
         return merged;
       },
@@ -134,17 +134,28 @@ function makeFakeMall () {
 // ---- session mint fake (getMatching-else-generate) --------------------------
 
 function makeSessionMint () {
-  const sessions = new Map(); // "username|appId" -> sessionId
+  const sessions = new Map(); // "username|appId" -> sessionId (the one getMatching answers)
+  const live = new Set();
+  const destroyed = [];
   let sid = 0;
   const fn = async function mintSession (username, appId) {
     const key = username + '|' + appId;
-    if (sessions.has(key)) return sessions.get(key);
+    if (sessions.has(key) && !fn._forceNew) return sessions.get(key);
+    fn._forceNew = false;
     const id = 'sess-' + (++sid);
     sessions.set(key, id);
+    live.add(id);
     return id;
   };
   fn._sessions = sessions;
-  fn._expire = (username, appId) => sessions.delete(username + '|' + appId);
+  fn._destroyed = destroyed;
+  fn._expire = (username, appId) => { live.delete(sessions.get(username + '|' + appId)); sessions.delete(username + '|' + appId); };
+  fn.alive = async (id) => live.has(id);
+  fn.destroy = async (id) => {
+    live.delete(id);
+    destroyed.push(id);
+    for (const [k, v] of sessions) if (v === id) sessions.delete(k);
+  };
   return fn;
 }
 
@@ -174,7 +185,7 @@ async function seedActiveMirror (mall, opts = {}) {
 }
 
 function issueDeps (mall, mintSession) {
-  return { mall, now: nowSeconds, mintSession };
+  return { mall, now: nowSeconds, mintSession, sessionAlive: mintSession.alive, destroySession: mintSession.destroy };
 }
 
 // -------------------------------------------------------------------- tests
@@ -284,6 +295,37 @@ describe('delegation PAT mint (issueToken)', function () {
       assert.equal(res.token, 'sess-concurrent');
       assert.equal(userInfo(res.apiEndpoint), 'sess-concurrent');
       assert.equal(pats(mall)[0].token, 'sess-concurrent');
+      assert.deepEqual(mintSession._destroyed, ['sess-2'], 'the losing issue\'s own session is ended');
+    });
+
+    it('[DPRT4] the stored token\'s session is alive while the mint answers another one: the live token is kept, the other session ended', async function () {
+      const mall = makeFakeMall();
+      const mintSession = makeSessionMint();
+      await seedActiveAnchor(mall);
+      const first = await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      mintSession._forceNew = true; // a second live session of the same account and appId (two issues raced earlier)
+      const second = await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      assert.equal(second.token, first.token, 'the live token another client holds is kept');
+      assert.equal(userInfo(second.apiEndpoint), first.token);
+      assert.equal(pats(mall)[0].token, first.token);
+      assert.deepEqual(mintSession._destroyed, ['sess-2']);
+      assert.equal(await mintSession.alive(first.token), true);
+      // The next issue resolves the live session again: no flip.
+      const third = await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      assert.equal(third.token, first.token);
+    });
+
+    it('[DPRT5] a personal access of the delegate token\'s name that is not a delegate token is neither rotated nor marked: 409', async function () {
+      const mall = makeFakeMall();
+      const mintSession = makeSessionMint();
+      await seedActiveAnchor(mall);
+      await mall.accesses.create(USER_B, { type: 'personal', name: APP_ID, token: 'own-login', clientData: {} });
+      await assert.rejects(
+        patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' }),
+        (e) => e.id === 'delegation-creation-failed' && e.httpStatus === 409);
+      const row = mall._accesses.get(USER_B).find((a) => a.name === APP_ID);
+      assert.equal(row.token, 'own-login');
+      assert.deepEqual(row.clientData, {});
     });
 
     it('[DPRT3] a first issue racing another one (duplicate on create) answers the stored token, not its own', async function () {
@@ -300,6 +342,7 @@ describe('delegation PAT mint (issueToken)', function () {
       assert.equal(res.token, 'sess-other');
       assert.equal(userInfo(res.apiEndpoint), 'sess-other');
       assert.equal(pats(mall).length, 1);
+      assert.deepEqual(mintSession._destroyed, ['sess-1'], 'this issue\'s own session is ended');
     });
   });
 
