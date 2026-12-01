@@ -1056,10 +1056,37 @@ function collectWarnings (config) {
  * 'off' (fail closed), which an operator who set it would not guess.
  */
 function requesterDisplayWarnings (config) {
+  const warnings = [];
   const mode = config.get('access:requesterDisplay');
-  if (mode === undefined || mode === 'declared' || mode === 'off') return [];
-  return ["'access.requesterDisplay' must be 'declared' or 'off': as it is, it counts as 'off' " +
-    '(the auth page shows no name, logo or purpose declared by an app).'];
+  // Unset reads as the documented default, 'declared' (as in the route).
+  if (mode !== undefined && mode !== 'declared' && mode !== 'off') {
+    warnings.push("'access.requesterDisplay' must be 'declared' or 'off': as it is, it counts as 'off' " +
+      '(the auth page shows no name, logo or purpose declared by an app).');
+  }
+  // A declared logo is served only when its URL host equals an entry: an
+  // entry the URL parser would write otherwise never matches, silently.
+  const logoHosts = config.get('access:logoHosts');
+  if (logoHosts !== undefined && !Array.isArray(logoHosts)) {
+    warnings.push("'access.logoHosts' must be a list of host names (e.g. logos.example.com): as it is, no declared logo is served.");
+  } else if (Array.isArray(logoHosts)) {
+    const malformed = logoHosts.filter((h) => !isUrlHost(h));
+    if (malformed.length > 0) {
+      warnings.push(`'access.logoHosts' entries ${malformed.map((h) => JSON.stringify(h)).join(', ')} never match a logo URL: ` +
+        'write the host alone, without scheme, path, trailing dot or the default port 443 ' +
+        '(another port as host:port; an international name in its xn-- form).');
+    }
+  }
+  return warnings;
+}
+
+/** Whether `entry` is written exactly as a URL parser writes an https URL's host. */
+function isUrlHost (entry) {
+  if (typeof entry !== 'string' || entry === '' || entry.endsWith('.')) return false;
+  try {
+    return new URL('https://' + entry).host === entry.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 /**

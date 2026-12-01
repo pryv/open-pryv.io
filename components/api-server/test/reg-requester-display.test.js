@@ -52,7 +52,13 @@ describe('[RQDS] access requests: requesterDisplay', () => {
     assert.strictEqual(polled.body.status, 'NEED_SIGNIN');
     assert.deepStrictEqual(polled.body.requesterDisplay, requesterDisplay);
     // The identity travels in the stored state, never in the auth URL.
-    assert.ok(!res.body.authUrl?.includes('Cycle'), 'not in authUrl');
+    await withInjectedConfig({ access: { defaultAuthUrl: 'https://auth.example.com/access' } }, async () => {
+      const withUrl = await create({ requesterDisplay });
+      assert.strictEqual(withUrl.status, 201);
+      const authUrl = new URL(withUrl.body.authUrl);
+      assert.ok(!authUrl.searchParams.has('requesterDisplay'), withUrl.body.authUrl);
+      assert.ok(!withUrl.body.authUrl.includes('Cycle') && !withUrl.body.authUrl.includes('predict'), withUrl.body.authUrl);
+    });
   });
 
   it('[RQDB] a request without it has no requesterDisplay key in the creation answer nor in the poll', async () => {
@@ -75,11 +81,27 @@ describe('[RQDS] access requests: requesterDisplay', () => {
     assert.strictEqual(bad.status, 400);
     assert.strictEqual(bad.body.error.id, 'invalid-parameters');
     assert.match(bad.body.error.message, /requesterDisplay\.name/);
+    assert.ok(!bad.body.error.message.includes('english'), 'the language code is not echoed');
+
+    // The length ceiling applies to the stored form: surrounding spaces and
+    // a decomposed input whose NFC form fits are accepted.
+    const spaced = await create({ requesterDisplay: { name: '  ' + 'N'.repeat(64) + ' ' } });
+    assert.strictEqual(spaced.status, 201);
+    assert.strictEqual(spaced.body.requesterDisplay.name, 'N'.repeat(64));
+    const decomposed = await create({ requesterDisplay: { name: 'e\u0301'.repeat(64) } });
+    assert.strictEqual(decomposed.status, 201);
+    assert.strictEqual(decomposed.body.requesterDisplay.name, '\u00e9'.repeat(64));
+    // Emoji count for two UTF-16 code units.
+    assert.strictEqual((await create({ requesterDisplay: { name: 'A' + '\u{1f600}'.repeat(32) } })).status, 400);
+    assert.strictEqual((await create({ requesterDisplay: { name: 'A' + '\u{1f600}'.repeat(31) } })).status, 201);
   });
 
   it('[RQDD] malformed values are refused with 400, naming the key and never echoing the value', async () => {
     const cases = [
       [42, /^requesterDisplay must be an object/],
+      [false, /^requesterDisplay must be an object/],
+      [0, /^requesterDisplay must be an object/],
+      ['', /^requesterDisplay must be an object/],
       [['Cycle'], /^requesterDisplay must be an object/],
       ['Cycle Intelligence', /^requesterDisplay must be an object/],
       [{ purpose: 'Reads your data' }, /^requesterDisplay\.name is required/],
@@ -96,8 +118,20 @@ describe('[RQDS] access requests: requesterDisplay', () => {
       // Invisible characters: format, private-use, unassigned, surrogate,
       // separators and the blank letters that render as nothing.
       ...['\u00ad', '\u061c', '\u2061', '\u2064', '\u180e', '\u{e0041}', '\u2028', '\u2029', '\u034f', '\u115f',
-        '\u1160', '\u17b4', '\u17b5', '\u180b', '\u180f', '\u2800', '\u3164', '\uffa0', '\ue000', '\u0378', '\ud800', '\ufeff']
+        '\u1160', '\u17b4', '\u17b5', '\u180b', '\u180f', '\u2800', '\u3164', '\uffa0', '\ue000', '\u0378', '\ud800', '\ufeff',
+        '\ufe00', '\ufe0e', '\ufe0f', '\u{e0100}', '\u{e01ef}', '\u{16fe4}', '\u{1d159}', '\u200c', '\u200d']
         .map((c) => [{ name: 'Cy' + c + 'cle' }, /^requesterDisplay\.name must be/]),
+      // The emoji presentation selector at the start of a text (also once
+      // trimmed) or after a letter or digit, and U+FE0E after a symbol.
+      [{ name: '\ufe0fCycle' }, /^requesterDisplay\.name must be/],
+      [{ name: ' \ufe0fCycle' }, /^requesterDisplay\.name must be/],
+      [{ name: 'Cycle 7\ufe0f' }, /^requesterDisplay\.name must be/],
+      [{ name: 'Cycle \u2600\ufe0e' }, /^requesterDisplay\.name must be/],
+      // A name needs a letter or digit: a mark or a symbol alone is refused.
+      [{ name: '\u0301' }, /^requesterDisplay\.name must be/],
+      [{ name: '\u2600\u2600' }, /^requesterDisplay\.name must be/],
+      [{ name: '-- . --' }, /^requesterDisplay\.name must be/],
+      [{ name: { en: 'Cycle', fr: '\u2600' } }, /^requesterDisplay\.name must be/],
       [{ name: '\u3164\u3164' }, /^requesterDisplay\.name must be/],
       [{ name: ' \u2800 ' }, /^requesterDisplay\.name must be/],
       [{ name: { en: 'Cycle', fr: 'Cy\u00adcle' } }, /^requesterDisplay\.name must be/],
@@ -125,6 +159,11 @@ describe('[RQDS] access requests: requesterDisplay', () => {
     const ok = await create({ requesterDisplay: visible });
     assert.strictEqual(ok.status, 201);
     assert.deepStrictEqual(ok.body.requesterDisplay, visible);
+    // The emoji presentation selector after a symbol or an emoji is kept.
+    const emoji = { name: 'Cycle \u2600\ufe0f \u{1f600}\ufe0f', purpose: '\u2764\ufe0f your data' };
+    const withEmoji = await create({ requesterDisplay: emoji });
+    assert.strictEqual(withEmoji.status, 201);
+    assert.deepStrictEqual(withEmoji.body.requesterDisplay, emoji);
   });
 
   it('[RQDE] a logo that is not https, or carries user information or a fragment, is refused', async () => {
@@ -132,6 +171,7 @@ describe('[RQDS] access requests: requesterDisplay', () => {
       for (const logoUri of [
         'http://logos.example.com/a.png',
         'https://user:pass@logos.example.com/a.png',
+        'https://logos.example.com@evil.example/a.png',
         'https://logos.example.com/a.png#frag',
         'not a url',
         42,
@@ -170,6 +210,41 @@ describe('[RQDS] access requests: requesterDisplay', () => {
       const r = await create({ requesterDisplay: { name: 'Cycle', logoUri: 'https://cdn.example.org/b.png' } });
       assert.strictEqual(r.status, 201);
       assert.strictEqual(r.body.requesterDisplay.logoUri, undefined);
+    });
+  });
+
+  it('[RQDN] the logo is stored and served in its canonical URL form, the one its host was checked on', async () => {
+    await withInjectedConfig({ access: { logoHosts: ['logos.example.com', 'xn--bcher-kva.example'] } }, async () => {
+      const served = [
+        // A backslash is a path separator to the URL parser: the host checked is logos.example.com.
+        ['https://logos.example.com\u005c@evil.example/a.png', 'https://logos.example.com/@evil.example/a.png'],
+        ['  https://logos.example.com/a.png  ', 'https://logos.example.com/a.png'],
+        ['https://logos.example.com/a\u000a.png', 'https://logos.example.com/a.png'],
+        ['ht\u0009tps://logos.example.com/a.png', 'https://logos.example.com/a.png'],
+        ['https://logos.example.com/\u202ea.png', 'https://logos.example.com/%E2%80%AEa.png'],
+        ['https://logos.example.com/a.png\u200b', 'https://logos.example.com/a.png%E2%80%8B'],
+        ['https://logos.example.com/"><script>', 'https://logos.example.com/%22%3E%3Cscript%3E'],
+        ['https:logos.example.com/a.png', 'https://logos.example.com/a.png'],
+        ['https:///logos.example.com/a.png', 'https://logos.example.com/a.png'],
+        ['https://@logos.example.com/a.png', 'https://logos.example.com/a.png'],
+        ['https://logos.example.com:443/a.png', 'https://logos.example.com/a.png'],
+        ['https://LOGOS.Example.COM/a.png', 'https://logos.example.com/a.png'],
+        ['https://b\u00fccher.example/a.png', 'https://xn--bcher-kva.example/a.png']
+      ];
+      for (const [logoUri, canonical] of served) {
+        const res = await create({ requesterDisplay: { name: 'Cycle', logoUri } });
+        assert.strictEqual(res.status, 201, JSON.stringify(logoUri));
+        assert.strictEqual(res.body.requesterDisplay.logoUri, canonical, JSON.stringify(logoUri));
+        assert.strictEqual((await poll(res.body.key)).body.requesterDisplay.logoUri, canonical, JSON.stringify(logoUri));
+      }
+      // A trailing dot is another host: dropped.
+      const dot = await create({ requesterDisplay: { name: 'Cycle', logoUri: 'https://logos.example.com./a.png' } });
+      assert.strictEqual(dot.status, 201);
+      assert.strictEqual(dot.body.requesterDisplay.logoUri, undefined);
+      // Percent-encoding can push the canonical form past the ceiling: refused.
+      const grown = await create({ requesterDisplay: { name: 'Cycle', logoUri: 'https://logos.example.com/' + '"'.repeat(700) } });
+      assert.strictEqual(grown.status, 400);
+      assert.match(grown.body.error.message, /^requesterDisplay\.logoUri must be an https URL/);
     });
   });
 
@@ -223,6 +298,15 @@ describe('[RQDS] access requests: requesterDisplay', () => {
     const rPoll = await poll(r.body.key);
     assert.strictEqual(rPoll.body.status, 'REFUSED');
     assert.ok(!('requesterDisplay' in rPoll.body));
+
+    const e = await create({ requesterDisplay });
+    const errored = await coreRequest.post('/reg/access/' + e.body.key)
+      .send({ status: 'ERROR', reasonId: 'rqdj', message: 'failed' });
+    assert.strictEqual(errored.body.status, 'ERROR', JSON.stringify(errored.body));
+    assert.ok(!('requesterDisplay' in errored.body));
+    const ePoll = await poll(e.body.key);
+    assert.strictEqual(ePoll.body.status, 'ERROR');
+    assert.ok(!('requesterDisplay' in ePoll.body));
   });
 
   it('[RQDK] null is "not sent"; unknown keys inside the object are ignored and not stored', async () => {
@@ -260,12 +344,31 @@ describe('[RQDW] access.requesterDisplay boot warning', () => {
   }
   const warnings = (access) => collectWarnings(config(access)).filter((w) => w.includes("'access.requesterDisplay'"));
 
-  it('[RQDM] an unknown mode warns that it counts as off; declared, off and unset do not', () => {
+  it('[RQDM] an unknown mode warns that it counts as off; declared, off and unset (read as declared) do not', () => {
     for (const mode of [undefined, 'declared', 'off']) assert.deepStrictEqual(warnings({ requesterDisplay: mode }), [], String(mode));
     for (const mode of ['on', 'Declared', true, null]) {
       const w = warnings({ requesterDisplay: mode });
       assert.strictEqual(w.length, 1, String(mode));
       assert.match(w[0], /counts as 'off'/);
     }
+    const { requesterDisplayModeOf } = require('../src/routes/reg/requesterDisplay.ts');
+    assert.strictEqual(requesterDisplayModeOf(undefined), 'declared', 'the route agrees: unset is declared');
+    assert.strictEqual(requesterDisplayModeOf(null), 'off');
+  });
+
+  it('[RQDO] access.logoHosts: a value that is not a list, or entries that never match a URL host, warn', () => {
+    const logoWarnings = (logoHosts) => collectWarnings(config({ logoHosts })).filter((w) => w.includes("'access.logoHosts'"));
+    for (const fine of [undefined, [], ['logos.example.com', 'Logos.Example.com', 'cdn.example.org:8443', 'xn--bcher-kva.example']]) {
+      assert.deepStrictEqual(logoWarnings(fine), [], JSON.stringify(fine));
+    }
+    const notList = logoWarnings('logos.example.com');
+    assert.strictEqual(notList.length, 1);
+    assert.match(notList[0], /must be a list/);
+    const bad = ['logos.example.com:443', 'b\u00fccher.example', 'https://logos.example.com', 'logos.example.com/', 'logos.example.com.', '', 42, 'a@b.example'];
+    const w = logoWarnings(['logos.example.com', ...bad]);
+    assert.strictEqual(w.length, 1);
+    assert.match(w[0], /never match a logo URL/);
+    for (const entry of bad) assert.ok(w[0].includes(JSON.stringify(entry)), String(entry));
+    assert.ok(!w[0].includes('"logos.example.com"'), 'a correct entry is not listed');
   });
 });

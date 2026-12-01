@@ -1013,12 +1013,15 @@ access:
   # the auth page shows them as self-declared, next to the app id. 'declared'
   # keeps and serves them; 'off' accepts and ignores them (the page then shows
   # the app id, as before). Any other value counts as 'off', with a boot warning.
+  # The name is at most 64 and the purpose 140 UTF-16 code units once trimmed
+  # and NFC-normalised (most characters count one, emoji two).
   requesterDisplay: declared
-  # Hosts (host, or host:port for another port than 443) a declared logo may
-  # come from: the user's browser fetches it from there, so its address and
-  # timing reach that host. A logo on another host is dropped (the request
-  # still succeeds). Empty: no declared logo is shown. Operators who send an
-  # img-src Content-Security-Policy list the same hosts there.
+  # Hosts (host, or host:port for another port than 443; an international
+  # name in its xn-- form) a declared logo may come from: the user's browser
+  # fetches it from there, so its address and timing reach that host. A logo
+  # on another host is dropped (the request still succeeds). Empty: no
+  # declared logo is shown. Operators who send an img-src
+  # Content-Security-Policy list the same hosts there.
   logoHosts: []
 
 # === PER-CORE: access deletion records ===

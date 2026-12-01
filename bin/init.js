@@ -1237,8 +1237,9 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # access.requesterDisplay: 'declared' (default) lets the auth page show the
 # # name, logo and purpose line an app declares on its access request, marked
 # # as self-declared next to the app id; 'off' ignores them.
-# # access.logoHosts: hosts a declared logo may come from (host, or host:port);
-# # the user's browser fetches it there. Empty (default): no declared logo.
+# # access.logoHosts: hosts a declared logo may come from (host, or host:port
+# # for another port than 443; an international name in its xn-- form); the
+# # user's browser fetches it there. Empty (default): no declared logo.
 # # access:
 # #   trustedAuthUrls:
 # #     - https://auth.example.com/my-auth/
