@@ -793,6 +793,7 @@ troubleshooting: [docs/adapter-routes.md](docs/adapter-routes.md).
 | `data/users/{userId}/` | Per-user file attachments |
 | `data/previews/` | Generated image previews |
 | `data/rqlite-data/` | Platform DB (rqlite Raft log + SQLite snapshot) |
+| `var-pryv/managed-users/` | Managed store, SQLite engine (`storages.managed.sqlite.path`), only when `managedStorage.active`; see [docs/managed-storage.md](docs/managed-storage.md) |
 
 ## Encryption at rest (optional)
 
@@ -861,6 +862,7 @@ The container writes to two distinct roots. Only these need to survive restart:
 |---|---|---|
 | `/app/data` | Your data root: per-user SQLite databases, attachments and SQLite audit / series (`storages.engines.sqlite.path`), previews (`storages.engines.filesystem.previewsDirPath`), and the error log if you want it kept (`logs.file.path`). **The server does not use `/app/data` unless your `override-config.yml` says so** (snippet under "Docker (plain)" below). | **YES** |
 | `/app/var-pryv/rqlite-data` | PlatformDB — rqlite Raft log + SQLite snapshot | **YES** |
+| `storages.managed.sqlite.path` | Managed store files (SQLite engine, `managedStorage.active` only). The default `/app/var-pryv/managed-users` is not on a volume and the boot check below does not look at it: set it to a mounted path beside the users directory, e.g. `/app/data/managed-users` | **YES** when used |
 | `/app/bin-ext/rqlited` | rqlited binary baked into the image | **NO** — never mount over |
 | `/app/config/override-config.yml` | Operator-owned overrides (never written by the server) | YES (or bake into image) |
 | `/app/config/bootstrap-config.yml` | Written by `--bootstrap` when the core joins a cluster (cluster identity, platform secrets, mode 0600); below `override-config.yml` | YES on joined cores |

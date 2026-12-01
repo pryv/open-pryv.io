@@ -2,6 +2,110 @@
 
 ## Unreleased
 
+### Managed user storage: platform-controlled streams and events per account
+
+Not BREAKING: off by default (`managedStorage.active: false`), nothing changes until a platform turns
+it on. Operator and integrator guide: `docs/managed-storage.md`.
+
+- **New built-in store `_managed`** (stream ids `:_managed:<id>`, root `:_managed:`), mounted on every
+  account when `managedStorage.active` is true: streams and events (usage records, budgets, service
+  secrets) under the control of the platform owner, reached with the standard methods (`streams.*`,
+  `events.*`, batch, socket.io). It is not covered by a `*` permission, `events.get` without `streams`
+  never includes it and `streams.get` at the root does not list it: name `:_managed:` streams (or
+  `parentId: ':_managed:'`). Refused in this version with `invalid-operation`: attachments and
+  high-frequency series event types; an event's `streamIds` must all be in the store and a stream
+  cannot move between stores (`invalid-request-structure`). Alias spellings (`:local::_managed:x`) are
+  the same stream.
+- **Platform accesses.** `POST /system/admin/managed-storage/accounts/:username/root`
+  (`system.managedStorage.createRoot`, `managedStorage:write`, recent second factor) mints the
+  account's root access, or answers the existing one: `{ userId, access: { id, token, apiEndpoint }
+  }`, an `app` access named `platform:root` holding `manage` on `:_managed:`, no expiry.
+  `DELETE` on the same path (`system.managedStorage.deleteRoot`) deletes it and every access it
+  created (`{ userId, accessDeletion, relatedDeletions }`; the data stays).
+  `GET /system/admin/managed-storage/accounts/:username` (`system.managedStorage.getAccount`,
+  `managedStorage:read`) answers `{ enabled, userId, streams, events }`. Accounts of the called core
+  only: another core's, or an unknown one, answers 404, as every route while the store is off. The
+  root creates the platform's service accesses with the standard `accesses.create` (`shared` only,
+  within its levels): the server stamps `clientData.managedStorage = { role: 'child', rootId }` and
+  prefixes the name with `platform:`; stream permissions outside the store and `randomAlias` are
+  refused (`invalid-operation`); a platform access creates no webhook and no shared secret (it holds
+  `webhooks` and `secretSharing` as `forbidden`). No token rotation: delete the root and mint again.
+- **Platform accesses are invisible to the account holder.** For any access that is not a platform
+  access: `accesses.get` (and `includeDeletions`) leaves them out, `accesses.getOne / update /
+  delete` answer `unknown-resource`, `accesses.checkApp` never matches one, no `accessesChanged` is
+  sent for one. **A `clientData.managedStorage` key in an `accesses.create` or `accesses.update` body
+  is refused (403)**, and access names starting with `platform:` (any letter case) are refused to
+  every creator other than a platform access (403). Administrators still see them
+  (`GET /system/accesses/:accessId`).
+- **User policy `managedStorage.userAccess.permissions`** (platform-wide, platform store, writable
+  through `/system/admin/platform-config` with `config:write` plus `managedStorage:write` at platform
+  scope and a recent second factor; capability `managedStorage`): stream permissions of the managed
+  store in Access-permission format (at most 100, levels `read`, `contribute`, `manage`,
+  `create-only`, `none`). It gives the personal token its level there and caps every access the
+  holder creates (the narrower of its grant and the policy, decided at use: narrowing the policy
+  narrows them at once); creating or updating an access above it is refused (403). Default `[]`: the
+  holder sees nothing of the store. A value that fails the check at use gives nothing. The `gitops`
+  lockdown profile lists it read-only.
+- **`service.info` `features.managedStorage: true`** when the store is active (absent otherwise; an
+  explicit `service.features.managedStorage` wins), so an export tool knows to ask for it.
+- **Retention after account erasure.** Every erasure (holder, `DELETE /system/users/:username`,
+  auto-deletion) runs a new step once the account's accesses are gone: with
+  `managedStorage.onUserDelete: keep` (default) the account's managed data is kept under a retention
+  record (user id, erasure time, core, keyed username hash, never the name); with `erase` it is
+  purged. The platform tokens go with the account. The **erasure ledger row gains `managedData:
+  'none' | 'erased' | 'retained'`** (additive, row version unchanged; `GET /system/admin/erasures`,
+  `bin/erasures.js --list` prints `managed <x>`).
+- **Retained data routes**, on the core that held the account, never cached, every call in the
+  platform trail: `GET /system/admin/managed-storage/retained` (`limit`, `skip`; `{ retained: [view],
+  total }`), `POST .../retained/lookup` (`{ userId }` or `{ username }`, matched through the ledger's
+  keyed hash; `{ retained: [view] }`), `GET .../retained/:userId/streams` (`{ streams }`),
+  `GET .../retained/:userId/events` (`streams`, `types`, `fromTime`, `toTime`, `limit` up to 10000,
+  `skip`, `sortAscending`; `{ events }`), all `managedStorage:read`; `DELETE .../retained/:userId`
+  (`managedStorage:delete`, recent second factor) purges data and record. A view is `{ userId,
+  deletedAt, retainedAt, coreId, usernameHash, usernameHashKeyId, origin, deletedAtSource, streams,
+  events }`; `origin` is `'orphan'` for adopted orphan data (null otherwise), `deletedAtSource`
+  (`'ledger' | 'adoption'`) is set for orphans only. A live account
+  id of the core is never retained data (404).
+- **Retention period** `managedStorage.retentionDays` (whole days, null by default: kept until
+  purged): the pass after each account auto-deletion sweep purges older retained data
+  (`admin.managedStorage.retentionExpired` in the platform trail). The same pass **adopts orphan
+  managed data into retention** (data of an id that is neither a live account of the core nor
+  retained, e.g. an account erased while the store was off), on the second pass that sees it, and
+  never purges it on that ground; each adoption is recorded as `admin.managedStorage.orphanAdopted`.
+- **New administrator permissions** `managedStorage:read`, `managedStorage:write` (step-up),
+  `managedStorage:delete` (step-up), held by `owner`; none platform-only, so a core-scoped grant is
+  meaningful. The routes are not `break-glass`. **New capability** `managedStorage`, offered while the
+  store is active.
+- **New configuration keys**: `managedStorage.active`, `managedStorage.userAccess.permissions`,
+  `managedStorage.onUserDelete`, `managedStorage.retentionDays` (platform-wide; the boot refuses a
+  malformed `onUserDelete` or `retentionDays`), `storages.managed.engine`, `storages.managed.postgresql`
+  (a database of its own), `storages.managed.sqlite.path` (per core; refused inside the users
+  directory).
+- **Audit.** Calls made with platform accesses are recorded in the account's audit like any access's
+  (method, access id, query, never content) and the holder reads them in `:_audit:`. New platform-trail
+  method ids: `system.managedStorage.getAccount`, `.createRoot`, `.deleteRoot`, `.listRetained`,
+  `.lookupRetained`, `.getRetainedStreams`, `.getRetainedEvents`, `.deleteRetained`;
+  `admin.cli.managedStorage.rootCreated`, `.rootDeleted`; `admin.managedStorage.retentionExpired`,
+  `admin.managedStorage.orphanAdopted`.
+- **Command-line tools.** `bin/admin.js managed-storage status <username>`, `managed-storage root
+  create <username>` (prints the token), `managed-storage root delete <username>`. `bin/backup.js`
+  carries the managed data (per account) and the retained data (per core, whole-core backups); new
+  restore flag `--skip-managed` (a core without the store refuses such a backup otherwise).
+  `bin/integrity-check.js` checks the managed events too (`managed-events=`), and retained data with
+  `--user <retained userId>` or `--retained` (managed data only).
+
+**Operator notices.**
+- Give each core its own managed location (PostgreSQL tables or database, SQLite root), never shared
+  with another core: the retained routes and the sweep judge whether an account exists on this core
+  only.
+- **Docker with SQLite:** the default managed root `/app/var-pryv/managed-users` is not on a volume
+  and the ephemeral-path boot check does not cover it; set `storages.managed.sqlite.path` to a
+  mounted path (e.g. `/app/data/managed-users`) before turning the store on.
+- Retained data outlives an erasure request by design: state its legal basis and retention period
+  before turning the store on, and set `managedStorage.retentionDays` accordingly.
+- A managed database of its own that is down holds every erasure of the core unfinished (error
+  answered, completed by the sweep once it is back).
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
