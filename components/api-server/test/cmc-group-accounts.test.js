@@ -729,6 +729,37 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: child.accessId, result: 'deleted' }]);
     });
 
+    it('[HRAP5] the member leaves with an app token holding its app scope (no personal token): the group deletes the membership and sweeps', async function () {
+      const m = await joinGroup('team-app-leave');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const child = await liveChild(m, p);
+      const { accesses } = await accessesOf(member);
+      const backChannel = accesses.find((a) => a.clientData?.cmc?.role === 'counterparty' && a.clientData.cmc.counterparty?.username === group.username && a.clientData.cmc.scopeStreamId === m.teamStream);
+      assert.ok(backChannel != null);
+      assert.strictEqual(backChannel.createdBy, 'system', 'premise: an app could not delete it by the accesses.delete rule');
+      // The member's app, as an OAuth-style grant would give it: contribute on its app scope.
+      const appToken = cuid();
+      await member.fixture.access({ token: appToken, type: 'app', name: 'member-app-' + cuid().slice(-6), permissions: [{ streamId: APP_ROOT, level: 'contribute' }] });
+      const rev = await coreRequest.post(member.eventsPath).set('Authorization', appToken).send({
+        streamIds: [m.teamStream], type: 'consent/revoke-cmc', content: { accessId: backChannel.id },
+      });
+      assert.strictEqual(rev.status, 201, JSON.stringify(rev.body));
+      await pollUntil('the revoke trigger completed', async () => {
+        const r = await coreRequest.get(member.eventsPath + '/' + rev.body.event.id).set('Authorization', member.token);
+        return r.body.event?.content?.status === 'completed';
+      });
+      await pollTokenDead(group, m.membershipToken, 'HRAP5 membership');
+      await pollTokenDead(patient, child.token, 'HRAP5 child');
+      const sweep = await sweepRecordFor(m.membershipAccess.id, 'revoke');
+      assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: child.accessId, result: 'deleted' }]);
+      // The member's own record of the membership turned ended.
+      const recordId = C.relationshipRecord.recordIdOf(m.teamStream, { username: group.username, host: TEST_HOST });
+      const record = (await coreRequest.get(member.eventsPath + '/' + recordId).set('Authorization', member.token)).body.event;
+      assert.strictEqual(record?.content?.membership, true, JSON.stringify(record));
+      assert.strictEqual(record.content.state, 'ended');
+      assert.strictEqual(record.content.endedBy, 'self');
+    });
+
     it('[GA22] a plain accesses.delete of the membership sweeps; a deletion record stays, readable with includeDeletions', async function () {
       const m = await joinGroup('team-del');
       const p = await invitePatient(m.teamStream, m.membershipToken);

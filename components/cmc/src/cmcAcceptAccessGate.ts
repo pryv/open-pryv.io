@@ -32,9 +32,11 @@ const require = createRequire(import.meta.url);
  * impact. It has its own gate below (`createCmcRevokeAccessGateHook`), which
  * applies the standard `AccessLogic.canDeleteAccess` rule (the same rule the
  * `accesses.delete` route enforces, honouring the `selfRevoke` feature
- * permission) at write time; handleRevoke applies it again at dispatch. Apps
- * holding the relationship's access can self-revoke without bouncing through
- * app-web-user-account, the natural Pryv access-management model.
+ * permission), or lets an app access holding `contribute` or `manage` on a
+ * relationship's scope end it, at write time; handleRevoke applies it again at
+ * dispatch. Apps holding the relationship's access can self-revoke without
+ * bouncing through app-web-user-account, the natural Pryv access-management
+ * model.
  *
  * Out of this gate (un-gated at events.create — orchestrator may
  * apply per-handler permission checks):
@@ -60,7 +62,7 @@ const require = createRequire(import.meta.url);
 
 const C = require('./constants.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
-const { relationshipAccessById, writerCanDeleteAccess }: typeof import('./handleRevoke.ts') = require('./handleRevoke.ts');
+const { relationshipAccessById, mayRevokeRelationship }: typeof import('./handleRevoke.ts') = require('./handleRevoke.ts');
 
 const GATED_EVENT_TYPES = new Set<string>([
   C.ET_ACCEPT,
@@ -155,19 +157,23 @@ type RevokeGateContext = {
   newEvent?: { streamIds?: string[]; type?: string; content?: Record<string, unknown> | null };
   access?: AccessLike & {
     canDeleteAccess?: (access: { type: string; id?: string; createdBy?: string }) => boolean | Promise<boolean>;
+    isApp?: () => boolean;
+    canUpdateEventsOnStream?: (streamId: string) => boolean | Promise<boolean>;
   };
   user?: { id?: string };
 };
 
 /**
  * events.create middleware: a `consent/revoke-cmc` naming a relationship
- * access the writer may not delete is refused with 403 `forbidden`,
+ * access the writer may not revoke is refused with 403 `forbidden`,
  * `data.id: 'cmc-revoke-forbidden'`, before anything is stored.
  *
  * Without it the trigger was stored, answered `pending`, and failed later in
  * handleRevoke, so a client that did not read the trigger status believed the
  * relationship had ended. The rule is handleRevoke's own (the same target
- * selection, the same `AccessLogic.canDeleteAccess` judgement, shared from
+ * selection, the same `mayRevokeRelationship` judgement: the
+ * `AccessLogic.canDeleteAccess` rule, or an app access with `contribute` or
+ * `manage` on a counterparty relationship's scope, shared from
  * handleRevoke.ts); the handler keeps applying it at dispatch.
  *
  * Not gated:
@@ -197,10 +203,11 @@ function createCmcRevokeAccessGateHook (deps: RevokeGateDeps) {
       return next(err);
     }
     if (target == null) return next();
-    if (await writerCanDeleteAccess(access, target)) return next();
+    if (await mayRevokeRelationship(access, target)) return next();
     return next(deps.errors.forbidden(
       'This access may not revoke the relationship access "' + accessId + '": ' +
-      'the relationship access is not one it may delete (see accesses.delete).',
+      'the relationship access is not one it may delete (see accesses.delete), ' +
+      'nor a relationship of a scope it holds at contribute or manage as an app access.',
       { id: CmcErrorIds.REVOKE_FORBIDDEN, accessId }
     ));
   };

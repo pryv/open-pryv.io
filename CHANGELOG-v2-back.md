@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### CMC revoke: one predicate for the app-token leave
+
+- `cmc/src/handleRevoke.ts` exports `mayRevokeRelationship(writer, target)`: `writerCanDeleteAccess`, or an app writer
+  (`isApp()`) with `canUpdateEventsOnStream(scopeOfAccess(target))` on a `counterparty` target. Used by the
+  events.create revoke gate and by `handleRevoke` (live writer and the replay judge, whose permissions are loaded).
+
 ### CMC member chat reply: where it is decided
 
 - `createCounterpartyFeatureGateHook({ errors, registry, mall })`: a membership's chat create is admitted on a

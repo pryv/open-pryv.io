@@ -241,9 +241,11 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
   });
 
   describe('[RVGT] consent/revoke-cmc naming an access the writer may not delete', function () {
-    it('[RVGT4] an app token revoking a back-channel the plugin minted is refused 403 cmc-revoke-forbidden, nothing stored, the access kept', async function () {
+    it('[RVGT4] an app token revoking a back-channel the plugin minted on a scope the app does not hold is refused 403 cmc-revoke-forbidden, nothing stored, the access kept', async function () {
       // A relationship access as the plugin mints it (back-channel of an
-      // accepted offer): shared, created by the system.
+      // accepted offer): shared, created by the system, serving a scope the
+      // app holds no permission on (an app holding the scope at contribute
+      // or manage may end it: [HRAP5]).
       const backChannelId = 'c' + cuid().slice(-24);
       await alice.fixture.access({
         id: backChannelId,
@@ -251,8 +253,8 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
         name: 'back-channel-' + cuid().slice(-6),
         createdBy: 'system',
         modifiedBy: 'system',
-        permissions: [{ streamId: ':_cmc:apps:my-app', level: 'read' }],
-        clientData: { cmc: { role: 'counterparty', appCode: 'my-app', scopeStreamId: ':_cmc:apps:my-app', counterparty: { username: 'group-x', host: 'core.example.org' } } },
+        permissions: [{ streamId: ':_cmc:apps:other-app', level: 'read' }],
+        clientData: { cmc: { role: 'counterparty', appCode: 'other-app', scopeStreamId: ':_cmc:apps:other-app', counterparty: { username: 'group-x', host: 'core.example.org' } } },
       });
       const app = await createAccess(alice.accessesPath, alice.personalToken, {
         name: 'rvgt-app-' + cuid().slice(-6),

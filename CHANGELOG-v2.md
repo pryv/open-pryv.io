@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Cross-account messaging: an app access holding a relationship's scope can end it
+
+- `consent/revoke-cmc`: an app access holding `contribute` or `manage` on a relationship's scope stream can now end
+  that relationship (a member's app can leave a group without the personal token).
+- The rule, at write and at dispatch alike: the writer may delete the relationship access (the `accesses.delete`
+  rule, unchanged), or it is an `app` access, the target is a `counterparty` relationship (never a membership seen
+  from the group's side) whose scope is known, and the writer holds `contribute` or `manage` on that scope
+  (`create-only` and `read` do not suffice). Shared accesses, a membership included, never take the second branch.
+  Refusals keep `cmc-revoke-forbidden`. Applies on both sides of a relationship.
+
 ### Group accounts: a member can reply on a patient's chat
 
 - A member can reply on a patient's chat stream of its teams. The message is sent as the group and carries
