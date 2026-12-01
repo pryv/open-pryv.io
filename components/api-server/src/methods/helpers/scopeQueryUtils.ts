@@ -12,6 +12,7 @@ const eventsGetUtils = require('./eventsGetUtils.ts');
 const { validateAndNormalizeConditions } = require('storages/shared/contentQueryConditions.ts');
 const errors = require('errors').factory;
 const sharedSecrets = require('shared-secrets');
+const { storeDataUtils } = require('mall');
 
 /**
  * Resolve a raw notification scope query into the prepared form the
@@ -60,19 +61,26 @@ function runStep (
   });
 }
 
-/** Flatten the expanded `arrayOfStreamQueriesWithStoreId` into matcher groups. */
-function toStreamGroups (items: Array<{ any?: string[]; not?: string[]; and?: Array<{ any?: string[]; not?: string[] }> }>): StreamGroup[] {
+/**
+ * Flatten the expanded `arrayOfStreamQueriesWithStoreId` into matcher groups.
+ * The expansion answers in-store ids; a change signal carries the ids as the
+ * API shows them (`:_managed:usage`), so the ids of a store other than the
+ * local and account ones (whose ids are the API's) are written back with their
+ * store prefix: without it, a scope on such a store never matched.
+ */
+function toStreamGroups (items: Array<{ any?: string[]; not?: string[]; storeId?: string; and?: Array<{ any?: string[]; not?: string[]; storeId?: string }> }>): StreamGroup[] {
   const groups: StreamGroup[] = [];
+  const full = (ids: string[], storeId: string | undefined) => storeId == null ? ids : ids.map((id) => storeDataUtils.getFullItemId(storeId, id));
   for (const item of items ?? []) {
     const conditions: StreamCondition[] = [];
-    if (Array.isArray(item.any) && item.any.length > 0) conditions.push({ any: item.any });
+    if (Array.isArray(item.any) && item.any.length > 0) conditions.push({ any: full(item.any, item.storeId) });
     if (Array.isArray(item.and)) {
       for (const sub of item.and) {
-        if (Array.isArray(sub.any) && sub.any.length > 0) conditions.push({ any: sub.any });
-        if (Array.isArray(sub.not) && sub.not.length > 0) conditions.push({ not: sub.not });
+        if (Array.isArray(sub.any) && sub.any.length > 0) conditions.push({ any: full(sub.any, sub.storeId ?? item.storeId) });
+        if (Array.isArray(sub.not) && sub.not.length > 0) conditions.push({ not: full(sub.not, sub.storeId ?? item.storeId) });
       }
     }
-    if (Array.isArray(item.not) && item.not.length > 0) conditions.push({ not: item.not });
+    if (Array.isArray(item.not) && item.not.length > 0) conditions.push({ not: full(item.not, item.storeId) });
     if (conditions.length > 0) groups.push(conditions);
   }
   // Streams that resolved to nothing (no readable stream, an `all` entry that

@@ -1207,13 +1207,17 @@ class RestoreOrchestrator {
 
   /**
    * Restore the managed data a backup retained for erased accounts. The
-   * users index is never touched and no account is created. Skipped: an id
-   * that is an account of this core (its own data is its account's), and,
-   * without `overwrite`, an id this core already holds managed data for.
-   * The record is written first, so data restored in part is never taken
-   * for an account's.
+   * users index is never touched and no account is created. Skipped,
+   * whatever `overwrite` says: an id that is an account of this core (its
+   * own data is its account's); an id this core retains data for under a
+   * record (retained data is final once retained, so the backup's copy is
+   * never newer: it is purged through the retained route, recorded, before
+   * a restore may replace it); an id this core holds managed rows for without
+   * a record (never purged by inference: the sweep adopts them into
+   * retention). The record is written first, so data restored in part is
+   * never taken for an account's.
    */
-  async _restoreManagedRetained (reader: BackupReaderLike, opts: RestoreOptions): Promise<ManagedRetainedSummary> {
+  async _restoreManagedRetained (reader: BackupReaderLike, _opts: RestoreOptions): Promise<ManagedRetainedSummary> {
     const summary = emptyManagedRetainedSummary();
     if (typeof reader.readManagedRetained !== 'function') return summary;
     const store = this.managedStore;
@@ -1232,12 +1236,16 @@ class RestoreOrchestrator {
         summary.skipped.push({ userId, reason: 'an account of this core has this id' });
         continue;
       }
-      const existing = await store.getRetained(userId);
-      const counts = await store.countUserData(userId);
-      if ((existing != null || counts.streams > 0 || counts.events > 0) && opts.overwrite !== true) {
-        summary.skipped.push({ userId, reason: 'this core holds managed data for this id (--overwrite replaces it)' });
+      if (await store.getRetained(userId) != null) {
+        summary.skipped.push({ userId, reason: 'this core retains managed data for this id under a retention record (kept: purge it through the retained managed-storage route first to take the backup\'s)' });
         continue;
       }
+      const counts = await store.countUserData(userId);
+      if (counts.streams > 0 || counts.events > 0) {
+        summary.skipped.push({ userId, reason: 'this core holds managed data for this id without a retention record (kept: the sweep adopts it into retention; purge it through the retained managed-storage route first to take the backup\'s)' });
+        continue;
+      }
+      // Deletion records or an empty file only: nothing to keep.
       await store.purgeUser(userId);
       await store.retainUser(userId, record);
       const streams: unknown[] = [];

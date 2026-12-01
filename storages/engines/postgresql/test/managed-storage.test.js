@@ -59,7 +59,7 @@ describe('[MGEP] PostgreSQL managed store', function () {
       const tables = (await db.query(
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'managed\\_%'"
       )).rows.map((r) => r.table_name).sort();
-      assert.deepStrictEqual(tables, ['managed_event_streams', 'managed_events', 'managed_retained', 'managed_streams']);
+      assert.deepStrictEqual(tables, ['managed_event_streams', 'managed_events', 'managed_meta', 'managed_retained', 'managed_streams']);
       assert.deepStrictEqual(Object.values(MANAGED_TABLES).sort(), tables);
       const guarded = (await db.query(
         "SELECT c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE t.tgname = $1 AND c.relname LIKE 'managed\\_%'",
@@ -82,6 +82,34 @@ describe('[MGEP] PostgreSQL managed store', function () {
       assert.ok(await shared.streams.getOne(userId, 'own-pool', {}));
       await own.purgeUser(userId);
       assert.strictEqual(await shared.streams.getOne(userId, 'own-pool', {}), null);
+    });
+
+    it('[MGEP23] the tables are stamped with the core id on first mount; another core refuses to mount them, with a clear error', async () => {
+      const db = _internals.databasePG;
+      // The test database's stamp (a test core's) is put back afterwards.
+      const saved = (await db.query("SELECT value FROM managed_meta WHERE key = 'coreId'")).rows[0]?.value ?? null;
+      const open = async (coreId) => {
+        const store = createManagedDataStore({ config: {}, coreId });
+        stores.push(store);
+        await store.initStorage();
+        return store;
+      };
+      try {
+        await db.query("DELETE FROM managed_meta WHERE key = 'coreId'");
+        await open('mgep-core-a');
+        assert.strictEqual((await db.query("SELECT value FROM managed_meta WHERE key = 'coreId'")).rows[0].value, 'mgep-core-a');
+        await open('mgep-core-a');
+        await assert.rejects(open('mgep-core-b'), (err) => {
+          assert.match(err.message, /^storages\.managed: the managed store at database ".*" \(tables managed_\*\) belongs to core "mgep-core-a", not to this core \("mgep-core-b"\)/);
+          assert.match(err.message, /DELETE FROM managed_meta/);
+          return true;
+        });
+        // a store built without a core id (tools) reads no stamp
+        await open(null);
+      } finally {
+        await db.query("DELETE FROM managed_meta WHERE key = 'coreId'");
+        if (saved != null) await db.query("INSERT INTO managed_meta (key, value) VALUES ('coreId', $1)", [saved]);
+      }
     });
   });
 });

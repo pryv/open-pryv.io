@@ -176,10 +176,10 @@ function userReportLine (report, userId) {
       (report.managedEvents != null ? ` managed-events=${storeCheckDetail(report.managedEvents)}` : '');
   if (!report.ok) {
     const errorCount = (report.events?.errors.length ?? 0) + (report.accesses?.errors.length ?? 0) + (report.managedEvents?.errors.length ?? 0);
-    return `[ERRORS] ${name} — ${detail} (${errorCount} errors)`;
+    return `[ERRORS] ${name}: ${detail} (${errorCount} errors)`;
   }
-  if (!report.verified) return `[NOT VERIFIED] ${name} — ${detail}`;
-  return `[OK] ${name} — ${detail}`;
+  if (!report.verified) return `[NOT VERIFIED] ${name}: ${detail}`;
+  return `[OK] ${name}: ${detail}`;
 }
 
 /** Checked count when the store was verified, or why it was not. */
@@ -219,7 +219,7 @@ function printReport (reports) {
     if (!r.verified) unverified++;
 
     if (errors > 0) {
-      console.log(`${r.retained === true ? 'Retained id' : 'User'}: ${r.username || r.userId} — FAILED`);
+      console.log(`${r.retained === true ? 'Retained id' : 'User'}: ${r.username || r.userId}: FAILED`);
       for (const err of eventErrors) {
         console.log(`  Event ${err.eventId}: ${err.error}`);
         if (err.expected) console.log(`    expected: ${err.expected}`);

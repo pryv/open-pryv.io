@@ -321,7 +321,7 @@ async function runRestore (args) {
       const managedErrors = intReport.managedEvents?.errors ?? [];
       const errorCount = intReport.events.errors.length + intReport.accesses.errors.length + managedErrors.length;
       if (!intReport.ok) {
-        console.log(`  [FAIL] ${username} — ${errorCount} integrity error(s)`);
+        console.log(`  [FAIL] ${username}: ${errorCount} integrity error(s)`);
         for (const err of intReport.events.errors.slice(0, 3)) {
           console.log(`    Event ${err.eventId}: ${err.error}`);
         }
@@ -336,11 +336,11 @@ async function runRestore (args) {
         // No errors, but at least one store was not actually checked (integrity
         // inactive or store unavailable). A restore that verified nothing must
         // NOT read as [OK].
-        console.log(`  [NOT VERIFIED] ${username} — events=${storeCheckDetail(intReport.events)} accesses=${storeCheckDetail(intReport.accesses)}` +
+        console.log(`  [NOT VERIFIED] ${username}: events=${storeCheckDetail(intReport.events)} accesses=${storeCheckDetail(intReport.accesses)}` +
           (intReport.managedEvents != null ? ` managed-events=${storeCheckDetail(intReport.managedEvents)}` : ''));
         unverifiedUsers.push({ userId, username, intReport });
       } else {
-        console.log(`  [OK] ${username} — events=${intReport.events.checked} accesses=${intReport.accesses.checked}` +
+        console.log(`  [OK] ${username}: events=${intReport.events.checked} accesses=${intReport.accesses.checked}` +
           (intReport.managedEvents != null ? ` managed-events=${intReport.managedEvents.checked}` : ''));
       }
     }
@@ -974,9 +974,10 @@ Restore:
                             not active, without that data (refused by default:
                             nothing restored). The managed data retained for
                             erased accounts is restored with the whole backup
-                            only (no --user), never creating an account; with
-                            --overwrite it replaces the managed data this core
-                            holds for the same id
+                            only (no --user), never creating an account, and
+                            never over managed data this core holds for the
+                            same id (even with --overwrite: purge it through
+                            the retained managed-storage route first)
 
 Inspect (reads the directory only; no storage access):
   --inspect <path>          List the runs of a backup directory (id, type, scope,

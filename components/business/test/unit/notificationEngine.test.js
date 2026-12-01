@@ -89,6 +89,53 @@ describe('[SNEN] NotificationEngine', function () {
       assert.deepEqual(sub.deliveries, [['shared', 'health', 'specific']]);
     });
 
+    it('[SNED8] a managed-store change is delivered only when the subscriber admits it now; other changes need no admission', async function () {
+      const ticks = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
+      const engine = new NotificationEngine();
+      const verdicts = { usage: true, budget: false, broken: 'throw' };
+      const asked = [];
+      const sub = fakeSubscriber('s1', [
+        { key: 'm', kind: 'events', query: { streams: [{ any: [':_managed:usage', ':_managed:budget', ':_managed:broken'] }] } },
+        { key: 'd', kind: 'events', query: { streams: [{ any: ['diary'] }] } }
+      ]);
+      sub.admit = async (payload) => {
+        const id = payload.event.streamIds[0].slice(':_managed:'.length);
+        asked.push(id);
+        if (verdicts[id] === 'throw') throw new Error('no access');
+        return verdicts[id];
+      };
+      const plain = fakeSubscriber('s2', [{ key: 'm', kind: 'events', query: { streams: [{ any: [':_managed:budget'] }] } }]);
+      engine.register('alice', sub);
+      engine.register('alice', plain);
+      const managed = (id) => ({ kind: 'events', changeType: 'change', event: { id: 'e-' + id, streamIds: [':_managed:' + id], type: 'count/generic' } });
+      for (const id of ['usage', 'budget', 'broken']) engine.onSignal('alice', managed(id));
+      engine.onSignal('alice', eventInDiary);
+      await ticks();
+      assert.deepEqual(sub.deliveries, [['d'], ['m']], 'admitted usage only (diary at once, usage after its check)');
+      assert.deepEqual(asked, ['usage', 'budget', 'broken'], 'asked for the managed changes only');
+      assert.deepEqual(plain.deliveries, [['m']], 'a subscriber without admit gets the change on its scope alone');
+    });
+
+    it('[SNED9] accessAdmitsManagedSignal: an event read on one of its managed streams, a stream listed (or its parent)', async function () {
+      const { accessAdmitsManagedSignal, touchesManagedStore } = require('../../src/notifications/NotificationEngine.ts');
+      const readable = new Set(['usage']);
+      const listable = new Set([':_managed:usage']);
+      const access = {
+        canGetEventsOnStream: async (id, storeId) => storeId === '_managed' && readable.has(id),
+        canListStream: async (id) => listable.has(id)
+      };
+      const ev = (ids) => ({ kind: 'events', event: { streamIds: ids } });
+      assert.equal(await accessAdmitsManagedSignal(access, ev([':_managed:usage'])), true);
+      assert.equal(await accessAdmitsManagedSignal(access, ev([':local::_managed:usage'])), true, 'alias spelling');
+      assert.equal(await accessAdmitsManagedSignal(access, ev([':_managed:budget'])), false);
+      assert.equal(await accessAdmitsManagedSignal(null, ev([':_managed:usage'])), false, 'no access: refused');
+      assert.equal(await accessAdmitsManagedSignal(access, { kind: 'streams', stream: { id: ':_managed:usage-llm', parentId: ':_managed:usage' } }), true);
+      assert.equal(await accessAdmitsManagedSignal(access, { kind: 'streams', stream: { id: ':_managed:budget', parentId: null } }), false);
+      assert.equal(touchesManagedStore(ev(['diary'])), false);
+      assert.equal(touchesManagedStore(ev(['diary', ':_managed:usage'])), true);
+      assert.equal(touchesManagedStore({ kind: 'streams', stream: { id: 'x', parentId: ':_managed:' } }), true);
+    });
+
     it('[SNED5] ignores signals for other usernames', function () {
       const engine = new NotificationEngine();
       const sub = fakeSubscriber('s1', [{ key: 'd', kind: 'events', query: { streams: [{ any: ['diary'] }] } }]);

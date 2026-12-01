@@ -15,7 +15,11 @@ it on. Operator and integrator guide: `docs/managed-storage.md`.
   `parentId: ':_managed:'`). Refused in this version with `invalid-operation`: attachments and
   high-frequency series event types; an event's `streamIds` must all be in the store and a stream
   cannot move between stores (`invalid-request-structure`). Alias spellings (`:local::_managed:x`) are
-  the same stream.
+  the same stream; an in-store id starting with a colon is refused at creation (`invalid-item-id`).
+  Scoped notifications (webhook `scopes`, socket.io subscriptions) of a change in the store reach an
+  access only while it can read the stream at that moment. Fixed on the way: a scope on a stream of
+  any store other than the local and account ones never matched (its prepared ids lacked the store
+  prefix the change carries).
 - **Platform accesses.** `POST /system/admin/managed-storage/accounts/:username/root`
   (`system.managedStorage.createRoot`, `managedStorage:write`, recent second factor) mints the
   account's root access, or answers the existing one: `{ userId, access: { id, token, apiEndpoint }
@@ -24,7 +28,9 @@ it on. Operator and integrator guide: `docs/managed-storage.md`.
   created (`{ userId, accessDeletion, relatedDeletions }`; the data stays).
   `GET /system/admin/managed-storage/accounts/:username` (`system.managedStorage.getAccount`,
   `managedStorage:read`) answers `{ enabled, userId, streams, events }`. Accounts of the called core
-  only: another core's, or an unknown one, answers 404, as every route while the store is off. The
+  only: another core's, or an unknown one, answers 404, as every route while the store is off. An
+  account holding an access named `platform:root` from before these names were reserved gets
+  `invalid-operation` from the mint, naming that access (`data.accessId`). The
   root creates the platform's service accesses with the standard `accesses.create` (`shared` only,
   within its levels): the server stamps `clientData.managedStorage = { role: 'child', rootId }` and
   prefixes the name with `platform:`; stream permissions outside the store and `randomAlias` are
@@ -45,7 +51,9 @@ it on. Operator and integrator guide: `docs/managed-storage.md`.
   holder creates (the narrower of its grant and the policy, decided at use: narrowing the policy
   narrows them at once); creating or updating an access above it is refused (403). Default `[]`: the
   holder sees nothing of the store. A value that fails the check at use gives nothing. The `gitops`
-  lockdown profile lists it read-only.
+  lockdown profile lists it read-only. A managed stream it does not cover (or covers with `none`),
+  for the holder and the accesses it caps, answers every method naming it as an absent stream
+  (`unknown-referenced-resource` / `unknown-resource`, never `forbidden`): its existence is not told.
 - **`service.info` `features.managedStorage: true`** when the store is active (absent otherwise; an
   explicit `service.features.managedStorage` wins), so an export tool knows to ask for it.
 - **Retention after account erasure.** Every erasure (holder, `DELETE /system/users/:username`,
@@ -65,7 +73,8 @@ it on. Operator and integrator guide: `docs/managed-storage.md`.
   deletedAt, retainedAt, coreId, usernameHash, usernameHashKeyId, origin, deletedAtSource, streams,
   events }`; `origin` is `'orphan'` for adopted orphan data (null otherwise), `deletedAtSource`
   (`'ledger' | 'adoption'`) is set for orphans only. A live account
-  id of the core is never retained data (404).
+  id of the core is never retained data (404), nor an id outside 3 to 64 of `A-Z a-z 0-9 _ -`. A
+  lookup by username on a core whose erasure-ledger key cannot be built answers `invalid-operation`.
 - **Retention period** `managedStorage.retentionDays` (whole days, null by default: kept until
   purged): the pass after each account auto-deletion sweep purges older retained data
   (`admin.managedStorage.retentionExpired` in the platform trail). The same pass **adopts orphan
@@ -87,20 +96,27 @@ it on. Operator and integrator guide: `docs/managed-storage.md`.
   `.lookupRetained`, `.getRetainedStreams`, `.getRetainedEvents`, `.deleteRetained`;
   `admin.cli.managedStorage.rootCreated`, `.rootDeleted`; `admin.managedStorage.retentionExpired`,
   `admin.managedStorage.orphanAdopted`.
-- **Command-line tools.** `bin/admin.js managed-storage status <username>`, `managed-storage root
-  create <username>` (prints the token), `managed-storage root delete <username>`. `bin/backup.js`
-  carries the managed data (per account) and the retained data (per core, whole-core backups); new
-  restore flag `--skip-managed` (a core without the store refuses such a backup otherwise).
+- **Command-line tools.** `bin/admin.js managed-storage status <username>` (also lists accesses
+  holding a reserved `platform:` name without being platform accesses), `managed-storage root create
+  <username>` (prints the token, recorded in the platform trail at every print, `created: 'false'`
+  for an existing root), `managed-storage root delete <username>`. `bin/backup.js` carries the
+  managed data (per account) and the retained data (per core, whole-core backups); new restore flag
+  `--skip-managed` (a core without the store refuses such a backup otherwise). A restore never
+  replaces managed data the core holds for a retained id, even with `--overwrite` (purge it through
+  the retained route first).
   `bin/integrity-check.js` checks the managed events too (`managed-events=`), and retained data with
   `--user <retained userId>` or `--retained` (managed data only).
 
 **Operator notices.**
 - Give each core its own managed location (PostgreSQL tables or database, SQLite root), never shared
   with another core: the retained routes and the sweep judge whether an account exists on this core
-  only.
+  only. **The first boot with the store active stamps the location with the core's id** (`core.id`,
+  `single` when unset; table `managed_meta`, or `.core-id` at the SQLite root) **and a core finding
+  another core's id there refuses to start**, naming `storages.managed`. A core whose `core.id`
+  changes clears the stamp of its own location first (see `docs/managed-storage.md`).
 - **Docker with SQLite:** the default managed root `/app/var-pryv/managed-users` is not on a volume
-  and the ephemeral-path boot check does not cover it; set `storages.managed.sqlite.path` to a
-  mounted path (e.g. `/app/data/managed-users`) before turning the store on.
+  and the boot refuses it; set `storages.managed.sqlite.path` to a mounted path (e.g.
+  `/app/data/managed-users`) before turning the store on.
 - Retained data outlives an erasure request by design: state its legal basis and retention period
   before turning the store on, and set `managedStorage.retentionDays` accordingly.
 - A managed database of its own that is down holds every erasure of the core unfinished (error

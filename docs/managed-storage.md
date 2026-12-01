@@ -57,10 +57,16 @@ and native dump commands: `README-DBs.md`, "Managed store storage".
 **Each core has its own managed location, never shared with another core** (no two cores on the
 same managed database, tables or SQLite root). The retained routes and the retention sweep decide
 whether an account still exists by looking at this core's accounts only: a location shared by two
-cores would make each see the other's accounts as gone.
+cores would make each see the other's accounts as gone. This is enforced: the first boot with the
+store active stamps the location with the core's id (`core.id`, `single` when unset), in the table
+`managed_meta` (PostgreSQL) or the file `.core-id` at the SQLite root; a core finding another core's
+id there refuses to start, with an error naming `storages.managed`. A core whose `core.id` changed
+(its own location) clears the stamp first: `DELETE FROM managed_meta WHERE key = 'coreId'`, or
+removes `<root>/.core-id`; the next boot stamps it again.
 
-- **PostgreSQL**: tables `managed_streams`, `managed_events`, `managed_event_streams` and
-  `managed_retained`, created at boot when the store is active. In the engine database by default;
+- **PostgreSQL**: tables `managed_streams`, `managed_events`, `managed_event_streams`,
+  `managed_retained` and `managed_meta` (the core stamp), created at boot when the store is active.
+  In the engine database by default;
   in a database of its own (and a pool of its own) with `storages.managed.postgresql`, an object
   with the keys of `storages.engines.postgresql` (the ones not given are taken from there):
 
@@ -74,9 +80,9 @@ cores would make each see the other's accounts as gone.
   default root `var-pryv/managed-users`. The boot refuses a root inside the users directory
   (`storages.engines.sqlite.path`) or containing it: an account erasure wipes that directory.
 - **Docker**: the default SQLite root `/app/var-pryv/managed-users` is on the container's own
-  filesystem, and the boot check that refuses an ephemeral `storages.engines.sqlite.path` does not
-  look at it. With SQLite and the store active, set `storages.managed.sqlite.path` to a mounted
-  path next to the users directory, e.g. `/app/data/managed-users` beside `/app/data/users`.
+  filesystem, and the boot refuses it (as it refuses an ephemeral `storages.engines.sqlite.path`).
+  With SQLite and the store active, set `storages.managed.sqlite.path` to a mounted path next to
+  the users directory, e.g. `/app/data/managed-users` beside `/app/data/users`.
 
 ## The user policy
 
@@ -93,7 +99,17 @@ managedStorage:
 
 - It gives the account holder's personal token its level on each listed stream and its
   descendants (the nearest listed ancestor wins, then the store root's entry). A stream the policy
-  does not cover does not exist for the holder.
+  does not cover, or covers with `none`, does not exist for the holder: every method naming it
+  (`events.get`, `events.create` / `update` streamIds, `streams.get` parentId, `streams.create` /
+  `update` parentId, `streams.update`, `streams.delete`) answers exactly as for an absent stream
+  (`unknown-referenced-resource` or `unknown-resource`), so its existence is never told. The same
+  holds for the accesses the holder creates, on what their capped level withholds. A stream the
+  holder may see but not change answers `forbidden` to a change. Two signals remain: a stream id is
+  unique in the store, so a holder allowed to create streams somewhere learns that an id is taken
+  when creating it; and creating an access is judged on the policy level of each managed stream it
+  names, so with a policy that covers the store root and withholds a stream below it (`none`), a
+  grant naming that stream is refused while one naming an absent id (judged at the root's level) is
+  accepted. Where stream ids themselves are sensitive, prefer a policy without a store-root entry.
 - It also **caps every access the holder creates** (apps, shares, OAuth grants, consent grants):
   such an access holds at most the narrower of its own grant and the policy, decided each time the
   access is used. Narrowing the policy narrows every one of them at once. Creating an access above
@@ -144,8 +160,13 @@ POST /system/admin/managed-storage/accounts/alice/root
   created; the data stays. Answer `{ userId, accessDeletion: { id }, relatedDeletions: [{ id }] }`,
   404 when the account holds no root.
 - The same from a core's shell: `node bin/admin.js managed-storage status <username>`,
-  `managed-storage root create <username>` (prints the token: keep the output out of shared logs),
-  `managed-storage root delete <username>`. They act on accounts of the core they run on.
+  `managed-storage root create <username>` (prints the token, an existing root's too: keep the output
+  out of shared logs; each print is recorded in the platform trail, `created: false` for an existing
+  root), `managed-storage root delete <username>`. They act on accounts of the core they run on.
+- An access named `platform:root` that an account created before these names were reserved (not a
+  platform access) holds the root's name: the mint then answers `invalid-operation` naming that
+  access (`data.accessId`), and `managed-storage status` lists such accesses. The account holder
+  deletes or renames it, then the root can be minted.
 
 There is no token rotation: a leaked root is revoked by deleting it and minting a new one, which
 also revokes its children (re-issue them). A running core may still accept a deleted token until
@@ -223,7 +244,12 @@ GET https://alice.example.com/events?streams=[":_managed:ai-budget"]&limit=1   A
   types (`series:*`). An event's `streamIds` all belong to the store, and a stream cannot move to or
   from another store (`invalid-request-structure`).
 - Stream ids written in another spelling (`:local::_managed:x`) are the same stream, judged as such.
-- Change notifications (`eventsChanged`, `streamsChanged`) fire as for any store.
+  An in-store id starting with a colon (`:_managed::_cmc:x`) is refused at creation (`invalid-item-id`):
+  the store holds no namespace.
+- Change notifications (`eventsChanged`, `streamsChanged`) fire as for any store. Scoped
+  notifications (webhooks with `scopes`, socket.io subscriptions) of a change in the store reach an
+  access only while it can read the stream now: a scope is prepared once, so this check, made at each
+  change, is what makes a narrowed user policy apply to them at once.
 - Data is protected like any event (disk or volume encryption, backup cipher): there is no
   field-level sealing. A secret stored as an event content is readable in the database and in
   backups.
@@ -254,9 +280,9 @@ GET https://alice.example.com/events?streams=[":_managed:ai-budget"]&limit=1   A
    GET https://alice.example.com/events?streams=[":_managed:ai-usage"]&fromTime=...   Authorization: <alice app>
    -> 200 { "events": [ ... ] }
 
-   POST https://alice.example.com/events          Authorization: <alice personal or app>
+   POST https://alice.example.com/events          Authorization: <alice personal>
    { "streamIds": [":_managed:ai-budget"], "type": "money/chf", "content": 100000 }
-   -> 403 forbidden
+   -> 403 forbidden   (her app, holding nothing on the budget: 400, as for an absent stream)
 
    GET https://alice.example.com/accesses         Authorization: <alice personal>
    -> 200 (no platform access listed)
@@ -274,8 +300,10 @@ GET https://alice.example.com/events?streams=[":_managed:ai-budget"]&limit=1   A
 ## What the account holder sees and may do
 
 - With the personal token: exactly the user policy, on the listed streams and their descendants.
-  Reading the store root gives the readable part only. Anything else is refused (403), and the store
-  root is not listed among the root streams.
+  Reading the store root gives the readable part only. A stream outside the policy (or under `none`)
+  answers as an absent one; a change the policy does not allow is refused (403); the store root is
+  not listed among the root streams. `streams.get` at the root lists nothing of the store, even for
+  an access holding a grant there: ask with `parentId` (the store root, or a stream).
 - The holder may hand on, to their own apps and shares, at most what the policy gives (see above).
 - **"Download my data"**: an export made with the personal token holds what the policy lets the
   holder read and nothing else; platform accesses are not in it (they are not listed to the holder).
@@ -358,8 +386,12 @@ are never cached.
   `fromTime`, `toTime`, `limit` (1 to 10000, default 1000), `skip`, `sortAscending`.
 - Retained data is read-only: it is never written again.
 - An id that is a live account of this core is never retained data (an account restored over data
-  retained under its id): 404, as an unknown id. Every route answers 404 while the store is not
-  active.
+  retained under its id): 404, as an unknown id. So is an id outside 3 to 64 of `A-Z a-z 0-9 _ -`
+  (the backup format's account-id rule). Every route answers 404 while the store is not active.
+- SQLite: a retention record file (`retained.json`) that does not read as a record (a full disk, a
+  hand edit) is left out of the listing, the retention pass and the backup, each time with a warning
+  line `[managed-retained-unreadable]` naming the file; reading that id alone fails. Repair or
+  remove the file.
 
 ### Retention period
 
@@ -384,8 +416,10 @@ the controller of this data.
   - per core (a whole-core backup, not `--user`), the retained data: every retention record and its
     data. The restore puts it back without touching the users index and never creates an account; an
     account refused because it was erased after the backup still has its retained data restored. An
-    id that is an account of the core, or one the core already holds managed data for, is skipped
-    unless `--overwrite`.
+    id that is an account of the core, or one the core already holds managed data for (under a
+    retention record or not), is skipped, even with `--overwrite`: retained data is final once
+    retained, so the backup's copy is never newer. To take the backup's, purge the core's through
+    the retained route (recorded in the platform trail), then restore again.
   - Data the core retains under a record is never cleared by a restore: an account restored over it
     (`--restore-erased`) keeps it, and the backup's managed data of that account is not restored (said
     in the log; purge it through the retained route and restore again with `--overwrite`).
@@ -413,6 +447,9 @@ the controller of this data.
   `admin.cli.managedStorage.rootCreated` and `.rootDeleted` for `bin/admin.js`;
   `admin.managedStorage.retentionExpired` for the retention pass, `admin.managedStorage.orphanAdopted`
   for each adoption of orphan data.
+- A purge (route or retention pass) removes the data first and writes its trail record after: a
+  crash in between leaves a purge with no record (the reverse order would record purges that did
+  not happen).
 
 ## Multi-core
 

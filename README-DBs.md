@@ -162,8 +162,10 @@ purges it), and it is backed up and restored on its own. The engine is
 
 - **PostgreSQL**: tables `managed_streams`, `managed_events`,
   `managed_event_streams` (same columns as `streams`, `events`,
-  `event_streams`) and `managed_retained` (one retention record per erased
-  account). They are in the engine database, or in another database with a
+  `event_streams`), `managed_retained` (one retention record per erased
+  account) and `managed_meta` (the id of the core the tables belong to, written
+  at the first boot; another core refuses to mount them). They are in the
+  engine database, or in another database with a
   pool of its own when `storages.managed.postgresql` is set (the keys of
   `storages.engines.postgresql`, the ones not given taken from there). The
   users-index guard is not installed on them: rows of an erased account are
@@ -171,8 +173,10 @@ purges it), and it is backed up and restored on its own. The engine is
 - **SQLite**: one file per account,
   `<storages.managed.sqlite.path>/<userId>/managed-<version>.sqlite`
   (tables `events` and `streams`), with `retained.json` beside it once the
-  account is erased. Default root `var-pryv/managed-users`; the boot refuses a
-  root inside the users directory, or containing it.
+  account is erased, and `.core-id` at the root (the id of the core the root
+  belongs to, written at the first boot; another core refuses to mount it).
+  Default root `var-pryv/managed-users`; the boot refuses a root inside the
+  users directory, or containing it.
 
 Native backup and restore of this store alone:
 

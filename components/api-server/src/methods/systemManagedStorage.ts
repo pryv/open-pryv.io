@@ -7,7 +7,7 @@
 import type { ResultBag } from './_types.ts';
 import { auditAs, inActorTrail, setAuditDetails, wrap } from './helpers/adminAudit.ts';
 import type { AdminAuditContext } from './helpers/adminAudit.ts';
-import { managedStoreMounted, localAccount, accountStatus, createOrGetRoot, deleteRoot } from './helpers/managedStorageAccounts.ts';
+import { managedStoreMounted, localAccount, accountStatus, createOrGetRoot, deleteRoot, RootNameTakenError } from './helpers/managedStorageAccounts.ts';
 import type { ManagedAccount } from './helpers/managedStorageAccounts.ts';
 import { managedStorage, retainedOf, viewOf, listRetainedRecords, retainedStreams, retainedEvents, inStoreStreamId, isUserIdForm } from './helpers/managedStorageRetained.ts';
 import type { RetentionRecord, RetainedEventsQuery } from 'storages/interfaces/managedStorage/ManagedStorage.ts';
@@ -87,7 +87,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     wrap(async (context: Context, params, result: ResultBag) => {
       const account = await accountOf(context, params);
       if (account instanceof Error) return account;
-      const { created, access } = await createOrGetRoot(account);
+      let minted;
+      try {
+        minted = await createOrGetRoot(account);
+      } catch (err) {
+        // An access the holder made before the name was reserved: the caller
+        // is an administrator, naming it tells the holder nothing.
+        if (err instanceof RootNameTakenError) return errors.invalidOperation(err.message, { accessId: err.accessId });
+        throw err;
+      }
+      const { created, access } = minted;
       setAuditDetails(context, { diff: { created }, result: { accessId: access.id } });
       result.userId = account.id;
       result.access = access;
@@ -163,7 +172,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         records = record == null ? [] : [record];
       } else {
         // The name is matched by the ledger's keyed hash, under the current key only.
-        const key = ledgerKey(getConfigSync());
+        let key;
+        try {
+          key = ledgerKey(getConfigSync());
+        } catch (err) {
+          return errors.invalidOperation('Retained data cannot be looked up by username on this core: ' + (err as Error).message + '. Look it up by `userId`.');
+        }
         const hash = usernameHash(key, params.username as string);
         setAuditDetails(context, { target: { usernameHash: hash } }, { lookUpAccount: false });
         records = (await listRetainedRecords()).filter((r) => r.usernameHash === hash && r.usernameHashKeyId === key.keyId);

@@ -45,7 +45,25 @@ export type ManagedStorageConfig = {
 
 export type ManagedStorageOptions = {
   config: ManagedStorageConfig;
+  /**
+   * The id of the core mounting the store (`core.id`). Given, `initStorage`
+   * stamps the location with it on first use and refuses (throws
+   * `coreStampMismatch`'s error) a location stamped by another core: one
+   * managed location per core, never shared. Absent (tools building a store
+   * of their own): no stamp read nor written.
+   */
+  coreId?: string | null;
 };
+
+/**
+ * The error `initStorage` throws when the location is stamped with another
+ * core's id. The boot stops on it.
+ */
+export function coreStampMismatch (location: string, stampedCoreId: string, coreId: string, howToClear: string): Error {
+  return new Error(`storages.managed: the managed store at ${location} belongs to core "${stampedCoreId}", not to this core ("${coreId}"). ` +
+    'One managed location per core, never shared: give this core a location of its own (storages.managed). ' +
+    `If this core was renamed (core.id changed) and the location is its own, ${howToClear}, then start again.`);
+}
 
 /** The record kept for the managed data of an erased account. */
 export type RetentionRecord = {
@@ -91,7 +109,11 @@ export type RetainedEventsQuery = {
 };
 
 export interface ManagedStorage {
-  /** Creates the tables or the root directory; run once before any other call. */
+  /**
+   * Creates the tables or the root directory; run once before any other call.
+   * With `options.coreId`: stamps the location with it when it holds no stamp
+   * yet, throws when it holds another core's (see `coreStampMismatch`).
+   */
   initStorage (): Promise<void>;
   /** Live (not deleted) streams and events of the account, trashed included. */
   countUserData (userId: string): Promise<ManagedCounts>;

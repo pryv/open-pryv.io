@@ -9,6 +9,7 @@ import type { EventMatchQuery } from 'utils';
 const require = createRequire(import.meta.url);
 const { pubsub } = require('messages');
 const { eventMatchesQuery, matchesStreamQuery, accessMatchesQuery } = require('utils').eventMatchQuery;
+const { isManagedStream, managedInStoreId, MANAGED_STORE_ID } = require('../accesses/managedStorePolicy.ts');
 
 /**
  * Worker-local notification engine.
@@ -38,6 +39,14 @@ type Subscriber = {
   id: string;
   scopes: Scope[];
   deliver: (matchedKeys: string[]) => void;
+  /**
+   * Asked before delivering a change of the managed store: whether the
+   * subscriber's access may still learn of it now. A prepared scope is bound
+   * to the access as it was when prepared, and the user policy capping the
+   * managed store can narrow since without any rescope. Without it, such a
+   * change is delivered on the scope alone.
+   */
+  admit?: (payload: ScopedSignal) => Promise<boolean>;
 };
 
 /** Structured payload carried on `pubsub.scopedNotifications`. */
@@ -47,6 +56,42 @@ type ScopedSignal = {
   event?: { id?: string; streamIds: string[]; type?: string; content?: unknown; clientData?: unknown };
   stream?: { id: string; parentId?: string | null };
   access?: { id: string; type?: string; streamIds?: string[] };
+};
+
+/** Whether a change signal concerns the managed store (an event or a stream of it). */
+function touchesManagedStore (payload: ScopedSignal): boolean {
+  if (payload.kind === 'events') return (payload.event?.streamIds ?? []).some((s) => isManagedStream(s));
+  if (payload.kind === 'streams') return isManagedStream(payload.stream?.id) || isManagedStream(payload.stream?.parentId);
+  return false;
+}
+
+/**
+ * Whether `access` (an AccessLogic, permissions loaded) may learn of a
+ * change of the managed store now: it reads one of the event's managed
+ * streams, or lists the stream (or its parent). The `admit` check of the
+ * subscribers.
+ */
+async function accessAdmitsManagedSignal (access: ManagedSignalAccess | null | undefined, payload: ScopedSignal): Promise<boolean> {
+  if (access == null) return false;
+  if (payload.kind === 'events') {
+    for (const streamId of payload.event?.streamIds ?? []) {
+      const inStoreId = managedInStoreId(streamId);
+      if (inStoreId == null) continue;
+      if (await access.canGetEventsOnStream(inStoreId, MANAGED_STORE_ID)) return true;
+    }
+    return false;
+  }
+  if (payload.kind === 'streams') {
+    const { id, parentId } = payload.stream ?? {};
+    if (typeof id === 'string' && await access.canListStream(id)) return true;
+    return typeof parentId === 'string' && await access.canListStream(parentId);
+  }
+  return true;
+}
+
+type ManagedSignalAccess = {
+  canGetEventsOnStream: (streamId: string, storeId: string) => Promise<boolean>;
+  canListStream: (streamId: string) => Promise<boolean>;
 };
 
 class NotificationEngine {
@@ -92,9 +137,17 @@ class NotificationEngine {
   onSignal (username: string, payload: ScopedSignal): void {
     const set = this.byUser.get(username);
     if (set == null || payload == null) return;
+    let managed: boolean | null = null;
     for (const subscriber of set) {
       const matchedKeys = this.matchedKeys(subscriber, payload);
-      if (matchedKeys.length > 0) subscriber.deliver(matchedKeys);
+      if (matchedKeys.length === 0) continue;
+      managed ??= touchesManagedStore(payload);
+      if (managed && subscriber.admit != null) {
+        // Never delivered when the check fails.
+        subscriber.admit(payload).then((ok) => { if (ok) subscriber.deliver(matchedKeys); }, () => {});
+        continue;
+      }
+      subscriber.deliver(matchedKeys);
     }
   }
 
@@ -132,5 +185,5 @@ class NotificationEngine {
 const notificationEngine = new NotificationEngine();
 
 export default notificationEngine;
-export { NotificationEngine };
-export type { Subscriber, Scope, ScopeKind, ScopedSignal };
+export { NotificationEngine, touchesManagedStore, accessAdmitsManagedSignal };
+export type { Subscriber, Scope, ScopeKind, ScopedSignal, ManagedSignalAccess };

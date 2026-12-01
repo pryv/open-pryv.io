@@ -49,7 +49,7 @@ describe('[ADAN] account names in administration records', function () {
       ...Object.keys(ACCOUNT_NAME_KEYS), ...ACCOUNT_NAME_PART_KEYS,
       'hostname', // a certificate's hostname
       'namespace', // an external-id namespace
-      'usernameHash' // the keyed hash the scrub itself writes (retained managed data is found by it)
+      'usernameHash' // a keyed hash already (the managed store's retention record), never a name
     ]);
     const CALLS = /\b(setAuditDetails|setRouteAct|setAdminAct|recordAdminAct|auditTarget)\(/g;
     const roots = ['api-server/src/routes', 'api-server/src/methods', 'business/src/auth'].map((r) => path.join(COMPONENTS, r));

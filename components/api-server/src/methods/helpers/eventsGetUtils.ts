@@ -45,6 +45,7 @@ type AccessLike = {
   getForcedStreamsGetEventsStreamIds: (storeId: string | undefined) => string[];
   getForbiddenGetEventsStreamIds: (storeId: string | undefined) => string[];
   isPersonal: () => boolean;
+  isManagedStreamWithheld: (streamId: string) => Promise<boolean>;
   id?: string;
   token?: string;
   _streamByStorePermissionsMap?: Record<string, Array<{ streamId: string }>>;
@@ -294,6 +295,12 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
     const cleanStreamId = hasDoNotExpandMarker(streamId)
       ? stripDoNotExpandMarker(streamId)
       : streamId;
+    // A managed stream withheld from this access is answered as an absent
+    // one, whether it exists or not (no existence oracle).
+    if (storeId === MANAGED_STORE_ID && await context.access.isManagedStreamWithheld(storeDataUtils.getFullItemId(storeId, cleanStreamId))) {
+      unAccessibleStreamIds.push(cleanStreamId);
+      return;
+    }
     let stream = await context.streamForStreamId(cleanStreamId, storeId);
     if (stream == null && storeId === storeDataUtils.LocalStoreId && await recoverReservedStream(cleanStreamId)) {
       stream = await context.streamForStreamId(cleanStreamId, storeId);
