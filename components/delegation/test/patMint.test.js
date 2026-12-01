@@ -99,11 +99,27 @@ function makeFakeMall () {
         const list = userAccesses(userId);
         const idx = list.findIndex((a) => a.id === params.id);
         if (idx < 0) return null;
-        const merged = { ...list[idx], ...(params.update || {}) };
-        // Re-stamp apiEndpoint from the (possibly rotated) token, as the adapter does.
-        if (merged.token != null) merged.apiEndpoint = endpoint(userId, merged.token);
+        // As the adapter: the generic update never writes a token, an id or an integrity.
+        const { token: _t, id: _i, integrity: _g, ...allowed } = params.update || {};
+        const merged = { ...list[idx], ...allowed };
+        merged.apiEndpoint = endpoint(userId, merged.token);
         list[idx] = merged;
         return merged;
+      },
+      // As the adapter: a delegate PAT only, compare-and-set on the previous token.
+      async rotateDelegateToken (userId, params) {
+        const list = userAccesses(userId);
+        const idx = list.findIndex((a) => a.id === params.id);
+        if (idx < 0) throw new Error('no access ' + params.id);
+        const row = list[idx];
+        if (row.type !== 'personal' || row.clientData?.delegation?.kind !== C.CLIENTDATA_KIND.DELEGATE_PAT) throw new Error('only a delegate token access');
+        let rotated = false;
+        if (row.token === params.previousToken && this._beforeRotate != null) await this._beforeRotate(row);
+        if (row.token === params.previousToken) {
+          list[idx] = { ...row, token: params.token, apiEndpoint: endpoint(userId, params.token) };
+          rotated = true;
+        }
+        return { rotated, access: { ...list[idx] } };
       },
       async delete (userId, params) {
         const list = userAccesses(userId);
@@ -230,6 +246,61 @@ describe('delegation PAT mint (issueToken)', function () {
     assert.equal(pats.length, 1, 'the same access is reused (token rotated)');
     assert.equal(pats[0].token, second.token, 'access carries the rotated token');
     assert.ok(second.apiEndpoint.includes(second.token), 'apiEndpoint reflects the rotated token');
+  });
+
+  describe('[DPRT] token rotation after the session ended', function () {
+    const APP_ID = 'delegation:' + NAME_A + '@' + HOST_SLUG;
+    const userInfo = (apiEndpoint) => new URL(apiEndpoint).username;
+    function pats (mall) {
+      return (mall._accesses.get(USER_B) || []).filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.DELEGATE_PAT);
+    }
+
+    it('[DPRT1] the rotation goes through the narrow path: the generic update is never handed a token; token and endpoint agree', async function () {
+      const mall = makeFakeMall();
+      const mintSession = makeSessionMint();
+      await seedActiveAnchor(mall);
+      const first = await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      const updates = [];
+      const update = mall.accesses.update;
+      mall.accesses.update = async function (userId, params) { updates.push(params.update); return update.call(this, userId, params); };
+      mintSession._expire(NAME_B, APP_ID);
+      const second = await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      assert.notEqual(second.token, first.token);
+      assert.equal(userInfo(second.apiEndpoint), second.token, 'the endpoint carries the answered token');
+      assert.equal(pats(mall)[0].token, second.token);
+      assert.ok(updates.length > 0 && updates.every((u) => !('token' in u)), JSON.stringify(updates));
+      const anchor = await store.findAnchorByRelId(mall, USER_B, 'rel-1');
+      assert.equal(anchor.content.patAccessId, pats(mall)[0].id, 'the same access, still the anchor\'s');
+    });
+
+    it('[DPRT2] a concurrent issue rotated first: its (live) token is answered, with the endpoint carrying it', async function () {
+      const mall = makeFakeMall();
+      const mintSession = makeSessionMint();
+      await seedActiveAnchor(mall);
+      await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      mintSession._expire(NAME_B, APP_ID);
+      mall.accesses._beforeRotate = async (row) => { row.token = 'sess-concurrent'; mall.accesses._beforeRotate = null; };
+      const res = await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      assert.equal(res.token, 'sess-concurrent');
+      assert.equal(userInfo(res.apiEndpoint), 'sess-concurrent');
+      assert.equal(pats(mall)[0].token, 'sess-concurrent');
+    });
+
+    it('[DPRT3] a first issue racing another one (duplicate on create) answers the stored token, not its own', async function () {
+      const mall = makeFakeMall();
+      const mintSession = makeSessionMint();
+      await seedActiveAnchor(mall);
+      const create = mall.accesses.create;
+      mall.accesses.create = async function (userId, params) {
+        mall.accesses.create = create;
+        await create.call(this, userId, { ...params, token: 'sess-other' });
+        throw Object.assign(new Error('already exists'), { id: 'item-already-exists' });
+      };
+      const res = await patMint.handleIssueToken(issueDeps(mall, mintSession), { bUserId: USER_B, bUsername: NAME_B, relId: 'rel-1' });
+      assert.equal(res.token, 'sess-other');
+      assert.equal(userInfo(res.apiEndpoint), 'sess-other');
+      assert.equal(pats(mall).length, 1);
+    });
   });
 
   it('rejects when the anchor is not active', async function () {

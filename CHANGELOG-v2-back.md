@@ -8,6 +8,18 @@
   token: session create, renew, step-up, role claim, first administrator) also requires
   `delegation.isGenuineLoginAccess`: a personal access carrying a `clientData.delegation` marker is refused with the
   same 404. Tests `[ADDG1-4]` (each fails without the check).
+- Delegate token rotation: `delegation/src/patMint.ts` rotated an existing delegate token access through the
+  generic `mall.accesses.update`, which drops `token` (`cmc/src/mallAccessesAdapter.ts` `UPDATE_FORBIDDEN_FIELDS`),
+  so the stored token stayed the dead session's while the new session id was answered. The generic path is
+  unchanged (still never writes a token); a new `rotateDelegateToken(userId, { id, previousToken, token })` on the
+  adapter writes a token only to a `type: personal` access carrying the `delegate-pat` marker, as a compare-and-set
+  on the previous token (a concurrent issue that rotated first wins, its token is answered), and drops the old
+  token from the access cache of every worker; the account write guard covers it like `create` / `update`. The
+  issue answers the token and the endpoint read from the stored row, so they always agree (also on the
+  duplicate-create race, where the concurrent issue's live token is now answered instead of the caller's own).
+  Rotating in place keeps the access id: the anchor's `patAccessId`, the audit stream and what the delegate
+  created stay attached. Tests `[DPRN1-2]` (integration, both engines), `[DPRT1-3]`, `[MADR1-3]`; the unit fake of
+  the mall now drops a token on `update`, as the adapter does.
 
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 

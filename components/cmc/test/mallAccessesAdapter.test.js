@@ -131,6 +131,71 @@ describe('[MAAD] cmc mall-accesses adapter cache invalidation', () => {
 });
 
 /**
+ * [MADR] the delegate token rotation: the one token write of the adapter, for
+ * a delegate token access only, compare-and-set on the token read before.
+ */
+describe('[MADR] cmc mall-accesses adapter delegate token rotation', () => {
+  const PAT = { id: 'pat-1', type: 'personal', token: 'sess-old', clientData: { delegation: { kind: 'delegate-pat', relId: 'r1' } } };
+  let rows, invalidations, written, adapter;
+  beforeEach(() => {
+    rows = {
+      'pat-1': structuredClone(PAT),
+      'own-1': { id: 'own-1', type: 'personal', token: 'own-tok', clientData: {} },
+      'ctl-1': { id: 'ctl-1', type: 'shared', token: 'ctl-tok', clientData: { delegation: { kind: 'control', relId: 'r1' } } },
+      'odd-1': { id: 'odd-1', type: 'app', token: 'odd-tok', clientData: { delegation: { kind: 'delegate-pat', relId: 'r1' } } }
+    };
+    invalidations = [];
+    written = [];
+    adapter = createMallAccessesAdapter({
+      storageAccesses: {
+        // Matches the whole query, as the storages do (null when nothing matched).
+        updateOne (userOrId, query, update, cb) {
+          const row = rows[query.id];
+          if (row == null || Object.entries(query).some(([k, v]) => row[k] !== v)) return cb(null, null);
+          written.push({ query, update });
+          Object.assign(row, update);
+          cb(null, { ...row });
+        },
+        findOne (userOrId, query, options, cb) { cb(null, rows[query.id] ? { ...rows[query.id] } : null); }
+      },
+      apiEndpointBuild: (username, token) => `https://${token}@${username}.test/`,
+      resolveUsername: async () => 'u1',
+      invalidateAccessCache: (userId, accessId, accessToken) => { invalidations.push({ userId, accessId, accessToken }); }
+    });
+  });
+
+  it('[MADR1] rotates a delegate token access to the new token, compare-and-set on the old one; the old token leaves the cache; the endpoint carries the new token', async () => {
+    const res = await adapter.rotateDelegateToken('user-1', { id: 'pat-1', previousToken: 'sess-old', token: 'sess-new' });
+    assert.equal(res.rotated, true);
+    assert.equal(res.access.token, 'sess-new');
+    assert.equal(res.access.apiEndpoint, 'https://sess-new@u1.test/');
+    assert.equal(rows['pat-1'].token, 'sess-new');
+    assert.deepEqual(written.map((w) => [w.query, Object.keys(w.update).sort()]), [[{ id: 'pat-1', token: 'sess-old' }, ['modified', 'token']]]);
+    assert.deepEqual(invalidations, [{ userId: 'user-1', accessId: 'pat-1', accessToken: 'sess-old' }]);
+  });
+
+  it('[MADR2] another rotation landed first: nothing is written and the stored (winning) token is answered', async () => {
+    rows['pat-1'].token = 'sess-winner';
+    const res = await adapter.rotateDelegateToken('user-1', { id: 'pat-1', previousToken: 'sess-old', token: 'sess-mine' });
+    assert.equal(res.rotated, false);
+    assert.equal(res.access.token, 'sess-winner');
+    assert.equal(res.access.apiEndpoint, 'https://sess-winner@u1.test/');
+    assert.equal(written.length, 0);
+    assert.equal(invalidations.length, 0);
+  });
+
+  it('[MADR3] any other access is refused with nothing written: a sign-in of the account, a control access, a non-personal access carrying the marker, an unknown id', async () => {
+    for (const id of ['own-1', 'ctl-1', 'odd-1']) {
+      await assert.rejects(adapter.rotateDelegateToken('user-1', { id, previousToken: rows[id].token, token: 'sess-x' }), /only a delegate token access/, id);
+    }
+    await assert.rejects(adapter.rotateDelegateToken('user-1', { id: 'nope', previousToken: 'a', token: 'b' }), /no access nope/);
+    await assert.rejects(adapter.rotateDelegateToken('user-1', { id: 'pat-1', previousToken: 'sess-old', token: '' }), /needs the previous and the new token/);
+    assert.equal(written.length, 0);
+    assert.deepEqual([rows['own-1'].token, rows['ctl-1'].token, rows['odd-1'].token, rows['pat-1'].token], ['own-tok', 'ctl-tok', 'odd-tok', 'sess-old']);
+  });
+});
+
+/**
  * [MAAC] mall-accesses adapter — deleting a non-personal access takes the
  * accesses it manages with it.
  *
