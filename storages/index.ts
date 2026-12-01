@@ -269,7 +269,10 @@ async function createManagedStore (cfg: BoilerConfig, baseEngine: string): Promi
   }
   const { validateManagedStorage } = require('storages/interfaces/managedStorage/ManagedStorage.ts');
   const mod = pluginLoader.getEngineModule(engine);
-  const store = mod.createManagedDataStore({ config: cfg.get('storages:managed') || {} });
+  // The location is stamped with this core's id (`core.id`, `single` when
+  // unset, as the platform reads it): a location of another core refuses to mount.
+  const coreId = String(cfg.get('core:id') || 'single');
+  const store = mod.createManagedDataStore({ config: cfg.get('storages:managed') || {}, coreId });
   validateManagedStorage(store);
   await (store as { initStorage: () => Promise<void> }).initStorage();
   return store;

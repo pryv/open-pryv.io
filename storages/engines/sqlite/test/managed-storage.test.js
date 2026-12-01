@@ -82,5 +82,53 @@ describe('[MGES] SQLite managed store', function () {
       await assert.rejects(store.getRetained('../x'), /Invalid userId/);
       await assert.rejects(store.retainUser('a/b/c', { deletedAt: 1 }), /Invalid userId/);
     });
+
+    it('[MGES25] an unreadable retention record is left out of the listing (the others listed); reading it by id still fails', async () => {
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-users-'));
+      try {
+        const store = await newStore({ path: own });
+        const ok = cuid();
+        const truncated = cuid();
+        const shapeless = cuid();
+        for (const id of [ok, truncated, shapeless]) await store.retainUser(id, { deletedAt: 10 });
+        fs.writeFileSync(path.join(own, truncated, 'retained.json'), '{"userId":"' + truncated + '","deletedAt":');
+        fs.writeFileSync(path.join(own, shapeless, 'retained.json'), JSON.stringify({ userId: shapeless }));
+        assert.deepStrictEqual((await store.listRetained()).map((r) => r.userId), [ok]);
+        assert.deepStrictEqual((await store.listRetained({ limit: 1, skip: 0 })).map((r) => r.userId), [ok]);
+        for (const id of [truncated, shapeless]) await assert.rejects(store.getRetained(id), /unreadable retention record/);
+        assert.strictEqual((await store.getRetained(ok)).deletedAt, 10);
+      } finally {
+        fs.rmSync(own, { recursive: true, force: true });
+      }
+    });
+
+    it('[MGES26] the root is stamped with the core id on first mount; another core refuses to mount it, with a clear error', async () => {
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), 'managed-users-'));
+      const open = async (coreId) => {
+        const store = createManagedDataStore({ config: { sqlite: { path: own } }, coreId });
+        stores.push(store);
+        await store.initStorage();
+        return store;
+      };
+      try {
+        await open('core-a');
+        assert.strictEqual(fs.readFileSync(path.join(own, '.core-id'), 'utf8').trim(), 'core-a');
+        await open('core-a');
+        await assert.rejects(open('core-b'), (err) => {
+          assert.match(err.message, /^storages\.managed: the managed store at .* belongs to core "core-a", not to this core \("core-b"\)/);
+          assert.match(err.message, /\.core-id/);
+          return true;
+        });
+        // a store built without a core id (tools) reads no stamp
+        await open(null);
+        // the stamp file is never taken for an account
+        const store = await open('core-a');
+        assert.deepStrictEqual(await store.listUserIdsWithData(), []);
+        assert.deepStrictEqual(await store.listRetained(), []);
+        assert.deepStrictEqual(fs.readdirSync(own), ['.core-id'], 'no temporary file left');
+      } finally {
+        fs.rmSync(own, { recursive: true, force: true });
+      }
+    });
   });
 });

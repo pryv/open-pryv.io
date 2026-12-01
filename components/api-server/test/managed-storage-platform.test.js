@@ -243,6 +243,16 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       res = await coreRequest.post(rootPath('mgr-nobody-' + cuid().slice(-6).toLowerCase())).set('Authorization', adminKey);
       assert.equal(res.status, 404);
     });
+
+    it('[MGR5] the store holds no namespace: an in-store id starting with a colon is refused', async () => {
+      const who = await account('mgr');
+      const root = await mint(who);
+      for (const id of [M(':_cmc:apps:x'), M(':_managed:x'), ':local::_managed::_cmc:y']) {
+        const res = await api(who, 'post', 'streams', root.token).send({ id, name: 'n-' + cuid().slice(-6), parentId: M('') });
+        assert.equal(res.status, 400, id + ' ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'invalid-item-id', id);
+      }
+    });
   });
 
   // ------------------------------------------------------------ [MGC] children
@@ -261,10 +271,13 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       assert.equal((await api(who, 'post', 'events', child.token).send({ streamIds: [M('usage')], type: 'count/generic', content: 1 })).status, 201);
       assert.equal((await api(who, 'post', 'events', child.token).send({ streamIds: [M('budget')], type: 'count/generic', content: 1 })).status, 403);
       assert.equal((await api(who, 'get', 'events', child.token).query({ streams: JSON.stringify([who.diaryId]) })).status, 403);
-      // an existing prefix is not doubled
+      // an existing prefix is not doubled; given in another letter case, it is written in lower case
       const prefixed = await createChild(who, { name: 'platform:billing', permissions: [{ streamId: M('budget'), level: 'read' }] });
       assert.equal(prefixed.status, 201, JSON.stringify(prefixed.body));
       assert.equal(prefixed.body.access.name, 'platform:billing');
+      const cased = await createChild(who, { name: 'Platform:Reports', permissions: [{ streamId: M('budget'), level: 'read' }] });
+      assert.equal(cased.status, 201, JSON.stringify(cased.body));
+      assert.equal(cased.body.access.name, 'platform:Reports');
     });
 
     it('[MGC2] refused: permissions outside the store (any spelling), an app access, `randomAlias`, a marker in the body', async () => {
@@ -391,8 +404,8 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       const forged = await who.user.access({ token, type: 'shared', name: 'forged', createdBy: 'system', permissions: [{ streamId: M('usage'), level: 'manage' }], clientData: { managedStorage: { role: 'child', rootId: who.root.id } } });
       const list = await api(who, 'get', 'accesses', who.personal);
       assert.ok(list.body.accesses.some((a) => a.id === forged.attrs.id), 'listed to the holder');
-      // the policy gives nothing: the forged grant reaches nothing
-      assert.equal((await api(who, 'get', 'events', token).query({ streams: JSON.stringify([M('usage')]) })).status, 403);
+      // the policy gives nothing: the forged grant reaches nothing (the stream is withheld: as absent)
+      assert.equal((await api(who, 'get', 'events', token).query({ streams: JSON.stringify([M('usage')]) })).status, 400);
     });
 
     it('[MGV5] accesses.checkApp never matches a platform access', async () => {
@@ -597,6 +610,19 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       assert.ok(endpoint != null, r.out);
       const minted = await mint(who);
       assert.equal(minted.apiEndpoint, endpoint, 'the API answers the same root');
+      // the existing root printed again: that print is recorded too
+      r = run(['managed-storage', 'root', 'create', who.username]);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /, existing/);
+      const storage = require('storages').auditStorage;
+      if (config.get('audit:active') === true && storage?.acceptsPlatformTrail?.() === true) {
+        const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+        const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+        const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.managedStorage.rootCreated'] }]] }] }))
+          .filter((e) => e.content?.record?.target?.userId === who.id);
+        assert.deepEqual(records.map((e) => e.content.record.diff?.created).sort(), ['false', 'true'], JSON.stringify(records.map((e) => e.content.record)));
+        for (const e of records) assert.ok(!JSON.stringify(e).includes(minted.token), 'no token in the trail');
+      }
       r = run(['managed-storage', 'status', who.username]);
       assert.match(r.out, /enabled\s+yes/);
       r = run(['managed-storage', 'root', 'delete', who.username]);
@@ -608,6 +634,35 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       assert.equal(r.status, 1, r.out);
       r = run(['managed-storage', 'root', 'rotate', who.username]);
       assert.equal(r.status, 2, r.out);
+    });
+
+    it('[MGS7] an access named `platform:root` made before the name was reserved: the mint is refused naming it, the CLI shows it', async () => {
+      const who = await account('mgs');
+      const blocker = await who.user.access({ token: cuid(), type: 'app', name: 'platform:root', permissions: [{ streamId: who.diaryId, level: 'read' }] });
+      await who.user.access({ token: cuid(), type: 'shared', name: 'PLATFORM:old-share', permissions: [{ streamId: who.diaryId, level: 'read' }] });
+      const res = await coreRequest.post(rootPath(who.username)).set('Authorization', adminKey);
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'invalid-operation');
+      assert.equal(res.body.error.data?.accessId, blocker.attrs.id);
+      assert.match(res.body.error.message, /platform:root/);
+      const accounts = require('api-server/src/methods/helpers/managedStorageAccounts.ts');
+      const holders = await accounts.reservedNameHolders({ id: who.id, username: who.username });
+      assert.equal(holders.length, 2, JSON.stringify(holders));
+      assert.deepEqual(holders.filter((h) => h.blocksRoot).map((h) => h.id), [blocker.attrs.id]);
+      const env = { ...process.env, ...childStorageEngineEnv(), managedStorage__active: 'true' };
+      const run = (args) => {
+        const r = spawnSync('node', [ADMIN_CLI, ...args], { cwd: path.resolve(__dirname, '../../../'), env, encoding: 'utf8', timeout: 90000 });
+        return { status: r.status, out: (r.stdout || '') + (r.stderr || '') };
+      };
+      let r = run(['managed-storage', 'status', who.username]);
+      assert.equal(r.status, 0, r.out);
+      assert.match(r.out, /reserved\s+2 access\(es\).*blocks its creation/);
+      r = run(['managed-storage', 'root', 'create', who.username]);
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, new RegExp(blocker.attrs.id));
+      // once the holder deletes it, the root is minted
+      assert.equal((await api(who, 'delete', 'accesses/' + blocker.attrs.id, who.personal)).status, 200);
+      await mint(who);
     });
   });
 
@@ -671,9 +726,10 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       res = await api(alice, 'get', 'events', app.body.access.token).query({ streams: JSON.stringify([M('ai-usage')]) });
       assert.equal(res.status, 200);
       assert.deepEqual(res.body.events.map((e) => e.id), [use.body.event.id]);
-      for (const token of [alice.personal, app.body.access.token]) {
+      // the holder reads the budget (403 to a write); its app holds nothing there (withheld: as absent)
+      for (const [token, status] of [[alice.personal, 403], [app.body.access.token, 400]]) {
         res = await api(alice, 'post', 'events', token).send({ streamIds: [M('ai-budget')], type: 'count/generic', content: 100000 });
-        assert.equal(res.status, 403, JSON.stringify(res.body));
+        assert.equal(res.status, status, JSON.stringify(res.body));
       }
       assert.equal((await api(alice, 'post', 'accesses', alice.personal).send({ type: 'app', name: 'hds-greedy', permissions: [{ streamId: M('ai-budget'), level: 'contribute' }] })).status, 403);
       res = await api(alice, 'get', 'accesses', alice.personal);

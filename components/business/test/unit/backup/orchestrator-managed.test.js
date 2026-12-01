@@ -252,7 +252,7 @@ describe('[MGB] managed store in backups', function () {
     assert.strictEqual(restore2.logger.warnings.length, 1);
   });
 
-  it('[MGB7] restores retained data without touching the users index; skips an account of this core and, without overwrite, data already here', async function () {
+  it('[MGB7] restores retained data without touching the users index; skips an account of this core and data already here, even with overwrite', async function () {
     const source = memoryManagedStore();
     for (const id of ['mgb7-gone', 'mgb7-live', 'mgb7-here']) {
       source.put(id, managedRows.streams, managedRows.events);
@@ -273,10 +273,41 @@ describe('[MGB] managed store in backups', function () {
     assert.deepStrictEqual(ids(await target.exportUserStreams('mgb7-here')), ['mine'], 'kept without --overwrite');
     assert.strictEqual(target.data.has('mgb7-live'), false, 'nothing written for an account of this core');
 
+    // With overwrite: retained data is final once retained, the backup's copy is never newer. Kept.
     const again = await restore._restoreManagedRetained(createFilesystemBackupReader(tmp), { overwrite: true });
-    assert.deepStrictEqual(again.restored.map((r) => r.userId).sort(), ['mgb7-gone', 'mgb7-here']);
-    assert.deepStrictEqual(ids(await target.exportUserStreams('mgb7-here')), ['gone', 'usage', 'usage-llm'], 'replaced with --overwrite');
+    assert.deepStrictEqual(again.restored, []);
+    assert.deepStrictEqual(again.skipped.map((s) => s.userId).sort(), ['mgb7-gone', 'mgb7-here', 'mgb7-live']);
+    assert.match(again.skipped.find((s) => s.userId === 'mgb7-here').reason, /retention record.*purge it through the retained managed-storage route/);
+    assert.deepStrictEqual(ids(await target.exportUserStreams('mgb7-here')), ['mine'], 'kept with --overwrite');
+    assert.strictEqual((await target.getRetained('mgb7-here')).deletedAt, 50, 'its record kept');
     assert.deepStrictEqual(ids(await collect(target.exportUserEvents('mgb7-gone'))), ['e1', 'e2', 'e3'], 'not imported twice');
+  });
+
+  it('[MGB11] retained data: managed rows without a record are never purged by a restore; an id holding deletion records only is restored', async function () {
+    const source = memoryManagedStore();
+    for (const id of ['mgb11-orphan', 'mgb11-records-only']) {
+      source.put(id, managedRows.streams, managedRows.events);
+      await source.retainUser(id, { deletedAt: 100 });
+    }
+    await writeRun(tmp, source, {});
+    const target = memoryManagedStore();
+    target.put('mgb11-orphan', [{ id: 'orphan-row', name: 'O' }], []);
+    target.put('mgb11-records-only', [{ id: 'old', deleted: 5 }], [{ id: 'old-e', deleted: 5 }]);
+    const restore = restoreOrchestrator(target);
+    for (const overwrite of [false, true]) {
+      const summary = await restore._restoreManagedRetained(createFilesystemBackupReader(tmp), { overwrite });
+      const orphan = summary.skipped.find((s) => s.userId === 'mgb11-orphan');
+      assert.ok(orphan != null, 'overwrite ' + overwrite + ': ' + JSON.stringify(summary));
+      assert.match(orphan.reason, /without a retention record/);
+      assert.deepStrictEqual(ids(await target.exportUserStreams('mgb11-orphan')), ['orphan-row'], 'the orphan rows are kept');
+      assert.strictEqual(await target.getRetained('mgb11-orphan'), null, 'no record written over them');
+      if (!overwrite) {
+        assert.deepStrictEqual(summary.restored.map((r) => r.userId), ['mgb11-records-only']);
+        assert.deepStrictEqual(ids(await target.exportUserStreams('mgb11-records-only')), ['gone', 'usage', 'usage-llm'], 'deletion records replaced');
+      } else {
+        assert.deepStrictEqual(summary.restored, [], 'restored once: now under a record');
+      }
+    }
   });
 
   it('[MGB8] a core without the managed store refuses a backup holding managed data, unless skipManaged', async function () {

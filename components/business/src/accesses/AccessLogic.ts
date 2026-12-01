@@ -16,7 +16,7 @@ const accountStreams = require('business/src/system-streams/index.ts');
 const { parseAccessRef, managingAccessBase, isManagedBy } = require('./refs.ts');
 const { isInjectedPermission } = require('./injectedPermissions.ts');
 const managedStorePolicy = require('./managedStorePolicy.ts');
-const { MANAGED_STORE_ID, isManagedStream } = managedStorePolicy;
+const { MANAGED_STORE_ID, MANAGED_STORE_ROOT, isManagedStream } = managedStorePolicy;
 
 const { getConfigSync } = require('@pryv/boiler');
 const { storeDataUtils, getMall } = require('mall');
@@ -100,6 +100,8 @@ class AccessLogic {
   // Levels on managed streams, keyed by canonical id, valid for one revision
   // of the user policy (which can change while this object is cached).
   _managedLevelCache: Record<string, ManagedLevelCacheEntry | undefined>;
+  // The account's managed stream tree as parent ids, read once (see _managedParents).
+  _managedParentsRead: Promise<Map<string, string | null> | null> | null;
   // Whether this access carries the server-owned platform-access marker.
   _platformAccess: boolean;
   _streamByStorePermissionsMap!: Record<string, Record<string, StorePermissionEntry>>; // initialized in loadPermissions()
@@ -123,6 +125,7 @@ class AccessLogic {
     this._userId = userId;
     this._streamPermissionLevelCache = keyedMap();
     this._managedLevelCache = keyedMap();
+    this._managedParentsRead = null;
     this._permissionsLoad = null;
     deepMerge(this, access);
     this._platformAccess = !this.isPersonal() && managedStorePolicy.isPlatformAccess(access);
@@ -229,6 +232,7 @@ class AccessLogic {
     this._streamByStoreForced = streamByStoreForced;
     this._streamPermissionLevelCache = keyedMap();
     this._managedLevelCache = keyedMap();
+    this._managedParentsRead = null;
   }
 
   async _loadStreamPermission (perm: StreamPermission, streamByStorePermissionsMap: Record<string, Record<string, StorePermissionEntry>>) {
@@ -722,6 +726,22 @@ class AccessLogic {
     return (level != null) && isHigherOrEqualLevel(level, 'manage');
   }
 
+  /**
+   * Whether a managed stream does not exist for this access: a stream of the
+   * managed store (not its root) on which an access that is no platform
+   * access holds no level or `none` (the user policy does not cover it for
+   * the holder; for an access the holder created, the narrower of its own
+   * grant and the policy). The API answers such a stream as an absent one,
+   * whether it exists or not, so its existence is never told. Any spelling.
+   */
+  async isManagedStreamWithheld (streamId: string): Promise<boolean> {
+    if (typeof streamId !== 'string') return false;
+    const canonicalId = storeDataUtils.canonicalStreamId(streamId);
+    if (!isManagedStream(canonicalId) || canonicalId === MANAGED_STORE_ROOT || this.isPlatformAccess()) return false;
+    const level = (await this._managedStoreLevel(canonicalId))?.level ?? null;
+    return level == null || level === 'none';
+  }
+
   /** ------------ EVENTS --------------- */
 
   async canGetEventsOnStream (streamId: string, storeId: string) {
@@ -876,8 +896,49 @@ class AccessLogic {
   /** In-store parent id of an in-store stream id (null at a store root or when unknown). */
   async _parentIdOf (storeId: string, streamId: string): Promise<string | null> {
     const mall = await getMall();
+    if (storeId === MANAGED_STORE_ID) {
+      const parents = await this._managedParents(mall);
+      if (parents?.has(streamId)) return parents.get(streamId) ?? null;
+      // Not in the tree read (created since, or the read failed): read it.
+    }
     const stream = await mall.streams.getOneWithNoChildren(this._userId, streamId, storeId);
     return stream ? (stream.parentId ?? null) : null;
+  }
+
+  /**
+   * In-store id -> in-store parent id of the account's managed streams
+   * (trashed included), read once per object: the managed store has no
+   * streams cache, so each step of a permission walk would otherwise read
+   * the account's whole managed tree. Same lifetime as `_managedLevelCache`,
+   * whose levels are computed from it: the object is dropped from the access
+   * cache, in every process, on any stream write of the account
+   * (`cache.unsetUserData`), and a per-request object reads it afresh. Null
+   * when the read fails (the walk then reads stream by stream).
+   */
+  async _managedParents (mall: { streams: { get: (userId: string, params: Record<string, unknown>) => Promise<Array<{ children?: unknown[] }>> } }): Promise<Map<string, string | null> | null> {
+    this._managedParentsRead ??= (async () => {
+      try {
+        const roots = await mall.streams.get(this._userId, { id: '*', storeId: MANAGED_STORE_ID, childrenDepth: -1, includeTrashed: true });
+        const parents = new Map<string, string | null>();
+        type Node = { id?: unknown; children?: unknown };
+        const walk = (nodes: unknown, parentId: string | null) => {
+          if (!Array.isArray(nodes)) return;
+          for (const node of nodes as Node[]) {
+            if (typeof node?.id !== 'string') continue;
+            const inStoreId = storeDataUtils.parseStoreIdAndStoreItemId(node.id)[1];
+            parents.set(inStoreId, parentId);
+            walk(node.children, inStoreId);
+          }
+        };
+        // The answer is the store's root pseudo-stream holding the top streams.
+        for (const root of roots) walk(root.children, null);
+        return parents;
+      } catch {
+        this._managedParentsRead = null; // tried again by the next walk
+        return null;
+      }
+    })();
+    return await this._managedParentsRead;
   }
 
   /**

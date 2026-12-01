@@ -16,7 +16,7 @@
  */
 import ds from '@pryv/datastore';
 import type { ManagedStorageOptions, RetentionRecord, RetainedEventsQuery, ManagedCounts } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
-import { USER_IDS_PAGE } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
+import { USER_IDS_PAGE, coreStampMismatch } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
 import type { StoredEvent, StoredStream } from '../../../../interfaces/_shared/domain.ts';
 import { CONTENT_QUERY_SUPPORT } from '../../../../shared/contentQueryConditions.ts';
 import { applyManagedEventRules, applyManagedStreamRules, retainedEventsStoreQuery, parentsFirst, NO_EVENT_FILES } from '../../../../shared/managedStore.ts';
@@ -31,7 +31,8 @@ const TABLES = Object.freeze({
   streams: 'managed_streams',
   events: 'managed_events',
   eventStreams: 'managed_event_streams',
-  retained: 'managed_retained'
+  retained: 'managed_retained',
+  meta: 'managed_meta'
 });
 
 // Same columns as `streams`, `events` and `event_streams` of the main schema
@@ -108,7 +109,15 @@ CREATE TABLE IF NOT EXISTS managed_retained (
   record JSONB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mretained_deleted_at ON managed_retained(deleted_at, user_id);
+
+CREATE TABLE IF NOT EXISTS managed_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
+
+/** `managed_meta` key of the id of the core the tables belong to. */
+const CORE_ID_KEY = 'coreId';
 
 // Restore (`importUserEvents`): event properties and the `managed_events`
 // columns they go to. A property of no column is not written (never a column
@@ -149,6 +158,21 @@ type UserEventsImpl = Record<string, unknown> & {
   get: (userId: string, query: unknown, options: unknown) => Promise<StoredEvent[]>;
 };
 
+/**
+ * Stamps the tables with this core's id when they hold none (the first core
+ * to mount them wins a concurrent start), and throws when they hold another
+ * core's: one managed location per core.
+ */
+async function checkCoreStamp (db: PgDb, coreId: string): Promise<void> {
+  await db.query(`INSERT INTO ${TABLES.meta} (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`, [CORE_ID_KEY, coreId]);
+  const res = await db.query(`SELECT value FROM ${TABLES.meta} WHERE key = $1`, [CORE_ID_KEY]);
+  const stamped = res.rows[0]?.value as string | undefined;
+  if (stamped != null && stamped !== coreId) {
+    const where = 'database "' + String((db as unknown as { poolConfig?: { database?: unknown } }).poolConfig?.database ?? '?') + '" (tables managed_*)';
+    throw coreStampMismatch(where, stamped, coreId, `delete its stamp (DELETE FROM ${TABLES.meta} WHERE key = '${CORE_ID_KEY}')`);
+  }
+}
+
 function rowToRecord (row: Row): RetentionRecord {
   return Object.assign({}, row.record as Record<string, unknown>, { userId: row.user_id as string, deletedAt: Number(row.deleted_at) });
 }
@@ -184,6 +208,7 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     }
     db = current;
     await current.applySchemaStatements(MANAGED_SCHEMA_SQL);
+    if (options?.coreId != null) await checkCoreStamp(current, String(options.coreId));
     streamsStorage = new StreamsPG(current as unknown as ConstructorParameters<typeof StreamsPG>[0], TABLES.streams);
     userStreams.init(streamsStorage);
     // Until the mall's init() hands the versioning settings and the integrity

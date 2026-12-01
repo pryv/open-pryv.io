@@ -11,7 +11,7 @@ import * as storages from 'storages';
 import { getConfigSync } from '@pryv/boiler';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { composeWireAccess } from 'business/src/accesses/refs.ts';
-import { findRoot, newRootRow } from 'business/src/accesses/platformAccess.ts';
+import { findRoot, newRootRow, isReservedName, isPlatformAccess, ROOT_NAME } from 'business/src/accesses/platformAccess.ts';
 import { reindexAccessNonFatal } from 'platform/src/accessIndex.ts';
 import { deleteAccessChain } from './accessDeletion.ts';
 
@@ -30,7 +30,7 @@ export type RootAnswer = { id: string; token: string; apiEndpoint: string };
 
 type NodeCallback = (err: Error | null, result?: unknown) => void;
 /** The fields of an access row read here (the row is handed on whole). */
-type Row = { id: string; token: string; type?: string; alias?: string | null; deleted?: unknown; clientData?: unknown; createdBy?: string };
+type Row = { id: string; token: string; type?: string; name?: string; deviceName?: string | null; alias?: string | null; deleted?: unknown; clientData?: unknown; createdBy?: string };
 type ManagedStoreCounts = { countUserData: (userId: string) => Promise<{ streams: number; events: number }> };
 
 const FIND_OPTIONS = { projection: { calls: 0 } };
@@ -72,21 +72,64 @@ export async function accountStatus (account: ManagedAccount): Promise<{ enabled
 }
 
 /**
+ * The root cannot be minted: a live access of the account that is no
+ * platform access holds the root's name (`platform:root`, type `app`, no
+ * device name), the slot of the storage's unique index. Such an access was
+ * created before the `platform:` names were reserved.
+ */
+export class RootNameTakenError extends Error {
+  accessId: string;
+  constructor (accessId: string) {
+    super('the account holds an access named "' + ROOT_NAME + '" (id ' + accessId + ') that is not a platform access, created before ' +
+      'the "platform:" names were reserved: it holds the root\'s name. Delete or rename that access, then mint the root.');
+    this.name = 'RootNameTakenError';
+    this.accessId = accessId;
+  }
+}
+
+/** A live access holding the root's slot in the unique (name, type, deviceName) index without being the root. */
+function rootNameHolder (rows: Row[]): Row | null {
+  return rows.find((r) => r.deleted == null && r.name === ROOT_NAME && r.type === 'app' && (r.deviceName ?? null) == null &&
+    !isPlatformAccess(r as never)) ?? null;
+}
+
+/**
+ * Live accesses of the account named `platform:...` (any letter case) that
+ * are no platform accesses: names reserved since, held by accesses created
+ * before. `blocksRoot` for the one holding the root's name (see
+ * `RootNameTakenError`).
+ */
+export async function reservedNameHolders (account: ManagedAccount): Promise<Array<{ id: string; name: string; blocksRoot: boolean }>> {
+  const rows = await accessRows(account);
+  const blocker = rootNameHolder(rows);
+  return rows
+    .filter((r) => r.deleted == null && isReservedName(r.name) && !isPlatformAccess(r as never))
+    .map((r) => ({ id: r.id, name: r.name as string, blocksRoot: r === blocker }));
+}
+
+/**
  * The account's root access: the existing one, or a new one (`created`).
  * Two concurrent calls create one root: the loser of the insert answers the
- * winner's.
+ * winner's. Throws `RootNameTakenError` when an access that is no platform
+ * access holds the root's name.
  */
 export async function createOrGetRoot (account: ManagedAccount): Promise<{ created: boolean; access: RootAnswer }> {
-  const existing = findRoot(await accessRows(account));
+  const rows = await accessRows(account);
+  const existing = findRoot(rows);
   if (existing != null) return { created: false, access: answerOf(existing, account.username) };
+  const holder = rootNameHolder(rows);
+  if (holder != null) throw new RootNameTakenError(holder.id);
   const storageLayer = await getStorageLayer();
   let inserted: Row;
   try {
     const row = newRootRow(storageLayer.accesses.generateToken(), timestamp.now());
     inserted = await fromCallback((cb: NodeCallback) => storageLayer.accesses.insertOne(account, row, cb)) as Row;
   } catch (err) {
-    const raced = findRoot(await accessRows(account));
+    const after = await accessRows(account);
+    const raced = findRoot(after);
     if (raced != null) return { created: false, access: answerOf(raced, account.username) };
+    const taken = rootNameHolder(after);
+    if (taken != null) throw new RootNameTakenError(taken.id);
     throw err;
   }
   await reindexAccessNonFatal(account.username, inserted as never);

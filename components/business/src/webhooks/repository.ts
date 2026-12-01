@@ -15,6 +15,7 @@ const { managingAccessBase } = require('../accesses/refs.ts');
 const { isFeatureForbidden } = require('../accesses/permissionSet.ts');
 const { deepMerge } = require('utils');
 const Webhook = require('./Webhook.ts').default;
+const AccessLogic = require('../accesses/AccessLogic.ts').default;
 const { getUsersRepository } = require('business/src/users/index.ts');
 
 type NodeCallback<T = unknown> = (err: unknown, value?: T) => void;
@@ -155,6 +156,20 @@ class Repository {
     }
     const managing = await this._findAccess(user, base);
     return managing == null || managing.expires == null || now <= managing.expires;
+  }
+
+  /**
+   * The access as it is now, permissions loaded (the cached access logic, or
+   * one built from storage); null when it is gone or deleted. For the
+   * delivery-time check of managed-store changes (Webhook `admit`).
+   */
+  async accessLogicOf (user: User, accessId: string): Promise<InstanceType<typeof AccessLogic> | null> {
+    if (this.accessesStorage == null) return null;
+    const found = await this._findAccess(user, accessId);
+    if (found == null || found.deleted != null) return null;
+    const logic = found instanceof AccessLogic ? found : new AccessLogic(user.id, found as Record<string, unknown>);
+    await logic.loadPermissions();
+    return logic;
   }
 
   /** @private An access from the access cache, else from storage. */

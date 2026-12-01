@@ -23,8 +23,13 @@ import type { StoredEvent, StoredStream } from 'storages/interfaces/_shared/doma
  * Ids and stream ids are answered as the API shows them (`:_managed:...`).
  */
 
-/** A user id as the store names its data: never a path, never a pattern. */
-const USER_ID_RE = /^[A-Za-z0-9_-]{3,100}$/;
+/**
+ * A user id as the store names its data: never a path, never a pattern. The
+ * backup format's account-id rule (3 to 64 characters, see
+ * FilesystemBackupWriter): an id the routes or the orphan pass take is one a
+ * whole-core backup can write.
+ */
+const USER_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
 
 export type RetainedView = {
   userId: string;

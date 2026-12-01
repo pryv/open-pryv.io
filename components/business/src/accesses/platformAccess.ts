@@ -53,10 +53,14 @@ export function isReservedName (name: unknown): boolean {
   return typeof name === 'string' && name.toLowerCase().startsWith(PLATFORM_NAME_PREFIX);
 }
 
-/** The stored name of a platform access: the given name with the prefix (added once). */
+/**
+ * The stored name of a platform access: the given name with the prefix,
+ * added once; a prefix given in another letter case is written in lower
+ * case (`Platform:x` -> `platform:x`), as `isReservedName` reads it.
+ */
 export function platformName (name: unknown): string {
   const base = typeof name === 'string' ? name : '';
-  return base.startsWith(PLATFORM_NAME_PREFIX) ? base : PLATFORM_NAME_PREFIX + base;
+  return isReservedName(base) ? PLATFORM_NAME_PREFIX + base.slice(PLATFORM_NAME_PREFIX.length) : PLATFORM_NAME_PREFIX + base;
 }
 
 /** The id of the root a platform access descends from (its own id for the root), or null. */

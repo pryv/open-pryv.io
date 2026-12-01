@@ -494,6 +494,45 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
       }
       assert.ok(await store.getRetained(erased.id) != null);
     });
+
+    it('[MGN8] SQLite: one unreadable retention record stops neither the listing, the retention pass nor a backup of the retained data', async function () {
+      if (typeof store.getRoot !== 'function') return this.skip();
+      const fs = require('node:fs');
+      const broken = 'mgn8' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+      adoptedIds.add(broken);
+      await store.retainUser(broken, { deletedAt: 1 });
+      fs.writeFileSync(path.join(store.getRoot(), broken, 'retained.json'), '{"userId":"' + broken + '","deleted');
+      const res = await coreRequest.get(RETAINED).query({ limit: 1000 }).set('Authorization', adminKey);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.ok(res.body.retained.some((v) => v.userId === erased.id), 'the others are listed');
+      assert.ok(!res.body.retained.some((v) => v.userId === broken));
+      await withInjectedConfig({ managedStorage: { retentionDays: 36500 } }, async () => {
+        assert.equal(typeof await purgeExpiredManagedData(config, Date.now() / 1000), 'number');
+      });
+      const { BackupOrchestrator } = require('business/src/backup/BackupOrchestrator.ts');
+      const orch = Object.create(BackupOrchestrator.prototype);
+      orch.logger = { info () {}, warn () {}, error () {} };
+      orch.managedStore = store;
+      const written = [];
+      await orch._backupManagedRetained({
+        writeManagedRetainedRecords: async (records) => { written.push(...records.map((r) => r.userId)); },
+        writeManagedRetainedData: async () => {}
+      }, {});
+      assert.ok(written.includes(erased.id) && !written.includes(broken), JSON.stringify(written));
+      // read by its id, it still fails (never taken for "no record")
+      await assert.rejects(store.getRetained(broken), /unreadable retention record/);
+    });
+
+    it('[MGN9] lookup by username on a core whose erasure-ledger key cannot be built: refused (invalid-operation), by id still answered', async () => {
+      await withInjectedConfig({ accountErasure: { ledger: { hmacKey: 'not-a-key' } } }, async () => {
+        const res = await coreRequest.post(RETAINED + '/lookup').set('Authorization', adminKey).send({ username: erased.username });
+        assert.equal(res.status, 400, JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'invalid-operation');
+        assert.match(res.body.error.message, /userId/);
+      });
+      const res = await coreRequest.post(RETAINED + '/lookup').set('Authorization', adminKey).send({ userId: erased.id });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+    });
   });
 
   // ------------------------------------------------------------ [MGW] the retention pass
@@ -730,7 +769,7 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
       assert.match(res.stdout, new RegExp('Managed event :_managed:' + changed.id + ': integrity mismatch'));
       res = runCli(['--retained']);
       assert.equal(res.status, 1, res.out);
-      assert.match(res.stdout, /Retained id: \S+ .* FAILED/);
+      assert.match(res.stdout, /Retained id: \S+: FAILED/);
 
       // neither an account nor a record: the account check, as before
       res = runCli(['--user', none.id]);

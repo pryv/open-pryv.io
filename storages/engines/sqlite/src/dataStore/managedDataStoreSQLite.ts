@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { LRUCache as LRU } from 'lru-cache';
 import ds from '@pryv/datastore';
 import type { ManagedStorageOptions, RetentionRecord, RetainedEventsQuery, ManagedCounts } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
-import { USER_IDS_PAGE } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
+import { USER_IDS_PAGE, coreStampMismatch } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
 import type { StoredEvent, StoredStream } from '../../../../interfaces/_shared/domain.ts';
 import type { UserFileDb } from '../user/BaseStorageSQLite.ts';
 import { fileIdentity } from '../fileIdentity.ts';
@@ -38,6 +38,7 @@ import { createUserEventsSQLite } from './localUserEventsSQLite.ts';
 
 const STORAGE_ID = 'managed';
 const RETAINED_FILE = 'retained.json';
+const CORE_ID_FILE = '.core-id';
 const CACHE_SIZE = 500;
 const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../var-pryv/managed-users');
 
@@ -181,6 +182,38 @@ class ManagedStreamsSQLite extends StreamsSQLite {
   }
 }
 
+/**
+ * Stamps the root with this core's id when it holds none (`.core-id`), and
+ * throws when it holds another core's: one managed location per core. The
+ * stamp is written beside, then linked in place (fails when one exists): a
+ * reader never sees it half written, and of processes starting together the
+ * first wins. The name is no account id (ids hold no dot), so no account
+ * directory takes it.
+ */
+async function checkCoreStamp (root: string, coreId: string): Promise<void> {
+  const file = path.join(root, CORE_ID_FILE);
+  const tmp = file + '.tmp-' + process.pid + '-' + Date.now();
+  await fs.writeFile(tmp, coreId + '\n', { mode: 0o600 });
+  try {
+    await fs.link(tmp, file);
+    return;
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+      // A filesystem without hard links: an exclusive create instead.
+      try {
+        await fs.writeFile(file, coreId + '\n', { flag: 'wx', mode: 0o600 });
+        return;
+      } catch (err2: unknown) {
+        if ((err2 as NodeJS.ErrnoException).code !== 'EEXIST') throw err2;
+      }
+    }
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
+  const stamped = (await fs.readFile(file, 'utf8')).trim();
+  if (stamped !== coreId) throw coreStampMismatch(root, stamped, coreId, `delete its stamp (${file})`);
+}
+
 /** The configured root: absolute, and never inside the users directory. */
 function resolveRoot (configured: string | null | undefined): string {
   const root = path.resolve(configured != null && configured !== '' ? configured : DEFAULT_ROOT);
@@ -223,6 +256,7 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     root = resolveRoot(config.sqlite?.path);
     eventsStorage = new ManagedEventsStorage(root);
     await eventsStorage.init();
+    if (options?.coreId != null) await checkCoreStamp(root, String(options.coreId));
     streamsDbs = new ManagedStreamsDbs(root, eventsStorage.fileName());
     streamsStorage = new ManagedStreamsSQLite(streamsDbs);
     userStreams.init(streamsStorage);
@@ -268,14 +302,25 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     await fs.rename(tmp, file);
   }
 
+  /** The record in `file`; null when there is none; throws when it does not read as a record. */
   async function readRecord (file: string): Promise<RetentionRecord | null> {
+    let text: string;
     try {
-      const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
-      return parsed as RetentionRecord;
+      text = await fs.readFile(file, 'utf8');
     } catch (err: unknown) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw err;
     }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch (err: unknown) {
+      throw new Error('unreadable retention record ' + file + ': ' + (err as Error).message);
+    }
+    if (parsed == null || typeof parsed !== 'object' || Array.isArray(parsed) || typeof (parsed as { deletedAt?: unknown }).deletedAt !== 'number') {
+      throw new Error('unreadable retention record ' + file + ': not an object with a numeric deletedAt');
+    }
+    return parsed as RetentionRecord;
   }
 
   async function getRetained (userId: string): Promise<RetentionRecord | null> {
@@ -288,7 +333,16 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     const records: RetentionRecord[] = [];
     for (const entry of await fs.readdir(root!, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      const record = await readRecord(path.join(root!, entry.name, RETAINED_FILE));
+      let record: RetentionRecord | null;
+      try {
+        record = await readRecord(path.join(root!, entry.name, RETAINED_FILE));
+      } catch (err: unknown) {
+        // One damaged record (a full disk, a hand edit) must not stop the
+        // listing, the retention pass nor a backup: left out and reported.
+        // `getRetained` of that id still throws (never read as "no record").
+        logger.warn('[managed-retained-unreadable] ' + (err as Error).message + ' (left out of the retained listing)');
+        continue;
+      }
       if (record != null) records.push(record);
     }
     records.sort((a, b) => (a.deletedAt - b.deletedAt) || (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));

@@ -20,6 +20,7 @@ const { USERNAME_REGEXP_STR } = require('../schema/helpers.ts');
 const { pubsub } = require('messages');
 const { parseAccessRef } = require('business/src/accesses/refs.ts');
 const notificationEngine = require('business').notificationEngine;
+const { accessAdmitsManagedSignal } = require('business/src/notifications/NotificationEngine.ts');
 const { prepareScopeQuery, prepareAccessScopeQuery } = require('../methods/helpers/scopeQueryUtils.ts');
 // socket messages reserved for the scoped-subscription protocol — handled
 // inline instead of being dispatched to the API as method calls (the wildcard
@@ -611,7 +612,10 @@ class Connection {
       this.subscriber = {
         id: this.socket.id,
         scopes: [],
-        deliver: (keys: string[]) => this.socket.emit('notificationsChanged', { keys })
+        deliver: (keys: string[]) => this.socket.emit('notificationsChanged', { keys }),
+        // A change of the managed store: the socket's access as it is now
+        // (the user policy may have narrowed it since the scopes were prepared).
+        admit: (payload) => accessAdmitsManagedSignal(this.methodContext.access, payload)
       };
       notificationEngine.register(this.methodContext.user.username, this.subscriber);
     }

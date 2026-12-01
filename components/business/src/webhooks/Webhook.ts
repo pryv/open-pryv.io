@@ -7,10 +7,11 @@
 import { createRequire } from 'node:module';
 import type { Logger } from '@pryv/boiler';
 import type { EventMatchQuery } from 'utils';
-import type { Subscriber } from '../notifications/NotificationEngine.ts';
+import type { Subscriber, ScopedSignal, ManagedSignalAccess } from '../notifications/NotificationEngine.ts';
 const require = createRequire(import.meta.url);
 const { deepMerge } = require('utils');
 const notificationEngine = require('../notifications/NotificationEngine.ts').default;
+const { accessAdmitsManagedSignal } = require('../notifications/NotificationEngine.ts');
 
 function pick<T extends object> (obj: T, keys: string[]): Partial<T> {
   const out: Partial<T> = {};
@@ -136,7 +137,13 @@ class Webhook {
       this.engineSubscriber = {
         id: this.id,
         scopes: Object.entries(this.scopes).map(([key, s]) => ({ key, kind: s.kind as 'events' | 'streams' | 'accesses', query: s.prepared })),
-        deliver: (keys: string[]) => { for (const key of keys) this.send(key); }
+        deliver: (keys: string[]) => { for (const key of keys) this.send(key); },
+        // A change of the managed store: the webhook's access as it is now
+        // (the user policy may have narrowed it since the scopes were prepared).
+        admit: async (payload: ScopedSignal) => {
+          const access = await this.repository?.accessLogicOf?.(this.user, this.accessId);
+          return await accessAdmitsManagedSignal(access, payload);
+        }
       };
       notificationEngine.register(username, this.engineSubscriber);
       this.pubsubTurnOffListener = () => {
@@ -441,6 +448,7 @@ type User = { id: string; username: string };
 type WebhookMessage = string;
 type WebhooksRepository = {
   accessIsUsable?: (user: User, accessId: string) => Promise<boolean>;
+  accessLogicOf?: (user: User, accessId: string) => Promise<ManagedSignalAccess | null>;
   insertOne (user: User, webhook: Webhook): Promise<unknown>;
   updateOne (user: User, update: Record<string, unknown>, id: string): Promise<unknown>;
   deleteOne (user: User, id: string): Promise<unknown>;

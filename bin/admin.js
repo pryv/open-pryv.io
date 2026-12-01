@@ -391,8 +391,9 @@ async function sessionsCommand (ctx, a) {
  * `managed-storage status <username>`, `managed-storage root create|delete <username>`:
  * an account's managed store (platform-controlled streams and events), as the
  * `/system/admin/managed-storage/accounts/*` routes do it. Accounts of this
- * core only. The root's token is printed (also for a root that existed): keep
- * the output out of shared logs.
+ * core only. The root's token is printed (also for a root that existed, the
+ * print recorded in the platform trail with `created: false`): keep the output
+ * out of shared logs.
  */
 async function managedStorageCommand ({ config }, a) {
   const accounts = require('../components/api-server/src/methods/helpers/managedStorageAccounts.ts');
@@ -411,12 +412,27 @@ async function managedStorageCommand ({ config }, a) {
     console.log('enabled   ' + (s.enabled ? 'yes (it holds a root access)' : 'no (no root access)'));
     console.log('streams   ' + s.streams);
     console.log('events    ' + s.events);
+    const blockers = await accounts.reservedNameHolders(account);
+    if (blockers.length > 0) {
+      console.log('reserved  ' + blockers.length + ' access(es) named platform:... that are not platform accesses (created before the name was reserved): ' +
+        blockers.map((b) => b.id + ' "' + b.name + '"').join(', ') + (blockers.some((b) => b.blocksRoot) ? '; one holds the root\'s name and blocks its creation' : ''));
+    }
     return 0;
   }
   if (a.action === 'create') {
     if (refusedUnrecorded(config, 'managed-storage.root.created')) return 1;
-    const { created, access } = await accounts.createOrGetRoot(account);
-    if (created) await recordAct(config, 'managed-storage.root.created', { target: account.id, accessId: access.id });
+    let minted;
+    try {
+      minted = await accounts.createOrGetRoot(account);
+    } catch (err) {
+      if (!(err instanceof accounts.RootNameTakenError)) throw err;
+      console.error('admin: ' + err.message);
+      return 1;
+    }
+    const { created, access } = minted;
+    // Recorded whenever a token is printed, an existing root's too: every
+    // disclosure of a root token is in the platform trail.
+    await recordAct(config, 'managed-storage.root.created', { target: account.id, accessId: access.id, created: created ? 'true' : 'false' });
     const rule = '='.repeat(72);
     process.stdout.write([
       '',
