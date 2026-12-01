@@ -117,6 +117,10 @@ async function loadLocalAccess (
     context = new MethodContext(
       source, username, token, app.getCustomAuthFunction(sourceName), {}, {}, null
     );
+    // Read the access from storage, never from the access cache: the page
+    // may have just changed it, and another worker's cached copy is only
+    // evicted once that change's notification arrives. One read per accept.
+    context.bypassAccessCache = true;
     await context.init();
     await context.retrieveExpandedAccess(app.storageLayer);
   } catch (err: unknown) {

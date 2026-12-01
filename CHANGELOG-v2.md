@@ -13,6 +13,11 @@
   differs from the offer (a stream never offered, another level, a dropped mandatory entry) is still refused as
   before. In a refusal, `error.data.offending` now names streams by their canonical id. `mandatory` and `optIn` in the
   sidecar still name entries by the exact id used in `requestedPermissions`.
+- **Fixed (low):** the same check read the access behind the posted token through the access cache. On a core
+  running several API workers, a copy cached just before the auth page changed that access (an in-place update of an
+  existing app access) could be judged instead of the stored one for a short window, accepting a grant wider than the
+  offer or refusing a valid one. The check now always reads the access from storage. When the account lives on
+  another core, that core's `access-info` still answers the check through its own cache.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

@@ -980,6 +980,80 @@ describe('[RGAC] Register access authorization', () => {
       assert.strictEqual(badRes.body.error.id, 'invalid-consent-grant');
       assert.strictEqual(badRes.body.error.data.reason, 'mandatory-refused');
     });
+
+    describe('reading the access behind the token', () => {
+      // The access cache is shared per worker and evicted by a message from
+      // the worker that changed the access. The check must not depend on that
+      // message having arrived: it reads the access from storage.
+      const cache = require('cache').default;
+
+      /** Rewrite an access row in storage WITHOUT evicting it from the cache,
+       * as when the eviction message from another worker has not arrived. */
+      async function rewriteInStorageOnly (accessId, permissions) {
+        const repo = require('storages').storageLayer.accesses;
+        const user = { id: fixtureUser.attrs.id, username };
+        const stored = await new Promise((resolve, reject) => repo.findOne(user, { id: accessId }, null,
+          (err, found) => (err != null ? reject(err) : resolve(found))));
+        const seeded = { ...stored, permissions };
+        require('business').integrity.accesses.set(seeded);
+        await new Promise((resolve, reject) => repo.updateOne(user, { id: accessId },
+          { permissions, ...(seeded.integrity != null ? { integrity: seeded.integrity } : {}) },
+          (err) => (err != null ? reject(err) : resolve())));
+      }
+
+      /** Use the token once, so this worker's cache holds its access. */
+      async function warmCache (token) {
+        const res = await coreRequest.get('/' + username + '/access-info').set('Authorization', token);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.ok(cache.getAccessLogicForToken(fixtureUser.attrs.id, token) != null, 'the access is cached');
+      }
+
+      function cachedStreamIds (token) {
+        return cache.getAccessLogicForToken(fixtureUser.attrs.id, token).permissions
+          .map((p) => p.streamId).filter((id) => id != null);
+      }
+
+      it('[RAC02] must refuse when storage holds a grant wider than the offer, even if the cache still holds the old one', async () => {
+        const key = await createRequest(SIDECAR);
+        const n = ++counter;
+        const token = 'tok-' + n + '-' + cuid();
+        const accessId = 'acc-' + n + '-' + cuid();
+        await fixtureUser.access({ id: accessId, type: 'app', name: 'test-app-' + n, token, permissions: [{ streamId: 'diary', level: 'read' }] });
+        await warmCache(token);
+        await rewriteInStorageOnly(accessId, [
+          { streamId: 'diary', level: 'read' },
+          { streamId: 'secret', level: 'read' }
+        ]);
+        assert.ok(!cachedStreamIds(token).includes('secret'), 'the cache still holds the old row');
+
+        const res = await accept(key, token);
+        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error.id, 'invalid-consent-grant');
+        assert.strictEqual(res.body.error.data.reason, 'not-subset');
+        assert.deepEqual(res.body.error.data.offending, [{ streamId: 'secret', level: 'read' }]);
+      });
+
+      it('[RAC03] must accept when storage holds a grant inside the offer, even if the cache still holds a wider one', async () => {
+        const key = await createRequest(SIDECAR);
+        const n = ++counter;
+        const token = 'tok-' + n + '-' + cuid();
+        const accessId = 'acc-' + n + '-' + cuid();
+        await fixtureUser.access({
+          id: accessId,
+          type: 'app',
+          name: 'test-app-' + n,
+          token,
+          permissions: [{ streamId: 'diary', level: 'read' }, { streamId: 'secret', level: 'read' }]
+        });
+        await warmCache(token);
+        await rewriteInStorageOnly(accessId, [{ streamId: 'diary', level: 'read' }]);
+        assert.ok(cachedStreamIds(token).includes('secret'), 'the cache still holds the old row');
+
+        const res = await accept(key, token);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.body.status, 'ACCEPTED');
+      });
+    });
   });
 
   describe('POST /reg/access/:key (refuse)', () => {
