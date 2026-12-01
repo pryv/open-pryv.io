@@ -231,6 +231,55 @@ describe('delegation attach handshake', function () {
     assert.equal(caps.length, 0, 'capability rolled back');
   });
 
+  it('[DPTC2] an invite delivery that throws answers 503 without its detail: no capability token reaches the caller', async function () {
+    const mall = makeFakeMall();
+    let capabilityUrl = null;
+    const deps = {
+      ...requestDeps(mall),
+      deliverInvite: async (_target, payload) => {
+        capabilityUrl = payload.capabilityUrl;
+        throw new Error('fetch failed while posting ' + JSON.stringify(payload));
+      },
+    };
+    await assert.rejects(
+      attach.requestAttach(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A }),
+      (e) => {
+        assert.deepEqual([e.id, e.httpStatus], ['delegation-delivery-failed', 503]);
+        const answered = JSON.stringify({ message: e.message, data: e.data ?? null });
+        const capabilityToken = new URL(capabilityUrl).username;
+        assert.ok(capabilityToken.length > 0, 'premise: the payload carried a capability with its token');
+        assert.equal(answered.includes(capabilityToken), false, answered);
+        assert.equal(answered.includes('fetch failed'), false, answered);
+        return true;
+      });
+  });
+
+  it('[DPTC3] an accept whose controlled-side call throws answers 503 without its detail: no capability nor notify token reaches the caller', async function () {
+    const mall = makeFakeMall();
+    await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
+    const sent = [];
+    const deps = {
+      ...acceptDeps(mall),
+      callControlledSide: async (endpoint, _action, body) => {
+        sent.push(endpoint, body.notifyApiEndpoint);
+        throw new Error('connect ECONNREFUSED ' + endpoint + ' ' + body.notifyApiEndpoint);
+      },
+    };
+    await assert.rejects(
+      attach.acceptAttach(deps, { aUserId: USER_A, aUsername: NAME_A, controlledUsername: NAME_B }),
+      (e) => {
+        assert.deepEqual([e.id, e.httpStatus], ['delegation-delivery-failed', 503]);
+        const answered = JSON.stringify({ message: e.message, data: e.data ?? null });
+        for (const url of sent) {
+          const token = new URL(url).username;
+          assert.ok(token.length > 0, 'premise: ' + url + ' carries a token');
+          assert.equal(answered.includes(token), false, answered);
+        }
+        assert.equal(answered.includes('ECONNREFUSED'), false, answered);
+        return true;
+      });
+  });
+
   it('accept drives the full lifecycle invite -> active with capability GC', async function () {
     const mall = makeFakeMall();
     const req = await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });

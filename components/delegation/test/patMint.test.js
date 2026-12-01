@@ -353,6 +353,25 @@ describe('delegation PAT wrapper (getToken)', function () {
     assert.equal(mirror.content.status, C.STATUS.STALE, 'mirror reconciled to stale');
   });
 
+  it('[DPTC1] a control call that throws answers 503 without its detail: no control endpoint nor token reaches the caller', async function () {
+    const mall = makeFakeMall();
+    await seedActiveMirror(mall);
+    const mirror = await store.findMirrorByControlled(mall, USER_A, NAME_B);
+    const controlEndpoint = mirror.content.controlApiEndpoint;
+    assert.ok(typeof controlEndpoint === 'string' && controlEndpoint.includes('@'), 'premise: the mirror holds a control endpoint with its token');
+    const controlToken = new URL(controlEndpoint).username;
+    const callControl = async (endpoint) => { throw new Error('connect ECONNREFUSED while calling ' + endpoint); };
+    await assert.rejects(
+      patMint.getToken({ mall, now: nowSeconds, callControl }, { aUserId: USER_A, controlledUsername: NAME_B }),
+      (e) => {
+        assert.deepEqual([e.id, e.httpStatus], ['delegation-delivery-failed', 503]);
+        const answered = JSON.stringify({ message: e.message, data: e.data ?? null });
+        assert.equal(answered.includes(controlToken), false, answered);
+        assert.equal(answered.includes('ECONNREFUSED'), false, answered);
+        return true;
+      });
+  });
+
   it('errors when there is no mirror or it is not active', async function () {
     const mall = makeFakeMall();
     const callControl = async () => ({ ok: true, status: 200, body: { token: 't', apiEndpoint: 'e' } });
