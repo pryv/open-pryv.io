@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Dependencies: `ws` 8.23.1 and `node-forge` 1.4.4 (security advisories)
+
+- `ws` 8.21.0 -> 8.23.1 (GHSA-37g9-w4hg-h9qr, high: memory exhaustion by unbounded automatic pong replies;
+  reachable through the socket.io endpoint, also listed under `socket.io-adapter`, now 2.5.9) and `node-forge`
+  1.4.3 -> 1.4.4 (GHSA-w73w-hhm4-q25p, low: multi-prime RSA private keys read as two-prime keys). Lock file only
+  (`npm audit fix`, no breaking change); `npm audit --omit=dev` reports 0.
+
 ### Managed user storage: storage type, store, authorization, erasure step, backup sections
 
 - **New storage type `managedStorage`** (interface version 1, `storages/interfaces/managedStorage/ManagedStorage.ts`,
