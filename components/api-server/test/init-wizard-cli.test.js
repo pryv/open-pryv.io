@@ -294,7 +294,7 @@ describe('[INWZ] bin/init.js generated files', function () {
     assert.strictEqual(res.status, 0, res.output);
     const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
     const switches = Object.keys(defaults.services.email).filter((k) => /^send[A-Z]/.test(k));
-    assert.ok(switches.length >= 15, 'default-config.yml mail switches: ' + switches.join(', '));
+    assert.ok(switches.length >= 9, 'default-config.yml mail switches: ' + switches.join(', '));
     const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
     for (const key of switches) {
       const line = new RegExp('^# {5}' + key + ': ' + String(defaults.services.email[key]) + '$', 'm');

@@ -393,7 +393,7 @@ warning; set it to `true` explicitly and the page URL becomes required at boot.
 
 Each mail has its own switch, `services.email.send<Mail>` (`sendWelcome`,
 `sendResetPassword`, `sendVerifyEmail`, `sendMfaChange`, `sendExternalIdReleased`,
-`sendOauthReviewDecision`, the `sendAccountDeletion...` and `sendAccountTransfer...` ones), all `true` by
+`sendOauthReviewDecision` and the `sendAccountDeletion...` ones), all `true` by
 default; `services.email.enabled: false` turns every mail off whatever they say.
 The list with each mail's meaning is in `config/default-config.yml`. Earlier
 releases kept the switches as sub-keys of `services.email.enabled`: a
