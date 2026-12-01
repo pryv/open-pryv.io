@@ -1,6 +1,6 @@
 # Changelog - API Changes
 
-## 2.0.0-rc.94 - 2026-12-01
+## 2.0.0-rc.95 - 2026-12-01
 
 ### Security fixes
 
@@ -38,6 +38,15 @@
   the id is no account of the core answering it. An account id is known on its home core only: on a multi-core
   platform, send the grant to the account's home core (the by-username read names it). `bin/admin.js roles grant`
   refuses the same way. A row written before this fix is still revoked with `DELETE` (or `roles revoke`).
+
+### Portal: platform portal 0.3.1
+
+- The default portal entry serves the published platform portal 0.3.1
+  (https://pryv.github.io/app-web-platform-portal/0.3.1/): its role grant form sends the grant to the core that
+  holds the account (the core answering the account lookup), as the role grant rule above requires on a
+  multi-core platform.
+
+## 2.0.0-rc.94 - 2026-12-01
 
 ### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
 

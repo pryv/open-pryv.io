@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## 2.0.0-rc.94 - 2026-12-01
+## 2.0.0-rc.95 - 2026-12-01
 
 ### Security fixes
 
@@ -45,6 +45,13 @@
   is an account of this core; anything else (an unknown id, a stray role row) is refused, nothing written. `roles
   revoke` and `sessions revoke` keep the former resolution (a stray row stays revocable). Test `[ADMC11]`; the
   other `[ADMC]` grants now use fixture accounts.
+
+### Portal default version 0.3.1
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.3.1 (the published portal whose role grant goes to the
+  account's home core); the three init-wizard profile snapshots follow.
+
+## 2.0.0-rc.94 - 2026-12-01
 
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 
