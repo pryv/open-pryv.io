@@ -26,6 +26,10 @@ export const PERMISSIONS = Object.freeze([
   'users:write',
   'users:delete',
   'users:resetMfa',
+  // Erase an account for good (its data, its trail where it is erased, its
+  // platform rows), on its home core: owner only, a recent second factor
+  // checked by the route's method (systemAdminErasure.ts).
+  'users:erase',
   'invitations:read',
   'invitations:write',
   'cores:read',
@@ -62,7 +66,11 @@ export type AdminPermission = typeof PERMISSIONS[number];
 
 /**
  * Acts that need a recent second factor (the session's `mfaAt` within
- * `admin.session.stepUpMinutes`), whatever the role.
+ * `admin.session.stepUpMinutes`), whatever the role, checked by the /system
+ * gate. Some acts check it in their method instead, so that a refusal is
+ * recorded in the platform trail with its subject and target: `users:erase`
+ * (`system.users.erase`), the observability and DNS record writes, and the
+ * platform configuration keys marked so.
  */
 export const STEP_UP_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<AdminPermission>([
   'roles:grant',
@@ -91,13 +99,20 @@ export const PLATFORM_ONLY_WRITES: ReadonlySet<AdminPermission> = new Set<AdminP
   'delegation:write'
 ]);
 
-/** Held by the `owner` role only. */
+/**
+ * Held by the `owner` role only. `users:erase` is not a platform-only write:
+ * its object is one account, served on that account's home core only, so an
+ * owner grant scoped to a core (or a local owner grant) gives it on that
+ * core, as the registry-only `users:delete` of `support` is given. A core
+ * withholds it with `admin.localPolicy.requireLocalScope`.
+ */
 export const OWNER_ONLY_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<AdminPermission>([
   'claimCodes:mint',
   'roles:grant',
   'setup:write',
   'delegation:write',
-  'bootstrap:issue'
+  'bootstrap:issue',
+  'users:erase'
 ]);
 
 /**

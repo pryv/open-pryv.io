@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+### Administration: full account erasure from an administrator session (`users:erase`)
+
+- New route `POST /system/admin/users/erase { username, dryRun? }`: erases an account for good (GDPR Art. 17
+  handled by the operator) with the same erasure as `DELETE /users/:username` with the admin key (relationship
+  teardown, the erasure record resumed when it stops midway, the erasure ledger row with trigger `admin`). Until
+  now an administrator session reached only the registry-only `DELETE /system/users/:username?onlyReg=true`; a
+  full erasure needed the admin key, which `auth.adminAccessKeyScope: break-glass` takes away.
+- New administrator permission `users:erase`, held by the `owner` role only (a public name, added to the
+  catalogue). It is not a platform-only write: an owner grant scoped to a core, or a local owner grant, gives it on
+  that core; `admin.localPolicy.requireLocalScope: [users:erase]` keeps it from replicated grants. Sessions of
+  owners now list it among their permissions.
+- Always a recent second factor for a session (403 `forbidden`, `data.stepUp: true`), whatever the role. The
+  admin key in full scope reaches the route; under `break-glass` it does not (404); `admin.lockdown` with the
+  `users` capability not editable refuses it (403 `admin-lockdown-capability`), key included; `user-account.delete`
+  without `adminToken` refuses it (403).
+- Served by the account's home core only: another core answers 400 `invalid-operation` with `data.homeCoreUrl`.
+  Unknown account: 404 `unknown-resource`.
+- Any objection of a deletion guard refuses it (400 `invalid-operation` with the guard's `data`, e.g. `id:
+  last-owner`, and `guard`), whoever the subject; a guard that cannot answer refuses too. The admin key keeps its
+  override on `DELETE /users/:username`, unchanged.
+- `dryRun: true` runs every check and erases nothing. Answers: `{ erasure: { userId, dryRun } }`, plus
+  `userDeletion: { username }` once erased.
+- Recorded in the platform trail (method id `system.users.erase`, in the `admin-acts` group), done or refused by
+  its method (second factor, home core, unknown account, guard, parameters), by the account's id and the keyed
+  hash of its name, never the name; also in the acting administrator's own trail. The gate's 404 and the
+  lockdown's 403 come first and are not recorded, as on every administration route.
+- `DELETE /system/users/:username` without `onlyReg=true` names the new route in its refusal message (same id and
+  status). `DELETE /users/:username` is unchanged.
+
 ### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
 
 - `POST /reg/access` accepts an optional `requesterDisplay: { name, logoUri?, purpose? }`: the name, logo and one
