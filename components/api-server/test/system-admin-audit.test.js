@@ -582,6 +582,57 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'system.audit.get', since, 0)).length, 0);
   });
 
+  it('[SYAU22] a trail read whose record could not be written is recorded by the next read of the window; the record holds no time range', async () => {
+    const admin = await freshUser('syaurw');
+    const token = await ownerSession(admin);
+    const methodId = 'syau22.' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '');
+    const since = now();
+    const read = (range) => coreRequest.get('/system/admin/audit').set(asSession(token)).query({ methodId, ...range });
+    const mine = async (atLeast) => (await trail(PLATFORM_TRAIL_USER_ID, 'system.audit.read', since, atLeast))
+      .filter((r) => r.content.record.subject.userId === admin.userId);
+    // The platform trail refuses the trail-read records while `failing`; its reads and other records go through.
+    let failing = true;
+    const hadOwn = Object.prototype.hasOwnProperty.call(auditStorage, 'forUser');
+    const realForUser = auditStorage.forUser;
+    auditStorage.forUser = async function (userId) {
+      const store = await realForUser.call(this, userId);
+      if (userId !== PLATFORM_TRAIL_USER_ID) return store;
+      return new Proxy(store, {
+        get (t, p) {
+          if (p === 'createEvent') {
+            return async (event) => {
+              if (failing && JSON.stringify(event.streamIds ?? []).includes('system.audit.read')) throw new Error('syau22 storage hiccup');
+              return await t.createEvent(event);
+            };
+          }
+          const v = t[p];
+          return typeof v === 'function' ? v.bind(t) : v;
+        }
+      });
+    };
+    try {
+      assert.equal((await read({ fromTime: since - 600, toTime: since + 600 })).status, 200, 'answered without its record');
+      failing = false;
+      assert.equal((await mine(0)).length, 0, 'nothing written');
+      // Same reader and filters, another range, within the hour: this read writes the record.
+      assert.equal((await read({ fromTime: since - 60 })).status, 200);
+    } finally {
+      if (hadOwn) auditStorage.forUser = realForUser;
+      else delete auditStorage.forUser;
+    }
+    let rows = [];
+    for (let i = 0; i < 40 && rows.length === 0; i++) {
+      rows = await mine(0);
+      if (rows.length === 0) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(rows.length, 1, 'recorded by the next read');
+    assert.deepEqual(rows[0].content.query, { methodId }, 'the filters only, no time range');
+    // The window now holds: a third read adds nothing.
+    assert.equal((await read({})).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal((await mine(0)).length, 1);
+  });
+
   it('[SYAU16] a handler route refused through the error answer names its account by id too, as a done act does', async () => {
     const target = await freshUser('syaurf');
     const since = now();
@@ -591,7 +642,7 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.deepEqual(rec.content.record.target, { userId: target.userId, usernameHash: nameHashOf(target.username), hashKeyId: hashKeyId() });
   });
 
-  it('[SYAU20] a refused certificate renewal answers a Pryv error (id and message); its record keeps the subject and the host name, once', async () => {
+  it('[SYAU21] a refused certificate renewal answers a Pryv error (id and message); its record keeps the subject and the host name, once', async () => {
     // No cluster IPC under the tests: the renewal is refused as on a core that does not renew.
     const renew = (body) => coreRequest.post('/system/admin/certs/force-renew').set('authorization', adminKey).send(body);
     let since = now();

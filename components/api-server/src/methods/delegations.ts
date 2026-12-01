@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import type { MethodNext } from './_types.ts';
 import type { DeletionNoticeRow } from 'storages/interfaces/baseStorage/DeletionNoticesLocalDB.ts';
 import type { MethodContext as BaseMethodContext } from 'business/src/MethodContext.ts';
-import { withoutUrlCredentials } from './helpers/urlCredentials.ts';
+import { logThrown as logThrownCall } from './helpers/errorSummary.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -261,19 +261,11 @@ export default async function produceDelegationsApiMethods (api: { register (...
   /**
    * A peer or same-core call whose throw the plugin answers without its
    * detail (the call may carry an endpoint with its token, a password): the
-   * detail is logged here, every URL's user-info removed, then rethrown.
+   * step and the error's name and codes are logged here, never its message,
+   * then it is rethrown.
    */
   function logThrown<A extends unknown[], R> (what: string, call: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
-    return async function loggedCall (...args: A): Promise<R> {
-      try {
-        return await call(...args);
-      } catch (err) {
-        if (!isDelegationErr(err)) {
-          logger.warn('delegation ' + what + ' failed', { error: withoutUrlCredentials(String((err as Error)?.message ?? err)) });
-        }
-        throw err;
-      }
-    };
+    return logThrownCall(logger, 'delegation ' + what, isDelegationErr, call);
   }
 
   function makeDeliverInvite () {

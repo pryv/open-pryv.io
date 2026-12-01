@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import { recordAccountCreated } from './accountCreationAudit.ts';
-import { withoutUrlCredentials } from './urlCredentials.ts';
+import { logErrorSummary } from './errorSummary.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -163,9 +163,9 @@ export async function buildSystemCreateAccountDeps (): Promise<{
     }
   }
 
-  /** A failure's detail, logged without URL credentials, never answered. */
+  /** A failure, logged by the error's name and codes (never its message, which may quote the password), never answered. */
   function logFailure (err: unknown): void {
-    logger.warn('delegated-account creation failed', { error: withoutUrlCredentials(err instanceof Error ? err.message : String(err)) });
+    logErrorSummary(logger, 'delegated-account creation failed', err);
   }
 
   async function rollbackAccount (username: string, userId: string): Promise<void> {

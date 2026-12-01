@@ -139,6 +139,15 @@ it on. Operator and integrator guide: `docs/managed-storage.md`.
   offer or refusing a valid one. The check now always reads the access from storage. When the account lives on
   another core, that core's `access-info` still answers the check through its own cache.
 
+### Platform trail: the record of a trail read
+
+- The `system.audit.read` record (written at the first read of `GET /system/admin/audit` by a reader with a given
+  filter set in an hour, since 2.0.0-rc.96) no longer holds `query.fromTime` / `query.toTime`. The window covers
+  every time range read with the same filters, so the range of its first read understated what was read. The
+  record keeps who read and the filters (`methodId`, `subject`, `target` or `targetHash`, `usernameHash`).
+- A read whose record could not be written (an audit storage failure; the read is still answered) no longer
+  silences that reader and filter set for the hour: the next read with the same filters writes the record.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

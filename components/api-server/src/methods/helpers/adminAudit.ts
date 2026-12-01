@@ -234,12 +234,13 @@ export function inActorTrail () {
  * A record of an administration act served by an Express handler (no API
  * method): the platform trail, with `{ subject, target?, diff?, result? }`.
  * `outcome` = `valid` for an act done, `error` for one refused. Best-effort:
- * a failure is logged, never thrown (the act itself is done).
+ * a failure is logged, never thrown (the act itself is done). Resolves
+ * `false` when nothing was handed to the audit (audit off, or a failure).
  */
-export async function recordAdminAct (context: AdminAuditContext & Record<string, unknown>, methodId: string, details: { target?: AdminTarget; diff?: Record<string, unknown>; result?: Record<string, unknown> }, outcome: 'valid' | 'error' = 'valid'): Promise<void> {
+export async function recordAdminAct (context: AdminAuditContext & Record<string, unknown>, methodId: string, details: { target?: AdminTarget; diff?: Record<string, unknown>; result?: Record<string, unknown> }, outcome: 'valid' | 'error' = 'valid'): Promise<boolean> {
   try {
     const config = await ready();
-    if (config.get('audit:active') !== true) return;
+    if (config.get('audit:active') !== true) return false;
     if (context.access?.id == null || context.auditIntegrityPayload == null) {
       const { accessId, subject } = attribution('subject', context, methodId);
       context.access = { id: accessId };
@@ -254,8 +255,10 @@ export async function recordAdminAct (context: AdminAuditContext & Record<string
       const status = details.result?.status;
       await auditSingleton.errorApiCall(context, { id: typeof details.result?.error === 'string' ? details.result.error : 'refused', message: 'HTTP ' + String(status ?? '') });
     }
+    return true;
   } catch (err) {
     getLogger('system-admin').error(`administration audit record "${methodId}" not written`, err);
+    return false;
   }
 }
 

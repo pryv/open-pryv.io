@@ -41,12 +41,14 @@ import type { AdminPermission } from 'business/src/admin/permissions.ts';
  * administrator session, the admin key, the setup session) and filter set
  * (`methodId`, `subject`, `target`, `targetUsername`) per hour on this core,
  * the first read of the window, so paging and refreshing add nothing. The
- * record holds who read, the filters and the time range of that first read,
- * never the results; an account the filters name is recorded by its id when
- * it is an account of this core, else by the keyed hash of the value, and a
- * `targetUsername` by its keyed hash only. The window is held in the
- * platform's expiring state (`admin-trail-read/<core>/<digest>`, the digest
- * keyed like the name hashes), so it holds across the workers of the core.
+ * record holds who read and the filters, never the results nor a time range
+ * (the window covers every range read with the same filters); an account the
+ * filters name is recorded by its id when it is an account of this core, else
+ * by the keyed hash of the value, and a `targetUsername` by its keyed hash
+ * only. The window is held in the platform's expiring state
+ * (`admin-trail-read/<core>/<digest>`, the digest keyed like the name hashes),
+ * so it holds across the workers of the core. A record that cannot be written
+ * releases its window: the next read of the same reader and filters records it.
  */
 
 export const AUDIT_READ_DEFAULT_LIMIT = 100;
@@ -253,7 +255,10 @@ const TRAIL_READ_STATE_PREFIX = 'admin-trail-read/';
 
 type TrailReadFilters = { methodId?: string; subject?: string; target?: string; targetUsername?: string };
 type ConfigReader = { get: (key: string) => unknown };
-type ExpiringState = { setAccessStateIfAbsent: (key: string, value: unknown, expiresAt: number) => Promise<boolean> };
+type ExpiringState = {
+  setAccessStateIfAbsent: (key: string, value: unknown, expiresAt: number) => Promise<boolean>;
+  deleteAccessState: (key: string) => Promise<void>;
+};
 
 /** Who reads, for the window: the session (by its hashed token), or the kind of subject. */
 function readerOf (subject: AdminSubject | undefined): string {
@@ -283,22 +288,25 @@ function windowKey (config: ConfigReader, reader: string, filters: TrailReadFilt
 /**
  * Records a read of the platform trail when it is the first of its reader
  * and filter set in the window (see the header). Best-effort: a failure is
- * logged, the read goes on.
+ * logged, the read goes on, and the window is released so that the next read
+ * of the same reader and filters writes the record.
  */
-async function recordTrailRead (config: ConfigReader, context: AdminAuditContext & Record<string, unknown>, filters: TrailReadFilters,
-  range: { fromTime: number | null; toTime: number | null }): Promise<void> {
+async function recordTrailRead (config: ConfigReader, context: AdminAuditContext & Record<string, unknown>, filters: TrailReadFilters): Promise<void> {
+  const logger = getLogger('system-admin');
+  const store = storages.platformDB as unknown as ExpiringState;
+  let reservedKey: string | null = null;
+  let written = false;
   try {
-    const store = storages.platformDB as unknown as ExpiringState;
+    const key = windowKey(config, readerOf(context.adminSubject), filters);
     const now = Date.now();
-    if (!await store.setAccessStateIfAbsent(windowKey(config, readerOf(context.adminSubject), filters), { at: now }, now + TRAIL_READ_WINDOW_MS)) return;
+    if (!await store.setAccessStateIfAbsent(key, { at: now }, now + TRAIL_READ_WINDOW_MS)) return;
+    reservedKey = key;
     // What the record names: an account of this core by its id, any other
     // `target` value by its keyed hash, a `targetUsername` by its keyed hash.
     const target: AdminTarget = {};
     const query: Record<string, unknown> = {};
     if (filters.methodId != null) query.methodId = filters.methodId;
     if (filters.subject != null) query.subject = filters.subject;
-    if (range.fromTime != null) query.fromTime = range.fromTime;
-    if (range.toTime != null) query.toTime = range.toTime;
     if (filters.target != null) {
       const users = await getUsersRepository();
       if (await users.getUsernameForUserId(filters.target) != null) {
@@ -318,9 +326,17 @@ async function recordTrailRead (config: ConfigReader, context: AdminAuditContext
     recordContext.auditIntegrityPayload = undefined;
     await new Promise<void>((resolve) => auditAs('subject')(recordContext, {}, {} as ResultBag, () => resolve()));
     recordContext.originalQuery = scrubAccountNames(query, config);
-    await recordAdminAct(recordContext, TRAIL_READ_METHOD_ID, Object.keys(target).length > 0 ? { target } : {});
+    // `recordAdminAct` logs its own failure.
+    written = await recordAdminAct(recordContext, TRAIL_READ_METHOD_ID, Object.keys(target).length > 0 ? { target } : {});
   } catch (err) {
-    getLogger('system-admin').error('the record of a platform trail read was not written', err);
+    logger.error('the record of a platform trail read was not written', err);
+  }
+  if (reservedKey != null && !written) {
+    try {
+      await store.deleteAccessState(reservedKey);
+    } catch (err) {
+      logger.error('the window of an unrecorded platform trail read was not released (reads with these filters stay unrecorded for up to an hour)', err);
+    }
   }
 }
 
@@ -374,7 +390,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         target: typeof params.target === 'string' ? params.target : undefined,
         targetUsername: typeof targetUsername === 'string' ? targetUsername : undefined
       };
-      await recordTrailRead(config, context as AdminAuditContext & Record<string, unknown>, filters, { fromTime, toTime });
+      await recordTrailRead(config, context as AdminAuditContext & Record<string, unknown>, filters);
       const page = await readPlatformTrail(storage, { ...filters, fromTime, toTime, limit, skip });
       result.auditEvents = page.events;
       result.limit = limit;

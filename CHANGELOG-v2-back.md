@@ -113,6 +113,25 @@
   the OAuth2 and webhook-scope loaders do; the fresh read also refreshes the cache entry. The remote arm still goes
   through `access-info` on the account's core, which serves its cache.
 
+### Administration audit follow-ups: trail-read window, delegation log lines, tests
+
+- `api-server/src/methods/systemAdminAudit.ts` `recordTrailRead`: the window row is still reserved first (one record
+  under concurrent reads), and is deleted (`deleteAccessState`) when the record is not written, whether a step
+  throws or `recordAdminAct` reports a failure; a failed release is logged. The record's query no longer carries the
+  time range (the `range` argument is gone). `methods/helpers/adminAudit.ts` `recordAdminAct` now resolves `true`
+  once the record is handed to the audit, `false` when audit is off or the write failed (still logged, never
+  thrown); existing callers ignore it. Test `[SYAU22]` (a platform trail refusing the trail-read record once).
+- Delegation log lines (`methods/delegations.ts` `logThrown`, `methods/helpers/delegationAccounts.ts` `logFailure`):
+  a fixed description of the step and the error's `name`, `code` and `cause.code` (short identifiers only), never
+  its message, which may quote a request body with the new account's password or a token. Shared helper
+  `methods/helpers/errorSummary.ts` (`errorSummary`, `logErrorSummary`, `logThrown`); `helpers/urlCredentials.ts`
+  (`withoutUrlCredentials`) is removed with its tests `[DLOG1-2]`. Tests `[DLOG3-5]`.
+- Test `[SYPM9]`: a `POST /system/create-user` the gate refuses (no credential, so no administrator subject) goes
+  through the real app and its error log line carries no `username` from the body (the path rule of
+  `middleware/errors.ts`).
+- Test code: the certificate renewal test of `system-admin-audit.test.js` is now `[SYAU21]` (it shared `[SYAU20]`
+  with the trail-read test).
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a

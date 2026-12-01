@@ -126,6 +126,28 @@ describe('[SYPM] /system route table and admin-key scope', function () {
     }
   });
 
+  it('[SYPM9] through the real app: a request the gate refuses (no subject) is logged without the account name its body carries', async () => {
+    const username = ('sypmlog' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    // Every logger is a new instance of one class: the error middleware's lines are taken at the class.
+    const loggerClass = Object.getPrototypeOf(require('@pryv/boiler').getLogger('sypm9'));
+    const realLog = loggerClass.log;
+    const logged = [];
+    loggerClass.log = function (...args) {
+      if (this._name().endsWith('error-middleware')) logged.push(args);
+      return realLog.apply(this, args);
+    };
+    let res;
+    try {
+      res = await coreRequest.post('/system/create-user').set('content-type', 'application/json').send({ username, appId: 'sypm9-app' });
+    } finally {
+      loggerClass.log = realLog;
+    }
+    assert.equal(res.status, 404, JSON.stringify(res.body));
+    const text = require('node:util').inspect(logged, { depth: 10 });
+    assert.ok(text.includes('sypm9-app'), 'the refusal and its body summary are logged: ' + text);
+    assert.ok(!text.includes(username), 'no account name: ' + text);
+  });
+
   it('[SYPM3] scope full (default): the admin key reaches the existing routes as before', async () => {
     const username = ('sypm' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
     await newFixture().user(username, {});
