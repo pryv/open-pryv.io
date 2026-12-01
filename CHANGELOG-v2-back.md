@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Administration routes follow-ups
+
+- `api-server/src/methods/system.ts`: `system.extIdRelease` and `system.autoDeletion.reset` answer a remote outcome
+  through `remoteAnswer()`: an `AdminSession` subject gets `invalid-operation` with `data.homeCoreUrl`, any other
+  subject keeps `result.redirect` (the route's 307). The external-id 404 sets `data.id` (`unknown-external-id`) on
+  the factory's `unknownResource` error, also in `auth.extIdCores` (`methods/externalIds.ts`). Tests `[ADCLM2]`,
+  `[XIDAR4]`, `[XIDAR7]`, `[XIDLU1]`.
+- `api-server/src/routes/system.ts`: force-renew refusals go through `next(errors.invalidOperation(...))` /
+  `next(errors.invalidParametersFormat(...))`: the error middleware records the refusal (one record, the target set
+  by `setAdminAct` kept). The mail-template comment now says what the PUT parses (JSON `{ pug }` only). Test
+  `[SYAU20]`.
+- `api-server/src/methods/systemAdminOps.ts`: `MAX_INVITATION_ROWS` (10 000) read before a creation (two creations at
+  once may both pass); `hasControlCharacter()` on the description. Tests `[SYOP3]`, `[SYOP20]`, and `[SYOP21]` (a
+  400 of the operations methods is recorded in the platform trail, without the refused value).
+- `business/src/hostedSites.ts`: `forwardQuery` (boolean, proxy sites only, kept on the parsed site only when set);
+  `hostedSitesIngress.ts` drops the search when it is `false`. Classified `public`, scope `platform`
+  (`effectiveConfig/classification.ts`) and YAML-only per core (`platformConfig/schema.ts`), like `hsts`.
+  `bin/init.js` writes it for the Pages portal entry (init snapshots updated). Tests `[HSCQ1]`, `[HSFQ1]`, `[INWPG]`,
+  `[INWPI]`. `Referer` was already outside `FORWARDED_REQUEST_HEADERS`; `[HSFQ1]` asserts it.
+
 ### Streams parent check in the mall, mail subject and send timeout, wizard mail switches
 
 - `MallUserStreams.create` reads the parent (`get({ id: parentId, childrenDepth: 1, includeTrashed: true })`) and
