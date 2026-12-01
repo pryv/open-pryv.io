@@ -8,6 +8,8 @@
 # hold in this release is read-only through the API (reads still work).
 # The platform configuration is platform-wide while lockdown is per core: put this block on
 # every core, or a core without it still writes these keys for the whole platform.
+# A core refuses to start when `readonly` names a key its release does not know: a list
+# written for a newer release stops an older one (on a rollback, remove the newer keys).
 #
 # Copy the `admin.lockdown` block into this core's configuration file (override-config.yml),
 # then restart the core. Lockdown is per core and is never edited through the API.

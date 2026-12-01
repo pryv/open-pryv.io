@@ -15,6 +15,9 @@
 export const all: readonly string[] = Object.freeze([
   // The read of the platform trail (GET /system/admin/audit).
   'system.audit.get',
+  // The record of those reads: the first of a subject (an administrator
+  // session, the admin key) and filter set in an hour, written by the method.
+  'system.audit.read',
   // /system routes served by an Express handler, each recorded through
   // recordAdminAct (api-server methods/helpers/adminAudit.ts).
   'system.certs.list',
@@ -57,6 +60,7 @@ export const notAudited: readonly string[] = Object.freeze([
   'system.mailTemplates.get'
 ]);
 export const withoutUser: readonly string[] = Object.freeze([
+  'system.audit.read',
   'system.certs.renew',
   'system.mailTemplates.set',
   'system.mailTemplates.delete',

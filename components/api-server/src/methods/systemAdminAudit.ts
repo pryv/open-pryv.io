@@ -7,13 +7,17 @@
 import * as nodeFs from 'node:fs';
 import * as nodePath from 'node:path';
 import type { ResultBag } from './_types.ts';
-import { ready } from '@pryv/boiler';
+import { ready, getLogger } from '@pryv/boiler';
 import { factory as errors } from 'errors';
 import * as storages from 'storages';
 import { localStorePrepareOptions, localStorePrepareQuery } from 'storage/src/localStoreEventQueries.ts';
 import { PLATFORM_TRAIL_USER_ID } from 'storages/interfaces/auditStorage/AuditStorage.ts';
-import { accountNameHash } from 'business/src/admin/accountNames.ts';
-import { wrap } from './helpers/adminAudit.ts';
+import { createHash, createHmac } from 'node:crypto';
+import { accountNameHash, scrubAccountNames, HASH_KEY_ID_FIELD } from 'business/src/admin/accountNames.ts';
+import { ledgerKey } from 'business/src/erasureLedger/index.ts';
+import { getUsersRepository } from 'business/src/users/index.ts';
+import { wrap, auditAs, recordAdminAct } from './helpers/adminAudit.ts';
+import type { AdminAuditContext, AdminTarget } from './helpers/adminAudit.ts';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import type { AdminPermission } from 'business/src/admin/permissions.ts';
 
@@ -30,7 +34,19 @@ import type { AdminPermission } from 'business/src/admin/permissions.ts';
  * `users:read` besides the route's `audit:read`) applied before the page is
  * cut (`readPlatformTrail`); `hasMore` says whether matching records may
  * follow; `skip` is bounded (a deeper read narrows `toTime`). No aggregation across cores:
- * each core answers for its own trail. Not itself audited.
+ * each core answers for its own trail.
+ *
+ * Reads are recorded in the trail they read (`system.audit.read`, not the
+ * method's own id, which stays unrecorded): once per subject (an
+ * administrator session, the admin key, the setup session) and filter set
+ * (`methodId`, `subject`, `target`, `targetUsername`) per hour on this core,
+ * the first read of the window, so paging and refreshing add nothing. The
+ * record holds who read, the filters and the time range of that first read,
+ * never the results; an account the filters name is recorded by its id when
+ * it is an account of this core, else by the keyed hash of the value, and a
+ * `targetUsername` by its keyed hash only. The window is held in the
+ * platform's expiring state (`admin-trail-read/<core>/<digest>`, the digest
+ * keyed like the name hashes), so it holds across the workers of the core.
  */
 
 export const AUDIT_READ_DEFAULT_LIMIT = 100;
@@ -76,13 +92,37 @@ function actedOnName (event: TrailEvent, nameHash: string): boolean {
   return t.usernameHash === nameHash || t.delegateUsernameHash === nameHash;
 }
 
+/**
+ * Whether the record names an account, as the object of the act, by a name
+ * hash made with another key than `keyId` (`hashKeyId`): a search by name
+ * with the current key cannot tell whether it is the account searched.
+ */
+function namedUnderOtherKey (event: TrailEvent, keyId: string): boolean {
+  const t = event.content?.record?.target as Record<string, unknown> | undefined;
+  if (t == null || typeof t !== 'object') return false;
+  if (typeof t.usernameHash !== 'string' && typeof t.delegateUsernameHash !== 'string') return false;
+  return t[HASH_KEY_ID_FIELD] !== keyId;
+}
+
 type TrailStorage = { forUser: (id: string) => Promise<{ getEvents: (p: unknown) => Promise<TrailEvent[]> }>; acceptsPlatformTrail?: () => boolean };
 /**
  * `targetUsername`: the records whose target names this username, matched by
  * its keyed hash (the trail never holds the name); the caller checks that a
- * key is available (`accountNameHash`).
+ * key is available (`accountNameHash`). `namedUnderOtherKey` (tools only,
+ * not a parameter of the route): the records naming an account by a name
+ * hash made with another key than this one (`hashKeyId`).
  */
-export type TrailQuery = { fromTime?: number | null; toTime?: number | null; methodId?: string; subject?: string; target?: string; targetUsername?: string; limit: number; skip: number };
+export type TrailQuery = {
+  fromTime?: number | null;
+  toTime?: number | null;
+  methodId?: string;
+  subject?: string;
+  target?: string;
+  targetUsername?: string;
+  namedUnderOtherKey?: string;
+  limit: number;
+  skip: number;
+};
 
 /** Whether this audit storage keeps the platform trail. */
 export function keepsPlatformTrail (storage: unknown): storage is TrailStorage {
@@ -166,9 +206,10 @@ export async function readPlatformTrail (storage: TrailStorage, q: TrailQuery): 
   if (nameHash === undefined) throw new Error('no key to hash account names on this core');
   const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
   const read = async (skip: number, limit: number) => await trail.getEvents({ query, options: localStorePrepareOptions({ sortAscending: false, skip, limit }) });
+  const otherKey = q.namedUnderOtherKey;
   const matches = (e: TrailEvent) => (q.subject == null || actedBy(e, q.subject)) && (q.target == null || actedOn(e, q.target)) &&
-    (nameHash == null || actedOnName(e, nameHash));
-  if (q.subject == null && q.target == null && nameHash == null) {
+    (nameHash == null || actedOnName(e, nameHash)) && (otherKey == null || namedUnderOtherKey(e, otherKey));
+  if (q.subject == null && q.target == null && nameHash == null && otherKey == null) {
     const rows = await read(q.skip, q.limit + 1);
     return { events: rows.slice(0, q.limit), hasMore: rows.length > q.limit };
   }
@@ -200,6 +241,87 @@ export async function readPlatformTrail (storage: TrailStorage, q: TrailQuery): 
   return lastTime != null
     ? { events: page, hasMore: true, scanLimitReached: true, scannedToTime: lastTime }
     : { events: page, hasMore: true, scanLimitReached: true };
+}
+
+// ------------------------------------------------------------- reads recorded
+
+/** The record of the trail reads (see the header). */
+export const TRAIL_READ_METHOD_ID = 'system.audit.read';
+/** One record per subject and filter set in this window, on a core. */
+export const TRAIL_READ_WINDOW_MS = 60 * 60 * 1000;
+const TRAIL_READ_STATE_PREFIX = 'admin-trail-read/';
+
+type TrailReadFilters = { methodId?: string; subject?: string; target?: string; targetUsername?: string };
+type ConfigReader = { get: (key: string) => unknown };
+type ExpiringState = { setAccessStateIfAbsent: (key: string, value: unknown, expiresAt: number) => Promise<boolean> };
+
+/** Who reads, for the window: the session (by its hashed token), or the kind of subject. */
+function readerOf (subject: AdminSubject | undefined): string {
+  if (subject == null) return 'none';
+  if ((subject.kind === 'session' || subject.kind === 'setup') && subject.sessionId != null) return subject.kind + ':' + subject.sessionId;
+  return subject.kind;
+}
+
+/**
+ * The window's state key: a digest of the reader and the filters, keyed with
+ * the account-name key when there is one (a name in the filters is never
+ * kept in a form a word list can test).
+ */
+function windowKey (config: ConfigReader, reader: string, filters: TrailReadFilters): string {
+  const material = JSON.stringify([reader, filters.methodId ?? null, filters.subject ?? null, filters.target ?? null,
+    filters.targetUsername == null ? null : filters.targetUsername.toLowerCase()]);
+  let digest: string;
+  try {
+    digest = createHmac('sha256', ledgerKey(config).key).update('trail-read:' + material).digest('hex');
+  } catch {
+    digest = createHash('sha256').update('trail-read:' + material).digest('hex');
+  }
+  const coreId = (config.get('core:id') as string) || 'single';
+  return TRAIL_READ_STATE_PREFIX + coreId + '/' + digest;
+}
+
+/**
+ * Records a read of the platform trail when it is the first of its reader
+ * and filter set in the window (see the header). Best-effort: a failure is
+ * logged, the read goes on.
+ */
+async function recordTrailRead (config: ConfigReader, context: AdminAuditContext & Record<string, unknown>, filters: TrailReadFilters,
+  range: { fromTime: number | null; toTime: number | null }): Promise<void> {
+  try {
+    const store = storages.platformDB as unknown as ExpiringState;
+    const now = Date.now();
+    if (!await store.setAccessStateIfAbsent(windowKey(config, readerOf(context.adminSubject), filters), { at: now }, now + TRAIL_READ_WINDOW_MS)) return;
+    // What the record names: an account of this core by its id, any other
+    // `target` value by its keyed hash, a `targetUsername` by its keyed hash.
+    const target: AdminTarget = {};
+    const query: Record<string, unknown> = {};
+    if (filters.methodId != null) query.methodId = filters.methodId;
+    if (filters.subject != null) query.subject = filters.subject;
+    if (range.fromTime != null) query.fromTime = range.fromTime;
+    if (range.toTime != null) query.toTime = range.toTime;
+    if (filters.target != null) {
+      const users = await getUsersRepository();
+      if (await users.getUsernameForUserId(filters.target) != null) {
+        target.userId = filters.target;
+        query.target = filters.target;
+      } else {
+        query.targetHash = accountNameHash(filters.target, config)?.hash ?? true;
+      }
+    }
+    if (filters.targetUsername != null) {
+      target.username = filters.targetUsername;
+      query.username = filters.targetUsername;
+    }
+    // A copy of the call's context: the call itself stays unrecorded.
+    const recordContext = Object.assign(Object.create(Object.getPrototypeOf(context)), context) as AdminAuditContext & Record<string, unknown>;
+    recordContext.access = null;
+    recordContext.auditIntegrityPayload = undefined;
+    await new Promise<void>((resolve) => auditAs('subject')(recordContext, {}, {} as ResultBag, () => resolve()));
+    recordContext.originalQuery = scrubAccountNames(query, config);
+    await recordAdminAct(recordContext, TRAIL_READ_METHOD_ID, Object.keys(target).length > 0 ? { target } : {});
+  } catch (err) {
+    getLogger('system-admin').error('the record of a platform trail read was not written', err);
+  }
 }
 
 export default async function (systemAPI: { register: (...args: unknown[]) => void }): Promise<void> {
@@ -246,16 +368,14 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (typeof targetUsername === 'string' && accountNameHash(targetUsername, config) == null) {
         return errors.apiUnavailable('This core has no key to hash account names (accountErasure.ledger.hmacKey or auth.adminAccessKey): the trail cannot be searched by username.');
       }
-      const page = await readPlatformTrail(storage, {
-        fromTime,
-        toTime,
+      const filters: TrailReadFilters = {
         methodId: typeof params.methodId === 'string' ? params.methodId : undefined,
         subject: typeof params.subject === 'string' ? params.subject : undefined,
         target: typeof params.target === 'string' ? params.target : undefined,
-        targetUsername: typeof targetUsername === 'string' ? targetUsername : undefined,
-        limit,
-        skip
-      });
+        targetUsername: typeof targetUsername === 'string' ? targetUsername : undefined
+      };
+      await recordTrailRead(config, context as AdminAuditContext & Record<string, unknown>, filters, { fromTime, toTime });
+      const page = await readPlatformTrail(storage, { ...filters, fromTime, toTime, limit, skip });
       result.auditEvents = page.events;
       result.limit = limit;
       result.skip = skip;

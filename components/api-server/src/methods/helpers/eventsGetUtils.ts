@@ -34,7 +34,8 @@ const EMAILS_NS_ROOT = ':_emails:';
 // credential — and must never answer a wildcard "give me everything" read.
 // Excluded from `*` expansion the same way shared-secrets / emails are.
 const DELEGATION_INTERNAL_NS_ROOT = require('delegation').NS_INTERNAL;
-const CMC_INTERNAL_NS_ROOT = require('cmc').NS_INTERNAL;
+const cmc = require('cmc');
+const CMC_INTERNAL_NS_ROOT = cmc.NS_INTERNAL;
 const integrity = require('business/src/integrity/index.ts').default;
 const { getLogger, ready } = require('@pryv/boiler');
 
@@ -271,11 +272,32 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
   context.tracing.startSpan('streamQueries');
   const unAuthorizedStreamIds: string[] = [];
   const unAccessibleStreamIds: string[] = [];
+  // A reserved CMC stream (e.g. `:_cmc:inbox`) removed after the plugin's
+  // per-process memo said the tree exists: recreated once, read again (never
+  // for an account that is gone or being erased). Built on the first miss
+  // only: the normal path touches nothing.
+  let recoverReservedStreamCheck: ((streamId: unknown) => Promise<boolean>) | null = null;
+  async function recoverReservedStream (streamId: string): Promise<boolean> {
+    const userId = context.user?.id;
+    if (userId == null || !cmc.isReservedTreeStreamId(streamId)) return false;
+    try {
+      recoverReservedStreamCheck ??= cmc.reservedStreamRecovery(
+        require('./cmcMall.ts').cmcReservedRecoveryDeps(mall, getLogger('cmc:reserved-parents')), userId) as (streamId: unknown) => Promise<boolean>;
+      return await recoverReservedStreamCheck(streamId);
+    } catch (err) {
+      // The stream is then reported missing, as before.
+      getLogger('cmc:reserved-parents').warn('cmc reserved parents not recreated: ' + (err as Error)?.message);
+      return false;
+    }
+  }
   async function streamExistsAndCanGetEventsOnStream (streamId: string, storeId: string | undefined, unAuthorizedStreamIds: string[], unAccessibleStreamIds: string[]) {
     const cleanStreamId = hasDoNotExpandMarker(streamId)
       ? stripDoNotExpandMarker(streamId)
       : streamId;
-    const stream = await context.streamForStreamId(cleanStreamId, storeId);
+    let stream = await context.streamForStreamId(cleanStreamId, storeId);
+    if (stream == null && storeId === storeDataUtils.LocalStoreId && await recoverReservedStream(cleanStreamId)) {
+      stream = await context.streamForStreamId(cleanStreamId, storeId);
+    }
     if (stream == null) {
       unAccessibleStreamIds.push(cleanStreamId);
       return;

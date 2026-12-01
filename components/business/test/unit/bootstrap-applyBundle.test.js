@@ -343,6 +343,22 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     assert.equal(parsed.storages.engines.rqlite.auth, undefined);
   });
 
+  it('[BV53] writes accountErasure.ledger.hmacKey when the bundle ships one (v5 bundle), nothing otherwise', async () => {
+    const LEDGER_KEY = Buffer.alloc(32, 11).toString('base64');
+    const auth = { adminAccessKey: 'admin-key-0123456789abcdef0123', filesReadTokenSecret: 'files-secret-0123456789abcdef0' };
+    const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-v5'), { platformSecrets: { auth, accountErasure: { ledger: { hmacKey: LEDGER_KEY } } } });
+    const result = await applyBundleMod.applyBundle({
+      armoredBundle: armored, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v5'), tlsDir: path.join(tmp, 'tls-v5')
+    });
+    const parsed = yaml.load(fs.readFileSync(result.configPath, 'utf8'));
+    assert.deepEqual(parsed.accountErasure, { ledger: { hmacKey: LEDGER_KEY } });
+    const none = makeArmoredBundle(path.join(tmp, 'issuer-ca-v5-none'), { platformSecrets: { auth } });
+    const result2 = await applyBundleMod.applyBundle({
+      armoredBundle: none, passphrase: PASSPHRASE, configDir: path.join(tmp, 'config-v5-none'), tlsDir: path.join(tmp, 'tls-v5-none')
+    });
+    assert.equal(yaml.load(fs.readFileSync(result2.configPath, 'utf8')).accountErasure, undefined);
+  });
+
   it('omits dnsLess override when bundle has no domain (DNSless multi-core)', async () => {
     const armored = makeArmoredBundle(path.join(tmp, 'ca'), {
       cluster: {

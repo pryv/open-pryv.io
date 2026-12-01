@@ -400,6 +400,57 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(config.get('oauth:clientRegistration:mode'), 'curated');
   });
 
+  it('[SYPC19] a stored scope template the installed OAuth grammar refuses: not loaded here, shown as not applied, the files\' value stays', async () => {
+    const TEMPLATE = 'oauth.clientRegistration.levels.nonValidated.scopeTemplate';
+    const TEMPLATE_PATH = 'oauth:clientRegistration:levels:nonValidated:scopeTemplate';
+    const extension = require('oauth2').extension;
+    const previous = extension.getExtension();
+    const toy = {
+      apiVersion: 1,
+      name: 'toy-sypc',
+      scopeGrammar: {
+        parse (scopeString) {
+          const tokens = [...new Set(scopeString.split(/\s+/).filter((t) => t !== ''))];
+          for (const t of tokens) if (!/^read\/[a-z]+$/.test(t)) return { ok: false, description: 'unknown token ' + t };
+          return { ok: true, tokens, offer: { permissions: tokens.map((t) => ({ streamId: t.slice(5), level: 'read' })) } };
+        },
+        echo: ({ requestedTokens }) => requestedTokens
+      }
+    };
+    extension.setExtension(toy);
+    try {
+      await withInjectedConfig({ oauth: { clientRegistration: { levels: { nonValidated: { scopeTemplate: 'read/files' } } } } }, async () => {
+        const refused = await put(TEMPLATE, { value: 'write/everything' });
+        assert.equal(refused.status, 200, JSON.stringify(refused.body));
+        assert.deepEqual({ source: refused.body.entry.source, value: refused.body.entry.value, effective: refused.body.entry.effective },
+          { source: 'local', value: 'write/everything', effective: 'read/files' });
+        assert.match(refused.body.entry.notApplied, /refuses this scope template/);
+        assert.equal(config.get(TEMPLATE_PATH), 'read/files');
+        assert.deepEqual(registration().levels.nonValidated.scopeTemplate, ['read/files'], 'the files\' template is in force');
+        const listed = (await coreRequest.get(BASE).set('authorization', adminKey)).body.entries.find((e) => e.key === TEMPLATE);
+        assert.match(listed.notApplied, /unknown token write\/everything/);
+        const accepted = await put(TEMPLATE, { value: 'read/notes' });
+        assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+        assert.equal(accepted.body.entry.source, 'platform-db');
+        assert.equal('notApplied' in accepted.body.entry, false);
+        assert.equal(config.get(TEMPLATE_PATH), 'read/notes');
+      });
+      // Without an extension the template is not read on this core: the row applies.
+      extension.setExtension(null);
+      await platformConfig.setEntry(db, TEMPLATE, 'write/everything', { kind: 'cli', coreId: 'other-core' });
+      await platformConfig.loadScope(config, db, coreId);
+      assert.equal(config.get(TEMPLATE_PATH), 'write/everything');
+      // Boot order: the store is loaded before the OAuth routes install the
+      // extension; the mount loads it again, and the refused row leaves.
+      extension.setExtension(toy);
+      require('business/src/platformConfig/boot.ts').reloadLoadedScope(config, { warn: (m) => assert.fail(m), info: () => {} });
+      for (let i = 0; i < 50 && config.get(TEMPLATE_PATH) === 'write/everything'; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.notEqual(config.get(TEMPLATE_PATH), 'write/everything');
+    } finally {
+      extension.setExtension(previous);
+    }
+  });
+
   it('[SYPC16] `ifRev`: a write made on a revision that moved since answers 409, with the current revision', async () => {
     const rev0 = (await coreRequest.get(BASE).set('authorization', adminKey)).body.rev;
     const first = await put('service.name', { value: 'First', ifRev: rev0 });

@@ -864,7 +864,8 @@ This matches what the `accesses.delete` route enforces, same primitive, no paral
   - `handleSystemScopeUpdate` → `triggerAccess.canUpdateAccess(target)` + `triggerAccess.canCreateAccess({permissions: mergedPerms, type: 'shared'})` before `mall.accesses.update`. Failure: `cmc-insufficient-permissions`.
   - `handleAccept` and `handleSystemScopeUpdate` also apply the account-stream rules of `accesses.create` (`validators.accountStreamPermissionsError`) to the set they store, on every dispatch, a retry replay included. Failure: `cmc-offer-invalid-permissions`.
   - These refusals (`cmc-insufficient-permissions`, `cmc-offer-invalid-permissions`, `cmc-granted-permissions-not-subset`) are non-retryable: a retry replays the trigger without `triggerAccess`, so it could only skip the checks that depend on it.
-  - `handleRevoke` → `triggerAccess.canDeleteAccess(target)` before each `mall.accesses.delete` (this is the primary guard for revoke since there's no events.create gate). Failure: `cmc-revoke-forbidden`.
+  - **Revoke gate**: `createCmcRevokeAccessGateHook({errors, mall})` (same file, wired right after the mint/widen gate) refuses a `consent/revoke-cmc` whose `content.accessId` names a relationship access the writer may not delete, before anything is stored. Not gated: a revoke on `:_cmc:inbox` or written by a relationship (counterparty, membership) or capability access (peer deliveries, see `handleIncomingRevoke`), and an id naming no relationship access (the handler reports not-found). The target selection and the judgement are handleRevoke's own (`relationshipAccessById`, `writerCanDeleteAccess`).
+  - `handleRevoke` → `canDeleteAccess(target)` before each `mall.accesses.delete`, again. Failure: `cmc-revoke-forbidden`, non-retryable. The writer is `triggerAccess` live; on a retry replay (no `triggerAccess`) it is an `AccessLogic` of the account's live access named by the trigger's `createdBy`. It fails closed: a writer that cannot be resolved (deleted since, server-written, no `createdBy`) is refused, so a replay never skips the check.
 - The trigger-writer's `AccessLogic` is plumbed through `dispatch.ts`'s per-request deps (`triggerAccess: context?.access`) so the handlers can reach it.
 
 ## Rejection shapes
@@ -873,7 +874,8 @@ This matches what the `accesses.delete` route enforces, same primitive, no paral
 |---|---|
 | Mint/widen gate rejection | `HTTP 400 invalid-operation` + `error.data.id === 'cmc-accept-requires-personal-token'` + `error.data.eventType === '<rejected>'` |
 | Handler chain-check failure (mint/widen) | trigger event persisted with `content.status === 'failed'` + `content.failure.reason === 'cmc-insufficient-permissions'` |
-| Revoke permission failure | trigger event persisted with `content.status === 'failed'` + `content.failure.reason === 'cmc-revoke-forbidden'` |
+| Revoke gate rejection | `HTTP 403 forbidden` + `error.data.id === 'cmc-revoke-forbidden'` + `error.data.accessId`; nothing stored |
+| Revoke permission failure at dispatch (defence in depth, replay) | trigger event persisted with `content.status === 'failed'` + `content.failure.reason === 'cmc-revoke-forbidden'` |
 
 All ids match the existing CMC error convention (top-level `invalid-operation`, CMC id under `error.data.id`).
 

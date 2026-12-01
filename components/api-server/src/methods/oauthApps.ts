@@ -39,7 +39,7 @@ import * as storages from 'storages';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import { requirePersonalAccess } from './helpers/commonFunctions.ts';
 import {
-  listApps, getApp, createApp, submitApp, withdrawApp, deleteApp, rotateAppSecret, setAppTesters, PORTAL_APP_ID
+  listApps, getApp, createApp, submitApp, withdrawApp, deleteApp, rotateAppSecret, setAppTesters, PORTAL_APP_ID, actorTag
 } from 'oauth2/src/developer/apps.ts';
 import type { DeveloperActor, DraftEvent } from 'oauth2/src/developer/apps.ts';
 import { getPublisherOf, requestPublisher } from 'oauth2/src/developer/publisher.ts';
@@ -243,7 +243,8 @@ export default async function (api: Api): Promise<void> {
     const actor = actorOf(context);
     const out = await requestPublisher(deps(), actor, params);
     if (out.agreement != null) {
-      await recordAgreement(context, out.agreement, actor.delegate != null ? 'delegate:' + actor.delegate.username : 'owner');
+      // A delegate is named as on the platform rows (`delegate:<relationship id>`), never by username.
+      await recordAgreement(context, out.agreement, actor.delegate != null ? actorTag(actor) : 'owner');
     }
     result.publisher = out.publisher;
     result.terms = out.terms;

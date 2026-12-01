@@ -2275,7 +2275,7 @@ makes it, apart from `by` (the account id, or `admin-key`) and the reviewer's
 
 | Route | Permission |
 |---|---|
-| `GET /system/admin/oauth/clients?queue=true&pending=&origin=&status=` | `oauthClients:read` |
+| `GET /system/admin/oauth/clients?queue=true&pending=&origin=&status=&level=&region=&owner=` | `oauthClients:read` |
 | `GET /system/admin/oauth/clients/:clientId` | `oauthClients:read` |
 | `POST /system/admin/oauth/clients/:clientId/approve` `{ digest, reason? }` | `oauthClients:review` |
 | `POST /system/admin/oauth/clients/:clientId/unvalidate` `{ reason }` | `oauthClients:review` |
@@ -2290,7 +2290,10 @@ makes it, apart from `by` (the account id, or `admin-key`) and the reviewer's
 
 They take an administrator session (`Authorization: AdminSession <token>`)
 or the admin key in scope `full` (refused under `break-glass`); none asks
-for a second factor (each act is reversible and recorded). The `app-reviewer`
+for a second factor (each act is reversible and recorded). For an
+administrator session, every act but `suspend` (publisher decisions included)
+is served by the owner's home core only (see **Separation of duties** below);
+with the admin key, only the two routes marked so in the table are. The `app-reviewer`
 role holds every permission above; `operator`, `auditor` and `viewer` hold the
 two reads.
 
@@ -2310,6 +2313,58 @@ so creating a publisher row (none stored yet) needs scope `platform`, and a
 reviewer scoped to a region decides only the rows a platform reviewer
 assigned to its region (for another account it gets 404).
 
+**Separation of duties.** An administrator does not decide about its own
+account's applications. An administrator session whose account owns the
+client (a developer's client) or is the publisher, or is an **active
+delegate** of that account (a delegate's token is a personal token of the
+account), is refused `approve`, `unvalidate`, `resume`, `submission/approve`,
+`submission/reject` and every publisher decision: `403
+review-conflict-of-interest`, `data: { clientId | publisherUserId, reason }`
+with `reason` `own-account`, `delegate-of-owner` or `delegation-unverified`
+(below); nothing is written and the refusal is recorded in the platform trail
+like other refused acts (who tried, the error id, and the target with
+`conflict`: the reason, `elsewhere` for a 421 or `unavailable` for a 503). `suspend` stays open to it: it only stops a client
+(for instance on a leaked key), and lifting the suspension (`resume`) is left
+to another reviewer. The admin key holds no account and is not concerned; a
+client without owner (an operator's or a metadata-document client) is never
+concerned, while a developer's client naming no owner is refused to every
+session (`delegation-unverified`). The check comes after the region rule (out
+of reach: 404). A relationship that is invited, stale or detached does not
+count (an invitation becomes active only by the delegate's own accept).
+
+The delegation records live in the owner's account, so **for an
+administrator session these acts are served by the owner's home core only**
+(its list of delegates, the record a delegate's token is issued from), as
+`submission` is. Any other core, the administrator's own included, answers
+`421 not-home-core` with `data.check: 'review-conflict'`: send the request to
+the owner's home core. What the administrator's own account records about its
+relationships is not read: the delegate's side grants nothing. A record without
+the delegate's account id (written when the delegate's core did not report it,
+for instance an older core), when neither that username nor the
+administrator's account is on the owner's core, cannot be told apart from the
+administrator: refused as `delegation-unverified` (this tells such an
+administrator that the owner has an active delegate recorded that way). An
+owner with more delegation records than one read returns (1000) is refused the
+same way. A lookup that fails answers `503 review-conflict-unavailable`
+(`data.check: 'review-conflict'`, nothing done, retry): it is never read as "no
+relationship".
+
+Consequences: an owner whose home core refuses replicated grants (a strict
+local policy) is reviewed only by an administrator holding a local grant there,
+or with the admin key; a client or publisher row whose account exists on no core
+(a deleted account) answers 421 on every core to a session, and is decided with
+the admin key or the CLI.
+
+**What this does not cover.** The rule compares accounts and direct active
+delegations, nothing more. It does not see: a team member of a group
+publisher (a membership on the app's stream) who drafted what is reviewed; a
+delegate of a delegate of the owner (the owner's records name its direct
+delegates only, yet such a delegate can obtain a token of the owner through
+the intermediate account); one person holding two accounts; a relationship ended by the
+owner just before the act, or begun just after it; the admin key and shell
+access (`bin/oauth-client.js`), which are the operator's. Who receives the
+`app-reviewer` role remains an organisational decision.
+
 **A client** is answered as `show` prints it: `{ client, validation, digest,
 reviewStands, inQueue }`, where `client` is the row with `"clientSecretHash":
 "(set)"` (never the hash), key sets by thumbprint, a capability URL's token
@@ -2319,11 +2374,29 @@ it stands; `reviewStands` whether its stored app review still matches.
 **The queue** (`queue=true`) is computed at each read: developer clients whose
 review does not stand or that wait with a submission (`pending`, § 3e), and
 clients under review; `pending=true` keeps the clients with a submission
-waiting (`false`: those without). The list answers one line
-per client (id, kind, origin, owner, name, status, regions, `pending: { digest,
-submittedAt, by }` when a submission waits, the same review fields). Both
-lists take `limit` (1 to 1000) and `skip`; without them every row is answered.
-A legacy row's account username is never answered.
+waiting (`false`: those without). Further filters of the client list:
+`level` (`nonValidated`, `publisherValidated` or `appValidated`, the level the
+row has now), `region` (a region key, in the grammar of a client row's
+`regions`, a letter or digit then up to 63 of letters, digits, `.`, `_`, `-`:
+the clients whose `regions` list it; `-`: the clients listing none, served in
+every region) and `owner` (an account id: the developer clients it owns). A
+malformed filter answers `400`.
+The list answers one line per client (id, kind, origin, owner, name, status,
+regions, `pending: { digest, submittedAt, by }` when a submission waits, the
+same review fields) in `clients`, and in `total` the number of clients every
+filter keeps at the time of the call, before `skip` and `limit` (a client
+added or removed between two calls shifts the pages). The filters and `total` apply after
+the region rule: a row out of the caller's reach is neither listed nor
+counted. Both lists take `limit` (1 to 1000) and `skip`; without them every
+row is answered. A legacy row's account username is never answered.
+
+**A metadata-document client** (§ 1f) is addressed by its row key: its line
+carries `clientId: "url~<40 hex>"`, the key every `:clientId` route takes, and
+`metadataUrl`, its id on the wire (a URL, which a path segment cannot carry);
+a key naming no row answers `404`. Its level follows the metadata-document
+mode, so it has no app review to approve or withdraw; `suspend` and `resume`
+apply as to any client, and a later fetch of its document keeps the status
+set.
 
 **`approve`** validates the row as the reviewer saw it: `digest` must be the
 row's current review digest, else `409` (`stale-resource`) and nothing is
@@ -2384,7 +2457,9 @@ with the reviewed `fields` changed) and `pending` is cleared.
 clears `pending` (entry `reject` with the reason), nothing else: the live
 version keeps serving, and content already applied at submit stays (suspend
 the client to stop it); the answer says so with `applied: true` (the notice
-too). It needs no account data and is valid on any core.
+too). It needs no account data and is valid on any core with the admin key;
+for an administrator session it is served by the owner's home core, where
+the separation of duties above is checked.
 
 **Notices to the developer.** A decision about a developer's client
 (`approve`, `submission/approve`, `submission/reject`, `unvalidate`,
@@ -2638,7 +2713,12 @@ developer terms set, `termsVersion` must be their current version (`400
 developer-terms-version-mismatch`) and the row records `agreement: { version,
 acceptedAt }`, also written as an event `oauth-publisher/agreement` in the
 account (stream `:_cmc:apps:pryv-platform-portal`) when that version was not
-accepted yet. A new version of the terms is accepted again before the next
+accepted yet: content `{ version, url, acceptedAt, by }`. `by` is `owner`
+when the account's own token accepted, `delegate:<relationship id>` when a
+delegate's token did (the tag the platform rows give a delegate; they name the
+owner by its account id instead), or the bare `delegate` for a delegate token
+whose marker carries no relationship id. Events written before this form hold
+`delegate:<username>`. A new version of the terms is accepted again before the next
 `create` or `submit`. Refused for a suspended publisher. A request that
 changes nothing (same status, name and terms version) writes nothing; at most
 10 requests a day change the row (`429`, `data.id` `too-many-requests`); the
@@ -2660,6 +2740,47 @@ its grants on that core purged, then removed with the revoke tombstone (also
 when the suspension or the purge fails: the failure is logged, the client
 never keeps serving without an owner); its publisher row is removed; its
 username leaves every tester list.
+
+**Acting for a publisher account as its delegate.** A delegate (an account the
+publisher account made its delegate, see the account delegation API) calls
+the methods above with a token on the publisher account, obtained with its
+own personal token:
+
+- `GET /<delegate>/delegations/controlled` lists the accounts it acts for:
+  `{ controlled: [{ relId, controlled: { username, hostSlug }, status,
+  origin, requestedAt, activatedAt }] }` (no credential; act for the rows
+  `status: active`).
+- `POST /<delegate>/delegations/controlled/<publisher>/token` answers
+  `{ token, apiEndpoint }`: a personal access of the publisher account
+  carrying the delegation marker, and the publisher account's endpoint,
+  whose user-info part is that same token (a client keeps the `token` field
+  and drops the user-info before storing or showing the endpoint).
+  `404 delegation-not-found`: no relationship with that account (also once
+  the publisher account detached the delegate on the same core);
+  `410 delegation-not-active`: the relationship ended or is not active yet;
+  `503 delegation-delivery-failed`: the publisher account's core could not be
+  reached (the answer carries no detail of the failure, at most
+  `data.peerStatus`; the core logs it).
+
+The token is **owner-equivalent** on the publisher account, except for the
+acts reserved to a genuine login (detaching a delegate, the second factor,
+the credentials of other accesses). It is the session of that delegate on
+the account, shared by every client of the same delegate: a second request
+answers the same token while the session lives, and a client must **not**
+call `auth/logout` with it (that ends it for the delegate's other clients
+too); it asks for the token again when a call answers `invalid-access-token`.
+`GET /<publisher>/access-info` with it answers `type: personal`,
+`user.username` the publisher account, `delegation: { isDelegatedAccess:
+true, controlledUsername, delegate: { username, hostSlug } }` and
+`clientData.delegation.relId` (the `delegate:<relationship id>` the rows
+record): a client checks these before using the token. Every act is
+recorded as described above (the account's trail names the delegate; the
+client and publisher rows, and a terms acceptance event's `by`, say
+`delegate:<relationship id>`). An app or shared access the
+delegate grants with it, and a team member's membership, answer `403
+forbidden` on every method of the developer API. Once the publisher account
+detaches the delegate, the token is refused (`invalid-access-token`) and no
+new one is issued; the applications stay the publisher account's.
 
 **Settings** (platform-wide, YAML): `oauth.developerTerms: { url, version }`
 (`url` https, `version` 1 to 64 characters; both or neither) and

@@ -271,7 +271,7 @@ async function resolveMintTarget (params: {
   const grantDelegable = (offer.request as { accessType?: unknown } | undefined)?.accessType === 'app';
   const permissions: StreamPermissionLike[] = Array.isArray(content.permissions) && content.permissions.length > 0
     ? content.permissions
-    : bound.map((p) => ({ streamId: p.streamId, level: 'read' }));
+    : defaultMemberPermissions(bound);
   if (permissions.length === 0) {
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, detail: { reason: 'offer-has-no-data-stream' } };
   }
@@ -335,6 +335,21 @@ async function readOffer (mall: MallLike, userId: string, ids: unknown[]): Promi
     } catch (_e) { /* next id */ }
   }
   return null;
+}
+
+/**
+ * The child's permissions when the member asks for none: each offered stream
+ * at `read` where the offer reads it, at `create-only` where it only offers
+ * `create-only`, and not at all where it offers nothing (`none`).
+ */
+function defaultMemberPermissions (bound: StreamPermissionLike[]): StreamPermissionLike[] {
+  const out: StreamPermissionLike[] = [];
+  for (const p of bound) {
+    const offered = p.level as PermissionLevel;
+    if (levelCapabilityExcess('read', offered).length === 0) out.push({ streamId: p.streamId, level: 'read' });
+    else if (levelCapabilityExcess('create-only', offered).length === 0) out.push({ streamId: p.streamId, level: 'create-only' });
+  }
+  return out;
 }
 
 /** The offer's stream permissions outside the `:_cmc:` namespace. */

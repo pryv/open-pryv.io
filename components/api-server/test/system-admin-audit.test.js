@@ -545,6 +545,43 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.equal(late.auditIntegrityPayload.target.usernameHash, nameHashOf(target.username));
   });
 
+  it('[SYAU20] a read of the trail is recorded once per session and filter set in the window; an account it names only by id or keyed hash', async () => {
+    const target = await freshUser('syaurd');
+    const admin = await freshUser('syaurda');
+    const token = await ownerSession(admin);
+    const other = await ownerSession(await freshUser('syaurdb'));
+    const since = now();
+    const read = (query, t = token) => coreRequest.get('/system/admin/audit').set(asSession(t)).query({ methodId: 'system.getUserInfo', ...query });
+    const byName = { targetUsername: target.username };
+    // The same filters, other pages and time ranges: one record.
+    for (const page of [{}, { skip: 1, limit: 5 }, { fromTime: since - 60 }]) assert.equal((await read({ ...byName, ...page })).status, 200);
+    // Other filters: their own record; another session: its own record.
+    assert.equal((await read({ target: target.userId })).status, 200);
+    assert.equal((await read({ target: 'not-an-account-' + target.username })).status, 200);
+    assert.equal((await read(byName, other)).status, 200);
+    const rows = await trail(PLATFORM_TRAIL_USER_ID, 'system.audit.read', since, 4);
+    const mine = rows.filter((r) => r.content.record.subject.userId === admin.userId);
+    assert.equal(mine.length, 3, JSON.stringify(rows.map((r) => r.content.query)));
+    assert.equal(rows.length, 4);
+    // (The fixture's account id may read as its name: the record naming it by id is left out of this check.)
+    const text = JSON.stringify(rows.filter((r) => r.content.query.target == null));
+    assert.ok(!text.includes(target.username), 'no account name in clear: ' + text);
+    const named = mine.find((r) => r.content.query.usernameHash != null);
+    assert.deepEqual(named.content.query, { methodId: 'system.getUserInfo', usernameHash: nameHashOf(target.username), hashKeyId: hashKeyId() });
+    assert.deepEqual(named.content.record.target, { usernameHash: nameHashOf(target.username), hashKeyId: hashKeyId() });
+    assert.deepEqual({ via: named.content.record.subject.via, role: named.content.record.subject.role }, { via: 'session', role: 'owner' });
+    const byId = mine.find((r) => r.content.query.target != null);
+    assert.deepEqual(byId.content.record.target, { userId: target.userId });
+    const hashed = mine.find((r) => r.content.query.targetHash != null);
+    assert.match(hashed.content.query.targetHash, /^[0-9a-f]{64}$/);
+    assert.equal(hashed.content.record.target, undefined);
+    // The trail is searchable for who read about an account.
+    const found = await coreRequest.get('/system/admin/audit').set('authorization', adminKey).query({ methodId: 'system.audit.read', target: target.userId });
+    assert.ok(found.body.auditEvents.some((e) => e.id === byId.id), JSON.stringify(found.body));
+    // The call itself is not recorded under its own id.
+    assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'system.audit.get', since, 0)).length, 0);
+  });
+
   it('[SYAU16] a handler route refused through the error answer names its account by id too, as a done act does', async () => {
     const target = await freshUser('syaurf');
     const since = now();
@@ -552,6 +589,30 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     const [rec] = await trail(PLATFORM_TRAIL_USER_ID, 'system.users.delete', since);
     assert.ok(rec != null && String(rec.type).includes('error'), 'the refusal is recorded');
     assert.deepEqual(rec.content.record.target, { userId: target.userId, usernameHash: nameHashOf(target.username), hashKeyId: hashKeyId() });
+  });
+
+  it('[SYAU20] a refused certificate renewal answers a Pryv error (id and message); its record keeps the subject and the host name, once', async () => {
+    // No cluster IPC under the tests: the renewal is refused as on a core that does not renew.
+    const renew = (body) => coreRequest.post('/system/admin/certs/force-renew').set('authorization', adminKey).send(body);
+    let since = now();
+    const refused = await renew({ hostname: 'syau20.example.com' });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.id, 'invalid-operation');
+    assert.equal(typeof refused.body.error.message, 'string');
+    assert.ok(refused.body.error.message.length > 0);
+    assert.equal(refused.body.ok, undefined, 'no { ok: false } body any more');
+    let rows = await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    rows = await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since);
+    assert.equal(rows.length, 1, 'one record');
+    assert.ok(String(rows[0].type).includes('error'), rows[0].type);
+    assert.deepEqual(rows[0].content.record.subject, { via: 'admin-key' });
+    assert.deepEqual(rows[0].content.record.target, { hostname: 'syau20.example.com' });
+    since = now();
+    const badHost = await renew({ hostname: 42 });
+    assert.equal(badHost.status, 400, JSON.stringify(badHost.body));
+    assert.equal(badHost.body.error.id, 'invalid-parameters-format');
+    assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'system.certs.renew', since)).length, 1, 'recorded too');
   });
 
   it('[SYAU17] the whole public traffic opted in: a refused MFA recovery stores no account name', async () => {

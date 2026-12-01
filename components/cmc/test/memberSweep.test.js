@@ -754,7 +754,8 @@ describe('[CMCMR] cmc group accounts: offboarding', () => {
         accesses: { async get () { return [MEMBERSHIP, REL]; }, async delete (u, { id }) { log.push('delete ' + id); } },
         events: { async updateWithMerge () { return null; }, async getOne () { return null; }, async update () {} },
       };
-      const base = { userId: 'group', selfIdentity: GROUP, deps: { mall, fetch: okFetch(log), memberSweep } };
+      // The group's personal token wrote the revokes.
+      const base = { userId: 'group', selfIdentity: GROUP, deps: { mall, fetch: okFetch(log), memberSweep, triggerAccess: { canDeleteAccess: () => true } } };
       let r = await handleRevoke({ ...base, triggerEvent: { id: 'rv', type: C.ET_REVOKE, streamIds: [TEAM], content: { accessId: 'acc-membership' } } });
       assert.equal(r.ok, true, JSON.stringify(r));
       assert.deepEqual(memberSweep.calls, [{ fn: 'sweepMembership', id: 'acc-membership', reason: 'revoke', options: undefined }]);

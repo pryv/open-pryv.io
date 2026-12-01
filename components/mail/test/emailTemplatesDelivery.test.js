@@ -266,6 +266,41 @@ describe('[MAILADAPT] emailTemplatesDelivery', () => {
     assert.strictEqual(plainTextSubject('  Welcome  '), 'Welcome');
   });
 
+  it('[MADP13] an SMTP relay that accepts the connection and never answers fails the send within the bound; a configured timeout wins', async function () {
+    this.timeout(20000);
+    const net = require('node:net');
+    const sockets = new Set();
+    const silent = net.createServer((socket) => { sockets.add(socket); socket.on('error', () => {}); });
+    await new Promise((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const port = silent.address().port;
+    const { _internal } = require('../src/emailTemplatesDelivery.ts');
+    const saved = _internal.smtpTimeoutMs;
+    _internal.smtpTimeoutMs = 300;
+    const sendWith = async (smtp) => {
+      const d = await createEmailTemplatesDelivery({ getAllMailTemplates: async () => STUB_TEMPLATES, smtp, from: FROM });
+      const started = Date.now();
+      try {
+        await assert.rejects(d.send({ message: { to: { name: 'Bob', address: 'bob@example.com' } }, template: 'welcome-email/en', locals: { username: 'bob' } }),
+          (err) => err.code === 'ETIMEDOUT' || /timeout|greeting/i.test(err.message));
+        return Date.now() - started;
+      } finally {
+        await d.close();
+      }
+    };
+    try {
+      const smtp = { host: '127.0.0.1', port, secure: false, ignoreTLS: true };
+      assert.ok(await sendWith(smtp) < 5000, 'failed within the bound');
+      assert.equal(smtp.greetingTimeout, undefined, 'the configuration object is not changed');
+      // A value the configuration sets is kept (the bound would answer first otherwise).
+      _internal.smtpTimeoutMs = 60000;
+      assert.ok(await sendWith({ ...smtp, greetingTimeout: 300 }) < 5000);
+    } finally {
+      _internal.smtpTimeoutMs = saved;
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => silent.close(resolve));
+    }
+  });
+
   it('[MADP5] rejects missing getAllMailTemplates / smtp arguments', async () => {
     await assert.rejects(
       () => createEmailTemplatesDelivery({ smtp: SMTP }),

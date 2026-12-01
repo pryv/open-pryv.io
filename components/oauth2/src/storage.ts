@@ -604,6 +604,22 @@ export async function listClientIds (platform: PlatformDB): Promise<string[]> {
   return keys.map((k) => k.slice(PREFIX_CLIENT.length)).sort();
 }
 
+/**
+ * Every client row in one query, in the order of `listClientIds` (by id); a
+ * stored value that does not parse to an object is skipped. For the scans
+ * that read every row (the review list), instead of one read per id.
+ */
+export async function listClients (platform: PlatformDB): Promise<OAuthClient[]> {
+  const rows: Array<{ id: string; row: OAuthClient }> = [];
+  for (const { key, value } of await platform.listPlatformKvEntries(PREFIX_CLIENT)) {
+    let row: unknown;
+    try { row = JSON.parse(value); } catch { continue; }
+    if (row == null || typeof row !== 'object' || Array.isArray(row)) continue;
+    rows.push({ id: key.slice(PREFIX_CLIENT.length), row: row as OAuthClient });
+  }
+  return rows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((e) => e.row);
+}
+
 // --- Client revoke tombstones (indefinite, cluster-wide) --- //
 //
 // A tombstone marks a clientId whose LIVE access tokens must stop working, even

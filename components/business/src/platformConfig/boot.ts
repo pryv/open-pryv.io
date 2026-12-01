@@ -4,7 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { loadScope, startPolling, configStoreSettings } from './index.ts';
+import { loadScope, loadedState, startPolling, configStoreSettings } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
 
 /**
@@ -70,6 +70,19 @@ function installIpcReload (config: ScopedConfig, db: KvStore, coreId: string, lo
       logger.warn('[platform-config] reload after a change on this core failed (the next check retries): ' + err.message);
     });
   });
+}
+
+/**
+ * Loads the scope of this process again, when it loaded one already: for a
+ * key whose local check depends on code installed after the boot step (the
+ * OAuth extension's grammar, read by the `scopeTemplate` keys). Never throws:
+ * a failure is logged and the periodic check reloads later.
+ */
+export function reloadLoadedScope (config: ScopedConfig, logger: LoggerLike): void {
+  if (loadedState() == null) return;
+  platformDB()
+    .then(async (db) => { await loadScope(config, db, coreIdOf(config)); })
+    .catch((err: Error) => logger.warn('[platform-config] reload after the OAuth extension was installed failed (the next check retries): ' + err.message));
 }
 
 /**

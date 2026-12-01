@@ -98,7 +98,7 @@ describe('[ADRO] administrator roles', function () {
 
     it('[ADRO2] every permission is in owner; only owner holds the owner-only names', () => {
       assert.deepEqual(sorted(new Set(ROLE_PERMISSIONS.owner)), [...PERMISSIONS].sort());
-      assert.deepEqual(sorted(OWNER_ONLY_PERMISSIONS), ['bootstrap:issue', 'claimCodes:mint', 'delegation:write', 'roles:grant', 'setup:write']);
+      assert.deepEqual(sorted(OWNER_ONLY_PERMISSIONS), ['bootstrap:issue', 'claimCodes:mint', 'delegation:write', 'roles:grant', 'setup:write', 'users:erase']);
       for (const role of ROLES.filter((r) => r !== 'owner')) {
         for (const p of OWNER_ONLY_PERMISSIONS) assert.ok(!ROLE_PERMISSIONS[role].includes(p), `${role} holds ${p}`);
       }
@@ -302,6 +302,22 @@ describe('[ADRO] administrator roles', function () {
       assert.ok(!r.permissions.has('audit:read'));
       assert.deepEqual(r.denied, [{ permission: 'audit:read', reason: 'local-policy' }]);
       assert.equal(r.permissions.size, PERMISSIONS.length - 1);
+    });
+
+    it('[ADRO21] users:erase: an owner grant gives it on the cores its scope covers, a local owner grant on its core; requireLocalScope withholds it from replicated grants', () => {
+      assert.ok(permissionsOf(rowOf({ role: 'owner', scope: 'platform' }), NOW, { core: GVA }).has('users:erase'));
+      assert.ok(permissionsOf(rowOf({ role: 'owner', scope: 'core:core-gva' }), NOW, { core: GVA }).has('users:erase'), 'not a platform-only write');
+      assert.ok(!permissionsOf(rowOf({ role: 'owner', scope: 'core:core-gva' }), NOW, { core: FRA }).has('users:erase'), 'another core');
+      for (const role of ['support', 'operator', 'auditor', 'viewer', 'app-reviewer']) {
+        assert.ok(!permissionsOf(rowOf({ role, scope: 'platform' }), NOW, { core: GVA }).has('users:erase'), role);
+      }
+      const policy = policyOf({ requireLocalScope: ['users:erase'] });
+      const withheld = effectivePermissions(rowOf({ role: 'owner', scope: 'platform' }), NOW, { core: GVA, policy, userId: 'u1' });
+      assert.deepEqual(withheld.denied, [{ permission: 'users:erase', reason: 'local-policy' }]);
+      const local = permissionsOf(rowOf({ role: 'viewer', scope: 'platform' }), NOW, {
+        core: GVA, policy: policyOf({ requireLocalScope: ['users:erase'], localGrants: [{ userId: 'u1', role: 'owner' }] }), userId: 'u1'
+      });
+      assert.ok(local.has('users:erase'), 'the core\'s own owner grant');
     });
 
     it('[ADRO15] a permission given by one grant is not reported as denied by another', () => {

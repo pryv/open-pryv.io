@@ -318,7 +318,8 @@ function buildHostedSitesIngress (opts: {
     const target = new URL(site.upstream);
     // Assigning the path cannot change the host, whatever the request holds.
     target.pathname = base.pathname + subPath.replace(/^\/+/, '');
-    target.search = search;
+    // `forwardQuery: false`: the page's query (filters, sections) stays out of the upstream's logs.
+    target.search = site.forwardQuery === false ? '' : search;
     if (target.host !== base.host || target.protocol !== base.protocol) {
       plain(res, 400, 'Bad Request', {}, req.method === 'HEAD');
       return;

@@ -70,7 +70,25 @@ type PlatformStore = { deleteInvitationToken: (id: string) => Promise<void>; get
 
 /** Most invitation tokens one call creates. */
 export const MAX_INVITATIONS_PER_CALL = 100;
+/**
+ * Most invitation rows stored, consumed ones included: every registration
+ * reads them all. Past it a creation answers 409 `invitations-limit`.
+ */
+export const MAX_INVITATION_ROWS = 10_000;
 const MAX_DESCRIPTION_LENGTH = 500;
+
+/**
+ * Whether a text holds a control character (C0, DEL, C1) or a bidirectional
+ * control (U+202A-U+202E, U+2066-U+2069): a description is answered to other
+ * administrators, where such characters can change how a line reads.
+ */
+function hasControlCharacter (text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) return true;
+  }
+  return false;
+}
 const INVITATION_ID_RE = /^[0-9a-f]{64}$/;
 const LOG_LEVELS = Object.freeze(['error', 'warn', 'info', 'debug']);
 const MAX_ENDPOINT_LENGTH = 2048;
@@ -186,12 +204,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         return errors.invalidParametersFormat('`count` must be a whole number from 1 to ' + MAX_INVITATIONS_PER_CALL + '.', { count });
       }
       const description = params.description ?? '';
-      if (typeof description !== 'string' || description.length > MAX_DESCRIPTION_LENGTH) {
-        return errors.invalidParametersFormat('`description` must be a text of at most ' + MAX_DESCRIPTION_LENGTH + ' characters.');
+      if (typeof description !== 'string' || description.length > MAX_DESCRIPTION_LENGTH || hasControlCharacter(description)) {
+        return errors.invalidParametersFormat('`description` must be a text of at most ' + MAX_DESCRIPTION_LENGTH + ' characters, without control characters.');
       }
       // How many, never the tokens (nor the description: free text).
       setAuditDetails(context, { diff: { count } });
-      const created = await (await platform()).generateInvitationTokens(count, actorOf(context.adminSubject), description);
+      const store = await platform();
+      // Two creations at once may both pass: the count is read first.
+      const stored = (await store.getAllInvitationTokens()).length;
+      if (stored + count > MAX_INVITATION_ROWS) {
+        return new APIError('invitations-limit',
+          `At most ${MAX_INVITATION_ROWS} invitation tokens are stored, consumed ones included (${stored} now): ` +
+          'delete consumed or unused tokens first.',
+          { httpStatus: 409, data: { limit: MAX_INVITATION_ROWS, stored } });
+      }
+      const created = await store.generateInvitationTokens(count, actorOf(context.adminSubject), description);
       // Each token once, with the id the list and the deletion use.
       result.invitations = created.map((c) => ({
         token: c.id,

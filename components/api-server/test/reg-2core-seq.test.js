@@ -418,7 +418,10 @@ describe('[RG2C] Two-core integration tests', function () {
       CORE_IP: CORE_B_IP,
       CORE_HOSTING: CORE_B_HOSTING,
       CORE_DATA_NAME: CORE_B_DATA,
-      HOSTED_SITES_JSON: JSON.stringify({ [SITE_BOTH]: { static: SITE_DIR } })
+      HOSTED_SITES_JSON: JSON.stringify({ [SITE_BOTH]: { static: SITE_DIR } }),
+      // Core B keeps its platform trail: the refused reads a core that is not
+      // the home core records ([2C82]).
+      AUDIT_ACTIVE: '1'
     };
     coreB = await startCore(coreBEnv);
 
@@ -1797,6 +1800,19 @@ describe('[RG2C] Two-core integration tests', function () {
     const admin = (port, method, p, body) => httpRequest(port, method, '/system/admin/oauth' + p, body, { Authorization: ADMIN_KEY });
     let dev, clientId;
 
+    // A core's platform trail (admin key), read again until `enough` holds or 5 s pass.
+    async function trailOf (port, query, enough) {
+      const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
+      let events = [];
+      for (const deadline = Date.now() + 5000; ;) {
+        const res = await httpRequest(port, 'GET', '/system/admin/audit?' + q, null, { Authorization: ADMIN_KEY });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        events = res.body.auditEvents;
+        if (enough(events) || Date.now() > deadline) return events;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+    }
+
     // The level a core's consent offer shows for the client.
     async function levelOn (port) {
       const verifier = crypto.randomBytes(32).toString('base64url');
@@ -1896,7 +1912,7 @@ describe('[RG2C] Two-core integration tests', function () {
       assert.deepStrictEqual(notes.body.events.map((e) => e.content.act).sort(), ['approve', 'approveSubmission'], 'nothing from the decision on Core B');
     });
 
-    it('[2C82] administrator sessions on Core B: out of reach answers 404 before the home-core rule, in reach 421; the same session reads it on Core A', async () => {
+    it('[2C82] administrator sessions on Core B: out of reach answers 404 before the home-core rule, in reach 421, each refused read in Core B\'s platform trail without the draft; the same session reads it on Core A', async () => {
       const roles = require('business/src/admin/roles.ts');
       const sessions = require('business/src/admin/sessions.ts');
       const setup = require('business/src/admin/setupState.ts');
@@ -1912,7 +1928,10 @@ describe('[RG2C] Two-core integration tests', function () {
         const asPlatform = await tokenOf(ids.platform);
         const asRegion = await tokenOf(ids.region);
         const pending = await submitDraft({ ...REG, name: 'Two-core dev app 3' });
-        const call = (port, auth, method, p, body) => httpRequest(port, method, '/system/admin/oauth/clients/' + clientId + p, body, { Authorization: auth });
+        // node:http, not fetch: Node's fetch sends a request answered 421 a second
+        // time, which the trail below would count twice.
+        const call = (port, auth, method, p, body) =>
+          requestWithHost(port, method, '/system/admin/oauth/clients/' + clientId + p, '127.0.0.1:' + port, body, { authorization: auth });
         // A reviewer whose grants do not reach the client (no region listed: scope platform only): 404, the home core never said.
         for (const [method, p, body] of [['GET', '/submission', null], ['POST', '/submission/approve', { digest: pending.digest }]]) {
           const r = await call(CORE_B_PORT, asRegion, method, p, body);
@@ -1922,8 +1941,24 @@ describe('[RG2C] Two-core integration tests', function () {
         // In reach, on Core B: 421; on Core A, the same session reads it.
         const onB = await call(CORE_B_PORT, asPlatform, 'GET', '/submission');
         assert.deepStrictEqual([onB.status, onB.body.error?.id], [421, 'not-home-core'], JSON.stringify(onB.body));
+        // The refusal never names the home core: the portal finds it by asking the cores it reaches.
+        for (const named of [CORE_A_ID, String(CORE_A_PORT), CORE_A_HOSTING]) assert.ok(!JSON.stringify(onB.body).includes(named), named + ' in ' + JSON.stringify(onB.body));
         const approveOnB = await call(CORE_B_PORT, asPlatform, 'POST', '/submission/approve', { digest: pending.digest });
         assert.deepStrictEqual([approveOnB.status, approveOnB.body.error?.id], [421, 'not-home-core'], JSON.stringify(approveOnB.body));
+        // Core B's platform trail holds each refused read: who, the method, the
+        // client and its draft event, the refusal; never the draft's content.
+        const refusedReads = await trailOf(CORE_B_PORT, { methodId: 'system.oauthClients.getSubmission', fromTime: Math.floor(now / 1000) - 1 },
+          (events) => events.some((e) => e.content?.record?.subject?.userId === ids.platform));
+        const bySubject = (userId) => refusedReads.filter((e) => e.content.record.subject.userId === userId);
+        assert.strictEqual(bySubject(ids.platform).length, 1, JSON.stringify(refusedReads));
+        const record = bySubject(ids.platform)[0];
+        assert.strictEqual(record.type, 'audit-log/pryv-api-error');
+        assert.strictEqual(record.content.id, 'not-home-core');
+        assert.deepStrictEqual(record.content.record.target, { clientId, draftEventId: pending.eventId });
+        // The region grant does not reach Core B: refused by the /system gate, which records no refusal.
+        assert.strictEqual(bySubject(ids.region).length, 0, JSON.stringify(refusedReads));
+        const recorded = JSON.stringify(refusedReads);
+        for (const content of ['Two-core dev app 3', OAUTH_REDIRECT, pending.digest]) assert.ok(!recorded.includes(content), 'no draft content: ' + content);
         const onA = await call(CORE_A_PORT, asPlatform, 'GET', '/submission');
         assert.deepStrictEqual([onA.status, onA.body.submission?.digest], [200, pending.digest], JSON.stringify(onA.body));
         const rej = await call(CORE_A_PORT, asPlatform, 'POST', '/submission/reject', { digest: pending.digest, reason: 'not now' });
@@ -1933,6 +1968,118 @@ describe('[RG2C] Two-core integration tests', function () {
         if (setupBefore == null) await platformDB.deletePlatformKv(KEYS.setupState).catch(() => {});
         else await platformDB.setPlatformKv(KEYS.setupState, setupBefore);
       }
+    });
+
+    it('[2C83] separation of duties across cores: decided on the owner\'s core only', async () => {
+      const roles = require('business/src/admin/roles.ts');
+      const sessions = require('business/src/admin/sessions.ts');
+      const setup = require('business/src/admin/setupState.ts');
+      const { KEYS } = require('business/src/admin/store.ts');
+      const setupBefore = await platformDB.getPlatformKv(KEYS.setupState);
+      if ((await setup.readSetupState(platformDB))?.state === 'pending') await setup.recordLegacyReady(platformDB, { coreId: CORE_A_ID, now: Date.now() });
+      // A reviewer whose account is on Core B; its id read from an application it registers there.
+      const rname = 'trvd' + Date.now().toString(36);
+      const reg = await httpRequest(CORE_B_PORT, 'POST', '/users', {
+        appId: 'test-2core',
+        username: rname,
+        password: 'testpassw0rd',
+        email: rname + '@test.example.com',
+        insurancenumber: String(Math.floor(Math.random() * 900) + 100),
+        language: 'en',
+        hosting: CORE_B_HOSTING
+      });
+      assert.strictEqual(reg.status, 201, JSON.stringify(reg.body));
+      const rev = { username: rname, token: new URL(reg.body.apiEndpoint).username };
+      const own = await httpRequest(CORE_B_PORT, 'POST', '/' + rname + '/oauth-apps', REG, { Authorization: rev.token });
+      assert.strictEqual(own.status, 201, JSON.stringify(own.body));
+      const revApp = own.body.app.clientId;
+      const revId = (await oauthStorage.getClient(platformDB, revApp)).owner.userId;
+      const ownerId = (await oauthStorage.getClient(platformDB, clientId)).owner.userId;
+      let attached = false;
+      try {
+        const now = Date.now();
+        for (const id of [revId, ownerId]) await roles.grantRole(platformDB, id, { role: 'app-reviewer', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+        const tokenOf = async (userId, homeCore) => 'AdminSession ' + (await sessions.createAdminSession(platformDB, { userId, homeCore, mfaAt: now, now: now + 1, ttlMs: 10 * 60 * 1000 })).token;
+        const asRev = await tokenOf(revId, CORE_B_ID);
+        const asOwner = await tokenOf(ownerId, CORE_A_ID);
+        const call = (port, auth, method, p, body) => httpRequest(port, method, '/system/admin/oauth/clients/' + clientId + p, body, { Authorization: auth });
+        const digestOn = async (port, auth) => (await call(port, auth, 'GET', '')).body.digest;
+
+        // The owner, on either core: refused, whatever the core holds.
+        for (const port of [CORE_A_PORT, CORE_B_PORT]) {
+          const r = await call(port, asOwner, 'POST', '/unvalidate', { reason: 'mine' });
+          assert.deepStrictEqual([r.status, r.body.error?.id, r.body.error?.data?.reason], [403, 'review-conflict-of-interest', 'own-account'], JSON.stringify(r.body));
+          const p = await httpRequest(port, 'PUT', '/system/admin/oauth/publishers/' + ownerId, { status: 'validated', reason: 'mine' }, { Authorization: asOwner });
+          assert.deepStrictEqual([p.status, p.body.error?.id], [403, 'review-conflict-of-interest'], JSON.stringify(p.body));
+        }
+        const elsewhere = (r, label) => assert.deepStrictEqual([r.status, r.body.error?.id, r.body.error?.data?.check], [421, 'not-home-core', 'review-conflict'], label + ': ' + JSON.stringify(r.body));
+        // The reviewer of Core B, acting for no account: Core B (its own) does not decide, Core A (the owner's) does.
+        elsewhere(await call(CORE_B_PORT, asRev, 'POST', '/unvalidate', { reason: 'policy page gone' }), 'unvalidate on Core B');
+        const u = await call(CORE_A_PORT, asRev, 'POST', '/unvalidate', { reason: 'policy page gone' });
+        assert.strictEqual(u.status, 200, JSON.stringify(u.body));
+        const a = await call(CORE_A_PORT, asRev, 'POST', '/approve', { digest: await digestOn(CORE_A_PORT, asRev) });
+        assert.strictEqual(a.status, 200, JSON.stringify(a.body));
+
+        // The owner (Core A) attaches the reviewer (Core B) as its delegate; the reviewer takes a delegate token.
+        const ask = await httpRequest(CORE_A_PORT, 'POST', '/' + dev.username + '/delegations/attach-request', { delegateUsername: rname }, { Authorization: dev.token });
+        assert.strictEqual(ask.status, 201, JSON.stringify(ask.body));
+        attached = true;
+        const accepted = await httpRequest(CORE_B_PORT, 'POST', '/' + rname + '/delegations/controlled/' + dev.username + '/accept', {}, { Authorization: rev.token });
+        assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+        const pat = await httpRequest(CORE_B_PORT, 'POST', '/' + rname + '/delegations/controlled/' + dev.username + '/token', {}, { Authorization: rev.token });
+        assert.strictEqual(pat.status, 200, JSON.stringify(pat.body));
+        const refusedOnA = async (label) => {
+          const onA = await call(CORE_A_PORT, asRev, 'POST', '/unvalidate', { reason: 'x' });
+          assert.deepStrictEqual([onA.status, onA.body.error?.id, onA.body.error?.data?.reason], [403, 'review-conflict-of-interest', 'delegate-of-owner'], label + ': ' + JSON.stringify(onA.body));
+        };
+        await refusedOnA('attached');
+        const pub = await httpRequest(CORE_A_PORT, 'PUT', '/system/admin/oauth/publishers/' + ownerId, { status: 'validated', reason: 'x' }, { Authorization: asRev });
+        assert.deepStrictEqual([pub.status, pub.body.error?.data?.reason], [403, 'delegate-of-owner'], JSON.stringify(pub.body));
+        elsewhere(await call(CORE_B_PORT, asRev, 'POST', '/unvalidate', { reason: 'x' }), 'attached, on Core B');
+        const sus = await call(CORE_B_PORT, asRev, 'POST', '/suspend', { reason: 'leaked secret' });
+        assert.strictEqual(sus.status, 200, JSON.stringify(sus.body));
+        const res = await call(CORE_A_PORT, asRev, 'POST', '/resume', {});
+        assert.deepStrictEqual([res.status, res.body.error?.id], [403, 'review-conflict-of-interest'], JSON.stringify(res.body));
+
+        // The delegate drops its own (advisory) record of the relationship with the notify credential its
+        // account holds: the owner's record still decides, and the delegate token still works.
+        const accesses = await httpRequest(CORE_B_PORT, 'GET', '/' + rname + '/accesses', null, { Authorization: rev.token });
+        assert.strictEqual(accesses.status, 200, JSON.stringify(accesses.body));
+        const notify = (accesses.body.accesses || []).find((x) => x.clientData?.delegation?.kind === 'notify');
+        // (Today the delegate's account reads that credential; if it no longer can, the record cannot be dropped this way.)
+        if (notify?.token != null) {
+          const dropped = await httpRequest(CORE_B_PORT, 'POST', '/' + rname + '/delegations/controlled-side/detach-notify', {}, { Authorization: notify.token });
+          assert.strictEqual(dropped.status, 200, JSON.stringify(dropped.body));
+          const controlled = await httpRequest(CORE_B_PORT, 'GET', '/' + rname + '/delegations/controlled', null, { Authorization: rev.token });
+          assert.strictEqual((controlled.body.controlled || []).length, 0, JSON.stringify(controlled.body));
+        }
+        await refusedOnA('delegate record dropped');
+        elsewhere(await call(CORE_B_PORT, asRev, 'POST', '/unvalidate', { reason: 'x' }), 'delegate record dropped, on Core B');
+        const reads = await httpRequest(CORE_A_PORT, 'GET', '/' + dev.username + '/events?limit=1', null, { Authorization: pat.body.token });
+        assert.strictEqual(reads.status, 200, 'the delegate token still reads the owner\'s account: ' + JSON.stringify(reads.body));
+
+        // Detached by the owner: the former delegate reviews again on the owner's core.
+        const det = await httpRequest(CORE_A_PORT, 'DELETE', '/' + dev.username + '/delegations/delegates/' + rname, null, { Authorization: dev.token });
+        assert.strictEqual(det.status, 200, JSON.stringify(det.body));
+        attached = false;
+        const back = await call(CORE_A_PORT, asRev, 'POST', '/resume', {});
+        assert.strictEqual(back.status, 200, JSON.stringify(back.body));
+      } finally {
+        if (attached) await httpRequest(CORE_A_PORT, 'DELETE', '/' + dev.username + '/delegations/delegates/' + rname, null, { Authorization: dev.token }).catch(() => {});
+        for (const id of [revId, ownerId]) await platformDB.deletePlatformKv(KEYS.rolePrefix + id).catch(() => {});
+        try { await oauthStorage.deleteClient(platformDB, revApp); } catch (_) { /* best-effort */ }
+        if (setupBefore == null) await platformDB.deletePlatformKv(KEYS.setupState).catch(() => {});
+        else await platformDB.setPlatformKv(KEYS.setupState, setupBefore);
+      }
+    });
+
+    it('[2C84] the current validation of granted clients answers at the account\'s own host as at the core\'s root (the account app asks its API endpoint)', async () => {
+      const body = { username: dev.username, clientIds: [clientId] };
+      const headers = { authorization: dev.token };
+      const atRoot = await requestWithHost(CORE_A_PORT, 'POST', '/oauth2/clients/validation', '127.0.0.1', body, headers);
+      assert.deepStrictEqual([atRoot.status, atRoot.body], [200, { clients: {} }], JSON.stringify(atRoot.body));
+      const atUserHost = await requestWithHost(CORE_A_PORT, 'POST', '/oauth2/clients/validation', dev.username + '.' + DOMAIN, body, headers);
+      assert.deepStrictEqual([atUserHost.status, atUserHost.body], [200, { clients: {} }], JSON.stringify(atUserHost.body));
     });
   });
 

@@ -1168,6 +1168,8 @@ hostedSites: {}
 #    static: /srv/pryv/sites/account         # absolute folder holding index.html (404.html optional)
 #  docs:
 #    proxy: https://example.github.io/docs/  # fixed upstream; the request path and query are appended
+#    forwardQuery: true                       # optional, proxy only: false sends the path alone (the
+#                                             # page's query stays out of the upstream's logs)
 #    headers:                                 # optional, added to every response of this site
 #      content-security-policy: "default-src 'self'"   # sent as a second policy, cannot relax framing
 #    frameAncestors: ["'self'", "https://app.example.com"]  # optional CSP sources allowed to frame the

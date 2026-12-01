@@ -106,6 +106,197 @@ it on. Operator and integrator guide: `docs/managed-storage.md`.
 - A managed database of its own that is down holds every erasure of the core unfinished (error
   answered, completed by the sweep once it is back).
 
+### Security: a refused consent revoke could be carried out later by the retry loop
+
+- **Severity: medium (authorization bypass, integrity and availability; no data read).** A `consent/revoke-cmc`
+  written by an access that may not delete the relationship access it names was stored, answered `pending`, and
+  failed afterwards with `cmc-revoke-forbidden`. That failure was treated as retryable, and the retry loop
+  (`cmc.retryLoop.enabled`, on by default) replayed the trigger without the writer's access, so the permission check
+  was skipped and the revoke went through about a minute later. Any app or shared token able to write on a
+  `:_cmc:apps:*` stream could thereby end any consent relationship or group membership of the account by access id.
+- **Fixed:** the revoke is now refused at write, before anything is stored: `403 forbidden`,
+  `error.data = { id: 'cmc-revoke-forbidden', accessId }`, when its `content.accessId` names a relationship access
+  the writer may not delete (the `accesses.delete` rule: a personal token may delete any, an app token only the
+  shared accesses it created, an access itself unless `selfRevoke` is forbidden). `cmc-revoke-forbidden` is no longer
+  retried, and a replayed revoke is judged against the access that wrote it (named by its `createdBy`), refused when
+  that access no longer exists or has expired.
+- **Behaviour change for apps:** an app token revoking a relationship access the plugin created itself (the
+  back-channel on the accepting side, a membership seen from the member's side) now gets the 403 at write instead of
+  a `201` whose trigger later failed (or, on a core with the retry loop, later succeeded). Such a revoke needs a
+  personal token. Revokes by a personal token, and self-revokes, are unchanged.
+- **Operator action:** nothing to change; check for past use. Triggers already queued with this failure are refused
+  when replayed (unless their writer may delete the access). To find revokes carried out before this release: on each
+  account, the retry records (type `cmc-internal/retry-cmc`, stream `:_cmc:_internal:retries`, read with the storage
+  tools, not the API) whose `originalType` is `consent/revoke-cmc`, whose `lastFailureReason` was
+  `cmc-revoke-forbidden` and whose `status` is `succeeded` (as long as they are kept); or the `consent/revoke-cmc` triggers that ended
+  `completed` while their `createdBy` names an app or shared access that did not create the access they deleted
+  (the access's deletion record keeps its `createdBy`). A relationship or membership ended this way stays ended:
+  the parties re-establish it (a new invite or membership request).
+
+### Accesses: a `create-only` access may create `create-only` accesses
+
+- An app access holding `create-only` on a stream can now create a shared access with `create-only` (or `none`) on
+  that stream. Before, an app access could create no access at all on a stream it held at `create-only`. Asking
+  `read`, `contribute` or `manage` there is still refused (`403 forbidden`): a created access may hold no capability
+  its creator lacks on a stream (`create-only` writes without reading). Other parents are unaffected.
+- Group accounts: a member access asked through a grant that offers a stream at `create-only` can now be minted.
+  Without `permissions`, `consent/member-access-cmc` now asks each offered stream at `read` where the offer reads
+  it, at `create-only` where it offers only that, and skips the offer's `none` entries (before: every offered stream
+  at `read`, which a `create-only` or `none` entry made fail with `cmc-member-access-permissions-not-subset`).
+
+### OAuth review: an administrator no longer reviews its own account's applications
+
+- The review acts of `/system/admin/oauth` (`approve`, `unvalidate`, `resume`, `submission/approve`,
+  `submission/reject`) and the publisher decisions (`PUT /system/admin/oauth/publishers/:userId`) are refused to an
+  administrator session whose account owns the client or is the publisher, or is an active delegate of that
+  account: `403 review-conflict-of-interest`, `data: { clientId | publisherUserId, reason }`, `reason` one of
+  `own-account`, `delegate-of-owner`, `delegation-unverified` (a delegation record without the delegate's account
+  id that the deciding core cannot tell apart from the administrator, a list of delegation records too long to read
+  whole, or a developer's client naming no owner). Nothing is written; the refusal is recorded in the platform
+  trail like other refused acts, its target naming the reason (`conflict`). `suspend` stays open to such an administrator (it
+  only stops the client); lifting it (`resume`) is not. The admin key holds no account and is not concerned.
+- **Behaviour change, needs the portal:** for an administrator session these acts are now served by **the owner's
+  home core only** (the delegation records live in the owner's account), like `submission`. Any other core answers
+  `421 not-home-core` with `data.check: 'review-conflict'`: send the request to the owner's home core. Before, they
+  were served on every core. The administration portal must route them to that core before a core with this
+  change is deployed (the portal version that does it is named at release). A lookup that fails answers
+  `503 review-conflict-unavailable` (`data.check: 'review-conflict'`, nothing done: retry); it is never read as "no
+  relationship". The admin key and `suspend` stay valid on every core.
+
+### Administration: full account erasure from an administrator session (`users:erase`)
+
+- New route `POST /system/admin/users/erase { username, userId?, dryRun? }`: erases an account for good (GDPR Art. 17
+  handled by the operator) with the same erasure as `DELETE /users/:username` with the admin key (relationship
+  teardown, the erasure record resumed when it stops midway, the erasure ledger row with trigger `admin`). Until
+  now an administrator session reached only the registry-only `DELETE /system/users/:username?onlyReg=true`; a
+  full erasure needed the admin key, which `auth.adminAccessKeyScope: break-glass` takes away.
+- New administrator permission `users:erase`, held by the `owner` role only (a public name, added to the
+  catalogue). It is not a platform-only write: an owner grant scoped to a core, or a local owner grant, gives it on
+  that core, for accounts that hold no administrator role; `admin.localPolicy.requireLocalScope: [users:erase]`
+  keeps it from replicated grants. Sessions of owners now list it among their permissions.
+- The account of an administrator (an active role grant) is erased only by a subject holding `roles:grant` (a
+  platform owner) or the admin key; anyone else gets 400 `invalid-operation`, `data.id: administrator-account`.
+  The erasure revokes its roles, recorded as `result.rolesRevoked` (role and scope).
+- Always a recent second factor for a session (403 `forbidden`, `data.stepUp: true`), whatever the role. The
+  admin key in full scope reaches the route; under `break-glass` it does not (404); `admin.lockdown` with the
+  `users` capability not editable refuses it (403 `admin-lockdown-capability`), key included; `user-account.delete`
+  without `adminToken` refuses it (403, `data.setting: user-account.delete`).
+- Served by the account's home core only: another core answers 400 `invalid-operation` with `data.homeCoreUrl`.
+  Unknown account: 404 `unknown-resource`.
+- The deletion guards run strict and fail closed: an objection (400 `invalid-operation` with the guard's `data`,
+  e.g. `id: last-owner`, and `guard`), a guard that fails, and a guard that cannot decide (the account controls
+  an account on a core that does not answer: `data.unavailable: true`, `uncheckedRelationships`) refuse it,
+  whoever the subject. No override on this route; the admin key keeps its override on `DELETE /users/:username`,
+  unchanged.
+- `userId` (optional): the id a dry run answered; when the name resolves to another account by then, 400
+  `invalid-operation`, `data.id: account-changed`.
+- `dryRun: true` runs every check (an erasure already in progress included) and erases nothing. Answers:
+  `{ erasure: { userId, username, dryRun, roleGrants } }` (the canonical name, the active role grants), plus
+  `userDeletion: { username }` once erased.
+- Recorded in the platform trail (method id `system.users.erase`, in the `admin-acts` group), done or refused by
+  its method (second factor, setting, home core, unknown account, administrator account, guard, parameters), by
+  the account's id and the keyed hash of its name, never the name; once done, also in the acting administrator's
+  own trail. The gate's 404 and the lockdown's 403 come first and are not recorded, as on every administration
+  route.
+- Account deletion guards (all paths): a guard that fails and is checked fail-closed (the auto-deletion sweep, this
+  route) answers `the deletion check "<guard>" could not be done (see the server log)`, without the error text.
+- `DELETE /system/users/:username` without `onlyReg=true` names the new route in its refusal message (same id and
+  status). `DELETE /users/:username` is unchanged.
+
+### Administration follow-ups: trail reads recorded, erasure ledger key distributed, stored scope templates checked per core, breach-scope trail section, SMTP timeouts
+
+- **Reads of the platform trail are recorded** in that trail, as `system.audit.read`: the first read
+  (`GET /system/admin/audit`) of an administrator session (or of the admin key, the setup session) with a given
+  filter set (`methodId`, `subject`, `target`, `targetUsername`) in an hour on that core; paging and refreshing add
+  nothing. The record holds who read (as every administration record), the filters and the time range of that read,
+  never the results. A filter naming an account is recorded by the account id when it is an account of this core
+  (also as the record's `target`, so `?methodId=system.audit.read&target=<id>` lists who read about it), any other
+  `target` value by its keyed hash (`targetHash`), a `targetUsername` by its keyed hash (`usernameHash`,
+  `hashKeyId`), never in clear. `system.audit.get` itself stays unrecorded; a refused read is not recorded.
+- **Erasure ledger key** (`accountErasure.ledger.hmacKey`): the install wizard now generates it on the first core (a
+  single core or a new platform), whatever the secrets answer, and the join bundle carries it to the cores that join
+  later (bundle **version 5**: issue and consume it with this release or a later one; an earlier release refuses it
+  rather than derive another key). Existing platforms keep what they have: nothing is written at upgrade, and
+  `check-config`'s warning stays on a core where the key is missing. INSTALL documents what a key change does to the
+  ledger rows (kept and listed, no longer matched by id or name) and to the trail's name hashes.
+- **Error log, administration requests** (`/system/*`, `/reg/admin/*`): the summary of the request body no longer
+  carries `username`; these paths are treated as administration requests even when the gate refused the call (the
+  error message's quoted values and the error data's values were already left out for an authenticated
+  administrator). User-facing routes keep the field.
+- **Platform store, `oauth.clientRegistration.levels.<level>.scopeTemplate`**: a stored template that a core's OAuth
+  extension refuses is no longer loaded on that core, which keeps its files' template. Before, every client of the
+  level was then refused at `/oauth2/authorize` (`invalid_scope`), with no line at write or load time. The
+  platform configuration routes show such a row with `source: local` and `notApplied` (the grammar's refusal), the
+  core logs `[platform-config-not-applicable]` once. A core without an OAuth extension loads the row as before.
+- **Platform store rows**: the `updatedBy` of a row is answered in its documented shape only (`kind`, `coreId`,
+  optional `userId`); a row stored with another shape reads as `{ kind: 'cli', coreId: 'unknown' }`.
+- **Registration**: `platform-trail` (the id the core gives its administration trail) is refused as a new username,
+  as the other reserved names are. An existing account of that name keeps working and restores.
+- **In-process mail** (`services.email.method: in-process`): each wait of the SMTP transport (connection, greeting,
+  silence afterwards) now ends after 30 s unless `services.email.smtp` sets `connectionTimeout`, `greetingTimeout`
+  or `socketTimeout` itself. Before, a relay that stopped answering could hold the send for up to 10 minutes.
+- **`bin/breach-scope.js`**, section "Administration acts on the account": the report no longer gives the
+  administrators' account ids (who acted is shown by role and scope; `--with-admin-ids` adds the ids, and
+  `administratorIds: shown | withheld` says which); each record says whether it names the account as the one acted
+  on or as a delegate (`as: account | delegate`); records of the window that name an account by a name hash made
+  with an earlier key are counted (`otherKeyRecords`), as a search by name cannot match them.
+- **INSTALL**: a section on invitation tokens (when registration falls back to `invitationTokens`, why it must be the
+  same on every core, the per-core id of a seeded token); the lockdown section says that locking `users` or
+  `delegation` also refuses the calls other cores make for those writes, and that a `platformConfig.readonly` key
+  unknown to a release stops that release at boot (also in the `gitops` profile header).
+
+### OAuth review over HTTP: client list filters and total, metadata-document clients by their key
+
+- **`GET /system/admin/oauth/clients`** takes three more filters: `level` (`nonValidated`, `publisherValidated`,
+  `appValidated`: the level the client has now), `region` (a region key: the clients whose `regions` list it; `-`:
+  the clients listing none) and `owner` (an account id: the developer clients it owns). They combine with `queue`,
+  `pending`, `origin`, `status`, `limit` and `skip`; a malformed value answers `400`. The answer gains `total`: the
+  number of clients every filter keeps, before `skip` / `limit`. Filters and `total` apply after the region rule:
+  a reviewer scoped to a region neither sees nor counts a client out of its reach.
+- **Metadata-document clients**: their line in the list now also carries `metadataUrl` (the client's id on the
+  wire); `clientId` stays the row key `url~<40 hex>`, the id every `/system/admin/oauth/clients/:clientId` route
+  takes (read, suspend, resume). Their URL is not an address there (`404`).
+- **Developer terms accepted by a delegate**: the `oauth-publisher/agreement` event written in the publisher
+  account names the delegate `delegate:<relationship id>`, as the platform rows do, instead of
+  `delegate:<username>`. Events written before keep their content.
+
+### Administration routes: answers an administrator session can use, bounded invitations, the portal's query kept from Pages
+
+- **Another core's account or external id, asked by an administrator session**
+  (`POST /system/admin/ext-id/release`, `POST /system/admin/auto-deletion/clear`): the answer is now
+  `400 invalid-operation` with `data.homeCoreUrl` (the core to ask), as `GET /system/admin/roles/by-username/:username`
+  already answered. A browser following the former `307` to another origin drops the session's `Authorization`
+  header, and with `redirect: manual` the body cannot be read. The admin key still gets the `307` with
+  `Location` and `{ server }`.
+- **External id nobody holds**: the `404 unknown-resource` of `POST /system/admin/ext-id/release` and of
+  `POST /reg/ext-id/cores` carries `data.id: 'unknown-external-id'`, so a client no longer matches the message text.
+  The message is unchanged; for the lookup, an unknown namespace and an unclaimed id still answer the same 404.
+- **`POST /system/admin/certs/force-renew`** (changed while 2.0 is a release candidate): its refusals are Pryv
+  errors: `400 invalid-operation` (not the renewer core, Let's Encrypt not enabled, an ACME failure; the reason in
+  `message`) instead of `{ ok: false, error: '<text>' }`, and `400 invalid-parameters-format` for a `hostname` that
+  is not a string instead of `{ error: '<text>' }`. The success answer is unchanged. The platform trail keeps one
+  record per refusal, with its subject and host name.
+- **Invitation tokens** (`POST /system/admin/invitations`): at most 10 000 rows are stored, consumed ones included
+  (every registration reads them all); a creation past it answers `409 invitations-limit` with
+  `data: { limit, stored }`. A `description` holding a control character (C0, DEL, C1) or a bidirectional control
+  (U+202A to U+202E, U+2066 to U+2069) is refused with `400 invalid-parameters-format`. The admin-key route
+  `/reg/admin/invitations` is unchanged.
+- **Hosted sites**: a proxy site takes `forwardQuery` (default `true`). Set to `false`, the upstream gets the path
+  alone, so the page's query (a portal section, list filters, a searched name) stays out of the upstream's logs.
+  `bin/init.js` writes `forwardQuery: false` for the administration portal proxied from GitHub Pages; an existing
+  install adds the line to its `hostedSites.<portal site>` entry by hand. Request headers sent upstream are still
+  the allow-list (no `Referer`, no cookie, no `Authorization`).
+
+### Delegation: failure answers without their internal detail; a delegate publishing for a group account documented
+
+- The `delegation-delivery-failed` (503) and `delegation-creation-failed` (502) answers of the delegation methods
+  no longer carry `data.cause` (the internal error message); the detail is in the core's log. A 503 for a peer
+  that answered with an error status still carries `data.peerStatus`.
+- `docs/oauth2.md` § 3e "Acting for a publisher account as its delegate": the two delegation routes a delegate uses
+  to obtain its token on a publisher account, what the token is (owner-equivalent, shared by the delegate's
+  clients, never to be logged out by one of them), the `access-info` shape to check, the errors (404, 410, 503).
+  No API change.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

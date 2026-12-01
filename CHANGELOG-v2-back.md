@@ -76,6 +76,228 @@
   routes, `[MGD1-11]` `[MGN1-7]` `[MGW1-3]` `[MGK1]` retention, `[MGB1-10]` backup. The api-server test helpers turn
   the store on (`PRYV_TEST_MANAGED_STORAGE=0` opts out); `just clean-test-data` removes `var-pryv/managed-users`.
 
+### CMC revoke: one permission rule at write, at dispatch and on replay
+
+- `cmc/src/handleRevoke.ts` exports `relationshipAccessById` (the target a revoke names) and `writerCanDeleteAccess`
+  (`AccessLogic.canDeleteAccess`, failing closed), used by the handler and by the new events.create hook
+  `createCmcRevokeAccessGateHook` (`cmcAcceptAccessGate.ts`, wired after the accept gate). Without a live
+  `triggerAccess` (a retry replay) the handler builds an `AccessLogic` from the account's live access named by the
+  trigger's `createdBy`, its permissions loaded (`deps.accessLogicFor` overrides it in unit tests); no writer, an
+  expired writer or a load that fails means refused. Before, an absent `triggerAccess` skipped the check.
+  `cmc-revoke-forbidden` joins `NON_RETRYABLE_REASONS`. The gate judges a capability writer like any other (no
+  protocol flow has one write a revoke).
+
+### Access creation: capability check for stream levels
+
+- `AccessLogic.canManageAsChild` judges each stream entry of a candidate child with `levelCapabilityExcess` (the
+  capability table of `permissionSet.ts`) instead of the level rank plus a blanket refusal of `create-only` parents.
+  Same verdicts for `read`, `contribute` and `manage` parents; a `create-only` parent now accepts `create-only` and
+  `none` children. An unknown level is refused. `cmc/src/handleMemberAccess.ts` `defaultMemberPermissions` derives
+  the default member child from the offer the same way.
+
+### Security hardening: restore refuses item keys that are not column names (PostgreSQL)
+
+- On PostgreSQL the restore path built the column list of each INSERT from the keys of the backup's items
+  (`BaseStoragePG.insertMany`, behind `importAll` of streams, accesses, profile and webhooks, and
+  `storageLayer.events.importAll`), so a crafted backup could put its own SQL in the statement. A key is now checked
+  before it reaches the SQL text (`storages/engines/postgresql/src/columnNames.ts`, `checkedColumn`: the column it
+  maps to must be a plain lowercase snake_case identifier, as every column of the schema is). Anything else is
+  refused with an error that names the key (cut at 40 characters, code `invalid-column-name`), and since the whole
+  batch is built before the first write, nothing of a refused import is written. Valid backups import as before.
+  The same check guards the other inserts built from object keys: `insertOne` (base and webhooks), event creation
+  and event history rows (`localUserEventsPG`). The SQLite engine binds a fixed column list on these paths (the item
+  goes in a JSON column, events through a fixed mapping) and needed no change. Tests `[PGCG1-3]` (unit) and
+  `[RCG1-7]` (both engines: a crafted key on every restored collection, the truncated name, a normal round trip).
+
+### Event-types drift guard: pending fields
+
+- `just lint` (`lint-event-types`) failed on master since the published catalogue went back to the version without
+  the account-transfer fields, which master vendors ahead of their release. The guard now reads
+  `scripts/event-types-pending.json`: exact replacements (a value or a removal) applied to both vendored copies before
+  comparing. Today it lists the 7 transfer-only differences in `audit-log/account` and
+  `audit-log/account-auto-deletion`; any other drift in those types is still reported, a missing parent is an error,
+  and a release branch without the transfer is unaffected (removing an absent field changes nothing). When the full
+  catalogue is published, the guard reports drift again: delete the file then.
+
+### OAuth review separation of duties: where the check is made
+
+- `api-server/src/methods/helpers/reviewConflict.ts`: `reviewConflictOf(subject, ownerUserId)` answers `clear`,
+  `conflict` (with its reason), `elsewhere` (421) or `unavailable` (503). Only an administrator session is checked
+  (one without an account is never cleared). Same account id: conflict on every core. Owner of this core: its
+  delegation records as stored (`listAnchorsStored`, nothing opened nor written), an `active` one whose
+  `delegate.userId` is the administrator's; a record without `userId` is matched through the username resolved on
+  this core, and counts as `delegation-unverified` when neither that name nor the administrator resolves here; a
+  read returning the store's limit (1000 records) counts as `delegation-unverified`. Owner of another core:
+  `elsewhere`, whatever the administrator's own records say (the delegate's side of a relationship grants nothing
+  and is not read). A lookup that throws is logged and gives `unavailable`. Called by `systemAdminOauth.ts`
+  `clientAct` (every act but `suspend`; a developer's client without `owner.userId` is refused to a session) and
+  `system.publishers.set`, after the region check (a row out of reach still answers 404). The 421 of the
+  submission routes and of this check share one builder (`ownerNotHere`). The platform trail records a refusal as
+  other refused acts (who tried, the target, the error id); it keeps no error message, so the target carries
+  `conflict`: the reason, `elsewhere` (421) or `unavailable` (503). Tests `[RCON1-9]`
+  (unit), `[ASEP1-6]` (both engines: a stale or deleted delegate-side record still refused, HTTP fail-closed,
+  trail records of the 403, 421 and 503), and `[2C83]` on two cores (the reviewer of the other core gets 421 on its
+  own core; attached as a delegate across cores, 403 on the owner's core, also after dropping its own record of
+  the relationship, whose delegate token keeps working; detached, it reviews again).
+- Test harness: the child cores of the two-core suite (`test/helpers/core-process.js`) register the
+  `delegations.*` methods, as `server.ts` does.
+
+### Account erasure by an administrator session: one more entry point to the shared erasure
+
+- `api-server/src/methods/systemAdminErasure.ts` registers `system.users.erase` on the system API: `auditAs`, a
+  request check (parameters, `user-account.delete`, the session's second factor, the home core through
+  `platform.getUserCore`), then `Deletion.validateUserExists` and `validateUserFilepaths`, an account check
+  (`userId` match, an active role row needs `roles:grant` or the key, a dry run reads the erasure record younger
+  than `STALE_ERASURE_MS`, then `runDeletionGuards(..., { failClosed: true, strict: true })`: any objection
+  refuses), every step of `Deletion.erasureSteps()` (teardown included; each skipped on a dry run, otherwise
+  unchanged: same maintenance scope wrapper), the answer (adds `result.rolesRevoked` to the record),
+  `inActorTrail()`. No erasure code is duplicated; `deletion.ts` is unchanged.
+- The second factor is checked by the method, not by the gate's `STEP_UP_PERMISSIONS`, so that its refusal reaches
+  the platform trail with its subject and target (the gate's refusals carry no method id and are not recorded).
+  `stepUpMissing` fails closed: only the admin key skips it; a session without its row, or any other or missing
+  subject, is refused.
+- `business/src/auth/deletionTeardown.ts`: a deletion guard now gets `(account, { strict })`;
+  `runDeletionGuards` takes `strict` (default false) and passes it. The delegation guard, when strict, objects
+  (`unavailable: true`, `uncheckedRelationships`: relationship ids) for an active relationship whose controlled
+  account it could not check (another core unreachable, a non-OK or malformed answer, no control endpoint);
+  without `strict`, as before (`DELETE /users/:username`, the auto-deletion sweep). A fail-closed objection no
+  longer carries the error text (logged only).
+- Route table: new area list `routes/systemRoutes/accountErasure.ts` (one entry, not break-glass), served by
+  `routes/system-admin-erasure.ts`; audit ids in `audit/src/apiMethods/adminErasure.ts` (recorded, without a user).
+- `business/src/admin/permissions.ts`: `users:erase` in `PERMISSIONS` and `OWNER_ONLY_PERMISSIONS` (the `owner`
+  bundle is the whole catalogue), not in `PLATFORM_ONLY_WRITES` nor `STEP_UP_PERMISSIONS`.
+- Tests `[ADER1-21]` (both engines; `[ADER10]`, every DELETE / DROP of the route's erasure issued in the
+  maintenance scope, PostgreSQL only; `[ADER20]` the strict delegation guard against a controlled account's core
+  that does not answer, and the lenient check kept for the other paths), `[ADRO21]`.
+
+### Developer API: a delegate publishing for a group account, pinned end to end
+
+- Security hardening, delegation error answers: a delegation call whose peer or same-core step throws no longer
+  answers the thrown message in `data.cause` (it could quote an endpoint with its token, a password, or an
+  internal storage or session error): `getToken` (`503 delegation-delivery-failed`, the control call),
+  `requestAttach` (`503`, the invite delivery), `acceptAttach` (`503`, the controlled-side call),
+  `createAccount` (`502 delegation-creation-failed`, the call to the target core) and the target core's
+  provisioning (`502`, `handleSystemCreateAccount` and `provisionAccount`). The api-server logs the detail instead,
+  every URL's user-info removed (`methods/helpers/urlCredentials.ts` `withoutUrlCredentials`; the peer callers of
+  `methods/delegations.ts` through `logThrown`, the provisioning through the new optional `logFailure` dep). No
+  path known today puts a credential in such a message on the supported Node version (the cross-core transports
+  return their HTTP failures as values, `new URL` no longer quotes its input); the same-core paths forwarded raw
+  storage errors. Tests `[DPTC1-5]` (delegation, each failing on the previous code), `[DLOG1-2]` (api-server unit).
+- `api-server/test/oauth-apps-delegate.test.js` `[ODLG1-7]` (both engines), no behaviour change: the
+  `delegations.getToken` answer (`{ token, apiEndpoint }`, the endpoint's user-info being the same token, a second
+  call answering the same token, 404 for an unknown relationship); `access-info` of the delegate token (`type:
+  personal`, `delegation { isDelegatedAccess, controlledUsername, delegate { username, hostSlug } }`,
+  `clientData.delegation.relId`) and `delegations/delegates` read with it; the terms accepted by the delegate (event
+  `by` and publisher row `delegate:<relId>`, trail stamp); create, app stream, draft and submit by
+  the delegate (`owner.userId` the group account, `registeredBy`, `pending.by` and `statusLog` `delegate:<relId>`,
+  trail stamps on `oauthApps.create` / `oauthApps.submit`); an app token the delegate grants answered 403; a member
+  accepted and its membership ended (`consent/revoke-cmc`) with the delegate token; after the detach the token is
+  refused and `getToken` answers 404 on the same core (the mirror is dropped; 410 when the mirror outlived the detach).
+- `docs/oauth2.md` § 3e: "Acting for a publisher account as its delegate" (the two delegation routes, what the token
+  is, never logged out by one client, the `access-info` shape to check, the errors).
+
+### Test coverage: administrator OAuth review across cores, focused runs, component runner
+
+- `[2C82]` (two-core suite) asserts the platform trail of the core that is not the owner's home core: each refused
+  submission read (421 `not-home-core`) is one `audit-log/pryv-api-error` record of
+  `system.oauthClients.getSubmission` with the administrator and `target { clientId, draftEventId }`, never the
+  draft's content; a session whose grant does not reach that core is refused by the `/system` gate and leaves no
+  record; the 421 body never names the home core (id, URL, hosting). The calls go through `node:http`: Node's
+  `fetch` sends a request answered 421 a second time (two records). The test child core
+  (`test/helpers/core-process.js`) takes `AUDIT_ACTIVE=1` to keep its audit (off by default, syslog off) and
+  registers the trail read method; core B of the suite runs with it.
+- `[2C84]`: `POST /oauth2/clients/validation` answers at the account's own host (`<username>.<domain>`) as at the
+  core's root, the address the account app reads it from.
+- `[OAPP]` registers the administration methods in its `before`, so `[OAPP1]` / `[OAPP2]` (the public portal
+  settings) pass in a focused `--grep OAPP` run.
+- `scripts/components-run`: a `COMPONENT` the run does not have fails with exit 1 instead of running nothing and
+  exiting 0; a base storage engine left out by `STORAGE_ENGINE` names the recipe to use (`just test storages:sqlite`
+  says `just test-sqlite storages:sqlite`).
+
+### Trail reads recorded, erasure ledger key in the bundle, platform-config checks, reserved trail id, breach-scope trail section, SMTP timeouts
+
+- `api-server/src/methods/systemAdminAudit.ts`: before reading, `recordTrailRead` reserves the window in the
+  platform's expiring state (`setAccessStateIfAbsent('admin-trail-read/<coreId>/<digest>', ..., now + 1 h)`, digest
+  = HMAC under the ledger key of the reader (`session:<hashed token>`, `setup:...`, `key`, `peer`) and the four
+  filters, SHA-256 without a key), then writes the record through `recordAdminAct` on a copy of the call's context
+  (`auditAs('subject')` with the method's own id for the grant, `originalQuery` replaced by the scrubbed filters):
+  the call itself stays unrecorded. `audit/src/apiMethods/adminAudit.ts`: `system.audit.read` in `all` and
+  `withoutUser`. Best-effort (a failure is logged, the read answers). Test `[SYAU20]`; `[AUG8]` lists the id as
+  `other` on purpose (the account app's method-class fixture may want the same line).
+- Bundle v5 (`business/src/bootstrap/Bundle.ts`, `BUNDLE_VERSION` 5): optional
+  `platformSecrets.accountErasure.ledger.hmacKey`, validated when present. `resolveContext` reads it when it is a
+  valid key (`explicitKeyBytes`, trimmed), `cliOps.newCore` (`secrets.ledgerHmacKey`) puts it in the bundle,
+  `applyBundle` writes `accountErasure.ledger.hmacKey` into the joiner's bootstrap config (an operator override of
+  it is reported like the other bundle keys). `bin/init.js`: `config.accountErasure.ledger.hmacKey = genSecret(32)`
+  on single and new-platform runs (a join run writes nothing), its own section "Erasure ledger key", named in the
+  generated-secrets summary; the appendix comment says it is written above. Tests `[BV51]`, `[BV52]`, `[BRCX8]`,
+  `[BV41]` (cliOps), `[BV53]` (applyBundle), `[INWZE]`; `[INWZC]` and the init snapshots follow.
+- `errors/src/errorHandling.ts`: `summarizeBody` leaves `username` out when `adminRequest`;
+  `api-server/src/middleware/errors.ts` sets `adminRequest` also from the path (`isAdministrationPath`:
+  `/system/`, `/reg/admin/`, `/admin/`, on `originalUrl` or `url`). Tests `[UNKR5]`, `[AELP1]`.
+- `business/src/platformConfig/schema.ts`: the three `oauth.clientRegistration.levels.<level>.scopeTemplate` keys
+  get a `localCheck` that asks the checker `oauth2/src/clientValidation.ts` installs when it loads
+  (`setScopeTemplateChecker(scopeTemplateProblem)`; new export: the level's template parsed by the installed
+  grammar, as `checkClientRegistrationAtBoot` does). No checker (a process that never loads oauth2: the
+  command-line tools) or no extension installed: the check answers null. The boot step loads the
+  store before the OAuth routes install the extension: `platformConfig/boot.ts` `reloadLoadedScope(config,
+  logger)` (new; a no-op in a process that never loaded the scope, errors logged) is called by
+  `api-server/src/routes/oauth2.ts` right after `registerRoutes` when an extension is installed. Test `[SYPC19]`.
+- `business/src/platformConfig/index.ts` `parseRow`: `updatedBy` goes through `parseUpdatedBy` (a known `kind`, a
+  non-empty `coreId` and optional `userId` of at most 200 characters, other fields dropped), else
+  `{ kind: 'cli', coreId: 'unknown' }`. Test `[PLATCFG14]` (rqlite and PostgreSQL platform engines).
+- `platform/src/Platform.ts`: `INTERNAL_ACCOUNT_IDS` (`platform-trail`) joins `isUsernameInReservedList` (new
+  names: registration, rename, delegation accounts); not `isUsernameRoutingReserved` (the restore and boot paths).
+  Test `[PLRR3]`.
+- `api-server/src/methods/systemAdminAudit.ts`: `TrailQuery.namedUnderOtherKey` (a key id; tools only, not a
+  route parameter) matches records whose target holds `usernameHash` or `delegateUsernameHash` with another
+  `hashKeyId`. `bin/breach-scope.js` reads them in a third pass and reports their count; records carry `as`
+  (`delegate` when every target field naming the account is a `delegate*` field); `subject.userId` is null unless
+  `--with-admin-ids`. `audit/src/breachScopeReport.ts`: `PlatformTrailSection` gains `administratorIds`,
+  `otherKeyRecords` and `as`; the Markdown table gains an "account named as" column. Test `[BRSC9]`.
+- `mail/src/emailTemplatesDelivery.ts`: the transport config handed to `email-templates` gets `connectionTimeout`,
+  `greetingTimeout` and `socketTimeout` of `_internal.smtpTimeoutMs` (30 s) where `services.email.smtp` sets no
+  number (a transport object is passed as is; the configuration object is not changed). Test `[MADP13]` (a TCP
+  server that never greets).
+
+### OAuth review list: filters counted after the region rule
+
+- `methods/systemAdminOauth.ts` `system.oauthClients.list`: reads every client row in one query
+  (`oauth2/src/storage.ts` `listClients`: `listPlatformKvEntries('oauth-client/')`, parsed, sorted by id as
+  `listClientIds`; an unparsable value is skipped) instead of one read per id, and each owner's publisher row once
+  per call (a memo in front of `getPublisher`). It applies the region rule (`coversRegions` over the caller's grants
+  holding `oauthClients:read`) first, then the filters (`origin`, `status`, `pending`, `owner`, `region`, then
+  `queue` / `level`, which need the row's review), counts the kept rows in `total` and answers the page `skip` /
+  `limit` of them. The review of a row is resolved only when a filter needs it or the row is answered. The `region`
+  and `owner` grammars are the row grammars of `oauth2/src/clientValidation.ts` (`REGION_KEY_RE`, now exported;
+  `publisherIdProblem`). Tests `[ADMO4]` (filters, paging, regional reviewers at one and two regions get the same
+  answers as for rows that do not exist), `[ADMO5]` (a metadata-document client listed, read, suspended and resumed
+  by its `url~` key; its URL and malformed keys `404`).
+- `methods/oauthApps.ts`: `recordAgreement` takes the actor tag of `oauth2/src/developer/apps.ts` (`actorTag`) for
+  a delegate. Test `[OAPT3]` (also: after a detach, the account's deleted control access and delegate token keep
+  the relationship id and the delegate's name, so the account still maps the id to its delegate); `[OAPP6]` asserts
+  `by: 'owner'`.
+
+### Administration routes follow-ups
+
+- `api-server/src/methods/system.ts`: `system.extIdRelease` and `system.autoDeletion.reset` answer a remote outcome
+  through `remoteAnswer()`: an `AdminSession` subject gets `invalid-operation` with `data.homeCoreUrl`, any other
+  subject keeps `result.redirect` (the route's 307). The external-id 404 sets `data.id` (`unknown-external-id`) on
+  the factory's `unknownResource` error, also in `auth.extIdCores` (`methods/externalIds.ts`). Tests `[ADCLM2]`,
+  `[XIDAR4]`, `[XIDAR7]`, `[XIDLU1]`.
+- `api-server/src/routes/system.ts`: force-renew refusals go through `next(errors.invalidOperation(...))` /
+  `next(errors.invalidParametersFormat(...))`: the error middleware records the refusal (one record, the target set
+  by `setAdminAct` kept). The mail-template comment now says what the PUT parses (JSON `{ pug }` only). Test
+  `[SYAU20]`.
+- `api-server/src/methods/systemAdminOps.ts`: `MAX_INVITATION_ROWS` (10 000) read before a creation (two creations at
+  once may both pass); `hasControlCharacter()` on the description. Tests `[SYOP3]`, `[SYOP20]`, and `[SYOP21]` (a
+  400 of the operations methods is recorded in the platform trail, without the refused value).
+- `business/src/hostedSites.ts`: `forwardQuery` (boolean, proxy sites only, kept on the parsed site only when set);
+  `hostedSitesIngress.ts` drops the search when it is `false`. Classified `public`, scope `platform`
+  (`effectiveConfig/classification.ts`) and YAML-only per core (`platformConfig/schema.ts`), like `hsts`.
+  `bin/init.js` writes it for the Pages portal entry (init snapshots updated). Tests `[HSCQ1]`, `[HSFQ1]`, `[INWPG]`,
+  `[INWPI]`. `Referer` was already outside `FORWARDED_REQUEST_HEADERS`; `[HSFQ1]` asserts it.
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
@@ -101,6 +323,19 @@
   delegation on the core, transfers are not offered.
 - The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
   `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+
+### CMC reserved streams named by an event: recreated when found missing
+
+- The reserved-parent recovery (`cmc/src/reservedParents.ts`) also holds where an event names a reserved stream
+  itself (e.g. `:_cmc:inbox`): `events.create` / `events.update` (`normalizeStreamIdAndStreamIds`) and `events.get`
+  and notification scopes (`eventsGetUtils.streamQueryCheckPermissionsAndReplaceStars`) recreate the tree once per
+  request (`reservedStreamRecovery`, local store only) and look the stream up again before answering
+  `unknown-referenced-resource` (`data.streamIds` / `data.streams`); nothing more is read while every stream is
+  found. These request-time recreations (and the `streams.create` one) never run for an account that is gone or
+  being erased: `cmcMall.ts` `cmcReservedRecoveryDeps` passes `accountActive` (users index entry present, no
+  erasure record), read only on a miss. Tests `[CMRP8-10]`, `[CNRE1-4]` (both engines), `[EGS3]`.
+- `test/maintenance-scope.test.js` `[MNSC4]`: the failure message names the statements issued outside the
+  maintenance scope (tells an erasure statement from other traffic of the process).
 
 ## 2.0.0-rc.94 - 2026-12-01
 

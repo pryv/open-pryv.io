@@ -281,7 +281,8 @@ type MailResponse = { ok: boolean; status: number; body: unknown };
 /**
  * Ceiling on one HTTP send (Mandrill, mail microservice), answer body
  * included: past it the send is a logged failure, never a hang. The
- * in-process path relies on the SMTP transport's own timeouts.
+ * in-process path bounds each SMTP wait the same (mail
+ * emailTemplatesDelivery.ts, unless `services.email.smtp` sets its own).
  */
 const MAIL_HTTP_TIMEOUT_MS = 30 * 1000;
 

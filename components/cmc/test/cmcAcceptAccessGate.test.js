@@ -12,13 +12,13 @@ const require = createRequire(import.meta.url);
  *
  * [CMCAG] covers the events.create middleware that rejects
  * consent/accept-cmc and consent/scope-update-cmc writes when
- * context.access is not personal. (Revoke is access-permission-
- * gated inside handleRevoke via AccessLogic.canDeleteAccess —
- * NOT personal-token-gated at events.create.)
+ * context.access is not personal. (Revoke is not personal-token-gated:
+ * [RVGT] covers its own gate, AccessLogic.canDeleteAccess on the target
+ * at events.create, the rule handleRevoke applies again at dispatch.)
  */
 
 const assert = require('node:assert/strict');
-const { createCmcAcceptAccessGateHook, GATED_EVENT_TYPES } = require('../src/cmcAcceptAccessGate.ts');
+const { createCmcAcceptAccessGateHook, createCmcRevokeAccessGateHook, GATED_EVENT_TYPES } = require('../src/cmcAcceptAccessGate.ts');
 
 function fakeErrors () {
   const captured = [];
@@ -199,5 +199,107 @@ describe('[CMCAG] cmc/cmcAcceptAccessGate', () => {
     const mw = createCmcAcceptAccessGateHook({ errors: errors.factory });
     const err = await runMiddleware(mw, { access: APP }, {}, {});
     assert.equal(err, undefined);
+  });
+});
+
+describe('[RVGT] cmc/cmcRevokeAccessGate', () => {
+  // The relationship accesses on the account. The back-channel is minted by
+  // the plugin (`createdBy: 'system'`); the other one by the app `app-1`.
+  const BACK_CHANNEL = {
+    id: 'acc-back-channel',
+    type: 'shared',
+    createdBy: 'system',
+    clientData: { cmc: { role: 'counterparty', counterparty: { username: 'group', host: 'core.example.org' } } },
+  };
+  const APP_MADE = {
+    id: 'acc-app-made',
+    type: 'shared',
+    createdBy: 'app-1 caller',
+    clientData: { cmc: { role: 'counterparty', counterparty: { username: 'peer', host: 'core.example.org' } } },
+  };
+  const NOT_RELATIONSHIP = { id: 'acc-plain', type: 'shared', createdBy: 'system', clientData: {} };
+
+  // canDeleteAccess as AccessLogic decides it for these access classes.
+  const judge = (access) => ({
+    ...access,
+    canDeleteAccess: async (target) => {
+      if (access.type === 'personal') return true;
+      if (target.id === access.id) return true;
+      if (access.type === 'shared') return false;
+      return target.type === 'shared' && typeof target.createdBy === 'string' && target.createdBy.split(' ')[0] === access.id;
+    },
+  });
+  const APP_1 = judge({ id: 'app-1', type: 'app', isPersonal: () => false });
+  const APP_2 = judge({ id: 'app-2', type: 'app', isPersonal: () => false });
+  const PERSONAL_1 = judge({ id: 'personal-1', type: 'personal', isPersonal: () => true });
+
+  function gate () {
+    const errors = { captured: [] };
+    errors.factory = {
+      forbidden (message, data) {
+        const e = new Error(message);
+        e.id = 'forbidden';
+        e.data = data;
+        errors.captured.push({ message, data });
+        return e;
+      },
+    };
+    const reads = [];
+    const mall = {
+      accesses: {
+        async get (userId) { reads.push(userId); return [BACK_CHANNEL, APP_MADE, NOT_RELATIONSHIP]; },
+      },
+    };
+    return { mw: createCmcRevokeAccessGateHook({ errors: errors.factory, mall }), errors, reads };
+  }
+  const revoke = (accessId, streamIds = [':_cmc:apps:my-app']) =>
+    ({ streamIds, type: 'consent/revoke-cmc', content: { accessId } });
+
+  it('[RVGT1] an app token naming a back-channel the plugin minted is refused with 403 cmc-revoke-forbidden', async () => {
+    const { mw, errors } = gate();
+    const err = await runMiddleware(mw, { newEvent: revoke('acc-back-channel'), access: APP_1, user: { id: 'u1' } }, {}, {});
+    assert.ok(err instanceof Error);
+    assert.equal(err.id, 'forbidden');
+    assert.equal(err.data.id, 'cmc-revoke-forbidden');
+    assert.equal(err.data.accessId, 'acc-back-channel');
+    assert.equal(errors.captured.length, 1);
+    // Another app may not delete the relationship access app-1 created either.
+    const err2 = await runMiddleware(mw, { newEvent: revoke('acc-app-made'), access: APP_2, user: { id: 'u1' } }, {}, {});
+    assert.equal(err2?.data?.id, 'cmc-revoke-forbidden');
+  });
+
+  it('[RVGT2] a personal token, and an app revoking the access it created, pass', async () => {
+    const { mw, errors } = gate();
+    assert.equal(await runMiddleware(mw, { newEvent: revoke('acc-back-channel'), access: PERSONAL_1, user: { id: 'u1' } }, {}, {}), undefined);
+    assert.equal(await runMiddleware(mw, { newEvent: revoke('acc-app-made'), access: APP_1, user: { id: 'u1' } }, {}, {}), undefined);
+    // An id naming no relationship access is left to the handler (not-found there).
+    assert.equal(await runMiddleware(mw, { newEvent: revoke('acc-unknown'), access: APP_1, user: { id: 'u1' } }, {}, {}), undefined);
+    assert.equal(await runMiddleware(mw, { newEvent: revoke('acc-plain'), access: APP_1, user: { id: 'u1' } }, {}, {}), undefined);
+    assert.equal(errors.captured.length, 0);
+  });
+
+  it('[RVGT3] peer-delivered revokes (inbox or relationship writer) and other types are not gated', async () => {
+    const { mw, errors, reads } = gate();
+    const COUNTERPARTY_W = judge({ id: 'cp', type: 'shared', isPersonal: () => false, clientData: { cmc: { role: 'counterparty' } } });
+    const MEMBER_W = judge({ id: 'mb', type: 'shared', isPersonal: () => false, clientData: { cmc: { role: 'member' } } });
+    const cases = [
+      { newEvent: revoke('acc-back-channel', [':_cmc:inbox']), access: APP_1 },
+      { newEvent: revoke('acc-back-channel'), access: COUNTERPARTY_W },
+      { newEvent: revoke('acc-back-channel'), access: MEMBER_W },
+      { newEvent: { streamIds: ['x'], type: 'consent/accept-cmc', content: { accessId: 'acc-back-channel' } }, access: APP_1 },
+      { newEvent: { streamIds: ['x'], type: 'note/txt', content: 'acc-back-channel' }, access: APP_1 },
+    ];
+    for (const c of cases) {
+      assert.equal(await runMiddleware(mw, { ...c, user: { id: 'u1' } }, {}, {}), undefined, JSON.stringify(c.newEvent));
+    }
+    assert.equal(errors.captured.length, 0);
+    assert.deepEqual(reads, [], 'no access lookup for an ungated write');
+  });
+
+  it('[RVGT5] a capability access writes no revoke in any protocol flow: it is judged like any writer and refused at write', async () => {
+    const { mw } = gate();
+    const CAPABILITY_W = judge({ id: 'cap', type: 'shared', isPersonal: () => false, clientData: { cmc: { kind: 'capability' } } });
+    const err = await runMiddleware(mw, { newEvent: revoke('acc-back-channel'), access: CAPABILITY_W, user: { id: 'u1' } }, {}, {});
+    assert.equal(err?.data?.id, 'cmc-revoke-forbidden');
   });
 });

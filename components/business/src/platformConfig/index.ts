@@ -161,6 +161,27 @@ function checkUpdatedBy (by: UpdatedBy): UpdatedBy {
 
 // ---------------------------------------------------------------- rows
 
+/** What a row's `updatedBy` reads as when it is not of the shape written here. */
+const UNKNOWN_WRITER: Readonly<UpdatedBy> = Object.freeze({ kind: 'cli', coreId: 'unknown' });
+const WRITER_FIELD_MAX = 200;
+
+/**
+ * The `updatedBy` of a stored row, shape-checked: it is answered to the
+ * administrators and a row may have been written by another process (or a
+ * release) straight into the store. Anything else than
+ * `{ kind, coreId, userId? }` with short texts reads as `UNKNOWN_WRITER`.
+ */
+function parseUpdatedBy (raw: unknown): UpdatedBy {
+  if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return { ...UNKNOWN_WRITER };
+  const by = raw as Record<string, unknown>;
+  const text = (v: unknown): v is string => typeof v === 'string' && v !== '' && v.length <= WRITER_FIELD_MAX;
+  if (typeof by.kind !== 'string' || !UPDATED_BY_KINDS.has(by.kind) || !text(by.coreId)) return { ...UNKNOWN_WRITER };
+  if (by.userId != null && !text(by.userId)) return { ...UNKNOWN_WRITER };
+  const out: UpdatedBy = { kind: by.kind as UpdatedBy['kind'], coreId: by.coreId };
+  if (by.userId != null) out.userId = by.userId as string;
+  return out;
+}
+
 /** A row as stored, or null when it is malformed. */
 function parseRow (key: string, raw: string | null): Entry | null {
   if (raw == null) return null;
@@ -176,7 +197,7 @@ function parseRow (key: string, raw: string | null): Entry | null {
     key,
     value: row.value,
     updatedAt: typeof row.updatedAt === 'number' ? row.updatedAt : 0,
-    updatedBy: (row.updatedBy != null && typeof row.updatedBy === 'object' ? row.updatedBy : { kind: 'cli', coreId: 'unknown' }) as UpdatedBy
+    updatedBy: parseUpdatedBy(row.updatedBy)
   };
 }
 

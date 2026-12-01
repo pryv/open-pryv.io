@@ -11,6 +11,7 @@ import * as platformConfig from './apiMethods/platformConfig.ts';
 import * as adminOauth from './apiMethods/adminOauth.ts';
 import * as adminOps from './apiMethods/adminOps.ts';
 import * as oauthApps from './apiMethods/oauthApps.ts';
+import * as adminErasure from './apiMethods/adminErasure.ts';
 import * as managedStorage from './apiMethods/managedStorage.ts';
 
 /**
@@ -18,7 +19,7 @@ import * as managedStorage from './apiMethods/managedStorage.ts';
  * into the three lists below: new ids of those areas go there, not here.
  */
 const AREAS: ReadonlyArray<{ all: readonly string[]; notAudited: readonly string[]; withoutUser: readonly string[] }> =
-  [adminRoles, adminAudit, platformConfig, adminOauth, adminOps, oauthApps, managedStorage];
+  [adminRoles, adminAudit, platformConfig, adminOauth, adminOps, oauthApps, adminErasure, managedStorage];
 
 const ALL_METHODS = [
   'getAccessInfo',

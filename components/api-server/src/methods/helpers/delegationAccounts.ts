@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import { recordAccountCreated } from './accountCreationAudit.ts';
+import { withoutUrlCredentials } from './urlCredentials.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -98,6 +99,7 @@ export async function buildSystemCreateAccountDeps (): Promise<{
   self: { host: string; hostSlug: string };
   provisionAccount: (params: ProvisionParams) => Promise<{ userId: string }>;
   rollbackAccount: (username: string, userId: string) => Promise<void>;
+  logFailure: (err: unknown) => void;
 }> {
   const config = await ready();
   const mall = await buildMallForCmc();
@@ -155,10 +157,15 @@ export async function buildSystemCreateAccountDeps (): Promise<{
         throw delegationError(DelegationErrorIds.USERNAME_TAKEN,
           'The requested username is already taken', 409, { username });
       }
+      logFailure(err);
       throw delegationError(DelegationErrorIds.CREATION_FAILED,
-        'Could not create the delegated account', 502,
-        { cause: err instanceof Error ? err.message : String(err) });
+        'Could not create the delegated account', 502);
     }
+  }
+
+  /** A failure's detail, logged without URL credentials, never answered. */
+  function logFailure (err: unknown): void {
+    logger.warn('delegated-account creation failed', { error: withoutUrlCredentials(err instanceof Error ? err.message : String(err)) });
   }
 
   async function rollbackAccount (username: string, userId: string): Promise<void> {
@@ -176,7 +183,7 @@ export async function buildSystemCreateAccountDeps (): Promise<{
     }
   }
 
-  return { mall, now: nowSeconds, self, provisionAccount, rollbackAccount };
+  return { mall, now: nowSeconds, self, provisionAccount, rollbackAccount, logFailure };
 }
 
 function nowSeconds (): number { return Math.floor(Date.now() / 1000); }

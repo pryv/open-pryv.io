@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import type { MethodNext } from './_types.ts';
 import type { DeletionNoticeRow } from 'storages/interfaces/baseStorage/DeletionNoticesLocalDB.ts';
 import type { MethodContext as BaseMethodContext } from 'business/src/MethodContext.ts';
+import { withoutUrlCredentials } from './helpers/urlCredentials.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -249,8 +250,26 @@ export default async function produceDelegationsApiMethods (api: { register (...
 
   // ---- cross-core delivery ------------------------------------------------
 
+  /**
+   * A peer or same-core call whose throw the plugin answers without its
+   * detail (the call may carry an endpoint with its token, a password): the
+   * detail is logged here, every URL's user-info removed, then rethrown.
+   */
+  function logThrown<A extends unknown[], R> (what: string, call: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
+    return async function loggedCall (...args: A): Promise<R> {
+      try {
+        return await call(...args);
+      } catch (err) {
+        if (!isDelegationErr(err)) {
+          logger.warn('delegation ' + what + ' failed', { error: withoutUrlCredentials(String((err as Error)?.message ?? err)) });
+        }
+        throw err;
+      }
+    };
+  }
+
   function makeDeliverInvite () {
-    return async function deliverInvite (target: { isSelf: boolean; coreBaseUrl?: string }, payload: Record<string, unknown>) {
+    return logThrown('invite delivery', async function deliverInvite (target: { isSelf: boolean; coreBaseUrl?: string }, payload: Record<string, unknown>) {
       if (target.isSelf) {
         try {
           const res = await delegation.handleSystemInvite(
@@ -264,7 +283,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
       }
       // cross-core: system endpoint gated by the core-to-core credential.
       return await postToCore(target.coreBaseUrl, '/system/delegation/invite', payload);
-    };
+    });
   }
 
   /**
@@ -343,7 +362,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
    * deps; cross-core posts to the core-to-core system endpoint.
    */
   function makeCallCreateAccount () {
-    return async function callCreateAccount (target: { isSelf: boolean; coreBaseUrl?: string }, payload: Record<string, unknown>) {
+    return logThrown('account creation call', async function callCreateAccount (target: { isSelf: boolean; coreBaseUrl?: string }, payload: Record<string, unknown>) {
       if (target.isSelf) {
         try {
           const sysDeps = await buildSystemCreateAccountDeps();
@@ -355,7 +374,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
         }
       }
       return await postToCore(target.coreBaseUrl, '/system/delegation/create-account', payload);
-    };
+    });
   }
 
   /**
@@ -364,7 +383,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
    * the controlled account's core via the capability bearer endpoint.
    */
   function makeCallControlledSide (controlledUsername: string) {
-    return async function callControlledSide (endpoint: string, action: 'accept-response' | 'refuse-response' | 'accept-complete', body: Record<string, unknown>) {
+    return logThrown('controlled-side call', async function callControlledSide (endpoint: string, action: 'accept-response' | 'refuse-response' | 'accept-complete', body: Record<string, unknown>) {
       const target = await resolveTarget(controlledUsername);
       if (target.isSelf && target.userId != null) {
         const deps = { mall, now: nowSeconds, acceptCheck, logger };
@@ -392,7 +411,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
       });
       if (r.ok) return { ok: true, status: r.status, body: r.body };
       return { ok: false, status: r.status, body: (r as { body?: unknown }).body ?? null };
-    };
+    });
   }
 
   /**
@@ -468,7 +487,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
    * controlled account's core via the control bearer endpoint.
    */
   function makeCallControl (controlledUsername: string, aUsername: string, aUserId: string) {
-    return async function callControl (controlApiEndpoint: string, relId: string) {
+    return logThrown('token issuance (control call)', async function callControl (controlApiEndpoint: string, relId: string) {
       const target = await resolveTarget(controlledUsername);
       if (target.isSelf && target.userId != null) {
         try {
@@ -499,7 +518,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
       });
       if (r.ok) return { ok: true, status: r.status, body: r.body };
       return { ok: false, status: r.status, body: (r as { body?: unknown }).body ?? null };
-    };
+    });
   }
 
   // ---- marker gate for controlled-side methods ----------------------------
@@ -927,9 +946,14 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // its delegate has no usable password until its owner sets one): the
   // deletion is held until an email is set on it. On another core the
   // controlled account's core is asked through the control access; a core
-  // that cannot answer (older version, unreachable) does not hold it.
-  setDeletionGuard('delegation', async function controlledAccountsWithoutEmail (account: { id: string; username: string }) {
+  // that cannot answer (older version, unreachable) does not hold it, except
+  // in a strict check (account erasure by an administrator session), where
+  // an account that could not be checked holds it (`unavailable`, with the
+  // relationship ids, never the peer's answer).
+  setDeletionGuard('delegation', async function controlledAccountsWithoutEmail (account: { id: string; username: string }, options?: { strict?: boolean }) {
+    const strict = options?.strict === true;
     const withoutEmail: string[] = [];
+    const unchecked: string[] = [];
     for (const mirror of await delegation.store.listMirrors(mall, account.id)) {
       const m = mirror.content;
       if (m?.status !== delegation.STATUS.ACTIVE) continue;
@@ -941,7 +965,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
         if (!(await accountHasEmail(target.userId))) withoutEmail.push(controlledUsername);
         continue;
       }
-      if (m.controlApiEndpoint == null) continue;
+      if (m.controlApiEndpoint == null) {
+        if (strict) unchecked.push(String(m.relId ?? ''));
+        continue;
+      }
       const r = await postToPeer({
         apiEndpoint: m.controlApiEndpoint,
         path: 'delegations/controlled-side/status',
@@ -952,14 +979,23 @@ export default async function produceDelegationsApiMethods (api: { register (...
       if (r.ok && hasEmail === false) {
         withoutEmail.push(controlledUsername);
       } else if (!r.ok || typeof hasEmail !== 'boolean') {
-        logger.warn('account deletion: could not check whether a controlled account on another core has an email (not holding the deletion)', { relId: m.relId, status: r.status });
+        logger.warn('account deletion: could not check whether a controlled account on another core has an email (' + (strict ? 'holding the deletion' : 'not holding the deletion') + ')', { relId: m.relId, status: r.status });
+        if (strict) unchecked.push(String(m.relId ?? ''));
       }
     }
-    if (withoutEmail.length === 0) return null;
-    return {
-      message: 'This account controls accounts with no email, which would be left without any way in: set an email on them first.',
-      data: { controlledAccountsWithoutEmail: withoutEmail },
-    };
+    if (withoutEmail.length > 0) {
+      return {
+        message: 'This account controls accounts with no email, which would be left without any way in: set an email on them first.',
+        data: { controlledAccountsWithoutEmail: withoutEmail, ...(unchecked.length > 0 ? { unavailable: true, uncheckedRelationships: unchecked } : {}) },
+      };
+    }
+    if (unchecked.length > 0) {
+      return {
+        message: 'Whether the accounts this account controls on another core have an email could not be checked (their core did not answer): try again later.',
+        data: { unavailable: true, uncheckedRelationships: unchecked },
+      };
+    }
+    return null;
   });
 
   // What a deleted account's relationships left on OTHER accounts. As a

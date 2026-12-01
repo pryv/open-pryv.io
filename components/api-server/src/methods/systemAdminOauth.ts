@@ -19,12 +19,13 @@ import * as storages from 'storages';
 import { getMall } from 'mall';
 import type { OAuthClient } from 'oauth2/src/storage.ts';
 import type { PlatformDB } from '../../../../storages/interfaces/platformStorage/PlatformDB.ts';
-import { getClient, listClientIds } from 'oauth2/src/clientRegistry.ts';
+import { getClient, listClients } from 'oauth2/src/clientRegistry.ts';
 import {
   resolveClientValidation, reviewStands, validationDigest, readPublisher, listPublishers, listUnreadablePublishers, decidePublisher,
-  PublisherDecisionError, PUBLISHER_STATUSES, PREFIX_PUBLISHER, publisherIdProblem, publisherRegionsProblem, reviewReasonProblem
+  PublisherDecisionError, PUBLISHER_STATUSES, PREFIX_PUBLISHER, publisherIdProblem, publisherRegionsProblem, reviewReasonProblem,
+  VALIDATION_LEVELS, REGION_KEY_RE, getPublisher, clientValidationLevel
 } from 'oauth2/src/clientValidation.ts';
-import type { PublisherRecord } from 'oauth2/src/clientValidation.ts';
+import type { PublisherRecord, PublisherRow } from 'oauth2/src/clientValidation.ts';
 import {
   approveClient, withdrawReview, setClientStatus, inReviewQueue, ClientReviewError,
   readSubmission, approveSubmission, rejectSubmission
@@ -36,6 +37,8 @@ import { audiencesOutsideBound } from 'oauth2/src/developer/config.ts';
 import { computeThumbprint, validatePublicJwk } from 'oauth2/src/jwks.ts';
 import { noticeDecision, localUsernameOf } from './helpers/oauthReviewNotice.ts';
 import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
+import { reviewConflictOf, conflictRefusal, conflictLabel, ownerNotHere } from './helpers/reviewConflict.ts';
+import type { ReviewConflict } from './helpers/reviewConflict.ts';
 
 /**
  * Methods of the OAuth client and publisher review (routes in
@@ -44,7 +47,7 @@ import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
  * methods/helpers/adminAudit.ts. The acts themselves are the ones the CLI
  * runs (oauth2/src/clientReview.ts, `decidePublisher`).
  *
- *   system.oauthClients.list                the clients (queue: those waiting for a reviewer)
+ *   system.oauthClients.list                the clients (queue: those waiting for a reviewer; filters, a page, the total)
  *   system.oauthClients.get                 one client as `show` prints it, its level, digest and trail
  *   system.oauthClients.approve             validate it as reviewed (the digest shown) and approve held changes
  *   system.oauthClients.unvalidate          withdraw a developer's client app review
@@ -68,7 +71,8 @@ import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
  * the owner's account, so reading and approving a submission are served by
  * the owner's home core only (another core answers 421 `not-home-core`: the
  * caller sends the request to the account's core). Rejecting needs the row
- * only and is valid on any core.
+ * only: with the admin key it is valid on any core; for an administrator
+ * session the separation check below sends it to the owner's home core too.
  *
  * Each act is recorded in the platform trail with `{ target, diff }`, in the
  * acting administrator's own trail, and in the trail of the client's owner
@@ -92,6 +96,17 @@ import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
  * A publisher decision counts for every client of the account on every
  * core: creating a publisher row needs scope `platform`; a reviewer scoped to
  * a region decides the rows assigned to its region.
+ *
+ * Separation of duties (helpers/reviewConflict.ts): an administrator session
+ * whose account owns the client or is the publisher, or is an active delegate
+ * of that account, is refused every act but `suspend` (403
+ * `review-conflict-of-interest`, `data.reason`). For a session these acts are
+ * decided on the owner's home core only (another core: 421 `not-home-core`,
+ * `data.check: 'review-conflict'`; a failed lookup: 503
+ * `review-conflict-unavailable`). A developer's client naming no owner is
+ * refused to a session. `suspend` stays open: it only stops a client, and
+ * lifting it (`resume`) is covered. The admin key holds no account and is
+ * not concerned.
  */
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -104,6 +119,12 @@ const LIST_LIMIT_MAX = 1000;
 const ORIGINS = ['operator', 'metadata-document', 'developer'];
 const STATUSES = ['active', 'suspended', 'review'];
 const BOOLEANS: readonly unknown[] = ['true', 'false', true, false];
+/**
+ * The `region` filter's value for the rows listing no region (every region).
+ * A row's region keys start with a letter or a digit (`REGION_KEY_RE`, the
+ * grammar the client registry holds rows to), so `-` is never one of them.
+ */
+const NO_REGION = '-';
 
 /**
  * The scopes of the caller's grants that give `permission` (empty: none). A
@@ -219,8 +240,7 @@ function noticeName (client: OAuthClient): string | null {
 
 /** The 421 of a submission act on a core that does not hold the owner's account. */
 function notHomeCore (clientId: string): Error {
-  return new APIError('not-home-core', 'The account that owns this application is not on this core: its home core serves this request.',
-    { httpStatus: 421, data: { clientId } });
+  return ownerNotHere('this application', { clientId });
 }
 
 const NOT_NOTIFIED: NoticeOutcome = Object.freeze({ event: false, mail: false });
@@ -229,10 +249,24 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   const config = await ready();
   const platform = (): PlatformDB => storages.platformDB as PlatformDB;
 
-  async function reviewOf (client: OAuthClient) {
+  /** The publisher rows read by one call, by owner id (a list reads each owner's row once). */
+  type PublisherMemo = Map<string, Promise<PublisherRow | null>>;
+
+  async function validationOf (client: OAuthClient, publishers?: PublisherMemo) {
+    const owner = client.origin === 'developer' ? client.owner?.userId : undefined;
+    if (publishers == null || typeof owner !== 'string') return await resolveClientValidation(platform(), config, client);
+    let row = publishers.get(owner);
+    if (row == null) {
+      row = getPublisher(platform(), owner);
+      publishers.set(owner, row);
+    }
+    return clientValidationLevel(client, await row, config);
+  }
+
+  async function reviewOf (client: OAuthClient, publishers?: PublisherMemo) {
     const stands = reviewStands(client);
     return {
-      validation: await resolveClientValidation(platform(), config, client),
+      validation: await validationOf(client, publishers),
       digest: validationDigest(client),
       reviewStands: stands,
       inQueue: inReviewQueue(client, stands)
@@ -349,44 +383,58 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.oauthClients.list',
     auditAs('subject'),
     wrap(async (context: OauthContext, params, result: ResultBag) => {
-      const bad = unknownParams(params, ['queue', 'pending', 'origin', 'status', 'limit', 'skip']);
+      const bad = unknownParams(params, ['queue', 'pending', 'origin', 'status', 'level', 'region', 'owner', 'limit', 'skip']);
       if (bad != null) return bad;
       const page = pageOf(params);
       if (!page.ok) return page.error;
-      const { queue, origin, status } = params;
+      const { queue, origin, status, level, region, owner } = params;
       if (queue != null && !BOOLEANS.includes(queue)) return errors.invalidParametersFormat('`queue` must be true or false.', { queue });
       if (params.pending != null && !BOOLEANS.includes(params.pending)) {
         return errors.invalidParametersFormat('`pending` must be true or false.', { pending: params.pending });
       }
       if (origin != null && !ORIGINS.includes(origin as string)) return errors.invalidParametersFormat('`origin` must be one of: ' + ORIGINS.join(', ') + '.', { origin });
       if (status != null && !STATUSES.includes(status as string)) return errors.invalidParametersFormat('`status` must be one of: ' + STATUSES.join(', ') + '.', { status });
+      if (level != null && !(VALIDATION_LEVELS as readonly unknown[]).includes(level)) {
+        return errors.invalidParametersFormat('`level` must be one of: ' + VALIDATION_LEVELS.join(', ') + '.', { level });
+      }
+      if (region != null && !(typeof region === 'string' && (region === NO_REGION || REGION_KEY_RE.test(region)))) {
+        return errors.invalidParametersFormat('`region` must be a region key, or `-` for the clients listing no region.', { region });
+      }
+      if (owner != null && publisherIdProblem(owner) != null) {
+        return errors.invalidParametersFormat('`owner` must be an account id.', { owner });
+      }
       const onlyQueue = queue === true || queue === 'true';
       const pendingFilter = params.pending == null ? null : params.pending === true || params.pending === 'true';
       const scopes = reviewScopes(context.adminSubject, 'oauthClients:read');
       const clients = [];
-      let toSkip = page.skip;
-      for (const id of await listClientIds(platform())) {
-        if (page.limit != null && clients.length >= page.limit) break;
-        let c: OAuthClient | null;
-        try {
-          c = await getClient(platform(), id);
-        } catch {
-          continue; // an unreadable row
-        }
-        if (c == null || !coversRegions(scopes, c.regions, config)) continue;
+      // Every row the filters keep, counted after the region rule only: a
+      // row out of the caller's reach is never counted, as it is never listed.
+      let total = 0;
+      // Every row in one read (an unreadable one is skipped), each owner's publisher row read once.
+      const publishers: PublisherMemo = new Map();
+      for (const c of await listClients(platform())) {
+        if (!coversRegions(scopes, c.regions, config)) continue;
         if (origin != null && (c.origin ?? 'operator') !== origin) continue;
         if (status != null && (c.status ?? 'active') !== status) continue;
         if (pendingFilter != null && (c.pending != null) !== pendingFilter) continue;
-        const review = await reviewOf(c);
-        if (onlyQueue && !review.inQueue) continue;
-        if (toSkip > 0) {
-          toSkip--;
-          continue;
+        if (owner != null && c.owner?.userId !== owner) continue;
+        if (region != null) {
+          const listed = Array.isArray(c.regions) ? c.regions : [];
+          if (region === NO_REGION ? listed.length > 0 : !listed.includes(region as string)) continue;
         }
+        // The review (its level, the queue) only when a filter needs it, else for the rows answered.
+        let review = onlyQueue || level != null ? await reviewOf(c, publishers) : null;
+        if (review != null && onlyQueue && !review.inQueue) continue;
+        if (review != null && level != null && review.validation.level !== level) continue;
+        total++;
+        if (total <= page.skip || (page.limit != null && clients.length >= page.limit)) continue;
+        review ??= await reviewOf(c, publishers);
         clients.push({
           clientId: c.clientId,
           kind: c.kind ?? 'app-account',
           origin: c.origin ?? 'operator',
+          // A metadata-document client: its id on the wire (the `clientId` here is its row key, the one the routes take).
+          ...(c.origin === 'metadata-document' && typeof c.metadataUrl === 'string' ? { metadataUrl: c.metadataUrl } : {}),
           ...(c.owner != null ? { owner: c.owner } : {}),
           name: displayName(c),
           status: c.status ?? 'active',
@@ -398,6 +446,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         });
       }
       result.clients = clients;
+      result.total = total;
     }));
 
   systemAPI.register('system.oauthClients.get',
@@ -415,9 +464,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   /**
    * A review act on a client: params checked, the row reached by region, the
-   * act done under the same check, recorded (and noticed to the owner).
+   * reviewer's separation from the owner checked (unless `separation` is
+   * false: `suspend`), the act done under the same region check, recorded
+   * (and noticed to the owner).
    */
-  function clientAct (act: string, known: string[], reasonRequired: boolean, run: ClientActRun) {
+  function clientAct (act: string, known: string[], reasonRequired: boolean, run: ClientActRun, separation = true) {
     return wrap(async (context: OauthContext, params, result: ResultBag) => {
       const bad = unknownParams(params, ['clientId', 'reason', ...known]);
       if (bad != null) return bad;
@@ -427,6 +478,18 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // Out of reach answers as missing, before any parameter is judged.
       const reached = await reachableClient(context, clientId, 'oauthClients:review');
       if (reached == null) return errors.unknownResource('oauth client', clientId);
+      if (separation) {
+        const owner = reached.owner?.userId;
+        // A developer's client always names its owner: one that does not is never cleared for a session.
+        const verdict: ReviewConflict = reached.origin === 'developer' && (typeof owner !== 'string' || owner === '') && context.adminSubject?.kind === 'session'
+          ? { verdict: 'conflict', reason: 'delegation-unverified' }
+          : await reviewConflictOf(context.adminSubject, owner);
+        const refusal = conflictRefusal(verdict, 'this application', { clientId });
+        if (refusal != null) {
+          setAuditDetails(context, { target: { clientId, conflict: conflictLabel(verdict) } });
+          return refusal;
+        }
+      }
       const reason = reasonParam(params, reasonRequired);
       if (!reason.ok) return reason.error;
       if (params.digest != null && typeof params.digest !== 'string') {
@@ -465,7 +528,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   systemAPI.register('system.oauthClients.suspend',
     auditAs('subject'),
-    clientAct('suspend', [], true, (clientId, opts) => setClientStatus(platform(), clientId, { ...opts, status: 'suspended' })),
+    // Open to a reviewer of the owner's side: it only stops the client (lifting it is `resume`, refused to it).
+    clientAct('suspend', [], true, (clientId, opts) => setClientStatus(platform(), clientId, { ...opts, status: 'suspended' }), false),
     inActorTrail());
 
   systemAPI.register('system.oauthClients.resume',
@@ -646,6 +710,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // Out of reach answers as missing, before any parameter is judged.
       const allow = (row: PublisherRecord | null) => coversRegions(scopes, row?.regions ?? null, config);
       if (!allow(await readPublisher(platform(), userId))) return errors.unknownResource('publisher', userId);
+      const verdict = await reviewConflictOf(context.adminSubject, userId);
+      const refusal = conflictRefusal(verdict, 'the publisher row', { publisherUserId: userId });
+      if (refusal != null) {
+        setAuditDetails(context, { target: { publisherUserId: userId, conflict: conflictLabel(verdict) } });
+        return refusal;
+      }
       if (!PUBLISHER_STATUSES.includes(params.status as string)) {
         return errors.invalidParametersFormat('`status` must be one of: ' + PUBLISHER_STATUSES.join(', ') + '.', { status: params.status });
       }

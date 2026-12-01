@@ -66,6 +66,7 @@ The wizard:
 - Pins `letsEncrypt.tlsDir: <pwd>/data/tls` so the ACME-issued cert lives on the same operator-mounted volume as the workers' `http.ssl.{certFile,keyFile}` paths — survives container restarts cleanly.
 - Generates random secrets (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`) — *back these up before discarding the container output, losing them locks you out of audit + cert decryption*. `pryv-config.yml` is written with mode 0600 and, when the wizard runs in the image, owned by uid 1000 (the server's `node` user, see **Container user**). Editing it on the host then needs root (or uid 1000).
 - Turns the cluster credentials on (see **Cluster security**), whether the other secrets are generated or typed: a generated `storages.engines.rqlite.auth.password` (the embedded rqlite platform database requires it on its HTTP API) and a generated `cluster.peerKey` with `cluster.peerAuth: signed-only` (calls between cores are signed, the admin key is never sent to another core). Back them up with the others; a core added later receives both in its bootstrap bundle.
+- Generates the erasure ledger key (`accountErasure.ledger.hmacKey`) the same way, whatever the secrets answer: back it up with the others; a core added later receives it in its bootstrap bundle (see **The erasure ledger key**).
 - For `dnsLess: false` (multi-core / subdomain-per-user), prints a host pre-flight block with the commands to free UDP/53 on the host (disable `systemd-resolved` on Ubuntu 24+ / Fedora / modern Debian).
 - Refuses to overwrite an existing `pryv-config.yml`: move the file aside to re-run. `--force` overwrites it and generates every secret anew: never on a live install.
 - Writes a sibling `run-pryv.sh` launcher that pins the image, self-locates via `cd "$(dirname "$0")" && pwd`, mounts config + data, publishes the right ports for the configuration you chose, restarts the container after a crash or a host reboot (`--restart unless-stopped`) and gives it 30 s to stop (`--stop-timeout 30`, see the stop note under **Minimal production config**):
@@ -88,7 +89,7 @@ If you prefer hand-crafting the YAML (or already have one), skip to **Minimal pr
 - **Cluster** (subdomain topology only; dnsLess is single-core and asks nothing): `new` starts a new platform and makes this core the holder of the cluster CA, as `bin/bootstrap.js init-ca-holder` does: the CA, the join-token store and this core's Raft node certificate are written under `data/cluster/` and named in the config (`cluster.ca.path`, `cluster.tokens.path`, `storages.engines.rqlite.tls`). Back up `data/cluster/ca/`: without its private key no further core can join. `join` writes nothing and prints the procedure: a bundle issued with `bin/bootstrap.js new-core` on the CA holder, then `bin/master.js --bootstrap` on this host (see `SINGLE-TO-MULTIPLE.md`).
 - `--inside-paas`, for Dokku and similar platforms that run the container and terminate TLS: dnsLess and TLS `none` (HTTP on port 3000) are imposed (an answer saying otherwise is refused), and when the platform sets `DATABASE_URL` the wizard offers PostgreSQL and writes no connection settings: the core reads `DATABASE_URL` at boot (see **Dokku**). To run with no config file mounted, convert the result with `./config-to-env.sh`. It also writes the `dokku` lockdown profile (below) unless `--lockdown-profile=none`.
 - `--lockdown-profile=<name>` (answer key `lockdown.profile`): copies the `admin.lockdown` block of `config/lockdown-profiles/<name>.yml` (`dokku`, `gitops`, `behind-cloudflare`, `air-gap`) into the config, under a comment naming the profile: what this core keeps out of the API (see **Lockdown**). Lockdown is per core: put the same block on every core managed the same way. `none` writes nothing; an unknown name is refused before any prompt.
-- **Admin key scope** (answer key `auth.adminAccessKeyScope`): the wizard writes `full` or `break-glass`. With `break-glass` the admin key keeps only the recovery and status routes (setup code, claim codes, role listing and revocation, core-to-core and status routes): creating or deleting accounts, DNS records and configuration need an administrator session. Two defaults: an **interactive** run asks "Restrict the admin key to break-glass use?", default yes when the administration portal entry is written (`portal.mode` `pages` or `static`), no with `none`; a **scripted** run (`--non-interactive`, `--config-from`, `--profile`) writes `full` without asking, so CI rigs, images and scripts that provision accounts with the key keep working; set the answer key to `break-glass` there to restrict it. `--dry-run` shows the value. Change it later in `pryv-config.yml` and restart (every core of a platform carries the same value).
+- **Admin key scope** (answer key `auth.adminAccessKeyScope`): the wizard writes `full` or `break-glass`. With `break-glass` the admin key keeps only the recovery and status routes (setup code, claim codes, role listing and revocation, core-to-core and status routes): creating or deleting accounts, DNS records and configuration need an administrator session (a full account erasure, GDPR Art. 17, is `POST /system/admin/users/erase` by an `owner` with a recent second factor, on the account's home core). Two defaults: an **interactive** run asks "Restrict the admin key to break-glass use?", default yes when the administration portal entry is written (`portal.mode` `pages` or `static`), no with `none`; a **scripted** run (`--non-interactive`, `--config-from`, `--profile`) writes `full` without asking, so CI rigs, images and scripts that provision accounts with the key keep working; set the answer key to `break-glass` there to restrict it. `--dry-run` shows the value. Change it later in `pryv-config.yml` and restart (every core of a platform carries the same value).
 - **Administration portal** (answer key `portal.mode`): `pages` (default) exposes the portal published on GitHub Pages, in the version matching the core, through this core on a reserved name (`portal.site`, default `admin`): `<publicUrl>/admin/` in dnsLess, `https://admin.<domain>/` with subdomains. It writes a `hostedSites.<name>` entry (`proxy:` to the Pages build, plus a Content-Security-Policy the core adds to every answer of the site), `portal.site`, and `pryv-platform-portal@<portal origin>` in `auth.trustedApps` (the portal signs in with that app id). The published build works under any site name. The core then needs outbound HTTPS to `pryv.github.io`. `static` serves a portal build unpacked in a folder (`portal.static`) for custom builds and air-gapped platforms; `none` writes nothing. The site name becomes a reserved username, so on an existing platform add the entry by hand only after making sure no account holds the name.
 - `--setup-code-hash=<sha256>` (answer key `setup.codeHash`): for images and CI that generate the setup code themselves (`node bin/admin.js setup-code --hash` prints a code and its hash). Only the hash is written; the first boot accepts that code and prints none.
 
@@ -237,6 +238,47 @@ Options:
 - Host your own and set the URL in config
 - Serve them from the core itself with a hosted site (see [Hosted sites](#hosted-sites-static-folder-or-fixed-proxy-on-a-reserved-name)), e.g. a `www` site whose folder holds `assets/index.json`, then set `service.assets.definitions: https://www.<dns.domain>/assets/index.json`
 
+### Invitation tokens
+
+Tokens created from the portal or the API (`/system/admin/invitations`) are kept in the platform store and are single
+use; while the store holds any, a registration needs one of them. While it holds none, `invitationTokens` of the
+configuration decides: `null` (the default) lets anyone register, `[]` closes registration, a list accepts its tokens
+(reusable).
+
+- Keep `invitationTokens` the same on every core: each core decides with its own value, so cores with different values
+  answer the same registration differently.
+- With `invitationTokens: null` (or a list), removing the last stored token reopens registration (to anyone, or to the
+  listed tokens again). The API refuses to delete the last token for that reason (409 `invitations-last-token`);
+  other paths (a tool writing the store, a store restored or edited by hand) do not check it. To manage tokens with
+  registration closed otherwise, set `invitationTokens: []` on every core.
+- At most 10 000 invitation tokens are stored, consumed ones included; delete consumed tokens to make room (a
+  creation past it answers 409 `invitations-limit`).
+- A list in the configuration is copied to the platform store at the first boot that finds it empty. Those tokens
+  were chosen by a person, so the administration listing shows a still unused one under an id keyed with this core's
+  erasure ledger key (`accountErasure.ledger.hmacKey`, else derived from `auth.adminAccessKey`). On cores with
+  different keys, delete such a token through the core that listed it: another core answers 404.
+
+### The erasure ledger key
+
+The erasure ledger (the record kept of each erased account) and the administration trail name accounts by keyed
+hashes (HMAC-SHA256) of their id and name. The key is `accountErasure.ledger.hmacKey` (base64 of 32 random bytes,
+the same on every core); when it is empty, it is derived from `auth.adminAccessKey`.
+
+- New installs: the wizard generates it on the first core (a single core, or a new platform); a core that joins later
+  receives it in its bootstrap bundle (version 5, issued and consumed with this release or a later one).
+  `check-config` warns only on a core where it is missing.
+- Existing platforms keep what they have: nothing is written at upgrade. To set a key on a platform that runs with
+  the derived one, set the same value on every core in one maintenance window, after reading what a key change does
+  (below). Left empty, rotating the admin key is a key change too.
+- A key change (a new value, a value set where the key was derived, or the admin key rotated while it is derived):
+  the ledger rows are kept and still listed (`GET /system/admin/erasures`, `bin/erasures.js`), but rows written under
+  the earlier key are no longer matched by an account id or a name: a lookup does not find them, a restore
+  (`bin/backup.js --restore`) no longer refuses those accounts, a replay of the erasures does not find them; the
+  readers warn with the count of such rows. Trail records made under the earlier key are no longer found by a search
+  by name (their `hashKeyId` names the key), and the listed id of a still unused invitation token seeded from the
+  configuration changes. Back on the earlier key, they match again: keep the earlier value with your backups.
+- Cores with different keys each match only the rows their own key wrote.
+
 ### Platform-wide settings held in the platform store
 
 `service.name`, `service.home`, `service.support`, `service.terms`, `service.eventTypes` and
@@ -299,6 +341,11 @@ admin:
   the admin key alike; `hidden` also takes the module out of the portal. Reads keep working. Setup, administrator
   roles and claim codes are never locked.
 - `platformConfig.readonly` keys cannot be written to the platform store through the API (403 `admin-lockdown-key`).
+  A key the core's release does not know stops it at boot: a list written for a newer release stops an older core
+  (on a rollback, remove the newer keys).
+- `users` or `delegation` locked (`readonly` or `hidden`) also refuses the calls other cores make to this core's
+  `/system` routes for those writes (account creation, delegations): a flow started on another core then fails
+  here. No ready-made block locks them.
 - Ready-made blocks: `config/lockdown-profiles/` (`dokku`, `gitops`, `behind-cloudflare`, `air-gap`), each with a
   header saying what it assumes. Lockdown is per core: put the same block on every core (a core logs
   `[admin-lockdown-drift]` when another one differs). `bin/check-config.js` validates it.
@@ -671,6 +718,7 @@ hostedSites:
     static: /srv/pryv/sites/account         # absolute folder holding index.html (404.html optional)
   docs:
     proxy: https://example.github.io/docs/  # fixed upstream; the request path and query are appended
+    forwardQuery: true                       # optional, proxy only: false sends the path alone upstream
     headers:                                 # optional, added to every response of this site
       content-security-policy: "default-src 'self'"
     frameAncestors: ["'self'", "https://app.example.com"]  # optional, who may frame the site
@@ -715,6 +763,12 @@ upstream. A redirect inside the upstream base is rewritten to the site. An unrea
 answers 502, a silent one 504 after 30 s. An `http://` upstream is accepted with a boot
 warning (the content travels in clear between the core and the upstream). An upstream on
 this platform's own domain is refused (it would loop).
+
+The page's query is appended to the upstream request unless the site sets `forwardQuery: false`
+(proxy sites only, default `true`): the upstream then gets the path alone. The wizard writes
+`forwardQuery: false` for the administration portal proxied from GitHub Pages, so the portal's
+sections, filters and searched names stay out of the Pages logs. An install made with an
+earlier wizard adds that line to its portal entry by hand.
 
 Every site answer carries `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security:
@@ -1144,6 +1198,7 @@ curl -fsS -H "Authorization: $ADMIN_KEY" https://core.example.com/system/migrati
    hostedSites:
      admin:
        proxy: https://pryv.github.io/app-web-platform-portal/<portal version of this core release>/
+       forwardQuery: false
        headers:
          content-security-policy: "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
    portal:
@@ -1406,7 +1461,7 @@ When you go multi-core, the Raft channel between cores carries replicated Platfo
 - **CA-holder model.** The cluster CA's private key (`/etc/pryv/ca/ca.key`, mode 0600) lives on **exactly one** host — the core that runs `bin/bootstrap.js new-core`. Only this host can issue node certs. Back up `/etc/pryv/ca/` off-host: losing the key means you cannot add or rotate cores without standing up a new cluster.
 - **Sealed bundles.** The CLI emits a passphrase-encrypted file (AES-256-GCM, scrypt KDF) carrying identity + platform secrets + node cert/key + CA cert + a one-time join token. The new core consumes it via `bin/master.js --bootstrap <file> --bootstrap-passphrase-file <pass>`.
 - **One-shot join tokens.** Each bundle contains a token that verifies exactly once at the issuing core's `/system/admin/cores/ack` endpoint and is then burned. Default TTL 24h. Replays return HTTP 401. The token is bound to the fingerprint of the node certificate issued with it. The ack endpoint deliberately bypasses admin-key auth — the new core authenticates via the token, not the admin key. The joining core keeps the bundle's files in a staging directory until the ack is accepted; a refused or failed ack leaves no secret and no node key on disk.
-- **A bundle is a credential.** A bundle plus its passphrase is equivalent to the platform admin key (with `filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, and when set the rqlite HTTP API password and `cluster.peerKey`) plus a cluster node identity valid for a year. The join token only gates the ack, which marks the new core available; revoking the token (`bin/bootstrap.js revoke-token`) does not invalidate anything the bundle carries, and rqlite has no certificate revocation.
+- **A bundle is a credential.** A bundle plus its passphrase is equivalent to the platform admin key (with `filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, and when set the rqlite HTTP API password, `cluster.peerKey` and `accountErasure.ledger.hmacKey`) plus a cluster node identity valid for a year. The join token only gates the ack, which marks the new core available; revoking the token (`bin/bootstrap.js revoke-token`) does not invalidate anything the bundle carries, and rqlite has no certificate revocation.
 - **Bundle/passphrase split.** Transfer the bundle file and the passphrase on different channels (e.g. file via `scp`, passphrase via password manager), and delete both after the join. Either half alone reveals nothing; both together give the access above. If both may have been read by someone else, follow "If a bundle may have been exposed" in [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md#if-a-bundle-may-have-been-exposed): rotate `auth.adminAccessKey` on every core (TOTP secrets are encrypted with a key derived from it when `services.mfa.methods.totp.secretsKey` is unset: enrolled users fall back to recovery codes), `auth.filesReadTokenSecret`, `letsEncrypt.atRestKey`, `platform.piiHmacKey`, `storages.engines.rqlite.auth.password` and `cluster.peerKey`; remove unknown nodes from Raft and restrict the Raft port to the known peers; re-issue the cluster CA and every node certificate.
 
 Single-core deployments do not need any of this — `tls: null` (the default) leaves the Raft setup at plain loopback TCP, which is fine for a single host. A node with `core.ip` set (multi-core) and `tls: null` refuses to start.
@@ -1474,7 +1529,7 @@ External ids map a caller-blinded record id to the core of the one account holdi
 
 The per-user backup (`bin/backup.js`) carries each account's ids (`users/<userId>/external-ids.jsonl[.gz]`: namespace, blinded value, claim date). A blinded value is a claim credential: keep the backup as protected as the rest of it. The restore links them to the account again with this platform's tokens, after the platform rows (so a namespace restored with them is known). An id held meanwhile by another account or another core stays with its holder; an id whose namespace does not exist here is skipped. The restore report counts both (`External ids: … restored, … lost, … skipped`). A backup written before this section restores without ids, as before. An account rolled back by `--verify-integrity` keeps its restored ids (the rollback clears its data, the account stays): release them with the admin release below if the account is to be dropped.
 
-An administrator releases an id claimed by the wrong account with `POST /system/admin/ext-id/release` (admin key, body `{ namespace, blindedValue, reason }`): the account that held it is told by the `external-id-released` mail (when mail is configured) and gets an entry in its audit trail; the answer never names it. A core that does not hold the id answers `307` to the one that does. Deployments whose mail templates were seeded before this release add the template with `bin/mail.js templates set`. A core rename (`/reg/admin/servers/<old>/rename/<new>`) moves the core's index rows too: run it with the renamed core stopped.
+An administrator releases an id claimed by the wrong account with `POST /system/admin/ext-id/release` (admin key, or an administrator session holding `extId:release`; body `{ namespace, blindedValue, reason }`): the account that held it is told by the `external-id-released` mail (when mail is configured) and gets an entry in its audit trail; the answer never names it. A core that does not hold the id answers `307` to the one that does. An administrator session gets `400 invalid-operation` with `data.homeCoreUrl` instead (a browser drops the session header on a cross-origin redirect): send the request to that core. Deployments whose mail templates were seeded before this release add the template with `bin/mail.js templates set`. A core rename (`/reg/admin/servers/<old>/rename/<new>`) moves the core's index rows too: run it with the renamed core stopped.
 
 Run `node bin/reconcile-user-cores.js --ext-ids` (add `--dry-run` to only report) on a core after a restore, after a crash during a claim, before moving the core, and after a PII mode switch (above). It brings the core's ids to the current tokens, deletes the platform rows of this core that no account holds, re-claims the ids its accounts hold, releases the ids of deleted accounts, and reports (never deletes) ids whose namespace is gone. Run it per core (it never touches another core's rows) and with that core's API stopped: a claim or release in flight during the run can be undone by it. When the core's local table is empty while the platform holds ids for the core, it refuses to delete them (exit 3): that usually means the table was lost, and deleting would free every id of the core. Restore the table, or pass `--force-empty-local` if it is really meant to be empty.
 

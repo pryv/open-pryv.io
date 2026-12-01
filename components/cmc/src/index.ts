@@ -109,7 +109,7 @@ export const { createMallAccessesAdapter } = mallAccessesAdapter;
 
 export const { createCapabilityMintHook, createCapabilityPostCreateHook } = capabilityMintHook;
 export const { createInboxWriteHook } = inboxWriteHook;
-export const { createCmcAcceptAccessGateHook, GATED_EVENT_TYPES } = cmcAcceptAccessGate;
+export const { createCmcAcceptAccessGateHook, createCmcRevokeAccessGateHook, GATED_EVENT_TYPES } = cmcAcceptAccessGate;
 
 export const { createDispatchMiddleware } = dispatch;
 
@@ -146,9 +146,12 @@ export const {
 } = provisioning;
 // The reserved parents found missing on a create: recreated, then the create
 // is tried once more (streams.create in api-server, the plugin's own creates).
+// Found missing where events name them (events.create / update / get):
+// recreated, then looked up again (reservedStreamRecovery).
 export const {
   recreateReservedParents,
   createUnderReservedParent,
+  reservedStreamRecovery,
   missingReservedParent,
   isReservedTreeStreamId,
 } = reservedParents;

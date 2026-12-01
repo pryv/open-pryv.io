@@ -33,7 +33,7 @@ function addAuditStreams () {
 
 // Permission levels ordered by ascending level (for permission
 // assessment) — from the permission-lexicon single point.
-const { PermissionLevels, INHERITED_RESTRICTION_FEATURES } = require('./permissionSet.ts');
+const { PermissionLevels, INHERITED_RESTRICTION_FEATURES, levelCapabilityExcess } = require('./permissionSet.ts');
 
 /**
  * Refusal message of webhooks.create / update / test / rotateSecret for an access carrying
@@ -577,7 +577,12 @@ class AccessLogic {
       if ('streamId' in perm && perm.streamId != null) {
         hasStreamPermissions = true;
         const myLevel = await this._getStreamPermissionLevel(perm.streamId);
-        if (!myLevel || isLowerLevel(String(myLevel), perm.level) || myLevel === 'create-only') {
+        // The child may hold no capability this access lacks on the stream
+        // (the capability table, not the level rank: `create-only` ranks with
+        // `contribute` but cannot read). A `create-only` access may therefore
+        // create a `create-only` or `none` child there, and nothing that reads.
+        if (!myLevel || !Object.hasOwn(PermissionLevels, perm.level) ||
+            levelCapabilityExcess(perm.level, myLevel).length > 0) {
           return false;
         }
       } else if ('feature' in perm && perm.feature != null) {

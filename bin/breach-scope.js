@@ -24,7 +24,7 @@
 // Usage:
 //   node bin/breach-scope.js --access <accessId> --since <iso8601> \
 //        [--until <iso8601>] [--output report.json] [--output report.md] \
-//        [--json] [--verbose]
+//        [--json] [--verbose] [--with-admin-ids]
 //
 // Default output is Markdown to stdout; --json switches stdout to JSON; each
 // --output writes a file whose format is chosen by extension (.json / .md).
@@ -191,7 +191,7 @@ require('@pryv/boiler').init({
 
     // 5b. The administration acts on this account in the window, from this
     // core's platform trail (where an administrator's read of it is recorded).
-    report.platformTrail = await platformTrailOf(config, auditStorage, { userId, username, sinceTs, untilTs }, trace);
+    report.platformTrail = await platformTrailOf(config, auditStorage, { userId, username, sinceTs, untilTs, withAdminIds: args.withAdminIds }, trace);
 
     // 6b. Best-effort stream-name resolution for LOCAL streams (the mall layer
     // maps stream ids -> names). Any failure or a since-deleted id degrades to
@@ -257,28 +257,28 @@ require('@pryv/boiler').init({
  * act, done or refused, who acted. `available: false` with the reason when
  * this core keeps no trail, or when this process should not open it.
  */
-async function platformTrailOf (config, auditStorage, { userId, username, sinceTs, untilTs }, trace) {
+async function platformTrailOf (config, auditStorage, { userId, username, sinceTs, untilTs, withAdminIds }, trace) {
   const trail = require('../components/api-server/src/methods/systemAdminAudit.ts');
+  const administratorIds = withAdminIds ? 'shown' : 'withheld';
   if (config.get('audit:active') !== true || !trail.keepsPlatformTrail(auditStorage)) {
     return { available: false, reason: 'this core keeps no platform trail (audit is off, or its audit storage does not keep the trail)', records: [] };
   }
   const fileProblem = trail.trailFileProblem(auditStorage);
-  if (fileProblem?.absent === true) return { available: true, records: [] };
+  if (fileProblem?.absent === true) return { available: true, administratorIds, records: [] };
   if (fileProblem?.otherOwner != null) {
     return { available: false, reason: 'the trail file belongs to the OS user with uid ' + fileProblem.otherOwner + ': run this tool as that user', records: [] };
   }
   const { accountNameHash } = require('../components/business/src/admin/accountNames.ts');
-  const byName = accountNameHash(username, config) != null;
-  const found = new Map();
+  const named = accountNameHash(username, config);
   let truncated = false;
-  // By id, then by name hash (a record of a refused act may name the account by its name only).
-  for (const filter of [{ target: userId }, ...(byName ? [{ targetUsername: username }] : [])]) {
+  /** Every record of the window matching `filter`, by id. */
+  async function readAll (filter, into) {
     let toTime = untilTs;
     let skip = 0;
     for (let pages = 0; ; pages++) {
       if (pages >= 100) { truncated = true; break; }
       const page = await trail.readPlatformTrail(auditStorage, { ...filter, fromTime: sinceTs, toTime, limit: trail.AUDIT_READ_MAX_LIMIT, skip });
-      for (const e of page.events) if (e.id != null) found.set(e.id, e);
+      for (const e of page.events) if (e.id != null) into.set(e.id, e);
       if (!page.hasMore) break;
       if (page.scanLimitReached === true) {
         if (page.scannedToTime == null) { truncated = true; break; }
@@ -294,6 +294,14 @@ async function platformTrailOf (config, auditStorage, { userId, username, sinceT
       }
     }
   }
+  const found = new Map();
+  // By id, then by name hash (a record of a refused act may name the account by its name only).
+  await readAll({ target: userId }, found);
+  if (named != null) await readAll({ targetUsername: username }, found);
+  // Records naming an account by a hash of another key (the key changed since): not matched by name.
+  const otherKey = new Map();
+  if (named != null) await readAll({ namedUnderOtherKey: named.keyId }, otherKey);
+  const otherKeyRecords = [...otherKey.keys()].filter((id) => !found.has(id)).length;
   const records = [...found.values()].sort((a, b) => (a.time ?? 0) - (b.time ?? 0)).map((e) => {
     const action = (e.streamIds ?? []).map(String).find((s) => s.startsWith('action-'));
     const s = e.content?.record?.subject ?? {};
@@ -301,11 +309,26 @@ async function platformTrailOf (config, auditStorage, { userId, username, sinceT
       time: e.time,
       methodId: action != null ? action.slice('action-'.length) : null,
       outcome: String(e.type ?? '').includes('error') ? 'refused' : 'done',
-      subject: { via: s.via ?? null, userId: s.userId ?? null, role: s.role ?? null, scope: s.scope ?? null }
+      as: namedAs(e.content?.record?.target, userId, named?.hash),
+      subject: { via: s.via ?? null, userId: withAdminIds ? (s.userId ?? null) : null, role: s.role ?? null, scope: s.scope ?? null }
     };
   });
-  trace('platform-trail records on the account: ' + records.length);
-  return truncated ? { available: true, records, truncated: true } : { available: true, records };
+  trace('platform-trail records on the account: ' + records.length + (otherKeyRecords > 0 ? ', ' + otherKeyRecords + ' under another hashing key' : ''));
+  const section = { available: true, administratorIds, records };
+  if (otherKeyRecords > 0) section.otherKeyRecords = otherKeyRecords;
+  if (truncated) section.truncated = true;
+  return section;
+}
+
+/**
+ * How a record names the account: `delegate` when every target field that
+ * names it (by id or name hash) is a delegate's (`delegateUserId`,
+ * `delegateUsernameHash`), else `account` (the account acted on).
+ */
+function namedAs (target, userId, nameHash) {
+  if (target == null || typeof target !== 'object') return 'account';
+  const fields = Object.keys(target).filter((k) => target[k] === userId || (nameHash != null && target[k] === nameHash));
+  return fields.length > 0 && fields.every((k) => k.startsWith('delegate')) ? 'delegate' : 'account';
 }
 
 function usageError (msg) {
@@ -321,7 +344,7 @@ function toPryvSeconds (iso, label) {
 }
 
 function parseArgs (argv) {
-  const args = { access: null, since: null, until: null, outputs: [], json: false, verbose: false };
+  const args = { access: null, since: null, until: null, outputs: [], json: false, verbose: false, withAdminIds: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     switch (a) {
@@ -331,6 +354,7 @@ function parseArgs (argv) {
       case '--output': args.outputs.push(argv[++i]); break;
       case '--json': args.json = true; break;
       case '--verbose': args.verbose = true; break;
+      case '--with-admin-ids': args.withAdminIds = true; break;
       default: throw usageError('unknown option: ' + a);
     }
   }
@@ -360,12 +384,15 @@ function printUsage (stream) {
     'Usage:',
     '  node bin/breach-scope.js --access <accessId> --since <iso8601> \\',
     '       [--until <iso8601>] [--output report.json] [--output report.md] \\',
-    '       [--json] [--verbose]',
+    '       [--json] [--verbose] [--with-admin-ids]',
     '',
     'Scope a suspected breach from one compromised accessId over a time window.',
     'Read-only; run on the subject\'s home core (it prints where to run otherwise).',
     'Default output is Markdown to stdout; --json emits JSON to stdout; each',
     '--output writes a file (.json or .md by extension).',
+    'The administration acts on the account (platform trail) name who acted by',
+    'role and scope; --with-admin-ids adds the administrators\' account ids (for',
+    'an internal report: they identify the staff).',
     '',
     'Exit: 0 ok | 1 error | 2 usage | 3 not indexed | 4 wrong core | 5 subject erased',
     ''

@@ -222,10 +222,12 @@ async function getToken (deps: GetTokenDeps, params: {
   let peer: PeerResult;
   try {
     peer = await deps.callControl(content.controlApiEndpoint, content.relId);
-  } catch (err) {
+  } catch {
+    // The caller (A's client) gets no detail of the failure: what the control
+    // call throws may quote the control endpoint (its token) or an internal
+    // error. The host logs the detail (see callControl in the api-server).
     throw delegationError(DelegationErrorIds.DELIVERY_FAILED,
-      'Could not reach the controlled account core to issue a token', 503,
-      { cause: String((err as Error)?.message || err) });
+      'Could not reach the controlled account core to issue a token', 503);
   }
 
   if (!peer.ok) {

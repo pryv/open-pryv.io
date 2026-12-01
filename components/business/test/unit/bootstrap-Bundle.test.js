@@ -266,7 +266,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       input.platformSecrets.cluster = PEER;
       input.platformSecrets.rqlite = { auth: RQLITE_AUTH };
       const b = Bundle.assemble(input);
-      assert.equal(b.version, 4);
+      assert.equal(b.version, Bundle.BUNDLE_VERSION);
       assert.deepEqual(b.platformSecrets.cluster, PEER);
       assert.deepEqual(b.platformSecrets.rqlite, { auth: RQLITE_AUTH });
       assert.equal(Bundle.validate(b), b);
@@ -283,7 +283,7 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       input.platformSecrets.cluster = null;
       input.platformSecrets.rqlite = null;
       const b = Bundle.assemble(input);
-      assert.equal(b.version, 4);
+      assert.equal(b.version, Bundle.BUNDLE_VERSION);
       assert.equal('cluster' in b.platformSecrets, false);
       assert.equal('rqlite' in b.platformSecrets, false);
       assert.equal(Bundle.validate(b), b);
@@ -316,6 +316,32 @@ describe('[BUNDLE] Bundle assembly & validation', () => {
       ];
       for (const [field, value, expected] of cases) {
         assert.throws(() => Bundle.validate(withField(field, value)), expected, JSON.stringify(value));
+      }
+    });
+  });
+
+  describe('[BV5] version 5: the erasure ledger key', () => {
+    const LEDGER_KEY = Buffer.alloc(32, 5).toString('base64');
+
+    it('[BV51] carries platformSecrets.accountErasure.ledger.hmacKey when given, omits it otherwise; a v4 bundle still validates', () => {
+      const input = validInput();
+      input.platformSecrets.accountErasure = { ledger: { hmacKey: LEDGER_KEY } };
+      const b = Bundle.assemble(input);
+      assert.equal(b.version, 5);
+      assert.deepEqual(b.platformSecrets.accountErasure, { ledger: { hmacKey: LEDGER_KEY } });
+      assert.equal(Bundle.validate(b), b);
+      const without = Bundle.assemble(validInput());
+      assert.equal('accountErasure' in without.platformSecrets, false);
+      const v4 = Bundle.assemble(validInput());
+      v4.version = 4;
+      assert.equal(Bundle.validate(v4), v4);
+    });
+
+    it('[BV52] refuses a malformed ledger key field', () => {
+      for (const value of ['a-string', [], {}, { ledger: 'x' }, { ledger: {} }, { ledger: { hmacKey: '' } }, { ledger: { hmacKey: 42 } }]) {
+        const b = Bundle.assemble(validInput());
+        b.platformSecrets.accountErasure = value;
+        assert.throws(() => Bundle.validate(b), /platformSecrets\.accountErasure/, JSON.stringify(value));
       }
     });
   });

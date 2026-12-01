@@ -87,9 +87,8 @@ describe('[OAPP] developer API', function () {
     // sure these two are there (api.register overwrites idempotently).
     await require('api-server/src/methods/oauthApps.ts').default(global.app.api);
     await require('api-server/src/methods/auth/delete.ts').default(global.app.api);
-    // `/system/portal/settings` (read by [OAPP1-2]): its method is registered
-    // by the system-admin methods, which this suite may run without.
-    if (!global.app.systemAPI.has('system.portalSettings.get')) await require('api-server/src/methods/systemAdmin.ts').default(global.app.systemAPI);
+    // The public portal settings ([OAPP1], [OAPP2]), also when this file runs alone.
+    if (!global.app.systemAPI.has('system.setup.getStatus')) await require('api-server/src/methods/systemAdmin.ts').default(global.app.systemAPI);
     fixtures = getNewFixture();
     platformDB = require('storages').platformDB;
     adminKey = (await require('@pryv/boiler').getConfig()).get('auth:adminAccessKey');
@@ -327,7 +326,7 @@ describe('[OAPP] developer API', function () {
       assert.deepEqual([ok.body.publisher.status, ok.body.publisher.displayName, ok.body.publisher.agreement.version], ['pending', 'Dev Co', 'v3']);
       const events = await coreRequest.get(who.base + '/events').set('Authorization', who.token).query({ streams: [APP_ROOT], types: ['oauth-publisher/agreement'] });
       assert.equal(events.status, 200, JSON.stringify(events.body));
-      assert.deepEqual(events.body.events.map((e) => [e.content.version, e.content.url]), [['v3', 'https://terms.developer.test/v3']]);
+      assert.deepEqual(events.body.events.map((e) => [e.content.version, e.content.url, e.content.by]), [['v3', 'https://terms.developer.test/v3', 'owner']]);
       const pubGet = await coreRequest.get(who.base + '/oauth-publisher').set('Authorization', who.token);
       assert.deepEqual([pubGet.status, pubGet.body.terms.version, pubGet.body.policy.whoMayRegister], [200, 'v3', 'validatedPublishers']);
     } finally {

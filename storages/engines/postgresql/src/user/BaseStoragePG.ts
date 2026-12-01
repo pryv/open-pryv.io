@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url);
 const { DatabasePG } = require('../DatabasePG.ts');
 const { splitUpdatePath } = require('../../../../interfaces/_shared/updatePath.ts');
 const { assertCompareAndSet } = require('../../../../interfaces/_shared/jsonPath.ts');
+const { checkedColumn } = require('../columnNames.ts');
 
 // ---- Precise document-store types (untyped-document ↔ typed-SQL boundary) ----
 
@@ -429,16 +430,16 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     const placeholders: string[] = ['$1'];
     let idx = 2;
 
-    for (const [prop, val] of Object.entries(item)) {
-      if (prop === 'id') {
-        cols.push(this.idField);
-      } else {
-        cols.push(this.toCol(prop));
+    try {
+      for (const [prop, val] of Object.entries(item)) {
+        const colName = checkedColumn(prop === 'id' ? this.idField : this.toCol(prop), prop, `${this.tableName} insert`);
+        cols.push(colName);
+        vals.push(this.toPGValue(colName, val));
+        placeholders.push(`$${idx}`);
+        idx++;
       }
-      const colName = prop === 'id' ? this.idField : this.toCol(prop);
-      vals.push(this.toPGValue(colName, val));
-      placeholders.push(`$${idx}`);
-      idx++;
+    } catch (err) {
+      return callback(err as Error);
     }
 
     const sql = `INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`;
@@ -838,7 +839,11 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
     if (!items || items.length === 0) return callback(null);
 
+    // Every statement is built before the first one runs: this is the restore
+    // path, whose items come from a backup file, so a key that is not a column
+    // name refuses the whole batch with nothing written.
     const doInserts = async (): Promise<void> => {
+      const statements: Array<{ sql: string, vals: unknown[] }> = [];
       for (const item of items) {
         const prepared = this.toStorageItem(userId, this.applyDefaults(item));
         const cols: string[] = ['user_id'];
@@ -847,14 +852,16 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
         let idx = 2;
 
         for (const [prop, val] of Object.entries(prepared)) {
-          const colName = prop === 'id' ? this.idField : this.toCol(prop);
+          const colName = checkedColumn(prop === 'id' ? this.idField : this.toCol(prop), prop, `${this.tableName} import`);
           cols.push(colName);
           vals.push(this.toPGValue(colName, val));
           placeholders.push(`$${idx}`);
           idx++;
         }
 
-        const sql = `INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`;
+        statements.push({ sql: `INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')})`, vals });
+      }
+      for (const { sql, vals } of statements) {
         await this.db.query(sql, vals);
       }
     };

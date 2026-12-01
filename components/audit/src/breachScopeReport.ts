@@ -198,7 +198,18 @@ export interface PlatformTrailSection {
   available: boolean;
   reason?: string;
   truncated?: true;
-  records: Array<{ time: number; methodId: string | null; outcome: 'done' | 'refused'; subject: { via: string | null; userId: string | null; role: string | null; scope: string | null } }>;
+  /**
+   * Whether `subject.userId` (the administrator's account id) is given:
+   * `withheld` by default, the report being forwardable.
+   */
+  administratorIds?: 'shown' | 'withheld';
+  /**
+   * Records of the window naming an account by a name hash made with another
+   * key (`hashKeyId`): whether they concern this account cannot be told.
+   */
+  otherKeyRecords?: number;
+  /** `as`: whether the record names the account as the one acted on, or as a delegate in the act. */
+  records: Array<{ time: number; methodId: string | null; outcome: 'done' | 'refused'; as?: 'account' | 'delegate'; subject: { via: string | null; userId: string | null; role: string | null; scope: string | null } }>;
 }
 
 /**
@@ -552,13 +563,18 @@ export function renderMarkdown (report: BreachScopeReport): string {
     } else if (t.records.length === 0) {
       L.push('No administration act on this account in the window.');
     } else {
-      L.push('| time | act | outcome | by |');
-      L.push('| --- | --- | --- | --- |');
+      L.push('| time | act | outcome | account named as | by |');
+      L.push('| --- | --- | --- | --- | --- |');
       for (const a of t.records) {
         const by = [a.subject.via, a.subject.userId, a.subject.role != null ? a.subject.role + '@' + a.subject.scope : null].filter((x) => x != null).join(' ');
-        L.push(`| ${isoOrNull(a.time)} | ${a.methodId ?? '?'} | ${a.outcome} | ${by} |`);
+        L.push(`| ${isoOrNull(a.time)} | ${a.methodId ?? '?'} | ${a.outcome} | ${a.as ?? 'account'} | ${by} |`);
       }
       if (t.truncated) L.push('', '⚠ Too many records: the list stops at the read limit.');
+      if (t.administratorIds === 'withheld') L.push('', 'The administrators\' account ids are left out (the tool adds them with `--with-admin-ids`).');
+    }
+    if (t.available && t.otherKeyRecords != null && t.otherKeyRecords > 0) {
+      L.push('', `⚠ ${t.otherKeyRecords} record(s) of the window name an account by a name hash made with another key ` +
+        '(the hashing key changed since): whether they concern this account cannot be told from the name.');
     }
     L.push('');
   }

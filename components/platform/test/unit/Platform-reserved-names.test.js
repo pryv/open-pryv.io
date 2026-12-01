@@ -34,4 +34,14 @@ describe('[PLRR] reserved usernames: routing names vs the word list', () => {
     }
     assert.equal(platform.isUsernameRoutingReserved('firstuser'), false);
   });
+
+  it('[PLRR3] the id of the administration trail is refused as a new username, not routing-reserved', () => {
+    const platform = new Platform();
+    for (const name of ['platform-trail', 'Platform-Trail']) {
+      assert.equal(platform.isUsernameReserved(name), true, name);
+      assert.equal(platform.isUsernameInReservedList(name), true, name);
+      assert.equal(platform.isUsernameRoutingReserved(name), false, 'a restore of such an account is not refused: ' + name);
+    }
+    assert.equal(platform.isUsernameReserved('platform-trails'), false);
+  });
 });
