@@ -18,7 +18,10 @@ const require = createRequire(import.meta.url);
  * name hash), streams and events, purge; permissions and second factor;
  * live ids, store off; the platform trail.
  * [MGW] the retention pass (`managedStorage.retentionDays`).
- * [MGK] the integrity check covers the managed events.
+ * [MGO] the orphan pass: managed data of no account, record nor erasure in
+ * progress adopted into retention, then handled by the routes above.
+ * [MGK] the integrity check covers the managed events, retained ones by
+ * their id (`bin/integrity-check.js --user`, `--retained`).
  * Runs only on a core where the managed store is mounted (`managedStorage.active`).
  */
 
@@ -26,13 +29,17 @@ const require = createRequire(import.meta.url);
 
 const sinon = require('sinon');
 const { getMall } = require('mall');
-const { withInjectedConfig } = require('test-helpers');
+const { withInjectedConfig, childStorageEngineEnv } = require('test-helpers');
 const { getStorageLayer } = require('storage');
 const { Deletion } = require('business/src/auth/deletion.ts');
 const { getErasuresLocal } = require('business/src/auth/erasures.ts');
 const ledger = require('business/src/erasureLedger/index.ts');
 const { setPolicySourceForTests } = require('business/src/accesses/managedStorePolicy.ts');
-const { createAccountAutoDeletionSweep, purgeExpiredManagedData, RETENTION_EXPIRED_ACT } = require('api-server/src/methods/helpers/autoDeletionSweep.ts');
+const { createAccountAutoDeletionSweep, purgeExpiredManagedData, RETENTION_EXPIRED_ACT, adoptOrphanManagedData, ORPHAN_ADOPTED_ACT } = require('api-server/src/methods/helpers/autoDeletionSweep.ts');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { fileURLToPath } = require('node:url');
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../');
 const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 
@@ -49,6 +56,7 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
   const fixtureSets = [];
   const roleUserIds = [];
   const retainedIds = new Set();
+  const adoptedIds = new Set();
 
   before(async function () {
     await initTests();
@@ -79,6 +87,7 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
       await platform.deletePlatformKv(ledger.LEDGER_PREFIX + ledger.userIdHash(key, id)).catch(() => {});
       await (await getErasuresLocal()).delete(id).catch(() => {});
     }
+    for (const id of adoptedIds) await store.purgeUser(id).catch(() => {});
     for (const fixtures of fixtureSets) await fixtures.clean();
   });
 
@@ -265,6 +274,7 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
       const pending = await erasures.get(who.id);
       assert.match(String(pending.lastError), /^retainManagedData: /);
       assert.ok(!pending.doneSteps.includes('retainManagedData'));
+      for (const step of ['deleteUser', 'deleteAuditData']) assert.ok(pending.doneSteps.includes(step), 'done before the step: ' + step);
       await erasures.put({ ...pending, updatedAt: pending.updatedAt - STALE_MS });
       const result = await completionPass(who);
       assert.equal(result.completed, 1);
@@ -273,6 +283,38 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
       assert.ok(Math.abs(record.deletedAt - pending.startedAt / 1000) < 0.01, 'deletedAt is the erasure start');
       assert.equal((await ledgerRow(who)).managedData, 'retained');
       assert.equal(await erasures.get(who.id), null);
+    });
+
+    it('[MGD12] a managed store failing on a resumed erasure fails the step (not done), even with an "erased user" error; the next resume completes it', async () => {
+      const who = await enabledAccount('mgd');
+      const original = store.retainUser;
+      let failWith = new Error('injected managed storage failure');
+      sinon.stub(store, 'retainUser').callsFake(async function (...args) {
+        if (failWith != null) throw failWith;
+        return await original.apply(this, args);
+      });
+      await assert.rejects(new Deletion(null, storageLayer, config).eraseAccount({ id: who.id, username: who.username }, { trigger: 'inactivity' }));
+      const erasures = await getErasuresLocal();
+      let pending = await erasures.get(who.id);
+      await erasures.put({ ...pending, updatedAt: pending.updatedAt - STALE_MS });
+      // On the resume the account's own files are gone: an error that reads as
+      // such must not count the managed data step as done.
+      failWith = Object.assign(new Error('user directory erased: injected'), { name: 'ErasedUserError' });
+      let result = await completionPass(who);
+      assert.equal(result.completed, 0);
+      pending = await erasures.get(who.id);
+      assert.ok(pending != null, 'the erasure is still unfinished');
+      assert.ok(pending.attempts >= 2, 'resumed: ' + pending.attempts);
+      assert.ok(!pending.doneSteps.includes('retainManagedData'), 'not counted as done');
+      assert.match(String(pending.lastError), /^retainManagedData: /);
+      assert.equal(await store.getRetained(who.id), null);
+      assert.equal(await ledgerRow(who), null, 'no proof without the outcome');
+      failWith = null;
+      await erasures.put({ ...pending, updatedAt: pending.updatedAt - STALE_MS });
+      result = await completionPass(who);
+      assert.equal(result.completed, 1);
+      assert.ok(await store.getRetained(who.id) != null);
+      assert.equal((await ledgerRow(who)).managedData, 'retained');
     });
   });
 
@@ -322,7 +364,9 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
       assert.ok(!ids.includes(live.id), 'a live id is never retained data');
       assert.equal(res.body.total, ids.length);
       const view = res.body.retained.find((r) => r.userId === erased.id);
-      assert.deepEqual(Object.keys(view).sort(), ['coreId', 'deletedAt', 'events', 'retainedAt', 'streams', 'userId', 'usernameHash', 'usernameHashKeyId']);
+      assert.deepEqual(Object.keys(view).sort(), ['coreId', 'deletedAt', 'deletedAtSource', 'events', 'origin', 'retainedAt', 'streams', 'userId', 'usernameHash', 'usernameHashKeyId']);
+      assert.equal(view.origin, null, 'written by the erasure');
+      assert.equal(view.deletedAtSource, null);
       assert.equal(view.streams, 3);
       assert.equal(view.events, 3);
       assert.equal(view.usernameHash, ledger.usernameHash(key, erased.username));
@@ -487,6 +531,113 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
     });
   });
 
+  // ------------------------------------------------------------ [MGO] the orphan pass
+
+  describe('[MGO] the orphan pass', function () {
+    /**
+     * One orphan pass with a state of the test's own. The pass walks the whole
+     * store: data other suites left behind (test accounts removed without an
+     * erasure) is adopted too, and purged after the suite.
+     */
+    async function orphanPass (state) {
+      const result = await adoptOrphanManagedData(config, { state });
+      for (const a of result.adopted) adoptedIds.add(a.userId);
+      return result;
+    }
+
+    it('[MGO8] an account erased while the step did nothing: its data adopted on the second pass (ledger date and name hash), then listed, read and purged through the retained routes; one platform-trail record', async () => {
+      const who = await enabledAccount('mgo');
+      sinon.stub(Deletion.prototype, 'retainManagedData').callsFake(function (_context, _params, _result, next) { next(); });
+      assert.equal(await new Deletion(null, storageLayer, config).eraseAccount({ id: who.id, username: who.username }, { trigger: 'date' }), true);
+      sinon.restore();
+      assert.equal(await exists(who), false);
+      assert.equal(await store.getRetained(who.id), null, 'no record: an orphan');
+      assert.deepEqual(await store.countUserData(who.id), { streams: 3, events: 3 });
+      const row = await ledgerRow(who);
+      assert.ok(row != null, 'the erasure is in the ledger');
+      assert.equal(row.managedData, undefined, 'the ledger says nothing of the managed data');
+
+      const state = { candidates: new Set() };
+      const first = await orphanPass(state);
+      assert.ok(first.firstSightings.includes(who.id), 'a candidate');
+      assert.equal(await store.getRetained(who.id), null, 'not adopted on the first sighting');
+      assert.equal((await coreRequest.post(RETAINED + '/lookup').set('Authorization', adminKey).send({ userId: who.id })).status, 404);
+
+      let second;
+      const records = await recording(ORPHAN_ADOPTED_ACT, async () => { second = await orphanPass(state); });
+      const adoption = second.adopted.find((a) => a.userId === who.id);
+      assert.ok(adoption != null, 'adopted: ' + JSON.stringify(second));
+      assert.equal(adoption.deletedAtSource, 'ledger');
+      assert.ok(Math.abs(adoption.deletedAt - row.startedAt / 1000) < 0.01, 'deletedAt is the erasure start');
+      assert.deepEqual([adoption.streams, adoption.events], [3, 3]);
+      const record = await store.getRetained(who.id);
+      assert.equal(record.origin, 'orphan');
+      assert.equal(record.deletedAtSource, 'ledger');
+      assert.equal(record.usernameHash, ledger.usernameHash(key, who.username));
+      assert.equal(record.usernameHashKeyId, key.keyId);
+      assert.equal(record.coreId, row.coreId);
+      // (the test fixtures give an account its username as id: the id is left out of this check)
+      const { userId: _id, ...rest } = record;
+      assert.ok(!JSON.stringify(rest).includes(who.username), 'no username in clear');
+      const mine = records.filter((r) => r.record.target?.userId === who.id);
+      assert.equal(mine.length, 1, JSON.stringify(records));
+      assert.equal(mine[0].outcome, 'valid');
+      assert.equal(mine[0].accessId, 'system');
+      assert.deepEqual(mine[0].record.subject, { via: 'system' });
+      assert.deepEqual(mine[0].record.result, { streams: 3, events: 3, deletedAtSource: 'ledger' });
+
+      // From then on: ordinary retained data.
+      let res = await coreRequest.get(RETAINED).set('Authorization', adminKey).query({ limit: 1000 });
+      const view = res.body.retained.find((r) => r.userId === who.id);
+      assert.deepEqual([view.origin, view.deletedAtSource, view.streams, view.events], ['orphan', 'ledger', 3, 3]);
+      res = await coreRequest.post(RETAINED + '/lookup').set('Authorization', adminKey).send({ username: who.username });
+      assert.deepEqual(res.body.retained.map((r) => r.userId), [who.id], 'found by its name too');
+      res = await coreRequest.get(RETAINED + '/' + who.id + '/events').set('Authorization', adminKey);
+      assert.deepEqual(res.body.events.map((e) => e.id).sort(), [...who.eventIds].sort());
+      res = await coreRequest.delete(RETAINED + '/' + who.id).set('Authorization', adminKey);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(await store.getRetained(who.id), null);
+      assert.deepEqual(await store.countUserData(who.id), { streams: 0, events: 0 });
+    });
+
+    it('[MGO9] no ledger record: dated at the adoption, no name hash; an id with an erasure in progress or an account is left alone; deletion records only: cleaned', async () => {
+      const now = Date.now() / 1000;
+      const stream = (id) => ({ id, name: id, parentId: null, created: now, createdBy: 'test', modified: now, modifiedBy: 'test', deleted: null });
+      const orphan = 'mgo' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-16);
+      const erasing = 'mgo' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-16);
+      const deletedOnly = 'mgo' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-16);
+      for (const id of [orphan, erasing, deletedOnly]) retainedIds.add(id);
+      const live = await enabledAccount('mgo');
+      await store.importUserStreams(orphan, [stream('o-a'), stream('o-b')]);
+      await store.importUserStreams(erasing, [stream('e-a')]);
+      await store.importUserStreams(deletedOnly, [{ ...stream('d-a'), deleted: now }]);
+      const erasures = await getErasuresLocal();
+      await erasures.put({ userId: erasing, username: erasing, trigger: 'admin', startedAt: Date.now(), updatedAt: Date.now(), doneSteps: [], seriesNamespaces: null, attempts: 1, lastError: null });
+
+      const state = { candidates: new Set() };
+      const before = Date.now() / 1000;
+      const first = await orphanPass(state);
+      assert.ok(first.firstSightings.includes(orphan) && first.firstSightings.includes(deletedOnly));
+      for (const id of [erasing, live.id]) assert.ok(!first.firstSightings.includes(id), id + ' is no candidate');
+      const second = await orphanPass(state);
+      const adoption = second.adopted.find((a) => a.userId === orphan);
+      assert.ok(adoption != null, JSON.stringify(second));
+      assert.equal(adoption.deletedAtSource, 'adoption');
+      assert.ok(adoption.deletedAt >= before - 1, 'dated at the adoption');
+      const record = await store.getRetained(orphan);
+      assert.deepEqual([record.origin, record.deletedAtSource, record.usernameHash, record.usernameHashKeyId, record.coreId], ['orphan', 'adoption', null, null, coreId]);
+      assert.ok(second.cleaned.includes(deletedOnly));
+      assert.deepEqual(await store.exportUserStreams(deletedOnly), [], 'deletion records removed');
+      assert.equal(await store.getRetained(deletedOnly), null);
+      for (const id of [erasing, live.id]) {
+        assert.equal(await store.getRetained(id), null, id + ' left alone');
+        assert.ok(!second.adopted.some((a) => a.userId === id));
+      }
+      assert.deepEqual(await store.countUserData(erasing), { streams: 1, events: 0 });
+      assert.deepEqual(await store.countUserData(live.id), { streams: 3, events: 3 });
+    });
+  });
+
   // ------------------------------------------------------------ [MGK] integrity
 
   describe('[MGK] the integrity check', function () {
@@ -518,6 +669,73 @@ describe('[MGD] [MGN] [MGW] [MGK] managed store: the data of erased accounts', f
       await checker._checkUserManagedEvents(store, who.id, retained);
       assert.equal(retained.checked, 3);
       assert.equal(retained.errors.length, 1);
+    });
+
+    /** `bin/integrity-check.js` on this core's storage (the test configuration, the managed store active). */
+    function runCli (args) {
+      const res = spawnSync('node', [path.join(REPO_ROOT, 'bin/integrity-check.js'), ...args], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        timeout: 60000,
+        env: { ...process.env, ...childStorageEngineEnv(), managedStorage__active: 'true' }
+      });
+      return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', out: (res.stdout ?? '') + (res.stderr ?? '') };
+    }
+
+    it('[MGK2] a retained id is checked on its managed data only (`checkRetained`, the CLI `--user <id>` and `--retained`); a changed retained event is reported; an id with neither account nor record goes the account way', async function () {
+      this.timeout(240000);
+      const IntegrityCheck = require('business/src/integrity/IntegrityCheck.ts').default;
+      const checker = await new IntegrityCheck().init();
+      if (!checker.integrity.events.isActive) return this.skip();
+      const who = await enabledAccount('mgk');
+      await eraseWithAdminKey(who);
+      const none = await account('mgk');
+      await eraseWithAdminKey(none);
+      assert.equal(await store.getRetained(none.id), null);
+
+      assert.equal(await checker.isRetainedId(who.id), true);
+      assert.equal(await checker.isRetainedId(none.id), false);
+      const report = await checker.checkRetained(who.id);
+      assert.deepEqual({ ...report, managedEvents: { ...report.managedEvents } }, {
+        userId: who.id, retained: true, ok: true, verified: true, managedEvents: { status: 'checked', checked: 3, errors: [] }
+      });
+      for (const id of [none.id, 'nobody' + cuid()]) {
+        await assert.rejects(checker.checkRetained(id), (err) => err.id === 'unknown-resource', id);
+      }
+
+      let res = runCli(['--user', who.id]);
+      assert.equal(res.status, 0, res.out);
+      assert.match(res.stdout, /Checking integrity for retained id/);
+      assert.match(res.stdout, /retained managed-events=3/);
+      assert.match(res.stdout, /1 retained id\(s\), 3 retained managed events checked/);
+      res = runCli(['--retained', '--json']);
+      const listed = JSON.parse(res.stdout).find((r) => r.userId === who.id);
+      assert.ok(listed != null, res.out);
+      assert.deepEqual([listed.retained, listed.ok, listed.managedEvents.checked], [true, true, 3]);
+
+      // a retained event changed in storage
+      const record = await store.getRetained(who.id);
+      const streams = await store.exportUserStreams(who.id);
+      const rows = [];
+      for await (const e of store.exportUserEvents(who.id)) rows.push(e);
+      const changed = rows.find((e) => e.content === 1532);
+      changed.content = 2;
+      await store.purgeUser(who.id);
+      await store.importUserStreams(who.id, streams);
+      await store.importUserEvents(who.id, rows);
+      const { userId: _u, retainedAt: _r, ...fields } = record;
+      await store.retainUser(who.id, fields);
+      res = runCli(['--user', who.id]);
+      assert.equal(res.status, 1, res.out);
+      assert.match(res.stdout, new RegExp('Managed event :_managed:' + changed.id + ': integrity mismatch'));
+      res = runCli(['--retained']);
+      assert.equal(res.status, 1, res.out);
+      assert.match(res.stdout, /Retained id: \S+ .* FAILED/);
+
+      // neither an account nor a record: the account check, as before
+      res = runCli(['--user', none.id]);
+      assert.match(res.stdout, /Checking integrity for user:/, res.out);
+      assert.doesNotMatch(res.out, /retained/);
     });
   });
 });

@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import type { Logger } from '@pryv/boiler';
 const require = createRequire(import.meta.url);
 const { fromCallback } = require('utils');
+const errors = require('errors').factory;
 
 /**
  * Per-user and system-wide integrity verification.
@@ -43,7 +44,20 @@ type Report = {
 };
 /** What the managed store gives here (see storages/interfaces/managedStorage). */
 type ManagedEventsSource = { exportUserEvents: (userId: string) => AsyncIterable<EventLike> };
+type ManagedRetainedSource = ManagedEventsSource & {
+  getRetained: (userId: string) => Promise<{ userId: string } | null>;
+  listRetained: (options?: { limit?: number | null, skip?: number | null }) => Promise<Array<{ userId: string }>>;
+};
+/** The report of a retained id: its managed events only (the account is gone). */
+type RetainedReport = {
+  userId: string;
+  retained: true;
+  ok: boolean;
+  verified: boolean;
+  managedEvents: StoreReport;
+};
 const MANAGED_STORE_ID = '_managed';
+const RETAINED_PAGE = 200;
 
 class IntegrityCheck {
   // Set by init() before any check* method runs — the `!` uses rely on it.
@@ -96,6 +110,70 @@ class IntegrityCheck {
     report.ok = stores.every((s) => s.errors.length === 0);
     report.verified = stores.every((s) => s.status === 'checked');
     return report;
+  }
+
+  /**
+   * Whether `userId` names retained data: not an account of this core, and a
+   * retention record of the managed store (when mounted). The choice between
+   * `checkUser` and `checkRetained` is made on this, up front.
+   */
+  async isRetainedId (userId: string): Promise<boolean> {
+    const store = managedRetainedSource();
+    if (store == null) return false;
+    if (await this._isAccountOfThisCore(userId)) return false;
+    return (await store.getRetained(userId)) != null;
+  }
+
+  /**
+   * Integrity of the retained managed data of an erased account (its managed
+   * events; the account itself is gone, so is the rest of the check).
+   * @throws unknown-resource when the store is not mounted, the id is an
+   *   account of this core, or it has no retention record
+   */
+  async checkRetained (userId: string): Promise<RetainedReport> {
+    const store = managedRetainedSource();
+    if (store == null) throw errors.unknownResource('retained managed data', userId);
+    if (await this._isAccountOfThisCore(userId) || (await store.getRetained(userId)) == null) {
+      throw errors.unknownResource('retained managed data', userId);
+    }
+    const managedEvents: StoreReport = { status: 'inactive', checked: 0, errors: [] };
+    if (this.integrity!.events.isActive) await this._checkUserManagedEvents(store, userId, managedEvents);
+    return { userId, retained: true, ok: managedEvents.errors.length === 0, verified: managedEvents.status === 'checked', managedEvents };
+  }
+
+  /**
+   * Every retained id (oldest erasure first, ids of an account of this core
+   * left out), checked with `checkRetained`.
+   * @param [onComplete] - callback(userId, report) after each id
+   */
+  async checkAllRetained (onComplete?: (userId: string, report: RetainedReport) => void): Promise<RetainedReport[]> {
+    const store = managedRetainedSource();
+    if (store == null) throw errors.unknownResource('retained managed data');
+    const records: Array<{ userId: string }> = [];
+    for (let skip = 0; ; skip += RETAINED_PAGE) {
+      const page = await store.listRetained({ limit: RETAINED_PAGE, skip });
+      records.push(...page);
+      if (page.length < RETAINED_PAGE) break;
+    }
+    const reports: RetainedReport[] = [];
+    for (const { userId } of records) {
+      if (await this._isAccountOfThisCore(userId)) continue;
+      const report = await this.checkRetained(userId);
+      reports.push(report);
+      if (onComplete) onComplete(userId, report);
+    }
+    return reports;
+  }
+
+  /** Whether `userId` is in this core's users index (a failed read counts as yes: no retained check then). */
+  async _isAccountOfThisCore (userId: string): Promise<boolean> {
+    try {
+      const { getUsersLocalIndex } = require('storage');
+      const usersIndex: { getUsername: (id: string) => Promise<string | null | undefined> } = await getUsersLocalIndex();
+      return (await usersIndex.getUsername(userId)) != null;
+    } catch {
+      return true;
+    }
   }
 
   /**
@@ -305,6 +383,15 @@ class IntegrityCheck {
 function managedEventsSource (): ManagedEventsSource | null {
   const store = require('storages').managedStore as Partial<ManagedEventsSource> | null | undefined;
   return store != null && typeof store.exportUserEvents === 'function' ? store as ManagedEventsSource : null;
+}
+
+/** The managed store of this core with its retention reads, when mounted. */
+function managedRetainedSource (): ManagedRetainedSource | null {
+  const store = require('storages').managedStore as Partial<ManagedRetainedSource> | null | undefined;
+  return store != null && typeof store.exportUserEvents === 'function' && typeof store.getRetained === 'function' &&
+    typeof store.listRetained === 'function'
+    ? store as ManagedRetainedSource
+    : null;
 }
 
 export default IntegrityCheck;

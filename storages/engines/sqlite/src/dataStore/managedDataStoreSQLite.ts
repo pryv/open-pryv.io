@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { LRUCache as LRU } from 'lru-cache';
 import ds from '@pryv/datastore';
 import type { ManagedStorageOptions, RetentionRecord, RetainedEventsQuery, ManagedCounts } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
+import { USER_IDS_PAGE } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
 import type { StoredEvent, StoredStream } from '../../../../interfaces/_shared/domain.ts';
 import type { UserFileDb } from '../user/BaseStorageSQLite.ts';
 import { fileIdentity } from '../fileIdentity.ts';
@@ -314,7 +315,37 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     // Both handles on the file are closed before it goes (dispose closes them).
     streamsDbs!.evict(userId);
     eventsStorage!.closeUser(userId);
+    let entries: string[];
+    try {
+      entries = await fs.readdir(dir);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw err;
+    }
+    // The data first, the record last: an interrupted purge never leaves data
+    // without its record.
+    for (const name of entries) {
+      if (name !== RETAINED_FILE) await fs.rm(path.join(dir, name), { recursive: true, force: true });
+    }
     await fs.rm(dir, { recursive: true, force: true });
+  }
+
+  /** Directories of the root holding the managed file (current version), ascending. */
+  async function listUserIdsWithData (opts: { after?: string | null, limit?: number | null } = {}): Promise<string[]> {
+    await initStorage();
+    const limit = Number.isInteger(opts.limit) && (opts.limit as number) > 0 ? opts.limit as number : USER_IDS_PAGE;
+    const after = opts.after ?? null;
+    const fileName = eventsStorage!.fileName();
+    const names = (await fs.readdir(root!, { withFileTypes: true }))
+      .filter((e) => e.isDirectory() && (after == null || e.name > after))
+      .map((e) => e.name)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const ids: string[] = [];
+    for (const name of names) {
+      if (ids.length >= limit) break;
+      if (await exists(path.join(root!, name, fileName))) ids.push(name);
+    }
+    return ids;
   }
 
   async function exportUserStreams (userId: string): Promise<StoredStream[]> {
@@ -395,6 +426,7 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     getRetainedStreams,
     getRetainedEvents,
     purgeUser,
+    listUserIdsWithData,
     exportUserStreams,
     exportUserEvents,
     importUserStreams,

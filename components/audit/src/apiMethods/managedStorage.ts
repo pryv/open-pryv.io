@@ -24,13 +24,19 @@
  * `admin.managedStorage.retentionExpired`: retained data purged by the
  * retention pass (`managedStorage.retentionDays`), written by the server with
  * `subject: { via: 'system' }`, one record per erased account purged.
+ *
+ * `admin.managedStorage.orphanAdopted`: managed data of an id with no
+ * account, retention record nor erasure in progress on the core, adopted
+ * into retention by the sweep's orphan pass; written by the server with
+ * `subject: { via: 'system' }`, one record per id adopted.
  */
 export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.managedStorage.rootCreated',
   'admin.cli.managedStorage.rootDeleted'
 ]);
 export const SYSTEM_ACTS: readonly string[] = Object.freeze([
-  'admin.managedStorage.retentionExpired'
+  'admin.managedStorage.retentionExpired',
+  'admin.managedStorage.orphanAdopted'
 ]);
 const ROUTE_METHODS: readonly string[] = Object.freeze([
   'system.managedStorage.getAccount',

@@ -16,6 +16,7 @@
  */
 import ds from '@pryv/datastore';
 import type { ManagedStorageOptions, RetentionRecord, RetainedEventsQuery, ManagedCounts } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
+import { USER_IDS_PAGE } from '../../../../interfaces/managedStorage/ManagedStorage.ts';
 import type { StoredEvent, StoredStream } from '../../../../interfaces/_shared/domain.ts';
 import { CONTENT_QUERY_SUPPORT } from '../../../../shared/contentQueryConditions.ts';
 import { applyManagedEventRules, applyManagedStreamRules, retainedEventsStoreQuery, parentsFirst, NO_EVENT_FILES } from '../../../../shared/managedStore.ts';
@@ -247,12 +248,26 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
   async function purgeUser (userId: string): Promise<void> {
     await initStorage();
     await db!.withTransaction(async (client: { query: (sql: string, params: unknown[]) => Promise<unknown> }) => {
-      // Events before their links, as the account erasure orders them.
+      // One transaction, the record last. Events before their links, as the
+      // account erasure orders them.
       await client.query(`DELETE FROM ${TABLES.events} WHERE user_id = $1`, [userId]);
       await client.query(`DELETE FROM ${TABLES.eventStreams} WHERE user_id = $1`, [userId]);
       await client.query(`DELETE FROM ${TABLES.streams} WHERE user_id = $1`, [userId]);
       await client.query(`DELETE FROM ${TABLES.retained} WHERE user_id = $1`, [userId]);
     });
+  }
+
+  async function listUserIdsWithData (opts: { after?: string | null, limit?: number | null } = {}): Promise<string[]> {
+    await initStorage();
+    const limit = Number.isInteger(opts.limit) && (opts.limit as number) > 0 ? opts.limit as number : USER_IDS_PAGE;
+    // Byte order (COLLATE "C"), whatever the database collation: the same
+    // order for the sort and the `after` comparison, and the SQLite engine's.
+    const res = await db!.query(
+      `SELECT user_id FROM (SELECT user_id FROM ${TABLES.streams} UNION SELECT user_id FROM ${TABLES.events}) ids ` +
+      'WHERE $1::text IS NULL OR user_id COLLATE "C" > $1::text ORDER BY user_id COLLATE "C" LIMIT $2',
+      [opts.after ?? null, limit]
+    );
+    return res.rows.map((r: Row) => r.user_id as string);
   }
 
   async function exportUserStreams (userId: string): Promise<StoredStream[]> {
@@ -350,6 +365,7 @@ function createManagedDataStore (options: ManagedStorageOptions = { config: {} }
     getRetainedStreams,
     getRetainedEvents,
     purgeUser,
+    listUserIdsWithData,
     exportUserStreams,
     exportUserEvents,
     importUserStreams,

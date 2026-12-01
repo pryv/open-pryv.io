@@ -27,11 +27,12 @@ import { getPlatform } from 'platform';
 import type { EmailRowsIndex } from 'business/src/emails/heldAddress.ts';
 import { defaultIsLoopWorker } from 'cmc/src/bootRetryLoop.ts';
 import { erasureLedgerConfig } from 'business/src/erasureLedger/config.ts';
-import { purgeExpiredErasureRecords } from 'business/src/erasureLedger/index.ts';
+import { purgeExpiredErasureRecords, ledgerKey, readErasureRecord } from 'business/src/erasureLedger/index.ts';
 import { scrubExpiredSharedSecrets } from './sharedSecretsExpiry.ts';
-import { managedRetentionConfig, purgeExpiredRetained } from 'business/src/managedStorage/retention.ts';
+import { managedRetentionConfig, purgeExpiredRetained, adoptOrphans } from 'business/src/managedStorage/retention.ts';
+import type { ManagedOrphanStore, OrphanPassState, LedgerFacts } from 'business/src/managedStorage/retention.ts';
 import { managedStoreMounted } from './managedStorageAccounts.ts';
-import { managedStorage, isLiveAccount } from './managedStorageRetained.ts';
+import { managedStorage, isLiveAccount, isUserIdForm } from './managedStorageRetained.ts';
 import { recordAdminAct } from './adminAudit.ts';
 import type { AdminAuditContext } from './adminAudit.ts';
 
@@ -236,14 +237,90 @@ export async function purgeExpiredManagedData (config: ConfigLike, now: number =
   return purged.length;
 }
 
+export const ORPHAN_ADOPTED_ACT = 'admin.managedStorage.orphanAdopted';
+
+/** This process's orphan candidates, from one pass to the next. */
+const orphanPassState: OrphanPassState = { candidates: new Set() };
+
+/**
+ * What the erasure ledger says of `userId`: its erasure's start (seconds, as
+ * the erasure step dates a retention record), the keyed hash of its username
+ * and the core. Null when there is no ledger key, no record, or a record
+ * marked restored (that erasure was withdrawn). A failed read throws.
+ */
+async function ledgerFactsOf (config: ConfigLike, userId: string): Promise<LedgerFacts | null> {
+  let key: ReturnType<typeof ledgerKey>;
+  try {
+    key = ledgerKey(config);
+  } catch {
+    return null;
+  }
+  const row = await readErasureRecord(await getPlatform(), key, userId);
+  if (row == null || row.restoredAt != null) return null;
+  const startedAt = typeof row.startedAt === 'number' ? row.startedAt : row.deletedAt;
+  return { deletedAt: startedAt / 1000, usernameHash: row.usernameHash, usernameHashKeyId: row.keyId, coreId: row.coreId ?? null };
+}
+
+/**
+ * Adopt the orphan managed data of this core (rows of an id that is neither a
+ * live account, nor retained, nor under an erasure in progress) into
+ * retention, on its second sighting by this process (see `adoptOrphans`).
+ * Never purges data for looking orphaned (an id without live rows is only
+ * cleaned of its deletion records). Each adoption is recorded in the platform
+ * trail (`admin.managedStorage.orphanAdopted`, subject `system`, the account
+ * by id). Run after each sweep pass, before the retention pass, whenever the
+ * store is mounted. Returns the pass's result (null: store not mounted).
+ */
+export async function adoptOrphanManagedData (config: ConfigLike, options: { now?: number, state?: OrphanPassState } = {}): Promise<Awaited<ReturnType<typeof adoptOrphans>> | null> {
+  if (!managedStoreMounted()) return null;
+  const logger = getLogger('managed-storage');
+  let coreId: string | null = null;
+  try {
+    coreId = (await getPlatform()).coreId ?? null;
+  } catch {
+    coreId = null;
+  }
+  const erasures = await getErasuresLocal();
+  const store: ManagedOrphanStore = managedStorage();
+  const result = await adoptOrphans(store, {
+    state: options.state ?? orphanPassState,
+    listLiveIds: async () => (await (await getUsersRepository()).getAllUsersIdAndName()).map((u: { id: string }) => u.id),
+    isLive: isLiveAccount,
+    erasureInProgress: async (userId) => (await erasures.get(userId)) != null,
+    ledgerFacts: (userId) => ledgerFactsOf(config, userId),
+    isIdForm: isUserIdForm,
+    coreId,
+    now: options.now ?? timestamp.now(),
+    onAdopted: async (a) => {
+      const context: AdminAuditContext & Record<string, unknown> = {
+        methodId: ORPHAN_ADOPTED_ACT,
+        access: { id: 'system' },
+        auditIntegrityPayload: { subject: { via: 'system' } },
+        source: { name: 'system' },
+        tracing: NO_TRACING
+      };
+      // Never throws (a record not written is logged): the pass goes on.
+      await recordAdminAct(context, ORPHAN_ADOPTED_ACT, { target: { userId: a.userId }, result: { streams: a.streams, events: a.events, deletedAtSource: a.deletedAtSource } });
+    }
+  });
+  if (result.adopted.length > 0) {
+    logger.warn(`managed storage: the managed data of ${result.adopted.length} id(s) with no account, retention record nor erasure in progress on this core ` +
+      `adopted into retention (${result.adopted.map((a) => a.userId).join(', ')}): listed, read and purged through the retained-data routes`);
+  }
+  if (result.cleaned.length > 0) logger.info(`managed storage: deletion records of ${result.cleaned.length} id(s) with no live managed data removed`);
+  if (result.unchecked.length > 0) logger.warn(`managed storage: ${result.unchecked.length} id(s) with managed data not checked for adoption (a read failed), asked again next pass`);
+  return result;
+}
+
 /**
  * Start the sweep: first pass after a boot delay, then one pass every
  * `sweepIntervalMs` after the previous one ended (passes never overlap).
  * With the feature off (`account.autoDeletion.enabled: false`) a pass only
  * completes the account erasures left unfinished (by `auth.delete` too).
- * Each pass is followed by the erasure ledger retention, the retention of the
- * managed data of erased accounts and the scrub of expired shared secrets
- * (all run whatever the feature setting).
+ * Each pass is followed by the erasure ledger retention, the adoption of
+ * orphan managed data, the retention of the managed data of erased accounts
+ * and the scrub of expired shared secrets (all run whatever the feature
+ * setting).
  */
 export async function startAccountAutoDeletionSweep (config: ConfigLike, options: { firstPassDelayMs?: number } = {}): Promise<{ stop: () => void; sweep: AutoDeletionSweep }> {
   const logger = getLogger('account-auto-deletion');
@@ -262,6 +339,9 @@ export async function startAccountAutoDeletionSweep (config: ConfigLike, options
         .catch((err: unknown) => logger.error('account auto-deletion sweep failed: ' + (err instanceof Error ? err.message : String(err))))
         .then(() => purgeErasureLedger(config))
         .catch((err: unknown) => logger.error('erasure ledger retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
+        // Managed data of no account, retention record nor erasure: adopted into retention.
+        .then(() => runMaintenance(() => adoptOrphanManagedData(config)))
+        .catch((err: unknown) => logger.error('managed storage orphan pass failed: ' + (err instanceof Error ? err.message : String(err))))
         // Retained managed data past managedStorage.retentionDays.
         .then(() => runMaintenance(() => purgeExpiredManagedData(config)))
         .catch((err: unknown) => logger.error('managed storage retention pass failed: ' + (err instanceof Error ? err.message : String(err))))

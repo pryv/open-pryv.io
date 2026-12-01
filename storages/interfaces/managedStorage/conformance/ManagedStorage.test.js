@@ -301,5 +301,51 @@ export default function conformanceTests (getStore, getUserId, prefix) {
         assert.deepStrictEqual(await store.countUserData(target), await store.countUserData(source));
       });
     });
+
+    describe('listing the ids holding data', function () {
+      let withStream, withEvent, deletionOnly, recordOnly, fresh;
+
+      before(() => {
+        [withStream, withEvent, deletionOnly, recordOnly, fresh] = [getUserId(), getUserId(), getUserId(), getUserId(), getUserId()];
+      });
+
+      after(async () => {
+        for (const id of [withStream, withEvent, deletionOnly, recordOnly, fresh]) await store.purgeUser(id);
+      });
+
+      /** Every id, page by page. */
+      async function walk (limit) {
+        const out = [];
+        let after = null;
+        for (;;) {
+          const page = await store.listUserIdsWithData({ after, limit });
+          assert.ok(page.length <= limit, 'page within the limit');
+          out.push(...page);
+          if (page.length < limit) return out;
+          after = page[page.length - 1];
+        }
+      }
+
+      it(code(14) + ' lists the ids holding a stream or event row in any state, ascending, keyset paged; never an id without rows; creates nothing', async () => {
+        await store.streams.create(withStream, streamData('l-s', '*', 'S'));
+        await store.events.create(withEvent, eventData('l-e', ['l-none'], {}));
+        await store.streams.create(deletionOnly, streamData('l-gone', null, 'Gone'));
+        await store.streams.delete(deletionOnly, 'l-gone');
+        assert.deepStrictEqual(await store.countUserData(deletionOnly), { streams: 0, events: 0 });
+        await store.retainUser(recordOnly, { deletedAt: 1 });
+        await store.countUserData(fresh);
+
+        const all = await walk(2);
+        assert.strictEqual(new Set(all).size, all.length, 'no id twice');
+        for (let i = 1; i < all.length; i++) assert.ok(all[i - 1] < all[i], 'ascending: ' + all[i - 1] + ' ' + all[i]);
+        const ours = [withStream, withEvent, deletionOnly, recordOnly, fresh];
+        assert.deepStrictEqual(all.filter((id) => ours.includes(id)), [withStream, withEvent, deletionOnly].sort());
+        assert.deepStrictEqual(await walk(1000), all, 'the same whatever the page size');
+        assert.deepStrictEqual(await store.listUserIdsWithData({ after: all[all.length - 1] }), [], 'after the last: empty');
+        const firstTwo = await store.listUserIdsWithData({ limit: 2 });
+        assert.deepStrictEqual(firstTwo, all.slice(0, 2), 'from the first when no `after`');
+        assert.deepStrictEqual(await store.exportUserStreams(fresh), [], 'listing created nothing');
+      });
+    });
   });
 }

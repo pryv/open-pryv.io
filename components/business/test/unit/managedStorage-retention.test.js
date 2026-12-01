@@ -12,11 +12,14 @@
  * idempotent; the settings and their boot check.
  * [MGW] the retention pass (`purgeExpiredRetained`): records past the
  * period purged, live ids skipped, the rest kept.
+ * [MGO] the orphan pass (`adoptOrphans`): managed data of no account,
+ * record nor erasure in progress adopted into retention on its second
+ * sighting, never purged for looking orphaned.
  */
 
 import assert from 'node:assert/strict';
 import {
-  settleManagedData, purgeExpiredRetained, managedRetentionConfig, describeManagedRetentionConfig
+  settleManagedData, purgeExpiredRetained, managedRetentionConfig, describeManagedRetentionConfig, adoptOrphans
 } from '../../src/managedStorage/retention.ts';
 
 const DAY = 24 * 60 * 60;
@@ -34,7 +37,11 @@ function memoryStore () {
     async retainUser (userId, record) { calls.push(['retainUser', userId]); records.set(userId, { userId, ...record }); },
     async getRetained (userId) { return records.get(userId) ?? null; },
     async listRetained () { return [...records.values()].sort((a, b) => a.deletedAt - b.deletedAt); },
-    async purgeUser (userId) { calls.push(['purgeUser', userId]); data.delete(userId); records.delete(userId); }
+    async purgeUser (userId) { calls.push(['purgeUser', userId]); data.delete(userId); records.delete(userId); },
+    // An id with an entry in `data` holds rows (counts 0: deletion records only).
+    async listUserIdsWithData ({ after = null, limit = 1000 } = {}) {
+      return [...data.keys()].sort().filter((id) => after == null || id > after).slice(0, limit);
+    }
   };
 }
 
@@ -140,5 +147,132 @@ describe('[MGW] retention pass of the retained managed data', () => {
       assert.deepEqual(purged, [], String(retentionDays));
       assert.equal(store.records.size, 4);
     }
+  });
+});
+
+describe('[MGO] orphan pass of the managed data', () => {
+  const NOW = 1800000000;
+  const LEDGER = Object.freeze({ deletedAt: 1700000000, usernameHash: 'a'.repeat(64), usernameHashKeyId: 'k7654321', coreId: 'core-b' });
+
+  /** A store and the pass's dependencies: `live` accounts, `erasing` ids, `ledger` rows. */
+  function setup ({ live = [], erasing = [], ledger = {}, liveAtRecheck = [] } = {}) {
+    const store = memoryStore();
+    const state = { candidates: new Set() };
+    const adoptedSeen = [];
+    const deps = {
+      state,
+      listLiveIds: async () => live,
+      isLive: async (id) => live.includes(id) || liveAtRecheck.includes(id),
+      erasureInProgress: async (id) => erasing.includes(id),
+      ledgerFacts: async (id) => ledger[id] ?? null,
+      isIdForm: (id) => /^[A-Za-z0-9_-]{3,100}$/.test(id),
+      coreId: 'core-a',
+      now: NOW,
+      onAdopted: async (a) => { adoptedSeen.push(a); }
+    };
+    return { store, state, deps, adoptedSeen, pass: () => adoptOrphans(store, deps) };
+  }
+
+  it('[MGO1] adopts an orphan on its second sighting only: a record (adoption time, this core, no name hash, origin orphan), the data kept', async () => {
+    const { store, state, pass, adoptedSeen } = setup();
+    store.data.set('orph1', { streams: 2, events: 5 });
+    let result = await pass();
+    assert.deepEqual(result.firstSightings, ['orph1']);
+    assert.deepEqual(result.adopted, []);
+    assert.equal(store.records.size, 0, 'nothing written on the first sighting');
+    assert.deepEqual([...state.candidates], ['orph1']);
+    result = await pass();
+    assert.deepEqual(result.adopted, [{ userId: 'orph1', deletedAt: NOW, deletedAtSource: 'adoption', streams: 2, events: 5 }]);
+    assert.deepEqual(adoptedSeen, result.adopted);
+    assert.deepEqual(store.records.get('orph1'), {
+      userId: 'orph1', deletedAt: NOW, coreId: 'core-a', usernameHash: null, usernameHashKeyId: null, origin: 'orphan', deletedAtSource: 'adoption'
+    });
+    assert.deepEqual(store.data.get('orph1'), { streams: 2, events: 5 }, 'never purged');
+    assert.deepEqual(store.calls, [['retainUser', 'orph1']]);
+    assert.equal(state.candidates.size, 0);
+    // a third pass: it has a record now, nothing more happens
+    result = await pass();
+    assert.deepEqual([result.adopted, result.firstSightings], [[], []]);
+  });
+
+  it('[MGO2] skips live ids, retained ids and ids with an erasure in progress, pass after pass', async () => {
+    const { store, pass } = setup({ live: ['alive1'], erasing: ['erasing1'] });
+    for (const id of ['alive1', 'kept1', 'erasing1']) store.data.set(id, { streams: 1, events: 1 });
+    store.records.set('kept1', { userId: 'kept1', deletedAt: 5 });
+    for (let i = 0; i < 3; i++) {
+      const result = await pass();
+      assert.deepEqual([result.adopted, result.firstSightings, result.cleaned], [[], [], []]);
+    }
+    assert.deepEqual(store.calls, []);
+    assert.deepEqual(store.records.get('kept1'), { userId: 'kept1', deletedAt: 5 });
+  });
+
+  it('[MGO3] liveness read again before adopting: live or unreadable, skipped (and no longer a candidate)', async () => {
+    const { store, state, deps, pass } = setup({ liveAtRecheck: ['back1'] });
+    store.data.set('back1', { streams: 1, events: 0 });
+    store.data.set('unread1', { streams: 1, events: 0 });
+    await pass();
+    deps.isLive = async (id) => {
+      if (id === 'unread1') throw new Error('users index unreachable');
+      return id === 'back1';
+    };
+    const result = await pass();
+    assert.deepEqual(result.adopted, []);
+    assert.equal(store.records.size, 0);
+    assert.equal(state.candidates.size, 0);
+  });
+
+  it('[MGO4] a failed read of the accounts ends the pass: nothing written, the candidates kept', async () => {
+    const { store, state, deps, pass } = setup();
+    store.data.set('orph4', { streams: 1, events: 1 });
+    await pass();
+    deps.listLiveIds = async () => { throw new Error('users index unreachable'); };
+    await assert.rejects(pass(), /users index unreachable/);
+    assert.equal(store.records.size, 0);
+    assert.deepEqual([...state.candidates], ['orph4']);
+  });
+
+  it('[MGO5] an erasure ledger record gives `deletedAt`, the name hash and the core', async () => {
+    const { store, pass } = setup({ ledger: { orph5: LEDGER } });
+    store.data.set('orph5', { streams: 1, events: 2 });
+    await pass();
+    const result = await pass();
+    assert.equal(result.adopted[0].deletedAtSource, 'ledger');
+    assert.deepEqual(store.records.get('orph5'), {
+      userId: 'orph5', deletedAt: LEDGER.deletedAt, coreId: 'core-b', usernameHash: LEDGER.usernameHash, usernameHashKeyId: 'k7654321', origin: 'orphan', deletedAtSource: 'ledger'
+    });
+  });
+
+  it('[MGO6] an id holding deletion records only is cleaned, no record, no trail', async () => {
+    const { store, pass, adoptedSeen } = setup();
+    store.data.set('empty6', { streams: 0, events: 0 });
+    await pass();
+    const result = await pass();
+    assert.deepEqual(result.cleaned, ['empty6']);
+    assert.deepEqual(store.calls, [['purgeUser', 'empty6']]);
+    assert.equal(store.records.size, 0);
+    assert.deepEqual(adoptedSeen, []);
+  });
+
+  it('[MGO7] a check that fails skips the id for the pass; ids of another form are never adopted; pages through the store', async () => {
+    const { store, deps, pass } = setup();
+    for (const id of ['p1', 'p2x', 'p3x', 'p4x', 'p5x', 'p6x']) store.data.set(id, { streams: 1, events: 1 });
+    deps.pageSize = 2;
+    let failErasures = true;
+    let failLedger = true;
+    deps.erasureInProgress = async (id) => { if (id === 'p3x' && failErasures) throw new Error('erasures unreadable'); return false; };
+    deps.ledgerFacts = async (id) => { if (id === 'p4x' && failLedger) throw new Error('ledger unreadable'); return null; };
+    let result = await pass();
+    assert.deepEqual(result.firstSightings, ['p2x', 'p4x', 'p5x', 'p6x'], 'every page walked, `p1` (too short) never a candidate');
+    assert.deepEqual(result.unchecked, ['p3x']);
+    failErasures = false;
+    result = await pass();
+    assert.deepEqual(result.adopted.map((a) => a.userId), ['p2x', 'p5x', 'p6x']);
+    assert.deepEqual(result.unchecked, ['p4x'], 'the ledger read failed: tried again next pass');
+    assert.deepEqual(result.firstSightings, ['p3x']);
+    failLedger = false;
+    result = await pass();
+    assert.deepEqual(result.adopted.map((a) => a.userId), ['p3x', 'p4x']);
+    assert.ok(!store.records.has('p1'));
   });
 });

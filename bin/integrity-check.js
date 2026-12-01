@@ -16,7 +16,8 @@
 //
 // Usage:
 //   node bin/integrity-check.js                    # check all users + the platform DB
-//   node bin/integrity-check.js --user userId123   # check a single user
+//   node bin/integrity-check.js --user userId123   # check a single user (or a retained id)
+//   node bin/integrity-check.js --retained         # check the retained managed data only
 //   node bin/integrity-check.js --platform         # check the platform DB only
 //   node bin/integrity-check.js --json             # output report as JSON
 //   node bin/integrity-check.js --platform --config config/host-config.yml
@@ -100,9 +101,9 @@ require('@pryv/boiler').init({
       throw err;
     }
 
-    // Platform DB: this core's copy. Skipped for a single-user run.
+    // Platform DB: this core's copy. Skipped for a single-user or retained run.
     let platformReport = null;
-    if (!args.user) {
+    if (!args.user && !args.retained) {
       platformReport = await require('storages').platformDB.checkStoreIntegrity();
       if (args.platform) {
         if (args.json) console.log(JSON.stringify(platformReport, null, 2));
@@ -118,10 +119,20 @@ require('@pryv/boiler').init({
     const log = args.json ? () => {} : (msg) => console.log(msg);
 
     let reports;
-    if (args.user) {
+    if (args.user && await checker.isRetainedId(args.user)) {
+      // Not an account of this core, its managed data retained: that data only.
+      log(`Checking integrity for retained id: ${args.user}`);
+      reports = [await checker.checkRetained(args.user)];
+      log(`  ${userReportLine(reports[0], args.user)}`);
+    } else if (args.user) {
       log(`Checking integrity for user: ${args.user}`);
       const report = await checker.checkUser(args.user);
       reports = [report];
+    } else if (args.retained) {
+      log('Checking integrity for the retained managed data...');
+      reports = await checker.checkAllRetained((userId, report) => {
+        log(`  ${userReportLine(report, userId)}`);
+      });
     } else {
       log('Checking integrity for all users...');
       reports = await checker.checkAllUsers((userId, report) => {
@@ -159,10 +170,12 @@ require('@pryv/boiler').init({
  */
 function userReportLine (report, userId) {
   const name = report.username || userId;
-  const detail = `events=${storeCheckDetail(report.events)} accesses=${storeCheckDetail(report.accesses)}` +
-    (report.managedEvents != null ? ` managed-events=${storeCheckDetail(report.managedEvents)}` : '');
+  const detail = report.retained === true
+    ? `retained managed-events=${storeCheckDetail(report.managedEvents)}`
+    : `events=${storeCheckDetail(report.events)} accesses=${storeCheckDetail(report.accesses)}` +
+      (report.managedEvents != null ? ` managed-events=${storeCheckDetail(report.managedEvents)}` : '');
   if (!report.ok) {
-    const errorCount = report.events.errors.length + report.accesses.errors.length + (report.managedEvents?.errors.length ?? 0);
+    const errorCount = (report.events?.errors.length ?? 0) + (report.accesses?.errors.length ?? 0) + (report.managedEvents?.errors.length ?? 0);
     return `[ERRORS] ${name} — ${detail} (${errorCount} errors)`;
   }
   if (!report.verified) return `[NOT VERIFIED] ${name} — ${detail}`;
@@ -184,20 +197,30 @@ function printReport (reports) {
   let totalAccesses = 0;
   let totalErrors = 0;
   let unverified = 0;
-  const withManaged = reports.some((r) => r.managedEvents != null);
+  let retainedIds = 0;
+  let retainedManaged = 0;
+  const withManaged = reports.some((r) => r.managedEvents != null && r.retained !== true);
 
   for (const r of reports) {
-    totalEvents += r.events.checked;
-    totalManaged += r.managedEvents?.checked ?? 0;
-    totalAccesses += r.accesses.checked;
+    const eventErrors = r.events?.errors ?? [];
+    const accessErrors = r.accesses?.errors ?? [];
+    if (r.retained === true) {
+      // Retained managed data of an erased account: counted apart.
+      retainedIds++;
+      retainedManaged += r.managedEvents.checked;
+    } else {
+      totalEvents += r.events.checked;
+      totalManaged += r.managedEvents?.checked ?? 0;
+      totalAccesses += r.accesses.checked;
+    }
     const managedErrors = r.managedEvents?.errors ?? [];
-    const errors = r.events.errors.length + r.accesses.errors.length + managedErrors.length;
+    const errors = eventErrors.length + accessErrors.length + managedErrors.length;
     totalErrors += errors;
     if (!r.verified) unverified++;
 
     if (errors > 0) {
-      console.log(`User: ${r.username || r.userId} — FAILED`);
-      for (const err of r.events.errors) {
+      console.log(`${r.retained === true ? 'Retained id' : 'User'}: ${r.username || r.userId} — FAILED`);
+      for (const err of eventErrors) {
         console.log(`  Event ${err.eventId}: ${err.error}`);
         if (err.expected) console.log(`    expected: ${err.expected}`);
         if (err.actual) console.log(`    actual:   ${err.actual}`);
@@ -207,7 +230,7 @@ function printReport (reports) {
         if (err.expected) console.log(`    expected: ${err.expected}`);
         if (err.actual) console.log(`    actual:   ${err.actual}`);
       }
-      for (const err of r.accesses.errors) {
+      for (const err of accessErrors) {
         console.log(`  Access ${err.accessId}: ${err.error}`);
         if (err.expected) console.log(`    expected: ${err.expected}`);
         if (err.actual) console.log(`    actual:   ${err.actual}`);
@@ -215,12 +238,18 @@ function printReport (reports) {
     }
   }
 
-  console.log(`\nSummary: ${reports.length} users, ${totalEvents} events, ` + (withManaged ? `${totalManaged} managed events, ` : '') + `${totalAccesses} accesses checked`);
+  const users = reports.length - retainedIds;
+  if (users > 0 || retainedIds === 0) {
+    console.log(`\nSummary: ${users} users, ${totalEvents} events, ` + (withManaged ? `${totalManaged} managed events, ` : '') + `${totalAccesses} accesses checked`);
+  }
+  if (retainedIds > 0) {
+    console.log(`${users > 0 ? '' : '\nSummary: '}${retainedIds} retained id(s), ${retainedManaged} retained managed events checked`);
+  }
   if (totalErrors > 0) {
     console.log(`  ${totalErrors} integrity error(s) found`);
   }
   if (unverified > 0) {
-    console.log(`  ${unverified} of ${reports.length} user(s) NOT verified (integrity inactive or store unavailable)`);
+    console.log(`  ${unverified} of ${reports.length} user(s) or retained id(s) NOT verified (integrity inactive or store unavailable)`);
   }
   if (totalErrors === 0 && unverified === 0) {
     console.log('  All integrity checks passed');
@@ -233,10 +262,11 @@ function printPlatformReport (report) {
 }
 
 function parseArgs (argv) {
-  const args = { user: null, platform: false, json: false, help: false, usageError: false };
+  const args = { user: null, retained: false, platform: false, json: false, help: false, usageError: false };
   for (let i = 0; i < argv.length; i++) {
     switch (argv[i]) {
       case '--user': case '-u': args.user = argv[++i]; break;
+      case '--retained': args.retained = true; break;
       case '--platform': args.platform = true; break;
       case '--json': args.json = true; break;
       case '--config': i++; break; // file consumed by boiler at init
@@ -247,8 +277,8 @@ function parseArgs (argv) {
         args.usageError = true;
     }
   }
-  if (args.user && args.platform) {
-    console.error('--user and --platform are exclusive');
+  if ([args.user != null, args.retained, args.platform].filter(Boolean).length > 1) {
+    console.error('--user, --retained and --platform are exclusive');
     args.help = true;
     args.usageError = true;
   }
@@ -260,7 +290,10 @@ function printUsage () {
 Usage: node bin/integrity-check.js [options]
 
 Options:
-  --user, -u <userId>   Check a single user (default: all users and the platform DB)
+  --user, -u <userId>   Check a single user (default: all users and the platform DB);
+                        an id that is not an account of this core and whose
+                        managed data is retained: that retained data only
+  --retained            Check the retained managed data of erased accounts only
   --platform            Check this core's copy of the platform DB only
   --json                Output report as JSON
   --config <file>       Layer a host-config file on top of the default config;

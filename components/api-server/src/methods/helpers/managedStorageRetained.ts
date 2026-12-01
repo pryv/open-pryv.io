@@ -33,6 +33,10 @@ export type RetainedView = {
   coreId: string | null;
   usernameHash: string | null;
   usernameHashKeyId: string | null;
+  /** `orphan`: adopted by the orphan pass; null: written by the account erasure. */
+  origin: string | null;
+  /** Orphans: `ledger` or `adoption` (where `deletedAt` comes from); null otherwise. */
+  deletedAtSource: string | null;
   streams: number;
   events: number;
 };
@@ -74,6 +78,8 @@ export async function viewOf (record: RetentionRecord): Promise<RetainedView> {
     coreId: str(record.coreId),
     usernameHash: str(record.usernameHash),
     usernameHashKeyId: str(record.usernameHashKeyId),
+    origin: str(record.origin),
+    deletedAtSource: str(record.deletedAtSource),
     streams: counts.streams,
     events: counts.events
   };

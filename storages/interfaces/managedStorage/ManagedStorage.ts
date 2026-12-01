@@ -63,6 +63,18 @@ export type RetentionRecord = {
    * data of the records written since the previous run.
    */
   retainedAt?: number;
+  /**
+   * `orphan`: written by the adoption of managed rows found without an
+   * account, a retention record or an erasure in progress (the sweep's
+   * orphan pass). Absent: written by the account erasure.
+   */
+  origin?: 'orphan';
+  /**
+   * Orphans only: where `deletedAt` comes from: `ledger` (the erasure
+   * ledger's record of the account, its erasure's start) or `adoption` (the
+   * adoption time, no ledger record).
+   */
+  deletedAtSource?: 'ledger' | 'adoption';
 };
 
 export type ManagedCounts = { streams: number; events: number };
@@ -92,8 +104,18 @@ export interface ManagedStorage {
   getRetainedStreams (userId: string): Promise<StoredStream[]>;
   /** Events in any state but deleted (trashed included). */
   getRetainedEvents (userId: string, query?: RetainedEventsQuery): Promise<StoredEvent[]>;
-  /** Removes every stream, event and the retention record of the account. */
+  /**
+   * Removes every stream, event and the retention record of the account: the
+   * data first, the record last (an interrupted purge never leaves data
+   * without its record).
+   */
   purgeUser (userId: string): Promise<void>;
+  /**
+   * The ids holding at least one stream or event row in any state (deletion
+   * records included), ascending, keyset paged: `after` excluded (null: from
+   * the first), `limit` default 1000. Reading never creates storage.
+   */
+  listUserIdsWithData (options?: { after?: string | null, limit?: number | null }): Promise<string[]>;
   /**
    * Backup: every stream row of the account (trashed streams and deletion
    * records included), flat (no `children`), parents before their children.
@@ -118,12 +140,16 @@ const REQUIRED_METHODS = [
   'getRetainedStreams',
   'getRetainedEvents',
   'purgeUser',
+  'listUserIdsWithData',
   'exportUserStreams',
   'exportUserEvents',
   'importUserStreams',
   'importUserEvents',
   'close'
 ] as const;
+
+/** Default page of `listUserIdsWithData`. */
+export const USER_IDS_PAGE = 1000;
 
 /** The data store id the mall registers the managed store under. */
 export const MANAGED_STORE_ID = '_managed';

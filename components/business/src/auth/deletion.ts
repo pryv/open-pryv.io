@@ -767,7 +767,10 @@ class Deletion {
         const resuming = record != null && record.attempts > 1;
         // Per-user files of an account whose directory is already gone refuse
         // to open again (by design): on a resumed erasure that means done.
-        if (err != null && !(resuming && isErasedUserError(err))) {
+        // Never for the managed data: its files are not in the account's
+        // directory, a failure there is a failure (no outcome, no proof).
+        const erasedMeansDone = resuming && name !== 'retainManagedData' && isErasedUserError(err);
+        if (err != null && !erasedMeansDone) {
           this.#stopHeartbeat(context);
           if (record == null) return next(err);
           this.#updateRecord(context, (r) => { r.lastError = `${name}: ${errorText(err)}`; })

@@ -27,14 +27,16 @@ import { factory as errors } from 'errors';
  *
  * Retained data (the managed data of erased accounts, kept on this core):
  *
- *   system.managedStorage.listRetained        managedStorage:read    `{ retained: [view], next }` (oldest erasure first)
+ *   system.managedStorage.listRetained        managedStorage:read    `{ retained: [view], total }` (oldest erasure first; `limit`, `skip`)
  *   system.managedStorage.lookupRetained      managedStorage:read    by `userId`, or `username` (the ledger's keyed hash): `{ retained: [view] }`
  *   system.managedStorage.getRetainedStreams  managedStorage:read    `{ streams }` (the tree, trashed included)
  *   system.managedStorage.getRetainedEvents   managedStorage:read    `{ events }` (any state but deleted)
  *   system.managedStorage.deleteRetained      managedStorage:delete  purges the data and its record
  *
  * A view is `{ userId, deletedAt, retainedAt, coreId, usernameHash,
- * usernameHashKeyId, streams, events }` (counts of live streams and events).
+ * usernameHashKeyId, origin, deletedAtSource, streams, events }` (counts of
+ * live streams and events; `origin` `orphan` and `deletedAtSource` `ledger` |
+ * `adoption` for data adopted by the orphan pass, both null otherwise).
  * An id that is a live account of this core is never retained data (an
  * account restored over data retained under its id): 404, as an unknown id.
  *

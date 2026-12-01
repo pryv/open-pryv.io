@@ -329,6 +329,7 @@ const PINS = {
         'importUserStreams',
         'initStorage',
         'listRetained',
+        'listUserIdsWithData',
         'purgeUser',
         'retainUser'
       ]

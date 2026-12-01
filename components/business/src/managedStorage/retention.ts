@@ -36,13 +36,29 @@ export type ManagedRetentionConfig = {
 /** The retention record's fields read here. */
 export type RetainedRecordView = { userId: string; deletedAt: number };
 
+/** What `retainUser` is given here. */
+export type RetentionRecordFields = {
+  deletedAt: number;
+  coreId: string | null;
+  usernameHash: string | null;
+  usernameHashKeyId: string | null;
+  /** Orphans only (see `adoptOrphans`). */
+  origin?: 'orphan';
+  deletedAtSource?: 'ledger' | 'adoption';
+};
+
 /** The methods of the managed storage used here (see storages/interfaces/managedStorage). */
 export type ManagedRetentionStore = {
   countUserData: (userId: string) => Promise<{ streams: number; events: number }>;
-  retainUser: (userId: string, record: { deletedAt: number; coreId: string | null; usernameHash: string | null; usernameHashKeyId: string | null }) => Promise<void>;
+  retainUser: (userId: string, record: RetentionRecordFields) => Promise<void>;
   getRetained: (userId: string) => Promise<RetainedRecordView | null>;
   listRetained: (options?: { limit?: number | null, skip?: number | null }) => Promise<RetainedRecordView[]>;
   purgeUser: (userId: string) => Promise<void>;
+};
+
+/** The store as the orphan pass uses it. */
+export type ManagedOrphanStore = ManagedRetentionStore & {
+  listUserIdsWithData: (options?: { after?: string | null, limit?: number | null }) => Promise<string[]>;
 };
 
 type Problem = { message: string; path: string[] };
@@ -161,4 +177,130 @@ export async function purgeExpiredRetained (store: ManagedRetentionStore, option
     if (options.onPurged != null) await options.onPurged(purge);
   }
   return { purged, skippedLive };
+}
+
+/** What the erasure ledger says of an id (see `adoptOrphans`); `deletedAt` in seconds. */
+export type LedgerFacts = { deletedAt: number; usernameHash: string | null; usernameHashKeyId: string | null; coreId: string | null };
+
+export type OrphanAdoption = {
+  userId: string;
+  deletedAt: number;
+  deletedAtSource: 'ledger' | 'adoption';
+  streams: number;
+  events: number;
+};
+
+/** The orphan pass's memory between passes (of one process). */
+export type OrphanPassState = { candidates: Set<string> };
+
+export type OrphanPassResult = {
+  /** Adopted: a retention record written. */
+  adopted: OrphanAdoption[];
+  /** Without live rows (deletion records, an empty file): purged, no record. */
+  cleaned: string[];
+  /** Seen for the first time: adopted at the next pass if still orphans. */
+  firstSightings: string[];
+  /** Ids skipped by a check that could not answer (asked again next pass). */
+  unchecked: string[];
+};
+
+/**
+ * Adopt the orphan managed data: rows of an id that is not an account of
+ * this core, has no retention record and no erasure in progress (an account
+ * erased while the store was off, a write landing after the erasure step, a
+ * native restore of an older dump...). Such data is never purged for looking
+ * orphaned: it gets a retention record and is from then on ordinary retained
+ * data (listed, read and purged through the /system routes, expired by
+ * `managedStorage.retentionDays`).
+ *
+ * - The live ids are read once; a failed read throws (nothing done).
+ * - An id is adopted on its second sighting: it must have been a candidate in
+ *   the previous pass of this process too (`state`, replaced at the end of a
+ *   pass), so a restore or an account creation in flight is never adopted. A
+ *   restart only delays.
+ * - Before adopting, liveness is read again (`isLive`: an unreadable answer
+ *   counts as live). An id without live rows is purged, no record.
+ * - The record's `deletedAt` (seconds) comes from the erasure ledger when it
+ *   has a record of the id (`ledgerFacts`), else it is the adoption time
+ *   (`now`): the retention period then starts at the adoption, never earlier.
+ * - A check that throws (erasure records, ledger) skips the id for this pass.
+ */
+export async function adoptOrphans (store: ManagedOrphanStore, deps: {
+  state: OrphanPassState;
+  listLiveIds: () => Promise<Iterable<string>>;
+  isLive: (userId: string) => Promise<boolean>;
+  erasureInProgress: (userId: string) => Promise<boolean>;
+  ledgerFacts: (userId: string) => Promise<LedgerFacts | null>;
+  /** Ids the store may hold that no route could name: never adopted. */
+  isIdForm: (userId: string) => boolean;
+  coreId: string | null;
+  /** Seconds since the epoch. */
+  now: number;
+  pageSize?: number;
+  /** Called after each adoption (the platform trail; it catches its own failures, a throw stops the pass). */
+  onAdopted?: (adoption: OrphanAdoption) => Promise<void>;
+}): Promise<OrphanPassResult> {
+  const live = new Set(await deps.listLiveIds());
+  const previous = deps.state.candidates;
+  const next = new Set<string>();
+  const result: OrphanPassResult = { adopted: [], cleaned: [], firstSightings: [], unchecked: [] };
+  const pageSize = deps.pageSize ?? 1000;
+  let after: string | null = null;
+  for (;;) {
+    const page = await store.listUserIdsWithData({ after, limit: pageSize });
+    for (const userId of page) {
+      if (live.has(userId) || !deps.isIdForm(userId)) continue;
+      try {
+        if ((await store.getRetained(userId)) != null) continue;
+        if (await deps.erasureInProgress(userId)) continue;
+      } catch {
+        result.unchecked.push(userId);
+        continue;
+      }
+      if (!previous.has(userId)) {
+        next.add(userId);
+        result.firstSightings.push(userId);
+        continue;
+      }
+      let liveNow: boolean;
+      try {
+        liveNow = await deps.isLive(userId);
+      } catch {
+        liveNow = true;
+      }
+      if (liveNow) continue;
+      const counts = await store.countUserData(userId);
+      if (counts.streams + counts.events === 0) {
+        await store.purgeUser(userId);
+        result.cleaned.push(userId);
+        continue;
+      }
+      let facts: LedgerFacts | null;
+      try {
+        facts = await deps.ledgerFacts(userId);
+      } catch {
+        // Still an orphan: tried again next pass.
+        next.add(userId);
+        result.unchecked.push(userId);
+        continue;
+      }
+      const deletedAtSource: OrphanAdoption['deletedAtSource'] = facts != null ? 'ledger' : 'adoption';
+      const record: RetentionRecordFields = {
+        deletedAt: facts?.deletedAt ?? deps.now,
+        coreId: facts != null ? facts.coreId : deps.coreId,
+        usernameHash: facts?.usernameHash ?? null,
+        usernameHashKeyId: facts?.usernameHashKeyId ?? null,
+        origin: 'orphan',
+        deletedAtSource
+      };
+      await store.retainUser(userId, record);
+      const adoption: OrphanAdoption = { userId, deletedAt: record.deletedAt, deletedAtSource, streams: counts.streams, events: counts.events };
+      result.adopted.push(adoption);
+      if (deps.onAdopted != null) await deps.onAdopted(adoption);
+    }
+    if (page.length < pageSize) break;
+    after = page[page.length - 1];
+  }
+  deps.state.candidates = next;
+  return result;
 }

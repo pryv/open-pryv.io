@@ -318,7 +318,8 @@ async function runRestore (args) {
     const unverifiedUsers = [];
     for (const { userId, username } of report.restored) {
       const intReport = await checker.checkUser(userId);
-      const errorCount = intReport.events.errors.length + intReport.accesses.errors.length;
+      const managedErrors = intReport.managedEvents?.errors ?? [];
+      const errorCount = intReport.events.errors.length + intReport.accesses.errors.length + managedErrors.length;
       if (!intReport.ok) {
         console.log(`  [FAIL] ${username} — ${errorCount} integrity error(s)`);
         for (const err of intReport.events.errors.slice(0, 3)) {
@@ -327,15 +328,20 @@ async function runRestore (args) {
         for (const err of intReport.accesses.errors.slice(0, 3)) {
           console.log(`    Access ${err.accessId}: ${err.error}`);
         }
+        for (const err of managedErrors.slice(0, 3)) {
+          console.log(`    Managed event ${err.eventId}: ${err.error}`);
+        }
         failedUsers.push({ userId, username, intReport });
       } else if (!intReport.verified) {
         // No errors, but at least one store was not actually checked (integrity
         // inactive or store unavailable). A restore that verified nothing must
         // NOT read as [OK].
-        console.log(`  [NOT VERIFIED] ${username} — events=${storeCheckDetail(intReport.events)} accesses=${storeCheckDetail(intReport.accesses)}`);
+        console.log(`  [NOT VERIFIED] ${username} — events=${storeCheckDetail(intReport.events)} accesses=${storeCheckDetail(intReport.accesses)}` +
+          (intReport.managedEvents != null ? ` managed-events=${storeCheckDetail(intReport.managedEvents)}` : ''));
         unverifiedUsers.push({ userId, username, intReport });
       } else {
-        console.log(`  [OK] ${username} — events=${intReport.events.checked} accesses=${intReport.accesses.checked}`);
+        console.log(`  [OK] ${username} — events=${intReport.events.checked} accesses=${intReport.accesses.checked}` +
+          (intReport.managedEvents != null ? ` managed-events=${intReport.managedEvents.checked}` : ''));
       }
     }
 

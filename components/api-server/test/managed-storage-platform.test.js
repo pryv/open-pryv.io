@@ -26,6 +26,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
  * service.info, bin/admin.js.
  * [MGI] the platform's use case end to end (an AI service accounting usage
  * against a budget the account holder reads).
+ * [MGA] the calls of the platform accesses are in the account holder's
+ * audit trail (method, access id), never with the managed content.
  * Runs only on a core where the managed store is mounted (`managedStorage.active`).
  */
 
@@ -676,6 +678,44 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       assert.equal((await api(alice, 'post', 'accesses', alice.personal).send({ type: 'app', name: 'hds-greedy', permissions: [{ streamId: M('ai-budget'), level: 'contribute' }] })).status, 403);
       res = await api(alice, 'get', 'accesses', alice.personal);
       assert.deepEqual(res.body.accesses.filter((a) => a.type !== 'personal').map((a) => a.name), ['hds-app']);
+    });
+  });
+
+  // ------------------------------------------------------------ [MGA] the holder's audit trail
+
+  describe('[MGA] the calls of platform accesses in the account holder\'s audit trail', function () {
+    /** The holder's audit rows of `accessId` since `since` (seconds), waiting for the asynchronous writes. */
+    async function auditRows (who, accessId, since, action) {
+      for (let i = 0; i < 40; i++) {
+        const res = await api(who, 'get', 'events', who.personal).query({ streams: JSON.stringify([':_audit:access-' + accessId]), fromTime: since, limit: 100 });
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        const rows = res.body.events.filter((e) => e.content?.action === action);
+        if (rows.length > 0) return res.body.events;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return [];
+    }
+
+    it('[MGA1] a call made with the root and one made with a child are in the holder\'s `:_audit:` (method and access id), never the managed content', async function () {
+      const audit = require('audit').default;
+      if (config.get('audit:active') !== true || !audit.filter.isAudited('events.create')) return this.skip();
+      const who = await enabledAccount('mga');
+      const child = await createChild(who, { name: 'svc', permissions: [{ streamId: M('usage'), level: 'contribute' }] });
+      assert.equal(child.status, 201, JSON.stringify(child.body));
+      const since = Date.now() / 1000 - 1;
+      let res = await api(who, 'post', 'events', who.root.token).send({ streamIds: [M('budget')], type: 'count/generic', content: 424242 });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      res = await api(who, 'post', 'events', child.body.access.token).send({ streamIds: [M('usage')], type: 'count/generic', content: 535353, description: 'secret-note' });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      for (const accessId of [who.root.id, child.body.access.id]) {
+        const rows = await auditRows(who, accessId, since, 'events.create');
+        const created = rows.filter((e) => e.content?.action === 'events.create');
+        assert.equal(created.length, 1, accessId + ': ' + JSON.stringify(rows));
+        assert.ok(created[0].streamIds.includes(':_audit:access-' + accessId), JSON.stringify(created[0]));
+        assert.ok(created[0].streamIds.includes(':_audit:action-events.create'), JSON.stringify(created[0]));
+        const text = JSON.stringify(rows);
+        for (const content of ['424242', '535353', 'secret-note']) assert.ok(!text.includes(content), 'no managed content in the trail: ' + content);
+      }
     });
   });
 });
