@@ -23,6 +23,17 @@
 - **Operator action:** none required. Triggers already queued with this failure are refused when replayed (unless
   their writer may delete the access).
 
+### Accesses: a `create-only` access may create `create-only` accesses
+
+- An app access holding `create-only` on a stream can now create a shared access with `create-only` (or `none`) on
+  that stream. Before, an app access could create no access at all on a stream it held at `create-only`. Asking
+  `read`, `contribute` or `manage` there is still refused (`403 forbidden`): a created access may hold no capability
+  its creator lacks on a stream (`create-only` writes without reading). Other parents are unaffected.
+- Group accounts: a member access asked through a grant that offers a stream at `create-only` can now be minted.
+  Without `permissions`, `consent/member-access-cmc` now asks each offered stream at `read` where the offer reads
+  it, at `create-only` where it offers only that, and skips the offer's `none` entries (before: every offered stream
+  at `read`, which a `create-only` or `none` entry made fail with `cmc-member-access-permissions-not-subset`).
+
 
 ### OAuth review: an administrator no longer reviews its own account's applications
 

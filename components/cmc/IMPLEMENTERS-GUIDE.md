@@ -1462,7 +1462,9 @@ The member writes a `consent/request-cmc` on a team stream **of the group accoun
     permissions?: Array<{ streamId: string, level: string }>,
                                  // stream permissions only, each on a stream the group's invite
                                  // offered outside :_cmc:, level not above the offered one;
-                                 // default: the offered streams at 'read'
+                                 // default: each offered stream at 'read', or at
+                                 // 'create-only' where only that is offered ('none'
+                                 // entries skipped)
     expireAfter?: number         // seconds; default cmc:memberAccess:defaultTtl (24 h),
                                  // within [minTtl, maxTtl] (60 s, 7 d); never beyond the grant
   }

@@ -11,6 +11,14 @@
   trigger's `createdBy` (`deps.accessLogicFor` overrides it in unit tests); no writer means refused. Before, an
   absent `triggerAccess` skipped the check. `cmc-revoke-forbidden` joins `NON_RETRYABLE_REASONS`.
 
+### Access creation: capability check for stream levels
+
+- `AccessLogic.canManageAsChild` judges each stream entry of a candidate child with `levelCapabilityExcess` (the
+  capability table of `permissionSet.ts`) instead of the level rank plus a blanket refusal of `create-only` parents.
+  Same verdicts for `read`, `contribute` and `manage` parents; a `create-only` parent now accepts `create-only` and
+  `none` children. An unknown level is refused. `cmc/src/handleMemberAccess.ts` `defaultMemberPermissions` derives
+  the default member child from the offer the same way.
+
 
 ### Event-types drift guard: pending fields
 

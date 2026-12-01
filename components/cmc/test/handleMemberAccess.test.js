@@ -273,6 +273,50 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       const o2 = memberAccessOptionsFromConfig({ get: (k) => ({ 'cmc:memberAccess:defaultTtl': 999_999, 'cmc:memberAccess:maxTtl': 3600 })[k] });
       assert.deepEqual([o2.defaultTtl, o2.maxTtl], [3600, 3600]);
     });
+
+    // An invite whose streams the patient grants at create-only (a `received`
+    // style stream), at read, and not at all (a `none` carve-out).
+    const CREATE_ONLY_INVITE = {
+      ...INVITE,
+      content: {
+        ...INVITE.content,
+        request: {
+          ...INVITE.content.request,
+          permissions: [
+            { streamId: 'received', level: 'create-only' },
+            { streamId: 'notes', level: 'read' },
+            { streamId: 'notes-private', level: 'none' },
+          ],
+        },
+      },
+    };
+
+    it('[HMA19] without permissions asked, a create-only offered stream defaults to create-only, a readable one to read', async () => {
+      const r = await gate({ mall: fakeMall({ events: [CREATE_ONLY_INVITE] }) });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.deepEqual(r.target.permissions, [{ streamId: 'received', level: 'create-only' }, { streamId: 'notes', level: 'read' }]);
+    });
+
+    it('[HMA20] the default skips the offer\'s none entries; an offer with nothing but none has no data stream', async () => {
+      const onlyNone = { ...CREATE_ONLY_INVITE, content: { ...CREATE_ONLY_INVITE.content, request: { ...CREATE_ONLY_INVITE.content.request, permissions: [{ streamId: 'notes-private', level: 'none' }] } } };
+      const r = await gate({ mall: fakeMall({ events: [onlyNone] }) });
+      assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET);
+      assert.equal(r.detail.reason, 'offer-has-no-data-stream');
+      const withNone = await gate({ mall: fakeMall({ events: [CREATE_ONLY_INVITE] }) });
+      assert.equal(withNone.target.permissions.some((p) => p.streamId === 'notes-private'), false);
+    });
+
+    it('[HMA21] create-only asked on a create-only offered stream passes; read, contribute or manage there is permissions-not-subset', async () => {
+      const mall = () => fakeMall({ events: [CREATE_ONLY_INVITE] });
+      const ok = await gate({ mall: mall(), content: { permissions: [{ streamId: 'received', level: 'create-only' }] } });
+      assert.equal(ok.ok, true, JSON.stringify(ok));
+      assert.deepEqual(ok.target.permissions, [{ streamId: 'received', level: 'create-only' }]);
+      for (const level of ['read', 'contribute', 'manage']) {
+        const r = await gate({ mall: mall(), content: { permissions: [{ streamId: 'received', level }] } });
+        assert.equal(r.reason, CmcErrorIds.MEMBER_ACCESS_PERMISSIONS_NOT_SUBSET, level);
+        assert.deepEqual(r.detail, { streamId: 'received', level });
+      }
+    });
   });
 
   describe('[CMCMA-MINT] the mint through the grant', () => {

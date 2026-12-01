@@ -349,6 +349,88 @@ describe('[PCRO] permissions create-only level', () => {
             assert.strictEqual(res.status, 403);
             assert.ok(res.body.access == null);
           });
+
+          it('[ATCX] an appToken with "create-only" rights may create a "create-only" shared child there: it writes, it cannot read', async function () {
+            const res = await coreRequest
+              .post(basePath)
+              .set('Authorization', createOnlyToken)
+              .send({
+                type: 'shared',
+                name: 'co-child-' + cuid().slice(-8),
+                permissions: [{ streamId: streamCreateOnlyId, level: 'create-only' }]
+              });
+            assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+            const child = res.body.access;
+            assert.deepStrictEqual(
+              child.permissions.filter((p) => p.streamId === streamCreateOnlyId),
+              [{ streamId: streamCreateOnlyId, level: 'create-only' }]);
+            const write = await coreRequest
+              .post(`/${username}/events`)
+              .set('Authorization', child.token)
+              .send({ type: 'note/txt', content: 'from the child', streamIds: [streamCreateOnlyId] });
+            assert.strictEqual(write.status, 201, JSON.stringify(write.body));
+            const read = await coreRequest
+              .get(`/${username}/events`)
+              .set('Authorization', child.token)
+              .query({ streams: [streamCreateOnlyId] });
+            assert.strictEqual(read.status, 403);
+            const readOne = await coreRequest
+              .get(`/${username}/events/${write.body.event.id}`)
+              .set('Authorization', child.token);
+            assert.strictEqual(readOne.status, 403);
+          });
+
+          it('[ATCZ] an appToken with "create-only" rights may not create a "read", "contribute" or "manage" child there', async function () {
+            for (const level of ['read', 'contribute', 'manage']) {
+              const res = await coreRequest
+                .post(basePath)
+                .set('Authorization', createOnlyToken)
+                .send({
+                  type: 'shared',
+                  name: 'co-child-' + level + '-' + cuid().slice(-8),
+                  permissions: [{ streamId: streamCreateOnlyId, level }]
+                });
+              assert.strictEqual(res.status, 403, level + ': ' + JSON.stringify(res.body));
+              assert.ok(res.body.access == null, level);
+            }
+            // Nor a child reaching a stream it has no permission on.
+            const out = await coreRequest
+              .post(basePath)
+              .set('Authorization', createOnlyToken)
+              .send({
+                type: 'shared',
+                name: 'co-child-out-' + cuid().slice(-8),
+                permissions: [{ streamId: streamOutId, level: 'create-only' }]
+              });
+            assert.strictEqual(out.status, 403, JSON.stringify(out.body));
+          });
+
+          it('[ATCN] a "create-only" child of a "create-only" parent carries the parent\'s narrower sub-stream entry', async function () {
+            // Parent: create-only on the parent stream, read on its child stream.
+            // A create-only child there may not reach the child stream (read and
+            // create-only together leave nothing): it gets that stream at none.
+            const parentToken = cuid();
+            await user.access({
+              type: 'app',
+              token: parentToken,
+              permissions: [
+                { streamId: streamParentId, level: 'create-only' },
+                { streamId: streamCreateOnlyId, level: 'read' }
+              ]
+            });
+            const res = await coreRequest
+              .post(basePath)
+              .set('Authorization', parentToken)
+              .send({
+                type: 'shared',
+                name: 'co-carve-' + cuid().slice(-8),
+                permissions: [{ streamId: streamParentId, level: 'create-only' }]
+              });
+            assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+            const perms = res.body.access.permissions;
+            assert.ok(perms.some((p) => p.streamId === streamParentId && p.level === 'create-only'), JSON.stringify(perms));
+            assert.ok(perms.some((p) => p.streamId === streamCreateOnlyId && p.level === 'none'), JSON.stringify(perms));
+          });
         });
       });
 
