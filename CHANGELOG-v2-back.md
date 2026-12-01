@@ -72,7 +72,7 @@
   call answering the same token, 404 for an unknown relationship); `access-info` of the delegate token (`type:
   personal`, `delegation { isDelegatedAccess, controlledUsername, delegate { username, hostSlug } }`,
   `clientData.delegation.relId`) and `delegations/delegates` read with it; the terms accepted by the delegate (event
-  `by: delegate:<username>`, publisher row `delegate:<relId>`, trail stamp); create, app stream, draft and submit by
+  `by` and publisher row `delegate:<relId>`, trail stamp); create, app stream, draft and submit by
   the delegate (`owner.userId` the group account, `registeredBy`, `pending.by` and `statusLog` `delegate:<relId>`,
   trail stamps on `oauthApps.create` / `oauthApps.submit`); an app token the delegate grants answered 403; a member
   accepted and its membership ended (`consent/revoke-cmc`) with the delegate token; after the detach the token is

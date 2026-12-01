@@ -2770,8 +2770,8 @@ true, controlledUsername, delegate: { username, hostSlug } }` and
 `clientData.delegation.relId` (the `delegate:<relationship id>` the rows
 record): a client checks these before using the token. Every act is
 recorded as described above (the account's trail names the delegate; the
-client and publisher rows say `delegate:<relationship id>`; a terms
-acceptance event says `by: delegate:<username>`). An app or shared access the
+client and publisher rows, and a terms acceptance event's `by`, say
+`delegate:<relationship id>`). An app or shared access the
 delegate grants with it, and a team member's membership, answer `403
 forbidden` on every method of the developer API. Once the publisher account
 detaches the delegate, the token is refused (`invalid-access-token`) and no

@@ -214,14 +214,14 @@ describe('[ODLG] developer API: a delegate acting for a group account', function
     assert.strictEqual(JSON.stringify(dels.body).includes(pat), false);
   });
 
-  it('[ODLG3] the delegate accepts the developer terms: the agreement event says `delegate:<username>`, the publisher row `delegate:<relId>`, the trail names the delegate', async () => {
+  it('[ODLG3] the delegate accepts the developer terms: the agreement event and the publisher row say `delegate:<relId>`, the trail names the delegate', async () => {
     const { pat, relId } = await handshake();
     const res = await published();
     assert.deepStrictEqual([res.body.publisher.status, res.body.publisher.displayName, res.body.publisher.agreement.version], ['pending', 'Group Co', TERMS.version]);
     const info = await coreRequest.get(group.base + '/access-info').set('Authorization', pat);
     const events = await coreRequest.get(group.base + '/events').set('Authorization', group.token).query({ streams: [APP_ROOT], types: ['oauth-publisher/agreement'] });
     assert.strictEqual(events.status, 200, JSON.stringify(events.body));
-    assert.deepStrictEqual(events.body.events.map((e) => [e.content.version, e.content.by, e.createdBy]), [[TERMS.version, 'delegate:' + dlg.username, info.body.id]]);
+    assert.deepStrictEqual(events.body.events.map((e) => [e.content.version, e.content.by, e.createdBy]), [[TERMS.version, 'delegate:' + relId, info.body.id]]);
     const row = await readPublisher(platformDB, groupUserId);
     assert.deepStrictEqual([row.status, row.statusLog.at(-1).by, row.statusLog.at(-1).reason], ['pending', 'delegate:' + relId, 'request']);
     const get = await coreRequest.get(group.base + '/oauth-publisher').set('Authorization', pat);
