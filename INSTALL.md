@@ -251,6 +251,8 @@ configuration decides: `null` (the default) lets anyone register, `[]` closes re
   listed tokens again). The API refuses to delete the last token for that reason (409 `invitations-last-token`);
   other paths (a tool writing the store, a store restored or edited by hand) do not check it. To manage tokens with
   registration closed otherwise, set `invitationTokens: []` on every core.
+- At most 10 000 invitation tokens are stored, consumed ones included; delete consumed tokens to make room (a
+  creation past it answers 409 `invitations-limit`).
 - A list in the configuration is copied to the platform store at the first boot that finds it empty. Those tokens
   were chosen by a person, so the administration listing shows a still unused one under an id keyed with this core's
   erasure ledger key (`accountErasure.ledger.hmacKey`, else derived from `auth.adminAccessKey`). On cores with
@@ -716,6 +718,7 @@ hostedSites:
     static: /srv/pryv/sites/account         # absolute folder holding index.html (404.html optional)
   docs:
     proxy: https://example.github.io/docs/  # fixed upstream; the request path and query are appended
+    forwardQuery: true                       # optional, proxy only: false sends the path alone upstream
     headers:                                 # optional, added to every response of this site
       content-security-policy: "default-src 'self'"
     frameAncestors: ["'self'", "https://app.example.com"]  # optional, who may frame the site
@@ -760,6 +763,12 @@ upstream. A redirect inside the upstream base is rewritten to the site. An unrea
 answers 502, a silent one 504 after 30 s. An `http://` upstream is accepted with a boot
 warning (the content travels in clear between the core and the upstream). An upstream on
 this platform's own domain is refused (it would loop).
+
+The page's query is appended to the upstream request unless the site sets `forwardQuery: false`
+(proxy sites only, default `true`): the upstream then gets the path alone. The wizard writes
+`forwardQuery: false` for the administration portal proxied from GitHub Pages, so the portal's
+sections, filters and searched names stay out of the Pages logs. An install made with an
+earlier wizard adds that line to its portal entry by hand.
 
 Every site answer carries `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security:
@@ -1187,6 +1196,7 @@ curl -fsS -H "Authorization: $ADMIN_KEY" https://core.example.com/system/migrati
    hostedSites:
      admin:
        proxy: https://pryv.github.io/app-web-platform-portal/<portal version of this core release>/
+       forwardQuery: false
        headers:
          content-security-policy: "default-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
    portal:
@@ -1517,7 +1527,7 @@ External ids map a caller-blinded record id to the core of the one account holdi
 
 The per-user backup (`bin/backup.js`) carries each account's ids (`users/<userId>/external-ids.jsonl[.gz]`: namespace, blinded value, claim date). A blinded value is a claim credential: keep the backup as protected as the rest of it. The restore links them to the account again with this platform's tokens, after the platform rows (so a namespace restored with them is known). An id held meanwhile by another account or another core stays with its holder; an id whose namespace does not exist here is skipped. The restore report counts both (`External ids: … restored, … lost, … skipped`). A backup written before this section restores without ids, as before. An account rolled back by `--verify-integrity` keeps its restored ids (the rollback clears its data, the account stays): release them with the admin release below if the account is to be dropped.
 
-An administrator releases an id claimed by the wrong account with `POST /system/admin/ext-id/release` (admin key, body `{ namespace, blindedValue, reason }`): the account that held it is told by the `external-id-released` mail (when mail is configured) and gets an entry in its audit trail; the answer never names it. A core that does not hold the id answers `307` to the one that does. Deployments whose mail templates were seeded before this release add the template with `bin/mail.js templates set`. A core rename (`/reg/admin/servers/<old>/rename/<new>`) moves the core's index rows too: run it with the renamed core stopped.
+An administrator releases an id claimed by the wrong account with `POST /system/admin/ext-id/release` (admin key, or an administrator session holding `extId:release`; body `{ namespace, blindedValue, reason }`): the account that held it is told by the `external-id-released` mail (when mail is configured) and gets an entry in its audit trail; the answer never names it. A core that does not hold the id answers `307` to the one that does. An administrator session gets `400 invalid-operation` with `data.homeCoreUrl` instead (a browser drops the session header on a cross-origin redirect): send the request to that core. Deployments whose mail templates were seeded before this release add the template with `bin/mail.js templates set`. A core rename (`/reg/admin/servers/<old>/rename/<new>`) moves the core's index rows too: run it with the renamed core stopped.
 
 Run `node bin/reconcile-user-cores.js --ext-ids` (add `--dry-run` to only report) on a core after a restore, after a crash during a claim, before moving the core, and after a PII mode switch (above). It brings the core's ids to the current tokens, deletes the platform rows of this core that no account holds, re-claims the ids its accounts hold, releases the ids of deleted accounts, and reports (never deletes) ids whose namespace is gone. Run it per core (it never touches another core's rows) and with that core's API stopped: a claim or release in flight during the run can be undone by it. When the core's local table is empty while the platform holds ids for the core, it refuses to delete them (exit 3): that usually means the table was lost, and deleting would free every id of the core. Restore the table, or pass `--force-empty-local` if it is really meant to be empty.
 

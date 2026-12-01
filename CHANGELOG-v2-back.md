@@ -76,7 +76,6 @@
   path known today puts a credential in such a message on the supported Node version (the cross-core transports
   return their HTTP failures as values, `new URL` no longer quotes its input); the same-core paths forwarded raw
   storage errors. Tests `[DPTC1-5]` (delegation, each failing on the previous code), `[DLOG1-2]` (api-server unit).
-
 - `api-server/test/oauth-apps-delegate.test.js` `[ODLG1-7]` (both engines), no behaviour change: the
   `delegations.getToken` answer (`{ token, apiEndpoint }`, the endpoint's user-info being the same token, a second
   call answering the same token, 404 for an unknown relationship); `access-info` of the delegate token (`type:
@@ -129,7 +128,6 @@
 - `errors/src/errorHandling.ts`: `summarizeBody` leaves `username` out when `adminRequest`;
   `api-server/src/middleware/errors.ts` sets `adminRequest` also from the path (`isAdministrationPath`:
   `/system/`, `/reg/admin/`, `/admin/`, on `originalUrl` or `url`). Tests `[UNKR5]`, `[AELP1]`.
-
 - `business/src/platformConfig/schema.ts`: the three `oauth.clientRegistration.levels.<level>.scopeTemplate` keys
   get a `localCheck` that asks the checker `oauth2/src/clientValidation.ts` installs when it loads
   (`setScopeTemplateChecker(scopeTemplateProblem)`; new export: the level's template parsed by the installed

@@ -2290,7 +2290,10 @@ makes it, apart from `by` (the account id, or `admin-key`) and the reviewer's
 
 They take an administrator session (`Authorization: AdminSession <token>`)
 or the admin key in scope `full` (refused under `break-glass`); none asks
-for a second factor (each act is reversible and recorded). The `app-reviewer`
+for a second factor (each act is reversible and recorded). For an
+administrator session, every act but `suspend` (publisher decisions included)
+is served by the owner's home core only (see **Separation of duties** below);
+with the admin key, only the two routes marked so in the table are. The `app-reviewer`
 role holds every permission above; `operator`, `auditor` and `viewer` hold the
 two reads.
 
@@ -2454,8 +2457,9 @@ with the reviewed `fields` changed) and `pending` is cleared.
 clears `pending` (entry `reject` with the reason), nothing else: the live
 version keeps serving, and content already applied at submit stays (suspend
 the client to stop it); the answer says so with `applied: true` (the notice
-too). It needs no account data and is valid on any core (for an
-administrator session, once the separation of duties above is checked).
+too). It needs no account data and is valid on any core with the admin key;
+for an administrator session it is served by the owner's home core, where
+the separation of duties above is checked.
 
 **Notices to the developer.** A decision about a developer's client
 (`approve`, `submission/approve`, `submission/reject`, `unvalidate`,
@@ -2755,7 +2759,8 @@ own personal token:
   the publisher account detached the delegate on the same core);
   `410 delegation-not-active`: the relationship ended or is not active yet;
   `503 delegation-delivery-failed`: the publisher account's core could not be
-  reached.
+  reached (the answer carries no detail of the failure, at most
+  `data.peerStatus`; the core logs it).
 
 The token is **owner-equivalent** on the publisher account, except for the
 acts reserved to a genuine login (detaching a delegate, the second factor,

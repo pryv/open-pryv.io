@@ -81,7 +81,6 @@
   carries `username`; these paths are treated as administration requests even when the gate refused the call (the
   error message's quoted values and the error data's values were already left out for an authenticated
   administrator). User-facing routes keep the field.
-
 - **Platform store, `oauth.clientRegistration.levels.<level>.scopeTemplate`**: a stored template that a core's OAuth
   extension refuses is no longer loaded on that core, which keeps its files' template. Before, every client of the
   level was then refused at `/oauth2/authorize` (`invalid_scope`), with no line at write or load time. The
@@ -145,6 +144,16 @@
   `bin/init.js` writes `forwardQuery: false` for the administration portal proxied from GitHub Pages; an existing
   install adds the line to its `hostedSites.<portal site>` entry by hand. Request headers sent upstream are still
   the allow-list (no `Referer`, no cookie, no `Authorization`).
+
+### Delegation: failure answers without their internal detail; a delegate publishing for a group account documented
+
+- The `delegation-delivery-failed` (503) and `delegation-creation-failed` (502) answers of the delegation methods
+  no longer carry `data.cause` (the internal error message); the detail is in the core's log. A 503 for a peer
+  that answered with an error status still carries `data.peerStatus`.
+- `docs/oauth2.md` § 3e "Acting for a publisher account as its delegate": the two delegation routes a delegate uses
+  to obtain its token on a publisher account, what the token is (owner-equivalent, shared by the delegate's
+  clients, never to be logged out by one of them), the `access-info` shape to check, the errors (404, 410, 503).
+  No API change.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
