@@ -139,7 +139,7 @@ on a core's shell) does not check delegation.
 5. A session opened before the account's role row was deleted stays refused if the account gets a role again.
 
 A **mail template that carries a one-time secret** (password reset, address verification, welcome, registration
-code, account transfer invitation, or any template that prints such a variable) is written or removed with
+code, or any template that prints such a variable) is written or removed with
 `config:security` (`owner`, at scope platform) and a recent second factor besides `mail:write`: the route
 answers 403 `forbidden` with `data.permission` or `data.stepUp`. An `operator` keeps the other notices. `GET
 /system/admin/mail/templates` says which are `sensitive`; `PUT` with `validateOnly: true` checks a template

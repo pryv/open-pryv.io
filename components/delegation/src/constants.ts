@@ -181,9 +181,6 @@ const MAX_INVITE_TTL_SECONDS = 30 * 24 * 60 * 60;
 const LEGACY_INVITE_TTL_SECONDS = 30 * 24 * 60 * 60;
 // Expired invites one write deletes at most (oldest first).
 const EXPIRED_SWEEP_MAX = 200;
-// The purpose of an invite sent on the owner's behalf for an account
-// transfer: its lifecycle belongs to the transfer flow.
-const PURPOSE_ACCOUNT_TRANSFER = 'account-transfer';
 // Pending invites an account may hold as a delegate, when the host gives no
 // limit (the host reads `delegation.maxPendingInvitesReceived`).
 const DEFAULT_MAX_PENDING_INVITES_RECEIVED = 50;
@@ -245,7 +242,6 @@ export {
   MAX_INVITE_TTL_SECONDS,
   LEGACY_INVITE_TTL_SECONDS,
   EXPIRED_SWEEP_MAX,
-  PURPOSE_ACCOUNT_TRANSFER,
   DEFAULT_MAX_PENDING_INVITES_RECEIVED,
   DEFAULT_MAX_PENDING_INVITES_SENT,
   DEFAULT_ACCOUNT_CREATION_MAX_PER_DAY,
