@@ -481,12 +481,27 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       await run(early, ok, {}, {});
       await run(stamp, ok, {}, {});
       assert.deepEqual(ok.newEvent.content, { content: 'hi', from: GROUP_ID, sentBy: MEMBER_ID });
-      for (const bad of [{ username: 'dr amy', host: 'h' }, { username: 'a' }, { username: 'a', host: 'h', extra: 1 }, 'dr-amy', { username: 'a‮', host: 'h' }, { username: '', host: 'h' }]) {
+      for (const bad of [{ username: 'dr amy', host: 'h' }, { username: 'a' }, { username: 'a', host: 'h', extra: 1 }, 'dr-amy', { username: 'a\u202e', host: 'h' }, { username: '', host: 'h' }]) {
         const ctx = { newEvent: { type: C.ET_CHAT, streamIds: ok.newEvent.streamIds, content: { content: 'hi', sentBy: bad } }, access: GRANT };
         await run(early, ctx, {}, {});
         assert.equal('sentBy' in ctx.newEvent.content, false, JSON.stringify(bad));
         assert.equal(V.validate(C.ET_CHAT, ctx.newEvent.content).valid, true);
       }
+    });
+
+    it('[MBCHA] a peer\'s sentBy naming one of this account\'s own members, or the account itself, is dropped (a patient cannot write as a member)', async () => {
+      const early = hooks.createChatServerOwnedFieldsHook({ mall: gateMall });
+      const PATIENT_BACK_CHANNEL = { id: 'acc-rel', clientData: { cmc: { role: 'counterparty', counterparty: { ...PATIENT_ID } } } };
+      const deliver = async (sentBy) => {
+        const ctx = { user: { id: 'group', username: GROUP_ID.username }, newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hi', sentBy } }, access: PATIENT_BACK_CHANNEL };
+        assert.equal(await run(early, ctx, {}, {}), undefined);
+        return ctx.newEvent.content.sentBy;
+      };
+      assert.equal(await deliver({ ...MEMBER_ID }), undefined, 'a member of this group');
+      assert.equal(await deliver({ username: 'DR-AMY', host: MEMBER_ID.host }), undefined, 'a member of this group, case variant');
+      assert.equal(await deliver({ username: 'dr-bob', host: 'member.example.com' }), undefined, 'another member of this group');
+      assert.equal(await deliver({ ...GROUP_ID }), undefined, 'the account itself');
+      assert.deepEqual(await deliver({ username: 'nurse-x', host: 'elsewhere.example.org' }), { username: 'nurse-x', host: 'elsewhere.example.org' }, 'anyone else is the peer\'s statement, kept');
     });
 
     it('[MBCH7] a member cannot delete or trash a chat message; the owner\'s token is unchanged', async () => {

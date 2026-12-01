@@ -585,7 +585,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   const cmcCounterpartyFeatureGateHook = cmc.createCounterpartyFeatureGateHook({ errors, registry: cmcMemberMintRegistry, mall: mallForCmc });
   // A chat's server-owned `sentBy` (and a member's `content.from`) settled
   // before the event-type content validation judges the content.
-  const cmcChatServerOwnedFieldsHook = cmc.createChatServerOwnedFieldsHook();
+  const cmcChatServerOwnedFieldsHook = cmc.createChatServerOwnedFieldsHook({ mall: mallForCmc });
   // App and shared accesses: the plugin-internal subtree only through the
   // capability's own responses stream (create), and the create-time CMC
   // protections on update (no inbox / internal records, no protocol retyping,

@@ -609,6 +609,24 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       await mall.events.delete(userId, { id: again, type: C.ET_MEMBER_LEDGER, streamIds: [C.NS_INTERNAL_MEMBERS] });
     });
 
+    it('[MBCHB] a member\'s chat past the membership\'s chat budget is refused 429 cmc-member-chat-rate-limited with Retry-After (the events.create wiring)', async function () {
+      const mb = await joinGroup('team-chat-budget');
+      const p = await invitePatient(mb.teamStream, mb.membershipToken, { chat: true });
+      budget({ chatBurst: 1, chatRatePerMinute: 1 });
+      const groupChat = p.inviteStream + ':chats:' + C.slug.counterpartySlug({ username: patient.username, host: TEST_HOST });
+      const write = () => coreRequest.post(group.eventsPath).set('Authorization', mb.membershipToken)
+        .send({ streamIds: [groupChat], type: 'message/chat-cmc', content: { content: 'hello ' + cuid().slice(-6) } });
+      const first = await write();
+      assert.strictEqual(first.status, 201, JSON.stringify(first.body));
+      const second = await write();
+      assert.strictEqual(second.status, 429, JSON.stringify(second.body));
+      assert.strictEqual(second.body.error?.data?.id, C.CmcErrorIds.MEMBER_CHAT_RATE_LIMITED);
+      assert.ok(Number(second.headers['retry-after']) >= 1, 'Retry-After: ' + second.headers['retry-after']);
+      const stored = await coreRequest.get(group.eventsPath).set('Authorization', group.token)
+        .query({ streams: [groupChat], types: ['message/chat-cmc'], limit: 50 });
+      assert.strictEqual(stored.body.events.length, 1, 'the refused chat is not stored');
+    });
+
     it('[GA17] every ask spends the request budget, a re-ask too', async function () {
       const mb = await joinGroup('team-asks');
       await invitePatient(mb.teamStream, mb.membershipToken);
@@ -970,6 +988,80 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(ended.content.endedBy, 'counterparty');
       assert.ok(ended.content.endedAt >= ended.content.acceptedAt);
       assert.strictEqual(ended.modifiedBy, 'system');
+    });
+  });
+
+  describe('[CMCGA-REVOKE] who may end a relationship, judged by AccessLogic itself', function () {
+    async function revokeTriggers (accessId) {
+      const r = await coreRequest.get(group.eventsPath).set('Authorization', group.token)
+        .query({ streams: [APP_ROOT], types: ['consent/revoke-cmc'], limit: 200 });
+      return (r.body.events || []).filter((e) => e.content?.accessId === accessId);
+    }
+    function refusedAtWrite (res, label) {
+      assert.strictEqual(res.status, 403, label + ': ' + JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.data?.id, 'cmc-revoke-forbidden', label);
+    }
+
+    it('[HRAP6] a create-only app on the scope and a manage app naming a membership are refused 403 at write; a membership\'s revoke never ends the patient relationship it names', async function () {
+      const m = await joinGroup('team-revoke-neg');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const createOnly = cuid();
+      await group.fixture.access({ token: createOnly, type: 'app', name: 'co-' + cuid().slice(-6), permissions: [{ streamId: m.teamStream, level: 'create-only' }] });
+      refusedAtWrite(await coreRequest.post(group.eventsPath).set('Authorization', createOnly)
+        .send({ streamIds: [m.teamStream], type: 'consent/revoke-cmc', content: { accessId: p.relationship.id } }), 'create-only app');
+      const manager = cuid();
+      await group.fixture.access({ token: manager, type: 'app', name: 'mg-' + cuid().slice(-6), permissions: [{ streamId: APP_ROOT, level: 'manage' }] });
+      refusedAtWrite(await coreRequest.post(group.eventsPath).set('Authorization', manager)
+        .send({ streamIds: [m.teamStream], type: 'consent/revoke-cmc', content: { accessId: m.membershipAccess.id } }), 'manage app naming a membership');
+      assert.deepStrictEqual(await revokeTriggers(p.relationship.id), [], 'nothing stored');
+      assert.deepStrictEqual(await revokeTriggers(m.membershipAccess.id), [], 'nothing stored');
+      // A membership is a peer: its revoke is the member leaving (it ends the
+      // membership it arrived through), never the access its content names.
+      const viaMembership = await coreRequest.post(group.eventsPath).set('Authorization', m.membershipToken)
+        .send({ streamIds: [m.teamStream], type: 'consent/revoke-cmc', content: { accessId: p.relationship.id } });
+      assert.strictEqual(viaMembership.status, 201, JSON.stringify(viaMembership.body));
+      await pollTokenDead(group, m.membershipToken, 'HRAP6 membership');
+      const { accesses } = await accessesOf(group);
+      assert.ok(accesses.some((a) => a.id === p.relationship.id), 'the patient relationship is kept');
+    });
+
+    it('[HRAP7] an app holding `*` at contribute ends a relationship of any scope (the inbox and internal carve-outs do not cover scope streams)', async function () {
+      const m = await joinGroup('team-revoke-star');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const star = cuid();
+      await group.fixture.access({ token: star, type: 'app', name: 'star-' + cuid().slice(-6), permissions: [{ streamId: '*', level: 'contribute' }] });
+      const res = await coreRequest.post(group.eventsPath).set('Authorization', star)
+        .send({ streamIds: [m.teamStream], type: 'consent/revoke-cmc', content: { accessId: p.relationship.id } });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      await pollUntil('the relationship deleted', async () => {
+        const { accesses } = await accessesOf(group);
+        return !accesses.some((a) => a.id === p.relationship.id);
+      });
+    });
+  });
+
+  describe('[CMCGA-RECORD-ENGINE] the record\'s id ladder on the storage engine', function () {
+    it('[RLRCF] a record the owner deleted keeps its id on this engine: the next accept writes at the next id, which the lookup finds', async function () {
+      const userId = await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(group.username);
+      const mall = await require('mall').getMall();
+      const RR = C.relationshipRecord;
+      const deps = { mall };
+      const cp = { username: 'rlrcf-' + cuid().slice(-8), host: TEST_HOST };
+      const values = { userId, scopeStreamId: APP_ROOT, appCode: APP, counterparty: cp, inviteEventId: null, mode: null, membership: false, features: { chat: false, systemMessaging: true }, deps };
+      const first = await RR.recordAccept(values);
+      assert.strictEqual(first.written, 'created', JSON.stringify(first));
+      const base = RR.recordIdOf(APP_ROOT, cp);
+      assert.strictEqual(first.eventId, base);
+      await mall.events.delete(userId, { id: base, type: C.ET_RELATIONSHIP, streamIds: [APP_ROOT] });
+      const tomb = await mall.events.getOne(userId, base);
+      assert.ok(tomb != null && tomb.deleted != null, 'the id still reads, as deleted: ' + JSON.stringify(tomb));
+      const second = await RR.recordAccept(values);
+      assert.strictEqual(second.written, 'created', JSON.stringify(second));
+      assert.strictEqual(second.eventId, base + '_1');
+      assert.strictEqual((await RR.findRecord(deps, userId, APP_ROOT, cp)).record?.eventId, base + '_1');
+      const third = await RR.recordAccept(values);
+      assert.strictEqual(third.written, 'updated');
+      assert.strictEqual(third.eventId, base + '_1');
     });
   });
 

@@ -139,6 +139,10 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
         continue;
       }
 
+      // The access is deleted already (this is the post-hook): the relationship
+      // record's `endedAt`, read before the sweep below calls patient cores.
+      const deletedAt = Date.now() / 1000;
+
       // Group accounts: the sweep, before the peer is told (a patient
       // relationship's grant must still be live on the patient core for the
       // children to be reachable through it).
@@ -201,6 +205,7 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
           userId,
           access,
           endedBy: 'self',
+          endedAt: deletedAt,
           deps: { mall: deps.mall, logger: deps.logger, notifyEventChanged },
         });
       }

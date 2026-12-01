@@ -1006,7 +1006,7 @@ Sent and received chat events live in the same per-counterparty stream on each s
 }
 ```
 
-`sentBy` is server-owned: a client value is dropped on create and the stored one kept on update (see [Replying to a patient](#replying-to-a-patient)).
+`sentBy` is server-owned: a client value is dropped on create and the stored one kept on update (see [Replying to a patient](#replying-to-a-patient)). Always show `from`, and `sentBy` under it as a statement of `from`'s core ("<from>, written by <sentBy>"), never as the author on its own.
 
 ## Family 3: System messages, incl. scope-update (anchored at `:_cmc:apps:<app-code>:[<path>:]collectors:<counterparty-slug>`)
 
@@ -1392,7 +1392,7 @@ The requester's core also keeps one `consent/relationship-cmc` event per accepte
 | `acceptedAt` | number | The latest accept (the event's `time` is the first one). |
 | `endedAt`, `endedBy` | number, `'self'` / `'counterparty'` / `'unknown'` | When ended: `self` (a revoke or `accesses.delete` on this account), `counterparty` (the peer's revoke received), `unknown` (found stale, for instance by a member access request that found no relationship). |
 
-One record per (scope, counterparty): a new accept by the same account (a re-accept after a revoke, another invite on the same scope) updates it and marks it `live` again. It holds no endpoint, token or access id. The server writes it: a create is refused for every token, an update or a delete for app and shared accesses (403 `cmc-protected-event-write`); the owner's personal token may delete it (the next accept then writes a new one) and its updates keep the stored content. Relationships accepted before the core release that brought the record have none (use the relationship accesses above, or the single-use invite's `acceptedBy`).
+One record per (scope, counterparty): a new accept by the same account (a re-accept after a revoke, another invite on the same scope) updates it and marks it `live` again. It holds no endpoint, token or access id. The server writes it: a create is refused for every token, an update or a delete for app and shared accesses (403 `cmc-protected-event-write`); the owner's personal token may delete it (the next accept then writes a new one, up to three times: after a fourth deletion no record is written for that counterparty on that scope) and its updates keep the stored content. A record the owner trashed stays the record: a later accept updates it and it stays trashed, so `events.get` lists it only with `state: 'trashed'` or `'all'`. Relationships accepted before the core release that brought the record have none (use the relationship accesses above, or the single-use invite's `acceptedBy`).
 
 ---
 
@@ -1474,7 +1474,7 @@ Single-use or open-link: either. Who accepted is the `consent/relationship-cmc` 
 
 ## Replying to a patient
 
-When the patient's relationship has chat, a member writes a `message/chat-cmc` through the membership on the group's chat stream for that patient, `<invite scope>:chats:<patient slug>`, under its teams; the group's core sends it to the patient **as the group** (`content.from` is the group on the patient's side) with **`content.sentBy: { username, host }`**, the member. `sentBy` is set by the platform: on the group's core from the membership's own identity (any value the client sends is dropped, and so is a client `content.from`), and on the patient's core it is kept only when it is exactly two plain strings (otherwise dropped, never refused). A patient core older than this release stores it as sent. Display it as "sent by" under the group's name; the patient's answers arrive on the same stream and every member of the team reads them.
+When the patient's relationship has chat, a member writes a `message/chat-cmc` through the membership on the group's chat stream for that patient, `<invite scope>:chats:<patient slug>`, under its teams; the group's core sends it to the patient **as the group** (`content.from` is the group on the patient's side) with **`content.sentBy: { username, host }`**, the member. `sentBy` is set by the platform: on the group's core from the membership's own identity (any value the client sends is dropped, and so is a client `content.from`), and on the patient's core it is kept only when it is exactly two plain strings (otherwise dropped, never refused). A patient core older than this release stores it as sent. **Always show `from`; show `sentBy` under it, never as the author on its own** ("<from>, written by <sentBy>"): beside a `from`, `sentBy` is a statement by the core of `from` (the group's), not verified by the receiving core. A core of this release drops a delivered `sentBy` that names the receiving account itself or one of its own members, so a patient cannot make its message read as written by a member of the group. A `sentBy` without `from` (a member's reply as stored on the group account) is the group core's own stamp. The patient's answers arrive on the same stream and every member of the team reads them.
 
 Limits:
 - the membership needs `contribute` or `manage` on the chat stream (a `create-only` membership cannot answer what it cannot read); a member of another team is refused by the stream permission (`forbidden`);

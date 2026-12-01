@@ -232,12 +232,16 @@ async function resolveMintTarget (params: {
   } catch (_e) {
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND, detail: { reason: 'counterparty-host-invalid' } };
   }
+  // Usernames are compared lowercased, as the relationship record keys them:
+  // a case variant must find the relationship (and so never reach the
+  // self-heal below with the id of a live record).
+  const patientUsername = patient.username.toLowerCase();
   const all = await deps.mall.accesses.get(userId, {});
   const candidates = (Array.isArray(all) ? all : []).filter((a) => {
     const c = a?.clientData?.cmc;
     if (c?.role !== C.ROLE_COUNTERPARTY) return false;
     const cp = c.counterparty;
-    if (cp?.username !== patient.username || typeof cp.host !== 'string') return false;
+    if (typeof cp?.username !== 'string' || cp.username.toLowerCase() !== patientUsername || typeof cp.host !== 'string') return false;
     try { if (slugMod.slugifyHost(cp.host) !== patientHostSlug) return false; } catch (_e) { return false; }
     const scope = relationshipKey.scopeOfAccess(a);
     if (scope == null) return false;
@@ -250,7 +254,7 @@ async function resolveMintTarget (params: {
     await relationshipRecord.endRecord({
       userId,
       scopeStreamId: askedScope ?? triggerScope,
-      counterparty: { username: patient.username, host: patient.host },
+      counterparty: { username: patientUsername, host: patient.host },
       endedBy: 'unknown',
       deps: { mall: deps.mall, logger: deps.logger, now: deps.now },
     });

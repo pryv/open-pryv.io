@@ -10,7 +10,9 @@
   rule, unchanged), or it is an `app` access, the target is a `counterparty` relationship (never a membership seen
   from the group's side) whose scope is known, and the writer holds `contribute` or `manage` on that scope
   (`create-only` and `read` do not suffice). Shared accesses, a membership included, never take the second branch.
-  Refusals keep `cmc-revoke-forbidden`. Applies on both sides of a relationship.
+  Refusals keep `cmc-revoke-forbidden`. Applies on both sides of a relationship. A `*` permission at `contribute`
+  or `manage` counts as holding every scope: an app with `*` at `contribute` or `manage` can end every relationship
+  of the account.
 
 ### Group accounts: a member can reply on a patient's chat
 
@@ -21,7 +23,9 @@
 - The write: `message/chat-cmc` through the membership on `<invite scope>:chats:<patient slug>`, one stream, with
   `contribute` or `manage` there (a `create-only` membership is refused). The group's core removes a client
   `content.from` and `content.sentBy` and stamps `sentBy: { username, host }` from the membership; the patient's
-  core keeps a delivered `sentBy` only when it is exactly two plain strings, else drops it (never refuses it). A
+  core keeps a delivered `sentBy` only when it is exactly two plain strings and names neither the receiving account
+  nor one of its own members, else drops it (never refuses it). Readers always show `from`, and `sentBy` under it
+  as the statement of `from`'s core, never as the author on its own. A
   `sentBy` sent by any other writer is dropped on create, and an update keeps the stored value. Still refused with
   `cmc-member-channel-not-supported` (403, `error.data.reason`): a chat on the member's own slug or another
   membership's, alerts and acks, and any chat update by a membership. A membership's delete or trash of a chat
@@ -54,13 +58,16 @@
 - **Fixed:** the revoke is now refused at write, before anything is stored: `403 forbidden`,
   `error.data = { id: 'cmc-revoke-forbidden', accessId }`, when its `content.accessId` names a relationship access
   the writer may not delete (the `accesses.delete` rule: a personal token may delete any, an app token only the
-  shared accesses it created, an access itself unless `selfRevoke` is forbidden). `cmc-revoke-forbidden` is no longer
+  shared accesses it created, an access itself unless `selfRevoke` is forbidden). From this release an app access
+  may also end a relationship of a scope it holds, see "an app access holding a relationship's scope can end it"
+  above; shared accesses never. `cmc-revoke-forbidden` is no longer
   retried, and a replayed revoke is judged against the access that wrote it (named by its `createdBy`), refused when
   that access no longer exists or has expired.
 - **Behaviour change for apps:** an app token revoking a relationship access the plugin created itself (the
   back-channel on the accepting side, a membership seen from the member's side) now gets the 403 at write instead of
   a `201` whose trigger later failed (or, on a core with the retry loop, later succeeded). Such a revoke needs a
-  personal token. Revokes by a personal token, and self-revokes, are unchanged.
+  personal token, or an app access holding `contribute` or `manage` on the relationship's scope stream (see above);
+  an app without either is refused. Revokes by a personal token, and self-revokes, are unchanged.
 - **Operator action:** nothing to change; check for past use. Triggers already queued with this failure are refused
   when replayed (unless their writer may delete the access). To find revokes carried out before this release: on each
   account, the retry records (type `cmc-internal/retry-cmc`, stream `:_cmc:_internal:retries`, read with the storage

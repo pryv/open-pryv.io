@@ -332,6 +332,30 @@ describe('[CMCRL] cmc relationship record', () => {
       const rec = mall.store.rows.get(RR.recordIdOf(TEAM, ALICE));
       assert.equal(rec.content.state, 'ended');
       assert.equal(rec.content.endedBy, 'unknown');
+
+      // A case variant of a patient the group holds finds the relationship:
+      // the live record is never reached by the self-heal.
+      const mall2 = requesterMall([]);
+      await RR.recordAccept({ userId: 'g1', scopeStreamId: TEAM, appCode: 'practice', counterparty: ALICE, inviteEventId: 'inv', mode: 'open-link', membership: false, features: { chat: false, systemMessaging: true }, deps: { mall: mall2 } });
+      mall2.accesses.list.push({ id: 'acc-alice', type: 'shared', clientData: { cmc: { role: 'counterparty', scopeStreamId: TEAM, capabilityId: null, counterparty: { ...ALICE } } } });
+      for (const username of ['ALICE', 'Alice']) {
+        const g = await resolveMintTarget({
+          userId: 'g1',
+          membershipAccess: membership,
+          triggerStreamIds: [TEAM],
+          content: { counterparty: { username, host: ALICE.host } },
+          deps: { mall: mall2, options: { ...C.MEMBER_ACCESS_CONFIG_DEFAULTS } },
+        });
+        assert.equal(g.ok, false);
+        assert.equal(g.detail?.reason, 'handshake-incomplete', username + ': the relationship is found: ' + JSON.stringify(g));
+        assert.equal(mall2.store.rows.get(RR.recordIdOf(TEAM, ALICE)).content.state, 'live', username);
+      }
+      // A stored record that names another counterparty is never ended through this id.
+      const id = RR.recordIdOf(TEAM, ALICE);
+      mall2.store.rows.get(id).content.counterparty = { username: 'mallory', host: ALICE.host };
+      const mismatch = await RR.endRecord({ userId: 'g1', scopeStreamId: TEAM, counterparty: ALICE, endedBy: 'unknown', deps: { mall: mall2 } });
+      assert.equal(mismatch.skipped, 'counterparty-mismatch');
+      assert.equal(mall2.store.rows.get(id).content.state, 'live');
     });
 
     it('[RLRCB] a record the owner deleted keeps its id: the next accept writes at the next id, which the lookup then finds', async () => {

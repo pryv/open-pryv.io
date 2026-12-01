@@ -211,25 +211,40 @@ async function recordAccept (params: {
   }
 }
 
+/** Whether a stored record names exactly this counterparty (username lowercased, same host slug). */
+function namesCounterparty (record: StoredRecord, counterparty: Identity): boolean {
+  const stored = record.content?.counterparty;
+  if (typeof stored?.username !== 'string' || typeof stored?.host !== 'string') return false;
+  if (stored.username.toLowerCase() !== counterparty.username.toLowerCase()) return false;
+  try {
+    return slugifyHost(stored.host) === slugifyHost(counterparty.host);
+  } catch (_e) {
+    return false;
+  }
+}
+
 /**
  * Mark the record of (scope, counterparty) `ended`, unless it is ended
  * already or a later accept revived it (`acceptedAt` after `endedAt`).
+ * `endedAt` is the caller's (read right after its delete); now by default.
+ * A record whose stored counterparty is not this one is left as it is.
  */
 async function endRecord (params: {
   userId: string;
   scopeStreamId: string;
   counterparty: Identity;
   endedBy: EndedBy;
+  endedAt?: number;
   deps: RecordDeps;
 }): Promise<RecordOutcome> {
   const { userId, scopeStreamId, counterparty, endedBy, deps } = params;
   const events = deps.mall.events;
   if (events?.getOne == null || events.updateWithMerge == null) return { ok: true, skipped: 'mall-events-unavailable' };
+  const endedAt = typeof params.endedAt === 'number' && Number.isFinite(params.endedAt) ? params.endedAt : nowSeconds(deps);
   try {
     const { record } = await findRecord(deps, userId, scopeStreamId, counterparty);
     if (record == null) return { ok: true, skipped: 'no-record' };
-    // Read now, after the caller's delete.
-    const endedAt = nowSeconds(deps);
+    if (!namesCounterparty(record, counterparty)) return { ok: true, eventId: record.eventId, skipped: 'counterparty-mismatch' };
     let skipped: string | null = null;
     await events.updateWithMerge(userId, record.eventId, (stored: MallStoredEventLike) => {
       const content = (stored.content as Record<string, unknown> | null) ?? {};
@@ -260,6 +275,8 @@ async function recordEnd (params: {
   userId: string;
   access: CmcAccessLike | null | undefined;
   endedBy: EndedBy;
+  // When the access was deleted (read right after the delete); now by default.
+  endedAt?: number;
   deps: RecordDeps;
 }): Promise<RecordOutcome> {
   const cmc = params.access?.clientData?.cmc;
@@ -274,6 +291,7 @@ async function recordEnd (params: {
     scopeStreamId,
     counterparty: { username: cp.username, host: cp.host },
     endedBy: params.endedBy,
+    endedAt: params.endedAt,
     deps: params.deps,
   });
 }

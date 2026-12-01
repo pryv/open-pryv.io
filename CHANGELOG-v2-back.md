@@ -14,8 +14,9 @@
   patient chat stream (`memberChatRefusal`: one stream, `parseChatStreamId`, not its own slug, not a membership's,
   `canUpdateEventsOnStream`), then takes a token of the new `chat` budget of `memberMintRegistry` (keys
   `cmc-member-chat/<membership>`, limits from `cmc:memberAccess:chatBurst` / `chatRatePerMinute`). New
-  `createChatServerOwnedFieldsHook`, wired before `validateEventContentAndCoerce` on `events.create`, so a
-  malformed `sentBy` is dropped before the published chat schema could refuse it. The from-stamping hook stamps
+  `createChatServerOwnedFieldsHook({ mall })`, wired before `validateEventContentAndCoerce` on `events.create`, so a
+  malformed `sentBy` is dropped before the published chat schema could refuse it, and a peer's `sentBy` naming the
+  receiving account or one of its members (a `member` access with that identity) is dropped too. The from-stamping hook stamps
   `sentBy` for a member; `CHAT_SERVER_OWNED_FIELDS` joins `preserveServerOwnedContent`; `isPeerDeliveredEvent`
   takes the event type (a member's chat is a local trigger); `handleChat` forwards a stamp-shaped `sentBy` through
   `deliverChatToPeer`. The delete guard refuses a membership on a chat event.
@@ -29,7 +30,9 @@
   records after the mint or heal (skipped for the `unknown` scope fallback); `handleRevoke`, `handleIncomingRevoke`
   and `accessesDeleteHook` end it after the delete, requester side only (the relationship access carries the
   `capabilityId` key); an end older than the record's `acceptedAt` is skipped. `resolveMintTarget` marks a live
-  record `ended` / `unknown` when no relationship matches. `consent/relationship-cmc` joins `ALL_EVENT_TYPES`
+  record `ended` / `unknown` when no relationship matches (the patient username compared lowercased, as the
+  record keys it; `endRecord` leaves a record naming another counterparty as it is). `endedAt` is read by each
+  caller right after its delete and passed in. `consent/relationship-cmc` joins `ALL_EVENT_TYPES`
   (`EVENT_TYPES_RECORD`), the server-only create guard and the owner-only update / delete guards; the dispatch
   skips it (`server-record`); `preserveServerOwnedContent` keeps it whole.
 

@@ -464,9 +464,12 @@ async function handleRevoke (params: {
 
   // Step 5: delete the counterparty-access.
   let counterpartyDeleteThrew = false;
+  // When the relationship access was deleted (the record's `endedAt`).
+  let counterpartyDeletedAt: number | undefined;
   if (mall.accesses.delete != null) {
     try {
       await mall.accesses.delete(userId, { id: counterpartyAccess.id });
+      counterpartyDeletedAt = Date.now() / 1000;
       deletedIds.push(counterpartyAccess.id);
     } catch (err: unknown) {
       counterpartyDeleteThrew = true;
@@ -498,6 +501,7 @@ async function handleRevoke (params: {
       userId,
       access: counterpartyAccess,
       endedBy: 'self',
+      endedAt: counterpartyDeletedAt,
       deps: { mall, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
     });
   }
@@ -760,8 +764,9 @@ async function writerCanDeleteAccess (writer: AccessDeleteJudge | null | undefin
  * an administrator's act). That authority publishes the invites of the scope
  * and reads everything under it; ending a relationship widens nothing and the
  * peer is told. Shared accesses (a membership included) never take the second
- * branch. Fails closed. Shared by handleRevoke and the events.create revoke
- * gate.
+ * branch, and a target whose scope cannot be resolved is refused. A `*`
+ * permission at `contribute` or `manage` covers every scope stream. Fails
+ * closed. Shared by handleRevoke and the events.create revoke gate.
  */
 async function mayRevokeRelationship (writer: AccessDeleteJudge | null | undefined, target: AccessLike): Promise<boolean> {
   if (await writerCanDeleteAccess(writer, target)) return true;

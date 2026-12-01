@@ -790,13 +790,17 @@ function dropClientSentBy (event: NonNullable<MethodContext['newEvent']>): void 
  * server-owned fields are settled before the published schema judges them,
  * so a malformed `sentBy` is dropped rather than refused (and a member's
  * `content.from`, which the member may not write, is removed). A counterparty
- * keeps a `sentBy` of the right shape; every other writer's is dropped. The
- * member's own `sentBy` is stamped later, by the from-stamping hook.
- * Reads the event from the params (it runs before `context.newEvent` is set
- * when wired early) and from `context.newEvent` alike.
+ * keeps a `sentBy` of the right shape, unless it names this account itself
+ * or one of this account's own members (a peer cannot attribute its message
+ * to someone the receiving account vouches for: on a group account, a
+ * patient's message must never read as written by a member); every other
+ * writer's is dropped. The member's own `sentBy` is stamped later, by the
+ * from-stamping hook. Reads the event from the params (it runs before
+ * `context.newEvent` is set when wired early) and from `context.newEvent`
+ * alike. Without `mall` the member check is skipped.
  */
-function createChatServerOwnedFieldsHook (): Middleware {
-  return function cmcChatServerOwnedFields (context, params, _result, next) {
+function createChatServerOwnedFieldsHook (deps: { mall?: { accesses: Pick<MallAccessesLike, 'get'> } } = {}): Middleware {
+  return async function cmcChatServerOwnedFields (context, params, _result, next) {
     const event = (context?.newEvent ?? params) as MethodContext['newEvent'] | null | undefined;
     if (event == null || event.type !== C.ET_CHAT) return next();
     const content = event.content;
@@ -808,13 +812,35 @@ function createChatServerOwnedFieldsHook (): Middleware {
       delete copy.from;
       delete copy.sentBy;
     } else if (accessCmc?.role === C.ROLE_COUNTERPARTY) {
-      if ('sentBy' in copy && !isStampIdentity(copy.sentBy)) delete copy.sentBy;
+      if ('sentBy' in copy) {
+        try {
+          if (!isStampIdentity(copy.sentBy) || await namesOwnSide(context, deps, copy.sentBy)) delete copy.sentBy;
+        } catch (err: unknown) {
+          return next(err);
+        }
+      }
     } else {
       delete copy.sentBy;
     }
     event.content = copy;
     next();
   };
+}
+
+/** Whether `sentBy` names the receiving account itself (by username) or one of its membership accesses' members. */
+async function namesOwnSide (context: MethodContext, deps: { mall?: { accesses: Pick<MallAccessesLike, 'get'> } }, sentBy: { username: string; host: string }): Promise<boolean> {
+  const ownUsername = (context.user as { username?: unknown } | undefined)?.username;
+  if (typeof ownUsername === 'string' && ownUsername.toLowerCase() === sentBy.username.toLowerCase()) return true;
+  const userId = context.user?.id;
+  if (deps.mall == null || typeof userId !== 'string') return false;
+  let hostSlug: string;
+  try { hostSlug = slugMod.slugifyHost(sentBy.host); } catch (_e) { return false; }
+  const accesses = await deps.mall.accesses.get(userId, {});
+  return relationshipKey.selectRelationshipAccess({
+    accesses,
+    role: C.ROLE_MEMBER,
+    counterparty: { username: sentBy.username.toLowerCase(), hostSlug },
+  }) != null;
 }
 
 /**

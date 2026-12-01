@@ -197,6 +197,8 @@ async function handleIncomingRevoke (params: {
     logger,
   });
   const deletedAccessIds = teardown.deleted;
+  // When the teardown deleted them (the relationship records' `endedAt`).
+  const tornDownAt = Date.now() / 1000;
 
   // Step 1b (group accounts). A member leaving: everything minted for them is
   // swept now that the membership is gone. A patient revoking: the grant on
@@ -231,6 +233,7 @@ async function handleIncomingRevoke (params: {
       userId,
       access: deleted,
       endedBy: 'counterparty',
+      endedAt: tornDownAt,
       deps: { mall, logger, notifyEventChanged: deps.notifyEventChanged },
     });
   }
