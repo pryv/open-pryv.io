@@ -172,8 +172,10 @@ type RevokeGateContext = {
  *
  * Not gated:
  *   - a revoke on `:_cmc:inbox`, or one written by a relationship access
- *     (counterparty, membership) or a capability: a peer delivery, routed to
- *     handleIncomingRevoke, which deletes the access it arrived through;
+ *     (counterparty, membership): a peer delivery, routed to
+ *     handleIncomingRevoke, which deletes the access it arrived through (a
+ *     capability access writes no revoke in any protocol flow: judged here
+ *     like any other writer);
  *   - a revoke whose `content.accessId` names no relationship access: the
  *     handler reports `cmc-revoke-counterparty-access-not-found` as before.
  */
@@ -184,7 +186,7 @@ function createCmcRevokeAccessGateHook (deps: RevokeGateDeps) {
     if ((event.streamIds ?? []).includes(C.NS_INBOX)) return next();
     const access = context?.access;
     const cmcMeta = access?.clientData?.cmc;
-    if (cmcMeta?.kind === 'capability' || C.RELATIONSHIP_ROLES.includes(cmcMeta?.role)) return next();
+    if (C.RELATIONSHIP_ROLES.includes(cmcMeta?.role)) return next();
     const accessId = event.content?.accessId;
     const userId = context?.user?.id;
     if (typeof accessId !== 'string' || accessId.length === 0 || typeof userId !== 'string') return next();

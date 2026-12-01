@@ -383,6 +383,65 @@ describe('[CMCHR] cmc/handleRevoke', () => {
         });
         assert.equal(r.ok, true, JSON.stringify(r));
       });
+
+      // The production judge (no injected factory): AccessLogic built from the
+      // stored writer row, its permissions loaded.
+      describe('[HRRPD] the default judge', () => {
+        before(async () => {
+          require('test-helpers/src/api-server-tests-config.ts');
+          await require('business/src/system-streams/index.ts').init();
+        });
+        async function replay (rows, createdBy) {
+          const mall = fakeMall(rows);
+          const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+          const r = await handleRevoke({
+            userId: 'u1',
+            triggerEvent: TRIGGER(createdBy),
+            selfIdentity: SELF,
+            deps: { mall, fetch, retryContext },
+          });
+          return { r, mall, calls };
+        }
+        const SYSTEM_TARGET = { ...COUNTERPARTY_ACCESS, createdBy: 'system' };
+
+        it('[HRRP4] an app writer, the relationship access created by the system: refused, nothing deleted, no delivery', async () => {
+          const { r, mall, calls } = await replay([SYSTEM_TARGET, APP_ROW], 'acc-app');
+          assert.equal(r.ok, false);
+          assert.equal(r.reason, 'cmc-revoke-forbidden');
+          assert.deepEqual(mall.calls.deleted, []);
+          assert.equal(calls.length, 0);
+        });
+
+        it('[HRRP5] a shared writer (not the target itself): refused', async () => {
+          const SHARED_ROW = { id: 'acc-shared', type: 'shared', name: 's', permissions: [{ streamId: ':_cmc:apps:my-app', level: 'contribute' }] };
+          const { r, mall } = await replay([{ ...COUNTERPARTY_ACCESS, createdBy: 'acc-shared' }, SHARED_ROW], 'acc-shared');
+          assert.equal(r.reason, 'cmc-revoke-forbidden');
+          assert.deepEqual(mall.calls.deleted, []);
+        });
+
+        it('[HRRP6] an app writer that created the relationship access (caller id suffix): passes', async () => {
+          const { r, mall } = await replay([{ ...COUNTERPARTY_ACCESS, createdBy: 'acc-app caller-x' }, APP_ROW], 'acc-app');
+          assert.equal(r.ok, true, JSON.stringify(r));
+          assert.ok(mall.calls.deleted.some((d) => d.id === 'acc-counterparty'));
+        });
+
+        it('[HRRP7] the relationship access revoking itself: allowed by default, refused under selfRevoke forbidden (permissions loaded)', async () => {
+          const SELF_TARGET = { ...COUNTERPARTY_ACCESS, createdBy: 'system', permissions: [{ streamId: ':_cmc:apps:my-app', level: 'contribute' }] };
+          const allowed = await replay([SELF_TARGET], 'acc-counterparty');
+          assert.equal(allowed.r.ok, true, JSON.stringify(allowed.r));
+          const forbidden = { ...SELF_TARGET, permissions: [...SELF_TARGET.permissions, { feature: 'selfRevoke', setting: 'forbidden' }] };
+          const refused = await replay([forbidden], 'acc-counterparty');
+          assert.equal(refused.r.reason, 'cmc-revoke-forbidden');
+          assert.deepEqual(refused.mall.calls.deleted, []);
+        });
+
+        it('[HRRP8] a writer that expired since the write: refused, even one that created the access', async () => {
+          const expired = { ...APP_ROW, expires: Date.now() / 1000 - 60 };
+          const { r, mall } = await replay([{ ...COUNTERPARTY_ACCESS, createdBy: 'acc-app' }, expired], 'acc-app');
+          assert.equal(r.reason, 'cmc-revoke-forbidden');
+          assert.deepEqual(mall.calls.deleted, []);
+        });
+      });
     });
 
     it('[HR12] from-collectors-stream routes the same way', async () => {

@@ -278,16 +278,14 @@ describe('[RVGT] cmc/cmcRevokeAccessGate', () => {
     assert.equal(errors.captured.length, 0);
   });
 
-  it('[RVGT3] peer-delivered revokes (inbox, relationship or capability writer) and other types are not gated', async () => {
+  it('[RVGT3] peer-delivered revokes (inbox or relationship writer) and other types are not gated', async () => {
     const { mw, errors, reads } = gate();
     const COUNTERPARTY_W = judge({ id: 'cp', type: 'shared', isPersonal: () => false, clientData: { cmc: { role: 'counterparty' } } });
     const MEMBER_W = judge({ id: 'mb', type: 'shared', isPersonal: () => false, clientData: { cmc: { role: 'member' } } });
-    const CAPABILITY_W = judge({ id: 'cap', type: 'shared', isPersonal: () => false, clientData: { cmc: { kind: 'capability' } } });
     const cases = [
       { newEvent: revoke('acc-back-channel', [':_cmc:inbox']), access: APP_1 },
       { newEvent: revoke('acc-back-channel'), access: COUNTERPARTY_W },
       { newEvent: revoke('acc-back-channel'), access: MEMBER_W },
-      { newEvent: revoke('acc-back-channel'), access: CAPABILITY_W },
       { newEvent: { streamIds: ['x'], type: 'consent/accept-cmc', content: { accessId: 'acc-back-channel' } }, access: APP_1 },
       { newEvent: { streamIds: ['x'], type: 'note/txt', content: 'acc-back-channel' }, access: APP_1 },
     ];
@@ -296,5 +294,12 @@ describe('[RVGT] cmc/cmcRevokeAccessGate', () => {
     }
     assert.equal(errors.captured.length, 0);
     assert.deepEqual(reads, [], 'no access lookup for an ungated write');
+  });
+
+  it('[RVGT5] a capability access writes no revoke in any protocol flow: it is judged like any writer and refused at write', async () => {
+    const { mw } = gate();
+    const CAPABILITY_W = judge({ id: 'cap', type: 'shared', isPersonal: () => false, clientData: { cmc: { kind: 'capability' } } });
+    const err = await runMiddleware(mw, { newEvent: revoke('acc-back-channel'), access: CAPABILITY_W, user: { id: 'u1' } }, {}, {});
+    assert.equal(err?.data?.id, 'cmc-revoke-forbidden');
   });
 });

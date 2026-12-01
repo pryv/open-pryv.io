@@ -1308,6 +1308,40 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.deepEqual(deleted, []);
       assert.equal(calls.length, 0);
     });
+
+    // The retry loop dispatches without the live request: the writer is
+    // rebuilt from its stored row and judged by AccessLogic itself.
+    it('[CD28] a replayed revoke is judged by the real AccessLogic: an app writer that did not create the access is refused, one that did passes', async () => {
+      require('test-helpers/src/api-server-tests-config.ts');
+      await require('business/src/system-streams/index.ts').init();
+      const appRow = { id: 'acc-app', type: 'app', name: 'a', permissions: [{ streamId: ':_cmc:apps:my-app', level: 'manage' }] };
+      const target = (createdBy) => ({
+        id: 'acc-back-channel',
+        type: 'shared',
+        createdBy,
+        clientData: { cmc: { role: 'counterparty', appCode: 'my-app', counterparty: { username: 'provider-a', host: 'example.com', apiEndpoint: 'https://peer-tok@example.com/' } } },
+      });
+      const retryContext = { attempts: 1, lastFailureReason: 'cmc-dispatch-self-identity-failed', lastFailureDetail: null };
+      for (const [createdBy, expected] of [['system', 'failed'], ['acc-other', 'failed'], ['acc-app caller-x', 'completed']]) {
+        const mall = fakeMall();
+        mall.accesses.get = async () => [target(createdBy), appRow];
+        const deleted = [];
+        mall.accesses.delete = async (userId, params) => { deleted.push(params.id); };
+        const { fetch } = fakeFetch({ status: 201, body: {} });
+        const r = await dispatch({
+          userId: 'u1',
+          event: { id: 'evt-revoke', type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app'], content: { accessId: 'acc-back-channel' }, createdBy: 'acc-app' },
+          deps: { ...makeDeps({ mall, fetch }), retryContext },
+        });
+        assert.equal(r.status, expected, createdBy + ': ' + JSON.stringify(r));
+        if (expected === 'failed') {
+          assert.equal(r.reason, 'cmc-revoke-forbidden', createdBy);
+          assert.deepEqual(deleted, [], createdBy);
+        } else {
+          assert.deepEqual(deleted, ['acc-back-channel']);
+        }
+      }
+    });
   });
 });
 

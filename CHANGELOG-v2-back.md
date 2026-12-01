@@ -8,8 +8,10 @@
   (`AccessLogic.canDeleteAccess`, failing closed), used by the handler and by the new events.create hook
   `createCmcRevokeAccessGateHook` (`cmcAcceptAccessGate.ts`, wired after the accept gate). Without a live
   `triggerAccess` (a retry replay) the handler builds an `AccessLogic` from the account's live access named by the
-  trigger's `createdBy` (`deps.accessLogicFor` overrides it in unit tests); no writer means refused. Before, an
-  absent `triggerAccess` skipped the check. `cmc-revoke-forbidden` joins `NON_RETRYABLE_REASONS`.
+  trigger's `createdBy`, its permissions loaded (`deps.accessLogicFor` overrides it in unit tests); no writer, an
+  expired writer or a load that fails means refused. Before, an absent `triggerAccess` skipped the check.
+  `cmc-revoke-forbidden` joins `NON_RETRYABLE_REASONS`. The gate judges a capability writer like any other (no
+  protocol flow has one write a revoke).
 
 ### Access creation: capability check for stream levels
 
@@ -18,7 +20,6 @@
   Same verdicts for `read`, `contribute` and `manage` parents; a `create-only` parent now accepts `create-only` and
   `none` children. An unknown level is refused. `cmc/src/handleMemberAccess.ts` `defaultMemberPermissions` derives
   the default member child from the offer the same way.
-
 
 ### Event-types drift guard: pending fields
 
