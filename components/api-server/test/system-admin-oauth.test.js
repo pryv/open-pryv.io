@@ -24,7 +24,8 @@ const sessions = require('business/src/admin/sessions.ts');
 const { KEYS } = require('business/src/admin/store.ts');
 const storage = require('oauth2/src/storage.ts');
 const cv = require('oauth2/src/clientValidation.ts');
-const { persistClient, persistDeveloperClient } = require('oauth2/src/clientRegistry.ts');
+const { persistClient, persistDeveloperClient, persistMetadataClient } = require('oauth2/src/clientRegistry.ts');
+const { metadataClientKey } = require('oauth2/src/clientMetadataId.ts');
 const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
 const timestamp = require('unix-timestamp');
 
@@ -56,6 +57,7 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
     op: 'Admo.op.' + cuid().slice(-8)
   };
   const publishers = [];
+  const metadataKeys = [];
 
   before(async function () {
     await initTests();
@@ -84,7 +86,7 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
   after(async () => {
     await db.deletePlatformKv(KEYS.setupState);
     for (const { key } of await db.listPlatformKvEntries(KEYS.rolePrefix)) await db.deletePlatformKv(key);
-    for (const id of Object.values(ids)) {
+    for (const id of [...Object.values(ids), ...metadataKeys]) {
       try { await storage.deleteClient(db, id); } catch (_e) { /* best-effort */ }
     }
     for (const u of publishers) await db.deletePlatformKv('dev-publisher/' + u);
@@ -351,6 +353,119 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
       assert.equal((await put('/publishers/bad%2Fid', { status: 'validated', reason: 'x' }, asKey())).status, 400);
       assert.equal((await put('/publishers/' + owner.userId, { status: 'great', reason: 'x' }, asKey())).status, 400);
       assert.equal((await put('/publishers/' + owner.userId, { status: 'validated' }, asKey())).status, 400, 'reason required');
+    });
+  });
+
+  it('[ADMO4] list filters level, region and owner with the total before the page; a regional reviewer neither lists nor counts a row out of reach', async () => {
+    const owner = await freshUser();
+    await seedClients(owner.userId);
+    const shown = await get('/clients/' + ids.eu, asKey());
+    assert.equal((await post('/clients/' + ids.eu + '/approve', { digest: shown.body.digest }, asKey())).status, 200);
+    const idsOf = (res) => res.body.clients.map((c) => c.clientId).sort();
+    const q = (query, auth = asKey()) => get('/clients?' + query, auth);
+    const o = 'owner=' + owner.userId;
+
+    const mine = await q(o);
+    assert.equal(mine.status, 200, JSON.stringify(mine.body));
+    assert.deepEqual([idsOf(mine), mine.body.total], [[ids.all, ids.both, ids.eu, ids.us].sort(), 4], 'the operator client has no owner');
+    // The total counts every row the filters keep, before the page.
+    const page = await q(o + '&limit=2&skip=1');
+    assert.deepEqual([page.body.clients.map((c) => c.clientId), page.body.total], [mine.body.clients.slice(1, 3).map((c) => c.clientId), 4]);
+    assert.deepEqual([(await q(o + '&skip=10')).body.clients, (await q(o + '&skip=10')).body.total], [[], 4]);
+    // Level: the level each row has now.
+    assert.deepEqual([idsOf(await q(o + '&level=appValidated')), (await q(o + '&level=appValidated')).body.total], [[ids.eu], 1]);
+    assert.deepEqual(idsOf(await q(o + '&level=nonValidated')), [ids.all, ids.both, ids.us].sort());
+    assert.equal((await q(o + '&level=publisherValidated')).body.total, 0);
+    // Region: rows listing the region; `-`: rows listing none.
+    assert.deepEqual(idsOf(await q(o + '&region=eu')), [ids.both, ids.eu].sort());
+    assert.deepEqual(idsOf(await q(o + '&region=-')), [ids.all]);
+    assert.deepEqual(idsOf(await q('region=us&level=nonValidated&' + o)), [ids.both, ids.us].sort(), 'filters combine');
+    assert.deepEqual([idsOf(await q('queue=true&' + o)), (await q('queue=true&' + o)).body.total], [[ids.all, ids.both, ids.us].sort(), 3]);
+    // The operator client: no owner, appValidated by rule, no region.
+    const op = await q('origin=operator&region=-&level=appValidated');
+    assert.ok(op.body.clients.some((c) => c.clientId === ids.op), JSON.stringify(op.body));
+    assert.equal(op.body.total, op.body.clients.length);
+    // Malformed filters: 400.
+    for (const bad of ['level=great', 'region=-eu', 'region=' + encodeURIComponent('e/u'), 'owner=' + encodeURIComponent('a/b'), 'owner=a&owner=b', 'region=',
+      'owner[k]=v', 'level[]=appValidated', 'region[]=eu']) {
+      assert.equal((await q(bad)).status, 400, bad);
+    }
+
+    await inHostings(async () => {
+      const eu = await freshUser();
+      const euToken = await sessionOf(eu.userId, [['viewer', 'region:eu']]);
+      const scoped = await q(o, asSession(euToken));
+      assert.equal(scoped.status, 200, JSON.stringify(scoped.body));
+      assert.deepEqual([idsOf(scoped), scoped.body.total], [[ids.eu], 1], 'rows out of reach are neither listed nor counted');
+      for (const query of ['region=us', 'region=-', 'level=nonValidated', 'queue=true', 'region=eu&level=nonValidated']) {
+        const r = await q(o + '&' + query, asSession(euToken));
+        assert.deepEqual([r.status, r.body.clients, r.body.total], [200, [], 0], query);
+      }
+      // Filters that keep a row in reach: only that row is listed and counted (`both` lists eu but is out of reach).
+      for (const query of ['level=appValidated', 'region=eu', 'limit=1']) {
+        const r = await q(o + '&' + query, asSession(euToken));
+        assert.deepEqual([r.status, idsOf(r), r.body.total], [200, [ids.eu], 1], query);
+      }
+      const past = await q(o + '&limit=1&skip=1', asSession(euToken));
+      assert.deepEqual([past.status, past.body.clients, past.body.total], [200, [], 1], 'the total counts the rows in reach, not the page');
+      // Grants at region:eu and region:us: each row whose regions one grant covers whole (never `both`, nor `all`).
+      const two = await freshUser();
+      const twoToken = await sessionOf(two.userId, [['viewer', 'region:eu'], ['viewer', 'region:us']]);
+      const both = await q(o, asSession(twoToken));
+      assert.deepEqual([both.status, idsOf(both), both.body.total], [200, [ids.eu, ids.us].sort(), 2], JSON.stringify(both.body));
+      const second = await q(o + '&limit=1&skip=1', asSession(twoToken));
+      assert.deepEqual([second.body.clients.map((c) => c.clientId), second.body.total], [[idsOf(both)[1]], 2]);
+      // Its whole list: every row counted is in its region.
+      const all = await q('', asSession(euToken));
+      assert.equal(all.body.total, all.body.clients.length);
+      assert.ok(all.body.clients.every((c) => Array.isArray(c.regions) && c.regions.every((r) => r === 'eu')), JSON.stringify(all.body.clients));
+    });
+  });
+
+  it('[ADMO5] a metadata-document client: listed under its row key with its URL, read, suspended and resumed by that key; its URL or a malformed key answers 404', async () => {
+    const url = 'https://client.admo.test/' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '') + '/client.json';
+    const key = metadataClientKey(url);
+    metadataKeys.push(key);
+    const now = Date.now();
+    await persistMetadataClient(db, row({
+      clientId: key,
+      origin: 'metadata-document',
+      metadataUrl: url,
+      clientName: 'Admo metadata app',
+      metadata: { fetchedAt: now, expiresAt: now + 10 * MIN, lastUsedAt: now, contentDigest: 'admo-content' },
+      updatedAt: now
+    }));
+    const list = await get('/clients?origin=metadata-document', asKey());
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    const line = list.body.clients.find((c) => c.clientId === key);
+    assert.ok(line != null, 'listed under its key');
+    assert.deepEqual([line.origin, line.metadataUrl, line.kind], ['metadata-document', url, 'registry']);
+    assert.ok(!list.body.clients.some((c) => c.clientId === url), 'never under its URL');
+    assert.equal((await get('/clients?origin=operator', asKey())).body.clients.find((c) => c.clientId === ids.op)?.metadataUrl, undefined);
+
+    const one = await get('/clients/' + key, asKey());
+    assert.equal(one.status, 200, JSON.stringify(one.body));
+    assert.deepEqual([one.body.client.clientId, one.body.client.metadataUrl], [key, url]);
+    // No app review to give or withdraw: its level follows the metadata-document mode.
+    assert.equal((await post('/clients/' + key + '/approve', { digest: one.body.digest }, asKey())).status, 400);
+    assert.equal((await post('/clients/' + key + '/unvalidate', { reason: 'x' }, asKey())).status, 400);
+    const s = await post('/clients/' + key + '/suspend', { reason: 'phishing report' }, asKey());
+    assert.equal(s.status, 200, JSON.stringify(s.body));
+    assert.deepEqual([s.body.client.status, s.body.client.statusLog.at(-1).reason], ['suspended', 'suspend']);
+    assert.equal((await storage.getClient(db, key)).status, 'suspended');
+    const r = await post('/clients/' + key + '/resume', null, asKey());
+    assert.deepEqual([r.status, r.body.client.status], [200, 'active'], JSON.stringify(r.body));
+    // Its URL (encoded into one segment) is not an address; nor is a key naming no row.
+    for (const bad of [encodeURIComponent(url), 'url~zz', 'url~' + '0'.repeat(40)]) {
+      assert.equal((await get('/clients/' + bad, asKey())).status, 404, bad);
+      assert.equal((await post('/clients/' + bad + '/suspend', { reason: 'x' }, asKey())).status, 404, bad);
+    }
+    // No region listed: a regional reviewer does not reach it.
+    await inHostings(async () => {
+      const eu = await freshUser();
+      const euToken = await sessionOf(eu.userId, [['app-reviewer', 'region:eu']]);
+      assert.equal((await get('/clients/' + key, asSession(euToken))).status, 404);
+      assert.ok(!(await get('/clients?origin=metadata-document', asSession(euToken))).body.clients.some((c) => c.clientId === key));
     });
   });
 });
