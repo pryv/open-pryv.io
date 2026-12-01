@@ -31,6 +31,7 @@ The plugin watches every `cmc/*` event write that lands on a stream under `:_cmc
 | `:_cmc:_internal:retries` | `cmc-internal/retry-cmc` (plugin-managed; loop consumer) |
 | `:_cmc:apps:<app>:[<path>]` (a group's team stream) | `consent/member-access-cmc` (written by a membership access, dispatched synchronously), `consent/member-revoke-cmc` (server-written), see flow 15 |
 | `:_cmc:_internal:members` | `cmc-internal/member-cmc` (the member ledger; never dispatched) |
+| `:_cmc:apps:<app>:[<path>]` (the invite's scope, requester side) | `consent/relationship-cmc` (server-written by `relationshipRecord.ts`, one per (scope, counterparty) at a derived id `cmcrl_<sha256(scope, username, host slug)[0..32]>`, suffix `_1` to `_3` past an id the owner deleted; `recordAccept` from `handleIncomingAccept` after the mint or heal; `recordEnd` from `handleRevoke`, `handleIncomingRevoke`, `accessesDeleteHook` after the delete, skipped when the record's `acceptedAt` is later; `endRecord` from `resolveMintTarget` when no relationship matched; never dispatched) |
 
 **Why nest under `:_cmc:apps:<app-code>:[<path>:]`**: an app's access can be scoped to all of its data (`:_cmc:apps:<app-code>:*`) or more granularly to a single per-request sub-tree (`:_cmc:apps:<app-code>:<request-slug>:*`). Chats / collectors lifetime under whichever stream the trigger event was written to is a natural permission prefix-match.
 
@@ -742,7 +743,7 @@ Wire shapes: [IMPLEMENTERS-GUIDE.md](IMPLEMENTERS-GUIDE.md#reference-group-accou
 After `applyPrerequisitesForCreation` and `delegationDelegatedGrantGuardHook` (with the exemption above), `cmcEnsureReservedParentsHook` and `verifyCanCreateEventsOnStream`:
 
 1. `cmcInternalWriteGuard` (no client write under `:_cmc:_internal:*`, the ledger included);
-2. `cmcMemberRevokeWriteGuard`: any client write of `consent/member-revoke-cmc` refused, 403 `cmc-protected-event-write`;
+2. `cmcMemberRevokeWriteGuard`: any client write of `consent/member-revoke-cmc` or `consent/relationship-cmc` refused, 403 `cmc-protected-event-write` (both are server-written; an update or delete by an app or shared access is refused by the update and delete guards, an owner's update keeps the stored content);
 3. `cmcContentValidationHook` (`validateMemberAccess`, `validateMemberRevoke`, the `request.membership` type);
 4. `cmcMembershipOfferHook`: the offer rule, then `allowUserChoice: true` and `features.chat: false` rewritten;
 5. `cmcMemberAccessServerOwnedFieldsHook`: `status`, `failure`, `memberAccess`, `member`, `relationshipAccessId` dropped from a client create (on `events.update`, `preserveServerOwnedContent` keeps them from storage, and keeps a sweep record whole);

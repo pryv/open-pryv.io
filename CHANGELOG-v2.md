@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Cross-account messaging: a record of each accepted relationship (`consent/relationship-cmc`)
+
+- The requester's core now keeps one `consent/relationship-cmc` event per accepted relationship on the invite's
+  stream (who accepted, through which invite, `live` or `ended`), for single-use and open-link invites. On a group
+  account, members read it with `events.get`: this is the roster of an open link. Written by the platform only
+  (`cmc-protected-event-write`). Relationships accepted before this release have no record.
+- Content: `counterparty { username, host }`, `scopeStreamId`, `appCode`, `inviteEventId`, `mode` (`single-use`,
+  `open-link` or null), `membership` (true on a member's account for its group), `features`, `state`, `acceptedAt`,
+  and when ended `endedAt` and `endedBy` (`self`, `counterparty`, `unknown`). No endpoint, token or access id. One
+  record per (scope, counterparty): a later accept by the same account marks it `live` again. A client create is
+  refused for every token, an update or a delete for app and shared accesses; the owner's personal token may delete
+  it, and its updates keep the stored content. The event type is published in the event-types catalogue with the
+  next catalogue release; until then it is accepted unvalidated like any type the catalogue does not know.
+
 ### Security: a refused consent revoke could be carried out later by the retry loop
 
 - **Severity: medium (authorization bypass, integrity and availability; no data read).** A `consent/revoke-cmc`

@@ -81,6 +81,7 @@ const inviteState = require('./inviteState.ts');
 const acceptWithdrawal: typeof import('./acceptWithdrawal.ts') = require('./acceptWithdrawal.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 const retryQueue: typeof import('./retryQueue.ts') = require('./retryQueue.ts');
+const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./relationshipRecord.ts');
 
 type Counterparty = { username: string; host: string };
 
@@ -482,6 +483,17 @@ async function handleRevoke (params: {
         accessId: counterpartyAccess.id, error: String((err as Error)?.message || err),
       });
     }
+  }
+
+  // Step 5c: on the requester side, the relationship record turns `ended`
+  // (relationshipRecord.ts), once the access is gone. Best-effort.
+  if (counterpartyDeleted) {
+    await relationshipRecord.recordEnd({
+      userId,
+      access: counterpartyAccess,
+      endedBy: 'self',
+      deps: { mall, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
+    });
   }
 
   // Step 6: on the requester side, mark the single-use invite this relationship

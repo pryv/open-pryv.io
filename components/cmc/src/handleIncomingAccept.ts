@@ -66,6 +66,7 @@ const { featuresFromOffer, resolveFeatures }: typeof import('./features.ts') = r
 // Through the module object, so a test standing for an older core can turn
 // the close-out off at call time (replacedGrants.setOlderPeerForTests).
 const replacedGrants: typeof import('./replacedGrants.ts') = require('./replacedGrants.ts');
+const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./relationshipRecord.ts');
 const crypto = require('node:crypto');
 
 type Counterparty = { username: string; host: string };
@@ -612,6 +613,29 @@ async function handleIncomingAccept (params: {
 
   const capabilityMode = (capabilityAccess?.clientData as { cmc?: { capability?: { mode?: string } } } | undefined)?.cmc?.capability?.mode;
 
+  // A membership accept (this account asked to join a group): from our own
+  // copy of the offer when there is one, else from the delivered accept.
+  const ownOfferRequest = (offerCopy.event?.content as { request?: { membership?: unknown } } | undefined)?.request;
+  const isMembership = offerCopy.event != null
+    ? ownOfferRequest?.membership === true
+    : acceptEvent.content?.membership === true;
+
+  // The record of this relationship on the scope stream (relationshipRecord.ts):
+  // written, or marked live again, now that the relationship access exists,
+  // before the invite is stamped and the app told. Best-effort.
+  await relationshipRecord.recordAccept({
+    userId,
+    scopeStreamId,
+    appCode: appCode as string,
+    counterparty,
+    inviteEventId,
+    // A capability minted before the mode existed is single-use.
+    mode: capabilityAccess == null ? null : (capabilityMode === 'open-link' ? 'open-link' : 'single-use'),
+    membership: isMembership,
+    features: negotiatedFeatures,
+    deps: { mall, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
+  });
+
   // Single-use lifecycle: flip the capability access's
   // `clientData.cmc.capability.state` from 'open' to 'consumed' so a
   // subsequent re-click via the same capabilityUrl can be rejected
@@ -704,12 +728,7 @@ async function handleIncomingAccept (params: {
       if (inviteEventId != null) mirrorContent.inviteEventId = inviteEventId;
       else delete mirrorContent.inviteEventId;
       // A membership accept (this account asked to join a group): marked so a
-      // member app matches it; from our own copy of the offer when there is
-      // one, else from the delivered accept.
-      const ownOfferRequest = (offerCopy.event?.content as { request?: { membership?: unknown } } | undefined)?.request;
-      const isMembership = offerCopy.event != null
-        ? ownOfferRequest?.membership === true
-        : acceptEvent.content?.membership === true;
+      // member app matches it.
       if (isMembership) mirrorContent.membership = true;
       else delete mirrorContent.membership;
       await deps.mall.events.create(userId, {

@@ -112,8 +112,9 @@ function preserveServerOwnedContent (storedEvent: EventLike | null | undefined, 
   if (!C.isCmcEventType(event?.type) || !isPlainObject(event.content)) return event?.content;
   const storedContent = storedEvent?.type === event.type ? storedEvent?.content : undefined;
   const stored = isPlainObject(storedContent) ? storedContent : {};
-  // The offboarding record is server-written whole: an update keeps it as stored.
-  if (event.type === C.ET_MEMBER_REVOKE) return { ...stored };
+  // The offboarding record and the relationship record are server-written
+  // whole: an update keeps them as stored.
+  if (event.type === C.ET_MEMBER_REVOKE || event.type === C.ET_RELATIONSHIP) return { ...stored };
   const fields = event.type === C.ET_ACCEPT
     ? [...C.CMC_SERVER_OWNED_FIELDS, ...C.ACCEPT_SERVER_OWNED_FIELDS, ...C.ACCEPT_UPDATE_PRESERVED_FIELDS]
     : event.type === C.ET_MEMBER_ACCESS

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### CMC relationship record: where it is written
+
+- New module `cmc/src/relationshipRecord.ts`: `recordIdOf` (a derived event id, `cmcrl_` + 32 hex of the SHA-256 of
+  scope, username and host slug, with `_1` to `_3` past an id the owner deleted, which keeps its id), `findRecord`
+  (one read by id per suffix), `recordAccept`, `recordEnd`, `endRecord`. Writes go through the mall with
+  `createdBy` / `modifiedBy` `system`, versioning on, best-effort (a failure is a warn). `handleIncomingAccept`
+  records after the mint or heal (skipped for the `unknown` scope fallback); `handleRevoke`, `handleIncomingRevoke`
+  and `accessesDeleteHook` end it after the delete, requester side only (the relationship access carries the
+  `capabilityId` key); an end older than the record's `acceptedAt` is skipped. `resolveMintTarget` marks a live
+  record `ended` / `unknown` when no relationship matches. `consent/relationship-cmc` joins `ALL_EVENT_TYPES`
+  (`EVENT_TYPES_RECORD`), the server-only create guard and the owner-only update / delete guards; the dispatch
+  skips it (`server-record`); `preserveServerOwnedContent` keeps it whole.
+
 ### CMC revoke: one permission rule at write, at dispatch and on replay
 
 - `cmc/src/handleRevoke.ts` exports `relationshipAccessById` (the target a revoke names) and `writerCanDeleteAccess`

@@ -256,6 +256,11 @@ async function dispatch (params: {
   if (event.type === C.ET_REQUEST) {
     return { handled: false, eventType: event.type, status: 'skipped', reason: 'request-handled-elsewhere' };
   }
+  // A record the server keeps (the relationship record) is no trigger: never
+  // stamped, never handled.
+  if (C.EVENT_TYPES_RECORD.includes(event.type)) {
+    return { handled: false, eventType: event.type, status: 'skipped', reason: 'server-record' };
+  }
 
   // Stamp 'delivered' before running the handler (the handler may overwrite
   // to 'completed' or 'failed'; 'delivered' is the explicit "we've taken the

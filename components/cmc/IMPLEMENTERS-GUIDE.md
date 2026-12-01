@@ -1372,6 +1372,25 @@ const accepters = accesses
 
 Combined with the capability `state` (`'open'` / `'invalidated'`), this gives a one-round-trip view of the open-link lifecycle. `@pryv/cmc` wraps it as `listInviteAccepters`.
 
+## The relationship record: `consent/relationship-cmc`
+
+The requester's core also keeps one `consent/relationship-cmc` event per accepted relationship, on the scope stream the invite was published on, for single-use and open-link invites alike (and on the member's account for a membership, with `membership: true`). It is readable with `events.get` by any access that reads that stream (`types: ['consent/relationship-cmc']`), which makes it the roster of an open link for a token that cannot list accesses, such as a group member's membership.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `counterparty` | `{ username, host }` | Who accepted (the host as stored, not a slug). |
+| `scopeStreamId` | string | The relationship's scope, the event's stream. |
+| `appCode` | string | The app scope. |
+| `inviteEventId` | string or null | The `consent/request-cmc` the latest accept answered. |
+| `mode` | `'single-use'`, `'open-link'` or null | The invite's mode; null when the accept came without a capability. |
+| `membership` | boolean | `true`: this account joined `counterparty` (a group). |
+| `features` | `{ chat, systemMessaging }` | The resolved features. |
+| `state` | `'live'` or `'ended'` | |
+| `acceptedAt` | number | The latest accept (the event's `time` is the first one). |
+| `endedAt`, `endedBy` | number, `'self'` / `'counterparty'` / `'unknown'` | When ended: `self` (a revoke or `accesses.delete` on this account), `counterparty` (the peer's revoke received), `unknown` (found stale, for instance by a member access request that found no relationship). |
+
+One record per (scope, counterparty): a new accept by the same account (a re-accept after a revoke, another invite on the same scope) updates it and marks it `live` again. It holds no endpoint, token or access id. The server writes it: a create is refused for every token, an update or a delete for app and shared accesses (403 `cmc-protected-event-write`); the owner's personal token may delete it (the next accept then writes a new one) and its updates keep the stored content. Relationships accepted before the core release that brought the record have none (use the relationship accesses above, or the single-use invite's `acceptedBy`).
+
 ---
 
 # Reference: Group accounts
@@ -1447,6 +1466,8 @@ What a membership can do on the group account: read and write events in its team
 ## Inviting a patient
 
 The member writes a `consent/request-cmc` on a team stream **of the group account**, through the membership, with `request.accessType: 'app'` (a delegable grant). The requester is the group. Members of a team see each other's invites, capability URLs included; give each member a sub-stream of the team for isolation.
+
+Single-use or open-link: either. Who accepted is the `consent/relationship-cmc` record the group's core writes on the invite's stream for each patient (see [The relationship record](#the-relationship-record-consentrelationship-cmc)); a membership reads the records of the streams it covers, ended ones included.
 
 ## Opening a patient's data: `consent/member-access-cmc`
 

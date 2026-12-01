@@ -859,6 +859,89 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
     });
   });
 
+  describe('[CMCGA-ROSTER] the relationship record', function () {
+    it('[RLRC9] a membership reads the record with events.get and events.getOne, another team does not; only the server writes it', async function () {
+      const m = await joinGroup('team-roster');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const recordId = C.relationshipRecord.recordIdOf(m.teamStream, { username: patient.username, host: TEST_HOST });
+      // Listed on the invite's stream through the membership.
+      const listed = await pollUntil('the record on the team stream', async () => {
+        const r = await coreRequest.get(group.eventsPath).set('Authorization', m.membershipToken)
+          .query({ streams: [m.teamStream], types: ['consent/relationship-cmc'], limit: 100 });
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        return (r.body.events || []).find((e) => e.id === recordId);
+      });
+      assert.strictEqual(listed.createdBy, 'system');
+      assert.deepStrictEqual(listed.streamIds, [m.teamStream]);
+      const c = listed.content;
+      assert.deepStrictEqual(c.counterparty, { username: patient.username, host: TEST_HOST });
+      assert.strictEqual(c.scopeStreamId, m.teamStream);
+      assert.strictEqual(c.appCode, APP);
+      assert.strictEqual(c.mode, 'single-use');
+      assert.strictEqual(c.membership, false);
+      assert.strictEqual(c.state, 'live');
+      assert.strictEqual(typeof c.acceptedAt, 'number');
+      assert.strictEqual(typeof c.inviteEventId, 'string');
+      assert.strictEqual(JSON.stringify(listed).includes(p.relationship.id), false, 'no access id in the record');
+      assert.strictEqual(/https?:\/\//.test(JSON.stringify(listed.content)), false, 'no endpoint in the record');
+      // Read by its id (not a cuid) through the public route.
+      const one = await coreRequest.get(group.eventsPath + '/' + recordId).set('Authorization', m.membershipToken);
+      assert.strictEqual(one.status, 200, JSON.stringify(one.body));
+      assert.strictEqual(one.body.event.id, recordId);
+      // A membership of another team reads nothing of it.
+      const other = await joinGroup('team-roster-other');
+      const otherOne = await coreRequest.get(group.eventsPath + '/' + recordId).set('Authorization', other.membershipToken);
+      assert.strictEqual(otherOne.status, 403, JSON.stringify(otherOne.body));
+      const otherList = await coreRequest.get(group.eventsPath).set('Authorization', other.membershipToken)
+        .query({ streams: [m.teamStream], types: ['consent/relationship-cmc'] });
+      assert.notStrictEqual(otherList.status, 200, JSON.stringify(otherList.body));
+
+      // Writes: refused for a membership, an app token and (create) the owner.
+      const appToken = cuid();
+      await group.fixture.access({ token: appToken, type: 'app', permissions: [{ streamId: APP_ROOT, level: 'manage' }] });
+      const protectedRefusal = (res, label) => {
+        assert.strictEqual(res.status, 403, label + ': ' + JSON.stringify(res.body));
+        assert.strictEqual(res.body.error?.data?.id, 'cmc-protected-event-write', label);
+      };
+      for (const [label, token] of [['membership', m.membershipToken], ['app', appToken], ['personal', group.token]]) {
+        const created = await coreRequest.post(group.eventsPath).set('Authorization', token)
+          .send({ streamIds: [m.teamStream], type: 'consent/relationship-cmc', content: { ...c, counterparty: { username: 'forged', host: TEST_HOST } } });
+        protectedRefusal(created, 'create ' + label);
+      }
+      for (const [label, token] of [['membership', m.membershipToken], ['app', appToken]]) {
+        protectedRefusal(await coreRequest.put(group.eventsPath + '/' + recordId).set('Authorization', token)
+          .send({ content: { ...c, state: 'ended' } }), 'update ' + label);
+        protectedRefusal(await coreRequest.delete(group.eventsPath + '/' + recordId).set('Authorization', token), 'delete ' + label);
+      }
+      // The owner's update keeps the stored content.
+      const own = await coreRequest.put(group.eventsPath + '/' + recordId).set('Authorization', group.token)
+        .send({ content: { ...c, state: 'ended', counterparty: { username: 'forged', host: TEST_HOST } }, description: 'kept by the owner' });
+      assert.strictEqual(own.status, 200, JSON.stringify(own.body));
+      assert.deepStrictEqual(own.body.event.content, c);
+      assert.strictEqual(own.body.event.description, 'kept by the owner');
+    });
+
+    it('[RLRCE] the patient withdraws: the record on the group turns ended by the counterparty', async function () {
+      const m = await joinGroup('team-roster-end');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const recordId = C.relationshipRecord.recordIdOf(m.teamStream, { username: patient.username, host: TEST_HOST });
+      const read = async () => (await coreRequest.get(group.eventsPath + '/' + recordId).set('Authorization', m.membershipToken)).body.event;
+      await pollUntil('record live', async () => (await read())?.content?.state === 'live');
+      const collectors = p.grant.permissions.find((x) => /:collectors:/.test(x.streamId))?.streamId;
+      const rev = await coreRequest.post(patient.eventsPath).set('Authorization', patient.token).send({
+        streamIds: [collectors ?? APP_ROOT], type: 'consent/revoke-cmc', content: { accessId: p.grant.id },
+      });
+      assert.strictEqual(rev.status, 201, JSON.stringify(rev.body));
+      const ended = await pollUntil('record ended', async () => {
+        const e = await read();
+        return e?.content?.state === 'ended' ? e : null;
+      });
+      assert.strictEqual(ended.content.endedBy, 'counterparty');
+      assert.ok(ended.content.endedAt >= ended.content.acceptedAt);
+      assert.strictEqual(ended.modifiedBy, 'system');
+    });
+  });
+
   describe('[CMCGA-ERASE] the group account is deleted while a member access lives on a patient core', function () {
     // Last in the file: it erases the group, so it takes a fresh one.
     let adminKey;

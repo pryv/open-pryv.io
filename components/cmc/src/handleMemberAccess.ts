@@ -89,6 +89,7 @@ import * as outbound from './outbound.ts';
 import * as slugMod from './slug.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import * as ledger from './memberLedger.ts';
+import * as relationshipRecord from './relationshipRecord.ts';
 import { coveredScopesOf } from './accessesUpdateHook.ts';
 import { CmcErrorIds } from './errorIds.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
@@ -243,6 +244,16 @@ async function resolveMintTarget (params: {
     return askedScope != null ? scope === askedScope : isUnder(scope, triggerScope);
   });
   if (candidates.length === 0) {
+    // No relationship with this patient under the scope: a record still
+    // `live` there is stale (a teardown whose end was not recorded), marked
+    // `ended` now. Best-effort.
+    await relationshipRecord.endRecord({
+      userId,
+      scopeStreamId: askedScope ?? triggerScope,
+      counterparty: { username: patient.username, host: patient.host },
+      endedBy: 'unknown',
+      deps: { mall: deps.mall, logger: deps.logger, now: deps.now },
+    });
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_RELATIONSHIP_NOT_FOUND, detail: { scopeStreamId: askedScope ?? triggerScope } };
   }
   // A relationship whose handshake completed (it knows the grant). Without a

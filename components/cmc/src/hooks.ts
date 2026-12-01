@@ -206,17 +206,22 @@ function createMembershipOfferHook (deps: Deps): Middleware {
   };
 }
 
+// The types only the server writes, through the mall: the record of an
+// offboarding sweep and the record of a relationship (relationshipRecord.ts).
+const SERVER_ONLY_TYPES = new Set<string>([C.ET_MEMBER_REVOKE, C.ET_RELATIONSHIP]);
+
 /**
- * events.create hook: `consent/member-revoke-cmc` is the server's record of
- * an offboarding sweep. The plugin writes it through the mall; a client write
- * of that type, with any token, is refused (403, `cmc-protected-event-write`).
+ * events.create hook: `consent/member-revoke-cmc` (the server's record of an
+ * offboarding sweep) and `consent/relationship-cmc` (the server's record of a
+ * relationship) are written by the plugin through the mall; a client write of
+ * either type, with any token, is refused (403, `cmc-protected-event-write`).
  */
 function createMemberRevokeWriteGuardHook (deps: Deps): Middleware {
   return function cmcMemberRevokeWriteGuard (context, _params, _result, next) {
     const event = context?.newEvent;
-    if (event == null || event.type !== C.ET_MEMBER_REVOKE) return next();
+    if (event == null || typeof event.type !== 'string' || !SERVER_ONLY_TYPES.has(event.type)) return next();
     return next(deps.errors.forbidden(
-      'Events of type ' + C.ET_MEMBER_REVOKE + ' are written by the server only',
+      'Events of type ' + event.type + ' are written by the server only',
       { id: CmcErrorIds.PROTECTED_EVENT_WRITE, eventType: event.type }
     ));
   };
@@ -820,10 +825,11 @@ function isPersonalAccess (access: MethodContext['access']): boolean {
  * Personal accesses pass through unchanged.
  */
 // The group account's member records: the ask (`consent/member-access-cmc`)
-// and the offboarding sweep (`consent/member-revoke-cmc`). Members hold
+// and the offboarding sweep (`consent/member-revoke-cmc`), and the record of a
+// relationship (`consent/relationship-cmc`, on any account). Members hold
 // `contribute` on the team streams these live on; only the owner's personal
-// token updates or deletes them (the group-side audit trail).
-const MEMBER_RECORD_TYPES = new Set<string>([C.ET_MEMBER_ACCESS, C.ET_MEMBER_REVOKE]);
+// token updates or deletes them (the audit trail).
+const MEMBER_RECORD_TYPES = new Set<string>([C.ET_MEMBER_ACCESS, C.ET_MEMBER_REVOKE, C.ET_RELATIONSHIP]);
 
 /**
  * events.delete hook: an app or shared access may not delete a member record
@@ -845,7 +851,7 @@ function createEventDeleteGuardHook (deps: Deps): Middleware {
     }
     if (typeof oldEvent.type === 'string' && MEMBER_RECORD_TYPES.has(oldEvent.type)) {
       return next(deps.errors.forbidden(
-        'A group account\'s member records (' + oldEvent.type + ') are deleted by the owner only',
+        'The server\'s records (' + oldEvent.type + ') are deleted by the owner only',
         { id: CmcErrorIds.PROTECTED_EVENT_WRITE, eventType: oldEvent.type }
       ));
     }
@@ -894,7 +900,7 @@ function createEventUpdateGuardHook (deps: Deps): Middleware {
     }
     if (typeof oldEvent.type === 'string' && MEMBER_RECORD_TYPES.has(oldEvent.type)) {
       return next(deps.errors.forbidden(
-        'A group account\'s member records (' + oldEvent.type + ') are updated by the owner only',
+        'The server\'s records (' + oldEvent.type + ') are updated by the owner only',
         { id: CmcErrorIds.PROTECTED_EVENT_WRITE, eventType: oldEvent.type }
       ));
     }
