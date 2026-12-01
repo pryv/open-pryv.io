@@ -55,6 +55,9 @@ const { platform } = require('platform') as { platform: Platform };
 /** Longest `search` of the users list (a username is at most 60 characters). */
 const USERNAME_SEARCH_MAX = 64;
 
+/** `data.id` of the 404 answered when no account holds an external id. */
+const UNKNOWN_EXTERNAL_ID = 'unknown-external-id';
+
 /**
  * @param api The user-facing API, used to compute usage stats per method
  */
@@ -415,22 +418,41 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }
   );
 
+  // An administrator session sent to the wrong core: a 400 naming the core to
+  // ask. A browser following a 307 to another origin drops the session's
+  // `Authorization` header, and a manual redirect hides the answer's body.
+  // The admin key keeps the 307.
+  function remoteAnswer (context: MethodContext, coreUrl: string, message: string, result: ResultBag): Error | undefined {
+    if ((context as { adminSubject?: { kind?: string } }).adminSubject?.kind === 'session') {
+      return errors.invalidOperation(message, { homeCoreUrl: coreUrl });
+    }
+    result.redirect = coreUrl;
+    return undefined;
+  }
+
+  /** Nobody holds the id: a 404 whose `data.id` a client can match on. */
+  function unknownExternalId () {
+    const err = errors.unknownResource('external id');
+    err.data = { id: UNKNOWN_EXTERNAL_ID };
+    return err;
+  }
+
   // An administrator releases an id the wrong account claimed. On the core
   // holding it: released, the holder's trail gets an audit row and the holder
   // is told by mail when mail is configured; the answer never names the
-  // account. Held on another core: the route answers 307 to that core.
+  // account. Held on another core: the route answers 307 to that core (an
+  // administrator session gets a 400 with `data.homeCoreUrl`).
   systemAPI.register('system.extIdRelease',
     auditAs('subject'),
     auditTarget(byNamespace),
     commonFns.getParamsValidation(methodsSchema.extIdRelease.params),
-    async function extIdRelease (_context: MethodContext, params: { namespace: string, blindedValue: string, reason: string }, result: ResultBag, next: Next) {
+    async function extIdRelease (context: MethodContext, params: { namespace: string, blindedValue: string, reason: string }, result: ResultBag, next: Next) {
       try {
         const outcome = await (await getExternalIdsService()).adminRelease(params.namespace, params.blindedValue);
         if (outcome.kind === 'remote') {
-          result.redirect = outcome.coreUrl;
-          return next();
+          return next(remoteAnswer(context, outcome.coreUrl, 'The core holding this external id answers this request: send it there.', result));
         }
-        if (outcome.kind === 'none') return next(errors.unknownResource('external id'));
+        if (outcome.kind === 'none') return next(unknownExternalId());
         const username = await usersRepository.getUsernameForUserId(outcome.userId);
         await auditExternalIdReleased(config, outcome.userId, { namespace: params.namespace, reason: params.reason });
         result.released = true;
@@ -449,7 +471,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   // An administrator stops a pending auto-deletion for a holder (support
   // case): the schedule restarts from now, or the holder's own setting is
   // removed on their request (`removeSetting`). On the account's core; on
-  // another core the route answers 307 to it.
+  // another core the route answers 307 to it (an administrator session gets
+  // a 400 with `data.homeCoreUrl`).
   systemAPI.register('system.autoDeletion.reset',
     auditAs('subject'),
     auditTarget(byUsername),
@@ -458,8 +481,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       try {
         const outcome = await resetAutoDeletion(config, platform, params);
         if (outcome.kind === 'remote') {
-          result.redirect = outcome.coreUrl;
-          return next();
+          return next(remoteAnswer(context, outcome.coreUrl, 'This account\'s home core answers this request: send it there.', result));
         }
         Object.assign(result, outcome.result);
         if (params.removeSetting === true) setAuditDetails(context, { diff: { removeSetting: true } });

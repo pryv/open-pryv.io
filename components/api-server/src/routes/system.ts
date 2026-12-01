@@ -150,7 +150,9 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     systemAPI.call(req.context, { namespace: req.params.namespace, force: req.query.force === 'true' }, methodCallback(res, next, 204));
   });
   // --------------------- external-id admin release ----------------- //
-  // Held on another core: 307 to that core's same route (the /reg/:email/username pattern).
+  // Held on another core: 307 to that core's same route (the /reg/:email/username
+  // pattern) for the admin key; an administrator session gets a 400 naming that
+  // core (`data.homeCoreUrl`), since a browser drops its header on the redirect.
   expressApp.post(Paths.System + '/admin/ext-id/release', contentType.json, setMethodId('system.extIdRelease'), function (req: PryvRequest, res: Response, next: NextFunction) {
     systemAPI.call(req.context, req.body, (err: unknown, result: Record<string, unknown> | null) => {
       if (err == null && typeof result?.redirect === 'string') {
@@ -161,7 +163,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     });
   });
   // --------------------- auto-deletion reset (admin) ----------------- //
-  // The account lives on another core: 307 to that core's same route.
+  // The account lives on another core: 307 to that core's same route (an
+  // administrator session gets a 400 with `data.homeCoreUrl` instead).
   expressApp.post(Paths.System + '/admin/auto-deletion/clear', contentType.json, setMethodId('system.autoDeletion.reset'), function (req: PryvRequest, res: Response, next: NextFunction) {
     systemAPI.call(req.context, Object.assign({}, req.body), (err: unknown, result: Record<string, unknown> | null) => {
       if (err == null && typeof result?.redirect === 'string') {
@@ -228,14 +231,14 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       const hostname = req.body?.hostname;
       setAdminAct(res, { target: { hostname: shortText(hostname) } });
       if (hostname != null && typeof hostname !== 'string') {
-        return res.status(400).json({ error: 'hostname must be a string when provided' });
+        return next(errors.invalidParametersFormat('`hostname` must be a string when provided.'));
       }
       const reply = await forceRenew({ hostname });
       if (!reply.ok) {
-        // 400 covers "not the renewer core", "letsEncrypt not enabled" and
-        // ACME failures. The reply.error string is operator-grade and safe
-        // to surface (no secret material).
-        return res.status(400).json({ ok: false, error: reply.error });
+        // 400 invalid-operation covers "not the renewer core", "letsEncrypt
+        // not enabled" and ACME failures. The reply.error string is
+        // operator-grade and safe to surface (no secret material).
+        return next(errors.invalidOperation(reply.error ?? 'The certificate was not renewed.'));
       }
       return res.status(200).json({
         ok: true,
@@ -275,8 +278,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   });
   // --------------------- admin mail templates ----------------- //
   // Edit path for in-process mail templates stored in PlatformDB.
-  // Reads use application/json; PUT accepts text/plain (raw Pug) OR
-  // JSON `{ pug }`. After a write the serving worker refreshes its own
+  // The list answers JSON and a single template its raw Pug as text/plain;
+  // PUT takes JSON `{ pug }` only (application/json). After a write the serving worker refreshes its own
   // materialised Pug tmp-dir before answering, then pushes
   // `mail:template-invalidate` over IPC, which the master relays to the
   // other workers of this core; the workers of other cores read the

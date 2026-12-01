@@ -585,6 +585,29 @@ describe('[ADCL] admin reset of an auto-deletion schedule', function () {
     }
   });
 
+  it('[ADCLM2] an account on another core, asked by an administrator session: 400 naming its home core, no redirect', async function () {
+    const roles = require('business/src/admin/roles.ts');
+    const sessions = require('business/src/admin/sessions.ts');
+    const { KEYS } = require('business/src/admin/store.ts');
+    const db = require('storages').platformDB;
+    const platform = await require('platform').getPlatform();
+    const adminId = 'adcly' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+    const username = 'adcly' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-10);
+    await roles.grantRole(db, adminId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+    const { token } = await sessions.createAdminSession(db, { userId: adminId, homeCore: platform.coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 3600 * 1000 });
+    await platform.setUserCore(username, 'core-elsewhere');
+    try {
+      const res = await reset({ username, reason: REASON }, 'AdminSession ' + token);
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+      assert.equal(errorId(res), 'invalid-operation');
+      assert.equal(res.body.error.data.homeCoreUrl, platform.coreIdToUrl('core-elsewhere'));
+      assert.equal(res.headers.location, undefined);
+    } finally {
+      await platform.deleteUserCore(username);
+      await db.deletePlatformKv(KEYS.rolePrefix + adminId);
+    }
+  });
+
   it('[ADCLS] a reset landing while the sweep sends a reminder is not written over: the account is not erased', async function () {
     const u = await freshUser();
     await state.setSetting(u.id, inactivity(100), 'test');
