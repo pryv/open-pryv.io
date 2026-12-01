@@ -104,6 +104,26 @@ describe('[EGSU] eventsGetUtils star query and expansion', () => {
     assert.deepStrictEqual(app.arrayOfStreamQueriesWithStoreId.map((q) => q.storeId), ['local']);
   });
 
+  it('[EGS3] a missing stream reaches the method chain as unknown, with or without an account in context', async () => {
+    const lookups = [];
+    const missing = (withUser) => ({
+      ...starContext(true),
+      ...(withUser ? { user: { id: 'egs3' } } : {}),
+      streamForStreamId: async (streamId) => { lookups.push(streamId); return null; }
+    });
+    for (const withUser of [false, true]) {
+      lookups.length = 0;
+      const params = { arrayOfStreamQueriesWithStoreId: [{ storeId: 'local', any: ['egs3-nowhere'] }] };
+      await assert.rejects(check(missing(withUser), params), (err) => err.id === 'unknown-referenced-resource');
+      assert.deepStrictEqual(lookups, ['egs3-nowhere'], 'a non-reserved id is looked up once, nothing recreated');
+    }
+    // A reserved id without an account in context: refused, never recreated.
+    lookups.length = 0;
+    const reserved = { arrayOfStreamQueriesWithStoreId: [{ storeId: 'local', any: [':_cmc:inbox'] }] };
+    await assert.rejects(check(missing(false), reserved), (err) => err.id === 'unknown-referenced-resource');
+    assert.deepStrictEqual(lookups, [':_cmc:inbox']);
+  });
+
   it('[EGS2] a failed expansion goes to the method chain, not to stdout', async () => {
     const printed = [];
     const savedLog = console.log;

@@ -146,9 +146,12 @@ export const {
 } = provisioning;
 // The reserved parents found missing on a create: recreated, then the create
 // is tried once more (streams.create in api-server, the plugin's own creates).
+// Found missing where events name them (events.create / update / get):
+// recreated, then looked up again (reservedStreamRecovery).
 export const {
   recreateReservedParents,
   createUnderReservedParent,
+  reservedStreamRecovery,
   missingReservedParent,
   isReservedTreeStreamId,
 } = reservedParents;

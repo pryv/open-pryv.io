@@ -96,9 +96,16 @@ describe('[MNSC] maintenance scope on long legitimate work', function () {
       choices.push(isInMaintenance());
       return originalChoice.call(this);
     });
+    // Statements issued outside the scope, named in the failure message: tells
+    // an erasure statement from unrelated traffic of the same process.
+    const outside = [];
     const originalQuery = DatabasePG.prototype.query;
     sinon.stub(DatabasePG.prototype, 'query').callsFake(function (text, params) {
-      if (/^\s*(DELETE|DROP)\b/i.test(text)) writes.push(isInMaintenance());
+      if (/^\s*(DELETE|DROP)\b/i.test(text)) {
+        const inScope = isInMaintenance();
+        writes.push(inScope);
+        if (!inScope) outside.push(String(text).replace(/\s+/g, ' ').slice(0, 120));
+      }
       return originalQuery.call(this, text, params);
     });
     const makeUser = async (prefix) => {
@@ -116,10 +123,12 @@ describe('[MNSC] maintenance scope on long legitimate work', function () {
     assert.ok(choices.every((v) => v === true), choices.filter((v) => !v).length + ' of ' + choices.length + ' pool choices made outside the scope');
 
     writes.length = 0;
+    outside.length = 0;
     const res = await coreRequest.delete('/users/' + viaRoute.username).set('Authorization', adminKey);
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
     assert.ok(writes.length > 0, 'the route erased through DatabasePG.query');
-    assert.ok(writes.every((v) => v === true), writes.filter((v) => !v).length + ' of ' + writes.length + ' deletes issued outside the scope');
+    assert.ok(writes.every((v) => v === true), writes.filter((v) => !v).length + ' of ' + writes.length +
+      ' deletes issued outside the scope: ' + JSON.stringify(outside));
   });
 
   it('[MNSC2] a storage-size pass runs in the maintenance scope', async () => {

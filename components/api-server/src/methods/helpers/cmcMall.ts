@@ -18,6 +18,7 @@ import { reconcileSessionsOfGrant } from './oauthSessionReconcile.ts';
 import { samePermissionKeys } from '../../routes/oauth2/types.ts';
 
 import type { MallLike } from 'cmc/src/_types.ts';
+import type { ReservedParentsDeps } from 'cmc/src/reservedParents.ts';
 
 /**
  * A mall-with-accesses for the CMC modules' deps.
@@ -179,6 +180,20 @@ async function cmcAccountStatus (userId: string): Promise<'active' | 'gone' | 'e
 }
 
 /**
+ * Deps for recreating the reserved CMC streams of the account a request names
+ * (`cmc.recreateReservedParents` / `cmc.reservedStreamRecovery`): never for an
+ * account that is gone or being erased. The status is read only when a
+ * reserved stream was found missing, never on the normal path.
+ */
+function cmcReservedRecoveryDeps (mall: ReservedParentsDeps['mall'], logger: ReservedParentsDeps['logger']): ReservedParentsDeps {
+  return {
+    mall,
+    logger,
+    accountActive: async (userId: string) => (await cmcAccountStatus(userId)) === 'active',
+  };
+}
+
+/**
  * The accounts the CMC retry loop and member ledger pass visit: every account
  * of the core but those with an erasure record. An account whose erasure
  * stopped half way would otherwise have its queued deliveries re-sent on
@@ -218,4 +233,4 @@ function buildBackgroundMallForCmc (): Promise<MallLike> {
   return cachedBackground;
 }
 
-export { buildMallForCmc, buildBackgroundMallForCmc, guardCmcBackgroundWrites, cmcAccountStatus, cmcLoopUserIds, invalidateCmcAccessCache };
+export { buildMallForCmc, buildBackgroundMallForCmc, guardCmcBackgroundWrites, cmcAccountStatus, cmcReservedRecoveryDeps, cmcLoopUserIds, invalidateCmcAccessCache };

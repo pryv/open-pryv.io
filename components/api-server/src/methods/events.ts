@@ -51,7 +51,7 @@ const { TypeRepository, isSeriesType } = require('business').types;
 const { getLogger, ready } = require('@pryv/boiler');
 const { getPlatform } = require('platform');
 const { getStorageLayer } = require('storage');
-const { buildMallForCmc, buildBackgroundMallForCmc, cmcLoopUserIds } = require('./helpers/cmcMall.ts');
+const { buildMallForCmc, buildBackgroundMallForCmc, cmcLoopUserIds, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
 const { buildMemberSweep, cmcSelfIdentityFor: sharedCmcSelfIdentityFor } = require('./helpers/cmcMemberSweep.ts');
 
 const { pubsub } = require('messages');
@@ -1327,9 +1327,16 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     if (event.streamIds != null && event.streamIds.length > 0) {
       const streamIdsNotFoundList: string[] = [];
       const streamIdsTrashed: string[] = [];
+      // A reserved CMC stream (e.g. `:_cmc:inbox`) removed after the plugin's
+      // per-process memo said the tree exists: recreated once, read again
+      // (never for an account that is gone or being erased).
+      const recoverReservedStream = cmc.reservedStreamRecovery(cmcReservedRecoveryDeps(mall, logger), context.user.id);
       for (const fullStreamId of event.streamIds) {
         const [storeId, streamId] = storeDataUtils.parseStoreIdAndStoreItemId(fullStreamId);
-        const stream = await context.streamForStreamId(streamId, storeId);
+        let stream = await context.streamForStreamId(streamId, storeId);
+        if (!stream && storeId === storeDataUtils.LocalStoreId && await recoverReservedStream(streamId)) {
+          stream = await context.streamForStreamId(streamId, storeId);
+        }
         if (!stream) {
           streamIdsNotFoundList.push(streamId);
         } else if (stream.trashed) {
