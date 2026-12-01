@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 32 (2026-12-01), covering releases 2.0.0-rc.40 to 2.0.0-rc.95.
+**Report revision:** 33 (2026-12-01), covering releases 2.0.0-rc.40 to 2.0.0-rc.96.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -61,7 +61,10 @@ its queries and matches stream ids, made in November 2026 alongside the planned 
 to bound values, added those fixed in 2.0.0-rc.85, and the independent review of the fix of a
 consent issue reported through the public issue tracker, made in November 2026, added the one fixed
 in 2.0.0-rc.90, and a review of the administrator routes' handling of delegate tokens and of
-delegate token renewal, made in December 2026, added the one fixed in 2.0.0-rc.95; they were
+delegate token renewal, made in December 2026, added the one fixed in 2.0.0-rc.95, and an
+investigation of the cross-account messaging revoke path, a review of the storage engines' SQL
+building and a review of the OAuth review routes, made in December 2026, added the three fixed in
+2.0.0-rc.96; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -73,7 +76,7 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 75 findings, each rated and described individually in
+The review and its follow-ups recorded 78 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
@@ -81,9 +84,9 @@ items reported through the public issue tracker or privately, are described but 
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
 | High | 25 | 0 | 0 |
-| Medium | 40 | 0 | 0 |
-| Low | 4 | 0 | 0 |
-| **Total** | **75** | **0** | **0** |
+| Medium | 41 | 0 | 0 |
+| Low | 6 | 0 | 0 |
+| **Total** | **78** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -154,6 +157,7 @@ its applicability is stated with it.
 | 2.0.0-rc.93 | 2026-11-30 | no new counted finding; one fix rated Medium and not counted (telemetry sends followed HTTP redirects with the backend's credential headers, which could relay them past the endpoint policy); hardening of the platform trail and administrator sessions (request logs no longer name the account an administrator reads or searches for; `bin/admin.js` refuses an act whose platform-trail record it cannot write; a trail search by account name also needs `users:read`; refused administrator session requests make no platform write); new administration surface, reviewed before merge (administrator-session routes for invitation tokens, observability settings and DNS records, an ACME challenge name refused before the second factor is asked for); lower-severity hardening (the consent plugin's accesses adapter never writes a token, id or integrity through its update path; the private-host check of the event types download made on the connection's own address); operator action: run `bin/admin.js` as the server's user (`docker exec -u node` in the image); search the platform trail by account id where a local policy withholds `users:read`; give a telemetry endpoint that redirects its final address; set the endpoint in the files of a core whose files set OTLP headers without one before setting an endpoint through the new route (see that release below), pull the new image, or `npm install` on a native install | yes (2026-11-30) |
 | 2.0.0-rc.94 | 2026-12-01 | no new counted finding; the credentials listed in section 5 as still in clear sealed at rest (the peer credentials of consent relationships, moved out of the access's `clientData` into a server-only property bound to its access; the consent retry queue), with webhook signing secrets and the credentials of delegation records; expired shared secrets scrubbed, and event reads no longer return a pending shared secret's payload nor accept a content condition that could test it; new opt-in surface (OAuth applications registered by developers, off unless `oauth.clientRegistration.mode: delegated`); lower-severity hardening (the error log of administration routes no longer names an account that does not exist; the optional requester name, logo and purpose of access requests shown as self-declared, logos only from `access:logoHosts`; mail subjects in plain text); dependency updates, not audit findings: `engine.io` 6.6.13 (GHSA-v775-f652-7rv6, high, runtime: the socket.io server) and `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m, critical, Windows only, no runtime exposure: development tools and an e-mail preview module the server turns off); operator action: run `node bin/access-tokens.js seal-records` once after the upgrade, then check `status`; before rolling back to an earlier image run `node bin/access-tokens.js unprotect --yes` with this image; roll back, or change the token key, while the consent retry queue is quiet; an app that read a peer token from `clientData.cmc` takes it from the accept in its `:_cmc:inbox`; a backup taken by this release does not restore on an earlier one (see that release below), pull the new image, or `npm install` on a native install | yes (2026-12-01) |
 | 2.0.0-rc.95 | 2026-12-01 | 1 High (a delegate token was accepted as the account's own sign-in by the administrator routes); lower-severity fixes (a renewed delegate token was unusable, rated Medium and not counted, availability only; a role could be granted to an id that is no account, rated Low and not counted); new rule: an account that has a delegate is not used for administration, and an account holding an administrator role takes no delegate; operator action: an administrator account that has a delegate detaches it, or cancels the pending request, before its next administrator session; revoke any role grant listed as not an account of this core that no core holds (`node bin/admin.js roles list`); on a multi-core platform, use the platform portal 0.3.1 (the default entry of this release) or send role grants to the account's home core (see that release below), pull the new image, or `npm install` on a native install | yes (2026-12-01) |
+| 2.0.0-rc.96 | 2026-12-01 | 1 Medium (a refused relationship revoke was carried out by the retry loop), 2 Low (PostgreSQL restore: item keys of a backup file reached the SQL text; an administrator could review its own account's OAuth applications); hardening (delegation failure answers without their internal detail, account erasure by an administrator with strict guards, platform trail reads recorded, no `username` in administration error logs, hosted-site `forwardQuery`); operator action: check past revokes in the retry records (see that release below), check a PostgreSQL core where an untrusted backup was restored, on a multi-core platform use the platform portal 0.4.0 (the default entry of this release), add `forwardQuery: false` to the portal's hosted site by hand, pull the new image, or `npm install` on a native install | yes (2026-12-01) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -3448,6 +3452,91 @@ of delegate token renewal, made in December 2026.
 - **Operator action:** list the roles (`node bin/admin.js roles list`) and revoke any grant shown as "not an
   account of this core" that no core holds.
 
+### Fixed in 2.0.0-rc.96 (deployed)
+
+2.0.0-rc.96 fixes three counted findings (one Medium, two Low) and carries hardening of the administration
+routes. The Medium was found by an investigation of the cross-account messaging revoke path, the PostgreSQL
+restore one by a review of the storage engines' SQL building, and the review one by a review of the OAuth
+review routes, all made in December 2026.
+
+#### A refused relationship revoke was carried out by the retry loop
+
+- **Severity:** Medium (counted). Integrity and availability of consent relationships; no data read.
+  Precondition: an app or shared access able to write a `consent/revoke-cmc` event on a `:_cmc:apps:*` stream of
+  the account, and the id of the relationship access to end (ids appear in accept and inbox events).
+- **What could happen:** the core checked, after the revoke event was stored, that its writer could delete the
+  access it names, and recorded `cmc-revoke-forbidden` when it could not. That failure was retryable, and the retry
+  loop replayed the trigger without the writer's access, where the check passed. About a minute later the
+  relationship or group membership was ended without authority.
+- **Affected:** releases up to 2.0.0-rc.95 that ran the retry loop (`cmc.retryLoop.enabled`, on by default since
+  2.0.0-rc.53).
+- **What changed:** the revoke is refused at write, before anything is stored (`403 forbidden`,
+  `data.id: cmc-revoke-forbidden`), with the `accesses.delete` rule; `cmc-revoke-forbidden` is no longer retried;
+  a replayed revoke is judged against the access that wrote it, and refused when that access is gone or expired.
+  An app token revoking a relationship access the plugin created itself now needs a personal token.
+- **Operator action:** nothing to change; to find past use, look on each account for retry records
+  (`cmc-internal/retry-cmc`, stream `:_cmc:_internal:retries`, read with the storage tools) whose `originalType` is
+  `consent/revoke-cmc`, whose `lastFailureReason` was `cmc-revoke-forbidden` and whose `status` is `succeeded`. A
+  relationship ended this way stays ended: the parties re-establish it.
+
+#### PostgreSQL restore: item keys of a backup file reached the SQL text
+
+- **Severity:** Low (counted). Precondition: a backup file the attacker can write, restored by an operator.
+- **What could happen:** on the PostgreSQL engine, a restore (`bin/backup.js` restore) built the column list of
+  each `INSERT` from the keys of the items in the backup file (streams, accesses, profile, webhooks, events). An
+  altered or crafted backup could run its own SQL with the core's database rights during the restore, beyond the
+  data of the restored accounts. Backups written by the core never contain such keys. The SQLite engine writes a
+  fixed column list and was not affected. No API route reaches this import.
+- **Affected:** 2.0.0-rc.1 to 2.0.0-rc.95, PostgreSQL engine only.
+- **What changed:** each item key is mapped to its column, and the column must be a plain lowercase identifier;
+  any other key refuses the import (`invalid-column-name`), checked for the whole batch before the first write, so
+  a refused import writes nothing. The same check guards the other inserts built from object keys (single-row
+  inserts, webhooks, event creation and event history rows). Valid backups import as before.
+- **Operator action:** none after upgrading. If a backup from an untrusted location was restored on a PostgreSQL
+  core before this release, check the database for changes the restore should not have made, or restore it again
+  on this release, which refuses a tampered file.
+
+#### An administrator could review its own account's OAuth applications
+
+- **Severity:** Low (counted). Precondition: an administrator holding a review permission whose account owns a
+  client or is a publisher, or is an active delegate of such an account.
+- **What could happen:** the review acts of `/system/admin/oauth` (approve, unvalidate, resume, approve or reject a
+  submission) and the publisher decisions accepted an administrator session acting on its own account's clients,
+  or on those of an account it is the delegate of, so one person could both publish an application and validate
+  it, without a second reviewer.
+- **Affected:** 2.0.0-rc.92 to 2.0.0-rc.95 (the submission and publisher routes since 2.0.0-rc.94).
+- **What changed:** these acts are refused to such a session (`403 review-conflict-of-interest`, with the reason)
+  and the refusal is recorded in the platform trail. For an administrator session they are served by the owner's
+  home core only (`421 not-home-core` elsewhere; `503 review-conflict-unavailable` when the check cannot be made,
+  nothing done). `suspend` stays open; the admin key holds no account and is not concerned. Team members of a
+  group account and chains of delegates are outside this rule.
+- **Operator action:** on a multi-core platform, use the platform portal 0.4.0 (the default entry of this release),
+  which sends these acts to the owner's home core.
+
+#### Hardening in this release (not counted)
+
+- **Delegation failure answers:** the `delegation-delivery-failed` (503) and `delegation-creation-failed` (502)
+  answers no longer carry `data.cause`, the internal error message, which could quote an endpoint with its token or
+  an internal error; the detail goes to the core's log with URL user-info removed. No path known puts a credential
+  in such a message on the supported Node version.
+- **Account erasure by an administrator** (`POST /system/admin/users/erase`, permission `users:erase`, owner role
+  only): always a recent second factor, deletion guards strict and fail closed, an administrator's account erased
+  only by a platform owner or the admin key, recorded in the platform trail by id and keyed name hash, never the
+  name. A failed deletion guard no longer answers its error text.
+- **Administration follow-ups:** reads of the platform trail are recorded in it (filters by id or keyed hash, never
+  a name in clear); the error log no longer carries the `username` of administration request bodies;
+  `bin/breach-scope.js` withholds administrators' account ids by default; `platform-trail` is a reserved username;
+  the SMTP transport's waits end after 30 s; invitation tokens are capped at 10 000 rows and their descriptions
+  refuse control and bidirectional characters; an administrator session gets `homeCoreUrl` instead of a cross-origin
+  `307`; the erasure ledger key is generated by the install wizard and carried by the join bundle (new installs).
+- **Hosted-site proxy** `forwardQuery: false` keeps the page's query (portal section, list filters, a searched name)
+  out of the upstream's logs; `bin/init.js` writes it for the portal proxied from GitHub Pages. Operator action: an
+  existing install adds `forwardQuery: false` to its `hostedSites.<portal site>` entry by hand.
+- **Cross-account messaging:** reserved streams named by an event are not recreated for an account that is gone or
+  being erased.
+- **Rule change, on purpose:** an app access holding `create-only` on a stream may create a shared access with
+  `create-only` (or `none`) on that stream, never more; a created access still holds no capability its creator lacks.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -3581,3 +3670,4 @@ This report is updated with every release that carries a security fix:
 | 30 | 2026-11-30 | 2.0.0-rc.40 to 2.0.0-rc.93 | Adds 2.0.0-rc.93: no new counted finding, counts unchanged (74, 24 High); one fix rated Medium and not counted, found outside the review (telemetry sends followed HTTP redirects with the backend's credential headers); hardening of the platform trail and administrator sessions (request logs without the account names of administration reads and searches, `bin/admin.js` refusing an act it cannot record, the trail search by name needing `users:read`, no platform write for refused session requests); new administration surface reviewed before merge (administrator-session routes for invitation tokens, observability settings and DNS records); lower-severity hardening (the consent plugin's accesses adapter, the private-host check of the event types download); section 5 notes the opt-in settings of 2.0.0-rc.93 under the rqlite and core-to-core credential items. Deployed on the maintainers' platforms (2026-11-30). |
 | 31 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.94 | Adds 2.0.0-rc.94: no new counted finding, counts unchanged (74, 24 High); credentials sealed at rest (the peer credentials of consent relationships, moved out of the access's `clientData` into a server-only property bound to its access; webhook signing secrets; the credentials of delegation records; the consent retry queue); expired shared secrets scrubbed, and a pending shared secret's payload withheld from event reads and content conditions; new opt-in surface (OAuth applications registered by developers); lower-severity hardening (the error log of administration routes, the self-declared requester display of access requests, plain-text mail subjects); `engine.io` 6.6.13 and `cross-spawn` 7.1.2 (dependency updates); section 5 updates the token hardening item. Deployed on the maintainers' platforms (2026-12-01). |
 | 32 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.95 | Adds 2.0.0-rc.95, a security hotfix of 2.0.0-rc.94: one counted finding (High: the administrator routes accepted a delegate token as the account's own sign-in), counts 75 (25 High); two lower-severity fixes not counted (a renewed delegate token was unusable; a role could be granted to an id that is no account); new rule keeping accounts with a delegate away from administration. Deployed on the maintainers' platforms (2026-12-01). |
+| 33 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.96 | Adds 2.0.0-rc.96: three counted findings (Medium: a refused relationship revoke was carried out by the retry loop; Low: PostgreSQL restore item keys reached the SQL text; Low: an administrator could review its own account's OAuth applications), counts 78 (41 Medium, 6 Low); hardening of the administration routes and delegation answers, not counted. Deployed on the maintainers' platforms (2026-12-01). |
