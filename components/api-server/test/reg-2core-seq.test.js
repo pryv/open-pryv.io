@@ -2020,6 +2020,8 @@ describe('[RG2C] Two-core integration tests', function () {
         const a = await call(CORE_A_PORT, asRev, 'POST', '/approve', { digest: await digestOn(CORE_A_PORT, asRev) });
         assert.strictEqual(a.status, 200, JSON.stringify(a.body));
 
+        // The owner's role is withdrawn first: an account holding an administrator role asks for no delegate.
+        await platformDB.deletePlatformKv(KEYS.rolePrefix + ownerId);
         // The owner (Core A) attaches the reviewer (Core B) as its delegate; the reviewer takes a delegate token.
         const ask = await httpRequest(CORE_A_PORT, 'POST', '/' + dev.username + '/delegations/attach-request', { delegateUsername: rname }, { Authorization: dev.token });
         assert.strictEqual(ask.status, 201, JSON.stringify(ask.body));
