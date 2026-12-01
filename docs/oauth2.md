@@ -2661,6 +2661,46 @@ when the suspension or the purge fails: the failure is logged, the client
 never keeps serving without an owner); its publisher row is removed; its
 username leaves every tester list.
 
+**Acting for a publisher account as its delegate.** A delegate (an account the
+publisher account made its delegate, see the account delegation API) calls
+the methods above with a token on the publisher account, obtained with its
+own personal token:
+
+- `GET /<delegate>/delegations/controlled` lists the accounts it acts for:
+  `{ controlled: [{ relId, controlled: { username, hostSlug }, status,
+  origin, requestedAt, activatedAt }] }` (no credential; act for the rows
+  `status: active`).
+- `POST /<delegate>/delegations/controlled/<publisher>/token` answers
+  `{ token, apiEndpoint }`: a personal access of the publisher account
+  carrying the delegation marker, and the publisher account's endpoint,
+  whose user-info part is that same token (a client keeps the `token` field
+  and drops the user-info before storing or showing the endpoint).
+  `404 delegation-not-found`: no relationship with that account (also once
+  the publisher account detached the delegate on the same core);
+  `410 delegation-not-active`: the relationship ended or is not active yet;
+  `503 delegation-delivery-failed`: the publisher account's core could not be
+  reached.
+
+The token is **owner-equivalent** on the publisher account, except for the
+acts reserved to a genuine login (detaching a delegate, the second factor,
+the credentials of other accesses). It is the session of that delegate on
+the account, shared by every client of the same delegate: a second request
+answers the same token while the session lives, and a client must **not**
+call `auth/logout` with it (that ends it for the delegate's other clients
+too); it asks for the token again when a call answers `invalid-access-token`.
+`GET /<publisher>/access-info` with it answers `type: personal`,
+`user.username` the publisher account, `delegation: { isDelegatedAccess:
+true, controlledUsername, delegate: { username, hostSlug } }` and
+`clientData.delegation.relId` (the `delegate:<relationship id>` the rows
+record): a client checks these before using the token. Every act is
+recorded as described above (the account's trail names the delegate; the
+client and publisher rows say `delegate:<relationship id>`; a terms
+acceptance event says `by: delegate:<username>`). An app or shared access the
+delegate grants with it, and a team member's membership, answer `403
+forbidden` on every method of the developer API. Once the publisher account
+detaches the delegate, the token is refused (`invalid-access-token`) and no
+new one is issued; the applications stay the publisher account's.
+
 **Settings** (platform-wide, YAML): `oauth.developerTerms: { url, version }`
 (`url` https, `version` 1 to 64 characters; both or neither) and
 `oauth.clientRegistration.limits`. The public portal settings
