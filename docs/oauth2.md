@@ -2319,22 +2319,48 @@ account), is refused `approve`, `unvalidate`, `resume`, `submission/approve`,
 review-conflict-of-interest`, `data: { clientId | publisherUserId, reason }`
 with `reason` `own-account`, `delegate-of-owner` or `delegation-unverified`
 (below); nothing is written and the refusal is recorded in the platform trail
-like other refused acts. `suspend` stays open to it: it only stops a client
+like other refused acts (who tried, the error id, and the target with
+`conflict`: the reason, `elsewhere` for a 421 or `unavailable` for a 503). `suspend` stays open to it: it only stops a client
 (for instance on a leaked key), and lifting the suspension (`resume`) is left
 to another reviewer. The admin key holds no account and is not concerned; a
-client without owner (an operator's) is never concerned. The check comes after
-the region rule (out of reach: 404). A relationship that is invited, stale or
-detached does not count. The delegation records live in the owner's account:
-the check is made on **the owner's home core** (its list of delegates, the
-record a delegate's token is issued from), or on **the administrator's home
-core** when that account acts for no account of another core. On any other
-core these acts answer `421 not-home-core` with `data.check: 'review-conflict'`
-(send the request to the owner's home core, as for `submission`). A delegate
-recorded by username only (a relationship made by an earlier release), when
-neither that name nor the administrator's account is on the core deciding,
-cannot be told apart from the administrator: refused as
-`delegation-unverified`. A lookup that fails is never read as "no
-relationship": the act is not done.
+client without owner (an operator's or a metadata-document client) is never
+concerned, while a developer's client naming no owner is refused to every
+session (`delegation-unverified`). The check comes after the region rule (out
+of reach: 404). A relationship that is invited, stale or detached does not
+count (an invitation becomes active only by the delegate's own accept).
+
+The delegation records live in the owner's account, so **for an
+administrator session these acts are served by the owner's home core only**
+(its list of delegates, the record a delegate's token is issued from), as
+`submission` is. Any other core, the administrator's own included, answers
+`421 not-home-core` with `data.check: 'review-conflict'`: send the request to
+the owner's home core. What the administrator's own account records about its
+relationships is not read: the delegate's side grants nothing. A record without
+the delegate's account id (written when the delegate's core did not report it,
+for instance an older core), when neither that username nor the
+administrator's account is on the owner's core, cannot be told apart from the
+administrator: refused as `delegation-unverified` (this tells such an
+administrator that the owner has an active delegate recorded that way). An
+owner with more delegation records than one read returns (1000) is refused the
+same way. A lookup that fails answers `503 review-conflict-unavailable`
+(`data.check: 'review-conflict'`, nothing done, retry): it is never read as "no
+relationship".
+
+Consequences: an owner whose home core refuses replicated grants (a strict
+local policy) is reviewed only by an administrator holding a local grant there,
+or with the admin key; a client or publisher row whose account exists on no core
+(a deleted account) answers 421 on every core to a session, and is decided with
+the admin key or the CLI.
+
+**What this does not cover.** The rule compares accounts and direct active
+delegations, nothing more. It does not see: a team member of a group
+publisher (a membership on the app's stream) who drafted what is reviewed; a
+delegate of a delegate of the owner (the owner's records name its direct
+delegates only, yet such a delegate can obtain a token of the owner through
+the intermediate account); one person holding two accounts; a relationship ended by the
+owner just before the act, or begun just after it; the admin key and shell
+access (`bin/oauth-client.js`), which are the operator's. Who receives the
+`app-reviewer` role remains an organisational decision.
 
 **A client** is answered as `show` prints it: `{ client, validation, digest,
 reviewStands, inQueue }`, where `client` is the row with `"clientSecretHash":

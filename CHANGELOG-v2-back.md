@@ -5,17 +5,23 @@
 ### OAuth review separation of duties: where the check is made
 
 - `api-server/src/methods/helpers/reviewConflict.ts`: `reviewConflictOf(subject, ownerUserId)` answers `clear`,
-  `conflict` (with its reason) or `elsewhere`. Only an administrator session is checked. Same account id: conflict
-  on every core. Owner of this core: its delegation records as stored (`listAnchorsStored`, nothing opened nor
-  written), an `active` one whose `delegate.userId` is the administrator's; a record without `userId` is matched
-  through the username resolved on this core, and counts as `delegation-unverified` when neither that name nor the
-  administrator resolves here. Administrator of this core: its own records (`listMirrorsStored`); no `active` one
-  but for accounts of this core means no conflict. Otherwise `elsewhere` (421). A lookup that fails throws: the act
-  is not done. Called by `systemAdminOauth.ts` `clientAct` (every act but `suspend`) and `system.publishers.set`,
-  after the region check (a row out of reach still answers 404). The platform trail records a refusal as other
-  refused acts (who tried, the target, the error id). Tests `[RCON1-8]` (unit), `[ASEP1-4]` (both engines), and
-  `[2C83]` on two cores (the owner refused on both; a reviewer of the other core passes until it is attached as a
-  delegate across cores, then 403 on the owner's core and 421 on its own; detached, it reviews again).
+  `conflict` (with its reason), `elsewhere` (421) or `unavailable` (503). Only an administrator session is checked
+  (one without an account is never cleared). Same account id: conflict on every core. Owner of this core: its
+  delegation records as stored (`listAnchorsStored`, nothing opened nor written), an `active` one whose
+  `delegate.userId` is the administrator's; a record without `userId` is matched through the username resolved on
+  this core, and counts as `delegation-unverified` when neither that name nor the administrator resolves here; a
+  read returning the store's limit (1000 records) counts as `delegation-unverified`. Owner of another core:
+  `elsewhere`, whatever the administrator's own records say (the delegate's side of a relationship grants nothing
+  and is not read). A lookup that throws is logged and gives `unavailable`. Called by `systemAdminOauth.ts`
+  `clientAct` (every act but `suspend`; a developer's client without `owner.userId` is refused to a session) and
+  `system.publishers.set`, after the region check (a row out of reach still answers 404). The 421 of the
+  submission routes and of this check share one builder (`ownerNotHere`). The platform trail records a refusal as
+  other refused acts (who tried, the target, the error id); it keeps no error message, so the target carries
+  `conflict`: the reason, `elsewhere` (421) or `unavailable` (503). Tests `[RCON1-9]`
+  (unit), `[ASEP1-6]` (both engines: a stale or deleted delegate-side record still refused, HTTP fail-closed,
+  trail records of the 403, 421 and 503), and `[2C83]` on two cores (the reviewer of the other core gets 421 on its
+  own core; attached as a delegate across cores, 403 on the owner's core, also after dropping its own record of
+  the relationship, whose delegate token keeps working; detached, it reviews again).
 - Test harness: the child cores of the two-core suite (`test/helpers/core-process.js`) register the
   `delegations.*` methods, as `server.ts` does.
 

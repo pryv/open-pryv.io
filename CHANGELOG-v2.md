@@ -8,14 +8,18 @@
   `submission/reject`) and the publisher decisions (`PUT /system/admin/oauth/publishers/:userId`) are refused to an
   administrator session whose account owns the client or is the publisher, or is an active delegate of that
   account: `403 review-conflict-of-interest`, `data: { clientId | publisherUserId, reason }`, `reason` one of
-  `own-account`, `delegate-of-owner`, `delegation-unverified` (a delegate recorded by username only that this core
-  cannot tell apart from the administrator). Nothing is written; the refusal is recorded in the platform trail like
-  other refused acts. `suspend` stays open to such an administrator (it only stops the client); lifting it
-  (`resume`) is not. The admin key holds no account and is not concerned.
-- The delegation records live in the owner's account, so the check is made on the owner's home core, or on the
-  administrator's home core when that account acts for no account of another core. On any other core these acts
-  answer `421 not-home-core` with `data.check: 'review-conflict'`: send the request to the owner's home core (as
-  for `submission`). Before, they were served on every core.
+  `own-account`, `delegate-of-owner`, `delegation-unverified` (a delegation record without the delegate's account
+  id that the deciding core cannot tell apart from the administrator, a list of delegation records too long to read
+  whole, or a developer's client naming no owner). Nothing is written; the refusal is recorded in the platform
+  trail like other refused acts, its target naming the reason (`conflict`). `suspend` stays open to such an administrator (it
+  only stops the client); lifting it (`resume`) is not. The admin key holds no account and is not concerned.
+- **Behaviour change, needs the portal:** for an administrator session these acts are now served by **the owner's
+  home core only** (the delegation records live in the owner's account), like `submission`. Any other core answers
+  `421 not-home-core` with `data.check: 'review-conflict'`: send the request to the owner's home core. Before, they
+  were served on every core. The administration portal must route them to that core before a core with this
+  change is deployed (the portal version that does it is named at release). A lookup that fails answers
+  `503 review-conflict-unavailable` (`data.check: 'review-conflict'`, nothing done: retry); it is never read as "no
+  relationship". The admin key and `suspend` stay valid on every core.
 
 ### Access requests: optional `requesterDisplay` (name, logo, purpose), shown as self-declared
 

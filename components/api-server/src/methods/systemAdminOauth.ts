@@ -36,7 +36,8 @@ import { audiencesOutsideBound } from 'oauth2/src/developer/config.ts';
 import { computeThumbprint, validatePublicJwk } from 'oauth2/src/jwks.ts';
 import { noticeDecision, localUsernameOf } from './helpers/oauthReviewNotice.ts';
 import type { NoticeOutcome } from './helpers/oauthReviewNotice.ts';
-import { reviewConflictOf, conflictRefusal } from './helpers/reviewConflict.ts';
+import { reviewConflictOf, conflictRefusal, conflictLabel, ownerNotHere } from './helpers/reviewConflict.ts';
+import type { ReviewConflict } from './helpers/reviewConflict.ts';
 
 /**
  * Methods of the OAuth client and publisher review (routes in
@@ -69,7 +70,8 @@ import { reviewConflictOf, conflictRefusal } from './helpers/reviewConflict.ts';
  * the owner's account, so reading and approving a submission are served by
  * the owner's home core only (another core answers 421 `not-home-core`: the
  * caller sends the request to the account's core). Rejecting needs the row
- * only and is valid on any core.
+ * only: with the admin key it is valid on any core; for an administrator
+ * session the separation check below sends it to the owner's home core too.
  *
  * Each act is recorded in the platform trail with `{ target, diff }`, in the
  * acting administrator's own trail, and in the trail of the client's owner
@@ -97,10 +99,13 @@ import { reviewConflictOf, conflictRefusal } from './helpers/reviewConflict.ts';
  * Separation of duties (helpers/reviewConflict.ts): an administrator session
  * whose account owns the client or is the publisher, or is an active delegate
  * of that account, is refused every act but `suspend` (403
- * `review-conflict-of-interest`, `data.reason`); when this core cannot tell,
- * 421 `not-home-core` (the owner's home core decides). `suspend` stays open to
- * it: it only stops a client, and lifting it (`resume`) is refused to it. The
- * admin key holds no account and is not concerned.
+ * `review-conflict-of-interest`, `data.reason`). For a session these acts are
+ * decided on the owner's home core only (another core: 421 `not-home-core`,
+ * `data.check: 'review-conflict'`; a failed lookup: 503
+ * `review-conflict-unavailable`). A developer's client naming no owner is
+ * refused to a session. `suspend` stays open: it only stops a client, and
+ * lifting it (`resume`) is covered. The admin key holds no account and is
+ * not concerned.
  */
 
 type ConfigReader = { get: (key: string) => unknown };
@@ -228,8 +233,7 @@ function noticeName (client: OAuthClient): string | null {
 
 /** The 421 of a submission act on a core that does not hold the owner's account. */
 function notHomeCore (clientId: string): Error {
-  return new APIError('not-home-core', 'The account that owns this application is not on this core: its home core serves this request.',
-    { httpStatus: 421, data: { clientId } });
+  return ownerNotHere('this application', { clientId });
 }
 
 const NOT_NOTIFIED: NoticeOutcome = Object.freeze({ event: false, mail: false });
@@ -439,8 +443,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const reached = await reachableClient(context, clientId, 'oauthClients:review');
       if (reached == null) return errors.unknownResource('oauth client', clientId);
       if (separation) {
-        const refusal = conflictRefusal(await reviewConflictOf(context.adminSubject, reached.owner?.userId), 'this application', { clientId });
-        if (refusal != null) return refusal;
+        const owner = reached.owner?.userId;
+        // A developer's client always names its owner: one that does not is never cleared for a session.
+        const verdict: ReviewConflict = reached.origin === 'developer' && (typeof owner !== 'string' || owner === '') && context.adminSubject?.kind === 'session'
+          ? { verdict: 'conflict', reason: 'delegation-unverified' }
+          : await reviewConflictOf(context.adminSubject, owner);
+        const refusal = conflictRefusal(verdict, 'this application', { clientId });
+        if (refusal != null) {
+          setAuditDetails(context, { target: { clientId, conflict: conflictLabel(verdict) } });
+          return refusal;
+        }
       }
       const reason = reasonParam(params, reasonRequired);
       if (!reason.ok) return reason.error;
@@ -662,8 +674,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // Out of reach answers as missing, before any parameter is judged.
       const allow = (row: PublisherRecord | null) => coversRegions(scopes, row?.regions ?? null, config);
       if (!allow(await readPublisher(platform(), userId))) return errors.unknownResource('publisher', userId);
-      const refusal = conflictRefusal(await reviewConflictOf(context.adminSubject, userId), 'the publisher row', { publisherUserId: userId });
-      if (refusal != null) return refusal;
+      const verdict = await reviewConflictOf(context.adminSubject, userId);
+      const refusal = conflictRefusal(verdict, 'the publisher row', { publisherUserId: userId });
+      if (refusal != null) {
+        setAuditDetails(context, { target: { publisherUserId: userId, conflict: conflictLabel(verdict) } });
+        return refusal;
+      }
       if (!PUBLISHER_STATUSES.includes(params.status as string)) {
         return errors.invalidParametersFormat('`status` must be one of: ' + PUBLISHER_STATUSES.join(', ') + '.', { status: params.status });
       }

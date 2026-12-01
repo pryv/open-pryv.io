@@ -178,7 +178,8 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     assert.equal(await cv.readPublisher(db, ownerId), null, 'nothing written on the publisher');
   }
 
-  it('[ASEP1] the owner reviewing its own application and publisher row: every covered act refused (own-account), suspend allowed, resume then refused; the refusals are in the platform trail', async () => {
+  it('[ASEP1] the owner as reviewer: covered acts refused, suspend open, refusals in the trail', async () => {
+    assert.ok(audit != null, 'this test reads the platform trail: audit must be active');
     const owner = await newUser('aown');
     publishers.push(owner.userId);
     const clientId = await newClient(owner.userId);
@@ -194,22 +195,30 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     assertConflict(await adm('post', '/clients/' + clientId + '/resume', asSession(token)), 'own-account', 'resume after suspend');
     assert.equal((await storage.getClient(db, clientId)).status, 'suspended');
 
-    if (audit != null) {
-      for (const methodId of ['system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.resume',
-        'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission']) {
-        const rec = (await trail(PLATFORM_TRAIL_USER_ID, methodId, since)).find((e) => e.content.id === CONFLICT && e.content.record?.target?.clientId === clientId);
-        assert.ok(rec != null, methodId + ' refusal in the platform trail');
-        // A refusal keeps who tried it and on what (the error id says why).
-        assert.deepEqual([rec.content.record.subject.via, rec.content.record.subject.userId], ['session', owner.userId], JSON.stringify(rec.content.record.subject));
-      }
-      const pub = (await trail(PLATFORM_TRAIL_USER_ID, 'system.publishers.set', since)).find((e) => e.content.id === CONFLICT);
-      assert.deepEqual(pub?.content.record.target, { publisherUserId: owner.userId });
-      // The owner's trail holds the suspension only: no refused act was taken.
-      assert.deepEqual((await trail(owner.userId, 'oauth.client.reviewed', since)).map((e) => e.content.record.act), ['suspend']);
-    }
+    await assertRefusalsInTrail(since, clientId, owner.userId, owner.userId, 'own-account');
+    // The owner's trail holds the suspension only: no refused act was taken.
+    assert.deepEqual((await trail(owner.userId, 'oauth.client.reviewed', since)).map((e) => e.content.record.act), ['suspend']);
+    // The reviewer's own trail (the same account here): the suspension only.
+    assert.deepEqual((await trail(owner.userId, 'admin.act', since)).map((e) => e.content.record.methodId), ['system.oauthClients.suspend']);
   });
 
-  it('[ASEP2] an active delegate of the owner: every covered act refused (delegate-of-owner), suspend allowed', async () => {
+  /** Each covered refusal in the platform trail: who tried, on what and why (the target), the error id. */
+  async function assertRefusalsInTrail (since, clientId, ownerId, reviewerId, reason) {
+    for (const methodId of ['system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.resume',
+      'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission']) {
+      const rec = (await trail(PLATFORM_TRAIL_USER_ID, methodId, since)).find((e) => e.content.id === CONFLICT && e.content.record?.target?.clientId === clientId);
+      assert.ok(rec != null, methodId + ' refusal in the platform trail');
+      assert.deepEqual([rec.content.record.subject.via, rec.content.record.subject.userId], ['session', reviewerId], JSON.stringify(rec.content.record.subject));
+      assert.deepEqual(rec.content.record.target, { clientId, conflict: reason });
+      // The platform trail keeps no error message (it may quote input): the reason is in the target.
+      assert.equal(rec.content.message, undefined);
+    }
+    const pub = (await trail(PLATFORM_TRAIL_USER_ID, 'system.publishers.set', since)).find((e) => e.content.id === CONFLICT && e.content.record?.subject?.userId === reviewerId);
+    assert.deepEqual(pub?.content.record.target, { publisherUserId: ownerId, conflict: reason });
+  }
+
+  it('[ASEP2] an active delegate of the owner: covered acts refused, also with its own record gone', async () => {
+    assert.ok(audit != null, 'this test reads the platform trail: audit must be active');
     const owner = await newUser('aown');
     publishers.push(owner.userId);
     const delegate = await newUser('adlg');
@@ -217,9 +226,19 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     const clientId = await newClient(owner.userId);
     await withPending(clientId, 'delegate:rel');
     const token = await reviewerSession(delegate.userId);
+    const since = timestamp.now();
     await assertCoveredRefused(token, clientId, owner.userId, 'delegate-of-owner');
+    await assertRefusalsInTrail(since, clientId, owner.userId, delegate.userId, 'delegate-of-owner');
     const s = await adm('post', '/clients/' + clientId + '/suspend', asSession(token), { reason: 'abuse report' });
     assert.equal(s.status, 200, JSON.stringify(s.body));
+    // The delegate's own record of the relationship (advisory) gone or stale: the owner's record decides.
+    const mall = await mallOf();
+    const [mirror] = await delegationStore.listMirrorsStored(mall, delegate.userId);
+    assert.ok(mirror != null, 'the delegate holds a record of the relationship');
+    await delegationStore.updateMirrorContent(mall, delegate.userId, mirror, { status: 'stale' });
+    assertConflict(await adm('post', '/clients/' + clientId + '/resume', asSession(token)), 'delegate-of-owner', 'stale record of the delegate');
+    await delegationStore.deleteMirror(mall, delegate.userId, mirror);
+    assertConflict(await adm('post', '/clients/' + clientId + '/resume', asSession(token)), 'delegate-of-owner', 'record of the delegate deleted');
     // The relationship detached: the former delegate reviews like anyone.
     await detach(owner, delegate);
     const r = await adm('post', '/clients/' + clientId + '/resume', asSession(token));
@@ -257,7 +276,8 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     assert.equal(kp.status, 200, JSON.stringify(kp.body));
   });
 
-  it('[ASEP4] two cores, simulated with accounts of another core: the owner\'s home core refuses a remote delegate (by id, or unverified by name); the reviewer\'s home core passes one acting for no remote account, else 421; neither here: 421', async () => {
+  it('[ASEP4] accounts of another core: decided on the owner\'s home core only, 421 elsewhere', async () => {
+    assert.ok(audit != null, 'this test reads the platform trail: audit must be active');
     const mall = await mallOf();
     const now = () => Date.now() / 1000;
     // Owner here; reviewers whose accounts are on another core.
@@ -283,31 +303,81 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     const passed = await adm('post', '/clients/' + legacyClient + '/unvalidate', asSession(await reviewerSession(localReviewer.userId)), { reason: 'x' });
     assert.equal(passed.status, 200, JSON.stringify(passed.body));
 
-    // The owner on another core; the reviewer here.
+    // The owner on another core: every reviewer here gets 421, whatever its own records say
+    // (none, a stale one, an active one for an account elsewhere), and one of no core too.
     const farOwner = 'asep-owner-' + cuid().slice(-8);
     publishers.push(farOwner);
     const farClient = await newClient(farOwner);
     const free = await newUser('afre');
-    const freeToken = await reviewerSession(free.userId);
-    const f = await adm('post', '/clients/' + farClient + '/unvalidate', asSession(freeToken), { reason: 'x' });
-    assert.equal(f.status, 200, JSON.stringify(f.body));
+    const stale = await newUser('astl');
+    await delegationStore.createMirror(mall, stale.userId, {
+      relId: 'rel-' + cuid(), controlled: { username: 'asep-elsewhere-' + cuid().slice(-8), hostSlug: 'core-a' }, status: 'stale', requestedAt: now()
+    }, now);
     const bound = await newUser('abnd');
     await delegationStore.createMirror(mall, bound.userId, {
       relId: 'rel-' + cuid(), controlled: { username: 'asep-elsewhere-' + cuid().slice(-8), hostSlug: 'core-a' }, status: 'active', requestedAt: now()
     }, now);
-    const boundToken = await reviewerSession(bound.userId);
-    for (const [verb, path, body] of [
-      ['post', '/clients/' + farClient + '/approve', { digest: 'x'.repeat(43) }],
-      ['post', '/clients/' + farClient + '/unvalidate', { reason: 'x' }],
-      ['put', '/publishers/' + farOwner, { status: 'validated', displayName: 'Far Co', reason: 'KYC' }]
-    ]) {
-      const res = await adm(verb, path, asSession(boundToken), body);
-      assert.deepEqual([res.status, res.body.error?.id, res.body.error?.data?.check], [421, 'not-home-core', 'review-conflict'], path + ': ' + JSON.stringify(res.body));
+    const since = timestamp.now();
+    for (const reviewerId of [free.userId, stale.userId, bound.userId, 'asep-nowhere-' + cuid().slice(-8)]) {
+      const token = await reviewerSession(reviewerId);
+      for (const [verb, path, body] of [
+        ['post', '/clients/' + farClient + '/approve', { digest: 'x'.repeat(43) }],
+        ['post', '/clients/' + farClient + '/unvalidate', { reason: 'x' }],
+        ['post', '/clients/' + farClient + '/resume', null],
+        ['post', '/clients/' + farClient + '/submission/reject', { digest: 'x'.repeat(43), reason: 'x' }],
+        ['put', '/publishers/' + farOwner, { status: 'validated', displayName: 'Far Co', reason: 'KYC' }]
+      ]) {
+        const res = await adm(verb, path, asSession(token), body);
+        assert.deepEqual([res.status, res.body.error?.id, res.body.error?.data?.check], [421, 'not-home-core', 'review-conflict'], reviewerId + ' ' + path + ': ' + JSON.stringify(res.body));
+      }
     }
-    // Suspend is not checked: valid on any core.
-    assert.equal((await adm('post', '/clients/' + farClient + '/suspend', asSession(boundToken), { reason: 'stop it' })).status, 200);
-    // Neither account on this core.
-    const res = await adm('post', '/clients/' + farClient + '/resume', asSession(await reviewerSession('asep-nowhere-' + cuid().slice(-8))));
-    assert.deepEqual([res.status, res.body.error?.id], [421, 'not-home-core'], JSON.stringify(res.body));
+    // The 421 is recorded as a refusal, with the reviewer and the target.
+    const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.unvalidate', since))
+      .find((e) => e.content.id === 'not-home-core' && e.content.record?.subject?.userId === free.userId);
+    assert.deepEqual(rec?.content.record.target, { clientId: farClient, conflict: 'elsewhere' });
+    // Suspend is not checked: valid on any core. The admin key is not concerned.
+    const freeToken = await reviewerSession(free.userId);
+    assert.equal((await adm('post', '/clients/' + farClient + '/suspend', asSession(freeToken), { reason: 'stop it' })).status, 200);
+    assert.equal((await adm('post', '/clients/' + farClient + '/resume', asKey())).status, 200);
+  });
+
+  it('[ASEP5] fail closed over HTTP: a failed lookup answers 503, nothing written, recorded', async () => {
+    assert.ok(audit != null, 'this test reads the platform trail: audit must be active');
+    const { coreLookups } = require('api-server/src/methods/helpers/reviewConflict.ts');
+    const owner = await newUser('aown');
+    publishers.push(owner.userId);
+    const clientId = await newClient(owner.userId);
+    const reviewer = await newUser('arev');
+    const token = await reviewerSession(reviewer.userId);
+    const before = await storage.getClient(db, clientId);
+    const original = coreLookups.delegatesOf;
+    coreLookups.delegatesOf = async () => { throw new Error('storage down'); };
+    const since = timestamp.now();
+    try {
+      const res = await adm('post', '/clients/' + clientId + '/approve', asSession(token), { digest: cv.validationDigest(before) });
+      assert.deepEqual([res.status, res.body.error?.id, res.body.error?.data], [503, 'review-conflict-unavailable', { clientId, check: 'review-conflict' }], JSON.stringify(res.body));
+      assert.ok(!JSON.stringify(res.body).includes('storage down'), 'the cause is logged, not answered');
+      const pub = await adm('put', '/publishers/' + owner.userId, asSession(token), { status: 'validated', displayName: 'Asep Co', reason: 'KYC' });
+      assert.deepEqual([pub.status, pub.body.error?.id], [503, 'review-conflict-unavailable'], JSON.stringify(pub.body));
+    } finally {
+      coreLookups.delegatesOf = original;
+    }
+    assert.deepEqual(await storage.getClient(db, clientId), before, 'nothing written');
+    assert.equal(await cv.readPublisher(db, owner.userId), null);
+    const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.approve', since)).find((e) => e.content.id === 'review-conflict-unavailable');
+    assert.deepEqual(rec?.content.record.target, { clientId, conflict: 'unavailable' });
+    assert.equal((await trail(reviewer.userId, 'admin.act', since, 0)).length, 0, 'no act in the reviewer\'s own trail');
+  });
+
+  it('[ASEP6] a developer\'s client naming no owner: refused to a session, not to the admin key', async () => {
+    const clientId = await newClient('asep-tmp-' + cuid().slice(-8));
+    const { owner: _owner, ...row } = await storage.getClient(db, clientId);
+    await storage.setClient(db, row);
+    assert.equal((await storage.getClient(db, clientId)).owner, undefined);
+    const reviewer = await newUser('arev');
+    const token = await reviewerSession(reviewer.userId);
+    assertConflict(await adm('post', '/clients/' + clientId + '/unvalidate', asSession(token), { reason: 'x' }), 'delegation-unverified', 'ownerless developer row');
+    assert.equal((await adm('post', '/clients/' + clientId + '/suspend', asSession(token), { reason: 'x' })).status, 200);
+    assert.equal((await adm('post', '/clients/' + clientId + '/resume', asKey())).status, 200);
   });
 });

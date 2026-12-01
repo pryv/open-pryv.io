@@ -10,26 +10,30 @@ const require = createRequire(import.meta.url);
 const assert = require('node:assert');
 
 /**
- * [RCON] separation of duties in the OAuth review, decided from the facts of
- * one core: the owner's home core reads the owner's delegates, the
- * reviewer's home core the accounts the reviewer acts for, any other core
- * sends the act to the owner's home core; a failed lookup is never read as
- * "no relationship".
+ * [RCON] separation of duties in the OAuth review, decided on the owner's
+ * home core only, from the owner's list of delegates; any other core sends
+ * the act there; a failed lookup or a cut list is never read as "no
+ * relationship".
  */
 
 describe('[RCON] review conflict of interest', function () {
-  const { reviewConflictOf, conflictRefusal } = require('api-server/src/methods/helpers/reviewConflict.ts');
+  const { reviewConflictOf, conflictRefusal, DELEGATES_READ_LIMIT } = require('api-server/src/methods/helpers/reviewConflict.ts');
 
   const session = (userId) => ({ kind: 'session', userId, permissions: new Set(), denied: [] });
   const active = (delegate) => ({ status: 'active', delegate });
 
   /**
    * One core: `accounts` = id -> username of the accounts it holds;
-   * `delegates` / `controlled` = id -> records.
+   * `delegates` = id -> records. `failing`: a lookup name, or `[name, nth]`
+   * to fail its nth call only.
    */
-  function core ({ accounts = {}, delegates = {}, controlled = {}, failing = null } = {}) {
+  function core ({ accounts = {}, delegates = {}, failing = null } = {}) {
     const calls = [];
-    const fail = (name) => { if (failing === name) throw new Error('lookup down'); };
+    const count = {};
+    const fail = (name) => {
+      count[name] = (count[name] ?? 0) + 1;
+      if (failing === name || (Array.isArray(failing) && failing[0] === name && failing[1] === count[name])) throw new Error('lookup down');
+    };
     return {
       calls,
       lookups: {
@@ -38,19 +42,19 @@ describe('[RCON] review conflict of interest', function () {
           calls.push(['userIdOf', name]); fail('userIdOf');
           return Object.keys(accounts).find((id) => accounts[id] === name.toLowerCase()) ?? null;
         },
-        async delegatesOf (id) { calls.push(['delegatesOf', id]); fail('delegatesOf'); return delegates[id] ?? []; },
-        async controlledOf (id) { calls.push(['controlledOf', id]); fail('controlledOf'); return controlled[id] ?? []; }
+        async delegatesOf (id) { calls.push(['delegatesOf', id]); fail('delegatesOf'); return delegates[id] ?? []; }
       }
     };
   }
 
-  it('[RCON1] the admin key, a setup session, a peer call and a client without owner are never in conflict; nothing is looked up', async () => {
+  it('[RCON1] the admin key, a setup session, a peer call and a client without owner are never in conflict; a session without account is never cleared', async () => {
     const c = core();
-    for (const subject of [undefined, { kind: 'key' }, { kind: 'setup' }, { kind: 'peer' }, { kind: 'session' }]) {
+    for (const subject of [undefined, { kind: 'key' }, { kind: 'setup' }, { kind: 'peer' }]) {
       assert.deepEqual(await reviewConflictOf(subject, 'owner', c.lookups), { verdict: 'clear' });
     }
     assert.deepEqual(await reviewConflictOf(session('rev'), undefined, c.lookups), { verdict: 'clear' });
     assert.deepEqual(c.calls, []);
+    assert.deepEqual(await reviewConflictOf({ kind: 'session' }, 'owner', c.lookups), { verdict: 'conflict', reason: 'delegation-unverified' });
   });
 
   it('[RCON2] the owner itself is refused on every core, without a lookup', async () => {
@@ -68,14 +72,13 @@ describe('[RCON] review conflict of interest', function () {
     for (const id of ['inv', 'old', 'other']) assert.deepEqual(await reviewConflictOf(session(id), 'own', c.lookups), { verdict: 'clear' }, id);
   });
 
-  it('[RCON4] the owner\'s home core, a reviewer of another core (two cores): its id on an active record is refused, an unrelated one passes', async () => {
-    // This core holds the owner only; the reviewers' accounts are on another core.
+  it('[RCON4] the owner\'s home core, a reviewer of another core: its id on an active record is refused, an unrelated one passes', async () => {
     const c = core({ accounts: { own: 'owner' }, delegates: { own: [active({ username: 'remote', hostSlug: 'core-a', userId: 'remote-id' })] } });
     assert.deepEqual(await reviewConflictOf(session('remote-id'), 'own', c.lookups), { verdict: 'conflict', reason: 'delegate-of-owner' });
     assert.deepEqual(await reviewConflictOf(session('stranger-id'), 'own', c.lookups), { verdict: 'clear' });
   });
 
-  it('[RCON5] a record naming its delegate by username only: resolved on this core; unresolvable while the reviewer is not here either: refused as unverified', async () => {
+  it('[RCON5] a record without the delegate\'s id: resolved on this core (aliases too); unresolvable while the reviewer is not here either: unverified', async () => {
     const c = core({ accounts: { own: 'owner', rev: 'reviewer', loc: 'local' }, delegates: { own: [active({ username: 'Reviewer', hostSlug: 'here' })] } });
     assert.deepEqual(await reviewConflictOf(session('rev'), 'own', c.lookups), { verdict: 'conflict', reason: 'delegate-of-owner' }, 'local name, any case');
     assert.deepEqual(await reviewConflictOf(session('loc'), 'own', c.lookups), { verdict: 'clear' }, 'another local account');
@@ -87,30 +90,38 @@ describe('[RCON] review conflict of interest', function () {
     assert.deepEqual(await reviewConflictOf(session('loc'), 'own', nameless.lookups), { verdict: 'conflict', reason: 'delegation-unverified' }, 'a record naming nobody');
   });
 
-  it('[RCON6] the reviewer\'s home core, the owner on another core (two cores): acting for no account of another core passes, else the owner\'s home core decides', async () => {
-    const free = core({ accounts: { rev: 'reviewer', grp: 'group' }, controlled: { rev: [{ status: 'active', controlled: { username: 'group' } }, { status: 'stale', controlled: { username: 'far' } }] } });
-    assert.deepEqual(await reviewConflictOf(session('rev'), 'remote-owner', free.lookups), { verdict: 'clear' });
-    const bound = core({ accounts: { rev: 'reviewer' }, controlled: { rev: [{ status: 'active', controlled: { username: 'far' } }] } });
-    assert.deepEqual(await reviewConflictOf(session('rev'), 'remote-owner', bound.lookups), { verdict: 'elsewhere' });
-    // Neither account here.
-    assert.deepEqual(await reviewConflictOf(session('far-rev'), 'remote-owner', core().lookups), { verdict: 'elsewhere' });
+  it('[RCON6] the owner on another core: 421 for every reviewer but the owner, whatever the reviewer\'s own records say (none read)', async () => {
+    // The reviewer is an account of this core and acts for no account: still not decided here.
+    const c = core({ accounts: { rev: 'reviewer' } });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'remote-owner', c.lookups), { verdict: 'elsewhere' });
+    assert.deepEqual(await reviewConflictOf(session('far-rev'), 'remote-owner', c.lookups), { verdict: 'elsewhere' });
+    assert.ok(!c.calls.some(([name]) => name === 'delegatesOf'), 'no delegation record read off the owner\'s core');
   });
 
-  it('[RCON7] fail closed: a lookup that fails throws (never read as "no relationship")', async () => {
-    for (const failing of ['usernameOf', 'delegatesOf']) {
-      const c = core({ accounts: { own: 'owner' }, failing });
-      await assert.rejects(reviewConflictOf(session('rev'), 'own', c.lookups), /lookup down/, failing);
+  it('[RCON7] fail closed: any lookup failing makes the verdict `unavailable` (never "no relationship")', async () => {
+    const owner = { accounts: { own: 'owner', loc: 'local' }, delegates: { own: [active({ username: 'remote', hostSlug: 'core-a' })] } };
+    for (const failing of ['usernameOf', 'delegatesOf', 'userIdOf', ['usernameOf', 2]]) {
+      const c = core({ ...owner, failing });
+      assert.deepEqual(await reviewConflictOf(session('far'), 'own', c.lookups), { verdict: 'unavailable' }, JSON.stringify(failing));
     }
-    const c = core({ accounts: { rev: 'reviewer' }, failing: 'controlledOf' });
-    await assert.rejects(reviewConflictOf(session('rev'), 'remote-owner', c.lookups), /lookup down/);
   });
 
-  it('[RCON8] the answers: 403 with the reason and the object, 421 to the owner\'s home core, none when clear', () => {
+  it('[RCON8] a list cut at its read limit: unverified, even without a matching record in it', async () => {
+    const many = Array.from({ length: DELEGATES_READ_LIMIT }, (_, i) => ({ status: 'invite', delegate: { username: 'n' + i, userId: 'u' + i } }));
+    const c = core({ accounts: { own: 'owner' }, delegates: { own: many } });
+    assert.deepEqual(await reviewConflictOf(session('stranger'), 'own', c.lookups), { verdict: 'conflict', reason: 'delegation-unverified' });
+    const under = core({ accounts: { own: 'owner' }, delegates: { own: many.slice(1) } });
+    assert.deepEqual(await reviewConflictOf(session('stranger'), 'own', under.lookups), { verdict: 'clear' });
+  });
+
+  it('[RCON9] the answers: 403 with the reason (data and message), 421 to the owner\'s home core, 503 when not checked, none when clear', () => {
     assert.equal(conflictRefusal({ verdict: 'clear' }, 'this application', { clientId: 'c' }), null);
     const r = conflictRefusal({ verdict: 'conflict', reason: 'delegate-of-owner' }, 'this application', { clientId: 'c' });
     assert.deepEqual([r.id, r.httpStatus, r.data], ['review-conflict-of-interest', 403, { clientId: 'c', reason: 'delegate-of-owner' }]);
-    assert.ok(r.message.includes('delegate-of-owner'));
+    assert.ok(r.message.includes('(reason delegate-of-owner)'));
     const e = conflictRefusal({ verdict: 'elsewhere' }, 'the publisher row', { publisherUserId: 'p' });
     assert.deepEqual([e.id, e.httpStatus, e.data], ['not-home-core', 421, { publisherUserId: 'p', check: 'review-conflict' }]);
+    const u = conflictRefusal({ verdict: 'unavailable' }, 'this application', { clientId: 'c' });
+    assert.deepEqual([u.id, u.httpStatus, u.data], ['review-conflict-unavailable', 503, { clientId: 'c', check: 'review-conflict' }]);
   });
 });
