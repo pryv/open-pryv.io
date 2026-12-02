@@ -147,6 +147,34 @@ describe('[DNSCLI] bin/dns-records.js CLI', () => {
     assert.strictEqual(await platform.getDnsRecord(subOk), null, 'the valid entry was not written either');
   });
 
+  it('[DC08] the bare domain "@": load (stamped with its time), export, delete', async () => {
+    const yamlPath = path.join(tmpDir, 'dc08.yaml');
+    const exportPath = path.join(tmpDir, 'dc08-out.yaml');
+    const apex = { mx: [{ priority: 0, exchange: '.' }], caa: [{ flags: 0, tag: 'issue', value: 'letsencrypt.org' }] };
+    fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: '@', records: apex }] }));
+    try {
+      // --force: other tests may leave core-info rows of no release (they would refuse the row).
+      let res = runCli(['load', yamlPath, '--force']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      const stored = await platform.getDnsRecord('@');
+      assert.deepStrictEqual({ mx: stored.mx, caa: stored.caa }, apex);
+      assert.ok(stored.updatedAt > Date.now() - 60000, 'the time of the write (the SOA serial)');
+      res = runCli(['load', yamlPath, '--force']);
+      assert.match(res.stdout, /=1 unchanged/, 'the time stamp is not a change');
+      res = runCli(['export', exportPath]);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.ok(yaml.load(fs.readFileSync(exportPath, 'utf8')).records.some((r) => r.subdomain === '@'));
+      res = runCli(['delete', '@']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.strictEqual(await platform.getDnsRecord('@'), null);
+      fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: '@', records: { cname: 'x.example.net' } }] }));
+      res = runCli(['load', yamlPath, '--force']);
+      assert.notStrictEqual(res.status, 0, 'no cname at the bare domain');
+    } finally {
+      await cleanupSubdomains(['@']);
+    }
+  });
+
   it('[DC05] load rejects malformed file', () => {
     const yamlPath = path.join(tmpDir, 'dc05.yaml');
     fs.writeFileSync(yamlPath, 'not: a valid records list\n');

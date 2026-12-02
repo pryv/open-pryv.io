@@ -29,7 +29,7 @@
 const path = require('path');
 const fs = require('fs');
 const yaml = require('js-yaml');
-const { validateDnsRecord } = require('../components/dns-server/src/recordValidation.ts');
+const { validateDnsRecord, APEX } = require('../components/dns-server/src/recordValidation.ts');
 
 // Handle --help before boiler init (boiler's yargs swallows --help otherwise).
 if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
@@ -164,13 +164,13 @@ async function runLoad (platform, args) {
   for (const [subdomain, records] of incoming) {
     const prev = existingBySubdomain.get(subdomain);
     if (prev == null) {
-      // a new name an account holds would take that account's host
-      if (await platform.isNameHeldByAccount(subdomain)) {
+      // a new name an account holds would take that account's host (no account holds `@`)
+      if (subdomain !== APEX && await platform.isNameHeldByAccount(subdomain)) {
         throw new Error(`'${subdomain}': an account holds this name; a record under it would take that account's host`);
       }
       plan.push(['put', subdomain, records]);
       added++;
-    } else if (JSON.stringify(prev) === JSON.stringify(records)) {
+    } else if (JSON.stringify(withoutStamp(subdomain, prev)) === JSON.stringify(withoutStamp(subdomain, records))) {
       unchanged++;
     } else {
       plan.push(['put', subdomain, records]);
@@ -179,6 +179,9 @@ async function runLoad (platform, args) {
   }
 
   console.log(`Plan: +${added} added, ~${updated} updated, =${unchanged} unchanged, -${removed} removed`);
+  // A dry run reports the refusal as a warning.
+  await refuseWhileCoresNotReady(platform, plan.filter(([op]) => op === 'put').map(([, subdomain, records]) => [subdomain, records]),
+    { force: args.force || args.dryRun });
 
   if (args.dryRun) {
     for (const [op, subdomain] of plan) {
@@ -190,12 +193,39 @@ async function runLoad (platform, args) {
 
   for (const [op, subdomain, records] of plan) {
     if (op === 'put') {
-      await platform.setDnsRecord(subdomain, records);
+      // The bare domain's row carries the time of its last write (the SOA serial).
+      await platform.setDnsRecord(subdomain, subdomain === APEX ? { ...records, updatedAt: Date.now() } : records);
     } else {
       await platform.deleteDnsRecord(subdomain);
     }
   }
   console.log('Done.');
+}
+
+/** The records without the server-set time of the bare domain's row, to compare them. */
+function withoutStamp (subdomain, records) {
+  if (subdomain !== APEX || records == null) return records;
+  const rest = { ...records };
+  delete rest.updatedAt;
+  return rest;
+}
+
+/**
+ * A core of an earlier release (its core-info row has no `release`) drops the
+ * bare domain's row and any row holding `mx` or `caa`: the name would stop
+ * resolving there. Refused unless --force.
+ */
+async function refuseWhileCoresNotReady (platform, puts, args) {
+  const uses = puts.filter(([subdomain, records]) => subdomain === APEX || records.mx != null || records.caa != null);
+  if (uses.length === 0) return;
+  const notReady = (await platform.getAllCoreInfos())
+    .filter((c) => c != null && typeof c.id === 'string' && (typeof c.release !== 'string' || c.release === ''))
+    .map((c) => c.id)
+    .sort();
+  if (notReady.length === 0) return;
+  const message = `these cores run an earlier release, which drops the bare domain's record and any record holding mx or caa: ${notReady.join(', ')}`;
+  if (!args.force) throw new Error(message + ' (names: ' + uses.map(([s]) => s).join(', ') + '). Upgrade them first, or repeat with --force.');
+  console.error('Warning: ' + message + '.');
 }
 
 async function runDelete (platform, args) {
@@ -226,7 +256,7 @@ async function runExport (platform, args) {
 // ---------------------------------------------------------------------------
 
 function parseArgs (argv) {
-  const out = { command: null, dryRun: false, replace: false, help: false };
+  const out = { command: null, dryRun: false, replace: false, force: false, help: false };
   const positional = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -234,6 +264,7 @@ function parseArgs (argv) {
     if (a === '--help' || a === '-h') out.help = true;
     else if (a === '--dry-run') out.dryRun = true;
     else if (a === '--replace') out.replace = true;
+    else if (a === '--force') out.force = true;
     else positional.push(a);
   }
 
@@ -254,24 +285,36 @@ function printUsage (stream = process.stderr) {
   stream.write(
 `Usage:
   node bin/dns-records.js list
-  node bin/dns-records.js load <file> [--dry-run] [--replace]
+  node bin/dns-records.js load <file> [--dry-run] [--replace] [--force]
   node bin/dns-records.js delete <subdomain>
   node bin/dns-records.js export [file]
 
 Flags:
   --dry-run   (load) show what would change, don't write
   --replace   (load) delete persisted records not present in the file
+  --force     (load) write the bare domain's row, mx or caa although a core
+              of an earlier release (which drops them) is listed
   -h, --help  print this help
 
-Coexistence with master.js dns-active bootstrap (single-core):
-  master.js seeds the apex SOA/NS (into dns.records.root in-memory) plus
-  "A core.<domain>" (via this same PlatformDB path) from dns.publicIp on
-  every boot, but only for records that are missing. Anything loaded via
-  this CLI is left in place — including a custom "core" A entry — and
-  wins on the next boot.
+The bare domain:
+  The subdomain "@" holds the bare domain's records: a, aaaa, txt, mx, caa,
+  ns (host names) and soa (admin, refresh, retry, expiration, minimum). A
+  type it carries replaces dns.records.root of every core's files; NS and
+  SOA are otherwise generated from the cores running a DNS server.
+  "delete @" gives the files (and the generated NS / SOA) back at once.
+  "export" holds the whole zone the platform does not generate.
+
+Coexistence with master.js dns-active bootstrap:
+  master.js writes "A core.<domain>" (via this same PlatformDB path) from
+  dns.publicIp on boot when it is missing. Anything loaded via this CLI is
+  left in place, including a custom "core" A entry.
 
 YAML file format:
   records:
+    - subdomain: "@"
+      records:
+        mx: [{ priority: 10, exchange: mail.example.net }]
+        caa: [{ flags: 0, tag: issue, value: letsencrypt.org }]
     - subdomain: _acme-challenge
       records:
         txt: ["token"]

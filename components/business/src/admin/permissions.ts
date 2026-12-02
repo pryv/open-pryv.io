@@ -41,6 +41,10 @@ export const PERMISSIONS = Object.freeze([
   'certs:write',
   'dns:read',
   'dns:write',
+  // The bare domain's records (MX, CAA, NS, SOA...) and moving a static entry
+  // of the configuration files to the platform store: owner only, platform-only,
+  // a recent second factor checked by the method.
+  'dns:zone',
   'mail:read',
   'mail:write',
   'observability:read',
@@ -96,6 +100,7 @@ export const PLATFORM_ONLY_WRITES: ReadonlySet<AdminPermission> = new Set<AdminP
   'setup:write',
   'config:write',
   'dns:write',
+  'dns:zone',
   'mail:write',
   'observability:write',
   // Invitation tokens are platform-wide rows: a token registers on any core.
@@ -119,7 +124,8 @@ export const OWNER_ONLY_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<Admi
   'setup:write',
   'delegation:write',
   'bootstrap:issue',
-  'users:erase'
+  'users:erase',
+  'dns:zone'
 ]);
 
 /**

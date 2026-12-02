@@ -10,8 +10,10 @@ import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { auditAs, actorOf, inActorTrail, setAuditDetails, wrap } from './helpers/adminAudit.ts';
 import { MAX_INVITATION_ROWS, MAX_DESCRIPTION_LENGTH, isValidInvitationDescription, invitationsLimitError } from './helpers/invitationRules.ts';
 import type { AdminAuditContext } from './helpers/adminAudit.ts';
-import { dnsRecordProblem, recordTypesOf, storeDnsRecord, removeDnsRecord } from './helpers/dnsRecords.ts';
-import type { DnsPlatform } from './helpers/dnsRecords.ts';
+import { dnsRecordProblem, recordTypesOf, storeDnsRecord, removeDnsRecord, zoneWriteGuards, acknowledgementsOf, APEX } from './helpers/dnsRecords.ts';
+import type { DnsPlatform, DnsRefusal } from './helpers/dnsRecords.ts';
+import { readDnsZone } from './helpers/dnsZone.ts';
+import type { ZonePlatform } from './helpers/dnsZone.ts';
 import { readAdminConfig } from 'business/src/admin/config.ts';
 import { isStepUpFresh } from 'business/src/admin/sessions.ts';
 import { activeGrants, effectivePermissions } from 'business/src/admin/roles.ts';
@@ -36,14 +38,18 @@ import * as storages from 'storages';
  *   system.invitations.delete     remove one token by id
  *   system.observability.get      the stored telemetry settings (never the OTLP headers)
  *   system.observability.set      change them (recent second factor)
- *   system.dnsRecords.list        the runtime DNS records
- *   system.dnsRecords.set         add or replace one (recent second factor)
- *   system.dnsRecords.delete      remove one (recent second factor)
+ *   system.dnsRecords.list        the runtime DNS records (the bare domain's `@` row included)
+ *   system.dnsRecords.set         add or replace one (recent second factor; the bare
+ *                                 domain and a static entry moved to the store: `dns:zone`)
+ *   system.dnsRecords.delete      remove one (recent second factor; `@`: `dns:zone`)
+ *   system.dnsZone.get            what this core's DNS serves (bare domain with sources, static entries, digest)
+ *   system.dnsZone.refresh        the same, after this core's DNS reloaded the store rows
  *
  * Audit: each write is recorded without a user (the platform trail), done or
  * refused, and in the acting administrator's own trail; the record names the
- * object and what changed, never a token, a header or a record value. Reads
- * are not audited.
+ * object and what changed, never a token, a header or a record value, except
+ * the bare domain's records: public DNS data, recorded with their values
+ * before and after. Reads are not audited.
  */
 
 type Context = AdminAuditContext;
@@ -53,7 +59,8 @@ type Platform = DnsPlatform & {
   getObservabilityResolution: () => Promise<ObservabilityResolution>;
   setObservabilityValue: (key: string, value: unknown) => Promise<void>;
   deleteObservabilityValue: (key: string) => Promise<void>;
-  isNameRoutedByPlatform: (name: string) => boolean;
+  isStaticEntryName: (name: string) => boolean;
+  getRecordedPlatformDomain: () => Promise<string | null>;
 };
 type InvitationRow = { id: string; createdAt?: number; createdBy?: string; description?: string; consumedAt?: number | null; consumedBy?: string | null };
 type ObservabilityYaml = { otlp?: { endpoint?: unknown; headers?: unknown } };
@@ -430,35 +437,64 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         .sort((a, b) => (a.subdomain < b.subdomain ? -1 : a.subdomain > b.subdomain ? 1 : 0));
     }));
 
+  /** A guard's refusal as the answer: 400 for a value, else its own id and status. */
+  function refusalError (refusal: DnsRefusal): APIError {
+    if (refusal.httpStatus === 400) return errors.invalidParametersFormat(refusal.message);
+    return new APIError(refusal.id, refusal.message, { httpStatus: refusal.httpStatus, data: refusal.data });
+  }
+
+  function zoneRefusal (what: string): APIError {
+    return errors.forbidden(what + ' needs the permission `dns:zone` (the owner\'s, at scope platform): ' +
+      'it decides the mail, the certificate authorities or the delegation of every name of the platform.', { permission: 'dns:zone' });
+  }
+
   systemAPI.register('system.dnsRecords.set',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['subdomain', 'records']);
+      const extra = extraParams(params, ['subdomain', 'records', 'acknowledge']);
       if (extra != null) return extra;
       const { subdomain, records } = params;
-      // The name and the kinds of record, not their values.
+      const apex = subdomain === APEX;
+      // The name and the kinds of record, not their values (the bare domain: its values, see below).
       if (typeof subdomain === 'string' && subdomain !== '') {
         setAuditDetails(context, { target: { subdomain: subdomain.slice(0, 256) }, diff: { recordTypes: recordTypesOf(records) } });
       }
       const problem = dnsRecordProblem(subdomain, records);
       if (problem != null) return errors.invalidParametersFormat(problem);
+      const acknowledged = acknowledgementsOf(params.acknowledge);
+      if (typeof acknowledged === 'string') return errors.invalidParametersFormat(acknowledged);
       const name = subdomain as string;
       // Refused whatever the session: no second factor asked for an act that cannot be done.
       if (isAcmeChallenge(name)) return acmeChallengeRefusal(name);
-      if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       const p = await platform();
-      if (await p.getDnsRecord(name) == null) {
+      if (apex) {
+        // Public DNS data: who changed the bare domain's records, from what to what.
+        setAuditDetails(context, { target: { subdomain: APEX }, diff: { before: await p.getDnsRecord(APEX), after: records } });
+        if (!holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('The bare domain\'s records');
+      }
+      let adopted = false;
+      if (!apex && await p.getDnsRecord(name) == null) {
         // A new record under a name the platform answers itself (a core id, a
         // service or hosted-site name, a static entry, the issuer label) would
         // take that host. The names as of now, not of the last periodic read.
         await p.refreshPlatformNames();
         if (p.isNameRoutedByPlatform(name)) {
-          return new APIError('dns-name-reserved',
-            `The platform answers '${name}' itself (a core, a service, a hosted site, a static entry or the OAuth issuer): a record under it would take that host. ` +
-            'If this is intended, write it with `bin/dns-records.js` on a core\'s shell or the admin-key route `/reg/records`.',
-            { httpStatus: 409, data: { subdomain: name } });
+          // A static entry of a core's files: an owner moves it to the store
+          // (the file entry still wins on the cores that have it).
+          if (p.isStaticEntryName(name)) {
+            if (!holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('Moving a static entry of the configuration files to the platform');
+            adopted = true;
+          } else {
+            return new APIError('dns-name-reserved',
+              `The platform answers '${name}' itself (a core, a service, a hosted site, a static entry or the OAuth issuer): a record under it would take that host. ` +
+              'If this is intended, write it with `bin/dns-records.js` on a core\'s shell or the admin-key route `/reg/records`.',
+              { httpStatus: 409, data: { subdomain: name } });
+          }
         }
       }
+      if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
+      const { refusal, warnings } = await zoneWriteGuards(p, config, name, records as Record<string, unknown>, acknowledged);
+      if (refusal != null) return refusalError(refusal);
       const stored = await storeDnsRecord(p, name, records as Record<string, unknown>);
       if (stored === 'held') {
         // The name is a username: recorded by its keyed hash, never in clear.
@@ -467,6 +503,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           { httpStatus: 409, data: { subdomain } });
       }
       result.dnsRecord = { subdomain, records };
+      if (adopted) result.adopted = true;
+      if (warnings.length > 0) result.warnings = warnings;
     }),
     inActorTrail());
 
@@ -477,10 +515,43 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (typeof subdomain !== 'string' || subdomain === '' || subdomain.length > 253) return errors.unknownResource('DNS record');
       setAuditDetails(context, { target: { subdomain } });
       if (isAcmeChallenge(subdomain)) return acmeChallengeRefusal(subdomain);
+      const p = await platform();
+      if (subdomain === APEX) {
+        // Back to this core's files (and the generated NS / SOA), type by type.
+        setAuditDetails(context, { target: { subdomain: APEX }, diff: { before: await p.getDnsRecord(APEX), after: null } });
+        if (!holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('The bare domain\'s records');
+      }
       if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
-      if (await removeDnsRecord(await platform(), subdomain) === 'unknown') return errors.unknownResource('DNS record', subdomain);
+      if (await removeDnsRecord(p, subdomain) === 'unknown') return errors.unknownResource('DNS record', subdomain);
       result.subdomain = subdomain;
       result.deleted = true;
     }),
     inActorTrail());
+
+  /** The zone as this core serves it, with the platform's recorded domain. */
+  async function zoneAnswer (refresh: boolean) {
+    const p = await platform();
+    const zone = await readDnsZone({ refresh, config, platform: async () => p as unknown as ZonePlatform });
+    let recordedDomain: string | null = null;
+    try {
+      recordedDomain = await p.getRecordedPlatformDomain();
+    } catch { /* the store did not answer: unknown */ }
+    return { ...zone, recordedDomain, domainMismatch: recordedDomain != null && zone.domain !== '' && recordedDomain !== zone.domain };
+  }
+
+  systemAPI.register('system.dnsZone.get',
+    auditAs('subject'),
+    wrap(async (_context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, []);
+      if (extra != null) return extra;
+      result.zone = await zoneAnswer(false);
+    }));
+
+  systemAPI.register('system.dnsZone.refresh',
+    auditAs('subject'),
+    wrap(async (_context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, []);
+      if (extra != null) return extra;
+      result.zone = await zoneAnswer(true);
+    }));
 }

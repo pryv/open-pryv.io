@@ -14,7 +14,8 @@
  * - withoutUser: recorded ids whose call has no account of this core in its context.
  *
  * The writes are recorded in the platform trail (the `admin-acts` group),
- * done or refused, never with a token, a header or a record value.
+ * done or refused, never with a token, a header or a record value (the bare
+ * domain's records excepted: public data, recorded before and after).
  */
 export const all: readonly string[] = Object.freeze([
   'system.invitations.list',
@@ -24,12 +25,17 @@ export const all: readonly string[] = Object.freeze([
   'system.observability.set',
   'system.dnsRecords.list',
   'system.dnsRecords.set',
-  'system.dnsRecords.delete'
+  'system.dnsRecords.delete',
+  'system.dnsZone.get',
+  'system.dnsZone.refresh'
 ]);
 export const notAudited: readonly string[] = Object.freeze([
   'system.invitations.list',
   'system.observability.get',
-  'system.dnsRecords.list'
+  'system.dnsRecords.list',
+  // what this core's DNS serves, after a reload for the refresh: reads
+  'system.dnsZone.get',
+  'system.dnsZone.refresh'
 ]);
 export const withoutUser: readonly string[] = Object.freeze([
   'system.invitations.create',

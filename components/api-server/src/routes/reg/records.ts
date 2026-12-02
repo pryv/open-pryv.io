@@ -11,11 +11,13 @@ const require = createRequire(import.meta.url);
 /**
  * /reg/records — admin endpoints for managing runtime DNS entries.
  *
- * POST   /reg/records            upsert a record (body: { subdomain, records })
+ * POST   /reg/records            upsert a record (body: { subdomain, records, acknowledge? })
  * DELETE /reg/records/:subdomain remove a record
  *
- * The checks and the write are shared with the administrator-session routes
- * (`/system/admin/dns/records`): methods/helpers/dnsRecords.ts.
+ * `@` is the bare domain's row (it replaces `dns.records.root` type by type).
+ * The checks, the guards of the zone and the write are shared with the
+ * administrator-session routes (`/system/admin/dns/records`):
+ * methods/helpers/dnsRecords.ts.
  *
  * Auth: `auth:adminAccessKey` (BOOTSTRAP, must be identical across cores),
  * refused under `auth.adminAccessKeyScope: break-glass`.
@@ -24,7 +26,7 @@ const require = createRequire(import.meta.url);
  */
 
 const { getPlatform } = require('platform');
-const { dnsRecordProblem, recordTypesOf, storeDnsRecord, removeDnsRecord } = require('../../methods/helpers/dnsRecords.ts') as typeof import('../../methods/helpers/dnsRecords.ts');
+const { dnsRecordProblem, recordTypesOf, storeDnsRecord, removeDnsRecord, zoneWriteGuards, acknowledgementsOf, APEX } = require('../../methods/helpers/dnsRecords.ts') as typeof import('../../methods/helpers/dnsRecords.ts');
 const errors = require('errors').factory;
 const { isAdminKeyInFullScope } = require('middleware/src/isAdminKey.ts');
 const { lockdownRefusal } = require('business/src/admin/lockdown.ts');
@@ -54,6 +56,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     // may throw stays inside a try, so a failure answers instead of hanging.
     let subdomain = '';
     let records: Record<string, unknown> = {};
+    let acknowledged: string[] = [];
     try {
       const body: unknown = req.body;
       if (body == null || typeof body !== 'object' || Array.isArray(body)) {
@@ -61,7 +64,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
           error: { id: 'invalid-parameters', message: 'The body must be an object' }
         });
       }
-      const given = body as { subdomain?: unknown; records?: unknown };
+      const given = body as { subdomain?: unknown; records?: unknown; acknowledge?: unknown };
       // The name and the kinds of record, not their values.
       if (typeof given.subdomain === 'string' && given.subdomain !== '') {
         setRouteAct(res, { target: { subdomain: given.subdomain.slice(0, 256) }, diff: { recordTypes: recordTypesOf(given.records) } });
@@ -70,6 +73,9 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       if (problem != null) {
         return res.status(400).json({ error: { id: 'invalid-parameters', message: problem } });
       }
+      const ack = acknowledgementsOf(given.acknowledge);
+      if (typeof ack === 'string') return res.status(400).json({ error: { id: 'invalid-parameters', message: ack } });
+      acknowledged = ack;
       subdomain = given.subdomain as string;
       records = given.records as Record<string, unknown>;
     } catch (err) {
@@ -77,12 +83,22 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     }
 
     try {
-      const stored = await storeDnsRecord(await getPlatform(), subdomain, records);
+      const platform = await getPlatform();
+      if (subdomain === APEX) {
+        // Public DNS data: the bare domain's records before and after.
+        setRouteAct(res, { target: { subdomain: APEX }, diff: { before: await platform.getDnsRecord(APEX), after: records } });
+      }
+      const { refusal, warnings } = await zoneWriteGuards(platform, app.config, subdomain, records, acknowledged);
+      if (refusal != null) {
+        return res.status(refusal.httpStatus).json({ error: { id: refusal.id, message: refusal.message, ...(refusal.data != null ? { data: refusal.data } : {}) } });
+      }
+      const stored = await storeDnsRecord(platform, subdomain, records);
       if (stored === 'held') {
         return res.status(409).json({
           error: { id: 'item-already-exists', message: `An account holds the name '${subdomain}': a record under it would take that account's host` }
         });
       }
+      if (warnings.length > 0) return res.status(200).json({ subdomain, records, status: 'ok', warnings });
     } catch (err) {
       // The platform database did not answer: 503 with Retry-After (error middleware).
       if (isPlatformNoAnswer(err)) return next(err);
@@ -108,7 +124,9 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     setRouteAct(res, { target: { subdomain: subdomain.slice(0, 256) } });
 
     try {
-      if (await removeDnsRecord(await getPlatform(), subdomain) === 'unknown') {
+      const platform = await getPlatform();
+      if (subdomain === APEX) setRouteAct(res, { target: { subdomain: APEX }, diff: { before: await platform.getDnsRecord(APEX), after: null } });
+      if (await removeDnsRecord(platform, subdomain) === 'unknown') {
         return res.status(404).json({
           error: { id: 'unknown-resource', message: `No DNS record for subdomain '${subdomain}'` }
         });

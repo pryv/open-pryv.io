@@ -24,8 +24,11 @@ import { contentType, setMethodId } from 'middleware';
  *   GET    /system/admin/observability              observability:read
  *   PUT    /system/admin/observability              observability:write (step-up), body: the fields to change
  *   GET    /system/admin/dns/records                dns:read
- *   POST   /system/admin/dns/records                dns:write (step-up), body { subdomain, records }
- *   DELETE /system/admin/dns/records/:subdomain     dns:write (step-up)
+ *   POST   /system/admin/dns/records                dns:write (step-up), body { subdomain, records, acknowledge? };
+ *                                                   subdomain `@` (the bare domain) or a static entry moved to the store: dns:zone too
+ *   DELETE /system/admin/dns/records/:subdomain     dns:write (step-up); `@`: dns:zone too
+ *   GET    /system/admin/dns/zone                   dns:read: what this core's DNS serves
+ *   POST   /system/admin/dns/refresh                dns:read: the same after a reload of the store rows (at most one per second)
  *
  * Every answer is `Cache-Control: no-store` (new invitation tokens are
  * answered once).
@@ -41,6 +44,12 @@ import { contentType, setMethodId } from 'middleware';
  * id, a service or hosted-site name, a static entry, the issuer label) and any
  * ACME challenge record (`_acme-challenge[.<name>]`) are refused here (409
  * `dns-name-reserved`); `bin/dns-records.js` and `/reg/records` stay for them.
+ * A static entry of a core's files is the exception: an owner (`dns:zone`)
+ * moves it to the store. The bare domain's row, MX and CAA are refused while
+ * a core of an earlier release is listed (409 `dns-cores-not-ready`); a CAA
+ * set that stops the platform's certificate renewal (409
+ * `dns-caa-blocks-certificates`) and an NS set that delegates the zone away
+ * (409 `would-lock-out`) unless acknowledged.
  */
 export default function systemAdminOps (expressApp: Application, app: { systemAPI: { call: (...args: unknown[]) => unknown } }): void {
   const systemAPI = app.systemAPI;
@@ -81,5 +90,11 @@ export default function systemAdminOps (expressApp: Application, app: { systemAP
   });
   expressApp.delete(admin + '/dns/records/:subdomain', setMethodId('system.dnsRecords.delete'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, { subdomain: req.params.subdomain });
+  });
+  expressApp.get(admin + '/dns/zone', setMethodId('system.dnsZone.get'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, {});
+  });
+  expressApp.post(admin + '/dns/refresh', setMethodId('system.dnsZone.refresh'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, {});
   });
 }

@@ -4,8 +4,9 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
+import { isIPv4, isIPv6 } from 'node:net';
 import { getLogger } from '@pryv/boiler';
-import { validateDnsRecord } from 'dns-server/src/recordValidation.ts';
+import { validateDnsRecord, caaIssuer, APEX } from 'dns-server/src/recordValidation.ts';
 
 /**
  * Writes of the runtime DNS records, shared by the admin-key route
@@ -20,6 +21,8 @@ import { validateDnsRecord } from 'dns-server/src/recordValidation.ts';
  */
 
 type DnsRecord = Record<string, unknown>;
+type CoreInfoLike = { id?: unknown; ip?: unknown; ipv6?: unknown; dns?: unknown; release?: unknown } | null;
+type ConfigReader = { get: (key: string) => unknown };
 
 export type DnsPlatform = {
   getDnsRecord: (subdomain: string) => Promise<DnsRecord | null>;
@@ -28,9 +31,214 @@ export type DnsPlatform = {
   deleteDnsRecord: (subdomain: string) => Promise<void>;
   isNameHeldByAccount: (name: string) => Promise<boolean>;
   refreshPlatformNames: () => Promise<void>;
+  getAllCoreInfos: () => Promise<CoreInfoLike[]>;
+  isNameRoutedByPlatform: (name: string) => boolean;
 };
 
+/** A write refused by a guard of the zone: the error id, its message, the HTTP status, its data. */
+export type DnsRefusal = { id: string; message: string; httpStatus: number; data?: Record<string, unknown> };
+
+/** Acknowledgements a write may carry (`acknowledge: [...]`) to pass a guard knowingly. */
+export const ACK_CAA_BLOCKS_CERTIFICATES = 'caa-blocks-certificates';
+export const ACK_NS_DELEGATES_AWAY = 'ns-delegates-away';
+
+/** The bare domain's row name. */
+export { APEX };
+
 const logger = getLogger('dns-records');
+
+/** The parameter `acknowledge`: a list of acknowledgement names, or why it is not one. */
+export function acknowledgementsOf (value: unknown): string[] | string {
+  if (value == null) return [];
+  if (!Array.isArray(value) || value.length > 8 || !value.every((v) => typeof v === 'string' && v.length <= 64)) {
+    return '`acknowledge` must be a list of acknowledgement names (' + [ACK_CAA_BLOCKS_CERTIFICATES, ACK_NS_DELEGATES_AWAY].join(', ') + ').';
+  }
+  return value as string[];
+}
+
+/** Whether a write uses what a core of an earlier release drops: the bare domain's row, MX or CAA. */
+export function usesNewRecordKinds (subdomain: string, records: DnsRecord): boolean {
+  return subdomain === APEX || records.mx != null || records.caa != null;
+}
+
+/**
+ * The cores whose core-info row carries no `release` (written by every core
+ * of this release and later): a core of an earlier release, which drops a
+ * whole row holding `mx` or `caa` and the `@` row.
+ */
+export async function coresNotReady (platform: Pick<DnsPlatform, 'getAllCoreInfos'>): Promise<string[]> {
+  const cores = await platform.getAllCoreInfos();
+  return cores
+    .filter((c): c is NonNullable<CoreInfoLike> => c != null && typeof c.id === 'string')
+    .filter((c) => typeof c.release !== 'string' || c.release === '')
+    .map((c) => c.id as string)
+    .sort();
+}
+
+/** The platform's domain from the configuration, lowercased, or null. */
+function domainOf (config: ConfigReader): string | null {
+  const d = config.get('dns:domain');
+  return typeof d === 'string' && d.trim() !== '' ? d.trim().toLowerCase().replace(/\.$/, '') : null;
+}
+
+/** The label before `.<domain>` of a name under the domain, '' for the domain itself, null outside it. */
+function prefixUnder (name: string, domain: string | null): string | null {
+  if (domain == null) return null;
+  const n = name.toLowerCase().replace(/\.$/, '');
+  if (n === domain) return '';
+  return n.endsWith('.' + domain) ? n.slice(0, -(domain.length + 1)) : null;
+}
+
+/** A name's record as this core sees it: the store row, else this core's static entry. */
+async function recordOf (platform: DnsPlatform, config: ConfigReader, name: string): Promise<DnsRecord | null> {
+  const stored = await platform.getDnsRecord(name);
+  if (stored != null) return stored;
+  const entries = config.get('dns:staticEntries');
+  if (entries != null && typeof entries === 'object') {
+    const entry = (entries as Record<string, unknown>)[name];
+    if (entry != null && typeof entry === 'object') return entry as DnsRecord;
+  }
+  return null;
+}
+
+function listOf (v: unknown): string[] {
+  if (typeof v === 'string') return [v];
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+}
+
+/**
+ * Whether a CAA set stops Let's Encrypt: an `issue` set that does not name
+ * `letsencrypt.org`, or an `issuewild` set that does not (wildcard names).
+ */
+export function caaBlocksLetsEncrypt (caa: unknown): boolean {
+  if (!Array.isArray(caa)) return false;
+  const issuers = (tag: string) => caa
+    .filter((c) => c != null && typeof c === 'object' && (c as { tag?: unknown }).tag === tag)
+    .map((c) => caaIssuer(String((c as { value?: unknown }).value ?? '')));
+  for (const tag of ['issue', 'issuewild']) {
+    const set = issuers(tag);
+    if (set.length > 0 && !set.includes('letsencrypt.org')) return true;
+  }
+  return false;
+}
+
+/** Whether the ACME directory is Let's Encrypt's (production or staging). */
+function usesLetsEncrypt (config: ConfigReader): boolean {
+  const url = config.get('letsEncrypt:directoryUrl');
+  if (url == null || url === '') return true;
+  try {
+    const host = new URL(String(url)).hostname.toLowerCase();
+    return host === 'letsencrypt.org' || host.endsWith('.letsencrypt.org');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The guards of a write of the zone, after its shape was checked
+ * (`dnsRecordProblem`), in order:
+ * - the bare domain's row, MX and CAA while a core of an earlier release is
+ *   listed (it would drop the row: the name would stop resolving there);
+ * - an MX exchange under the platform's domain whose own record is a CNAME
+ *   (RFC 2181 section 10.3);
+ * - a CAA set that stops Let's Encrypt, at the bare domain or a name the
+ *   platform answers, while the platform renews its certificates with it
+ *   (unless acknowledged; with another ACME directory a warning only);
+ * - an NS set at the bare domain none of whose names reaches a core running
+ *   the DNS server (it would delegate the zone away; unless acknowledged).
+ */
+export async function zoneWriteGuards (platform: DnsPlatform, config: ConfigReader, subdomain: string, records: DnsRecord, acknowledged: readonly string[]): Promise<{ refusal: DnsRefusal | null; warnings: string[] }> {
+  const warnings: string[] = [];
+  if (usesNewRecordKinds(subdomain, records)) {
+    const notReady = await coresNotReady(platform);
+    if (notReady.length > 0) {
+      return {
+        refusal: {
+          id: 'dns-cores-not-ready',
+          message: 'These cores run an earlier release, which drops the bare domain\'s record and any record holding MX or CAA ' +
+            `(the name would stop resolving there): ${notReady.join(', ')}. Upgrade them first.`,
+          httpStatus: 409,
+          data: { cores: notReady }
+        },
+        warnings
+      };
+    }
+  }
+  const domain = domainOf(config);
+  for (const mx of Array.isArray(records.mx) ? records.mx : []) {
+    const exchange = (mx as { exchange?: unknown })?.exchange;
+    if (typeof exchange !== 'string' || exchange === '.') continue;
+    const prefix = prefixUnder(exchange, domain);
+    if (prefix == null || prefix === '') continue;
+    const target = await recordOf(platform, config, prefix);
+    if (target != null && typeof target.cname === 'string') {
+      return {
+        refusal: {
+          id: 'invalid-parameters',
+          message: `Invalid DNS record: mx: exchange '${exchange}' is a CNAME; an MX must name a host with an address (RFC 2181 section 10.3).`,
+          httpStatus: 400
+        },
+        warnings
+      };
+    }
+  }
+  if (records.caa != null && config.get('letsEncrypt:enabled') === true &&
+      (subdomain === APEX || platform.isNameRoutedByPlatform(subdomain)) && caaBlocksLetsEncrypt(records.caa)) {
+    if (!usesLetsEncrypt(config)) {
+      warnings.push('The CAA set does not name letsencrypt.org; the platform renews its certificates with another ACME directory: check that this set names its CA.');
+    } else if (!acknowledged.includes(ACK_CAA_BLOCKS_CERTIFICATES)) {
+      return {
+        refusal: {
+          id: 'dns-caa-blocks-certificates',
+          message: 'This CAA set does not allow letsencrypt.org, with which the platform renews its certificates: they would stop renewing. ' +
+            `Add { tag: "issue", value: "letsencrypt.org" }, or repeat with acknowledge: ["${ACK_CAA_BLOCKS_CERTIFICATES}"].`,
+          httpStatus: 409,
+          data: { subdomain }
+        },
+        warnings
+      };
+    }
+  }
+  if (subdomain === APEX && Array.isArray(records.ns) && !acknowledged.includes(ACK_NS_DELEGATES_AWAY) &&
+      !(await nsReachesPlatform(platform, config, records))) {
+    return {
+      refusal: {
+        id: 'would-lock-out',
+        message: 'None of these NS names resolves, through the platform\'s own records, to a core that runs the DNS server: the zone would be ' +
+          'delegated away from the platform. Point a name at a DNS core first (its core name <coreId>.<domain> does), or repeat with ' +
+          `acknowledge: ["${ACK_NS_DELEGATES_AWAY}"].`,
+        httpStatus: 409,
+        data: { subdomain, ns: records.ns }
+      },
+      warnings
+    };
+  }
+  return { refusal: null, warnings };
+}
+
+/** Whether one name of an NS set resolves, through the platform's own records, to a core running the DNS server. */
+async function nsReachesPlatform (platform: DnsPlatform, config: ConfigReader, apex: DnsRecord): Promise<boolean> {
+  const domain = domainOf(config);
+  const selfId = String(config.get('core:id') ?? '').toLowerCase();
+  const dnsCores = (await platform.getAllCoreInfos())
+    .filter((c): c is NonNullable<CoreInfoLike> => c != null && typeof c.id === 'string')
+    .filter((c) => c.dns === true || (String(c.id).toLowerCase() === selfId && config.get('dns:active') === true));
+  const ids = new Set(dnsCores.map((c) => String(c.id).toLowerCase()));
+  const addresses = new Set<string>();
+  for (const c of dnsCores) for (const ip of [c.ip, c.ipv6]) if (typeof ip === 'string' && (isIPv4(ip) || isIPv6(ip))) addresses.add(ip);
+  const reaches = (rec: DnsRecord | null) => rec != null && [...listOf(rec.a), ...listOf(rec.aaaa)].some((ip) => addresses.has(ip));
+  for (const name of listOf(apex.ns)) {
+    const prefix = prefixUnder(name, domain);
+    if (prefix == null) continue;
+    if (prefix === '') {
+      if (reaches(apex.a != null || apex.aaaa != null ? apex : config.get('dns:records:root') as DnsRecord | null)) return true;
+      continue;
+    }
+    if (ids.has(prefix)) return true;
+    if (reaches(await recordOf(platform, config, prefix))) return true;
+  }
+  return false;
+}
 
 /**
  * Why `subdomain` / `records` cannot be stored, or null: the shape the
@@ -54,7 +262,13 @@ export function recordTypesOf (records: unknown): string[] {
  * that account's host); an existing record may change. Errors of the
  * platform store are thrown.
  */
-export async function storeDnsRecord (platform: DnsPlatform, subdomain: string, records: DnsRecord): Promise<'stored' | 'held'> {
+export async function storeDnsRecord (platform: Pick<DnsPlatform, 'getDnsRecord' | 'isNameHeldByAccount' | 'setDnsRecord' | 'refreshPlatformNames'>, subdomain: string, records: DnsRecord): Promise<'stored' | 'held'> {
+  if (subdomain === APEX) {
+    // The bare domain's row: no account holds it; its time is the SOA serial.
+    await platform.setDnsRecord(APEX, { ...records, updatedAt: Date.now() });
+    await afterChange(platform, subdomain);
+    return 'stored';
+  }
   if (await platform.getDnsRecord(subdomain) == null && await platform.isNameHeldByAccount(subdomain)) return 'held';
   await platform.setDnsRecord(subdomain, records);
   await afterChange(platform, subdomain);
@@ -62,7 +276,7 @@ export async function storeDnsRecord (platform: DnsPlatform, subdomain: string, 
 }
 
 /** Removes a record: `unknown` when there is none. Errors of the platform store are thrown. */
-export async function removeDnsRecord (platform: DnsPlatform, subdomain: string): Promise<'deleted' | 'unknown'> {
+export async function removeDnsRecord (platform: Pick<DnsPlatform, 'getDnsRecord' | 'deleteDnsRecord' | 'refreshPlatformNames'>, subdomain: string): Promise<'deleted' | 'unknown'> {
   if (await platform.getDnsRecord(subdomain) == null) return 'unknown';
   await platform.deleteDnsRecord(subdomain);
   await afterChange(platform, subdomain);
@@ -75,7 +289,7 @@ export async function removeDnsRecord (platform: DnsPlatform, subdomain: string)
  * refresh); then tell the master's DNS server. The record is stored either
  * way: a failed read is only logged, the next refresh catches up.
  */
-async function afterChange (platform: DnsPlatform, subdomain: string): Promise<void> {
+async function afterChange (platform: Pick<DnsPlatform, 'refreshPlatformNames'>, subdomain: string): Promise<void> {
   try {
     await platform.refreshPlatformNames();
   } catch (err) {
