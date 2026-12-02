@@ -262,9 +262,27 @@ The `scope` parameter carries exactly **one consent-offer reference**,
    authorization.
 
 Re-authorization by the same user reuses the existing data-grant (widening it
-only if the new consent grants entries the current one lacks). The
-`client_credentials` grant never uses offer references — it serves the app's
-OWN account.
+only if the new consent grants entries the current one lacks).
+
+**One scope stream per offer.** The stream an offer is published on (its
+first `:_cmc:apps:*` stream, the offer's scope) names the cross-account
+relationship: between one account and the app account, a second consent on
+the same scope stream replaces the first (see the cross-account messaging
+guide). Each data-grant is the consent to one offer, so **a client with
+several `cmc:<name>` offers must publish each one on its own scope stream**
+(e.g. `:_cmc:apps:my-app:read` and `:_cmc:apps:my-app:write`). With two
+offers on one scope stream, authorizing one ends the user's grant of the
+other and every session of it (its refresh tokens then answer
+`invalid_grant`), and authorizing the other again ends the first. The same
+holds for the offers of two clients registered on one app account. The core
+does not refuse such a registration (an offer's scope is known only once the
+offer is read through its capability): `bin/oauth-client.js` prints a
+reminder when a client registers several offers, and the core logs a WARN
+(once per client and scope stream) when a consent ends a grant of the same
+app on the same scope stream.
+
+The `client_credentials` grant never uses offer references: it serves the
+app's OWN account.
 
 Capability URLs expire (default 7 days, max 30 days per the platform bounds)
 — publish offers with an explicit `expiresAt` and rotate the registration
@@ -1838,7 +1856,9 @@ Notes:
 - **`--cmc-offer <name>=<capabilityUrl>` is repeatable** — registers the
   consent offer behind each `cmc:<name>` scope token (see § 1b). Every
   `cmc:<name>` in `--scope` must have a matching `--cmc-offer` entry;
-  registration fails fast otherwise.
+  registration fails fast otherwise. Publish each offer on its own scope
+  stream (§ 1b, "One scope stream per offer"): `create` and `update` print a
+  reminder when a client has several offers.
 - **`create` registers a PUBLIC client** (PKCE-only, no secret) — the common
   case for browser apps. It does not mint a `client_secret`.
 - **`rotate-secret <clientId>`** mints a `client_secret`, promoting the client to

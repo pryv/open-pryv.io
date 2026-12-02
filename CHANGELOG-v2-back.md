@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### OAuth tests: one scope stream per offer
+
+- `oauth2-permission-merge.test.js` published its 17 offers on one scope stream, so each test's
+  consent ended the previous test's grant asynchronously and `[PMRG2]`'s session count flaked: each
+  offer now has its own scope stream, and the count is that of the test's own grant
+  (`clientData.oauth.dataGrantId`). `[PMRG18]` covers two offers on one scope stream on purpose.
+- `oauth2-e2e.test.js`: the all-or-nothing offer, the DPoP offers and the re-consent offers each get
+  their own scope stream; `[OE21]` and `[OE26]` take the grant their session names, not the first
+  one listed.
+- The shared-scope warning (`routes/oauth2/grants.ts` `warnSharedOfferScope`) compares the new grant
+  with the account's grants read before the consent, with the CMC rule's own selector
+  (`relationshipGrantsOf`), so a replacement that already ran is still seen.
+
 ### CMC group accounts: member ledger lookup
 
 - `memberLedger.findRecord`: a failed read of the pair's record by id is logged (debug) and tried once

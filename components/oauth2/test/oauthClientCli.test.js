@@ -557,6 +557,21 @@ describe('[OCLI] operator CLI: registry clients', () => {
     assert.equal(row.previousSecretExpiresAt, undefined);
   });
 
+  it('[OCLI25] update --cmc-offer: several offers print the one-scope-stream-per-offer reminder; one offer does not', async () => {
+    const platform = fakePlatform();
+    await persistClient(platform, { clientId: 'appoffers', redirectUris: [REDIRECT], grantTypes: ['authorization_code'], scope: [] });
+    const url = (t) => 'https://' + t + '@core.example.com/';
+    const one = await run(cli.runUpdate, platform, ['update', 'appoffers', '--scope', 'cmc:a', '--cmc-offer', 'a=' + url('tok1')]);
+    assert.equal(one.error, null, String(one.error));
+    assert.doesNotMatch(one.out, /own scope stream/);
+    const two = await run(cli.runUpdate, platform, ['update', 'appoffers', '--scope', 'cmc:a cmc:b',
+      '--cmc-offer', 'a=' + url('tok1'), '--cmc-offer', 'b=' + url('tok2')]);
+    assert.equal(two.error, null, String(two.error));
+    assert.match(two.out, /publish each cmc offer on its own scope stream/);
+    assert.match(two.out, /end each other's consent and sessions/);
+    assert.deepEqual(Object.keys((await getClient(platform, 'appoffers')).cmcOffers).sort(), ['a', 'b']);
+  });
+
   describe('[OCLIV] vetting status, registry profile, purge', () => {
     let saved;
     before(() => {

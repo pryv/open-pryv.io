@@ -69,7 +69,7 @@ describe('[PMRG] OAuth permission merge rule (re-consent join, refresh meet)', f
   const STREAMS = [
     ['pm1'], ['pm2'], ['pm3'], ['pm4a'], ['pm4b'], ['pm5a'], ['pm5b'], ['pm6'],
     ['pm7'], ['pm7c', 'pm7'], ['pm8'], ['pm8x', 'pm8'], ['pm9'], ['pm9c', 'pm9'], ['pm10'], ['pm10c', 'pm10'],
-    ['pm11'], ['pm11b'], ['pm12'], ['pm13a'], ['pm13b'], ['pm14'], ['pm15'], ['pm15c', 'pm15'], ['pm16a'], ['pm16b'], ['pm17a'], ['pm17b']
+    ['pm11'], ['pm11b'], ['pm12'], ['pm13a'], ['pm13b'], ['pm14'], ['pm15'], ['pm15c', 'pm15'], ['pm16a'], ['pm16b'], ['pm17a'], ['pm17b'], ['pm18a'], ['pm18b']
   ];
   const INITIAL_OFFERS = {
     p1: [{ streamId: 'pm1', level: 'read' }],
@@ -88,8 +88,13 @@ describe('[PMRG] OAuth permission merge rule (re-consent join, refresh meet)', f
     p14: [{ streamId: 'pm14', level: 'read' }],
     p15: [{ streamId: 'pm15', level: 'read' }],
     p16: [{ streamId: 'pm16a', level: 'read' }, { streamId: 'pm16b', level: 'read' }],
-    p17: [{ streamId: 'pm17a', level: 'read' }, { streamId: 'pm17b', level: 'read' }]
+    p17: [{ streamId: 'pm17a', level: 'read' }, { streamId: 'pm17b', level: 'read' }],
+    p18a: [{ streamId: 'pm18a', level: 'read' }],
+    p18b: [{ streamId: 'pm18b', level: 'read' }]
   };
+  // Published on ONE scope stream, on purpose ([PMRG18]); every other offer has its own.
+  const SHARED_SCOPE = ':_cmc:apps:pmrg-shared';
+  const SHARED_SCOPE_OFFERS = new Set(['p18a', 'p18b']);
 
   before(async function () {
     await initTests();
@@ -115,14 +120,17 @@ describe('[PMRG] OAuth permission merge rule (re-consent join, refresh meet)', f
     const appUser = await fixtures.user(appUsername);
     await appUser.access({ token: appToken, type: 'personal' });
     await appUser.session(appToken);
-    const streamRes = await coreRequest.post('/' + appUsername + '/streams').set('Authorization', appToken)
-      .send({ id: ':_cmc:apps:pmrg-oauth', parentId: ':_cmc:apps', name: 'merge rule offers' });
-    assert.equal(streamRes.status, 201, describeRes(streamRes));
-
     for (const [name, permissions] of Object.entries(INITIAL_OFFERS)) {
+      // Each offer on its own scope stream: two offers of one app on one
+      // scope stream are one relationship, and each consent would end the
+      // grant (and sessions) of the previous test's offer.
+      const scopeStreamId = SHARED_SCOPE_OFFERS.has(name) ? SHARED_SCOPE : ':_cmc:apps:pmrg-' + name;
+      const streamRes = await coreRequest.post('/' + appUsername + '/streams').set('Authorization', appToken)
+        .send({ id: scopeStreamId, parentId: ':_cmc:apps', name: 'merge rule offers ' + scopeStreamId });
+      assert.ok(streamRes.status === 201 || streamRes.body?.error?.id === 'item-already-exists', describeRes(streamRes));
       const res = await coreRequest.post('/' + appUsername + '/events').set('Authorization', appToken)
         .send({
-          streamIds: [':_cmc:apps:pmrg-oauth'],
+          streamIds: [scopeStreamId],
           type: 'consent/request-cmc',
           content: {
             to: null,
@@ -237,10 +245,15 @@ describe('[PMRG] OAuth permission merge rule (re-consent join, refresh meet)', f
     return query.includeHistory ? res.body : res.body.access;
   }
 
-  async function sessionCount () {
+  /**
+   * The live sessions of the client, those of one data-grant when given (the
+   * link the deletion of a grant follows: `clientData.oauth.dataGrantId`).
+   */
+  async function sessionCount (grant = null) {
     const res = await coreRequest.get('/' + username + '/accesses').set('Authorization', personalToken);
     assert.equal(res.status, 200, describeRes(res));
-    return res.body.accesses.filter((a) => a.name === 'oauth:' + clientId).length;
+    return res.body.accesses.filter((a) => a.type === 'app' && a.name === 'oauth:' + clientId &&
+      (grant == null || baseOf(String(a.clientData?.oauth?.dataGrantId ?? '')) === baseOf(grant.id))).length;
   }
 
   /** The owner rewrites the grant's permissions through the API. */
@@ -310,7 +323,8 @@ describe('[PMRG] OAuth permission merge rule (re-consent join, refresh meet)', f
     const first = await consent('p2', [{ streamId: 'pm2', level: 'read' }]);
     assert.equal(first.acceptRes.status, 200, describeRes(first.acceptRes));
     const grantBefore = await dataGrantOf(first.tokenRes.body.access_token);
-    const sessionsBefore = await sessionCount();
+    const sessionsBefore = await sessionCount(grantBefore);
+    assert.ok(sessionsBefore > 0, 'premise: the first consent minted a session of its grant');
 
     const auditSingleton = require('audit').default;
     const originalEventForUser = auditSingleton.eventForUser;
@@ -333,7 +347,7 @@ describe('[PMRG] OAuth permission merge rule (re-consent join, refresh meet)', f
 
     const grantAfter = await getAccess(baseOf(grantBefore.id));
     assert.deepEqual(grantAfter.permissions, grantBefore.permissions, 'grant unchanged');
-    assert.equal(await sessionCount(), sessionsBefore, 'no session minted');
+    assert.equal(await sessionCount(grantBefore), sessionsBefore, 'no session minted');
     assert.ok(refusals.some((r) => r.clientId === clientId && r.reason === 'permission-level-conflict'),
       'audited as a refused consent: ' + JSON.stringify(refusals));
   });
@@ -574,5 +588,58 @@ describe('[PMRG] OAuth permission merge rule (re-consent join, refresh meet)', f
     assert.equal((await readEvents(token, 'pm17b')).status, 403);
     const kept = await readEvents(token, 'pm17a');
     assert.equal(kept.status, 200, describeRes(kept));
+  });
+
+  it('[PMRG18] two offers on one scope stream: a consent to one ends the other\'s grant and sessions, and the core warns once per client and scope', async function () {
+    const { getLogger } = require('@pryv/boiler');
+    const loggerProto = Object.getPrototypeOf(getLogger('routes:oauth2'));
+    const originalWarn = loggerProto.warn;
+    const warned = [];
+    loggerProto.warn = function (message, ...rest) {
+      if (String(message).includes(SHARED_SCOPE)) warned.push(String(message));
+      return originalWarn.call(this, message, ...rest);
+    };
+    /** Wait for the grant to be ended (the replacement runs once the app's back-channel reaches the newer grant). */
+    async function untilGone (grant) {
+      const deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        const res = await coreRequest.get('/' + username + '/accesses').set('Authorization', personalToken);
+        assert.equal(res.status, 200, describeRes(res));
+        if (!res.body.accesses.some((a) => baseOf(a.id) === baseOf(grant.id))) return;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      assert.fail('the grant ' + grant.id + ' was not ended');
+    }
+    try {
+      const a = await consent('p18a', [{ streamId: 'pm18a', level: 'read' }]);
+      assert.equal(a.acceptRes.status, 200, describeRes(a.acceptRes));
+      const grantA = await dataGrantOf(a.tokenRes.body.access_token);
+      assert.equal(warned.length, 0, 'no warning for the first offer: ' + JSON.stringify(warned));
+
+      const b = await consent('p18b', [{ streamId: 'pm18b', level: 'read' }]);
+      assert.equal(b.acceptRes.status, 200, describeRes(b.acceptRes));
+      const grantB = await dataGrantOf(b.tokenRes.body.access_token);
+      assert.notEqual(baseOf(grantB.id), baseOf(grantA.id), 'premise: one grant per offer');
+      assert.equal(warned.length, 1, JSON.stringify(warned));
+      assert.match(warned[0], new RegExp('client "' + clientId + '"'));
+      assert.match(warned[0], /"cmc:p18b"/);
+
+      await untilGone(grantA);
+      assert.equal(await sessionCount(grantA), 0, 'the replaced grant\'s sessions are gone');
+      const ended = await coreRequest.get('/' + username + '/access-info').set('Authorization', a.tokenRes.body.access_token);
+      assert.notEqual(ended.status, 200, describeRes(ended));
+      const refreshed = await refresh(a.tokenRes.body.refresh_token);
+      assert.equal(refreshed.status, 400, describeRes(refreshed));
+      assert.equal(refreshed.body.error, 'invalid_grant');
+
+      // Authorizing the first offer again ends the second one's grant: the
+      // same warning is not repeated.
+      const again = await consent('p18a', [{ streamId: 'pm18a', level: 'read' }]);
+      assert.equal(again.acceptRes.status, 200, describeRes(again.acceptRes));
+      await untilGone(grantB);
+      assert.equal(warned.length, 1, 'warned once per client and scope: ' + JSON.stringify(warned));
+    } finally {
+      loggerProto.warn = originalWarn;
+    }
   });
 });
