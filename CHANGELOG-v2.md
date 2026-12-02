@@ -68,6 +68,24 @@
   verified as coming from a platform core. `suspend`, another reviewer and the admin key stay open; every
   refusal is in the platform trail.
 
+### OAuth review: a delegate of a team member no longer reviews the group's applications
+
+- The separation of duties of `/system/admin/oauth` now also covers the **active delegates of the
+  members of the owner's account**: an administrator session whose account is an active delegate of an
+  account holding an active membership of the owner (or of the publisher) is refused `approve`,
+  `unvalidate`, `resume`, `submission/approve`, `submission/reject` and every publisher decision with
+  `403 review-conflict-of-interest`, `data.reason` `delegate-of-member`. `suspend` stays open; the admin
+  key is not concerned; a failed lookup answers `503 review-conflict-unavailable`.
+- New `data.reason` `member-delegation-unverified`: a member's active delegate recorded without its
+  account id that the owner's core cannot tell apart from the administrator, or a member with more
+  delegation records than one read returns.
+- Limit: the delegates of a member are read on the owner's home core, so only for members whose account
+  is on that core. A member on another core is not read: its delegates are not seen by this rule.
+- Nothing changes for delegate tokens: what a delegated session may read or do is as before.
+- Docs: detaching a delegate does not revoke the relationship credentials (CMC endpoints, a membership's
+  endpoint included) it already read from the account's `:_cmc:inbox`; the account rotates them by ending
+  the relationship and creating it again (CMC README, `docs/oauth2.md`).
+
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
 - **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's

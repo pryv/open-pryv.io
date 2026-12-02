@@ -11,8 +11,9 @@ const require = createRequire(import.meta.url);
 /**
  * [ASEP] separation of duties in the OAuth review over HTTP: an administrator
  * whose account owns the application or is the publisher, is an active
- * delegate of that account or holds an active membership of it (a team
- * member), is refused the review acts and the publisher decisions (403
+ * delegate of that account, holds an active membership of it (a team
+ * member) or is an active delegate of such a member (a member of the owner's
+ * core), is refused the review acts and the publisher decisions (403
  * `review-conflict-of-interest`, nothing written, recorded in the platform
  * trail); `suspend` stays open to it, `resume` does not; a detached former
  * delegate, a former member, an unrelated reviewer and the admin key act as
@@ -548,6 +549,95 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     assert.deepEqual(await storage.getClient(db, clientId), before, 'nothing written');
     assert.equal(await cv.readPublisher(db, owner.userId), null);
     const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.approve', since)).find((e) => e.content.id === 'review-conflict-unavailable');
+    assert.deepEqual(rec?.content.record.target, { clientId, conflict: 'unavailable' });
+  });
+
+  it('[ASEP10] an active delegate of a team member of the owner: covered acts refused, suspend open, refusals in the trail; detached, or the membership ended, it reviews like anyone; the admin key and an unrelated reviewer act', async () => {
+    assert.ok(audit != null, 'this test reads the platform trail: audit must be active');
+    const owner = await newUser('aown');
+    publishers.push(owner.userId);
+    const member = await newUser('amem');
+    const { membership } = await join(owner, member, 'app-' + cuid().slice(-6));
+    const reviewer = await newUser('arev');
+    const second = await newUser('arev');
+    await attach(member, reviewer);
+    await attach(member, second);
+    const clientId = await newClient(owner.userId);
+    await withPending(clientId, owner.userId);
+    const token = await reviewerSession(reviewer.userId);
+    const secondToken = await reviewerSession(second.userId);
+    const since = timestamp.now();
+    await assertCoveredRefused(token, clientId, owner.userId, 'delegate-of-member');
+    await assertRefusalsInTrail(since, clientId, owner.userId, reviewer.userId, 'delegate-of-member');
+    const s = await adm('post', '/clients/' + clientId + '/suspend', asSession(token), { reason: 'abuse report' });
+    assert.equal(s.status, 200, JSON.stringify(s.body));
+    assertConflict(await adm('post', '/clients/' + clientId + '/resume', asSession(token)), 'delegate-of-member', 'resume after suspend');
+    // An unrelated reviewer and the admin key act throughout.
+    const stranger = await reviewerSession((await newUser('arev')).userId);
+    const k = await adm('post', '/clients/' + clientId + '/resume', asKey());
+    assert.equal(k.status, 200, JSON.stringify(k.body));
+    const st = await adm('post', '/clients/' + clientId + '/unvalidate', asSession(stranger), { reason: 'x' });
+    assert.equal(st.status, 200, JSON.stringify(st.body));
+    // Detached from the member: the former delegate reviews like anyone; the other delegate is still refused.
+    await detach(member, reviewer);
+    const r = await adm('post', '/clients/' + clientId + '/unvalidate', asSession(token), { reason: 'x' });
+    assert.equal(r.status, 200, 'detached: ' + JSON.stringify(r.body));
+    assertConflict(await adm('post', '/clients/' + clientId + '/unvalidate', asSession(secondToken), { reason: 'x' }), 'delegate-of-member', 'still a delegate');
+    assertConflict(await adm('put', '/publishers/' + owner.userId, asSession(secondToken), { status: 'validated', displayName: 'Asep Co', reason: 'KYC' }), 'delegate-of-member', 'publisher decision');
+    // The membership ended: its member's delegates no longer count.
+    const del = await coreRequest.delete(owner.base + '/accesses/' + membership.id).set('Authorization', owner.token);
+    assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+    const after = await adm('post', '/clients/' + clientId + '/unvalidate', asSession(secondToken), { reason: 'x' });
+    assert.equal(after.status, 200, 'membership ended: ' + JSON.stringify(after.body));
+  });
+
+  it('[ASEP11] a member of another core: its delegates are not read (a documented limit); a member\'s delegates that cannot be read answer 503, nothing written, recorded', async () => {
+    assert.ok(audit != null, 'this test reads the platform trail: audit must be active');
+    const { coreLookups } = require('api-server/src/methods/helpers/reviewConflict.ts');
+    const owner = await newUser('aown');
+    publishers.push(owner.userId);
+    const clientId = await newClient(owner.userId);
+    const reviewer = await newUser('arev');
+    const token = await reviewerSession(reviewer.userId);
+    const remoteMember = 'asep-rmem-' + cuid().slice(-8);
+    await storedMembership(owner.userId, { username: remoteMember, record: { memberUserId: remoteMember } });
+    const original = coreLookups.delegatesOf;
+    // Whatever the remote member's records would say (here: the reviewer is its active delegate), they are not read here.
+    const remoteRead = [];
+    coreLookups.delegatesOf = async (id) => {
+      if (id !== remoteMember) return await original(id);
+      remoteRead.push(id);
+      return [{ status: 'active', delegate: { username: reviewer.username, userId: reviewer.userId } }];
+    };
+    try {
+      const ok = await adm('post', '/clients/' + clientId + '/unvalidate', asSession(token), { reason: 'x' });
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      assert.deepEqual(remoteRead, [], 'a member of another core is not read');
+    } finally {
+      coreLookups.delegatesOf = original;
+    }
+
+    // A member of this core whose delegates cannot be read: 503.
+    const member = await newUser('amem');
+    await storedMembership(owner.userId, { username: member.username, record: { memberUserId: member.userId } });
+    const before = await storage.getClient(db, clientId);
+    coreLookups.delegatesOf = async (id) => {
+      if (id === member.userId) throw new Error('storage down');
+      return await original(id);
+    };
+    const since = timestamp.now();
+    try {
+      const res = await adm('post', '/clients/' + clientId + '/approve', asSession(token), { digest: cv.validationDigest(before) });
+      assert.deepEqual([res.status, res.body.error?.id, res.body.error?.data], [503, 'review-conflict-unavailable', { clientId, check: 'review-conflict' }], JSON.stringify(res.body));
+      const pub = await adm('put', '/publishers/' + owner.userId, asSession(token), { status: 'validated', displayName: 'Asep Co', reason: 'KYC' });
+      assert.deepEqual([pub.status, pub.body.error?.id], [503, 'review-conflict-unavailable'], JSON.stringify(pub.body));
+    } finally {
+      coreLookups.delegatesOf = original;
+    }
+    assert.deepEqual(await storage.getClient(db, clientId), before, 'nothing written');
+    assert.equal(await cv.readPublisher(db, owner.userId), null);
+    const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.approve', since))
+      .find((e) => e.content.id === 'review-conflict-unavailable' && e.content.record?.target?.clientId === clientId);
     assert.deepEqual(rec?.content.record.target, { clientId, conflict: 'unavailable' });
   });
 });
