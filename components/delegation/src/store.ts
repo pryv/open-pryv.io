@@ -332,7 +332,7 @@ async function bestEffort (step: () => Promise<unknown>): Promise<boolean> {
 /**
  * Delete the expired invites among `rows` (records of `kind` as stored, read
  * by the caller, oldest first), at most `EXPIRED_SWEEP_MAX`, best effort.
- * Returns how many were deleted.
+ * Returns the ids of the records deleted.
  *
  * - mirrors (the delegate's side): with the notify access an interrupted
  *   accept may have left;
@@ -343,12 +343,13 @@ async function bestEffort (step: () => Promise<unknown>): Promise<boolean> {
  *   expired and withdraws it itself. Nothing is sent to the delegate's core:
  *   its mirror expires by the same rule.
  */
-async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: string, rows: EventLike[], now: number): Promise<number> {
+async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: string, rows: EventLike[], now: number): Promise<Set<string>> {
+  const deleted = new Set<string>();
   const pending = rows.filter((r) => r?.content?.status === C.STATUS.INVITE);
-  if (pending.length === 0) return 0;
+  if (pending.length === 0) return deleted;
   if (kind === 'mirror') {
     const expired = pending.filter((r) => isExpiredInvite(r, now)).slice(0, C.EXPIRED_SWEEP_MAX);
-    if (expired.length === 0) return 0;
+    if (expired.length === 0) return deleted;
     const relIds = new Set(expired.map((r) => String(r.content.relId)));
     await bestEffort(async () => {
       for (const a of (await mall.accesses.get(userId, {})) || []) {
@@ -356,12 +357,11 @@ async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: st
         if (d?.kind === C.CLIENTDATA_KIND.NOTIFY && relIds.has(String(d.relId))) await deleteAccessById(mall, userId, a.id);
       }
     });
-    let deleted = 0;
-    for (const r of expired) if (await bestEffort(() => deleteMirror(mall, userId, r))) deleted++;
+    for (const r of expired) if (await bestEffort(() => deleteMirror(mall, userId, r))) deleted.add(String(r.id));
     return deleted;
   }
   const candidates = pending.filter((r) => (r.content as AnchorContent).purpose !== C.PURPOSE_ACCOUNT_TRANSFER);
-  if (candidates.length === 0) return 0;
+  if (candidates.length === 0) return deleted;
   // The capabilities, by relationship: needed for an anchor without its own
   // expiry, and to delete the capability of an expired one.
   let capabilities: Map<string, AccessRow> | null = null;
@@ -377,7 +377,7 @@ async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: st
         if (d?.kind === C.CLIENTDATA_KIND.INVITE_CAPABILITY && d.relId != null) capabilities.set(String(d.relId), a);
       }
     });
-    if (!ok) return 0;
+    if (!ok) return deleted;
   }
   const caps = capabilities as Map<string, AccessRow> | null;
   const expired = candidates.filter((r) => {
@@ -387,11 +387,10 @@ async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: st
     if (capability != null && typeof capability.expires === 'number') return capability.expires <= now;
     return inviteExpiresAt(r) <= now;
   }).slice(0, C.EXPIRED_SWEEP_MAX);
-  let deleted = 0;
   for (const r of expired) {
     const capability = caps?.get(String(r.content.relId));
     if (capability != null && !(await bestEffort(() => deleteAccessById(mall, userId, capability.id)))) continue;
-    if (await bestEffort(() => deleteAnchor(mall, userId, r))) deleted++;
+    if (await bestEffort(() => deleteAnchor(mall, userId, r))) deleted.add(String(r.id));
   }
   return deleted;
 }

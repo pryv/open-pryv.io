@@ -77,6 +77,8 @@ type RequestAttachDeps = {
   self: Identity;                    // acting (B) core identity for the acting user
   resolveTarget: (username: string) => Promise<TargetResolution>;
   deliverInvite: (target: TargetResolution, payload: InvitePayload) => Promise<PeerResult>;
+  /** Pending requests the account may have sent (default `DEFAULT_MAX_PENDING_INVITES_SENT`). */
+  maxPendingInvitesSent?: number;
 } & DefaultTtl;
 
 type AcceptRefuseDeps = {
@@ -164,8 +166,23 @@ async function requestAttach (deps: RequestAttachDeps, params: {
 
   // This account's pending requests, oldest first: the expired ones are
   // deleted (one of them may be the duplicate checked below).
+  const at = now();
   const sent = await store.listAnchorsStored(mall, params.bUserId, { status: C.STATUS.INVITE, sortAscending: true });
-  await store.sweepExpiredInvites('anchor', mall, params.bUserId, sent, now());
+  const swept = await store.sweepExpiredInvites('anchor', mall, params.bUserId, sent, at);
+
+  // At most `maxPendingInvitesSent` live requests (a soft bound under
+  // concurrency, as for the invites received), checked before anything is
+  // written or delivered. Requests sent for an account transfer are outside
+  // it, and do not count.
+  if (params.purpose !== C.PURPOSE_ACCOUNT_TRANSFER) {
+    const cap = deps.maxPendingInvitesSent ?? C.DEFAULT_MAX_PENDING_INVITES_SENT;
+    const live = sent.filter((a) => !swept.has(String(a.id)) && !store.isExpiredInvite(a, at) &&
+      (a.content as AnchorContent).purpose !== C.PURPOSE_ACCOUNT_TRANSFER).length;
+    if (live >= cap || sent.length >= C.READ_PAGE) {
+      throw delegationError(DelegationErrorIds.TOO_MANY_PENDING_INVITES,
+        'This account has too many pending delegation requests: cancel some first', 429, { side: 'sent', limit: cap });
+    }
+  }
 
   // Duplicate rejection — an existing invite OR active relationship to the same
   // delegate blocks a second request. So does a stale one (its delegate

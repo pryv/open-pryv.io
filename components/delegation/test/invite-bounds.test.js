@@ -365,3 +365,55 @@ describe('[DCAP] pending delegation invites are bounded', function () {
     }), (e) => e.id === 'delegation-too-many-pending-invites' && e.httpStatus === 429);
   });
 });
+
+describe('[DCAP] pending delegation requests an account sends are bounded', function () {
+  const CAP = 3;
+  const delegates = { [NAME_B]: USER_B };
+  for (let i = 0; i < 10; i++) delegates['delegate-' + i] = 'user-d' + i;
+
+  beforeEach(function () { seq = 0; });
+
+  async function ask (mall, now, i, opts = {}) {
+    let delivered = 0;
+    const deps = requestDeps(mall, now, { map: delegates, extra: { maxPendingInvitesSent: CAP }, ...opts });
+    const deliver = deps.deliverInvite;
+    deps.deliverInvite = async (target, payload) => { delivered++; return await deliver(target, payload); };
+    const res = await attach.requestAttach(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: 'delegate-' + i, ...(opts.purpose ? { purpose: opts.purpose } : {}) });
+    return { res, delivered };
+  }
+
+  it('[DCAP10] past the cap, the request is refused before anything is written or delivered', async function () {
+    const mall = makeMall();
+    const now = clock();
+    for (let i = 0; i < CAP; i++) await ask(mall, now, i);
+    let delivered = 0;
+    const deps = requestDeps(mall, now, { map: delegates, extra: { maxPendingInvitesSent: CAP }, deliverInvite: async () => { delivered++; return { ok: true, status: 200, body: {} }; } });
+    await assert.rejects(attach.requestAttach(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: 'delegate-' + CAP }), (e) => {
+      assert.deepEqual([e.id, e.httpStatus, e.data], ['delegation-too-many-pending-invites', 429, { side: 'sent', limit: CAP }]);
+      return true;
+    });
+    assert.equal(delivered, 0);
+    assert.equal(anchorsOf(mall, USER_B).length, CAP);
+    assert.equal(markers(mall, USER_B, C.CLIENTDATA_KIND.INVITE_CAPABILITY).length, CAP);
+  });
+
+  it('[DCAP11] cancelling a request frees a slot', async function () {
+    const mall = makeMall();
+    const now = clock();
+    for (let i = 0; i < CAP; i++) await ask(mall, now, i);
+    await attach.cancelInvite({ mall, now, self: { username: NAME_B, host: HOST, hostSlug: HOST_SLUG }, resolveTarget: resolveTarget(delegates), deliverInvite: async () => ({ ok: true, status: 200, body: {} }) },
+      { bUserId: USER_B, bUsername: NAME_B, delegateUsername: 'delegate-0' });
+    const { res } = await ask(mall, now, CAP);
+    assert.equal(res.status, C.STATUS.INVITE);
+  });
+
+  it('[DCAP12] a request sent for an account transfer passes at the cap and is not counted', async function () {
+    const mall = makeMall();
+    const now = clock();
+    await ask(mall, now, 0, { purpose: C.PURPOSE_ACCOUNT_TRANSFER });
+    for (let i = 1; i <= CAP; i++) await ask(mall, now, i);
+    await assert.rejects(ask(mall, now, CAP + 1), (e) => e.id === 'delegation-too-many-pending-invites');
+    const { res } = await ask(mall, now, CAP + 2, { purpose: C.PURPOSE_ACCOUNT_TRANSFER });
+    assert.equal(res.status, C.STATUS.INVITE);
+  });
+});

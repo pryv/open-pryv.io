@@ -186,6 +186,9 @@ const PURPOSE_ACCOUNT_TRANSFER = 'account-transfer';
 // Pending invites an account may hold as a delegate, when the host gives no
 // limit (the host reads `delegation.maxPendingInvitesReceived`).
 const DEFAULT_MAX_PENDING_INVITES_RECEIVED = 50;
+// Pending requests an account may have sent, when the host gives no limit
+// (the host reads `delegation.maxPendingInvitesSent`).
+const DEFAULT_MAX_PENDING_INVITES_SENT = 20;
 
 export {
   // namespaces (reserved roots)
@@ -231,4 +234,5 @@ export {
   EXPIRED_SWEEP_MAX,
   PURPOSE_ACCOUNT_TRANSFER,
   DEFAULT_MAX_PENDING_INVITES_RECEIVED,
+  DEFAULT_MAX_PENDING_INVITES_SENT,
 };

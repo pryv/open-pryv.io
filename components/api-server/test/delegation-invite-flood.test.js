@@ -182,6 +182,21 @@ describe('[ICAP] delegation records of one account, read by status and bounded (
       });
     });
 
+    it('[DCAP13] past the requester\'s own limit, the request answers 429 (sent) and nothing reaches the delegate', async function () {
+      const requester = await makeActor('requester');
+      const delegates = [];
+      for (let i = 0; i < 3; i++) delegates.push(await makeActor('delegate'));
+      await withInjectedConfig({ delegation: { maxPendingInvitesSent: 2 } }, async () => {
+        for (let i = 0; i < 2; i++) await invite(requester, delegates[i]);
+        const res = await coreRequest.post(requester.delegationsPath + '/attach-request')
+          .set('Authorization', requester.token).send({ delegateUsername: delegates[2].username });
+        assert.strictEqual(res.status, 429, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error?.id, 'delegation-too-many-pending-invites');
+        assert.deepStrictEqual(res.body.error?.data, { side: 'sent', limit: 2 });
+        assert.deepStrictEqual((await listControlled(delegates[2])).controlled, [], 'no invite delivered');
+      });
+    });
+
     it('[DCAP9] the core-to-core invite route answers 429 with the error id', async function () {
       const victim = await makeActor('victim');
       const adminKey = (await require('@pryv/boiler').getConfig()).get('auth:adminAccessKey');

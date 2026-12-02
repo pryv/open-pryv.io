@@ -47,7 +47,7 @@ const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const { selfIdentityHost } = require('./helpers/selfIdentityHost.ts');
 const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed } = require('./helpers/delegationAccounts.ts');
-const { buildSystemInviteDeps } = require('./helpers/delegationInvites.ts');
+const { buildSystemInviteDeps, delegationLimits } = require('./helpers/delegationInvites.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
 const { setTransferDelegation, TRANSFER_INVITE_PURPOSE } = require('./helpers/transferDelegation.ts');
 // An account-transfer invite is accepted only while its transfer is claimed.
@@ -630,6 +630,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
           inviteTtlSeconds: DEFAULT_INVITE_TTL_SECONDS,
           resolveTarget,
           deliverInvite: makeDeliverInvite(),
+          maxPendingInvitesSent: delegationLimits(config).maxPendingInvitesSent,
         };
         const delegationResult = await delegation.requestAttach(deps, {
           bUserId: context.user.id,
@@ -706,7 +707,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
     async invite (owner: { id: string; username: string }, delegateUsername: string, ttlSeconds: number) {
       try {
         const self = await selfIdentity(owner.username);
-        const deps = { mall, now: nowSeconds, idGen: newRelId, self, inviteTtlSeconds: ttlSeconds, resolveTarget, deliverInvite: makeDeliverInvite() };
+        // The cap is given for completeness: a transfer request is outside it.
+        const deps = { mall, now: nowSeconds, idGen: newRelId, self, inviteTtlSeconds: ttlSeconds, resolveTarget, deliverInvite: makeDeliverInvite(), maxPendingInvitesSent: delegationLimits(config).maxPendingInvitesSent };
         const res = await delegation.requestAttach(deps, { bUserId: owner.id, bUsername: owner.username, delegateUsername, purpose: TRANSFER_INVITE_PURPOSE });
         const anchor = await delegation.store.findAnchorByDelegate(mall, owner.id, delegateUsername);
         return { relId: res.relId, hostSlug: anchor?.content?.delegate?.hostSlug };
