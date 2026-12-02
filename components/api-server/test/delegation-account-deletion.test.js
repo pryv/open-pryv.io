@@ -91,6 +91,16 @@ describe('[DADL] account deletion ends its delegation relationships (in-process 
     return (res.body.accesses || []).filter((a) => a.clientData?.delegation != null);
   }
 
+  // The control token as stored: the accesses methods never return it.
+  async function storedControlToken (actor) {
+    const usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+    const userId = await usersRepository.getUserIdForUsername(actor.username);
+    const accessesStorage = (await require('storage').getStorageLayer()).accesses;
+    const accesses = await new Promise((resolve, reject) => accessesStorage.find({ id: userId, username: actor.username }, {}, null,
+      (err, list) => (err != null ? reject(err) : resolve(list))));
+    return accesses.find((a) => a.clientData?.delegation?.kind === 'control')?.token;
+  }
+
   async function listDelegates (actor) {
     const res = await coreRequest.get(actor.delegationsPath + '/delegates').set('Authorization', actor.token);
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
@@ -112,9 +122,8 @@ describe('[DADL] account deletion ends its delegation relationships (in-process 
       patToken = await issueToken(bob, alice);
       const used = await coreRequest.get(bob.eventsPath).set('Authorization', patToken);
       assert.strictEqual(used.status, 200, 'the token works before the deletion: ' + JSON.stringify(used.body));
-      const control = (await markerAccesses(bob)).find((a) => a.clientData.delegation.kind === 'control');
-      assert.ok(control?.token, 'the control access and its token are on the controlled account');
-      controlToken = control.token;
+      controlToken = await storedControlToken(bob);
+      assert.ok(controlToken, 'the control access and its token are on the controlled account');
 
       await deleteAccount(alice);
     });
@@ -181,7 +190,7 @@ describe('[DADL] account deletion ends its delegation relationships (in-process 
       const gina = await makeActor('gina');
       await attachActive(bob, gina);
       const pat = await issueToken(bob, gina);
-      const control = (await markerAccesses(bob)).find((a) => a.clientData.delegation.kind === 'control');
+      const control = { token: await storedControlToken(bob) };
 
       const byPat = await coreRequest.post(bob.delegationsPath + '/controlled-side/release')
         .set('Authorization', pat).send({});
@@ -206,7 +215,7 @@ describe('[DADL] account deletion ends its delegation relationships (in-process 
       const bob = await makeActor('bob');
       const dave = await makeActor('dave');
       await attachActive(bob, dave);
-      const control = (await markerAccesses(bob)).find((a) => a.clientData.delegation.kind === 'control');
+      const control = { token: await storedControlToken(bob) };
 
       // The account leaves the users index the way the deletion does, without
       // the steps that reach the controlled account (as when the delegate's

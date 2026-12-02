@@ -152,11 +152,14 @@ describe('[ADCR] accesses: credentials and a delegated personal access', functio
     assert.strictEqual(all[delegateShareId].token, delegateShareToken);
   });
 
-  it('[ADCR2] the owner still sees every token', async function () {
+  it('[ADCR2] the owner still sees every token but the delegate token (an internal delegation credential)', async function () {
     const res = await coreRequest.get(`/${username}/accesses`).set('Authorization', ownerToken);
     const all = byId(res.body.accesses);
     assert.strictEqual(all[ownerAppId].token, ownerAppToken);
-    assert.strictEqual(all[delegateId].token, delegateToken);
+    assert.strictEqual(all[delegateShareId].token, delegateShareToken);
+    assert.strictEqual(all[delegateId].token, undefined);
+    assert.strictEqual(all[delegateId].apiEndpoint, undefined);
+    assert.strictEqual(all[delegateId].clientData?.delegation?.kind, 'delegate-pat', 'still identified by its marker');
   });
 
   it('[ADCR3] accesses.getOne hides an owner token from the delegate', async function () {

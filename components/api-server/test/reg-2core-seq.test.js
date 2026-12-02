@@ -2043,20 +2043,19 @@ describe('[RG2C] Two-core integration tests', function () {
         const res = await call(CORE_A_PORT, asRev, 'POST', '/resume', {});
         assert.deepStrictEqual([res.status, res.body.error?.id], [403, 'review-conflict-of-interest'], JSON.stringify(res.body));
 
-        // The delegate drops its own (advisory) record of the relationship with the notify credential its
-        // account holds: the owner's record still decides, and the delegate token still works.
+        // The delegate's account cannot read the notify credential (an internal delegation credential), so it
+        // cannot drop its own record of the relationship: the record stays, the owner's record still decides.
         const accesses = await httpRequest(CORE_B_PORT, 'GET', '/' + rname + '/accesses', null, { Authorization: rev.token });
         assert.strictEqual(accesses.status, 200, JSON.stringify(accesses.body));
         const notify = (accesses.body.accesses || []).find((x) => x.clientData?.delegation?.kind === 'notify');
-        // (Today the delegate's account reads that credential; if it no longer can, the record cannot be dropped this way.)
-        if (notify?.token != null) {
-          const dropped = await httpRequest(CORE_B_PORT, 'POST', '/' + rname + '/delegations/controlled-side/detach-notify', {}, { Authorization: notify.token });
-          assert.strictEqual(dropped.status, 200, JSON.stringify(dropped.body));
-          const controlled = await httpRequest(CORE_B_PORT, 'GET', '/' + rname + '/delegations/controlled', null, { Authorization: rev.token });
-          assert.strictEqual((controlled.body.controlled || []).length, 0, JSON.stringify(controlled.body));
-        }
-        await refusedOnA('delegate record dropped');
-        elsewhere(await call(CORE_B_PORT, asRev, 'POST', '/unvalidate', { reason: 'x' }), 'delegate record dropped, on Core B');
+        assert.ok(notify != null, 'the notify access is listed: ' + JSON.stringify(accesses.body));
+        assert.deepStrictEqual([notify.token, notify.apiEndpoint], [undefined, undefined], 'listed without its credential');
+        const byAccount = await httpRequest(CORE_B_PORT, 'POST', '/' + rname + '/delegations/controlled-side/detach-notify', {}, { Authorization: rev.token });
+        assert.strictEqual(byAccount.status, 403, JSON.stringify(byAccount.body));
+        const controlled = await httpRequest(CORE_B_PORT, 'GET', '/' + rname + '/delegations/controlled', null, { Authorization: rev.token });
+        assert.deepStrictEqual((controlled.body.controlled || []).map((c) => [c.controlled.username, c.status]), [[dev.username, 'active']], JSON.stringify(controlled.body));
+        await refusedOnA('delegate record kept');
+        elsewhere(await call(CORE_B_PORT, asRev, 'POST', '/unvalidate', { reason: 'x' }), 'delegate record kept, on Core B');
         const reads = await httpRequest(CORE_A_PORT, 'GET', '/' + dev.username + '/events?limit=1', null, { Authorization: pat.body.token });
         assert.strictEqual(reads.status, 200, 'the delegate token still reads the owner\'s account: ' + JSON.stringify(reads.body));
 
@@ -2240,6 +2239,57 @@ describe('[RG2C] Two-core integration tests', function () {
       assert.notStrictEqual(lookup.status, 200, 'gone from the platform: ' + JSON.stringify(lookup.body));
       const token = await getToken();
       assert.ok([404, 410].includes(token.status), JSON.stringify(token.body));
+    });
+  });
+
+  describe('Delegation chains across cores', () => {
+    async function registerOn (port, prefix) {
+      const username = prefix + Date.now().toString(36);
+      const res = await httpRequest(port, 'POST', '/users', {
+        appId: 'test-2core',
+        username,
+        password: 'testpassw0rd',
+        email: username + '@test.example.com',
+        insurancenumber: String(Math.floor(Math.random() * 900) + 100),
+        language: 'en',
+        hosting: port === CORE_A_PORT ? CORE_A_HOSTING : CORE_B_HOSTING
+      });
+      assert.ok(res.status === 201 || res.status === 200, JSON.stringify(res.body));
+      return { username, token: new URL(res.body.apiEndpoint).username, port };
+    }
+    async function attach (controlled, delegate) {
+      const ask = await httpRequest(controlled.port, 'POST', '/' + controlled.username + '/delegations/attach-request', { delegateUsername: delegate.username }, { Authorization: controlled.token });
+      assert.strictEqual(ask.status, 201, JSON.stringify(ask.body));
+      const accepted = await httpRequest(delegate.port, 'POST', '/' + delegate.username + '/delegations/controlled/' + controlled.username + '/accept', {}, { Authorization: delegate.token });
+      assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+    }
+    async function anchorOf (controlled, delegate) {
+      const res = await httpRequest(controlled.port, 'GET', '/' + controlled.username + '/delegations/delegates', null, { Authorization: controlled.token });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return (res.body.delegates || []).find((d) => d.delegate.username === delegate.username);
+    }
+
+    it('[DCN6] a delegate token of an account on Core B is refused a token of the account it controls on Core A; Core A issues nothing', async () => {
+      const owner = await registerOn(CORE_A_PORT, 'dcno');
+      const mid = await registerOn(CORE_B_PORT, 'dcnd');
+      const sub = await registerOn(CORE_A_PORT, 'dcnr');
+      try {
+        await attach(owner, mid);
+        await attach(mid, sub);
+        const subOnMid = await httpRequest(CORE_A_PORT, 'POST', '/' + sub.username + '/delegations/controlled/' + mid.username + '/token', {}, { Authorization: sub.token });
+        assert.strictEqual(subOnMid.status, 200, JSON.stringify(subOnMid.body));
+        const before = await anchorOf(owner, mid);
+        const res = await httpRequest(CORE_B_PORT, 'POST', '/' + mid.username + '/delegations/controlled/' + owner.username + '/token', {}, { Authorization: subOnMid.body.token });
+        assert.deepStrictEqual([res.status, res.body.error?.id], [403, 'delegation-chain-not-allowed'], JSON.stringify(res.body));
+        assert.strictEqual(res.body.token, undefined);
+        assert.strictEqual((await anchorOf(owner, mid)).lastTokenIssuedAt, before.lastTokenIssuedAt, 'Core A issued no token');
+        // One level still works across cores: the intermediate account's own sign-in.
+        const own = await httpRequest(CORE_B_PORT, 'POST', '/' + mid.username + '/delegations/controlled/' + owner.username + '/token', {}, { Authorization: mid.token });
+        assert.strictEqual(own.status, 200, JSON.stringify(own.body));
+      } finally {
+        await httpRequest(CORE_B_PORT, 'DELETE', '/' + mid.username + '/delegations/delegates/' + sub.username, null, { Authorization: mid.token }).catch(() => {});
+        await httpRequest(CORE_A_PORT, 'DELETE', '/' + owner.username + '/delegations/delegates/' + mid.username, null, { Authorization: owner.token }).catch(() => {});
+      }
     });
   });
 

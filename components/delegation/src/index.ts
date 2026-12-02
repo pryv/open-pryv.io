@@ -66,6 +66,7 @@ export const DelegationErrorIds = errorIds.DelegationErrorIds;
 
 // Hook factories at top-level for api-server integration.
 export const {
+  isPluginOwnedMarker,
   createAccessCreateForgePreventionHook,
   createAccessUpdateForgePreventionHook,
   createAccessCreateLineageHook,
@@ -102,4 +103,6 @@ export const {
   isDelegationEventType,
   CLIENTDATA_KIND,
   STATUS,
+  DELEGATE_APP_ID_PREFIX,
+  isReservedAppId,
 } = constants;

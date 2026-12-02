@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Delegation: chain gate and marker credentials
+
+- `methods/delegations.ts`: `CHAIN_REFUSED_METHODS` (one constant: `getToken`, `acceptAttach`, `createAccount`)
+  and `refuseDelegatedSession` (after `requirePersonalAccess`, test `isGenuineLoginAccess`, any marker kind
+  fails closed); new id `DelegationErrorIds.CHAIN_NOT_ALLOWED`. No peer protocol change: the gate runs on the
+  core of the account the token acts as. `clientGate` throws at registration for a method id in neither
+  `CHAIN_REFUSED_METHODS` nor `DELEGATED_SESSION_OPEN_METHODS`; a test pins the class of every registered
+  `delegations.*` method.
+- `commonFns.refuseReservedAppId` (in `auth.login`, `auth.ssoLogin`, `auth.register`): an app id starting with
+  `delegation:` (`DELEGATE_APP_ID_PREFIX`, `isReservedAppId` in `components/delegation/src/constants.ts`, used by
+  `patMint.delegateAppId`) is refused with `invalid-operation`, whatever `delegation:active` says.
+- `methods/accesses.ts`: the delegation forge hooks of `accesses.create` / `accesses.update` are registered whatever
+  `delegation:active` says (the other delegation hooks stay passthroughs when it is off).
+- `methods/accesses.ts` `mayShowCredentials`: a plugin-owned marker access (`isPluginOwnedMarker`, now exported by
+  the delegation component) shows its credentials to itself only. Tests that need a marker token read it from the
+  storage layer.
+
 ### Tests: delegation and administrator erasure across two cores, upgrade check
 
 - Tests: two-core suite `[2CD1]`-`[2CD3]` (a delegate token taken on the delegate's core for an account of the

@@ -452,4 +452,168 @@ describe('[DPAT] delegate PAT (in-process integration)', function () {
       await assertWorking(second);
     });
   });
+
+  describe('[DCN] a delegate token does not act as a delegate (no delegation chains)', function () {
+    // owner (O) has delegate mid (D); mid has delegate sub (R). sub's token on
+    // mid is a delegate token: it may act on mid, never reach owner through it.
+    let owner, mid, sub, subOnMid;
+
+    before(async function () {
+      owner = await makeActor('dcno-' + cuid().slice(-8));
+      mid = await makeActor('dcnd-' + cuid().slice(-8));
+      sub = await makeActor('dcnr-' + cuid().slice(-8));
+      await attach(owner, mid);
+      await attach(mid, sub);
+      const tok = await tokenFor(sub, mid);
+      assert.strictEqual(tok.status, 200, JSON.stringify(tok.body));
+      subOnMid = tok.body.token;
+    });
+
+    async function attach (controlled, delegate) {
+      const asked = await coreRequest.post(controlled.delegationsPath + '/attach-request')
+        .set('Authorization', controlled.token).send({ delegateUsername: delegate.username });
+      assert.strictEqual(asked.status, 201, JSON.stringify(asked.body));
+      const accepted = await coreRequest.post(delegate.delegationsPath + '/controlled/' + controlled.username + '/accept')
+        .set('Authorization', delegate.token).send({});
+      assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+    }
+
+    function tokenFor (delegate, controlled, token = delegate.token) {
+      return coreRequest.post(delegate.delegationsPath + '/controlled/' + controlled.username + '/token')
+        .set('Authorization', token).send({});
+    }
+
+    function assertChainRefused (res) {
+      assert.strictEqual(res.status, 403, JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.id, 'delegation-chain-not-allowed', JSON.stringify(res.body));
+    }
+
+    async function midAnchorOnOwner () {
+      const res = await coreRequest.get(owner.delegationsPath + '/delegates').set('Authorization', owner.token);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return (res.body.delegates || []).find((d) => d.delegate.username === mid.username);
+    }
+
+    async function delegateTokensOn (actor) {
+      const res = await coreRequest.get(actor.accessesPath).set('Authorization', actor.token);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return (res.body.accesses || []).filter((a) => a.clientData?.delegation?.kind === 'delegate-pat')
+        .map((a) => [a.id, a.modified]);
+    }
+
+    it('[DCN1] a delegate token of the intermediate account is refused a token of the account it controls', async function () {
+      const anchorBefore = await midAnchorOnOwner();
+      const tokensBefore = await delegateTokensOn(owner);
+      const res = await tokenFor(mid, owner, subOnMid);
+      assertChainRefused(res);
+      assert.strictEqual(res.body.token, undefined);
+      assert.deepStrictEqual(await delegateTokensOn(owner), tokensBefore, 'no delegate token minted on the first account');
+      assert.strictEqual((await midAnchorOnOwner()).lastTokenIssuedAt, anchorBefore.lastTokenIssuedAt, 'no issuance recorded on the first account');
+    });
+
+    it('[DCN2] one level still works: the intermediate account\'s own sign-in gets its token, and its delegate its own', async function () {
+      const own = await tokenFor(mid, owner);
+      assert.strictEqual(own.status, 200, JSON.stringify(own.body));
+      const info = await coreRequest.get('/' + owner.username + '/access-info').set('Authorization', own.body.token);
+      assert.strictEqual(info.status, 200, JSON.stringify(info.body));
+      assert.strictEqual(info.body.delegation?.delegate?.username, mid.username);
+      const subs = await tokenFor(sub, mid);
+      assert.strictEqual(subs.status, 200, JSON.stringify(subs.body));
+      assert.strictEqual(subs.body.token, subOnMid, 'the live delegate token of the second level');
+    });
+
+    it('[DCN3] a delegate token is refused accepting an invite addressed to its account; the invite stays pending', async function () {
+      const inviter = await makeActor('dcni-' + cuid().slice(-8));
+      const asked = await coreRequest.post(inviter.delegationsPath + '/attach-request')
+        .set('Authorization', inviter.token).send({ delegateUsername: mid.username });
+      assert.strictEqual(asked.status, 201, JSON.stringify(asked.body));
+      const acceptPath = mid.delegationsPath + '/controlled/' + inviter.username + '/accept';
+      assertChainRefused(await coreRequest.post(acceptPath).set('Authorization', subOnMid).send({}));
+      const listed = await coreRequest.get(inviter.delegationsPath + '/delegates').set('Authorization', inviter.token);
+      assert.deepStrictEqual((listed.body.delegates || []).map((d) => [d.delegate.username, d.status]), [[mid.username, 'invite']]);
+      const accepted = await coreRequest.post(acceptPath).set('Authorization', mid.token).send({});
+      assert.strictEqual(accepted.status, 200, 'the account\'s own sign-in accepts it: ' + JSON.stringify(accepted.body));
+      assert.strictEqual(accepted.body.delegation?.status, 'active');
+    });
+
+    it('[DCN4] a delegate token is refused creating an account controlled by its account', async function () {
+      const username = 'dcnk-' + cuid().slice(-8);
+      assertChainRefused(await coreRequest.post(mid.delegationsPath + '/controlled')
+        .set('Authorization', subOnMid).send({ username }));
+      const usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+      assert.ok(await usersRepository.getUserIdForUsername(username) == null, 'no account created');
+      const controlled = await coreRequest.get(mid.delegationsPath + '/controlled').set('Authorization', mid.token);
+      assert.ok(!(controlled.body.controlled || []).some((c) => c.controlled.username === username), 'no relationship recorded');
+    });
+
+    it('[DCN5] the other acts answer a delegate token as before; an app token keeps its forbidden; a batch call is refused the same way', async function () {
+      // Listing.
+      const listedControlled = await coreRequest.get(mid.delegationsPath + '/controlled').set('Authorization', subOnMid);
+      assert.strictEqual(listedControlled.status, 200, JSON.stringify(listedControlled.body));
+      assert.ok(listedControlled.body.controlled.some((c) => c.controlled.username === owner.username));
+      const listedDelegates = await coreRequest.get(mid.delegationsPath + '/delegates').set('Authorization', subOnMid);
+      assert.strictEqual(listedDelegates.status, 200, JSON.stringify(listedDelegates.body));
+      assert.ok(listedDelegates.body.delegates.some((d) => d.delegate.username === sub.username));
+      // Refusing an invite addressed to the account.
+      const inviter = await makeActor('dcnf-' + cuid().slice(-8));
+      const asked = await coreRequest.post(inviter.delegationsPath + '/attach-request')
+        .set('Authorization', inviter.token).send({ delegateUsername: mid.username });
+      assert.strictEqual(asked.status, 201, JSON.stringify(asked.body));
+      const refused = await coreRequest.post(mid.delegationsPath + '/controlled/' + inviter.username + '/refuse')
+        .set('Authorization', subOnMid).send({});
+      assert.strictEqual(refused.status, 200, JSON.stringify(refused.body));
+      // Dismissing a row: the delegate token reaches the method (the row is
+      // active, so it is not dismissed: the answer of the method, not the gate's).
+      const dismissPath = mid.delegationsPath + '/controlled/' + owner.username;
+      const byDelegate = await coreRequest.delete(dismissPath).set('Authorization', subOnMid);
+      assert.deepStrictEqual([byDelegate.status, byDelegate.body.error?.id], [409, 'delegation-mirror-not-stale'], JSON.stringify(byDelegate.body));
+      // Inviting another delegate for the account: recorded on it by name, not a chain.
+      const other = await makeActor('dcnx-' + cuid().slice(-8));
+      const invited = await coreRequest.post(mid.delegationsPath + '/attach-request')
+        .set('Authorization', subOnMid).send({ delegateUsername: other.username });
+      assert.strictEqual(invited.status, 201, JSON.stringify(invited.body));
+      // An app token: forbidden, as before (not the chain id).
+      const app = await coreRequest.post(mid.accessesPath).set('Authorization', mid.token)
+        .send({ type: 'app', name: 'dcn-app-' + cuid().slice(-6), permissions: [{ streamId: '*', level: 'manage' }] });
+      assert.strictEqual(app.status, 201, JSON.stringify(app.body));
+      const byApp = await tokenFor(mid, owner, app.body.access.token);
+      assert.strictEqual(byApp.status, 403, JSON.stringify(byApp.body));
+      assert.strictEqual(byApp.body.error?.id, 'forbidden', JSON.stringify(byApp.body));
+      // Batch: the gated acts are refused, the others answered.
+      const batch = await coreRequest.post('/' + mid.username).set('Authorization', subOnMid).send([
+        { method: 'delegations.getToken', params: { username: owner.username } },
+        { method: 'delegations.acceptAttach', params: { username: owner.username } },
+        { method: 'delegations.createAccount', params: { username: 'dcnb-' + cuid().slice(-8) } },
+        { method: 'delegations.listControlled', params: {} },
+      ]);
+      assert.strictEqual(batch.status, 200, JSON.stringify(batch.body));
+      const ids = batch.body.results.map((r) => r.error?.id ?? null);
+      assert.deepStrictEqual(ids, ['delegation-chain-not-allowed', 'delegation-chain-not-allowed', 'delegation-chain-not-allowed', null], JSON.stringify(batch.body));
+      assert.ok(batch.body.results[3].controlled.some((c) => c.controlled.username === owner.username));
+    });
+
+    it('[DCN7] every registered delegations method is classified (a new one must be placed on purpose)', function () {
+      const expected = {
+        chainRefused: ['delegations.acceptAttach', 'delegations.createAccount', 'delegations.getToken'],
+        openToDelegatedSession: ['delegations.dismissControlled', 'delegations.listControlled', 'delegations.listDelegates',
+          'delegations.refuseAttach', 'delegations.requestAttach'],
+        genuineLoginOnly: ['delegations.cancelInvite', 'delegations.detachDelegate'],
+        delegationCredential: ['delegations.acceptComplete', 'delegations.acceptResponse', 'delegations.controlledStatus',
+          'delegations.issueToken', 'delegations.notifyDetach', 'delegations.refuseResponse', 'delegations.releaseControl'],
+        unclassified: []
+      };
+      const found = { chainRefused: [], openToDelegatedSession: [], genuineLoginOnly: [], delegationCredential: [], unclassified: [] };
+      for (const [id, fns] of global.app.api.map) {
+        if (!id.startsWith('delegations.')) continue;
+        const names = fns.map((f) => f.name);
+        let cls = 'unclassified';
+        if (names.includes('delegationMarkerGate')) cls = 'delegationCredential';
+        else if (names.includes('requireGenuineLogin')) cls = 'genuineLoginOnly';
+        else if (names.includes('requirePersonalAccess')) cls = names.includes('refuseDelegatedSession') ? 'chainRefused' : 'openToDelegatedSession';
+        found[cls].push(id);
+      }
+      for (const k of Object.keys(found)) found[k].sort();
+      assert.deepStrictEqual(found, expected);
+    });
+  });
 });

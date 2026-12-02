@@ -97,6 +97,12 @@ const DelegationErrorIds = {
   // access that is not a consent grant given through the relationship being
   // removed. The whole call is refused before anything is written.
   INVALID_KEEP_LIST: 'delegation-invalid-keep-list',
+  // A delegated session (a personal token carrying a delegation marker, such
+  // as a delegate token) tried to act as a delegate of ANOTHER account: obtain
+  // a delegate token for it, accept its invite, or create an account it would
+  // control. Control does not pass along: those acts need a sign-in of the
+  // account itself.
+  CHAIN_NOT_ALLOWED: 'delegation-chain-not-allowed',
 } as const;
 
 type DelegationErrorId = (typeof DelegationErrorIds)[keyof typeof DelegationErrorIds];

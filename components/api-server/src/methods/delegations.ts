@@ -21,10 +21,13 @@ const require = createRequire(import.meta.url);
  * marker-access method calls for everything after it — see the delivery note in
  * components/delegation/src/attach.ts).
  *
- * Client-facing methods require a personal token (delegate PATs count as
- * personal here — the detach-only genuine-login distinction lands in a later
- * phase). Controlled-side methods (accept/refuse response) authorize purely on
- * the forge-protected `clientData.delegation` marker of the calling access.
+ * Client-facing methods require a personal token. A delegated session (a
+ * delegate PAT) counts as personal for them, except for detach and
+ * invite-cancel (genuine login only) and for the acts by which the account
+ * would act as a delegate of another account (CHAIN_REFUSED_METHODS below):
+ * control does not pass along. Controlled-side methods (accept/refuse
+ * response) authorize purely on the forge-protected `clientData.delegation`
+ * marker of the calling access.
  */
 
 const APIError = require('errors').APIError;
@@ -61,6 +64,36 @@ type MethodContext = BaseMethodContext & {
 };
 
 const DEFAULT_INVITE_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+
+/**
+ * The client-facing acts by which an account acts AS A DELEGATE of another
+ * account: obtain a delegate token for it, accept its invite, create an
+ * account it controls. A delegated session (a personal token carrying a
+ * delegation marker) is refused them (`delegation-chain-not-allowed`): a
+ * delegate of this account would otherwise reach, through it, accounts whose
+ * owners never chose that delegate and whose records do not name it. Inviting
+ * another delegate for this account (`requestAttach`) stays open: the new
+ * delegate is recorded on this account by name.
+ */
+const CHAIN_REFUSED_METHODS: ReadonlySet<string> = new Set([
+  'delegations.getToken',
+  'delegations.acceptAttach',
+  'delegations.createAccount',
+]);
+
+/**
+ * The client-facing methods a delegated session may call: they act on this
+ * account only. Every method gated by `clientGate` is in exactly one of the
+ * two sets, else the registration throws: a new method is classified on
+ * purpose, never ungated by default.
+ */
+const DELEGATED_SESSION_OPEN_METHODS: ReadonlySet<string> = new Set([
+  'delegations.requestAttach',
+  'delegations.refuseAttach',
+  'delegations.listDelegates',
+  'delegations.listControlled',
+  'delegations.dismissControlled',
+]);
 
 function nowSeconds (): number { return Math.floor(Date.now() / 1000); }
 function newRelId (): string { return createCuid(); }
@@ -552,11 +585,37 @@ export default async function produceDelegationsApiMethods (api: { register (...
     next();
   }
 
+  /**
+   * No delegation chains: a delegated session (a personal access carrying ANY
+   * `clientData.delegation` marker, an unknown kind included) may not act as
+   * a delegate of another account. Runs after requirePersonalAccess, so an
+   * app or shared token keeps its `forbidden`.
+   */
+  function refuseDelegatedSession (context: MethodContext, _params: unknown, _result: unknown, next: MethodNext) {
+    if (!delegation.isGenuineLoginAccess(context?.access)) {
+      return next(new APIError(
+        delegation.errorIds.DelegationErrorIds.CHAIN_NOT_ALLOWED,
+        'A delegated session cannot act as a delegate for this account: sign in to the account itself',
+        { httpStatus: 403 }));
+    }
+    next();
+  }
+
+  /**
+   * The token gate of a client-facing method (see CHAIN_REFUSED_METHODS and
+   * DELEGATED_SESSION_OPEN_METHODS). An id in neither set fails the boot.
+   */
+  function clientGate (methodId: string): unknown[] {
+    if (CHAIN_REFUSED_METHODS.has(methodId)) return [commonFns.requirePersonalAccess, refuseDelegatedSession];
+    if (DELEGATED_SESSION_OPEN_METHODS.has(methodId)) return [commonFns.requirePersonalAccess];
+    throw new Error('delegations: method ' + JSON.stringify(methodId) + ' is not classified for a delegated session (CHAIN_REFUSED_METHODS or DELEGATED_SESSION_OPEN_METHODS)');
+  }
+
   // ======================================================= client-facing
 
   // requestAttach (B)
   api.register('delegations.requestAttach',
-    commonFns.requirePersonalAccess,
+    ...clientGate('delegations.requestAttach'),
     async function (context: MethodContext, params: { delegateUsername?: string }, result: Record<string, unknown>, next: MethodNext) {
       try {
         // An administrator account has no delegate (helpers/adminDelegation.ts).
@@ -585,7 +644,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
 
   // acceptAttach (A)
   api.register('delegations.acceptAttach',
-    commonFns.requirePersonalAccess,
+    ...clientGate('delegations.acceptAttach'),
     async function (context: MethodContext, params: { username?: string }, result: Record<string, unknown>, next: MethodNext) {
       try {
         const controlledUsername = String(params.username || '');
@@ -607,7 +666,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
 
   // refuseAttach (A)
   api.register('delegations.refuseAttach',
-    commonFns.requirePersonalAccess,
+    ...clientGate('delegations.refuseAttach'),
     async function (context: MethodContext, params: { username?: string }, result: Record<string, unknown>, next: MethodNext) {
       try {
         const controlledUsername = String(params.username || '');
@@ -679,7 +738,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
 
   // listDelegates (B)
   api.register('delegations.listDelegates',
-    commonFns.requirePersonalAccess,
+    ...clientGate('delegations.listDelegates'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
       try {
         const r = await delegation.listDelegates(mall, context.user.id);
@@ -690,7 +749,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
 
   // listControlled (A)
   api.register('delegations.listControlled',
-    commonFns.requirePersonalAccess,
+    ...clientGate('delegations.listControlled'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
       try {
         const r = await delegation.listControlled(mall, context.user.id);
@@ -702,8 +761,9 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // getToken (A) — issue a delegate PAT for an active controlled account. The
   // control endpoint is loaded server-side (never sent to A's client); the PAT +
   // B's apiEndpoint are returned so A's client can talk to B's core directly.
+  // A delegated session of A is refused (no chains).
   api.register('delegations.getToken',
-    commonFns.requirePersonalAccess,
+    ...clientGate('delegations.getToken'),
     async function (context: MethodContext, params: { username?: string }, result: Record<string, unknown>, next: MethodNext) {
       try {
         const controlledUsername = String(params.username || '');
@@ -723,9 +783,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // channel, and calls the target core (same-core direct / cross-core system
   // endpoint); on success A stores the active mirror. Optional email + optional
   // password (random hash → reachable only via delegates until one sets a real
-  // password). Personal token (delegate PATs count → chains).
+  // password). Personal token of A itself: a delegated session of A is refused
+  // (no chains).
   api.register('delegations.createAccount',
-    commonFns.requirePersonalAccess,
+    ...clientGate('delegations.createAccount'),
     async function (context: MethodContext, params: { username?: string; email?: string; password?: string; core?: string; language?: string }, result: Record<string, unknown>, next: MethodNext) {
       try {
         // The registration rules, checked here before the target core is
@@ -795,7 +856,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // dismissControlled (A) — local housekeeping: drop a `stale` mirror row. NOT a
   // detach (removes no authority, never touches B). Personal token (PATs count).
   api.register('delegations.dismissControlled',
-    commonFns.requirePersonalAccess,
+    ...clientGate('delegations.dismissControlled'),
     async function (context: MethodContext, params: { username?: string }, result: Record<string, unknown>, next: MethodNext) {
       try {
         await delegation.dismissControlledMirror(mall, context.user.id, String(params.username || ''));

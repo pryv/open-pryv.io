@@ -117,6 +117,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     commonFns.refuseGenericDispatch,
     commonFns.getParamsValidation(methodsSchema.login.params),
     trustedAppOrSetupPage,
+    commonFns.refuseReservedAppId,
     applyPrerequisitesForLogin,
     checkPassword,
     mfaResolveForLogin,
@@ -146,6 +147,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   // mint through it.
   api.register('auth.ssoLogin',
     refuseIfAuthenticated,
+    commonFns.refuseReservedAppId,
     applyPrerequisitesForLogin,
     mfaResolveForLogin,
     mfaOpenLoginSession,

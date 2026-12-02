@@ -133,6 +133,18 @@ const CLIENTDATA_KIND = {
   DELEGATED_CHILD: 'delegated-child',
 } as const;
 
+// The app id of a delegate token (the name of its session and of its personal
+// access on the controlled account) is `delegation:<delegate>@<hostSlug>`. The
+// prefix is reserved: a sign-in or a registration naming such an app id is
+// refused, or the account would be handed the live token of its delegate (the
+// sign-in matches the session by account and app id).
+const DELEGATE_APP_ID_PREFIX = 'delegation:';
+
+/** True when `appId` is a delegate token's app id (any case). */
+function isReservedAppId (appId: unknown): boolean {
+  return typeof appId === 'string' && appId.toLowerCase().startsWith(DELEGATE_APP_ID_PREFIX);
+}
+
 // Relationship lifecycle statuses.
 const STATUS = {
   INVITE: 'invite',
@@ -176,6 +188,10 @@ export {
   CLIENTDATA_KIND,
   STATUS,
   ORIGIN,
+
+  // delegate token app ids
+  DELEGATE_APP_ID_PREFIX,
+  isReservedAppId,
 
   // server-side writes
   SYSTEM_ACCESS_ID,

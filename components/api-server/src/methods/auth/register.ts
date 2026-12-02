@@ -93,6 +93,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     commonFns.refuseGenericDispatch,
     setAuditAccessId(AuditAccessIds.PUBLIC),
     commonFns.getParamsValidation(methodsSchema.register.params),
+    commonFns.refuseReservedAppId,
     refuseWhileSetupPending,
     stripServerOwnedFields,
     enforcePasswordRules,

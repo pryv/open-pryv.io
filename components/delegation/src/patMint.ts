@@ -21,7 +21,9 @@
  *     re-issue reuses the same session + the same access (create-or-update keyed
  *     on {name, type:personal}), never a second.
  *
- *   getToken — runs on the DELEGATE's core (A), gated on A's personal token. It
+ *   getToken: runs on the DELEGATE's core (A), gated on a personal token of A
+ *     that is not itself a delegated session (no chains: the host refuses a
+ *     delegate token of A with `delegation-chain-not-allowed`). It
  *     loads the mirror's control endpoint SERVER-SIDE (the control token never
  *     reaches A's client) and calls handleIssueToken on B (same-core direct
  *     dispatch or cross-core postToPeer). It returns the PAT + B's apiEndpoint to
@@ -95,10 +97,11 @@ type GetTokenDeps = {
 /**
  * The login appId that names both the session and the personal access for a
  * delegate. Deterministic per (delegate username, delegate hostSlug) so
- * re-issue always resolves the SAME session + access.
+ * re-issue always resolves the SAME session + access. Its prefix is reserved
+ * (`isReservedAppId`): no sign-in or registration of the account may name it.
  */
 function delegateAppId (delegate: { username: string; hostSlug: string }): string {
-  return 'delegation:' + delegate.username + '@' + delegate.hostSlug;
+  return C.DELEGATE_APP_ID_PREFIX + delegate.username + '@' + delegate.hostSlug;
 }
 
 /**

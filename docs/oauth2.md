@@ -2362,8 +2362,10 @@ the admin key or the CLI.
 delegations, nothing more. It does not see: a team member of a group
 publisher (a membership on the app's stream) who drafted what is reviewed; a
 delegate of a delegate of the owner (the owner's records name its direct
-delegates only, yet such a delegate can obtain a token of the owner through
-the intermediate account); one person holding two accounts; a relationship ended by the
+delegates only; such a delegate cannot obtain a token of the owner through
+the intermediate account, a delegate token is refused that act with `403
+delegation-chain-not-allowed`, but one that signs in as the intermediate
+account itself can); one person holding two accounts; a relationship ended by the
 owner just before the act, or begun just after it; the admin key and shell
 access (`bin/oauth-client.js`), which are the operator's. Who receives the
 `app-reviewer` role remains an organisational decision.

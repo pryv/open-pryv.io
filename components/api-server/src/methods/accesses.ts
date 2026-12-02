@@ -412,19 +412,17 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
   // Account-delegation guard hooks. Gated on `delegation:active` (default
   // true). When inactive each slot is a passthrough so the register chains
-  // below stay structurally identical.
+  // below stay structurally identical. Except the two forge hooks: a client
+  // never writes `clientData.delegation`, delegation on or off, or a marker
+  // written while it is off would be trusted once it is turned on.
   const delegationActive = config.get('delegation:active') !== false;
   // How many aliases (minted access aliases and former usernames) one account
   // may hold before `randomAlias` is refused. Read per request so a config
   // change applies without a restart.
   const getMaxAliasesPerAccount = (): number => maxAliasesPerAccount(config);
   const delegationPassthrough = (context: MethodContext, params: unknown, result: unknown, next: MethodNext) => next();
-  const delegationAccessCreateForgePreventionHook = delegationActive
-    ? delegation.createAccessCreateForgePreventionHook({ errors })
-    : delegationPassthrough;
-  const delegationAccessUpdateForgePreventionHook = delegationActive
-    ? delegation.createAccessUpdateForgePreventionHook({ errors })
-    : delegationPassthrough;
+  const delegationAccessCreateForgePreventionHook = delegation.createAccessCreateForgePreventionHook({ errors });
+  const delegationAccessUpdateForgePreventionHook = delegation.createAccessUpdateForgePreventionHook({ errors });
   const delegationAccessesUpdateGuardHook = delegationActive
     ? delegation.createAccessesUpdateGuardHook({ errors })
     : delegationPassthrough;
@@ -1604,11 +1602,18 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     });
   }
 
+  // An access the delegation plugin keeps for a relationship (control and
+  // notify channels, a pending invite's capability, the delegate token) is an
+  // internal credential: its token is shown to that access itself only, to
+  // no other caller of the account (a delegate could otherwise remove its own
+  // record of a delegation with the notify credential, an account act with
+  // its delegate's token). An access a delegate granted is not concerned.
   // A delegated personal access (account delegation) sees the credentials of
   // itself and of the accesses it created only: the owner's own tokens (login
   // sessions, apps, shares) are not handed to a delegate, and would outlive it.
-  function mayShowCredentials (context: MethodContext, access: { id?: unknown; createdBy?: unknown }): boolean {
+  function mayShowCredentials (context: MethodContext, access: { id?: unknown; createdBy?: unknown; clientData?: unknown }): boolean {
     const caller = context.access;
+    if (delegation.isPluginOwnedMarker(access) && access.id !== caller?.id) return false;
     if (caller == null || caller.type !== 'personal' || delegation.isGenuineLoginAccess(caller)) return true;
     if (access.id === caller.id) return true;
     return typeof access.createdBy === 'string' && managingAccessBase(access.createdBy) === caller.id;
