@@ -20,6 +20,7 @@ const {
   readOfferViaCapability,
   permissionsFromOffer,
   buildDataGrantPayload,
+  requesterAppCodeFromOffer,
   deliverAcceptViaCapability,
   deliverRefuseViaCapability,
 } = require('../src/acceptOrchestration.ts');
@@ -252,6 +253,38 @@ describe('[CMCAO] cmc/acceptOrchestration', () => {
       assert.strictEqual(named('  \n\t '), undefined);
       assert.strictEqual(named(' Dr\u0000 Who‮ \n'), 'Dr Who');
       assert.strictEqual(named('é'.repeat(250)).length, 200);
+    });
+
+    it('[AOAC1] the app-code comes from the offer\'s origin stream, not the self-declared requesterMeta.appId', () => {
+      const offer = { ...VALID_OFFER, content: { ...VALID_OFFER.content, originStreamId: ':_cmc:apps:my-app:study-A' } };
+      const payload = buildDataGrantPayload({ offerEvent: offer, counterparty: { username: 'provider-a', host: 'example.com' } });
+      assert.equal(payload.clientData.cmc.appCode, 'my-app');
+      assert.equal(payload.name, 'cmc:my-app:provider-a@example.com');
+      assert.equal(requesterAppCodeFromOffer(offer), 'my-app');
+      // A bare app root names the same app.
+      const bare = { ...VALID_OFFER, content: { ...VALID_OFFER.content, originStreamId: ':_cmc:apps:my-app' } };
+      assert.equal(requesterAppCodeFromOffer(bare), 'my-app');
+    });
+
+    it('[AOAC2] without an origin stream (older requester cores) requesterMeta.appId is the fallback', () => {
+      const payload = buildDataGrantPayload({ offerEvent: VALID_OFFER, counterparty: { username: 'provider-a', host: 'example.com' } });
+      assert.equal(payload.clientData.cmc.appCode, 'example-app');
+      assert.equal(payload.name, 'cmc:example-app:provider-a@example.com');
+      // An origin outside :_cmc:apps names no app: the fallback applies.
+      const outside = { ...VALID_OFFER, content: { ...VALID_OFFER.content, originStreamId: 'diary' } };
+      assert.equal(requesterAppCodeFromOffer(outside), 'example-app');
+    });
+
+    it('[AOAC3] neither a usable origin stream nor a string appId gives a null app-code', () => {
+      const base = { ...VALID_OFFER.content };
+      const noApp = (requesterMeta, originStreamId) => ({ ...VALID_OFFER, content: { ...base, requesterMeta, originStreamId } });
+      for (const offer of [noApp({ appId: 42 }), noApp({ appId: '' }), noApp({}), noApp(undefined, 12), noApp({ appId: null }, null)]) {
+        assert.strictEqual(requesterAppCodeFromOffer(offer), null);
+        const payload = buildDataGrantPayload({ offerEvent: offer, counterparty: { username: 'provider-a', host: 'example.com' } });
+        assert.strictEqual(payload.clientData.cmc.appCode, null);
+        assert.equal(payload.name, 'cmc:app:provider-a@example.com');
+      }
+      assert.strictEqual(requesterAppCodeFromOffer(null), null);
     });
 
     it('[AO-AT1] defaults to a shared data-grant when request.accessType is absent', () => {

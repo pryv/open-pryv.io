@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### CMC: one source for the accepter's app-code
+
+- `acceptOrchestration.requesterAppCodeFromOffer`: the app-code of an offer, `getAppCode` of its
+  `originStreamId`, else `requesterMeta.appId`, else null. Used by `buildDataGrantPayload` (stamp and
+  default name) and by `handleAccept` (the `requesterAppCode` delivered to the requester).
+- `handleIncomingBackChannel` realigns a grant's `appCode` on the delivered one when the delivery is
+  bound to its writer and the value is the app of the grant's own `scopeStreamId`.
+- Tests: `[AOAC1-3]`, `[HAAC1]`, `[BCAC1-2]`, `[CNAC1]` (accept + back-channel with an `appId`
+  differing from the scope's app: both sides carry the scope's app-code).
+
 ### OAuth tests: one scope stream per offer
 
 - `oauth2-permission-merge.test.js` published its 17 offers on one scope stream, so each test's

@@ -652,7 +652,9 @@ async function handleAccept (params: {
   // root). Without this, the back-channel anchors at the bare
   // :_cmc:apps:<app-code> and chat/system handlers can't match the
   // per-request scope the app uses.
-  const requesterAppCode = (offer?.content?.requesterMeta as { appId?: string } | undefined)?.appId;
+  // The same app-code the data-grant was stamped with (origin stream first,
+  // requesterMeta.appId only for offers without one).
+  const requesterAppCode = ao.requesterAppCodeFromOffer(offer) ?? undefined;
   const originStreamId = (offer?.content as { originStreamId?: string } | undefined)?.originStreamId;
   let delivery: { ok?: boolean; response?: { status?: number; reason?: string; body?: unknown }; [k: string]: unknown } | undefined;
   try {

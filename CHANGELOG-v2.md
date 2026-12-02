@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Fixed: CMC accepter's `clientData.cmc.appCode` is the requester's app scope
+
+- The accepter's data-grant took its `clientData.cmc.appCode` (and its default access name
+  `cmc:<app>:<user>@<host>`, `cmc-member:<app>:...` for a membership) from the request's
+  self-declared `requesterMeta.appId`, while the requester's side takes it from the stream the
+  request was written on. A request published on `:_cmc:apps:my-app:study-A` with
+  `appId: 'example-app'` left the two accounts with different app-codes for one relationship. The
+  accepter now uses the app segment of the request's stream (`my-app`), stamped on the offer as
+  `originStreamId`; `requesterMeta.appId` is only used for an offer without it (older requester
+  cores). The accept delivered to the requester carries the same value (`requesterAppCode`).
+- **Clients reading `appCode`:** on the accepting account, a relationship created from now on carries
+  the scope's app segment where it used to carry `requesterMeta.appId` (the two are equal when the
+  app uses its app-code as `appId`). A grant minted before has its `appCode` realigned when the
+  requester's back-channel arrives through it, only when the delivered value is the app named by
+  the grant's own `scopeStreamId`. `requesterMeta.appId` stays display metadata.
+
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
 - **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's

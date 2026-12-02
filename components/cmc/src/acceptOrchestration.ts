@@ -44,6 +44,9 @@ type PermissionLike = { streamId: string; level: string } | { feature: string; s
 type OfferContent = {
   request?: { permissions?: unknown[]; accessType?: 'shared' | 'app' };
   requesterMeta?: { appId?: string; displayName?: string };
+  // The requester's trigger stream, stamped by the requester's core when it
+  // mints the capability (`:_cmc:apps:<app-code>[:<path>]`).
+  originStreamId?: string;
 };
 
 type OfferEvent = {
@@ -274,8 +277,9 @@ function buildDataGrantPayload (params: {
   const { offerEvent, counterparty, accessName, features, extraPermissions, grantedPermissions, acceptEventId, scopeStreamId, membership } = params;
   const meta = offerEvent?.content?.requesterMeta ?? {};
   const memberName = membership != null ? memberDisplayName(meta.displayName) : null;
+  const appCode = requesterAppCodeFromOffer(offerEvent);
   const computedName = accessName ??
-    ((membership != null ? 'cmc-member:' : 'cmc:') + (meta.appId || 'app') + ':' + counterparty.username + '@' + counterparty.host);
+    ((membership != null ? 'cmc-member:' : 'cmc:') + (appCode || 'app') + ':' + counterparty.username + '@' + counterparty.host);
   const offeredPerms = permissionsFromOffer(offerEvent); // consent form (mandatory preserved)
   let basePerms: PermissionLike[];
   if (grantedPermissions != null) {
@@ -336,11 +340,12 @@ function buildDataGrantPayload (params: {
       cmc: {
         role: membership != null ? C.ROLE_MEMBER : C.ROLE_COUNTERPARTY,
         ...membershipStamp,
-        // The requester's app-code — disambiguates between several
-        // relationships with the same counterparty (matching, revoke
-        // correlation). The back-channel access on the requester side
-        // has carried it from the start; stamp it here too.
-        appCode: typeof meta.appId === 'string' ? meta.appId : null,
+        // The requester's app-code, derived the way the requester derives
+        // its own: from the offer's stamped origin stream, so both sides of
+        // the relationship carry the same value (matching, revoke
+        // correlation, channel stream-ids). `requesterMeta.appId` is only a
+        // fallback for offers minted before the origin was stamped.
+        appCode,
         // The relationship's per-request scope. Unlike appCode (which is the
         // app scope, shared by every relationship of that app) this names
         // THIS relationship on both accounts, so deliveries can be routed to
@@ -360,6 +365,26 @@ function buildDataGrantPayload (params: {
       },
     },
   };
+}
+
+/**
+ * The requester's app-code for an offer. The requester's core stamps the
+ * offer with the stream its request was written on (`originStreamId`, under
+ * `:_cmc:apps:<app-code>`) and derives its own side's app-code from that
+ * stream; the accepter must use the same source or the two sides disagree
+ * whenever the app's self-declared `requesterMeta.appId` differs from the
+ * stream segment. `requesterMeta.appId` is only the fallback for an offer
+ * without an origin stream (older requester cores). Null when neither gives
+ * a non-empty string.
+ */
+function requesterAppCodeFromOffer (offerEvent: OfferEvent | undefined | null): string | null {
+  const origin = offerEvent?.content?.originStreamId;
+  if (typeof origin === 'string') {
+    const fromOrigin = C.getAppCode(origin);
+    if (typeof fromOrigin === 'string' && fromOrigin.length > 0) return fromOrigin;
+  }
+  const appId = offerEvent?.content?.requesterMeta?.appId;
+  return typeof appId === 'string' && appId.length > 0 ? appId : null;
 }
 
 const MEMBER_DISPLAY_NAME_MAX = 200;
@@ -388,8 +413,9 @@ async function deliverAcceptViaCapability (params: {
   dataGrantApiEndpoint: string;
   counterparty: { username: string; host: string };
   features?: { chat?: boolean; systemMessaging?: boolean };
-  // Carry the requester's app-code (from offer.requesterMeta.appId),
-  // the per-request origin streamId (from offer.originStreamId), and
+  // Carry the requester's app-code (requesterAppCodeFromOffer: from the
+  // offer's originStreamId, else requesterMeta.appId), the per-request
+  // origin streamId (from offer.originStreamId), and
   // the offer-event id back so the requester's handleIncomingAccept
   // can mint the back-channel access exactly scoped to the original
   // app + per-request sub-path. Without these the back-channel falls
@@ -558,6 +584,7 @@ export {
   allowsUserChoice,
   accessTypeFromOffer,
   buildDataGrantPayload,
+  requesterAppCodeFromOffer,
   deliverAcceptViaCapability,
   deliverRefuseViaCapability,
 };

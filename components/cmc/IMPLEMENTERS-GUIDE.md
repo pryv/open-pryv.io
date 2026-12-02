@@ -170,6 +170,11 @@ const result = await doctorConnection.api([
   }
 ]);
 
+// requesterMeta.appId is display metadata. The relationship's app-code is the
+// app segment of the stream the request is written on (here `my-app`, from
+// `:_cmc:apps:my-app:study-A`): both accounts stamp that value as
+// `clientData.cmc.appCode` on their relationship access.
+
 const requestEvent = result[0].event;
 // Plugin processed synchronously; event content now contains:
 // requestEvent.content.capabilityUrl       → 'https://AbC...Xyz@example.com/'
@@ -307,7 +312,7 @@ const result = await pryv.cmc.requestAccept({
 That's the user's only call. Everything else is server-orchestrated by the user's plugin:
 
 1. Reads the offer through the capability connection.
-2. Creates the local data-grant access with permissions derived from the offer (default name derived from `requesterMeta.appId` + requester username, override with `content.accessName` if you want).
+2. Creates the local data-grant access with permissions derived from the offer (default name derived from the request's app-code + requester username, override with `content.accessName` if you want). The app-code is the app segment of the stream the requester wrote its request on (`my-app` for `:_cmc:apps:my-app:study-A`), the value the requester's side uses too; `requesterMeta.appId` is used only for an offer that does not name that stream (older requester cores).
 3. Delivers the accept to the requester's platform via the capability connection.
 4. Requester's plugin creates the back-channel access on its side and returns its apiEndpoint.
 5. Patient's plugin stores the back-channel apiEndpoint internally on the data-grant access (the token-bearing URL server-only; `clientData.cmc.counterparty.apiEndpoint` and `clientData.cmc.backChannelApiEndpoint` name it without its token).
@@ -1446,7 +1451,7 @@ The hand-off is the **capability URL** (QR code or link) the member shows to an 
 ```ts
 {
   type: 'shared',
-  name: 'cmc-member:<appId>:<member username>@<member host>',
+  name: 'cmc-member:<app-code>:<member username>@<member host>',
   permissions: [ /* the granted team streams + the relationship's channel streams */ ],
   clientData: { cmc: {
     role: 'member',

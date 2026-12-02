@@ -394,7 +394,8 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
             ...(opts.features !== undefined ? { features: opts.features } : {}),
             ...(opts.accessType !== undefined ? { accessType: opts.accessType } : {}),
           },
-          requesterMeta: { username: alice.username, appId },
+          // The app's self-declared id may differ from the scope's app segment.
+          requesterMeta: { username: alice.username, appId: opts.requesterAppId ?? appId },
         },
       });
     assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
@@ -508,6 +509,18 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
     }
     throw new Error('poll timeout: counterparty access with back-channel under ' + expectedScope + ' for peer ' + peerUsername);
   }
+
+  describe('[CMCHS-AC] both sides carry the same app-code', function () {
+    it('[CNAC1] a requester whose requesterMeta.appId differs from its scope\'s app: the grant and the back-channel both carry the scope\'s app-code', async function () {
+      const appId = 'ac-app-' + cuid().slice(-6).toLowerCase();
+      const h = await runFreshHandshake('study-ac', appId, { requesterAppId: 'self-declared-app' });
+      const bobGrant = await pollCounterpartyAccessForScope(bob, alice.username, h.triggerStreamId);
+      const aliceBackChannel = await pollCounterpartyAccessForScope(alice, bob.username, h.triggerStreamId);
+      assert.strictEqual(bobGrant.clientData.cmc.appCode, appId, JSON.stringify(bobGrant.clientData.cmc));
+      assert.strictEqual(aliceBackChannel.clientData.cmc.appCode, appId, JSON.stringify(aliceBackChannel.clientData.cmc));
+      assert.strictEqual(bobGrant.clientData.cmc.scopeStreamId, h.triggerStreamId);
+    });
+  });
 
   describe('[CMCHS-EXT] bidirectional messaging post-handshake', function () {
     let h; // handshake handles
