@@ -77,8 +77,17 @@
   `403 review-conflict-of-interest`, `data.reason` `delegate-of-member`. `suspend` stays open; the admin
   key is not concerned; a failed lookup answers `503 review-conflict-unavailable`.
 - New `data.reason` `member-delegation-unverified`: a member's active delegate recorded without its
-  account id that the owner's core cannot tell apart from the administrator, or a member with more
-  delegation records than one read returns.
+  account id that the owner's core cannot tell apart from the administrator (a reviewer whose account is
+  on the owner's core is not concerned), or a member with 1000 active delegation records or more (every
+  session refused). The answer names no member; it is lifted when the member re-attaches or drops that
+  delegation, or the owner ends the membership; meanwhile a reviewer of the owner's core or the admin
+  key decides (`docs/oauth2.md` § 3d).
+- Only **active** delegation records are read, for the owner and for its members: invited and stale
+  records no longer count toward the read limit of 1000, which before made `delegation-unverified` reachable
+  with records in any status.
+- The owner's reason precedence: a delegation record naming the administrator now answers
+  `delegate-of-owner` also when it comes after a record that cannot be told apart, or in a list at the
+  read limit (before: `delegation-unverified`). Both are refused as before.
 - Limit: the delegates of a member are read on the owner's home core, so only for members whose account
   is on that core. A member on another core is not read: its delegates are not seen by this rule.
 - Nothing changes for delegate tokens: what a delegated session may read or do is as before.

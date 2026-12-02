@@ -42,9 +42,11 @@ import { buildMallForCmc } from './cmcMall.ts';
  * account says about its relationships grants nothing and is not read.
  *
  * Fail closed: a lookup that fails answers `503 review-conflict-unavailable`
- * (never "no relationship"); a list of delegates cut at its read limit counts
- * as `delegation-unverified` (the owner's) or `member-delegation-unverified`
- * (a member's). The admin key, a setup session and a core-to-core call hold
+ * (never "no relationship"); a list of active delegates that reaches its read
+ * limit (1000, only active records are read) counts as
+ * `delegation-unverified` (the owner's) or `member-delegation-unverified` (a
+ * member's), and a record naming the reviewer anywhere in a list decides
+ * first. The admin key, a setup session and a core-to-core call hold
  * no account: never a conflict.
  */
 
@@ -63,7 +65,7 @@ type DelegationRecord = { status?: unknown; delegate?: unknown };
 /** A membership of the account, as its access records it: the member's username and account id, the expiry. */
 type MemberRecord = { username?: unknown; userId?: unknown; expires?: unknown };
 
-/** How many delegation records one read returns at most (`listAnchorsStored`): a full read may be cut. */
+/** How many delegation records one read returns at most (`listAnchorsStored`): a read that returns this many may be cut. */
 export const DELEGATES_READ_LIMIT = 1000;
 
 /** What the decision reads; injectable for tests. A lookup that throws makes the verdict `unavailable`. */
@@ -72,7 +74,12 @@ export type ConflictLookups = {
   usernameOf: (userId: string) => Promise<string | null>;
   /** The id of the account of this core a name (username or alias) names, else null. */
   userIdOf: (name: string) => Promise<string | null>;
-  /** The delegation records naming the account's delegates, as stored (the account on this core). */
+  /**
+   * The `active` delegation records naming the account's delegates, as
+   * stored (the account on this core). Only active records count, so the
+   * read asks for those only: invited and stale records never fill the read
+   * limit.
+   */
   delegatesOf: (userId: string) => Promise<DelegationRecord[]>;
   /** The memberships of the account (its live accesses of role `member`, expired ones included), the account on this core. */
   membersOf: (userId: string) => Promise<MemberRecord[]>;
@@ -95,7 +102,8 @@ export const coreLookups: ConflictLookups = {
   },
   async delegatesOf (userId) {
     const mall = await buildMallForCmc();
-    return (await delegationStore.listAnchorsStored(mall as unknown as MallArg, userId)).map((e) => (e.content ?? {}) as DelegationRecord);
+    return (await delegationStore.listAnchorsStored(mall as unknown as MallArg, userId, { status: DELEGATION_STATUS.ACTIVE }))
+      .map((e) => (e.content ?? {}) as DelegationRecord);
   },
   async membersOf (userId) {
     const mall = await buildMallForCmc();
@@ -189,14 +197,14 @@ export async function reviewConflictOf (subject: AdminSubject | undefined, owner
     // before a record that cannot be told apart decides, so a member named by
     // id is refused as a member wherever its record sits in the list.
     let unverified = false;
-    const others: Array<{ userId: string | null; username: string | null }> = [];
+    const notReviewer: Array<{ userId: string | null; username: string | null }> = [];
     for (const member of await lookups.membersOf(ownerUserId)) {
       if (typeof member.expires === 'number' && nowSeconds > member.expires) continue;
       const named = { userId: text(member.userId), username: text(member.username) };
       const which = await sameAccount(reviewer, named, lookups, memo);
       if (which === 'same') return conflict('member-of-owner');
       if (which === 'unknown') unverified = true;
-      else others.push(named);
+      else notReviewer.push(named);
     }
     if (unverified) return conflict('membership-unverified');
     // The active delegates of the owner's members, for the members whose
@@ -204,7 +212,7 @@ export async function reviewConflictOf (subject: AdminSubject | undefined, owner
     // not read). A match on any member decides over a member's list that
     // cannot be told apart.
     const memberIds = new Set<string>();
-    for (const named of others) {
+    for (const named of notReviewer) {
       const id = await localMemberId(named, lookups);
       if (id != null && id !== ownerUserId) memberIds.add(id);
     }

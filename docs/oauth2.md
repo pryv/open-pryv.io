@@ -2377,8 +2377,10 @@ member's side grants nothing. A record without the delegate's account id
 core), when neither that username nor the administrator's account is on the
 owner's core, cannot be told apart from the administrator: refused as
 `delegation-unverified` (this tells such an administrator that the owner has
-an active delegate recorded that way). An owner with more delegation records
-than one read returns (1000) is refused the same way. A membership records its
+an active delegate recorded that way). An owner with 1000 active delegation
+records or more (one read returns at most 1000; invited and stale records are
+not read) is refused the same way. A record naming the administrator decides
+first: the answer is then `delegate-of-owner`. A membership records its
 member's account id (`clientData.cmc.membership.memberUserId`, stamped by the
 member's core on the membership request); one made before that (an earlier
 release, or a member's core of an earlier release) names its member by
@@ -2388,10 +2390,22 @@ reviewer, one whose account is on the owner's core, or the admin key decides.
 On a multi-core platform, one such membership whose member is on another core
 makes every reviewer whose account is not on the owner's core refused until
 the membership is re-issued (the member leaves and asks again, the owner
-accepts). A member's active delegate is compared the same way as the owner's:
-a record without the delegate's account id that cannot be told apart from the
-administrator, or a member with more delegation records than one read returns,
-is refused as `member-delegation-unverified`. A member whose account is on
+accepts). A member's active delegate is compared the same way as the owner's,
+and a delegate of any member naming the administrator decides first
+(`delegate-of-member`). Otherwise a member's active delegate recorded without
+its account id whose username is not on the owner's core, while the
+administrator's account is not on that core either, cannot be told apart from
+the administrator: every such administrator is refused
+`member-delegation-unverified` for that owner, while a reviewer whose account
+is on the owner's core is not. A member with 1000 active delegation records or
+more (invited and stale records are not read) has every administrator session
+refused the same way. The answer names neither the member nor the delegation:
+the operator finds the members from the owner's membership accesses. It is
+lifted when the member ends that delegation and attaches the delegate again
+(the new record carries its account id when the delegate's core reports it)
+or drops delegations, or when the
+owner ends the membership; meanwhile a reviewer whose account is on the
+owner's core, or the admin key, decides. A member whose account is on
 another core is not read (its delegation records are on its own core): its
 delegates are not seen by this rule. A lookup that fails answers `503 review-conflict-unavailable`
 (`data.check: 'review-conflict'`, nothing done, retry): it is never read as
@@ -2424,8 +2438,9 @@ delegate of a member whose account is on another core than the owner's (the
 member's delegation records are not on the owner's core); a former delegate
 of a member that kept the membership's endpoint (a bearer credential that does
 not end with the delegation: detaching a delegate does not revoke the
-relationship credentials it already read from the account's inbox, see the
-account delegation note in the CMC README); a membership held
+relationship credentials it already read from the account's inbox, see
+"Account delegation and relationship credentials" in
+`components/cmc/README.md`); a membership held
 under another identity (a second account, an account of another platform, a
 plain shared access the owner hands over, or a membership offer not minted by
 a platform core that names another account: see above); a delegate of a

@@ -640,4 +640,30 @@ describe('[ASEP] OAuth review: separation of duties', function () {
       .find((e) => e.content.id === 'review-conflict-unavailable' && e.content.record?.target?.clientId === clientId);
     assert.deepEqual(rec?.content.record.target, { clientId, conflict: 'unavailable' });
   });
+
+  it('[ASEP12] a member\'s invited and stale delegation records, however many, do not fill its read: only active delegates are read', async () => {
+    const { DELEGATES_READ_LIMIT } = require('api-server/src/methods/helpers/reviewConflict.ts');
+    const mall = await mallOf();
+    const now = () => Date.now() / 1000;
+    const owner = await newUser('aown');
+    publishers.push(owner.userId);
+    const clientId = await newClient(owner.userId);
+    const member = await newUser('amem');
+    await storedMembership(owner.userId, { username: member.username, record: { memberUserId: member.userId } });
+    const statuses = ['invite', 'stale'];
+    for (let i = 0; i < DELEGATES_READ_LIMIT; i += 50) {
+      await Promise.all(Array.from({ length: 50 }, (_, j) => delegationStore.createAnchor(mall, member.userId, {
+        relId: 'rel-' + cuid(), delegate: { username: 'asep-inv-' + cuid().slice(-8), hostSlug: 'core-a', userId: 'asep-inv-' + (i + j) }, status: statuses[(i + j) % 2], requestedAt: now()
+      }, now)));
+    }
+    const reviewer = await newUser('arev');
+    const ok = await adm('post', '/clients/' + clientId + '/unvalidate', asSession(await reviewerSession(reviewer.userId)), { reason: 'x' });
+    assert.equal(ok.status, 200, DELEGATES_READ_LIMIT + ' records not active: ' + JSON.stringify(ok.body));
+    // An active delegate among them is still read.
+    const delegate = await newUser('adlg');
+    await delegationStore.createAnchor(mall, member.userId, {
+      relId: 'rel-' + cuid(), delegate: { username: delegate.username, hostSlug: 'core-a', userId: delegate.userId }, status: 'active', requestedAt: now()
+    }, now);
+    assertConflict(await adm('post', '/clients/' + clientId + '/unvalidate', asSession(await reviewerSession(delegate.userId)), { reason: 'x' }), 'delegate-of-member', 'active delegate');
+  });
 });
