@@ -562,6 +562,7 @@ function createEventsUpdateGuardHook (deps: Deps): Middleware {
 }
 
 export {
+  isPluginOwnedMarker,
   createAccessCreateForgePreventionHook,
   createAccessUpdateForgePreventionHook,
   createAccessCreateLineageHook,

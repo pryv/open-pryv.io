@@ -16,6 +16,7 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const {
+  isPluginOwnedMarker,
   createAccessCreateForgePreventionHook,
   createAccessUpdateForgePreventionHook,
   createAccessesDeleteGuardHook,
@@ -207,6 +208,21 @@ describe('[DELHOOK] delegation/hooks', () => {
         assert.ok(err instanceof Error, kind);
         assert.equal(err.details.id, 'delegation-managed-resource');
       }
+    });
+  });
+
+  describe('[DELHOOK-PO] isPluginOwnedMarker', () => {
+    it('[DPO01] true for every plugin-owned kind and an unknown kind; false for a delegated child, no marker, nothing', () => {
+      for (const kind of OWNED_KINDS) {
+        assert.equal(isPluginOwnedMarker({ id: 'a1', clientData: { delegation: { kind, relId: 'rel1' } } }), true, kind);
+      }
+      assert.equal(isPluginOwnedMarker({ id: 'a1', clientData: { delegation: {} } }), true, 'a marker without kind');
+      assert.equal(isPluginOwnedMarker({ id: 'a1', clientData: { delegation: childMarker } }), false);
+      assert.equal(isPluginOwnedMarker({ id: 'a1', clientData: { app: 'x' } }), false);
+      assert.equal(isPluginOwnedMarker({ id: 'a1', clientData: null }), false);
+      assert.equal(isPluginOwnedMarker({ id: 'a1' }), false);
+      assert.equal(isPluginOwnedMarker(null), false);
+      assert.equal(isPluginOwnedMarker(undefined), false);
     });
   });
 
