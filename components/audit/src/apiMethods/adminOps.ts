@@ -16,7 +16,16 @@
  * The writes are recorded in the platform trail (the `admin-acts` group),
  * done or refused, never with a token, a header or a record value (the bare
  * domain's records excepted: public data, recorded before and after).
+ *
+ * `admin.cli.dnsRecords.*`: the writes and removals of `bin/dns-records.js`
+ * (run from a core's shell), one record per row, written by the tool itself
+ * in the platform trail with `subject: { via: 'cli', osUser }`, recorded as
+ * the routes record them, plus `force` on a write done with --force.
  */
+export const CLI_ACTS: readonly string[] = Object.freeze([
+  'admin.cli.dnsRecords.set',
+  'admin.cli.dnsRecords.delete'
+]);
 export const all: readonly string[] = Object.freeze([
   'system.invitations.list',
   'system.invitations.create',
@@ -27,7 +36,8 @@ export const all: readonly string[] = Object.freeze([
   'system.dnsRecords.set',
   'system.dnsRecords.delete',
   'system.dnsZone.get',
-  'system.dnsZone.refresh'
+  'system.dnsZone.refresh',
+  ...CLI_ACTS
 ]);
 export const notAudited: readonly string[] = Object.freeze([
   'system.invitations.list',
@@ -42,5 +52,6 @@ export const withoutUser: readonly string[] = Object.freeze([
   'system.invitations.delete',
   'system.observability.set',
   'system.dnsRecords.set',
-  'system.dnsRecords.delete'
+  'system.dnsRecords.delete',
+  ...CLI_ACTS
 ]);

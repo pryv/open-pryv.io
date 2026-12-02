@@ -9,7 +9,9 @@
 
 // CLI for managing persistent DNS records directly in PlatformDB (rqlite).
 // Works whether the master process is running or not — the running DnsServer
-// picks up changes on its next periodic refresh (default 30 s).
+// picks up changes on its next periodic refresh (default 30 s). Each write or
+// removal leaves a record in this core's platform trail (`admin.cli.dnsRecords.*`);
+// run it as the server's OS user, or a write is refused before it is done.
 //
 // Usage:
 //   node bin/dns-records.js list
@@ -96,12 +98,69 @@ require('@pryv/boiler').init({
 // Init
 // ---------------------------------------------------------------------------
 
+let config = null;
+
 async function initPlatform () {
   const { getConfig } = require('@pryv/boiler');
-  const config = await getConfig();
+  config = await getConfig();
   await require('storages').init(config);
   const { getPlatform } = require('platform');
   return await getPlatform();
+}
+
+// ---------------------------------------------------------------------------
+// Platform trail
+// ---------------------------------------------------------------------------
+
+// Each write or removal of a row (the bare domain's "@" included) leaves one
+// record in this core's platform trail, as the administration routes do
+// (audit/src/apiMethods/adminOps.ts): subject `{ via: 'cli', osUser }`, the
+// name, the record kinds (for "@" its values before and after, public DNS
+// data), and `force` on a write done with --force. A write or removal whose
+// record this process cannot write there is refused before anything is done.
+const ACT_SET = 'admin.cli.dnsRecords.set';
+const ACT_DELETE = 'admin.cli.dnsRecords.delete';
+
+function shellTrail () {
+  return require('../components/api-server/src/methods/helpers/shellActTrail.ts');
+}
+
+/** Throws (nothing done) when the record of one of `methodIds` should go to the trail and cannot. */
+function refuseUnrecorded (methodIds) {
+  for (const methodId of methodIds) {
+    let plan;
+    try {
+      plan = shellTrail().shellTrailPlan(config, methodId);
+    } catch (err) {
+      plan = { problem: (err && err.message) || String(err) };
+    }
+    if (plan?.problem != null) {
+      throw new Error('refused, nothing done: this act is recorded in the platform trail of this core and this process cannot write it: ' +
+        plan.problem + '. Run this tool as the OS user the server runs as (with docker: docker exec --user <that user> ...).');
+    }
+  }
+}
+
+/** The record of one act done: `diff` as the administration routes record it. */
+async function recordAct (methodId, subdomain, diff) {
+  try {
+    const plan = shellTrail().shellTrailPlan(config, methodId);
+    if (plan == null) return;
+    if (plan.problem != null) throw new Error(plan.problem);
+    const record = { target: { subdomain: subdomain.slice(0, 256) } };
+    if (diff != null && Object.keys(diff).length > 0) record.diff = diff;
+    await shellTrail().writeShellRecord(plan, 'dns-records-cli', record);
+  } catch (err) {
+    console.error(`dns-records: the platform-trail record of the act on '${subdomain}' was not written: ` + ((err && err.message) || err));
+  }
+}
+
+/** The audit diff of a write: "@" with its values before and after, another name its record kinds. */
+function writeDiff (subdomain, records, before, force) {
+  const { dnsWriteDiff } = require('../components/api-server/src/methods/helpers/dnsRecords.ts');
+  const diff = dnsWriteDiff({ subdomain, records: withoutStamp(subdomain, records), before: before ?? null, acknowledged: [], adopted: false });
+  if (force) diff.force = true;
+  return diff;
 }
 
 // ---------------------------------------------------------------------------
@@ -201,12 +260,16 @@ async function runLoad (platform, args) {
     return;
   }
 
+  refuseUnrecorded([...new Set(plan.map(([op]) => (op === 'put' ? ACT_SET : ACT_DELETE)))]);
   for (const [op, subdomain, records] of plan) {
+    const before = existingBySubdomain.get(subdomain);
     if (op === 'put') {
       // The bare domain's row carries the time of its last write (the SOA serial); a file's own value is not kept.
       await platform.setDnsRecord(subdomain, subdomain === APEX ? { ...withoutStamp(APEX, records), updatedAt: Date.now() } : records);
+      await recordAct(ACT_SET, subdomain, writeDiff(subdomain, records, before, args.force));
     } else {
       await platform.deleteDnsRecord(subdomain);
+      await recordAct(ACT_DELETE, subdomain, subdomain === APEX ? { before: before ?? null, after: null } : null);
     }
     if (subdomain === APEX) console.log(apexLine(op, existingBySubdomain.get(APEX), records, false));
   }
@@ -264,7 +327,9 @@ async function runDelete (platform, args) {
     console.error(`No record for subdomain '${args.subdomain}'`);
     process.exit(2);
   }
+  refuseUnrecorded([ACT_DELETE]);
   await platform.deleteDnsRecord(args.subdomain);
+  await recordAct(ACT_DELETE, args.subdomain, args.subdomain === APEX ? { before: existing, after: null } : null);
   if (args.subdomain === APEX) console.log(apexLine('delete', existing, null, false));
   else console.log(`Deleted '${args.subdomain}'.`);
 }
@@ -341,6 +406,13 @@ The bare domain:
   "delete @" gives the files (and the generated NS / SOA) back: each core's
   DNS server reads the change at its next refresh (30 s at most).
   "export" holds the whole zone the platform does not generate.
+
+Audit:
+  Each write or removal leaves a record in this core's platform trail
+  (admin.cli.dnsRecords.set / .delete): the name, the record kinds, for "@"
+  its values before and after, and --force when used. Run the tool as the
+  OS user the server runs as: a write whose record cannot be written is
+  refused before anything is done.
 
 Coexistence with master.js dns-active bootstrap:
   master.js writes "A core.<domain>" (via this same PlatformDB path) from

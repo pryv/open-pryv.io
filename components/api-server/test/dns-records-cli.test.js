@@ -16,6 +16,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawnSync } = require('child_process');
+const { isDeepStrictEqual } = require('util');
 const { childStorageEngineEnv } = require('test-helpers');
 const yaml = require('js-yaml');
 const cuid = require('cuid');
@@ -232,6 +233,83 @@ describe('[DNSCLI] bin/dns-records.js CLI', () => {
       assert.match(res.stdout, /Deleted "@" \(the bare domain\): \{"txt":\["dc10"\]\} -> none; every core serves its dns\.records\.root/);
     } finally {
       await cleanupSubdomains(['@', other]);
+    }
+  });
+
+  it('[DC11] every write and removal leaves a platform-trail record: the name, the record kinds, "@" before and after, --force', async function () {
+    const config = await require('@pryv/boiler').getConfig();
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    const since = Date.now() / 1000 - 1;
+    const sub = '_dnscli-trail-' + cuid();
+    const recordsOf = async (methodId, subdomain) => {
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      return (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + methodId] }]] }] }))
+        .filter((e) => e.time >= since && e.content.record.target?.subdomain === subdomain);
+    };
+    const yamlPath = path.join(tmpDir, 'dc11.yaml');
+    const apex = { mx: [{ priority: 10, exchange: 'mx.example.net' }] };
+    await cleanupSubdomains(['@']);
+    try {
+      fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: '@', records: apex }] }));
+      let res = runCli(['load', yamlPath, '--force']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: sub, records: { txt: ['dc11'] } }] }));
+      res = runCli(['load', yamlPath]);
+      assert.strictEqual(res.status, 0, res.stderr);
+      const written = await platform.getDnsRecord('@');
+      res = runCli(['delete', '@']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      res = runCli(['delete', sub]);
+      assert.strictEqual(res.status, 0, res.stderr);
+
+      // Earlier tests may have written "@" within the same second: the records of these acts.
+      const apexSet = (await recordsOf('admin.cli.dnsRecords.set', '@')).find((e) => e.content.record.diff?.force === true &&
+        isDeepStrictEqual(e.content.record.diff.after, apex) && e.content.record.diff.before == null);
+      assert.ok(apexSet != null, '"@" write recorded');
+      assert.ok(apexSet.streamIds.includes('access-dns-records-cli'), JSON.stringify(apexSet.streamIds));
+      assert.strictEqual(apexSet.content.record.subject.via, 'cli');
+      assert.strictEqual(typeof apexSet.content.record.subject.osUser, 'string');
+      assert.deepStrictEqual(apexSet.content.record.diff, { before: null, after: apex, force: true });
+      const [subSet] = await recordsOf('admin.cli.dnsRecords.set', sub);
+      assert.deepStrictEqual(subSet.content.record.diff, { recordTypes: ['txt'] }, 'the record kinds, never the values');
+      assert.ok(!JSON.stringify(subSet).includes('dc11'));
+      const apexDel = (await recordsOf('admin.cli.dnsRecords.delete', '@')).find((e) => e.content.record.diff?.before?.updatedAt === written.updatedAt);
+      assert.ok(apexDel != null, '"@" removal recorded');
+      assert.deepStrictEqual(apexDel.content.record.diff, { before: written, after: null });
+      const [subDel] = await recordsOf('admin.cli.dnsRecords.delete', sub);
+      assert.deepStrictEqual(subDel.content.record, { subject: subDel.content.record.subject, target: { subdomain: sub } });
+    } finally {
+      await cleanupSubdomains(['@', sub]);
+    }
+  });
+
+  it('[DC12] a write whose platform-trail record this process cannot write is refused before it is done', async function () {
+    const config = await require('@pryv/boiler').getConfig();
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    if (typeof storage.existingPathForUser !== 'function' || process.getuid?.() === 0) return this.skip(); // a file per account, not run as root
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    await storage.forUser(PLATFORM_TRAIL_USER_ID); // the trail file exists
+    const file = storage.existingPathForUser(PLATFORM_TRAIL_USER_ID);
+    const mode = fs.statSync(file).mode & 0o777;
+    const sub = '_dnscli-ro-' + cuid();
+    const yamlPath = path.join(tmpDir, 'dc12.yaml');
+    fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: sub, records: { txt: ['dc12'] } }] }));
+    await platform.setDnsRecord(sub + '-x', { txt: ['x'] });
+    fs.chmodSync(file, 0o444);
+    try {
+      const load = runCli(['load', yamlPath]);
+      assert.strictEqual(load.status, 1, load.stdout);
+      assert.match(load.stderr, /refused, nothing done/);
+      assert.strictEqual(await platform.getDnsRecord(sub), null, 'not written');
+      const del = runCli(['delete', sub + '-x']);
+      assert.strictEqual(del.status, 1, del.stdout);
+      assert.notStrictEqual(await platform.getDnsRecord(sub + '-x'), null, 'not removed');
+    } finally {
+      fs.chmodSync(file, mode);
+      await cleanupSubdomains([sub, sub + '-x']);
     }
   });
 

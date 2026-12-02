@@ -616,19 +616,8 @@ async function recordAct (config, act, fields) {
  */
 function trailRecordPlan (config, act) {
   const methodId = ACT_METHOD_IDS[act];
-  if (methodId == null || config.get('audit:active') !== true) return null;
-  const storage = require('storages').auditStorage;
-  if (storage == null || storage.acceptsPlatformTrail?.() !== true) return null;
-  const AuditFilter = require('../components/audit/src/AuditFilter.ts').default;
-  const filter = new AuditFilter({
-    syslogFilter: config.get('audit:syslog:filter'),
-    storageFilter: config.get('audit:storage:filter'),
-    platformTrailFilter: config.get('audit:platformTrail:filter') ?? null
-  });
-  const channels = filter.isAudited(methodId);
-  if (!channels || channels.platformTrail !== true) return null;
-  const problem = require('../components/api-server/src/methods/systemAdminAudit.ts').trailWriteProblem(storage);
-  return problem != null ? { problem } : { storage, methodId };
+  if (methodId == null) return null;
+  return require('../components/api-server/src/methods/helpers/shellActTrail.ts').shellTrailPlan(config, methodId);
 }
 
 /**
@@ -665,11 +654,7 @@ async function storeAct (config, act, fields) {
         ' (run this tool as the server\'s user); the act is in the log line.');
       return;
     }
-    const { storage, methodId } = plan;
-    const C = require('../components/audit/src/Constants.ts').default;
-    let osUser = 'unknown';
-    try { osUser = require('os').userInfo().username; } catch (_e) { /* no passwd entry in some containers */ }
-    const record = { subject: { via: 'cli', osUser } };
+    const record = {};
     const diff = {};
     for (const [k, v] of Object.entries(fields)) {
       if (v == null) continue;
@@ -677,22 +662,7 @@ async function storeAct (config, act, fields) {
       else diff[k] = v;
     }
     if (Object.keys(diff).length > 0) record.diff = diff;
-    const now = require('unix-timestamp').now();
-    const event = {
-      id: require('@paralleldrive/cuid2').createId(),
-      createdBy: 'system',
-      modifiedBy: 'system',
-      streamIds: [C.ACCESS_STREAM_ID_PREFIX + 'admin-cli', C.ACTION_STREAM_ID_PREFIX + methodId],
-      time: now,
-      endTime: now,
-      created: now,
-      modified: now,
-      trashed: false,
-      type: C.EVENT_TYPE_VALID,
-      content: { action: methodId, source: { name: 'admin-cli' }, record }
-    };
-    const trail = await storage.forUser(C.PLATFORM_TRAIL_USER_ID);
-    await trail.createEvent(event);
+    await require('../components/api-server/src/methods/helpers/shellActTrail.ts').writeShellRecord(plan, 'admin-cli', record);
   } catch (err) {
     console.error('admin: the platform-trail record of this act was not written: ' + ((err && err.message) || err));
   }
