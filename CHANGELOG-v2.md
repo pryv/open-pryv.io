@@ -67,6 +67,18 @@ called on each core).
 - **`bin/dns-records.js`** prints the values before and after of every write or removal of `@`.
   `load --replace` keeps `@` when the file has none (a file exported before it existed);
   `--replace-apex` removes it too.
+- **Lockdown `permissions.refused`, and the `gitops` profile refuses `dns:zone`.** A new
+  `admin.lockdown.permissions.refused` list refuses the acts only a permission allows (403
+  `admin-lockdown-permission`, administrator sessions and the admin key alike, `/reg/records`
+  included); `dns:zone` is the one this release knows: writing or deleting `@`, and moving a static
+  entry of the files to the store. The `gitops` profile now lists it, so no store row hides the
+  files' zone; ordinary runtime records stay writable. A release without this setting refuses to
+  start with it (on a rollback, remove it).
+- **`bin/dns-records.js` leaves a platform-trail record** of every write and removal (`@`
+  included), as the administration routes do: `admin.cli.dnsRecords.set` / `.delete`, subject
+  `cli` with the OS user, the name, the record kinds (for `@` its values before and after), and
+  `force` on a write done with `--force`. A write whose record this process cannot write is
+  refused before anything is done (run the tool as the server's OS user).
 - **Core-info rows** now carry `release`, `dns: true` on a core running the DNS server, and
   `domainMismatch`: the first core records the platform's domain in the store; a core whose
   `dns.domain` differs logs an error at boot and reports `domainMismatch: true` (it still boots).
