@@ -218,6 +218,23 @@ describe('[CMCCAP] cmc/capability', () => {
       assert.deepEqual(offer.content.request, VALID_REQUEST_TRIGGER.content.request);
     });
 
+    it('[CC38] a membership offer names the requester\'s account id (never a client value); any other offer carries none', async () => {
+      const offerOf = async (request, extra = {}) => {
+        const mall = fakeMall();
+        await mintCapability({
+          userId: 'u1',
+          triggerEvent: { ...VALID_REQUEST_TRIGGER, content: { ...VALID_REQUEST_TRIGGER.content, request, ...extra } },
+          deps: { mall, idGen: () => 'cap38', now: () => 1000 },
+        });
+        return mall.calls.eventsCreated[0].content;
+      };
+      const membership = { ...VALID_REQUEST_TRIGGER.content.request, membership: true };
+      assert.equal((await offerOf(membership)).requesterUserId, 'u1');
+      assert.equal((await offerOf(membership, { requesterUserId: 'someone-else' })).requesterUserId, 'u1', 'a client value is replaced');
+      assert.equal('requesterUserId' in (await offerOf(VALID_REQUEST_TRIGGER.content.request, { requesterUserId: 'someone-else' })), false, 'removed from another offer');
+      assert.equal('requesterUserId' in (await offerOf({ ...membership, membership: 'true' })), false, 'only a boolean true is a membership');
+    });
+
     it('[CC03] honors a custom ttlSeconds', async () => {
       const mall = fakeMall();
       const r = await mintCapability({

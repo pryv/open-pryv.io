@@ -287,6 +287,15 @@ describe('[CMCAO] cmc/acceptOrchestration', () => {
       assert.strictEqual(requesterAppCodeFromOffer(null), null);
     });
 
+    it('[AO-MUID] a membership records its member\'s account id when one is given, nothing otherwise', () => {
+      const counterparty = { username: 'provider-a', host: 'example.com' };
+      const stamp = (membership) => buildDataGrantPayload({ offerEvent: VALID_OFFER, counterparty, membership }).clientData.cmc.membership;
+      assert.equal(stamp({ approvedBy: null, memberUserId: 'member-id' }).memberUserId, 'member-id');
+      assert.equal('memberUserId' in stamp({ approvedBy: null, memberUserId: null }), false);
+      assert.equal('memberUserId' in stamp({ approvedBy: null }), false);
+      assert.equal(buildDataGrantPayload({ offerEvent: VALID_OFFER, counterparty }).clientData.cmc.membership, undefined, 'not a membership');
+    });
+
     it('[AO-AT1] defaults to a shared data-grant when request.accessType is absent', () => {
       const payload = buildDataGrantPayload({
         offerEvent: VALID_OFFER,

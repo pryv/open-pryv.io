@@ -271,8 +271,9 @@ function buildDataGrantPayload (params: {
   // membership access (`role: 'member'`), the administrator may narrow the
   // teams whatever the offer's `allowUserChoice` says, and the record of the
   // approval rides on the access. `approvedBy` is the delegation marker when
-  // a delegate accepted, null for the owner.
-  membership?: { approvedBy: Record<string, unknown> | null };
+  // a delegate accepted, null for the owner. `memberUserId` is the member's
+  // account id as the member's core stamped it on the offer (absent: null).
+  membership?: { approvedBy: Record<string, unknown> | null; memberUserId?: string | null };
 }): Record<string, unknown> {
   const { offerEvent, counterparty, accessName, features, extraPermissions, grantedPermissions, acceptEventId, scopeStreamId, membership } = params;
   const meta = offerEvent?.content?.requesterMeta ?? {};
@@ -330,6 +331,9 @@ function buildDataGrantPayload (params: {
           requestedScopes: offeredPerms
             .map((p) => (p as { streamId?: unknown }).streamId)
             .filter((s): s is string => typeof s === 'string'),
+          // The member's account id, when its core reported it: the review
+          // of the group's applications tells its members apart by it.
+          ...(typeof membership.memberUserId === 'string' ? { memberUserId: membership.memberUserId } : {}),
         },
       };
   return {

@@ -248,7 +248,8 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
     it('[GA01] a membership request accepted by the owner mints a member-role access with its record; the member cannot accept consents for the group', async function () {
       const { membershipAccess, membershipToken, teamStream, mirror } = await joinGroup('team-join');
       assert.strictEqual(membershipAccess.type, 'shared');
-      assert.deepStrictEqual(membershipAccess.clientData.cmc.membership, { approvedBy: null, requestedScopes: [teamStream] });
+      // The member's account id, stamped by the member's core on its request.
+      assert.deepStrictEqual(membershipAccess.clientData.cmc.membership, { approvedBy: null, requestedScopes: [teamStream], memberUserId: member.fixture.attrs.id });
       assert.deepStrictEqual(membershipAccess.clientData.cmc.features, { chat: false, systemMessaging: true });
       assert.deepStrictEqual(membershipAccess.clientData.cmc.counterparty.username, member.username);
       // The name the member gave when asking, kept through the back-channel stamp.

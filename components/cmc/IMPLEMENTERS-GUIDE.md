@@ -1459,11 +1459,14 @@ The hand-off is the **capability URL** (QR code or link) the member shows to an 
     features: { chat: false, systemMessaging: true },
     membership: {
       approvedBy: { delegate: { username: string, hostSlug?: string }, relId: string } | null,  // null: the owner
-      requestedScopes: string[]               // the team streams the member asked for
+      requestedScopes: string[],              // the team streams the member asked for
+      memberUserId?: string                   // the member's account id (absent on a request from an earlier release)
     }
   } }
 }
 ```
+
+`memberUserId` comes from the offer: the member's core stamps `requesterUserId` (the account the request is written in) on the offer content of a membership request, and on no other offer; a value the client wrote there is replaced or removed. The platform's review of OAuth applications tells a group's members apart by it.
 
 The granted team streams are created on the group account if missing. On the member's account, the accept mirrored into `:_cmc:inbox` carries `membership: true` and `grantedAccess.apiEndpoint`, the membership's endpoint: the member's app opens a `pryv.Connection` on it to act in the group. Match the mirror on `from` (the group) and `requesterAppCode`, and require `membership: true` when present.
 

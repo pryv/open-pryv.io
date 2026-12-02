@@ -51,6 +51,8 @@ type OfferShape = {
     requesterMeta?: { username?: string; from?: { username?: string; host?: string }; host?: string; [k: string]: unknown };
     requesterUsername?: string;
     requesterHost?: string;
+    // A membership offer: the member's account id, stamped by the member's core.
+    requesterUserId?: unknown;
     [k: string]: unknown;
   };
   [k: string]: unknown;
@@ -314,7 +316,7 @@ async function handleAccept (params: {
       // and its channels name one relationship consistently.
       scopeStreamId: anchorScope,
       // `approvedBy` is completed once the delegation lineage is known (3c).
-      membership: isMembership ? { approvedBy: null } : undefined,
+      membership: isMembership ? { approvedBy: null, memberUserId: memberUserIdOf(offer) } : undefined,
     });
   } catch (err: unknown) {
     const e = err as { id?: string; message?: string };
@@ -1221,6 +1223,16 @@ function inferCounterparty (offer: OfferShape, capabilityUrl: string): { usernam
   }
   if (host == null) return null;
   return { username, host };
+}
+
+/**
+ * The member's account id a membership offer carries (`requesterUserId`,
+ * stamped by the member's core): a string of 1 to 100 characters, else null
+ * (an offer of an earlier release, or a malformed value).
+ */
+function memberUserIdOf (offer: OfferShape): string | null {
+  const v = offer?.content?.requesterUserId;
+  return typeof v === 'string' && v.length > 0 && v.length <= 100 ? v : null;
 }
 
 /** Whether the capability URL's token is one of this account's own accesses. */
