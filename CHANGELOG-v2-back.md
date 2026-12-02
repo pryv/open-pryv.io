@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Tests: delegation and administrator erasure across two cores, upgrade check
+
+- Tests: two-core suite `[2CD1]`-`[2CD3]` (a delegate token taken on the delegate's core for an account of the
+  other core, kept while its session lives, a new one once it ended; the delegate's email change and password-reset
+  request on the account's core; no administrator role for an account with a delegate, from either core) and
+  `[2CE1]`-`[2CE3]` (`users:erase` asked on the wrong core answers `homeCoreUrl`; the strict guard refuses the
+  erasure of a delegate whose controlled account's core does not answer, `data.unavailable`, and lets it pass once
+  that core is back; an owner session of one core erases an account on its home core). The suite's cores now
+  register the role and erasure methods, as `server.ts` does.
+- `scripts/upgrade-check.mjs`: boots a previous release's `bin/master.js` on a fresh store (PostgreSQL or SQLite),
+  writes accounts, a stream and an event, an app and a shared access, an administrator role, a platform setting and
+  an erasure, then boots this checkout on the same store with the same configuration and reads each back.
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a

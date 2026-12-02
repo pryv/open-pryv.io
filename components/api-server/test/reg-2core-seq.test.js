@@ -2085,6 +2085,164 @@ describe('[RG2C] Two-core integration tests', function () {
     });
   });
 
+  describe('Delegation and administrator erasure across cores', () => {
+    // The delegate's account on Core A, the account it controls on Core B, and
+    // an owner's administrator session whose home core is Core A.
+    const roles = require('business/src/admin/roles.ts');
+    const sessions = require('business/src/admin/sessions.ts');
+    const setup = require('business/src/admin/setupState.ts');
+    const { KEYS } = require('business/src/admin/store.ts');
+    const ERASE = '/system/admin/users/erase';
+    const TRUSTED_APP = 'pryv-test-no-cors';
+    const ownerId = 'tdlo' + Date.now().toString(36);
+    let delegate, controlled, controlledId, relId, asOwner, setupBefore;
+
+    async function register (port, hosting, prefix) {
+      const username = prefix + Date.now().toString(36);
+      const res = await httpRequest(port, 'POST', '/users', {
+        appId: 'test-2core',
+        username,
+        password: 'testpassw0rd',
+        email: username + '@test.example.com',
+        insurancenumber: String(Math.floor(Math.random() * 900) + 100),
+        language: 'en',
+        hosting
+      });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      return { username, token: new URL(res.body.apiEndpoint).username };
+    }
+    async function listedOn (port, username) {
+      const res = await httpRequest(port, 'GET', '/system/admin/users', null, { Authorization: ADMIN_KEY });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return (res.body.users || []).find((u) => u.username === username) ?? null;
+    }
+    const getToken = () => httpRequest(CORE_A_PORT, 'POST', '/' + delegate.username + '/delegations/controlled/' + controlled.username + '/token', {}, { Authorization: delegate.token });
+    const readWith = (port, token) => httpRequest(port, 'GET', '/' + controlled.username + '/access-info', null, { Authorization: token });
+    const erase = (port, body) => httpRequest(port, 'POST', ERASE, body, { Authorization: asOwner });
+    const sameUrl = (a, b) => String(a).replace(/\/$/, '') === String(b).replace(/\/$/, '');
+
+    before(async () => {
+      setupBefore = await platformDB.getPlatformKv(KEYS.setupState);
+      if ((await setup.readSetupState(platformDB))?.state === 'pending') await setup.recordLegacyReady(platformDB, { coreId: CORE_A_ID, now: Date.now() });
+      delegate = await register(CORE_A_PORT, CORE_A_HOSTING, 'tdla');
+      controlled = await register(CORE_B_PORT, CORE_B_HOSTING, 'tdlb');
+      controlledId = (await listedOn(CORE_B_PORT, controlled.username))?.id;
+      assert.ok(controlledId != null, 'the controlled account is listed on Core B');
+      // The controlled account (Core B) asks the delegate (Core A), which accepts on its own core.
+      const ask = await httpRequest(CORE_B_PORT, 'POST', '/' + controlled.username + '/delegations/attach-request', { delegateUsername: delegate.username }, { Authorization: controlled.token });
+      assert.strictEqual(ask.status, 201, JSON.stringify(ask.body));
+      relId = ask.body.delegation?.relId;
+      const accepted = await httpRequest(CORE_A_PORT, 'POST', '/' + delegate.username + '/delegations/controlled/' + controlled.username + '/accept', {}, { Authorization: delegate.token });
+      assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+      const now = Date.now();
+      await roles.grantRole(platformDB, ownerId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+      asOwner = 'AdminSession ' + (await sessions.createAdminSession(platformDB, { userId: ownerId, homeCore: CORE_A_ID, mfaAt: now, now: now + 1, ttlMs: 10 * 60 * 1000 })).token;
+    });
+
+    after(async () => {
+      // Core B back if a test stopped it and failed before restarting it.
+      if (coreB == null || hasExited(coreB)) coreB = await startCore(coreBEnv);
+      await platformDB.deletePlatformKv(KEYS.rolePrefix + ownerId).catch(() => {});
+      if (setupBefore == null) await platformDB.deletePlatformKv(KEYS.setupState).catch(() => {});
+      else await platformDB.setPlatformKv(KEYS.setupState, setupBefore);
+    });
+
+    it('[2CD1] a delegate token taken on the delegate\'s core reads the controlled account on its own core only; taken again while its session lives, it is the same token', async () => {
+      const first = await getToken();
+      assert.strictEqual(first.status, 200, JSON.stringify(first.body));
+      assert.ok(first.body.apiEndpoint.includes(controlled.username), first.body.apiEndpoint);
+      const onB = await readWith(CORE_B_PORT, first.body.token);
+      assert.strictEqual(onB.status, 200, JSON.stringify(onB.body));
+      assert.strictEqual(onB.body.type, 'personal');
+      const onA = await readWith(CORE_A_PORT, first.body.token);
+      assert.deepStrictEqual([onA.status, onA.body.error?.id], [421, 'wrong-core'], JSON.stringify(onA.body));
+      assert.ok(sameUrl(onA.body.error.coreUrl, CORE_B_URL), JSON.stringify(onA.body));
+      const again = await getToken();
+      assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+      assert.strictEqual(again.body.token, first.body.token, 'the live token is kept');
+    });
+
+    it('[2CD2] once the delegate token\'s session ends on the controlled account\'s core, the next token taken through the delegate\'s core is a new one that reads it', async () => {
+      const before = await getToken();
+      assert.strictEqual(before.status, 200, JSON.stringify(before.body));
+      const out = await httpRequest(CORE_B_PORT, 'POST', '/' + controlled.username + '/auth/logout', {}, { Authorization: before.body.token });
+      assert.strictEqual(out.status, 200, JSON.stringify(out.body));
+      const ended = await readWith(CORE_B_PORT, before.body.token);
+      assert.notStrictEqual(ended.status, 200, 'the ended token reads nothing: ' + JSON.stringify(ended.body));
+      const renewed = await getToken();
+      assert.strictEqual(renewed.status, 200, JSON.stringify(renewed.body));
+      assert.notStrictEqual(renewed.body.token, before.body.token, 'a new token');
+      const reads = await readWith(CORE_B_PORT, renewed.body.token);
+      assert.strictEqual(reads.status, 200, JSON.stringify(reads.body));
+      assert.notStrictEqual((await readWith(CORE_B_PORT, before.body.token)).status, 200, 'the ended token stays ended');
+    });
+
+    it('[2CD3] the delegate token changes the controlled account\'s email and asks a password reset on its core; the account gets no administrator role while it has a delegate, from either core', async () => {
+      const pat = (await getToken()).body.token;
+      const email = 'reset-' + controlled.username + '@test.example.com';
+      const upd = await httpRequest(CORE_B_PORT, 'PUT', '/' + controlled.username + '/account', { email }, { Authorization: pat });
+      assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+      assert.strictEqual(upd.body.account?.email, email, JSON.stringify(upd.body));
+      const reset = await httpRequest(CORE_B_PORT, 'POST', '/' + controlled.username + '/account/request-password-reset', { appId: TRUSTED_APP });
+      assert.strictEqual(reset.status, 200, JSON.stringify(reset.body));
+      // The role grant is decided on the account's home core: refused there (a delegate) ...
+      const grant = await httpRequest(CORE_B_PORT, 'PUT', '/system/admin/roles/' + controlledId, { role: 'app-reviewer', scope: 'platform' }, { Authorization: ADMIN_KEY });
+      assert.deepStrictEqual([grant.status, grant.body.error?.id, grant.body.error?.data?.id], [400, 'invalid-operation', 'account-has-delegate'], JSON.stringify(grant.body));
+      // ... and Core A sends the lookup there, and has no such account itself.
+      const lookup = await httpRequest(CORE_A_PORT, 'GET', '/system/admin/roles/by-username/' + controlled.username, null, { Authorization: ADMIN_KEY });
+      assert.deepStrictEqual([lookup.status, lookup.body.error?.id], [400, 'invalid-operation'], JSON.stringify(lookup.body));
+      assert.ok(sameUrl(lookup.body.error.data?.homeCoreUrl, CORE_B_URL), JSON.stringify(lookup.body));
+      const grantOnA = await httpRequest(CORE_A_PORT, 'PUT', '/system/admin/roles/' + controlledId, { role: 'app-reviewer', scope: 'platform' }, { Authorization: ADMIN_KEY });
+      assert.strictEqual(grantOnA.status, 404, JSON.stringify(grantOnA.body));
+      assert.strictEqual(await roles.readRoleRow(platformDB, controlledId), null, 'no role row written');
+    });
+
+    it('[2CE1] an erasure asked on Core A for an account of Core B answers its home core and erases nothing; a dry run on Core B answers the account', async () => {
+      for (const dryRun of [true, false]) {
+        const r = await erase(CORE_A_PORT, { username: controlled.username, dryRun });
+        assert.deepStrictEqual([r.status, r.body.error?.id], [400, 'invalid-operation'], JSON.stringify(r.body));
+        assert.ok(sameUrl(r.body.error.data?.homeCoreUrl, CORE_B_URL), JSON.stringify(r.body));
+      }
+      assert.notStrictEqual(await listedOn(CORE_B_PORT, controlled.username), null, 'still on Core B');
+      const dry = await erase(CORE_B_PORT, { username: controlled.username, dryRun: true });
+      assert.strictEqual(dry.status, 200, JSON.stringify(dry.body));
+      assert.deepStrictEqual(dry.body.erasure, { userId: controlledId, username: controlled.username, dryRun: true, roleGrants: [] });
+    });
+
+    it('[2CE2] the erasure of a delegate whose controlled account\'s core does not answer is refused (unavailable), done or dry run; it passes once that core is back', async () => {
+      const dryRun = await erase(CORE_A_PORT, { username: delegate.username, dryRun: true });
+      assert.strictEqual(dryRun.status, 200, 'premise, both cores up: ' + JSON.stringify(dryRun.body));
+      await stopCore(coreB);
+      try {
+        for (const body of [{ username: delegate.username, dryRun: true }, { username: delegate.username }]) {
+          const r = await erase(CORE_A_PORT, body);
+          assert.deepStrictEqual([r.status, r.body.error?.id], [400, 'invalid-operation'], JSON.stringify(body) + ' ' + JSON.stringify(r.body));
+          const data = r.body.error.data || {};
+          assert.deepStrictEqual([data.unavailable, data.guard], [true, 'delegation'], JSON.stringify(r.body));
+          assert.strictEqual(data.uncheckedRelationships?.length, 1, JSON.stringify(r.body));
+          if (relId != null) assert.strictEqual(data.uncheckedRelationships[0], relId);
+          assert.ok(!JSON.stringify(r.body).includes(String(CORE_B_PORT)), 'the answer does not name the other core');
+        }
+        assert.notStrictEqual(await listedOn(CORE_A_PORT, delegate.username), null, 'the delegate account is still there');
+      } finally {
+        coreB = await startCore(coreBEnv);
+      }
+      const back = await erase(CORE_A_PORT, { username: delegate.username, dryRun: true });
+      assert.strictEqual(back.status, 200, JSON.stringify(back.body));
+    });
+
+    it('[2CE3] an owner session of Core A erases the controlled account on its home core, Core B; the delegate then gets no token for it', async () => {
+      const done = await erase(CORE_B_PORT, { username: controlled.username, userId: controlledId });
+      assert.strictEqual(done.status, 200, JSON.stringify(done.body));
+      assert.deepStrictEqual(done.body.erasure, { userId: controlledId, username: controlled.username, dryRun: false, roleGrants: [] });
+      assert.strictEqual(await listedOn(CORE_B_PORT, controlled.username), null, 'gone from Core B');
+      const lookup = await httpRequest(CORE_A_PORT, 'GET', '/reg/cores?username=' + controlled.username);
+      assert.notStrictEqual(lookup.status, 200, 'gone from the platform: ' + JSON.stringify(lookup.body));
+      const token = await getToken();
+      assert.ok([404, 410].includes(token.status), JSON.stringify(token.body));
+    });
+  });
+
   describe('Erasure ledger across cores', () => {
     it('[2CEL1] an account erased on Core A is found by Core B\'s lookup, by id and by name, and a restore check with Core B\'s key refuses it', async () => {
       const username = 'tcerl' + Date.now().toString(36);

@@ -244,8 +244,10 @@ const http = require('node:http');
   // Register API methods directly on the Application instance
   await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
   await require('api-server/src/methods/systemAdmin.ts').default(app.systemAPI);
+  await require('api-server/src/methods/systemAdminRoles.ts').default(app.systemAPI);
   await require('api-server/src/methods/systemAdminOauth.ts').default(app.systemAPI);
   await require('api-server/src/methods/systemAdminAudit.ts').default(app.systemAPI);
+  await require('api-server/src/methods/systemAdminErasure.ts').default(app.systemAPI);
   await require('api-server/src/methods/oauthApps.ts').default(app.api);
   await require('api-server/src/methods/utility.ts').default(app.api);
   await require('api-server/src/methods/auth/login.ts').default(app.api);
