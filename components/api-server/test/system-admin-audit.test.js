@@ -825,4 +825,20 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
       assert.equal((await coreRequest.get('/system/admin/users').set('authorization', adminKey).query(bad)).status, 400, JSON.stringify(bad));
     }
   });
+
+  it('[SYAU8] GET /system/admin/users: each account carries the fields the platform shows, never the hidden ones', async () => {
+    const username = ('syaufl' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const fu = await getNewFixture().user(username, { password: PASSWORD, phoneNumber: '+41000000001', appId: 'syau-hidden-app', referer: 'syau-hidden-referer' });
+    usedUsers.push(fu.attrs.id);
+    const res = await coreRequest.get('/system/admin/users').set('authorization', adminKey).query({ search: username });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.users.length, 1);
+    const listed = res.body.users[0];
+    assert.equal(listed.username, username);
+    assert.equal(listed.id, fu.attrs.id);
+    assert.equal(listed.phoneNumber, '+41000000001', 'a shown custom field');
+    for (const hidden of ['appId', 'invitationToken', 'referer', 'password', 'passwordHash']) {
+      assert.ok(!(hidden in listed), hidden + ' is not listed');
+    }
+  });
 });

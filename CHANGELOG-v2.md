@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Administration: the account list carries the account fields the platform shows
+
+`GET /system/admin/users` (`users:read`) now gives, for each account, the account fields marked
+`isShown` in `custom.systemStreams` (a platform's custom fields, `storageUsed`, ...) next to
+`username`, `id`, `email`, `language` and `core`. Hidden fields (`appId`, `invitationToken`,
+`referer`) and the password are never listed. Nothing else changed: same paging, same audit record.
+The platform portal offers them as columns of its account list.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
