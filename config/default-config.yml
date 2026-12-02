@@ -1147,13 +1147,16 @@ dns:
   #  - Entries here are authoritative on this core: they shadow runtime records
   #    of the same name (see drift warning log). An owner moves an entry to the
   #    platform store (POST /system/admin/dns/records, permission dns:zone):
-  #    the other cores serve it at once; remove it from this file afterwards so
+  #    the other cores serve it within their 30 s refresh; remove it from this file afterwards so
   #    later edits made in the store apply here too.
   #  - mx: [{ priority, exchange }] and caa: [{ flags, tag, value }] are accepted too.
   records:               # root domain records
     # A value written to the platform store (the `@` row) replaces this one, type
     # by type; ns and soa are generated when neither gives them (soa here is a
     # full record: primary, admin, serial, refresh, retry, expiration, minimum).
+    # mx exchanges may be written with a trailing dot; a caa record is served as
+    # written (any tag, flags 0 to 255), the store accepts issue/issuewild/iodef
+    # with flags 0 or 128 only.
     root:
       a: []
       aaaa: []

@@ -47,8 +47,15 @@ const CAA_TAGS = ['issue', 'issuewild', 'iodef'];
 const MAX_CAA_VALUE = 255;
 // eslint-disable-next-line no-control-regex
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
-/** A CAA issuer parameter: `tag=value` (RFC 8659 section 4.2). */
-const CAA_PARAM_RE = /^[A-Za-z0-9]+=[\x21-\x3a\x3c-\x7e]*$/;
+/**
+ * A CAA issuer parameter: `tag = value`, the tag letters and digits with
+ * inner hyphens, blanks around `=` (RFC 8659 section 4.2).
+ */
+const CAA_PARAM_RE = /^[A-Za-z0-9](?:-*[A-Za-z0-9])*[ \t]*=[ \t]*[\x21-\x3a\x3c-\x7e]*$/;
+/** What the wire encoder needs of a CAA tag: 1 to 255 printable ASCII characters (its length is one octet). */
+const CAA_ENCODABLE_TAG = /^[\x21-\x7e]{1,255}$/;
+/** A CAA record's data is at most 65535 octets: flags and tag length take 2. */
+const MAX_CAA_DATA = 65533;
 
 /** The SOA fields the bare domain's row may set; `primary` and `serial` are generated. */
 const SOA_OVERRIDES = ['admin', 'refresh', 'retry', 'expiration', 'minimum'];
@@ -152,6 +159,13 @@ export function validateDnsRecord (subdomain: unknown, records: unknown): string
   if (rec.cname != null && (rec.mx != null || rec.caa != null)) {
     errors.push('a name with a cname holds no other record: mx and caa are refused next to it');
   }
+  // An empty list says "none" at the bare domain only (over the files); on a
+  // name it would store a row without data.
+  for (const key of ['mx', 'caa']) {
+    if (Array.isArray(rec[key]) && (rec[key] as unknown[]).length === 0) {
+      errors.push(`${key} must hold at least one record (an empty list is accepted at the bare domain only); leave the key out instead`);
+    }
+  }
   validateValues(rec, errors, rec.cname != null ? 1 : 0);
   if (rec.cname != null) {
     if (typeof rec.cname !== 'string' || !isValidName(rec.cname)) errors.push('cname must be a valid host name');
@@ -224,7 +238,8 @@ function isSoaAdmin (v: unknown): boolean {
 }
 
 /**
- * Problems of one MX list: 1 to 16 records `{ priority, exchange }`, priority
+ * Problems of one MX list: at most 16 records `{ priority, exchange }` (an
+ * empty list is refused on a name by `validateDnsRecord`), priority
  * 0 to 65535, exchange a host name; or the null MX `{ priority: 0, exchange:
  * "." }` alone ("this name receives no mail", RFC 7505).
  */
@@ -252,7 +267,8 @@ export function mxProblems (mx: unknown): string[] {
 }
 
 /**
- * Problems of one CAA list: 1 to 16 records `{ flags?, tag, value }`, flags 0
+ * Problems of one CAA list: at most 16 records `{ flags?, tag, value }` (an
+ * empty list is refused on a name by `validateDnsRecord`), flags 0
  * or 128, tag `issue` / `issuewild` / `iodef`, value at most 255 octets of
  * printable ASCII: for `issue` / `issuewild` an issuer domain with optional
  * `; name=value` parameters, or `;` (no CA may issue); for `iodef` a
@@ -285,6 +301,35 @@ export function caaProblems (caa: unknown): string[] {
     }
   }
   return errors;
+}
+
+/**
+ * Why one CAA record of a core's files (`dns.records.root.caa`) cannot be
+ * served, or null. The files are the operator's own and earlier releases
+ * served any tag and flags they held (`issuemail`, `contactemail`, a reserved
+ * flag bit): only what the wire encoder needs is checked here. The platform
+ * store keeps the strict validation of `caaProblems`.
+ */
+export function fileCaaProblem (entry: unknown): string | null {
+  if (entry == null || typeof entry !== 'object' || Array.isArray(entry)) return 'a CAA record is an object { flags, tag, value }';
+  const { flags, tag, value } = entry as Record<string, unknown>;
+  if (flags != null && !(Number.isInteger(flags) && (flags as number) >= 0 && (flags as number) <= 255)) return 'flags must be a whole number from 0 to 255';
+  if (typeof tag !== 'string' || !CAA_ENCODABLE_TAG.test(tag)) return 'tag must be 1 to 255 printable ASCII characters';
+  if (typeof value !== 'string' || Buffer.byteLength(tag + value, 'utf8') > MAX_CAA_DATA) return 'value must be a string (tag and value at most 65533 octets)';
+  return null;
+}
+
+/**
+ * The bare domain's row as a client may write it: `updatedAt` is the
+ * server's (the time of the write, the SOA serial), so a value sent by the
+ * client is dropped before anything reads it. Other names are returned as
+ * given.
+ */
+export function withoutServerFields (subdomain: unknown, records: unknown): unknown {
+  if (subdomain !== APEX || records == null || typeof records !== 'object' || Array.isArray(records)) return records;
+  const rest: Record<string, unknown> = { ...(records as Record<string, unknown>) };
+  delete rest.updatedAt;
+  return rest;
 }
 
 function isIodefUrl (value: string): boolean {
@@ -446,8 +491,8 @@ export function isEncodableAnswer (answer: EncodableAnswer): boolean {
       return typeof answer.primary === 'string' && typeof answer.admin === 'string' &&
         [answer.serial, answer.refresh, answer.retry, answer.expiration, answer.minimum]
           .every((n) => Number.isFinite(n));
-    case 0x101: // CAA
-      return typeof answer.tag === 'string' && typeof answer.value === 'string' && CAA_FLAGS.includes(answer.flags as number);
+    case 0x101: // CAA: one octet of flags, one of tag length (the store accepts flags 0 / 128 only, the files any octet)
+      return fileCaaProblem(answer) === null;
     default:
       return true;
   }

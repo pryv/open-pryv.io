@@ -22,7 +22,7 @@ const dgram = require('dgram');
 const net = require('net');
 const { Packet } = require('dns2');
 const { createDnsServer } = require('../src/index.ts');
-const { validateDnsRecord, normalizeStoredRecord } = require('../src/recordValidation.ts');
+const { validateDnsRecord, normalizeStoredRecord, withoutServerFields } = require('../src/recordValidation.ts');
 
 const D = 'dnz.test';
 
@@ -123,7 +123,9 @@ describe('[DNZV] DNS records: MX, CAA and the bare domain\'s row, validation', f
       [{ tag: 'issue', value: 'letsencrypt.org; validationmethods=dns-01' }],
       [{ flags: 128, tag: 'issuewild', value: ';' }],
       [{ flags: 0, tag: 'iodef', value: 'mailto:security@example.org' }],
-      [{ flags: 0, tag: 'iodef', value: 'https://report.example.org/caa' }]
+      [{ flags: 0, tag: 'iodef', value: 'https://report.example.org/caa' }],
+      // RFC 8659 section 4.2: inner hyphens in a parameter tag, blanks around "=".
+      [{ flags: 0, tag: 'issue', value: 'ca.example.net; policy-id = 1; account-uri=https://ca.example.net/acct/1' }]
     ]) assert.deepStrictEqual(validateDnsRecord('certs', { caa }), [], JSON.stringify(caa));
     for (const caa of [
       { tag: 'issue', value: 'letsencrypt.org' },
@@ -135,8 +137,23 @@ describe('[DNZV] DNS records: MX, CAA and the bare domain\'s row, validation', f
       [{ flags: 0, tag: 'issue', value: 'x'.repeat(256) }],
       [{ flags: 0, tag: 'iodef', value: 'http://report.example.org' }],
       [{ flags: 0, tag: 'iodef', value: 'mailto:nobody' }],
+      [{ flags: 0, tag: 'issue', value: 'ca.example.net; -lead=1' }],
+      [{ flags: 0, tag: 'issue', value: 'ca.example.net; trail-=1' }],
       new Array(17).fill({ flags: 0, tag: 'issue', value: 'letsencrypt.org' })
     ]) assert.ok(validateDnsRecord('certs', { caa }).length > 0, JSON.stringify(caa));
+  });
+
+  it('[DNZV7] an empty MX or CAA list says "none" at the bare domain only; on a name it is refused', () => {
+    for (const records of [{ mx: [] }, { caa: [] }, { a: ['192.0.2.1'], caa: [] }]) {
+      assert.ok(validateDnsRecord('dnz-empty', records).some((p) => /at the bare domain only/.test(p)), JSON.stringify(records));
+      assert.deepStrictEqual(validateDnsRecord('@', records), [], JSON.stringify(records));
+    }
+  });
+
+  it('[DNZV8] a client\'s `updatedAt` on the bare domain\'s row is dropped; the server stamps it', () => {
+    assert.deepStrictEqual(withoutServerFields('@', { mx: [], updatedAt: 5 }), { mx: [] });
+    const sub = { a: ['192.0.2.1'] };
+    assert.strictEqual(withoutServerFields('www', sub), sub);
   });
 
   it('[DNZV3] a name with a cname holds no mx nor caa; a stored cname with a or txt is still read', () => {
@@ -327,6 +344,94 @@ describe('[DNZ] DNS zone: MX and CAA answers, the bare domain in the store, gene
     // The file entry wins on this core: the store's value is not served here.
     const s = await start(store, config);
     assert.deepStrictEqual(await s.resolver.resolve4('diff.' + D), ['192.0.2.2']);
+  });
+
+  it('[DNZ8] a file MX in zone-file form (trailing dot, capitals) is served, normalised', async () => {
+    const warnings = [];
+    const config = createConfig({ 'dns:records:root': { mx: [{ priority: 10, exchange: 'Mail.DNZ8-Example.org.' }, { exchange: 'backup.dnz8-example.org.' }, { priority: 5, exchange: '192.0.2.1' }] } });
+    const server = createDnsServer({ config, platform: createStore(), logger: { ...logger, warn: (m) => warnings.push(m) }, platformRefreshIntervalMs: 0, responseRateLimit: { perSecond: 0, slip: 0 } });
+    await server.start({ port: 0, ip: '127.0.0.1', ip6: null });
+    running.push(server);
+    const resolver = new dns.promises.Resolver();
+    resolver.setServers([`127.0.0.1:${server._getAddresses().udp.port}`]);
+    assert.deepStrictEqual((await resolver.resolveMx(D)).map((m) => [m.priority, m.exchange]).sort(),
+      [[10, 'backup.dnz8-example.org'], [10, 'mail.dnz8-example.org']]);
+    assert.deepStrictEqual(server.zoneView().apex.mx.source, 'files');
+    // An address is not a host name: left out, with a warning.
+    assert.ok(warnings.some((w) => /192\.0\.2\.1/.test(w) && /not served/.test(w)), JSON.stringify(warnings));
+  });
+
+  it('[DNZ9] a file CAA that earlier releases served is still served (any tag, any flags octet); one the encoder cannot carry is not', async () => {
+    const warnings = [];
+    const caa = [
+      { flags: 0, tag: 'issue', value: 'letsencrypt.org' },
+      { flags: 0, tag: 'issuemail', value: 'mail-ca.dnz9.example' },
+      { tag: 'contactemail', value: 'security@dnz9.example' },
+      { flags: 1, tag: 'issue', value: 'ca.dnz9.example' },
+      { flags: 0, tag: 'bad tag', value: 'x' },
+      { flags: 300, tag: 'issue', value: 'ca.dnz9.example' }
+    ];
+    const server = createDnsServer({ config: createConfig({ 'dns:records:root': { caa } }), platform: createStore(), logger: { ...logger, warn: (m) => warnings.push(m) }, platformRefreshIntervalMs: 0, responseRateLimit: { perSecond: 0, slip: 0 } });
+    await server.start({ port: 0, ip: '127.0.0.1', ip6: null });
+    running.push(server);
+    const addrs = server._getAddresses();
+    const resolver = new dns.promises.Resolver();
+    resolver.setServers([`127.0.0.1:${addrs.udp.port}`]);
+    const served = await resolver.resolveCaa(D);
+    assert.strictEqual(served.length, 4, JSON.stringify(served));
+    assert.ok(served.some((c) => c.issuemail === 'mail-ca.dnz9.example'), JSON.stringify(served));
+    assert.ok(served.some((c) => c.contactemail === 'security@dnz9.example'), JSON.stringify(served));
+    assert.ok(served.some((c) => c.critical === 1 && c.issue === 'ca.dnz9.example'), JSON.stringify(served));
+    assert.strictEqual((await rawTcpQuery(addrs.tcp.port, D, 'CAA')).header.ancount, 4);
+    assert.ok(warnings.some((w) => /"bad tag"/.test(w) && /is not served/.test(w)), JSON.stringify(warnings));
+    assert.ok(warnings.some((w) => /issuemail/.test(w) && /store refuses it/.test(w)), JSON.stringify(warnings));
+  });
+
+  it('[DNZ10] CAA at the bare domain (flags 0 and 128) and the null MX answer over UDP and TCP', async () => {
+    const store = createStore({
+      rows: {
+        '@': { caa: [{ flags: 0, tag: 'issue', value: 'letsencrypt.org' }, { flags: 128, tag: 'iodef', value: 'mailto:security@dnz10.example' }], mx: [{ priority: 0, exchange: '.' }] }
+      },
+      coreInfos: [{ id: 'core-a', ip: '192.0.2.10', dns: true, release: 'x' }]
+    });
+    const { resolver, udp, tcp } = await start(store, createConfig());
+    const caa = await resolver.resolveCaa(D);
+    assert.deepStrictEqual(caa.map((c) => [c.critical, c.issue ?? c.iodef]).sort(), [[0, 'letsencrypt.org'], [128, 'mailto:security@dnz10.example']]);
+    assert.strictEqual((await rawQuery(udp, D, 'CAA')).header.ancount, 2);
+    const viaTcp = await rawTcpQuery(tcp, D, 'CAA');
+    assert.deepStrictEqual([viaTcp.header.rcode, viaTcp.header.ancount], [0, 2]);
+    const nullMx = await rawTcpQuery(tcp, D, 'MX');
+    assert.deepStrictEqual(nullMx.answers.map((a) => [a.priority, a.exchange]), [[0, '']]);
+  });
+
+  it('[DNZ11] generated NS leave out a core marked unavailable', async () => {
+    const store = createStore({
+      coreInfos: [
+        { id: 'core-a', ip: '192.0.2.1', dns: true, release: 'x' },
+        { id: 'core-b', ip: '192.0.2.2', dns: true, release: 'x', available: false },
+        { id: 'core-c', ip: '192.0.2.3', dns: true, release: 'x', available: true }
+      ]
+    });
+    const { resolver } = await start(store, createConfig());
+    assert.deepStrictEqual(await resolver.resolveNs(D), ['core-a.' + D, 'core-c.' + D]);
+  });
+
+  it('[DNZ12] a store SOA override is served over a file SOA: primary and serial stay generated', async () => {
+    const fileSoa = { primary: 'ns.files.example', admin: 'files.example', serial: 42, refresh: 1, retry: 2, expiration: 3, minimum: 4 };
+    const store = createStore({ coreInfos: [{ id: 'core-a', ip: '192.0.2.10', dns: true, release: 'x' }] });
+    const { server, udp } = await start(store, createConfig({ 'dns:records:root': { soa: fileSoa } }));
+    let soa = (await rawQuery(udp, D, 'SOA')).answers[0];
+    assert.deepStrictEqual([soa.primary, soa.serial, soa.minimum], ['ns.files.example', 42, 4], 'the files');
+    await store.setDnsRecord('@', { soa: { minimum: 99 }, updatedAt: 1_700_000_000_000 });
+    await server.refreshFromPlatform();
+    soa = (await rawQuery(udp, D, 'SOA')).answers[0];
+    assert.deepStrictEqual([soa.primary, soa.admin, soa.serial, soa.refresh, soa.minimum], ['core-a.' + D, 'hostmaster.' + D, 1_700_000_000, 3600, 99]);
+    assert.strictEqual(server.zoneView().apex.soa.source, 'store');
+    // Written through the server itself: stamped (the serial moves) and normalised as at a refresh.
+    const before = Date.now();
+    await server.updateStaticEntry('@', { soa: { minimum: 99 }, mx: [{ priority: 10, exchange: 'mail.example.net' }], updatedAt: 1 });
+    assert.ok(store.map.get('@').updatedAt >= before, 'the time of the write');
+    assert.ok((await rawQuery(udp, D, 'SOA')).answers[0].serial >= Math.floor(before / 1000));
   });
 
   it('[DNZ7] a bare domain row of the wrong shape is not served: the files stay', async () => {

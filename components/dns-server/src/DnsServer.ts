@@ -26,7 +26,7 @@ import type { Server as NetServer, Socket as NetSocket } from 'node:net';
 import type { ConfigLike as BoilerConfig, Logger } from '@pryv/boiler';
 import { validateRequest, isIgnorableUdpSource, TYPE_OPT } from './wire.ts';
 import type { WireResult, WireHeader, EdnsQuery } from './wire.ts';
-import { validateDnsRecord, isEncodableAnswer, normalizeStoredRecord, mxProblems, caaProblems, APEX } from './recordValidation.ts';
+import { validateDnsRecord, isEncodableAnswer, normalizeStoredRecord, mxProblems, caaProblems, fileCaaProblem, APEX } from './recordValidation.ts';
 import type { EncodableAnswer, MxRecord, CaaRecord, SoaOverride } from './recordValidation.ts';
 import { isPlatformNoAnswer } from 'storages/interfaces/platformStorage/noAnswer.ts';
 import { ResponseRateLimiter, LookupMissBudget, readRrlConfig, networkOf } from './responseRateLimit.ts';
@@ -191,6 +191,13 @@ function digestOf (rows: Map<string, unknown>): string {
   return createHash('sha256').update(canonical(sorted)).digest('hex');
 }
 
+/**
+ * Warnings about this core's files already logged by this process: a server
+ * is also built per zone read on a core without a DNS server, and the files
+ * do not change while the process runs.
+ */
+const warnedFileEntries = new Set<string>();
+
 /** A mailbox in its SOA form: `hostmaster@example.org` becomes `hostmaster.example.org`. */
 function toSoaMailbox (admin: string): string {
   return admin.replace('@', '.').replace(/\.$/, '');
@@ -317,8 +324,13 @@ class DnsServer {
   /**
    * This core's `dns.records.root`, as served when the store's `@` row does
    * not give a type. An MX without a priority is served with 10 and a CAA
-   * without flags with 0, as earlier versions did; an MX or CAA record that
-   * is not valid is left out with a warning.
+   * without flags with 0, as earlier versions did. MX exchanges are
+   * normalised as store rows are (lowercase, one trailing dot stripped: the
+   * zone-file form), then an MX that is still not valid is left out with a
+   * warning. A CAA record is served whenever the wire encoder can carry it
+   * (any tag, any flags octet: what earlier versions served); one the
+   * platform store would refuse is served with a warning, since moving it to
+   * the store needs a valid record.
    */
   #readFileApex (root: Record<string, unknown>): ApexRow & { soa?: SoaRecord } {
     // An empty list in the files (the shipped default) gives nothing: the type
@@ -331,25 +343,40 @@ class DnsServer {
     }
     if (Array.isArray(root.ns) && root.ns.length > 0) out.ns = root.ns.filter((x): x is string => typeof x === 'string' && x !== '');
     if (Array.isArray(root.mx) && root.mx.length > 0) {
-      const mx = root.mx.map((m) => (m != null && typeof m === 'object' && (m as { priority?: unknown }).priority == null ? { ...m, priority: 10 } : m));
+      const given = root.mx.map((m) => (m != null && typeof m === 'object' && (m as { priority?: unknown }).priority == null ? { ...m, priority: 10 } : m));
+      const mx = (normalizeStoredRecord(APEX, { mx: given }).records as { mx: unknown[] }).mx;
       out.mx = mxProblems(mx).length === 0
         ? mx as MxRecord[]
-        : mx.filter((m) => {
+        : mx.filter((m, i) => {
           const ok = mxProblems([m]).length === 0;
-          if (!ok) this.#logger.warn(`DNS: dns.records.root.mx entry ${JSON.stringify(m)} is not valid and is not served`);
+          if (!ok) this.#warnOnce(`DNS: dns.records.root.mx entry ${JSON.stringify(given[i])} is not valid and is not served`);
           return ok;
         }) as MxRecord[];
     }
     if (Array.isArray(root.caa) && root.caa.length > 0) {
       out.caa = root.caa.map((c) => (c != null && typeof c === 'object' && (c as { flags?: unknown }).flags == null ? { ...c, flags: 0 } : c))
         .filter((c) => {
-          const ok = caaProblems([c]).length === 0;
-          if (!ok) this.#logger.warn(`DNS: dns.records.root.caa entry ${JSON.stringify(c)} is not valid and is not served`);
-          return ok;
+          const problem = fileCaaProblem(c);
+          if (problem != null) {
+            this.#warnOnce(`DNS: dns.records.root.caa entry ${JSON.stringify(c)} is not served: ${problem}`);
+            return false;
+          }
+          const strict = caaProblems([c]);
+          if (strict.length > 0) {
+            this.#warnOnce(`DNS: dns.records.root.caa entry ${JSON.stringify(c)} is served, but the platform store refuses it (${strict[0]}): ` +
+              'the bare domain\'s CAA cannot be moved to the store with it');
+          }
+          return true;
         }) as CaaRecord[];
     }
     if (root.soa != null && typeof root.soa === 'object') out.soa = root.soa as SoaRecord;
     return out;
+  }
+
+  #warnOnce (message: string): void {
+    if (warnedFileEntries.has(message)) return;
+    warnedFileEntries.add(message);
+    this.#logger.warn(message);
   }
 
   /**
@@ -402,13 +429,17 @@ class DnsServer {
   /**
    * NS: `<coreId>.<domain>` for every core whose core-info row says it runs
    * a DNS server and has an address, this core included, in core-id order.
+   * A core marked unavailable (pre-registered and not joined yet, or taken
+   * out) is left out, as from the cluster names: resolvers keep the NS set,
+   * and a core that does not answer in it is a lame nameserver for every
+   * name of the platform.
    */
   #generatedNs (): string[] {
     const domain = (this.#domain || '').toLowerCase();
     const self = this.#coreId.toLowerCase();
     const ids = new Set<string>();
     for (const core of this.#coreInfos ?? []) {
-      if (typeof core.id !== 'string') continue;
+      if (typeof core.id !== 'string' || core.available === false) continue;
       const id = core.id.toLowerCase();
       if ((core.dns === true || id === self) && (core.ip || core.ipv6)) ids.add(id);
     }
@@ -970,14 +1001,19 @@ class DnsServer {
       this.#logger.warn(msg);
       throw new Error(msg);
     }
-    if (this.#platform && typeof this.#platform.setDnsRecord === 'function') {
-      await this.#platform.setDnsRecord(subdomain, records);
-    }
     if (subdomain === APEX) {
-      this.#storeApex = records as ApexRow;
+      // As the store routes write it: the time of the write (the SOA serial), normalised as at a refresh.
+      const row = normalizeStoredRecord(APEX, { ...records, updatedAt: Date.now() }).records as ApexRow;
+      if (this.#platform && typeof this.#platform.setDnsRecord === 'function') {
+        await this.#platform.setDnsRecord(APEX, row as DnsRecordEntry);
+      }
+      this.#storeApex = row;
       this.#apex = this.#computeApex();
       this.#logger.info('DNS bare domain updated');
       return;
+    }
+    if (this.#platform && typeof this.#platform.setDnsRecord === 'function') {
+      await this.#platform.setDnsRecord(subdomain, records);
     }
     this.#staticEntries.set(subdomain, records);
     this.#logger.info(`DNS runtime entry updated: ${subdomain}`);
