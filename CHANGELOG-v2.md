@@ -209,6 +209,46 @@ called on each core).
   new grants and back-channels (`clientData.cmc.counterparty.verifiedEndpoint`, server-owned); an older
   grant is verified when its back-channel arrives.
 
+### Security, behaviour change: pending delegation invites are bounded, expire, and no longer hide active relationships
+
+- An account that received more than 1000 delegation invites (any account can send them) lost its older
+  relationships from `delegations.getToken`, `acceptAttach`, `refuseAttach`, `listControlled` and from the checks
+  made when it is deleted. Relationships are now read by status and by relationship id: an active one is always
+  found, whatever the number of pending invites.
+- **New limit:** an account holds at most 50 pending invites received (`delegation.maxPendingInvitesReceived`) and
+  20 sent (`delegation.maxPendingInvitesSent`). `POST /<username>/delegations/attach-request` answers
+  `429 delegation-too-many-pending-invites` past either, with `data.side` `received` (the delegate must answer
+  some) or `sent` (cancel some; `data.limit` gives the limit). It answered `503 delegation-delivery-failed` for any
+  refusal by the delegate's core. Invites sent for an account transfer are outside both limits.
+- **Behaviour change:** an invite not answered within its 30 days is no longer listed by `listControlled` /
+  `listDelegates` (an account-transfer invite stays listed for its owner), is deleted on each account at its next
+  delegation write, no longer blocks a new request to the same delegate (was `409 delegation-already-exists` until
+  cancelled), and its accept answers `410 delegation-invite-expired`. Invites made by earlier releases follow the
+  same rule from the day they were made.
+- `listControlled` and `listDelegates` answer `truncated: true` when an account holds more relationships of one
+  status than one answer carries (20 000); the key is absent otherwise.
+- **Behaviour change:** `refuseAttach` (`POST /<username>/delegations/controlled/<controlled>/refuse`) refuses
+  pending invites only: on an active or stale relationship it answers `404 delegation-not-found`. It removed the
+  delegate's record of an active relationship, leaving the controlled account with an active delegate nobody could
+  use.
+- Account deletion: the "controlled accounts without email" check holds the deletion (`data.unavailable: true`)
+  when the account controls too many accounts to check them.
+
+### Security, behaviour change: `delegations.createAccount` follows the registration policy
+
+- On a platform where registration needs an invitation token, `POST /<username>/delegations/controlled` needs one
+  too: new optional parameter `invitationToken`, `400 invitationToken-invalid` without a valid one (it created the
+  account before). A stored token is consumed by the creation and given back when the creation fails. While the
+  platform setup is pending, the method answers `403 forbidden`, as registration does.
+  `delegation.accountCreation.followRegistrationPolicy: false` keeps the previous behaviour.
+- **New limit:** one account creates at most 20 accounts a day (`delegation.accountCreation.maxPerDay`):
+  `429 delegation-too-many-accounts-created` with `Retry-After` and `data: { limit, retryAfterSeconds }` past it.
+  A failed creation does not count, except one with a wrong invitation token.
+- **Fixed:** an email already held by another account is answered `409 item-already-exists` with
+  `data: { email }`, as registration answers it; it was answered `409 delegation-username-taken`.
+- The address given to `createAccount` is not proved, also when `account.emailVerification.requireAtRegistration`
+  is on (unchanged, now stated).
+
 ### Docs: a CMC scope request is checked for its shape only on the collector's core
 
 - The CMC README, implementers' guide and internals said the collector's core pre-validates a

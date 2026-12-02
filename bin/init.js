@@ -1207,6 +1207,20 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   allowedPrivateHosts: []
 # #   trustedPeers: []
 
+# # delegation.*: account delegation limits. Pending invites one account may
+# # hold, received as a delegate and sent to delegates (past either: 429
+# # delegation-too-many-pending-invites; not a positive integer = the default,
+# # at most 500). accountCreation: delegations.createAccount follows the
+# # registration policy (an invitation token where registration needs one,
+# # closed while the setup is pending) unless followRegistrationPolicy is
+# # false, and one account creates at most maxPerDay accounts a day.
+# # delegation:
+# #   maxPendingInvitesReceived: 50
+# #   maxPendingInvitesSent: 20
+# #   accountCreation:
+# #     followRegistrationPolicy: true
+# #     maxPerDay: 20
+
 # # access.trustedAuthUrls — let apps request their OWN auth page on
 # # POST /reg/access (optional 'authUrl' body field). Only URLs matching an
 # # entry below are honored (same protocol + host, path on a '/' boundary);

@@ -6,7 +6,7 @@
  */
 
 /**
- * Account-delegation plugin — the error the plugin throws: a stable id (see
+ * Account-delegation plugin: the error the plugin throws, a stable id (see
  * `errorIds.ts`), an HTTP status and optional data. The host converts it to
  * an API error.
  */

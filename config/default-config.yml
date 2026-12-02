@@ -1797,6 +1797,17 @@ sharedSecrets:
 # guard wiring entirely.
 delegation:
   active: true
+  # Pending invites one account may hold. A value that is not a positive
+  # integer means the default (not "off"); above 500 counts as 500.
+  maxPendingInvitesReceived: 50  # received as a delegate; past it the requester gets 429 delegation-too-many-pending-invites
+  maxPendingInvitesSent: 20      # sent by an account asking for delegates; same answer
+  accountCreation:
+    # delegations.createAccount needs an invitation token where registration
+    # needs one, and is closed while the setup is pending (as registration is).
+    # false: any account may create controlled accounts whatever the
+    # registration policy.
+    followRegistrationPolicy: true
+    maxPerDay: 20                # accounts one account may create per day (429 delegation-too-many-accounts-created)
 
 # Cross-account messaging and consent (the `:_cmc:` namespace plugin).
 cmc:

@@ -85,6 +85,25 @@
   (`[CSPF1-9]`, `[CSPFB]`, `[CSPFD]`; remote platforms answered by the peer transport seam, no socket);
   `delegation-child.test.js` retry pass wires the verifier.
 
+### Delegation: records read by status, pending invites bounded
+
+- `components/delegation/src/store.ts`: reads take `status` / `relId` content conditions in the query
+  (`listAnchorsStored` / `listMirrorsStored` options, `readAllStored` pages up to 20 pages and reports
+  `truncated`); lookups by relationship id are single queries; lookups by name scan the stored form status by
+  status, open the one record they return and throw 503 rather than answer "not found" from a cut read;
+  `inviteExpiresAt` / `isExpiredInvite` / `sweepExpiredInvites` (deletion at the next write, at most 200).
+- `DelegationError` moved to `components/delegation/src/delegationError.ts` (re-exported by `attach.ts`).
+- `methods/helpers/delegationInvites.ts`: `delegationLimits(config)` (call-time read, defaults, clamp) and
+  `buildSystemInviteDeps()`, the one builder of the invite handler's deps (same-core delivery and
+  `POST /system/delegation/invite`).
+- Account deletion: the guard reads active relationships by status; the teardown pages to the end.
+  `seal-records` visits every record (it read the newest 1000 of each kind). Auto-deletion reads one active
+  anchor.
+- `business/src/admin/registrationGate.ts`: the setup predicate shared by `auth.register` and
+  `delegations.createAccount`. `POST /system/delegation/create-account` error answers carry `data`.
+- Tests: `[DRDS1-6]`, `[DEXP1-7]`, `[DCAP1-14]`, `[DCAL1-12]`, `[ICAP1-3]` (an account holding more than
+  1000 pending invites; both engines).
+
 ### Accesses: `none` entries in checkApp and stream provisioning
 
 - `methods/accesses.ts`: `checkPermissions` resolves a `none` entry before the `defaultName`
