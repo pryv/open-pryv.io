@@ -281,6 +281,7 @@ async function runCreate (platform, args, persistClient, getClient) {
   console.log('     grant_types:   ' + grantTypes.join(', '));
   console.log('     account:       ' + username + ' (user id ' + accountUserId + ')');
   if (regions != null && regions.length > 0) console.log('     regions:       ' + regions.join(', '));
+  printCmcOffersNote(parseCmcOffers(args.flags['cmc-offer']));
 }
 
 // A registry client has no app account: the operator registers it directly,
@@ -1287,6 +1288,7 @@ async function runUpdate (platform, args, getClient, persistClient) {
   }
   await persistClient(platform, vetting?.entry != null ? withStatusChange(row, vetting.entry) : row);
   console.log('OK   client updated: ' + clientId);
+  if (args.flags['cmc-offer'] != null) printCmcOffersNote(row.cmcOffers);
   if (droppedLogo != null) console.log('     logoUri cleared: ' + droppedLogo + ' (not https: never served)');
   if (vetting?.entry != null) printVetting(clientId, vetting);
   if (existing.kind === 'registry') {
@@ -1643,6 +1645,17 @@ function parseCmcOffers (values) {
     offers[v.slice(0, eq)] = { capabilityUrl: v.slice(eq + 1) };
   }
   return offers;
+}
+
+// Several offers: each must be published on its own scope stream. An offer's
+// scope stream is known only once the offer is read through its capability,
+// which registration does not do, so this is a reminder, not a check: two
+// offers of one app on one scope stream are one consent relationship, and
+// authorizing one ends the grant and sessions of the other.
+function printCmcOffersNote (cmcOffers) {
+  if (cmcOffers == null || Object.keys(cmcOffers).length < 2) return;
+  console.log('     note: publish each cmc offer on its own scope stream (:_cmc:apps:<scope>);');
+  console.log('           offers sharing one end each other\'s consent and sessions when authorized.');
 }
 
 // --jwks-file <path> | --jwks-json <json> → the inline public JWK Set object,

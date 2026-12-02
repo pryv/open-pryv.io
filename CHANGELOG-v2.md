@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### OAuth: one scope stream per `cmc:<name>` offer (documented, warned)
+
+- An app-account client's `cmcOffers` must each be published on their own scope stream (the offer's
+  first `:_cmc:apps:*` stream). Between one account and the app account, a consent on a scope stream
+  replaces the previous one on that stream (the cross-account messaging rule of 2.0.0-rc.90), so with
+  two offers on one scope stream, authorizing one ended the user's grant of the other and its
+  sessions (their refresh tokens answer `invalid_grant`), and authorizing the other again ended the
+  first. Nothing is refused: the core logs a WARN, once per client and scope stream, when a consent
+  ends a grant of the same app on the same scope stream, and `bin/oauth-client.js create` / `update`
+  print a reminder when a client registers several offers (an offer's scope is known only once it is
+  read through its capability, which registration does not do). `docs/oauth2.md` § 1b.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

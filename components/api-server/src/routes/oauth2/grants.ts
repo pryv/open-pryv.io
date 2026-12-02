@@ -43,9 +43,18 @@ import { ADDRESS_ALIAS_UNAVAILABLE, addressAliasesOfAccount } from '../../method
 import { isAddressAliasShape } from 'business/src/users/aliasShape.ts';
 import { canonicalStreamId, parseStoreIdAndStoreItemId } from 'mall/src/helpers/storeDataUtils.ts';
 import { getMall } from 'mall';
+// The CMC relationship rule a consent follows: one live grant per (role,
+// counterparty, scope stream); a newer accept ends the older ones.
+import { relationshipGrantsOf } from 'cmc/src/replacedGrants.ts';
+import { scopeOfAccess } from 'cmc/src/relationshipKey.ts';
+import type { CmcAccessLike } from 'cmc/src/_types.ts';
 
 /** Trigger-scope parent for OAuth-driven CMC accepts on the user's account. */
 const OAUTH_CMC_PARENT = ':_cmc:apps:oauth';
+
+/** (client, scope stream) pairs already warned about (see warnSharedOfferScope), bounded. */
+const sharedScopeWarned = new Set<string>();
+const MAX_SHARED_SCOPE_WARNED = 1000;
 
 /** The consent's address alias is not the account's to give (any more): /accept refuses it like another account's address. */
 function audienceMismatch (): Error {
@@ -101,9 +110,8 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
 
   // The durable consent record for a granular OAuth grant is the CMC
   // data-grant on the user's account, keyed by the offer event id.
-  async function findDataGrantByOffer (context: Ctx, offerEventId: string): Promise<DataGrant | null> {
-    const result = await apiRead(context, 'accesses.get', {});
-    for (const a of (result?.accesses ?? [])) {
+  function dataGrantOfOffer (accesses: DataGrant[], offerEventId: string): DataGrant | null {
+    for (const a of accesses) {
       const cmcCd = a?.clientData?.cmc;
       if (cmcCd?.role === 'counterparty' && cmcCd?.offerEventId === offerEventId) return a;
     }
@@ -115,9 +123,12 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
   // re-authorization (see createAccess).
   async function ensureCmcGrant (context: Ctx, clientId: string, offer: CmcOffer,
     grantedPermissions: Array<Record<string, unknown>>): Promise<DataGrant> {
+    // The account's grants before this consent: the one of this offer, and the
+    // ones a first authorization ends (see warnSharedOfferScope).
+    const before: DataGrant[] = (await apiRead(context, 'accesses.get', {}))?.accesses ?? [];
     let dataGrant: DataGrant | null = null;
     if (offer.offerEventId != null) {
-      dataGrant = await findDataGrantByOffer(context, offer.offerEventId);
+      dataGrant = dataGrantOfOffer(before, offer.offerEventId);
     }
     if (dataGrant == null) {
       // First authorization: drive the real CMC accept. The plugin's
@@ -176,6 +187,7 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
         sleepMs: 100,
         describe: 'acceptEventId=' + acceptEventId,
       });
+      warnSharedOfferScope(clientId, offer, dataGrant, before);
     } else {
       // Re-authorization: join this consent into the data-grant, stream by
       // stream (never narrows: the user manages narrowing via consent
@@ -195,6 +207,36 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
       }
     }
     return dataGrant!;
+  }
+
+  // A consent is one CMC relationship per (app account, scope stream of the
+  // offer): a first authorization of an offer published on the scope stream
+  // of another grant the account holds toward the same app ends that grant and
+  // its sessions (cmc replacedGrants, asynchronously, once the app's
+  // back-channel reaches the new grant). With several `cmcOffers` on one scope
+  // stream, each authorization ends the previous one's: a registration fault
+  // the core cannot see at registration (an offer's scope is known only once
+  // resolved), told to the operator here, once per client and scope.
+  function warnSharedOfferScope (clientId: string, offer: CmcOffer, grant: DataGrant, before: DataGrant[]): void {
+    const keeper = grant as unknown as CmcAccessLike;
+    const cmcCd = keeper.clientData?.cmc;
+    const scope = scopeOfAccess(keeper);
+    if (cmcCd == null || typeof cmcCd.role !== 'string' || scope == null) return;
+    const replaced = relationshipGrantsOf({
+      accesses: before as unknown as CmcAccessLike[],
+      role: cmcCd.role,
+      counterparty: cmcCd.counterparty,
+      scopeStreamId: scope,
+      excludeId: keeper.id,
+    }).filter((a) => a.clientData?.cmc?.offerEventId !== offer.offerEventId);
+    if (replaced.length === 0) return;
+    const key = clientId + '\n' + scope;
+    if (sharedScopeWarned.has(key)) return;
+    if (sharedScopeWarned.size >= MAX_SHARED_SCOPE_WARNED) sharedScopeWarned.clear();
+    sharedScopeWarned.add(key);
+    env.logger.warn('oauth2: client "' + clientId + '": the consent to offer "cmc:' + offer.offerName +
+      '" ends ' + replaced.length + ' earlier grant(s) the account held toward the same app on the same scope stream ' +
+      scope + ', with their sessions. Publish each cmc offer on its own scope stream.');
   }
 
   // A registry client (no app account, no CMC): the durable consent record

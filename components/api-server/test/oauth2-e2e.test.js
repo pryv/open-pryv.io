@@ -134,14 +134,17 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
     const appUser = await fixtures.user(appUsername);
     await appUser.access({ token: appToken, type: 'personal' });
     await appUser.session(appToken);
-    await ensureStream('/' + appUsername + '/streams', appToken,
-      { id: ':_cmc:apps:e2e-oauth', parentId: ':_cmc:apps', name: 'OAuth e2e offers' });
-    async function publishOffer (request) {
+    // Each offer on its own scope stream: two offers of one app on one scope
+    // stream are one relationship, and a consent to one would end the grant
+    // (and sessions) of the other.
+    async function publishOffer (request, scopeStreamId) {
+      await ensureStream('/' + appUsername + '/streams', appToken,
+        { id: scopeStreamId, parentId: ':_cmc:apps', name: 'OAuth e2e offers ' + scopeStreamId });
       const res = await coreRequest
         .post('/' + appUsername + '/events')
         .set('Authorization', appToken)
         .send({
-          streamIds: [':_cmc:apps:e2e-oauth'],
+          streamIds: [scopeStreamId],
           type: 'consent/request-cmc',
           content: {
             to: null,
@@ -167,7 +170,7 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
       consent: { en: 'I agree to share the listed data.' },
       permissions: OFFER_PERMISSIONS,
       allowUserChoice: true,
-    });
+    }, ':_cmc:apps:e2e-oauth');
     mainOfferEventId = offerEventId;
     // Sibling offer WITHOUT allowUserChoice — the all-or-nothing default.
     const aonCapabilityUrl = await publishOffer({
@@ -178,7 +181,7 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
         { streamId: 'health', level: 'read' },
         { streamId: 'diary', level: 'contribute' },
       ],
-    });
+    }, ':_cmc:apps:e2e-oauth-aon');
 
     // Register the OAuth client directly in PlatformDB — no CLI roundtrip
     // needed for the test, the wire shape is what matters.
@@ -951,28 +954,27 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
     it('[OE26] refresh-token reuse revokes the chain AND the app receives the consent/revoke-cmc', async function () {
       const r = await runFullFlow();
       assert.equal(r.tokenRes.status, 200, 'POST /oauth2/token: ' + describeRes(r.tokenRes));
-      // THIS offer's grant (the account holds one per offer), and only once it
-      // carries the app's back-channel endpoint: the handshake is several
+      // THIS session's grant (the account holds one per offer), and only once
+      // it carries the app's back-channel endpoint: the handshake is several
       // fire-and-forget hops behind /accept, and without the endpoint the
       // revoke has nowhere to go.
       this.timeout(120000);
+      const dataGrantId = (await accessInfo(r.tokenRes.body.access_token)).clientData?.oauth?.dataGrantId;
+      assert.equal(typeof dataGrantId, 'string', 'premise: the session names its data-grant');
       let dataGrant;
       let seen = [];
       const deadline = Date.now() + 60000;
       while (Date.now() < deadline) {
         const accessesRes = await coreRequest.get('/' + username + '/accesses').set('Authorization', personalToken);
-        const grants = (accessesRes.body.accesses ?? []).filter((a) =>
-          a?.clientData?.cmc?.role === 'counterparty' &&
-          typeof a?.clientData?.cmc?.counterparty?.apiEndpoint === 'string');
+        const grants = (accessesRes.body.accesses ?? []).filter((a) => a?.clientData?.cmc?.role === 'counterparty');
         seen = grants.map((a) => ({ id: a.id, offerEventId: a.clientData.cmc.offerEventId }));
-        // This offer's grant when it records the offer, else any grant that has
-        // the endpoint (the account may hold one per offer).
-        dataGrant = grants.find((a) => a.clientData.cmc.appCode === 'oauth-e2e') ?? grants[0];
+        dataGrant = grants.find((a) => a.id === dataGrantId &&
+          typeof a.clientData.cmc.counterparty?.apiEndpoint === 'string');
         if (dataGrant != null) break;
         await new Promise((resolve) => setTimeout(resolve, 150));
       }
       assert.ok(dataGrant != null,
-        'a data-grant carrying the back-channel endpoint must exist; offer=' + mainOfferEventId + ' seen=' + JSON.stringify(seen));
+        'the session\'s data-grant must carry the back-channel endpoint; grant=' + dataGrantId + ' offer=' + mainOfferEventId + ' seen=' + JSON.stringify(seen));
 
       const params = { grant_type: 'refresh_token', refresh_token: r.tokenRes.body.refresh_token, client_id: clientId };
       assert.equal((await coreRequest.post('/oauth2/token').type('form').send(params)).status, 200);
@@ -1028,12 +1030,15 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
     it('[OE21] revoking the consent data-grant kills the refresh chain (invalid_grant)', async function () {
       const r = await runFullFlow();
       assert.equal(r.tokenRes.status, 200);
-      // The user revokes the durable consent (data-grant) directly.
+      // The user revokes the durable consent (data-grant) directly: the one
+      // this session names (the account holds one per offer).
+      const dataGrantId = (await accessInfo(r.tokenRes.body.access_token)).clientData?.oauth?.dataGrantId;
+      assert.equal(typeof dataGrantId, 'string', 'premise: the session names its data-grant');
       const accessesRes = await coreRequest
         .get('/' + username + '/accesses')
         .set('Authorization', personalToken);
       const dataGrant = (accessesRes.body.accesses ?? [])
-        .find((a) => a.clientData?.cmc?.role === 'counterparty');
+        .find((a) => a.id === dataGrantId && a.clientData?.cmc?.role === 'counterparty');
       assert.ok(dataGrant != null, 'data-grant must exist before revocation');
       const delRes = await coreRequest
         .delete('/' + username + '/accesses/' + encodeURIComponent(dataGrant.id))
@@ -1439,18 +1444,20 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
     // while subdomain routing keeps seeing supertest's own Host.
     const fwd = (req) => req.set('X-Forwarded-Host', DPOP_HOST).set('X-Forwarded-Proto', 'http');
 
-    // Each DPoP test needs its OWN open-link offer + client: re-accepting
-    // the SAME open-link offer as the same user currently fails
-    // (requester-side accepted-by bookkeeping is never cleared — tracked
-    // separately), so a shared offer would break the second test. Publish
-    // a fresh offer and register a fresh client per call.
+    // Each DPoP test has its OWN offer, on its OWN scope stream, and its own
+    // client, so a test starts from a first authorization: two offers of one
+    // app on one scope stream are one relationship, and the second test's
+    // consent would end the first test's grant and sessions.
     async function freshClientAndOffer () {
       const offerName = 'dpop-' + cuid().slice(-8);
+      const scopeStreamId = ':_cmc:apps:e2e-' + offerName;
+      await ensureStream('/' + appUsername + '/streams', appToken,
+        { id: scopeStreamId, parentId: ':_cmc:apps', name: 'OAuth e2e offer ' + offerName });
       const capUrl = await coreRequest
         .post('/' + appUsername + '/events')
         .set('Authorization', appToken)
         .send({
-          streamIds: [':_cmc:apps:e2e-oauth'],
+          streamIds: [scopeStreamId],
           type: 'consent/request-cmc',
           content: {
             to: null,
@@ -1575,15 +1582,19 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
     this.timeout(240000);
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    // Publish a dedicated open-link offer + register a fresh client, so each
-    // case is hermetic (re-accepting a link the same user already holds is
-    // refused until they withdraw — a shared offer would cross-contaminate).
+    // Publish a dedicated open-link offer, on its own scope stream, and
+    // register a fresh client, so each case is hermetic: an offer on the
+    // scope stream of another one would make each consent end the other's
+    // grant (one relationship per app and scope stream).
     async function publishFreshOffer () {
       const offerName = 'reco-' + cuid().slice(-8);
+      const scopeStreamId = ':_cmc:apps:e2e-' + offerName;
+      await ensureStream('/' + appUsername + '/streams', appToken,
+        { id: scopeStreamId, parentId: ':_cmc:apps', name: 'OAuth e2e offer ' + offerName });
       const res = await coreRequest.post('/' + appUsername + '/events')
         .set('Authorization', appToken)
         .send({
-          streamIds: [':_cmc:apps:e2e-oauth'],
+          streamIds: [scopeStreamId],
           type: 'consent/request-cmc',
           content: {
             to: null,
@@ -1612,7 +1623,7 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
         clientName: 'Reconsent E2E App',
         updatedAt: Date.now(),
       });
-      return { offerName, capabilityUrl, capabilityId, cid };
+      return { offerName, capabilityUrl, capabilityId, cid, scopeStreamId };
     }
 
     async function authorizeAndAccept (cid, offerName) {
@@ -1670,7 +1681,7 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
       const invRes = await coreRequest.post('/' + appUsername + '/events')
         .set('Authorization', appToken)
         .send({
-          streamIds: [':_cmc:apps:e2e-oauth'],
+          streamIds: [o.scopeStreamId],
           type: 'consent/invalidate-link-cmc',
           content: { capabilityId: o.capabilityId },
         });
