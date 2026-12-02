@@ -64,4 +64,15 @@ describe('[DELCONST] delegation/constants', () => {
     });
     assert.deepEqual(C.STATUS, { INVITE: 'invite', ACTIVE: 'active', STALE: 'stale' });
   });
+
+  it('[DGC07] the app id prefix of delegate tokens is reserved, in any case', () => {
+    assert.equal(C.DELEGATE_APP_ID_PREFIX, 'delegation:');
+    assert.equal(C.isReservedAppId('delegation:bob@x-pryv-me'), true);
+    assert.equal(C.isReservedAppId('DELEGATION:bob@x-pryv-me'), true);
+    assert.equal(C.isReservedAppId('delegation:'), true);
+    assert.equal(C.isReservedAppId('my-delegation:app'), false);
+    assert.equal(C.isReservedAppId('pryv-app'), false);
+    assert.equal(C.isReservedAppId(undefined), false);
+    assert.equal(C.isReservedAppId(42), false);
+  });
 });

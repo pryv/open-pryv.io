@@ -12,6 +12,7 @@ const validation = require('../../schema/validation.ts');
 const { findForbiddenChar, isStreamIdValidForCreation } = require('../../schema/streamId.ts');
 const { getLogger } = require('@pryv/boiler');
 const { parseTrustedApps, isTrustedApp } = require('business/src/auth/trustedApps.ts');
+const { isReservedAppId, DELEGATE_APP_ID_PREFIX } = require('delegation');
 const logger = getLogger('commonFunctions');
 
 type MethodContext = {
@@ -50,6 +51,19 @@ export const requirePersonalAccess = function requirePersonalAccess (context: Me
 export const refuseGenericDispatch = function refuseGenericDispatch (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
   if (context.genericDispatch != null) {
     return next(errors.invalidOperation(context.methodId + ' is only served over its own HTTP route: it cannot be called inside a batch call or over socket.io.'));
+  }
+  next();
+};
+/**
+ * Step of the methods that open a session and a personal access named after
+ * the caller's app id (sign-in, registration). An app id of the form
+ * `delegation:<delegate>@<host>` names a delegate token: a sign-in of the
+ * account with it would be answered that delegate's live token. Refused
+ * whether delegation is on or not, before any credential is checked.
+ */
+export const refuseReservedAppId = function refuseReservedAppId (_context: MethodContext, params: { appId?: unknown }, _result: ResultBag, next: Next) {
+  if (isReservedAppId(params?.appId)) {
+    return next(errors.invalidOperation('App ids starting with "' + DELEGATE_APP_ID_PREFIX + '" are reserved for delegate tokens: use another app id.'));
   }
   next();
 };

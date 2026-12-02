@@ -66,9 +66,9 @@ describe('[DDET] authoritative detach (in-process integration)', function () {
     if (fixtures != null) { try { await fixtures.clean(); } catch (_e) { /* best-effort */ } }
   });
 
-  async function makeActor (username) {
+  async function makeActor (username, userAttrs) {
     const token = cuid();
-    const u = await fixtures.user(username);
+    const u = await fixtures.user(username, userAttrs);
     await u.access({ token, type: 'personal' });
     await u.session(token);
     return {
@@ -244,10 +244,14 @@ describe('[DDET] authoritative detach (in-process integration)', function () {
       for (const kind of ['control', 'delegate-pat', 'invite-capability']) {
         assertNoCredentials(all.find((a) => a.clientData?.delegation?.kind === kind), kind);
       }
-      const secrets = (await stored(owner)).filter(isInternal).map((a) => a.token);
-      assert.strictEqual(secrets.length, 3, 'three internal credentials stored');
+      // Every internal credential stored, whatever the other tests added: at
+      // least one of each kind, none of them in the list.
+      const internal = (await stored(owner)).filter(isInternal);
+      for (const kind of ['control', 'delegate-pat', 'invite-capability']) {
+        assert.ok(internal.some((a) => a.clientData.delegation.kind === kind && typeof a.token === 'string' && a.token !== ''), kind + ' credential stored');
+      }
       const body = JSON.stringify(all);
-      for (const secret of secrets) assert.ok(!body.includes(secret), 'an internal credential appears in the list');
+      for (const a of internal) assert.ok(!body.includes(a.token), 'an internal credential appears in the list');
     });
 
     it('[DNT3] the delegate token still reads its own token; accesses it granted keep the existing rule', async function () {
@@ -291,11 +295,68 @@ describe('[DDET] authoritative detach (in-process integration)', function () {
       const res = await coreRequest.put(owner.accessesPath + '/' + control.id).set('Authorization', owner.token)
         .send({ name: 'renamed-' + cuid().slice(-6) });
       assert.notStrictEqual(res.status, 200, JSON.stringify(res.body));
+      // The accesses guard hooks put the delegation id in `error.data.id`; the
+      // delegations methods answer it as `error.id`. Both are their existing shapes.
       assert.strictEqual(res.body.error?.data?.id, 'delegation-managed-resource', JSON.stringify(res.body));
       const body = JSON.stringify(res.body);
       for (const a of storedOwner.filter(isInternal)) {
         assert.ok(!body.includes(a.token), 'an internal credential appears in the answer');
       }
+    });
+
+    describe('[DRAP] the app id of a delegate token is reserved', function () {
+      const PASSWORD = 'drap-pass-1';
+      const ORIGIN = 'https://drap.backloop.dev';
+      let o, d, dPat, dAppId;
+
+      before(async function () {
+        o = await makeActor('drapo-' + cuid().slice(-8), { password: PASSWORD });
+        d = await makeActor('drapd-' + cuid().slice(-8));
+        await attach(o, d);
+        const tok = await coreRequest.post(d.delegationsPath + '/controlled/' + o.username + '/token')
+          .set('Authorization', d.token).send({});
+        assert.strictEqual(tok.status, 200, JSON.stringify(tok.body));
+        dPat = tok.body.token;
+        dAppId = (await stored(o)).find((a) => a.clientData?.delegation?.kind === 'delegate-pat').name;
+      });
+
+      function assertReserved (res) {
+        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error?.id, 'invalid-operation', JSON.stringify(res.body));
+        assert.strictEqual(res.body.token, undefined);
+      }
+
+      it('[DRAP1] the controlled account cannot sign in with its delegate\'s app id (any case); the delegate token is untouched', async function () {
+        const before = (await stored(o)).find((a) => a.clientData?.delegation?.kind === 'delegate-pat');
+        for (const appId of [dAppId, dAppId.toUpperCase()]) {
+          const res = await coreRequest.post('/' + o.username + '/auth/login').set('Origin', ORIGIN)
+            .send({ username: o.username, password: PASSWORD, appId });
+          assertReserved(res);
+          assert.ok(!JSON.stringify(res.body).includes(dPat), 'the delegate token appears in the answer');
+        }
+        const after = (await stored(o)).find((a) => a.clientData?.delegation?.kind === 'delegate-pat');
+        assert.deepStrictEqual([after.id, after.token, after.modified], [before.id, before.token, before.modified]);
+        assert.ok(!(await stored(o)).some((a) => a.type === 'personal' && a.name.toLowerCase() === dAppId.toLowerCase() && a.id !== before.id), 'no other access of that name');
+        const ok = await coreRequest.post('/' + o.username + '/auth/login').set('Origin', ORIGIN)
+          .send({ username: o.username, password: PASSWORD, appId: 'drap-app' });
+        assert.strictEqual(ok.status, 200, 'another app id signs in: ' + JSON.stringify(ok.body));
+        assert.notStrictEqual(ok.body.token, dPat);
+      });
+
+      it('[DRAP2] a registration naming a delegate app id is refused, no account created', async function () {
+        const username = 'drapr' + cuid().toLowerCase().slice(-10);
+        const res = await coreRequest.post('/users').send({
+          appId: 'delegation:' + d.username + '@x-pryv-me',
+          username,
+          password: PASSWORD,
+          email: username + '@drap.example.com',
+          insurancenumber: String(Math.floor(Math.random() * 90000) + 10000),
+          language: 'en'
+        });
+        assertReserved(res);
+        const usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+        assert.ok(await usersRepository.getUserIdForUsername(username) == null, 'no account created');
+      });
     });
   });
 });

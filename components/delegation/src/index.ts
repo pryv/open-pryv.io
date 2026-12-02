@@ -103,4 +103,6 @@ export const {
   isDelegationEventType,
   CLIENTDATA_KIND,
   STATUS,
+  DELEGATE_APP_ID_PREFIX,
+  isReservedAppId,
 } = constants;

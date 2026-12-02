@@ -97,10 +97,11 @@ type GetTokenDeps = {
 /**
  * The login appId that names both the session and the personal access for a
  * delegate. Deterministic per (delegate username, delegate hostSlug) so
- * re-issue always resolves the SAME session + access.
+ * re-issue always resolves the SAME session + access. Its prefix is reserved
+ * (`isReservedAppId`): no sign-in or registration of the account may name it.
  */
 function delegateAppId (delegate: { username: string; hostSlug: string }): string {
-  return 'delegation:' + delegate.username + '@' + delegate.hostSlug;
+  return C.DELEGATE_APP_ID_PREFIX + delegate.username + '@' + delegate.hostSlug;
 }
 
 /**
