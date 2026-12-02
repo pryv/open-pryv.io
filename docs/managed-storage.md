@@ -403,8 +403,35 @@ a malformed `onUserDelete` or `retentionDays`.
 
 Retained data survives an erasure request by design. Before turning the store on, the platform
 owner states the legal basis for keeping it (for example billing records) and its retention period,
-and sets `retentionDays` (or purges) accordingly: the platform owner, not the account holder, is
-the controller of this data.
+and sets `retentionDays` (or purges) accordingly.
+
+## Roles and data-subject rights
+
+The GDPR reading this page follows (it is not legal advice; check it for the jurisdictions you
+serve):
+
+- **Roles**: the platform owner is the controller of the managed data. The services that write it
+  on the platform owner's instructions are its processors (an Art.28 contract). A partner that
+  determines its own purposes for the data is a separate controller, or a joint controller under
+  Art.26, as each deployment states. Pryv, as software provider, is neither for this data.
+- **Information (Art.13 / Art.14)**: records the platform's own services observe during the
+  holder's use are collected from the holder, so the information is due at collection (Art.13):
+  the notice says the store exists, its purposes, basis, periods and that it outlives an account
+  deletion. Art.14 applies only to records a partner service supplies from its own collection.
+- **Access (Art.15)**: what the user policy shows is not the answer to an access request. The
+  controller provides all of the person's personal data in the managed store, read with the
+  account's root access (or the retained routes after an erasure), withholding only items whose
+  disclosure would adversely affect the rights and freedoms of others (Art.15(4): service
+  credentials, keys, trade secrets); withholding never amounts to refusing all information.
+- **Portability (Art.20)**: raw usage records observed from the person's own activity are in scope
+  when the processing rests on consent or contract; budgets, limits and other figures the platform
+  derives or sets are not. The holder's own export holds only the policy-visible part, so the
+  platform completes it on request with the usage records (same means as for Art.15).
+- **Erasure (Art.17)**: keeping managed data after an account's erasure is lawful only under an
+  Art.17(3) exception documented for each purpose, typically (b) a legal obligation (bookkeeping
+  retention of billing records) or (e) legal claims (billing disputes). Managed data without such a
+  ground is purged at the erasure (`managedStorage.onUserDelete: erase`) or within a documented
+  period (`retentionDays`, or an explicit purge).
 
 ## Backup and restore
 
