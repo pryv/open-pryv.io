@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import { recordAccountCreated } from './accountCreationAudit.ts';
 import { logErrorSummary } from './errorSummary.ts';
+import { delegationLimits } from './delegationInvites.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -45,9 +46,21 @@ type ProvisionParams = {
   email?: string;
   password?: string;
   language?: string;
+  invitationToken?: string;
 };
 
 type ItemLike = { id?: string; data?: { id?: string }; message?: string };
+
+/** Ids answered as a registration answers them. */
+const INVITATION_TOKEN_INVALID = 'invitationToken-invalid';
+const ITEM_ALREADY_EXISTS = 'item-already-exists';
+
+/** The conflicting fields an "already exists" error names (`data`), else null. */
+function conflictingFields (err: unknown): Record<string, unknown> | null {
+  const data = (err as { data?: unknown } | null)?.data;
+  if (data == null || typeof data !== 'object' || Array.isArray(data)) return null;
+  return data as Record<string, unknown>;
+}
 
 /** True when a storage error signals a username / unique-field already exists. */
 function isAlreadyExists (err: unknown): boolean {
@@ -98,7 +111,7 @@ export async function buildSystemCreateAccountDeps (): Promise<{
   now: () => number;
   self: { host: string; hostSlug: string };
   provisionAccount: (params: ProvisionParams) => Promise<{ userId: string }>;
-  rollbackAccount: (username: string, userId: string) => Promise<void>;
+  rollbackAccount: (username: string, userId: string, opts?: { invitationToken?: string }) => Promise<void>;
   logFailure: (err: unknown) => void;
 }> {
   const config = await ready();
@@ -118,12 +131,33 @@ export async function buildSystemCreateAccountDeps (): Promise<{
       throw delegationError(DelegationErrorIds.CREATION_FAILED, 'A username for the new account is required', 400);
     }
     await assertDelegatedUsernameAllowed(username);
+    // The registration policy of THIS core (the one that creates the
+    // account), unless the platform opts out: the invitation token a
+    // registration needs here, consumed as a registration consumes it, and
+    // given back when the creation fails.
+    let tokenClaimed = false;
+    const token = String(params.invitationToken ?? '');
+    if (delegationLimits(config).followRegistrationPolicy) {
+      const claim = await platform.claimInvitationToken(token, username);
+      if (claim === 'invalid') throw delegationError(INVITATION_TOKEN_INVALID, 'Invalid invitation token', 400);
+      tokenClaimed = claim === 'claimed';
+    }
+    const giveTokenBack = async () => {
+      if (tokenClaimed) await platform.releaseInvitationToken(token, username);
+    };
     // Claim the username platform-wide FIRST — the atomic cross-core collision
     // gate (mirrors the registration write order). insertOne's local guard is
     // per-core only, so without this a name hosted on another core would slip
     // through. Single-core also claims a user-core row (registration does too).
-    const claimed = await platform.setUserCoreIfNotExists(username, platform.coreId);
+    let claimed: boolean;
+    try {
+      claimed = await platform.setUserCoreIfNotExists(username, platform.coreId);
+    } catch (err) {
+      await giveTokenBack();
+      throw err;
+    }
     if (!claimed) {
+      await giveTokenBack();
       throw delegationError(DelegationErrorIds.USERNAME_TAKEN,
         'The requested username is already taken', 409, { username });
     }
@@ -153,7 +187,14 @@ export async function buildSystemCreateAccountDeps (): Promise<{
           await platform.deleteUserCore(username);
         }
       } catch (_e) { /* best-effort */ }
+      await giveTokenBack();
       if (isAlreadyExists(err)) {
+        // The conflict names its fields: the username, or another unique
+        // value (the email), answered as a registration answers it.
+        const fields = conflictingFields(err);
+        if (fields != null && !('username' in fields) && Object.keys(fields).length > 0) {
+          throw delegationError(ITEM_ALREADY_EXISTS, 'An account with this ' + Object.keys(fields).join(', ') + ' already exists', 409, fields);
+        }
         throw delegationError(DelegationErrorIds.USERNAME_TAKEN,
           'The requested username is already taken', 409, { username });
       }
@@ -168,12 +209,18 @@ export async function buildSystemCreateAccountDeps (): Promise<{
     logErrorSummary(logger, 'delegated-account creation failed', err);
   }
 
-  async function rollbackAccount (username: string, userId: string): Promise<void> {
+  async function rollbackAccount (username: string, userId: string, opts?: { invitationToken?: string }): Promise<void> {
     // Erase the freshly-created account as auth.delete does (platform rows,
     // user-core routing, data, accesses incl. a control access already minted,
     // sessions, files, user directory). Used when a post-creation step (anchor
     // / control mint) fails after the account exists. No relationship
     // teardown: none was established.
+    // The invitation token the creation consumed is given back first: the
+    // erasure keeps a deleted account's tokens consumed. A no-op for a token
+    // this account did not consume. Never logged.
+    if (typeof opts?.invitationToken === 'string' && delegationLimits(config).followRegistrationPolicy) {
+      await platform.releaseInvitationToken(opts.invitationToken, username);
+    }
     try {
       const deletion = new Deletion(null, await getStorageLayer(), config);
       await deletion.eraseAccount({ id: userId, username }, { teardown: false });

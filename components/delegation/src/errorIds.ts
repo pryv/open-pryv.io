@@ -107,6 +107,9 @@ const DelegationErrorIds = {
   // (`data.side: 'received'`, it must answer some first) or as the account
   // asking (`data.side: 'sent'`, it must cancel some first).
   TOO_MANY_PENDING_INVITES: 'delegation-too-many-pending-invites',
+  // An account created as many controlled accounts in a day as it may
+  // (`delegations.createAccount`; 429 with Retry-After).
+  TOO_MANY_ACCOUNTS_CREATED: 'delegation-too-many-accounts-created',
 } as const;
 
 type DelegationErrorId = (typeof DelegationErrorIds)[keyof typeof DelegationErrorIds];

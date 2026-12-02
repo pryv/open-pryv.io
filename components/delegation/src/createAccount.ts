@@ -66,7 +66,13 @@ type ProvisionParams = {
   email?: string;
   password?: string;
   language?: string;
+  /** The invitation token, where the creating core's registration needs one. */
+  invitationToken?: string;
 };
+
+/** Ids of the target core's refusals answered to the delegate as they are (registration ids). */
+const INVITATION_TOKEN_INVALID = 'invitationToken-invalid';
+const ITEM_ALREADY_EXISTS = 'item-already-exists';
 
 type CreateAccountDeps = {
   mall: MallLike;
@@ -101,9 +107,10 @@ type SystemCreateAccountDeps = {
   /**
    * Roll a just-created account fully back — release the platform username claim
    * AND delete the user's data — when a post-creation step (anchor/control mint)
-   * fails. Best-effort; never throws through the caller's error.
+   * fails, and give back the invitation token it consumed. Best-effort; never
+   * throws through the caller's error.
    */
-  rollbackAccount: (username: string, userId: string) => Promise<void>;
+  rollbackAccount: (username: string, userId: string, opts?: { invitationToken?: string }) => Promise<void>;
   /**
    * Record an unexpected failure of the provisioning (its detail is not
    * answered to the calling core). The host removes credentials before logging.
@@ -119,6 +126,7 @@ type CreateAccountPayload = {
   email?: string;
   password?: string;
   language?: string;
+  invitationToken?: string;
   delegate: { username: string; hostSlug: string; userId?: string };
   notifyApiEndpoint?: string;
 };
@@ -152,6 +160,7 @@ async function createAccount (deps: CreateAccountDeps, params: {
   password?: string;
   core?: string;
   language?: string;
+  invitationToken?: string;
 }): Promise<{ delegation: Record<string, unknown>; apiEndpoint?: string }> {
   const { mall, now, idGen, self } = deps;
   const username = String(params.username || '').trim();
@@ -187,13 +196,15 @@ async function createAccount (deps: CreateAccountDeps, params: {
     delegate: { username: params.aUsername, hostSlug: self.hostSlug, userId: params.aUserId },
     notifyApiEndpoint,
   };
+  if (typeof params.invitationToken === 'string') payload.invitationToken = params.invitationToken;
 
   let peer: PeerResult;
   try {
     peer = await deps.callCreateAccount(target, payload);
   } catch {
-    // No detail in the answer: the call carries the notify endpoint and the
-    // new account's password, which what it throws may quote. The host logs it.
+    // No detail in the answer: the call carries the notify endpoint, the new
+    // account's password and invitation token, which what it throws may
+    // quote. The host logs it.
     await sweepNotify(mall, params.aUserId, relId);
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
       'Could not reach the target core to create the delegated account', 502);
@@ -235,8 +246,18 @@ async function createAccount (deps: CreateAccountDeps, params: {
 
 /** Map a non-ok create-account peer response to the right DelegationError. */
 function mapCreateFailure (peer: PeerResult): DelegationError {
-  const body = (peer.body ?? {}) as { id?: string; error?: { id?: string } };
+  const body = (peer.body ?? {}) as { id?: string; data?: unknown; error?: { id?: string; data?: unknown } };
   const bodyId = body?.error?.id || body?.id;
+  if (bodyId === INVITATION_TOKEN_INVALID) {
+    return delegationError(INVITATION_TOKEN_INVALID, 'Invalid invitation token', 400);
+  }
+  // A unique account value (the email) held by another account: the field
+  // names come back, as a registration answers them.
+  if (bodyId === ITEM_ALREADY_EXISTS) {
+    const data = body?.error?.data ?? body?.data;
+    return delegationError(ITEM_ALREADY_EXISTS, 'An account with this value already exists', 409,
+      data != null && typeof data === 'object' ? data as Record<string, unknown> : undefined);
+  }
   if (peer.status === 409 || bodyId === DelegationErrorIds.USERNAME_TAKEN) {
     return delegationError(DelegationErrorIds.USERNAME_TAKEN,
       'The requested username is already taken', 409);
@@ -289,6 +310,7 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
     email: payload.email,
     password: payload.password,
     language: payload.language,
+    ...(typeof payload.invitationToken === 'string' ? { invitationToken: payload.invitationToken } : {}),
   });
 
   // 2. Provision the delegation substrate on B: control access + active anchor.
@@ -330,7 +352,10 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
   } catch (err) {
     // Roll the whole account back: release the platform claim + delete the user
     // data. Best-effort — the original failure must surface.
-    try { await deps.rollbackAccount(payload.username, userId); } catch (_e) { /* surface original */ }
+    try {
+      await deps.rollbackAccount(payload.username, userId,
+        typeof payload.invitationToken === 'string' ? { invitationToken: payload.invitationToken } : undefined);
+    } catch (_e) { /* surface original */ }
     if (isDelegationErr(err)) throw err;
     // The detail is logged by the host, never answered: it may quote the
     // notify endpoint (a credential on the delegate's account) or an internal error.

@@ -25,9 +25,8 @@ const mailing = require('./../helpers/mailing.ts');
 const { reserveEmailLookup } = require('../../routes/reg/emailLookupBudget.ts');
 const mailBudgets = require('../helpers/mailBudgets.ts');
 const { recordAccountCreatedStep } = require('../helpers/accountCreationAudit.ts');
-const { readSetupState } = require('business/src/admin/setupState.ts');
 const { readSetupSession } = require('business/src/admin/sessions.ts');
-const { readAdminConfig } = require('business/src/admin/config.ts');
+const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 
 type RegisterParams = { username?: string; password?: string; email?: string; [k: string]: unknown };
 type EmailChallengeParams = { email: string; language?: string };
@@ -80,10 +79,9 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     try {
       if (context.registrationForwardedFrom != null) return next();
       const db = require('storages').platformDB;
-      if ((await readSetupState(db))?.state !== 'pending') return next();
-      if (readAdminConfig(config).setup.registrationWhilePending === 'open') return next();
+      if (!(await registrationClosedBySetup(config, db))) return next();
       if (context.setupSessionToken != null && (await readSetupSession(db, context.setupSessionToken)) != null) return next();
-      next(errors.forbidden('Registration opens once the platform setup is finished.'));
+      next(errors.forbidden(REGISTRATION_CLOSED_BY_SETUP));
     } catch (err) {
       next(errors.unexpectedError(err));
     }

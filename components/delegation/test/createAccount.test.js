@@ -129,10 +129,15 @@ function makeProvisioning (mall, opts = {}) {
     if (opts.usernameTaken) {
       throw delegation.attach.delegationError(delegation.errorIds.DelegationErrorIds.USERNAME_TAKEN, 'taken', 409, { username: params.username });
     }
+    if (opts.refuse != null) throw opts.refuse;
     record.provisioned = { username: params.username, email: params.email, password: params.password, language: params.language, userId: USER_B };
+    record.invitationToken = params.invitationToken;
     return { userId: USER_B };
   };
-  const rollbackAccount = async (username, userId) => { record.rolledBack.push({ username, userId }); };
+  const rollbackAccount = async (username, userId, rollbackOpts) => {
+    record.rolledBack.push({ username, userId });
+    record.rollbackOpts = rollbackOpts;
+  };
   return { record, systemDeps: { mall, now: nowSeconds, self: SELF_B, provisionAccount, rollbackAccount } };
 }
 
@@ -152,7 +157,7 @@ function makeCallCreateAccount (systemDeps) {
       return { ok: true, status: 200, body: res };
     } catch (err) {
       if (err && typeof err.id === 'string' && typeof err.httpStatus === 'number') {
-        return { ok: false, status: err.httpStatus, body: { id: err.id } };
+        return { ok: false, status: err.httpStatus, body: { id: err.id, ...(err.data != null ? { data: err.data } : {}) } };
       }
       throw err;
     }
@@ -337,5 +342,40 @@ describe('delegation create-from-delegate', function () {
     const attach = require('../src/attach.ts');
     assert.equal((await attach.listDelegates(mall, USER_B)).delegates[0].origin, C.ORIGIN.CREATED);
     assert.equal((await attach.listControlled(mall, USER_A)).controlled[0].origin, C.ORIGIN.CREATED);
+  });
+
+  it('[DCAL11] the invitation token reaches the provisioning, and the roll-back of an account created with it', async function () {
+    const mall = makeFakeMall();
+    const { record, systemDeps } = makeProvisioning(mall);
+    await createAccountMod.createAccount(createDeps(mall, systemDeps), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B, invitationToken: 'tok-1' });
+    assert.equal(record.invitationToken, 'tok-1');
+    const failing = makeFakeMall();
+    failing.accesses.create = async () => { throw new Error('control mint blew up'); };
+    const { record: r2, systemDeps: sd2 } = makeProvisioning(failing);
+    await assert.rejects(createAccountMod.handleSystemCreateAccount(sd2, {
+      relId: 'rel-x', username: NAME_B, invitationToken: 'tok-2', delegate: { username: NAME_A, hostSlug: HOST_SLUG },
+    }));
+    assert.deepEqual(r2.rollbackOpts, { invitationToken: 'tok-2' });
+  });
+
+  it('[DCAL12] the target core\'s refusals reach the delegate: invalid token 400, a taken unique value 409 with its field', async function () {
+    const errorIds = require('../src/errorIds.ts').DelegationErrorIds;
+    const { delegationError } = require('../src/attach.ts');
+    const cases = [
+      [delegationError('invitationToken-invalid', 'Invalid invitation token', 400), 'invitationToken-invalid', 400, undefined],
+      [delegationError('item-already-exists', 'taken', 409, { email: 'a@example.com' }), 'item-already-exists', 409, { email: 'a@example.com' }],
+      [delegationError(errorIds.USERNAME_TAKEN, 'taken', 409, { username: NAME_B }), errorIds.USERNAME_TAKEN, 409, undefined],
+    ];
+    for (const [refusal, id, status, data] of cases) {
+      const mall = makeFakeMall();
+      const { systemDeps } = makeProvisioning(mall, { refuse: refusal });
+      await assert.rejects(createAccountMod.createAccount(createDeps(mall, systemDeps), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B }),
+        (e) => { assert.deepEqual([e.id, e.httpStatus, e.data], [id, status, data]); return true; });
+      // The core-to-core answer shape (`{ error: { id, message, data } }`).
+      const deps = createDeps(mall, systemDeps);
+      deps.callCreateAccount = async () => ({ ok: false, status, body: { error: { id, message: 'x', ...(data ? { data } : {}) } } });
+      await assert.rejects(createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B }),
+        (e) => { assert.deepEqual([e.id, e.httpStatus, e.data], [id, status, data]); return true; });
+    }
   });
 });

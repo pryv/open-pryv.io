@@ -48,6 +48,7 @@ const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.t
 const { selfIdentityHost } = require('./helpers/selfIdentityHost.ts');
 const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed } = require('./helpers/delegationAccounts.ts');
 const { buildSystemInviteDeps, delegationLimits } = require('./helpers/delegationInvites.ts');
+const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
 const { setTransferDelegation, TRANSFER_INVITE_PURPOSE } = require('./helpers/transferDelegation.ts');
 // An account-transfer invite is accepted only while its transfer is claimed.
@@ -65,6 +66,7 @@ type MethodContext = BaseMethodContext & {
 };
 
 const DEFAULT_INVITE_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The client-facing acts by which an account acts AS A DELEGATE of another
@@ -107,7 +109,10 @@ function isDelegationErr (e: unknown): e is { id: string; message: string; httpS
 /** Convert a plugin DelegationError into an api-server APIError. */
 function toApiError (err: unknown): Error {
   if (isDelegationErr(err)) {
-    return new APIError(err.id, err.message, { httpStatus: err.httpStatus, data: err.data });
+    const apiError = new APIError(err.id, err.message, { httpStatus: err.httpStatus, data: err.data });
+    const retryAfter = (err.data as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
+    if (typeof retryAfter === 'number') apiError.httpHeaders = { 'Retry-After': String(retryAfter) };
+    return apiError;
   }
   if (err instanceof Error) return errors.unexpectedError(err);
   return errors.unexpectedError(new Error(String(err)));
@@ -401,7 +406,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
           const res = await delegation.handleSystemCreateAccount(sysDeps, payload);
           return { ok: true, status: 200, body: res };
         } catch (err) {
-          if (isDelegationErr(err)) return { ok: false, status: err.httpStatus, body: { id: err.id } };
+          // The data names a conflicting field (never a credential).
+          if (isDelegationErr(err)) return { ok: false, status: err.httpStatus, body: { id: err.id, ...(err.data != null ? { data: err.data } : {}) } };
           throw err;
         }
       }
@@ -791,12 +797,31 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // (no chains).
   api.register('delegations.createAccount',
     ...clientGate('delegations.createAccount'),
-    async function (context: MethodContext, params: { username?: string; email?: string; password?: string; core?: string; language?: string }, result: Record<string, unknown>, next: MethodNext) {
+    async function (context: MethodContext, params: { username?: string; email?: string; password?: string; core?: string; language?: string; invitationToken?: string }, result: Record<string, unknown>, next: MethodNext) {
+      const platformDB = require('storages').platformDB;
+      const counterKey = 'delegation-create/' + context.user.id;
+      let counted = false;
       try {
         // The registration rules, checked here before the target core is
         // called (and again by the core that creates the account).
         const requested = String(params.username || '').trim();
         if (requested !== '') await assertDelegatedUsernameAllowed(requested);
+        const limits = delegationLimits(config);
+        // Registration is closed while the platform setup is pending: so is
+        // this way of creating an account, unless the platform opts out.
+        if (limits.followRegistrationPolicy && await registrationClosedBySetup(config, platformDB)) {
+          return next(errors.forbidden(REGISTRATION_CLOSED_BY_SETUP));
+        }
+        // Accounts one account creates a day, platform-wide (the counter is
+        // in the platform store, keyed by the account id).
+        const now = Date.now();
+        const refusedUntil = await platformDB.bumpWindowedCounter(counterKey, limits.accountCreationMaxPerDay, DAY_MS, now);
+        if (refusedUntil != null) {
+          throw delegation.attach.delegationError(delegation.errorIds.DelegationErrorIds.TOO_MANY_ACCOUNTS_CREATED,
+            'This account created ' + limits.accountCreationMaxPerDay + ' accounts in a day, the most it may', 429,
+            { limit: limits.accountCreationMaxPerDay, retryAfterSeconds: Math.max(1, Math.ceil((refusedUntil - now) / 1000)) });
+        }
+        counted = true;
         const self = await selfIdentity(context.user.username);
         const deps = {
           mall,
@@ -814,10 +839,18 @@ export default async function produceDelegationsApiMethods (api: { register (...
           password: params.password,
           core: params.core,
           language: params.language,
+          ...(params.invitationToken != null ? { invitationToken: String(params.invitationToken) } : {}),
         });
         Object.assign(result, res);
         next();
-      } catch (err) { next(toApiError(err)); }
+      } catch (err) {
+        // A failed creation gives its count back, except a wrong invitation
+        // token: that costs one, which bounds token guessing through here.
+        if (counted && !(isDelegationErr(err) && err.id === 'invitationToken-invalid')) {
+          await platformDB.releaseWindowedCounter(counterKey).catch(() => {});
+        }
+        next(toApiError(err));
+      }
     });
 
   // detachDelegate (B) — THE authoritative teardown, genuine-login-gated. Active

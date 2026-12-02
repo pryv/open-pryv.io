@@ -756,8 +756,9 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       res.status(200).json(result);
     } catch (err) {
       if (err != null && typeof (err as { id?: string }).id === 'string' && (err as { httpStatus?: number }).httpStatus != null) {
-        const e = err as { id: string; message: string; httpStatus: number };
-        return res.status(e.httpStatus).json({ error: { id: e.id, message: e.message } });
+        // `data` names a conflicting field (an email held by another account), never a credential.
+        const e = err as { id: string; message: string; httpStatus: number; data?: unknown };
+        return res.status(e.httpStatus).json({ error: { id: e.id, message: e.message, ...(e.data != null ? { data: e.data } : {}) } });
       }
       logger.error('delegation/create-account handler failed: ' + errMessage(err));
       next(err);
