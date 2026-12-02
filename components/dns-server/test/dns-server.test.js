@@ -574,18 +574,17 @@ describe('[DNX] DNS Server: negative TTL, listeners and bind failures', function
     }
   });
 
-  it('[DNX2] without an apex SOA, negative answers have no authority and start() warns', async () => {
+  it('[DNX2] without an apex SOA in the files, negative answers carry the generated SOA', async () => {
     const root = createMockConfig().get('dns:records:root');
-    const warnings = [];
-    const logger = { ...createMockLogger(), warn (msg) { warnings.push(msg); } };
-    const config = createMockConfig({ 'dns:records:root': { ...root, soa: null } });
-    const server = createDnsServer({ config, platform, logger });
+    const config = createMockConfig({ 'dns:records:root': { ...root, soa: null, ns: [] }, 'core:id': 'core1' });
+    const server = createDnsServer({ config, platform, logger: createMockLogger() });
     await server.start({ port: 0, ip: '127.0.0.1', ip6: null });
     try {
-      assert.ok(warnings.some(w => /soa/i.test(w)), 'expected a warning about the missing SOA');
       const res = await rawQuery(server._getAddresses().udp.port, `nobody.${TEST_DOMAIN}`, 'A');
       assert.strictEqual(res.header.rcode, 3);
-      assert.strictEqual(res.authorities.length, 0);
+      assert.strictEqual(res.authorities.length, 1);
+      const soa = res.authorities[0];
+      assert.deepStrictEqual([soa.type, soa.primary, soa.admin, soa.ttl], [Packet.TYPE.SOA, `core1.${TEST_DOMAIN}`, `hostmaster.${TEST_DOMAIN}`, TEST_TTL]);
     } finally {
       await server.stop();
     }

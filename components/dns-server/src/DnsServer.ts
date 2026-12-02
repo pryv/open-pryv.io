@@ -18,6 +18,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import { createServer } from 'node:net';
 import type { Socket as DgramSocket, RemoteInfo } from 'node:dgram';
@@ -25,10 +26,11 @@ import type { Server as NetServer, Socket as NetSocket } from 'node:net';
 import type { ConfigLike as BoilerConfig, Logger } from '@pryv/boiler';
 import { validateRequest, isIgnorableUdpSource, TYPE_OPT } from './wire.ts';
 import type { WireResult, WireHeader, EdnsQuery } from './wire.ts';
-import { validateDnsRecord, isEncodableAnswer, normalizeStoredRecord } from './recordValidation.ts';
-import type { EncodableAnswer } from './recordValidation.ts';
+import { validateDnsRecord, isEncodableAnswer, normalizeStoredRecord, mxProblems, caaProblems, APEX } from './recordValidation.ts';
+import type { EncodableAnswer, MxRecord, CaaRecord, SoaOverride } from './recordValidation.ts';
 import { isPlatformNoAnswer } from 'storages/interfaces/platformStorage/noAnswer.ts';
 import { ResponseRateLimiter, LookupMissBudget, readRrlConfig, networkOf } from './responseRateLimit.ts';
+import { issuerLabelUnderDomain } from 'oauth2/src/issuerHost.ts';
 const require = createRequire(import.meta.url);
 
 const dns2 = require('dns2');
@@ -116,10 +118,53 @@ type DnsRecordEntry = {
   aaaa?: string | string[];
   cname?: string;
   txt?: string | string[];
+  mx?: MxRecord[];
+  caa?: CaaRecord[];
 };
-type CoreInfo = { id?: string; ip?: string; ipv6?: string; cname?: string; sites?: string[]; [k: string]: unknown };
+/** The bare domain's row (`@`) as stored. */
+type ApexRow = {
+  a?: string | string[];
+  aaaa?: string | string[];
+  txt?: string | string[];
+  mx?: MxRecord[];
+  caa?: CaaRecord[];
+  ns?: string[];
+  soa?: SoaOverride;
+  updatedAt?: number;
+};
+type ApexType = 'a' | 'aaaa' | 'mx' | 'txt' | 'caa' | 'ns' | 'soa';
+/** Where a type of the bare domain comes from; null when nothing gives it. */
+export type ApexSource = 'store' | 'files' | 'generated' | null;
+type EffectiveApex = {
+  a: string[];
+  aaaa: string[];
+  mx: MxRecord[];
+  txt: string[];
+  caa: CaaRecord[];
+  ns: string[];
+  soa: SoaRecord;
+  sources: Record<ApexType, ApexSource>;
+};
+const APEX_TYPES: readonly ApexType[] = ['a', 'aaaa', 'mx', 'txt', 'caa', 'ns', 'soa'];
+/** Generated SOA timers (the values of the earlier single-core boot seed). */
+const GENERATED_SOA = Object.freeze({ refresh: 3600, retry: 600, expiration: 604800, minimum: 60 });
+
+/** What a core's DNS serves for its zone, answered by `GET /system/admin/dns/zone`. */
+export type ZoneView = {
+  domain: string;
+  /** When the store rows were last read (ms), null before the first read. */
+  loadedAt: number | null;
+  /** SHA-256 of the store rows this core loaded at its last read: equal on cores that read the same rows. */
+  digest: string;
+  apex: Record<ApexType, { value: unknown; source: ApexSource }>;
+  staticEntries: Array<{ subdomain: string; records: DnsRecordEntry; inStore: 'same' | 'different' | 'absent' }>;
+  generated: Array<{ name: string; kind: 'core' | 'service' | 'site' | 'issuer' }>;
+  /** Cores whose core-info row carries no `release`: they drop the bare domain's row and the MX / CAA records. */
+  coresNotReady: string[];
+};
+type CoreInfo = { id?: string; ip?: string; ipv6?: string; cname?: string; sites?: string[]; dns?: boolean; release?: string; [k: string]: unknown };
 type PlatformLike = {
-  getAllDnsRecords?: () => Promise<Array<{ subdomain: string; records: DnsRecordEntry }>>;
+  getAllDnsRecords?: () => Promise<Array<{ subdomain: string; records: DnsRecordEntry | ApexRow }>>;
   setDnsRecord?: (subdomain: string, records: DnsRecordEntry) => Promise<unknown>;
   deleteDnsRecord?: (subdomain: string) => Promise<unknown>;
   getAllCoreInfos: () => Promise<CoreInfo[]>;
@@ -129,6 +174,27 @@ type PlatformLike = {
   peekUserCoreForRouting?: (username: string) => string | null | undefined;
 };
 type RrlOptions = { perSecond: number; slip: number; missesPerSecond?: number };
+
+/** JSON with the object keys sorted, so equal records give equal text whatever their key order. */
+function canonical (value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
+  if (value != null && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    return '{' + Object.keys(obj).sort().filter((k) => obj[k] !== undefined).map((k) => JSON.stringify(k) + ':' + canonical(obj[k])).join(',') + '}';
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+
+/** SHA-256 (hex) of the rows, by name. */
+function digestOf (rows: Map<string, unknown>): string {
+  const sorted = [...rows.keys()].sort().map((name) => [name, rows.get(name)]);
+  return createHash('sha256').update(canonical(sorted)).digest('hex');
+}
+
+/** A mailbox in its SOA form: `hostmaster@example.org` becomes `hostmaster.example.org`. */
+function toSoaMailbox (admin: string): string {
+  return admin.replace('@', '.').replace(/\.$/, '');
+}
 
 /** Largest UDP answer for a query: 512 without an OPT, else the requestor's size within [512, 1232]. */
 function udpResponseLimit (edns: EdnsQuery | null): number {
@@ -166,7 +232,15 @@ class DnsServer {
   #tcpClients: Set<NetSocket> = new Set();
   #domain: string;
   #ttl: number;
-  #rootRecords: Record<string, unknown>;
+  // The bare domain: this core's `dns.records.root` (read once), the store's
+  // `@` row (each refresh), and what is served from them, type by type.
+  #fileApex: ApexRow & { soa?: SoaRecord };
+  #storeApex: ApexRow | null = null;
+  #apex!: EffectiveApex;
+  // Valid store rows of the last refresh (normalised, `@` included), their digest and when.
+  #storeRows: Map<string, DnsRecordEntry | ApexRow> = new Map();
+  #digest: string = digestOf(new Map());
+  #loadedAt: number | null = null;
   #staticEntries: Map<string, DnsRecordEntry> = new Map();   // working map: config entries + runtime entries
   #configKeys: Set<string>;          // Set of subdomain keys that came from YAML config (immutable)
   #platformRefreshTimer: NodeJS.Timeout | null = null;
@@ -223,7 +297,7 @@ class DnsServer {
     this.#logger = logger;
     this.#domain = config.get('dns:domain') as string;
     this.#ttl = (config.get('dns:defaultTTL') as number) || 300;
-    this.#rootRecords = (config.get('dns:records:root') as Record<string, unknown>) || {};
+    this.#fileApex = this.#readFileApex((config.get('dns:records:root') as Record<string, unknown>) || {});
     // Deep-copy static entries from config so runtime updates don't mutate config
     const configEntries = (config.get('dns:staticEntries') as Record<string, DnsRecordEntry>) || {};
     for (const [k, v] of Object.entries(configEntries)) this.#staticEntries.set(k, v);
@@ -237,6 +311,160 @@ class DnsServer {
     const rrl: RrlOptions = responseRateLimit ?? readRrlConfig((key: string) => config.get(key));
     this.#rateLimiter = new ResponseRateLimiter(rrl);
     this.#missBudget = new LookupMissBudget({ perSecond: rrl.missesPerSecond ?? 0, slip: rrl.slip });
+    this.#apex = this.#computeApex();
+  }
+
+  /**
+   * This core's `dns.records.root`, as served when the store's `@` row does
+   * not give a type. An MX without a priority is served with 10 and a CAA
+   * without flags with 0, as earlier versions did; an MX or CAA record that
+   * is not valid is left out with a warning.
+   */
+  #readFileApex (root: Record<string, unknown>): ApexRow & { soa?: SoaRecord } {
+    // An empty list in the files (the shipped default) gives nothing: the type
+    // falls through to the generated value, or is not served.
+    const out: ApexRow & { soa?: SoaRecord } = {};
+    for (const key of ['a', 'aaaa', 'txt'] as const) {
+      const v = root[key];
+      if (typeof v === 'string') out[key] = [v];
+      else if (Array.isArray(v) && v.length > 0) out[key] = v.filter((x): x is string => typeof x === 'string');
+    }
+    if (Array.isArray(root.ns) && root.ns.length > 0) out.ns = root.ns.filter((x): x is string => typeof x === 'string' && x !== '');
+    if (Array.isArray(root.mx) && root.mx.length > 0) {
+      const mx = root.mx.map((m) => (m != null && typeof m === 'object' && (m as { priority?: unknown }).priority == null ? { ...m, priority: 10 } : m));
+      out.mx = mxProblems(mx).length === 0
+        ? mx as MxRecord[]
+        : mx.filter((m) => {
+          const ok = mxProblems([m]).length === 0;
+          if (!ok) this.#logger.warn(`DNS: dns.records.root.mx entry ${JSON.stringify(m)} is not valid and is not served`);
+          return ok;
+        }) as MxRecord[];
+    }
+    if (Array.isArray(root.caa) && root.caa.length > 0) {
+      out.caa = root.caa.map((c) => (c != null && typeof c === 'object' && (c as { flags?: unknown }).flags == null ? { ...c, flags: 0 } : c))
+        .filter((c) => {
+          const ok = caaProblems([c]).length === 0;
+          if (!ok) this.#logger.warn(`DNS: dns.records.root.caa entry ${JSON.stringify(c)} is not valid and is not served`);
+          return ok;
+        }) as CaaRecord[];
+    }
+    if (root.soa != null && typeof root.soa === 'object') out.soa = root.soa as SoaRecord;
+    return out;
+  }
+
+  /**
+   * The bare domain, type by type: the store's `@` row when it carries the
+   * type (an empty list is a value: none), else this core's files, else
+   * (NS, SOA) generated. An SOA in the `@` row overrides the generated one
+   * field by field; `primary` and `serial` stay generated.
+   */
+  #computeApex (): EffectiveApex {
+    const store = this.#storeApex;
+    const files = this.#fileApex;
+    const sources = {} as Record<ApexType, ApexSource>;
+    const pick = <T>(type: ApexType, fromStore: T | undefined, fromFiles: T | undefined, none: T): T => {
+      if (fromStore !== undefined) { sources[type] = 'store'; return fromStore; }
+      if (fromFiles !== undefined) { sources[type] = 'files'; return fromFiles; }
+      sources[type] = null;
+      return none;
+    };
+    const list = (v: string | string[] | undefined): string[] | undefined => (v == null ? undefined : Array.isArray(v) ? v : [v]);
+    const a = pick('a', list(store?.a), files.a as string[] | undefined, []);
+    const aaaa = pick('aaaa', list(store?.aaaa), files.aaaa as string[] | undefined, []);
+    const txt = pick('txt', list(store?.txt), files.txt as string[] | undefined, []);
+    const mx = pick('mx', store?.mx, files.mx, []);
+    const caa = pick('caa', store?.caa, files.caa, []);
+    let ns: string[];
+    if (store?.ns != null) { ns = store.ns; sources.ns = 'store'; } else if (files.ns != null && files.ns.length > 0) { ns = files.ns; sources.ns = 'files'; } else { ns = this.#generatedNs(); sources.ns = 'generated'; }
+    let soa: SoaRecord;
+    const generated = this.#generatedSoa(ns);
+    if (store?.soa != null) {
+      const o = store.soa;
+      soa = {
+        ...generated,
+        admin: o.admin != null ? toSoaMailbox(o.admin) : generated.admin,
+        refresh: o.refresh ?? generated.refresh,
+        retry: o.retry ?? generated.retry,
+        expiration: o.expiration ?? generated.expiration,
+        minimum: o.minimum ?? generated.minimum
+      };
+      sources.soa = 'store';
+    } else if (files.soa != null) {
+      soa = files.soa;
+      sources.soa = 'files';
+    } else {
+      soa = generated;
+      sources.soa = 'generated';
+    }
+    return { a, aaaa, mx, txt, caa, ns, soa, sources };
+  }
+
+  /**
+   * NS: `<coreId>.<domain>` for every core whose core-info row says it runs
+   * a DNS server and has an address, this core included, in core-id order.
+   */
+  #generatedNs (): string[] {
+    const domain = (this.#domain || '').toLowerCase();
+    const self = this.#coreId.toLowerCase();
+    const ids = new Set<string>();
+    for (const core of this.#coreInfos ?? []) {
+      if (typeof core.id !== 'string') continue;
+      const id = core.id.toLowerCase();
+      if ((core.dns === true || id === self) && (core.ip || core.ipv6)) ids.add(id);
+    }
+    if (ids.size === 0) ids.add(self);
+    return [...ids].sort().map((id) => `${id}.${domain}`);
+  }
+
+  /**
+   * SOA: primary the first NS, admin `letsEncrypt.email` else
+   * `hostmaster@<domain>`, serial the time of the last write of the `@` row
+   * (seconds) else 1, timers of GENERATED_SOA.
+   */
+  #generatedSoa (ns: string[]): SoaRecord {
+    const email = this.#config.get('letsEncrypt:email');
+    const admin = typeof email === 'string' && email.includes('@') ? email : `hostmaster@${(this.#domain || '').toLowerCase()}`;
+    const updatedAt = this.#storeApex?.updatedAt;
+    return {
+      primary: ns[0] ?? `${this.#coreId.toLowerCase()}.${(this.#domain || '').toLowerCase()}`,
+      admin: toSoaMailbox(admin),
+      serial: typeof updatedAt === 'number' && updatedAt > 0 ? Math.floor(updatedAt / 1000) : 1,
+      ...GENERATED_SOA
+    };
+  }
+
+  /**
+   * What this core's DNS serves for its zone: the bare domain type by type
+   * with its source, this core's static entries compared with the store, the
+   * names the platform answers itself, and the cores that would drop the new
+   * record kinds.
+   */
+  zoneView (): ZoneView {
+    const apex = {} as ZoneView['apex'];
+    for (const type of APEX_TYPES) apex[type] = { value: this.#apex[type], source: this.#apex.sources[type] };
+    const staticEntries: ZoneView['staticEntries'] = [];
+    for (const name of [...this.#configKeys].sort()) {
+      const records = this.#staticEntries.get(name)!;
+      const stored = this.#storeRows.get(name);
+      const inStore = stored == null
+        ? 'absent'
+        : canonical(normalizeStoredRecord(name, records).records) === canonical(stored) ? 'same' : 'different';
+      staticEntries.push({ subdomain: name, records, inStore });
+    }
+    const generated: ZoneView['generated'] = [];
+    const cores = this.#coreInfos ?? [];
+    for (const id of [...this.#coreIds].sort()) generated.push({ name: id, kind: 'core' });
+    for (const name of ['lsc', ...RESERVED_SERVICE_NAMES]) generated.push({ name, kind: 'service' });
+    for (const name of [...new Set([...this.#localSites, ...this.#advertisedSites])].sort()) {
+      if (!this.#coreIds.has(name)) generated.push({ name, kind: 'site' });
+    }
+    const issuer = issuerLabelUnderDomain(this.#config);
+    if (issuer != null) generated.push({ name: issuer, kind: 'issuer' });
+    const coresNotReady = cores
+      .filter((c) => typeof c.id === 'string' && (typeof c.release !== 'string' || c.release === ''))
+      .map((c) => c.id as string)
+      .sort();
+    return { domain: (this.#domain || '').toLowerCase(), loadedAt: this.#loadedAt, digest: this.#digest, apex, staticEntries, generated, coresNotReady };
   }
 
   /**
@@ -249,10 +477,6 @@ class DnsServer {
    * @param opts.ip6 - IPv6 bind address (null = disabled)
    */
   async start ({ port, ip, ip6 }: { port: number; ip: string; ip6?: string | null }) {
-    if (this.#getSoa() == null) {
-      this.#logger.warn('DNS: dns.records.root.soa is not set; negative answers carry no SOA ' +
-        '(RFC 2308), and resolvers such as Unbound 1.18+ discard them');
-    }
     try {
       await this.#bindUdp('udp', 'udp4', port, ip, false, `${ip}:${port}`);
       await this.#bindTcp('tcp', port, ip, false, `${ip}:${port}`);
@@ -310,17 +534,23 @@ class DnsServer {
    *
    * No-op if the platform instance doesn't expose `getAllDnsRecords` (allows the
    * DnsServer to be used with a minimal platform mock in tests).
+   *
+   * The `@` row is the bare domain: it replaces this core's
+   * `dns.records.root` type by type (see #computeApex).
    */
   async refreshFromPlatform () {
     if (!this.#platform) return;
     await this.#refreshAdvertisedSites();
     if (typeof this.#platform.getAllDnsRecords !== 'function') {
+      this.#apex = this.#computeApex();
       return;
     }
     const persisted = await this.#platform.getAllDnsRecords!();
     const seenSubdomains = new Set<string>();
     const refusedNow = new Map<string, string>();
     const shadowedNow = new Map<string, string>();
+    const storeRows = new Map<string, DnsRecordEntry | ApexRow>();
+    let storeApex: ApexRow | null = null;
     const warnShadowed = (kind: string, subdomain: string, records: DnsRecordEntry, message: string) => {
       const key = kind + ':' + subdomain;
       const value = JSON.stringify(records);
@@ -341,6 +571,11 @@ class DnsServer {
         }
         continue;
       }
+      storeRows.set(normalized.subdomain as string, normalized.records as DnsRecordEntry);
+      if (normalized.subdomain === APEX) {
+        storeApex = normalized.records as ApexRow;
+        continue;
+      }
       const subdomain = normalized.subdomain as string;
       const records = normalized.records as DnsRecordEntry;
       if (this.#isHostedSite(subdomain)) {
@@ -359,6 +594,11 @@ class DnsServer {
     }
     this.#refusedRows = refusedNow;
     this.#shadowedRows = shadowedNow;
+    this.#storeRows = storeRows;
+    this.#digest = digestOf(storeRows);
+    this.#loadedAt = Date.now();
+    this.#storeApex = storeApex;
+    this.#apex = this.#computeApex();
     // Prune in-memory runtime entries that were deleted from PlatformDB
     for (const key of [...this.#staticEntries.keys()]) {
       if (this.#configKeys.has(key)) continue;
@@ -733,6 +973,12 @@ class DnsServer {
     if (this.#platform && typeof this.#platform.setDnsRecord === 'function') {
       await this.#platform.setDnsRecord(subdomain, records);
     }
+    if (subdomain === APEX) {
+      this.#storeApex = records as ApexRow;
+      this.#apex = this.#computeApex();
+      this.#logger.info('DNS bare domain updated');
+      return;
+    }
     this.#staticEntries.set(subdomain, records);
     this.#logger.info(`DNS runtime entry updated: ${subdomain}`);
   }
@@ -748,6 +994,11 @@ class DnsServer {
     }
     if (this.#platform && typeof this.#platform.deleteDnsRecord === 'function') {
       await this.#platform.deleteDnsRecord(subdomain);
+    }
+    if (subdomain === APEX) {
+      this.#storeApex = null;
+      this.#apex = this.#computeApex();
+      return;
     }
     this.#staticEntries.delete(subdomain);
     this.#logger.info(`DNS runtime entry deleted: ${subdomain}`);
@@ -867,12 +1118,9 @@ class DnsServer {
     response.answers = response.answers.filter((a) => a.type === firstType);
   }
 
-  /**
-   * The apex SOA from `dns.records.root.soa` (YAML or seeded at boot), or null.
-   */
+  /** The SOA of the bare domain as served (store, files or generated). */
   #getSoa (): SoaRecord | null {
-    const soa = (this.#rootRecords as { soa?: SoaRecord | null }).soa;
-    return soa || null;
+    return this.#apex.soa ?? null;
   }
 
   /**
@@ -888,49 +1136,51 @@ class DnsServer {
   }
 
   /**
-   * Answer root domain queries with configured records.
+   * Answer the bare domain from the effective apex (#computeApex).
    */
   #answerRoot (response: BuiltResponse, qname: string, qtype: number) {
-    const root = this.#rootRecords as Record<string, unknown> & {
-      a?: string[]; aaaa?: string[]; ns?: string[]; mx?: Array<{ exchange: string; priority?: number }>; txt?: string[]; caa?: Array<{ flags?: number; tag: string; value: string }>; soa?: Record<string, unknown>;
-    };
+    const root = this.#apex;
     const ttl = this.#ttl;
 
     if (qtype === Packet.TYPE.A || qtype === Packet.TYPE.ANY) {
-      for (const addr of (root.a || [])) {
+      for (const addr of root.a) {
         response.answers.push(buildA(qname, addr, ttl));
       }
     }
     if (qtype === Packet.TYPE.AAAA || qtype === Packet.TYPE.ANY) {
-      for (const addr of (root.aaaa || [])) {
+      for (const addr of root.aaaa) {
         response.answers.push(buildAAAA(qname, addr, ttl));
       }
     }
     if (qtype === Packet.TYPE.NS || qtype === Packet.TYPE.ANY) {
-      for (const ns of (root.ns || [])) {
+      for (const ns of root.ns) {
         response.answers.push(buildNS(qname, ns, ttl));
       }
     }
-    if (qtype === Packet.TYPE.MX || qtype === Packet.TYPE.ANY) {
-      for (const mx of (root.mx || [])) {
-        response.answers.push(buildMX(qname, mx.exchange, mx.priority || 10, ttl));
-      }
-    }
+    this.#pushMx(response, qname, qtype, root.mx);
     if (qtype === Packet.TYPE.TXT || qtype === Packet.TYPE.ANY) {
-      for (const txt of (root.txt || [])) {
+      for (const txt of root.txt) {
         response.answers.push(buildTXT(qname, txt, ttl));
       }
     }
-    if (qtype === Packet.TYPE.CAA || qtype === Packet.TYPE.ANY) {
-      for (const caa of (root.caa || [])) {
-        response.answers.push(buildCAA(qname, caa.flags || 0, caa.tag, caa.value, ttl));
-      }
-    }
+    this.#pushCaa(response, qname, qtype, root.caa);
     if (qtype === Packet.TYPE.SOA || qtype === Packet.TYPE.ANY) {
       if (root.soa) {
         response.answers.push(buildSOA(qname, root.soa, ttl));
       }
     }
+  }
+
+  /** MX records of a name (validated where they entered: a priority of 0 is served as 0). */
+  #pushMx (response: BuiltResponse, qname: string, qtype: number, mx: MxRecord[] | undefined) {
+    if (mx == null || !(qtype === Packet.TYPE.MX || qtype === Packet.TYPE.ANY)) return;
+    for (const m of mx) response.answers.push(buildMX(qname, m.exchange, m.priority, this.#ttl));
+  }
+
+  /** CAA records of a name (flags validated where they entered, 0 when absent). */
+  #pushCaa (response: BuiltResponse, qname: string, qtype: number, caa: CaaRecord[] | undefined) {
+    if (caa == null || !(qtype === Packet.TYPE.CAA || qtype === Packet.TYPE.ANY)) return;
+    for (const c of caa) response.answers.push(buildCAA(qname, c.flags ?? 0, c.tag, c.value, this.#ttl));
   }
 
   /**
@@ -1065,6 +1315,8 @@ class DnsServer {
         }
       }
     }
+    this.#pushMx(response, qname, qtype, entry.mx);
+    this.#pushCaa(response, qname, qtype, entry.caa);
   }
 
   /**
