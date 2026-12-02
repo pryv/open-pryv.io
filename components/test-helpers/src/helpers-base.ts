@@ -261,11 +261,15 @@ function init (opts: any = {}) {
 
 const SLOW_CHECK_MS = 5000;
 // The per-test integrity hooks get their own limit instead of the suite's
-// (20 s for api-server). On SQLite the platform side reads every user's
-// files (`usersRepository.getAll()`), so its cost grows with the users a
-// long suite leaves behind; under machine load it crossed 20 s and a hook
-// timeout stops the whole run. The watchdog lines above still report it.
-const INTEGRITY_HOOK_TIMEOUT_MS = 60000;
+// (20 s for api-server): a hook timeout stops the whole run. On SQLite
+// almost all of the check is the users index side: it opens the files of
+// every user directory the index does not list, and deleted test accounts
+// keep their directories, so a long suite holds about a thousand of them by
+// its end. Those reads are synchronous: the same check takes 0.2 to 2 s on
+// an idle machine and reached 78 s with sibling suites loading it (load
+// average about twice the cores), the event loop blocked throughout (no
+// watchdog line, mocha reports the timeout only once the check returns).
+const INTEGRITY_HOOK_TIMEOUT_MS = 180000;
 // The full check runs once per test file (at its first test, once the
 // storages are up) and once at the end of the run, not before and after
 // every test: its cost grows with the users a suite holds, and twice per
