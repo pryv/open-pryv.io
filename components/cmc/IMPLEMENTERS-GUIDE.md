@@ -170,6 +170,11 @@ const result = await doctorConnection.api([
   }
 ]);
 
+// requesterMeta.appId is display metadata. The relationship's app-code is the
+// app segment of the stream the request is written on (here `my-app`, from
+// `:_cmc:apps:my-app:study-A`): both accounts stamp that value as
+// `clientData.cmc.appCode` on their relationship access.
+
 const requestEvent = result[0].event;
 // Plugin processed synchronously; event content now contains:
 // requestEvent.content.capabilityUrl       → 'https://AbC...Xyz@example.com/'
@@ -307,7 +312,7 @@ const result = await pryv.cmc.requestAccept({
 That's the user's only call. Everything else is server-orchestrated by the user's plugin:
 
 1. Reads the offer through the capability connection.
-2. Creates the local data-grant access with permissions derived from the offer (default name derived from `requesterMeta.appId` + requester username, override with `content.accessName` if you want).
+2. Creates the local data-grant access with permissions derived from the offer (default name derived from the request's app-code + requester username, override with `content.accessName` if you want). The app-code is the app segment of the stream the requester wrote its request on (`my-app` for `:_cmc:apps:my-app:study-A`), the value the requester's side uses too; `requesterMeta.appId` is used only for an offer that does not name that stream (older requester cores).
 3. Delivers the accept to the requester's platform via the capability connection.
 4. Requester's plugin creates the back-channel access on its side and returns its apiEndpoint.
 5. Patient's plugin stores the back-channel apiEndpoint internally on the data-grant access (the token-bearing URL server-only; `clientData.cmc.counterparty.apiEndpoint` and `clientData.cmc.backChannelApiEndpoint` name it without its token).
@@ -633,12 +638,12 @@ sequenceDiagram
     participant PatientApp
 
     DoctorApp->>PlatformA: events.create consent/scope-request-cmc
-    Note over PlatformA: permission-chain rules<br/>pre-validated locally
+    Note over PlatformA: content shape<br/>checked at write
     PlatformA-->>DoctorApp: trigger status='delivered'
     PlatformA->>PlatformB: deliver to :_cmc:apps:patient:incoming:collectors:doctor--example-com
     PlatformB-->>PatientApp: socket.io push (proposal)
     PatientApp->>PlatformB: events.create consent/scope-update-cmc<br/>(accept: true)
-    Note over PlatformB: accesses.update<br/>composite-id bumps
+    Note over PlatformB: permission-chain rules checked,<br/>then accesses.update<br/>composite-id bumps
     PlatformB->>PlatformA: deliver to :_cmc:apps:my-app:study-A:collectors:alice--pryv-me
     PlatformA-->>DoctorApp: socket.io push (acceptance + accessUpdated)
 ```
@@ -662,11 +667,10 @@ await doctorConnection.api([
 
 Doctor's plugin:
 
-1. Resolves the access pair from the collector stream id. The collector's back-channel access points at Alice's data-grant.
-2. **Pre-validates permission-chain rules locally** against the provider's app-access, the provider must hold manage rights on the underlying data-grant; the new permissions must be ⊆ the provider's own app permissions.
-3. If invalid: updates trigger with `status: 'failed', failure: { reason: 'scope-update-offending-children', detail: [...] }`. Alice never sees a failed request, the provider sees the error immediately.
-4. If valid: delivers `consent/scope-request-cmc` to Alice's `:_cmc:apps:patient:incoming:collectors:doctor--example-com` via Alice's data-grant apiEndpoint.
-5. Updates the trigger with `status: 'completed'` once delivered, and stamps `content.remoteEventId`: the id the request got on Alice's account. **That id, not the trigger's own id, is what the user side answers** (it is what to pass to a hand-off such as `/cmc-scope-update`).
+1. Checks the content's shape when the event is written: `newPermissions` must be a valid permission array (`expires` a number, `message` localizable text), else the write is refused with `cmc-invalid-event-content`. It does **not** check whether Alice's account can grant those permissions: the provider's core cannot see Alice's streams nor her accesses.
+2. Resolves the access pair from the collector stream id. The collector's back-channel access points at Alice's data-grant.
+3. Delivers `consent/scope-request-cmc` to Alice's `:_cmc:apps:patient:incoming:collectors:doctor--example-com` via Alice's data-grant apiEndpoint.
+4. Updates the trigger with `status: 'completed'` once delivered, and stamps `content.remoteEventId`: the id the request got on Alice's account. **That id, not the trigger's own id, is what the user side answers** (it is what to pass to a hand-off such as `/cmc-scope-update`).
 
 Jane's app sees the request via socket.io on `:_cmc:apps:patient:incoming:collectors:doctor--example-com` and prompts: "Provider A would like to also access: nutrition. [Accept] [Refuse]".
 
@@ -690,11 +694,12 @@ The answer must be written on the same collectors stream the request arrived on.
 Jane's plugin:
 
 1. Reads the `consent/scope-request-cmc` named by `scopeRequestEventId` and binds it: it must have been written by the collector's grant on this account, the grant serving that same collectors stream. The permission set and the grant to change both come from that request, never from the answer.
-2. Updates the data-grant with the request's `newPermissions` (the plugin-owned `:_cmc:*` permissions are kept), and records on the request `status: 'accepted'` and `responseEventId`.
-3. Stamps the trigger with `accessId`, `newPermissions` (the set now in force) and `applied: true`, then delivers `consent/scope-update-cmc` with that content to the provider's collectors stream.
-4. Updates the trigger with `status: 'completed'`. **`completed` means the grant changed.** If delivery fails after the change, the trigger reads `status: 'failed'` with `applied: true`; a transient delivery failure is retried, and a retry re-applies the same set, so the grant ends in the same state.
+2. Checks the permission chain, here and not on the collector's core: the access writing the answer must be allowed to update the grant and to grant the proposed permissions (`cmc-insufficient-permissions` otherwise; an answer is written with the personal token, which holds both), and the account-stream rules of `accesses.update` must hold (`cmc-offer-invalid-permissions` otherwise).
+3. Updates the data-grant with the request's `newPermissions` (the plugin-owned `:_cmc:*` permissions are kept), and records on the request `status: 'accepted'` and `responseEventId`.
+4. Stamps the trigger with `accessId`, `newPermissions` (the set now in force) and `applied: true`, then delivers `consent/scope-update-cmc` with that content to the provider's collectors stream.
+5. Updates the trigger with `status: 'completed'`. **`completed` means the grant changed.** If delivery fails after the change, the trigger reads `status: 'failed'` with `applied: true`; a transient delivery failure is retried, and a retry re-applies the same set, so the grant ends in the same state.
 
-The answer fails (trigger `status: 'failed'`, nothing changed) with one of: `cmc-scope-request-not-found` (no such request on this account, typically a collector-side id), `cmc-scope-request-not-from-peer`, `cmc-scope-request-stream-mismatch`, `cmc-scope-request-expired`, `cmc-scope-request-already-answered`, `cmc-scope-request-invalid`, `cmc-scope-update-nothing-to-apply` (e.g. `accept` missing).
+The answer fails (trigger `status: 'failed'`, nothing changed) with one of: `cmc-scope-request-not-found` (no such request on this account, typically a collector-side id), `cmc-scope-request-not-from-peer`, `cmc-scope-request-stream-mismatch`, `cmc-scope-request-expired`, `cmc-scope-request-already-answered`, `cmc-scope-request-invalid`, `cmc-scope-update-nothing-to-apply` (e.g. `accept` missing), `cmc-insufficient-permissions`, `cmc-offer-invalid-permissions` (step 2). The provider learns of such a failure only from the absence of an answer: nothing is delivered back.
 
 **To refuse**: `accept: false`. The request is bound the same way, nothing is applied, the request is recorded `refused`, the trigger completes with `applied: false`, and the provider gets the negative response on the same collector stream.
 
@@ -1066,7 +1071,7 @@ correlate by whichever id it indexed on.
 
 ### `consent/scope-request-cmc`
 
-The collector → user proposal to widen/narrow/change scope on the data-grant access. Pre-validated against permission-chain rules locally on the collector's side before delivery.
+The collector → user proposal to widen/narrow/change scope on the data-grant access. The collector's core checks only its shape when it is written (`cmc-invalid-event-content`); the permission-chain rules are enforced on the user's core when the user accepts it (see 3c).
 
 ```ts
 // App writes (collector side)
@@ -1446,7 +1451,7 @@ The hand-off is the **capability URL** (QR code or link) the member shows to an 
 ```ts
 {
   type: 'shared',
-  name: 'cmc-member:<appId>:<member username>@<member host>',
+  name: 'cmc-member:<app-code>:<member username>@<member host>',
   permissions: [ /* the granted team streams + the relationship's channel streams */ ],
   clientData: { cmc: {
     role: 'member',
@@ -1454,11 +1459,14 @@ The hand-off is the **capability URL** (QR code or link) the member shows to an 
     features: { chat: false, systemMessaging: true },
     membership: {
       approvedBy: { delegate: { username: string, hostSlug?: string }, relId: string } | null,  // null: the owner
-      requestedScopes: string[]               // the team streams the member asked for
+      requestedScopes: string[],              // the team streams the member asked for
+      memberUserId?: string                   // the member's account id (absent on a request from an earlier release)
     }
   } }
 }
 ```
+
+`memberUserId` comes from the offer: the member's core stamps `requesterUserId` (the account the request is written in) on the offer content of a membership request, and on no other offer; a value the client wrote there is replaced or removed. The platform's review of OAuth applications tells a group's members apart by it.
 
 The granted team streams are created on the group account if missing. On the member's account, the accept mirrored into `:_cmc:inbox` carries `membership: true` and `grantedAccess.apiEndpoint`, the membership's endpoint: the member's app opens a `pryv.Connection` on it to act in the group. Match the mirror on `from` (the group) and `requesterAppCode`, and require `membership: true` when present.
 
@@ -1969,7 +1977,7 @@ What CMC does NOT solve here: if the bridge needs to read patient data streams (
 | `cmc-capability-consumed` | trigger status `failed` | Capability was single-use and someone accepted it first. | Capability is dead; ask for a re-issue. |
 | `cmc-capability-invalid` | trigger status `failed` | The capability URL no longer authenticates: its `request.expiresAt` has passed, or the token never existed. Not applicable to open-link invites issued without expiry (unless the URL is wrong). | Ask requester to re-issue. |
 | `stale-access-id` | trigger status `failed` | Composite `accessId` isn't current head. | Re-read via `accesses.get`; retry. |
-| `scope-update-offending-children` | trigger status `failed` (creator side) | permission-chain rule violated locally. | Adjust permissions. |
+| `cmc-insufficient-permissions` | `consent/scope-update-cmc` trigger status `failed` (user side) | The access writing the answer cannot update the grant or grant the proposed permissions; nothing applied. | Answer with the personal token. |
 | `recipient-not-found` | trigger status `failed` | `to:` username doesn't exist locally. | Use capability URL hand-off. |
 | `system-messaging-not-permitted` | trigger status `failed` | Counterparty's data-grant lacks `features.systemMessaging`. | Re-issue request with the feature. |
 | `cmc-cross-core-delivery-failed` | trigger status `failed` after retry exhaustion | Cross-platform delivery couldn't complete. | Decide whether to retry; surface to user. |

@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Accesses: `none` entries in checkApp and stream provisioning
+
+- `methods/accesses.ts`: `checkPermissions` resolves a `none` entry before the `defaultName`
+  requirement (name from the stream when it exists, no similar-name or account-field check);
+  `ensurePermissionStream` and `accountFieldNameCollisionError` skip `none` entries.
+- Tests: `accesses-none-permission.test.js` (`[NONE1-7]`, including an auth request with a `none`
+  mask through checkApp, create and ACCEPTED).
+
+### CMC: one source for the accepter's app-code
+
+- `acceptOrchestration.requesterAppCodeFromOffer`: the app-code of an offer, `getAppCode` of its
+  `originStreamId`, else `requesterMeta.appId`, else null. Used by `buildDataGrantPayload` (stamp and
+  default name) and by `handleAccept` (the `requesterAppCode` delivered to the requester).
+- `handleIncomingBackChannel` realigns a grant's `appCode` on the delivered one when the delivery is
+  bound to its writer and the value is the app of the grant's own `scopeStreamId`.
+- Tests: `[AOAC1-3]`, `[HAAC1]`, `[BCAC1-2]`, `[CNAC1]` (accept + back-channel with an `appId`
+  differing from the scope's app: both sides carry the scope's app-code).
+
+### Dependencies: `fast-xml-parser` advisory (S3 engine)
+
+- `package-lock.json` only: `@aws-sdk/xml-builder` 3.972.29 to 3.972.43 (and `@smithy/types` 4.14.3 to
+  4.20.0), pulled by `@aws-sdk/client-s3`. The new `xml-builder` parses XML itself and no longer depends on
+  `fast-xml-parser`, which leaves the tree (it was 5.12.0, GHSA-7cfw-w2rf-f3jc, moderate, runtime).
+  `npm audit --omit=dev` is now clean. The S3 client parses list, delete and error responses as before.
+
 ### OAuth tests: one scope stream per offer
 
 - `oauth2-permission-merge.test.js` published its 17 offers on one scope stream, so each test's

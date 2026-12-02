@@ -22,7 +22,7 @@ security-assessment
 /coverage/
 var-pryv*
 # rqlited binary location — staged by `storages/engines/rqlite/scripts/setup` and the Dockerfile.
-/bin-ext/
+/bin-ext
 *.log
 learn-config
 external-ressources/

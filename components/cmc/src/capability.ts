@@ -238,6 +238,13 @@ async function mintCapability (params: {
       offerContent.requesterHost = requesterIdentity.host;
     }
   }
+  // A membership offer names the requester's account id (the account this
+  // request is written in, never a client value): the group's core records
+  // it on the membership. No other offer carries it.
+  delete offerContent.requesterUserId;
+  if ((offerContent.request as { membership?: unknown } | null | undefined)?.membership === true) {
+    offerContent.requesterUserId = userId;
+  }
 
   await deps.mall.events.create(userId, {
     streamIds: [offerStreamId],

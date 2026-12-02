@@ -98,8 +98,9 @@ import type { ReviewConflict } from './helpers/reviewConflict.ts';
  * a region decides the rows assigned to its region.
  *
  * Separation of duties (helpers/reviewConflict.ts): an administrator session
- * whose account owns the client or is the publisher, or is an active delegate
- * of that account, is refused every act but `suspend` (403
+ * whose account owns the client or is the publisher, is an active delegate
+ * of that account, or holds an active membership of it (a team member of a
+ * group account), is refused every act but `suspend` (403
  * `review-conflict-of-interest`, `data.reason`). For a session these acts are
  * decided on the owner's home core only (another core: 421 `not-home-core`,
  * `data.check: 'review-conflict'`; a failed lookup: 503

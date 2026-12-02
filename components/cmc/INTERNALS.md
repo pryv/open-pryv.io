@@ -355,7 +355,7 @@ sequenceDiagram
 
 ---
 
-# 8. Scope-request orchestration (collector side, permission-chain pre-validation)
+# 8. Scope-request orchestration (collector side: shape check and delivery)
 
 ```mermaid
 sequenceDiagram
@@ -365,21 +365,18 @@ sequenceDiagram
     participant APIServer as APIServer-A
     participant Peer as Plugin-B<br/>(via HTTPS)
 
-    CollectorApp->>Plugin: events.create consent/scope-request-cmc<br/>:_cmc:apps:my-app:collectors:alice--pryv-me<br/>content.requestedPermissions=[...]
-    Plugin->>Plugin: resolve counterparty access from trigger stream-id
-    Plugin->>APIServer: accesses.get <collector's-app-access>
-    APIServer-->>Plugin: app-access record
-    Plugin->>Plugin: permission-chain rule pre-validation:<br/>1. app-access carries manage rights on underlying data-grant?<br/>2. requestedPermissions ⊆ app-access.permissions?
-    alt validation fails
-        Plugin->>APIServer: events.update trigger<br/>status='failed'<br/>failure.reason='scope-update-offending-children'<br/>failure.detail=[<offending streamIds>]
-        APIServer-->>CollectorApp: socket.io push (failure)
+    CollectorApp->>APIServer: events.create consent/scope-request-cmc<br/>:_cmc:apps:my-app:collectors:alice--pryv-me<br/>content.newPermissions=[...]
+    APIServer->>Plugin: content validation hook (shape only)
+    alt content malformed
+        Plugin-->>CollectorApp: 400 cmc-invalid-event-content (nothing written)
     end
+    Plugin->>Plugin: resolve counterparty access from trigger stream-id
     Plugin->>Peer: POST /events <peer's collectors stream-id><br/>type: consent/scope-request-cmc<br/>content.from server-stamped on receipt
     Peer-->>Plugin: ok
     Plugin->>APIServer: events.update trigger status='completed'
 ```
 
-**Why pre-validate on the collector side:** invalid scope requests are caught before bothering the user. The user's plugin re-validates on receipt as defense-in-depth, but the common case is the collector's app catches its own mistakes.
+**No permission-chain check on the collector side.** The write hook (`hooks.ts` `createCmcContentValidationHook`, `validators.ts` `validateSystemScopeRequest`) checks the shape only: `newPermissions` a valid permission array, `expires` a number, `message` localizable text. Whether the user can grant the proposed permissions is decided on the user's core when the user accepts (`handleSystem.ts` `handleSystemScopeUpdate`: `canUpdateAccess` + `canCreateAccess` of the answering access, then the account-stream rules), see section 9. The collector's core cannot decide it: it sees neither the user's streams nor the user's accesses.
 
 ---
 
@@ -398,6 +395,7 @@ sequenceDiagram
     Plugin->>Storage: mall.events.getOne scopeRequestEventId<br/>(the request as it arrived on this account)
     Storage-->>Plugin: scope-request event<br/>(newPermissions, createdBy, streamIds)
     Plugin->>Plugin: bind: createdBy is the counterparty grant serving<br/>the request's collectors stream; answer on that same stream;<br/>not expired; not answered by another trigger
+    Plugin->>Plugin: permission chain: triggerAccess.canUpdateAccess(grant)<br/>+ canCreateAccess(merged permissions),<br/>then account-stream rules (the only chain check of the flow)
     Plugin->>Plugin: runWithSuppression<br/>(double-fire suppression, see flow 10)
     Plugin->>Storage: mall.accesses.update id=<createdBy grant><br/>permissions=request.newPermissions + :_cmc:* machinery
     Plugin->>Storage: request content: status='accepted', responseEventId
@@ -408,7 +406,7 @@ sequenceDiagram
     APIServer-->>UserApp: socket.io push
 ```
 
-`completed` means the grant changed. A binding failure fails the trigger with a `cmc-scope-request-*` reason and changes nothing. On the collector side the completed `consent/scope-request-cmc` trigger carries `content.remoteEventId`, the id this flow must be given.
+`completed` means the grant changed. A binding failure fails the trigger with a `cmc-scope-request-*` reason and changes nothing; so does a chain-check failure (`cmc-insufficient-permissions`) or an account-stream refusal (`cmc-offer-invalid-permissions`). On the collector side the completed `consent/scope-request-cmc` trigger carries `content.remoteEventId`, the id this flow must be given.
 
 **Refusal path** (`accept: false`): the request is bound the same way, no update runs, the request is recorded `refused`, the trigger records `applied: false`, and a `consent/scope-update-cmc` with `content.accept=false` is delivered. No local update runs → no post-hook fire → no double-notification.
 

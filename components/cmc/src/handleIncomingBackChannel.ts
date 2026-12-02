@@ -199,10 +199,21 @@ async function handleIncomingBackChannel (params: {
     remoteChatStreamId: remoteChatStreamId ?? existingCp.remoteChatStreamId,
     remoteCollectorStreamId: remoteCollectorStreamId ?? existingCp.remoteCollectorStreamId,
   };
+  // A grant minted before the accepter derived its app-code from the offer's
+  // origin stream may carry the requester's self-declared app id instead.
+  // Realign it when the delivery is bound to its writer and the requester's
+  // app-code is the one the grant's own stamped scope already names: the
+  // value is then confirmed by this side's record, not taken on trust.
+  const ownScope = typeof existingCmc.scopeStreamId === 'string' ? existingCmc.scopeStreamId : null;
+  const realignedAppCode = (chosen === writer && typeof c.appCode === 'string' && c.appCode.length > 0 &&
+      c.appCode !== existingCmc.appCode && ownScope != null && C.getAppCode(ownScope) === c.appCode)
+    ? { appCode: c.appCode }
+    : {};
   const updatedClientData: AccessClientData = {
     ...(chosen.clientData || {}),
     cmc: {
       ...existingCmc,
+      ...realignedAppCode,
       counterparty: updatedCp,
       backChannelApiEndpoint: namedEndpoint,
     },

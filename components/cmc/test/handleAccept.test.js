@@ -175,6 +175,29 @@ describe('[CMCHA] cmc/handleAccept', () => {
       assert.deepEqual(sentBody.content.from, { username: 'alice', host: 'recipient.example.com' });
     });
 
+    it('[HAAC1] the grant and the delivered accept carry the app-code of the offer\'s origin stream, not requesterMeta.appId', async () => {
+      const mall = fakeMall();
+      const offer = { ...VALID_OFFER, content: { ...VALID_OFFER.content, originStreamId: ':_cmc:apps:my-app:study-A' } };
+      const { fetch, calls } = fakeFetch([
+        { status: 200, body: { events: [offer] } },
+        { status: 201, body: { event: { id: 'r1' } } },
+      ]);
+      const r = await handleAccept({
+        userId: 'u1',
+        triggerEvent: ACCEPT_TRIGGER,
+        selfIdentity: { username: 'alice', host: 'recipient.example.com' },
+        deps: { mall, fetch },
+      });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      const cmc = mall.calls.accessesCreated[0].clientData.cmc;
+      assert.equal(cmc.appCode, 'my-app');
+      assert.equal(cmc.scopeStreamId, ':_cmc:apps:my-app:study-A');
+      assert.equal(mall.calls.accessesCreated[0].name, 'cmc:my-app:provider-a@example.com');
+      const sent = JSON.parse(calls[1].init.body).content;
+      assert.equal(sent.requesterAppCode, 'my-app');
+      assert.equal(sent.requesterOriginStreamId, ':_cmc:apps:my-app:study-A');
+    });
+
     it('[HA01F] reads negotiated features from triggerEvent.content.features (NOT content.extra) and stamps them on the data-grant', async () => {
       // README "Features negotiation": SDK persists offer-resolved
       // features into content.features at acceptInvite time; plugin

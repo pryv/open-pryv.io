@@ -10,11 +10,12 @@ const require = createRequire(import.meta.url);
 
 /**
  * [ASEP] separation of duties in the OAuth review over HTTP: an administrator
- * whose account owns the application or is the publisher, or is an active
- * delegate of that account, is refused the review acts and the publisher
- * decisions (403 `review-conflict-of-interest`, nothing written, recorded in
- * the platform trail); `suspend` stays open to it, `resume` does not; a
- * detached former delegate, an unrelated reviewer and the admin key act as
+ * whose account owns the application or is the publisher, is an active
+ * delegate of that account or holds an active membership of it (a team
+ * member), is refused the review acts and the publisher decisions (403
+ * `review-conflict-of-interest`, nothing written, recorded in the platform
+ * trail); `suspend` stays open to it, `resume` does not; a detached former
+ * delegate, a former member, an unrelated reviewer and the admin key act as
  * before. A core that cannot tell (neither account on it) sends the act to
  * the owner's home core (421).
  */
@@ -28,6 +29,7 @@ const cv = require('oauth2/src/clientValidation.ts');
 const { persistDeveloperClient } = require('oauth2/src/clientRegistry.ts');
 const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
 const timestamp = require('unix-timestamp');
+const { buildFetchShim } = require('./cmc-fetch-shim.cjs');
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
@@ -35,11 +37,15 @@ const MIN = 60 * 1000;
 const REDIRECT = 'https://app.asep.test/cb';
 const AUD = 'https://resource.asep.test/x';
 const CONFLICT = 'review-conflict-of-interest';
+/** The core id given to the sessions of accounts the tests place on another core. */
+const REMOTE_CORE = 'core-a';
+const TEAM_APP = 'pryv-platform-portal';
+const TEAM_ROOT = ':_cmc:apps:' + TEAM_APP;
 
 describe('[ASEP] OAuth review: separation of duties', function () {
   this.timeout(90000);
 
-  let db, adminKey, coreId, audit, auditStorage, fixtures, delegationStore, mallOf;
+  let db, adminKey, coreId, audit, auditStorage, fixtures, delegationStore, mallOf, originalFetch;
   const created = [];
   const publishers = [];
 
@@ -66,12 +72,16 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
     mallOf = buildMallForCmc;
     fixtures = getNewFixture();
+    // A membership accept reads the member's offer over HTTP: routed to this core.
+    originalFetch = globalThis.fetch;
+    globalThis.fetch = buildFetchShim(originalFetch, globalThis.coreServer);
     await resetAdmin();
   });
 
   afterEach(resetAdmin);
 
   after(async function () {
+    if (originalFetch != null) globalThis.fetch = originalFetch;
     await db.deletePlatformKv(KEYS.setupState);
     for (const { key } of await db.listPlatformKvEntries(KEYS.rolePrefix)) await db.deletePlatformKv(key);
     for (const id of created) {
@@ -90,11 +100,62 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     return { username, token, userId: user.attrs.id, base: '/' + username };
   }
 
-  /** A platform app-reviewer session of the account `userId` (an account of this core or not). */
-  async function reviewerSession (userId) {
+  /** A platform app-reviewer session of the account `userId`; `homeCore` names another core for an account placed there. */
+  async function reviewerSession (userId, homeCore = coreId) {
     const now = Date.now();
     await roles.grantRole(db, userId, { role: 'app-reviewer', scope: 'platform', grantedBy: 'test', via: 'grant', now });
-    return (await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt: now, now: now + 1, ttlMs: 60 * MIN })).token;
+    return (await sessions.createAdminSession(db, { userId, homeCore, mfaAt: now, now: now + 1, ttlMs: 60 * MIN })).token;
+  }
+
+  async function ensureStream (actor, params) {
+    const res = await coreRequest.post(actor.base + '/streams').set('Authorization', actor.token).send(params);
+    assert.ok(res.status === 201 || res.body?.error?.id === 'item-already-exists', JSON.stringify(res.body));
+  }
+
+  /**
+   * `member` asks to join `owner`'s team `team` at `level`, the owner accepts
+   * with its personal token; the membership access of the owner's account.
+   */
+  async function join (owner, member, team, level = 'contribute') {
+    const teamStream = TEAM_ROOT + ':' + team;
+    for (const actor of [member, owner]) {
+      await ensureStream(actor, { id: TEAM_ROOT, parentId: ':_cmc:apps', name: TEAM_APP });
+      await ensureStream(actor, { id: teamStream, parentId: TEAM_ROOT, name: team });
+    }
+    const ask = await coreRequest.post(member.base + '/events').set('Authorization', member.token).send({
+      streamIds: [teamStream],
+      type: 'consent/request-cmc',
+      content: {
+        to: null,
+        capabilityRequested: true,
+        request: { title: { en: 'Join the team' }, description: { en: 'd' }, consent: { en: 'c' }, membership: true, permissions: [{ streamId: teamStream, level }], features: { chat: false } },
+        requesterMeta: { username: member.username, appId: TEAM_APP }
+      }
+    });
+    assert.strictEqual(ask.status, 201, JSON.stringify(ask.body));
+    const acc = await coreRequest.post(owner.base + '/events').set('Authorization', owner.token).send({
+      streamIds: [TEAM_ROOT], type: 'consent/accept-cmc', content: { capabilityUrl: ask.body.event.content.capabilityUrl, accessName: 'team-' + cuid().slice(-8) }
+    });
+    assert.strictEqual(acc.status, 201, JSON.stringify(acc.body));
+    for (const deadline = Date.now() + 10000; Date.now() < deadline;) {
+      const r = await coreRequest.get(owner.base + '/accesses').set('Authorization', owner.token);
+      const membership = (r.body?.accesses || []).find((a) => a.clientData?.cmc?.role === 'member' && a.clientData.cmc.acceptEventId === acc.body.event.id);
+      if (membership != null) return { membership, teamStream };
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error('the membership access was not minted');
+  }
+
+  /** A membership record written as stored on `ownerId`'s account (for a member the tests place on another core). */
+  async function storedMembership (ownerId, member, extra = {}) {
+    const mall = await mallOf();
+    return await mall.accesses.create(ownerId, {
+      type: 'shared',
+      name: 'asep-member-' + cuid().slice(-8),
+      permissions: [{ streamId: TEAM_ROOT, level: 'read' }],
+      clientData: { cmc: { role: 'member', counterparty: { username: member.username, host: 'core-a.asep.test' }, membership: { approvedBy: null, requestedScopes: [TEAM_ROOT], ...member.record } } },
+      ...extra
+    });
   }
 
   async function attach (owner, delegate) {
@@ -287,9 +348,9 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     await delegationStore.createAnchor(mall, owner.userId, {
       relId: 'rel-' + cuid(), delegate: { username: remoteDelegate, hostSlug: 'core-a', userId: remoteDelegate }, status: 'active', requestedAt: now()
     }, now);
-    assertConflict(await adm('post', '/clients/' + clientId + '/unvalidate', asSession(await reviewerSession(remoteDelegate)), { reason: 'x' }), 'delegate-of-owner', 'remote delegate');
+    assertConflict(await adm('post', '/clients/' + clientId + '/unvalidate', asSession(await reviewerSession(remoteDelegate, REMOTE_CORE)), { reason: 'x' }), 'delegate-of-owner', 'remote delegate');
     const remoteStranger = 'asep-far-' + cuid().slice(-8);
-    const ok = await adm('post', '/clients/' + clientId + '/unvalidate', asSession(await reviewerSession(remoteStranger)), { reason: 'x' });
+    const ok = await adm('post', '/clients/' + clientId + '/unvalidate', asSession(await reviewerSession(remoteStranger, REMOTE_CORE)), { reason: 'x' });
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
     // A record naming a remote delegate by username only: a remote reviewer cannot be told apart.
     const legacyOwner = await newUser('aleg');
@@ -297,7 +358,7 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     await delegationStore.createAnchor(mall, legacyOwner.userId, {
       relId: 'rel-' + cuid(), delegate: { username: 'asep-gone-' + cuid().slice(-8), hostSlug: 'core-a' }, status: 'active', requestedAt: now()
     }, now);
-    assertConflict(await adm('post', '/clients/' + legacyClient + '/unvalidate', asSession(await reviewerSession(remoteStranger)), { reason: 'x' }), 'delegation-unverified', 'legacy record');
+    assertConflict(await adm('post', '/clients/' + legacyClient + '/unvalidate', asSession(await reviewerSession(remoteStranger, REMOTE_CORE)), { reason: 'x' }), 'delegation-unverified', 'legacy record');
     // ... while a reviewer of this core is known not to be that remote delegate.
     const localReviewer = await newUser('aloc');
     const passed = await adm('post', '/clients/' + legacyClient + '/unvalidate', asSession(await reviewerSession(localReviewer.userId)), { reason: 'x' });
@@ -318,8 +379,9 @@ describe('[ASEP] OAuth review: separation of duties', function () {
       relId: 'rel-' + cuid(), controlled: { username: 'asep-elsewhere-' + cuid().slice(-8), hostSlug: 'core-a' }, status: 'active', requestedAt: now()
     }, now);
     const since = timestamp.now();
-    for (const reviewerId of [free.userId, stale.userId, bound.userId, 'asep-nowhere-' + cuid().slice(-8)]) {
-      const token = await reviewerSession(reviewerId);
+    const nowhere = 'asep-nowhere-' + cuid().slice(-8);
+    for (const reviewerId of [free.userId, stale.userId, bound.userId, nowhere]) {
+      const token = await reviewerSession(reviewerId, reviewerId === nowhere ? REMOTE_CORE : coreId);
       for (const [verb, path, body] of [
         ['post', '/clients/' + farClient + '/approve', { digest: 'x'.repeat(43) }],
         ['post', '/clients/' + farClient + '/unvalidate', { reason: 'x' }],
@@ -379,5 +441,113 @@ describe('[ASEP] OAuth review: separation of duties', function () {
     assertConflict(await adm('post', '/clients/' + clientId + '/unvalidate', asSession(token), { reason: 'x' }), 'delegation-unverified', 'ownerless developer row');
     assert.equal((await adm('post', '/clients/' + clientId + '/suspend', asSession(token), { reason: 'x' })).status, 200);
     assert.equal((await adm('post', '/clients/' + clientId + '/resume', asKey())).status, 200);
+  });
+
+  it('[ASEP7] a team member of the owner: covered acts refused, suspend open, refusals in the trail; a read membership of another team counts too; the admin key and an unrelated reviewer act', async () => {
+    assert.ok(audit != null, 'this test reads the platform trail: audit must be active');
+    const owner = await newUser('aown');
+    publishers.push(owner.userId);
+    const member = await newUser('amem');
+    const { membership } = await join(owner, member, 'app-' + cuid().slice(-6));
+    assert.strictEqual(membership.clientData.cmc.membership.memberUserId, member.userId, 'the membership names its member by account id');
+    const clientId = await newClient(owner.userId);
+    await withPending(clientId, owner.userId);
+    const token = await reviewerSession(member.userId);
+    const since = timestamp.now();
+    await assertCoveredRefused(token, clientId, owner.userId, 'member-of-owner');
+    await assertRefusalsInTrail(since, clientId, owner.userId, member.userId, 'member-of-owner');
+    const s = await adm('post', '/clients/' + clientId + '/suspend', asSession(token), { reason: 'abuse report' });
+    assert.equal(s.status, 200, JSON.stringify(s.body));
+    assertConflict(await adm('post', '/clients/' + clientId + '/resume', asSession(token)), 'member-of-owner', 'resume after suspend');
+    // Any team, any level: a read membership on another team of the owner.
+    const reader = await newUser('ared');
+    await join(owner, reader, 'other-' + cuid().slice(-6), 'read');
+    const readerToken = await reviewerSession(reader.userId);
+    assertConflict(await adm('post', '/clients/' + clientId + '/resume', asSession(readerToken)), 'member-of-owner', 'read membership of another team');
+    assertConflict(await adm('put', '/publishers/' + owner.userId, asSession(readerToken), { status: 'validated', displayName: 'Asep Co', reason: 'KYC' }), 'member-of-owner', 'publisher decision');
+    // An unrelated reviewer and the admin key act.
+    const stranger = await newUser('arev');
+    const r = await adm('post', '/clients/' + clientId + '/resume', asSession(await reviewerSession(stranger.userId)));
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const k = await adm('post', '/clients/' + clientId + '/unvalidate', asKey(), { reason: 'policy page gone' });
+    assert.equal(k.status, 200, JSON.stringify(k.body));
+  });
+
+  it('[ASEP8] the membership ended (deleted by the owner, revoked with consent/revoke-cmc) or expired: the former member reviews like anyone', async () => {
+    const owner = await newUser('aown');
+    const member = await newUser('amem');
+    const clientId = await newClient(owner.userId);
+    const first = await join(owner, member, 'del-' + cuid().slice(-6));
+    const token = await reviewerSession(member.userId);
+    const unvalidate = () => adm('post', '/clients/' + clientId + '/unvalidate', asSession(token), { reason: 'x' });
+    assertConflict(await unvalidate(), 'member-of-owner', 'member');
+    const del = await coreRequest.delete(owner.base + '/accesses/' + first.membership.id).set('Authorization', owner.token);
+    assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+    const afterDelete = await unvalidate();
+    assert.equal(afterDelete.status, 200, 'deleted by the owner: ' + JSON.stringify(afterDelete.body));
+
+    const second = await join(owner, member, 'rev-' + cuid().slice(-6));
+    assertConflict(await unvalidate(), 'member-of-owner', 'member again');
+    const rev = await coreRequest.post(owner.base + '/events').set('Authorization', owner.token)
+      .send({ streamIds: [second.teamStream], type: 'consent/revoke-cmc', content: { accessId: second.membership.id } });
+    assert.strictEqual(rev.status, 201, JSON.stringify(rev.body));
+    for (const deadline = Date.now() + 10000; ;) {
+      const r = await coreRequest.get(owner.base + '/accesses').set('Authorization', owner.token);
+      if (!(r.body?.accesses || []).some((a) => a.id === second.membership.id)) break;
+      assert.ok(Date.now() < deadline, 'the revoked membership is deleted');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const afterRevoke = await unvalidate();
+    assert.equal(afterRevoke.status, 200, 'revoked: ' + JSON.stringify(afterRevoke.body));
+
+    // A membership past its expiry does not count; one not yet expired does.
+    const named = { username: member.username, record: { memberUserId: member.userId } };
+    await storedMembership(owner.userId, named, { expires: timestamp.now() - 60 });
+    const afterExpiry = await unvalidate();
+    assert.equal(afterExpiry.status, 200, 'expired: ' + JSON.stringify(afterExpiry.body));
+    await storedMembership(owner.userId, named, { expires: timestamp.now() + 3600 });
+    assertConflict(await unvalidate(), 'member-of-owner', 'not yet expired');
+  });
+
+  it('[ASEP9] members of another core: a membership naming the reviewer\'s account id is refused, a stranger passes; one naming its member by username only cannot be told apart from a remote reviewer; a failed read answers 503', async () => {
+    assert.ok(audit != null, 'this test reads the platform trail: audit must be active');
+    const owner = await newUser('aown');
+    publishers.push(owner.userId);
+    const clientId = await newClient(owner.userId);
+    const unvalidate = async (client, token) => await adm('post', '/clients/' + client + '/unvalidate', asSession(token), { reason: 'x' });
+    const remoteMember = 'asep-rmem-' + cuid().slice(-8);
+    await storedMembership(owner.userId, { username: remoteMember, record: { memberUserId: remoteMember } });
+    assertConflict(await unvalidate(clientId, await reviewerSession(remoteMember, REMOTE_CORE)), 'member-of-owner', 'remote member');
+    const strangerToken = await reviewerSession('asep-far-' + cuid().slice(-8), REMOTE_CORE);
+    const ok = await unvalidate(clientId, strangerToken);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+
+    // A membership without its member's id, naming an account not on this core.
+    const legacyOwner = await newUser('aleg');
+    const legacyClient = await newClient(legacyOwner.userId);
+    await storedMembership(legacyOwner.userId, { username: 'asep-gone-' + cuid().slice(-8), record: {} });
+    assertConflict(await unvalidate(legacyClient, strangerToken), 'membership-unverified', 'membership without id');
+    const localReviewer = await newUser('aloc');
+    const passed = await unvalidate(legacyClient, await reviewerSession(localReviewer.userId));
+    assert.equal(passed.status, 200, JSON.stringify(passed.body));
+
+    // The memberships cannot be read: 503, nothing written, recorded.
+    const { coreLookups } = require('api-server/src/methods/helpers/reviewConflict.ts');
+    const before = await storage.getClient(db, clientId);
+    const original = coreLookups.membersOf;
+    coreLookups.membersOf = async () => { throw new Error('storage down'); };
+    const since = timestamp.now();
+    try {
+      const res = await adm('post', '/clients/' + clientId + '/approve', asSession(strangerToken), { digest: cv.validationDigest(before) });
+      assert.deepEqual([res.status, res.body.error?.id, res.body.error?.data], [503, 'review-conflict-unavailable', { clientId, check: 'review-conflict' }], JSON.stringify(res.body));
+      const pub = await adm('put', '/publishers/' + owner.userId, asSession(strangerToken), { status: 'validated', displayName: 'Asep Co', reason: 'KYC' });
+      assert.deepEqual([pub.status, pub.body.error?.id], [503, 'review-conflict-unavailable'], JSON.stringify(pub.body));
+    } finally {
+      coreLookups.membersOf = original;
+    }
+    assert.deepEqual(await storage.getClient(db, clientId), before, 'nothing written');
+    assert.equal(await cv.readPublisher(db, owner.userId), null);
+    const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.approve', since)).find((e) => e.content.id === 'review-conflict-unavailable');
+    assert.deepEqual(rec?.content.record.target, { clientId, conflict: 'unavailable' });
   });
 });

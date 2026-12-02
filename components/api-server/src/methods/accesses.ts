@@ -490,7 +490,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   async function accountFieldNameCollisionError (context: MethodContext, permissions: unknown) {
     if (!Array.isArray(permissions)) return null;
     for (const permission of permissions as StreamPermission[]) {
-      if (typeof permission?.streamId !== 'string' || permission.defaultName == null) continue;
+      // A `none` entry never creates its stream (ensurePermissionStream).
+      if (typeof permission?.streamId !== 'string' || permission.defaultName == null || permission.level === 'none') continue;
       const accountStreamId = accountStreamIdForBareName(permission.streamId);
       if (accountStreamId == null) continue;
       if (await context.streamForStreamId(permission.streamId, null) != null) continue;
@@ -720,11 +721,13 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   // Creates (or untrashes) the stream a permission names when the permission
   // carries a `defaultName`; shared by accesses.create and accesses.update.
   // A permission without `defaultName` may name a stream that does not exist
-  // yet: it applies once that stream is created.
+  // yet: it applies once that stream is created. A `none` permission withholds
+  // a stream and never creates nor untrashes it, whatever `defaultName` says.
   async function ensurePermissionStream (context: MethodContext, permission: StreamPermission) {
-    // We ensure stream Exists only if streamid is !== '*' and if a defaultName is providedd
+    // We ensure stream Exists only if streamid is !== '*' and if a defaultName is provided
     if (permission.streamId == null ||
               permission.streamId === '*' ||
+              permission.level === 'none' ||
               permission.defaultName == null) { return; }
     // CMC plugin owns the `:_cmc:*` namespace: reserved parents are
     // provisioned at user-creation time, user-creatable scopes under
@@ -1710,6 +1713,22 @@ export default async function produceAccessesApiMethods (api: { register (...arg
         // cleanup ignored properties just in case
         delete permission.defaultName;
         return done();
+      }
+      if (permission.level === 'none') {
+        // A `none` entry withholds a stream: it never creates one, so it needs
+        // no `defaultName` (any given is dropped) and no name screening. It
+        // carries the stream's name when that stream exists.
+        delete permission.defaultName;
+        (async () => {
+          try {
+            const existingStream = await mall.streams.getOneWithNoChildren(context.user.id, permission.streamId);
+            if (existingStream != null) permission.name = existingStream.name;
+            done();
+          } catch (err) {
+            done(err);
+          }
+        })();
+        return;
       }
       if (permission.defaultName == null) {
         return done(errors.invalidParametersFormat("The parameters' format is invalid.", 'The permission for stream "' +

@@ -1431,6 +1431,21 @@ class Platform {
   }
 
   /**
+   * Every unique and indexed row `username` owns, read only, in storage form:
+   * a unique row's `value` as {@link listUserUniqueValues} gives it (HMAC
+   * token in hashed mode), an indexed row's as written.
+   */
+  async listUserRows (username: string): Promise<Array<{ field: string, value: string, isUnique: boolean }>> {
+    const usernameToken = this.hashFor(USERNAME_FIELD, username);
+    const rows: Array<{ field: string, value: string, isUnique: boolean }> = [];
+    for (const entry of await this.#db.getAllForUser(usernameToken)) {
+      if (entry.username !== usernameToken || entry.field == null) continue;
+      rows.push({ field: entry.field, value: entry.value, isUnique: entry.isUnique === true });
+    }
+    return rows;
+  }
+
+  /**
    * Write/overwrite an indexed (non-unique) field. The username key is
    * hashed; the field VALUE is non-PII routing metadata and stays
    * cleartext (consistent with `#applyOperations`).
