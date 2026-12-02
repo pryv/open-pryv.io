@@ -10,6 +10,8 @@ import { peerFetch } from 'business/src/outbound/peerFetch.ts';
 import { createPeerIdentityVerifier } from 'business/src/outbound/peerIdentity.ts';
 import type { Verifier, PeerFetchLike } from 'business/src/outbound/peerIdentity.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
+import { createGrantConfirmer } from 'cmc/src/counterpartyIdentity.ts';
+import type { ConfirmGrant } from 'cmc/src/counterpartyIdentity.ts';
 
 /**
  * The CMC plugin's `verifyCounterparty` dependency (see
@@ -42,4 +44,18 @@ function cmcCounterpartyVerifier (): Verifier {
   return shared;
 }
 
-export { cmcCounterpartyVerifier };
+/**
+ * The CMC plugin's `confirmGrant` dependency (cmc/src/counterpartyIdentity.ts):
+ * the requester's core reads `access-info` with a granted token, through the
+ * guarded peer fetch, before recording a relationship on it.
+ */
+let sharedConfirmer: ConfirmGrant | null = null;
+
+function cmcGrantConfirmer (): ConfirmGrant {
+  sharedConfirmer ??= createGrantConfirmer({
+    fetch: ((url, init) => peerFetch(url, init as Parameters<typeof peerFetch>[1])) as Parameters<typeof createGrantConfirmer>[0]['fetch'],
+  });
+  return sharedConfirmer;
+}
+
+export { cmcCounterpartyVerifier, cmcGrantConfirmer };

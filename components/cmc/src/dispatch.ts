@@ -11,6 +11,7 @@ import type { MemberAccessOptions, MintBudgetHandle, MintTarget } from './handle
 import { settleMemberMint } from './memberMintRegistry.ts';
 import type { MemberMintGateState, MemberMintRegistry, MintReservation } from './memberMintRegistry.ts';
 import type { MemberSweep } from './memberSweep.ts';
+import type { ConfirmGrant } from './counterpartyIdentity.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -130,6 +131,10 @@ type DispatchDeps = {
   // accept, the incoming accept and the back-channel. Absent, every
   // counterparty identity is refused.
   verifyCounterparty?: VerifyCounterparty;
+  // The requester-side check that a granted access is the one minted for
+  // this account (counterpartyIdentity.createGrantConfirmer). Absent, every
+  // incoming accept is refused.
+  confirmGrant?: ConfirmGrant;
   // Where an account of this platform lives (handleAccept judges a member's
   // stated account id with it). Absent, none is recorded.
   memberAccountOf?: (username: string) => Promise<{ userId: string } | { onOtherCore: true } | null>;

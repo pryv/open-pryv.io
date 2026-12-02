@@ -4332,20 +4332,20 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         },
       });
       assert.strictEqual(forged.status, 201, JSON.stringify(forged.body));
-      // alice's back-channel arrives through mallory's grant on bob's account:
-      // it names alice's endpoint, not the one mallory's grant was verified on,
-      // and is refused, nothing stamped.
+      // alice's core reads the granted access with its own token: it is the
+      // grant bob made for mallory, not one made for alice. The accept is
+      // refused before anything is recorded or delivered.
       const { getMall } = require('mall');
       const mall = await getMall();
       const malloryGrant = (await rawAccesses(bob)).find((a) => a.token === malloryTokenOnBob);
       const t1 = Date.now();
-      let refused = null;
-      while (refused == null && Date.now() - t1 < POLL_TIMEOUT_MS * 4) {
-        const inbox = await mall.events.get(bob.id, { streams: [{ any: [':_cmc:inbox'] }], limit: 200 });
-        refused = inbox.find((e) => e.type === 'consent/back-channel-cmc' && String(e.createdBy ?? '').split(' ')[0] === malloryGrant.id && e.content?.status === 'failed') ?? null;
-        if (refused == null) await sleep(POLL_INTERVAL_MS);
+      let outcome = null;
+      while (Date.now() - t1 < POLL_TIMEOUT_MS * 4) {
+        outcome = (await mall.events.getOne(alice.id, forged.body.event.id))?.content;
+        if (outcome?.status === 'failed' || outcome?.status === 'completed') break;
+        await sleep(POLL_INTERVAL_MS);
       }
-      assert.strictEqual(refused?.content?.failure?.reason, 'cmc-back-channel-endpoint-mismatch', 'the back-channel through mallory\'s grant is refused');
+      assert.strictEqual(outcome?.failure?.reason, 'cmc-incoming-accept-grant-mismatch', JSON.stringify(outcome));
       assert.ok(!JSON.stringify((await rawAccesses(bob)).find((a) => a.id === malloryGrant.id)?.peerEndpoints ?? {}).includes(aliceRel.token));
       // The precondition of the redaction tests, as a core of an earlier
       // release could have recorded it: alice's credential stamped on

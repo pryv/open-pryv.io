@@ -25,7 +25,21 @@
 - `capability.mintCapability` requires `requesterIdentity` and always replaces the offer's identity
   fields; `capabilityMintHook` refuses a request when the identity lookup fails; `cmcSelfIdentityFor`
   throws instead of answering `'unknown'`.
-- `hooks.createAccessInternalPermissionsGuardHook` on `accesses.create` / `accesses.update`.
+- `hooks.createAccessInternalPermissionsGuardHook` on `accesses.create` / `accesses.update`; the internal
+  write guard and the update guard refuse an offer stream for every token.
+- Requester-side grant check: `counterpartyIdentity.createGrantConfirmer` (`GET <grant>/access-info`
+  through `peerFetch`, role / counterparty / account compared), injected as `confirmGrant`
+  (`cmcGrantConfirmer`, wired like `verifyCounterparty`); `handleIncomingAccept` runs it before the
+  relationship lookup. Test seam `setGrantConfirmerForTests` (as `setVerifierForTests`, both active only
+  under `NODE_ENV=test`).
+- `peerIdentity`: a refused well-known URL falls through to the next; cache keyed by scheme and host,
+  in-flight lookups shared; endpoints with a query or fragment refused; claimed strings in details cut at
+  256 characters. `reviewConflict`: a membership whose id is not the reviewer's but whose name resolves to
+  the reviewer is the reviewer's.
+- Tests added with these: `[PIDVA]` (fall-through), `[PIDVF]` (cache key, shared lookup), `[CIAV3-4]`
+  (grant check), `[RCON21]`, api-server `[CSPFE]` (subdomain-style platform, `x.D`, `D:443`), `[CSPFF]`
+  (legacy back-channel stamped), `[CSPFG]` / `[CSPFH]` (a grant given to someone else: no relationship, no
+  re-pairing; the account's own second accept still heals), `[CSPF2]` (offer stream write refused).
 - Tests: `peerIdentity.test.js` (`[PIDV1-9]`, `[PIDVA-E]`); cmc unit `[CHID1-4]`, `[CIAV1-2]`, `[CBCE1-2]`,
   `[CRGE1]`, `[CMIN1-2]`, `[CSPFA]` (the cmc suites load a stub verifier from `test/_verifier.js`;
   `setVerifierForTests(null)` checks the fail-closed path); api-server `cmc-spoofed-peer.test.js`

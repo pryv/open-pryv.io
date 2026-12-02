@@ -11,7 +11,7 @@ import { getUsersRepository } from 'business/src/users/index.ts';
 import { peerFetch } from 'business/src/outbound/peerFetch.ts';
 import { buildBackgroundMallForCmc } from './cmcMall.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
-import { cmcCounterpartyVerifier } from './cmcCounterpartyVerifier.ts';
+import { cmcCounterpartyVerifier, cmcGrantConfirmer } from './cmcCounterpartyVerifier.ts';
 import { getPlatform } from 'platform';
 
 import type { MemberSweep } from 'cmc/src/memberSweep.ts';
@@ -75,6 +75,7 @@ async function buildMemberSweep (): Promise<MemberSweep> {
     logger: getLogger('cmc:dispatch'),
     selfIdentityFor: cmcSelfIdentityFor,
     verifyCounterparty: cmcCounterpartyVerifier(),
+    confirmGrant: cmcGrantConfirmer(),
     memberAccountOf: cmcMemberAccountOf,
     // Nothing is queued for a loop that is off.
     enqueueRetries: config.get('cmc:retryLoop:enabled') === true,

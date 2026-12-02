@@ -222,7 +222,7 @@ When a `consent/request-cmc` is written with `capabilityRequested: true`, the pl
 
 The access's `apiEndpoint` IS the capability URL, a standard `pryv.Connection(url)` works against it. Capability accesses are listed by `accesses.get` like any other access; select them with `clientData.cmc.kind === 'capability'`.
 
-**An offer is valid only in its own offer stream.** The accepter's core refuses (`cmc-capability-offer-not-minted`) an offer read through a link whose `streamIds` are not exactly `[':_cmc:_internal:offer:<its capabilityId>']`: an event of the offer's type written on another stream and read through a shared access is not an offer. Only the plugin writes there (an app or shared access cannot write under `:_cmc:_internal`, nor grant a permission on it: `cmc-protected-event-write`, `cmc-protected-stream-grant`), and the offer's identity fields (`requesterUsername`, `requesterHost`, `requesterUserId` for a membership) are always stamped by the requester's core, never taken from the trigger (`cmc-mint-identity-unavailable` when the core cannot read its own account).
+**An offer is valid only in its own offer stream.** The accepter's core refuses (`cmc-capability-offer-not-minted`) an offer read through a link whose `streamIds` are not exactly `[':_cmc:_internal:offer:<its capabilityId>']`: an event of the offer's type written on another stream and read through a shared access is not an offer. Only the plugin writes there (no token, a personal one included, creates an event in an offer stream or moves one in or out of it, and an app or shared access cannot write anywhere under `:_cmc:_internal` nor grant a permission on it: `cmc-protected-event-write`, `cmc-protected-stream-grant`), and the offer's identity fields (`requesterUsername`, `requesterHost`, `requesterUserId` for a membership) are always stamped by the requester's core, never taken from the trigger (`cmc-mint-identity-unavailable` when the core cannot read its own account).
 
 The invite's outcome is written on the `consent/request-cmc` trigger itself: `content.status` becomes `accepted` (with `acceptedBy`, `acceptedAt`, `backChannelAccessId`), `refused` (`refusedBy`, `refusedAt`, `reason`), `revoked` (`revokedAt`, the relationship withdrawn after acceptance) or `invalidated` (`invalidatedAt`, the requester withdrew the link before anyone accepted it) for a single-use invite, and `invalidated` (`invalidatedAt`) for an open-link one. An open-link invite stays `pending` / `delivered` while it accepts joiners. See the Implementer's Guide section "State as trigger-event content".
 
@@ -314,7 +314,7 @@ A group account (a practice, a research team) is an ordinary Pryv account whose 
 
 **Teams** are user-creatable scope streams of the group account (`:_cmc:apps:<app>:<team>`). A membership covers its team streams and every stream under them.
 
-**The membership.** The member is the requester and the group the accepter. The member writes `consent/request-cmc` on their own account with `request.membership: true` and permissions on the group's team streams, and hands the capability URL (link or QR code) to an administrator: the group's owner, or a delegate of the group account. The administrator accepts with their personal or delegate token, choosing the teams. The access the accept mints on the group account is the membership: `type: 'shared'`, `clientData.cmc.role: 'member'`, `clientData.cmc.membership = { approvedBy, requestedScopes, memberUserId }` (`approvedBy` names the delegate, `null` for the owner; `memberUserId` is the member's account id, stamped by the member's core on the membership request as `requesterUserId`, recorded only for a member of this platform verified on its own endpoint whose account is on the group's core with that id or placed by the platform on another of its cores; absent for a member of another platform and on a membership requested from an earlier release). The member's app reads its endpoint from the accept that arrives in the member's `:_cmc:inbox`, marked `membership: true`.
+**The membership.** The member is the requester and the group the accepter. The member writes `consent/request-cmc` on their own account with `request.membership: true` and permissions on the group's team streams, and hands the capability URL (link or QR code) to an administrator: the group's owner, or a delegate of the group account. The administrator accepts with their personal or delegate token, choosing the teams. The access the accept mints on the group account is the membership: `type: 'shared'`, `clientData.cmc.role: 'member'`, `clientData.cmc.membership = { approvedBy, requestedScopes, memberUserId }` (`approvedBy` names the delegate, `null` for the owner; `memberUserId` is the member's account id, stamped by the member's core on the membership request as `requesterUserId`, recorded only for a member of this platform verified on its own endpoint whose account is on the group's core with that id or placed by the platform on another of its cores (an id from another core is as good as that core: trustworthy once every core of the platform runs this release); absent for a member of another platform and on a membership requested from an earlier release). The member's app reads its endpoint from the accept that arrives in the member's `:_cmc:inbox`, marked `membership: true`.
 
 **Account delegation and relationship credentials.** A delegate token of an account reads the account's `:_cmc:inbox` as the account's owner does, so it can read the endpoints of the account's relationships delivered there (a membership's endpoint included). Detaching a delegate does not revoke the relationship credentials it already read: the account rotates them by ending the relationship and creating it again (for a membership, the member leaves and asks again).
 
@@ -345,10 +345,19 @@ A group account (a practice, a research team) is an ordinary Pryv account whose 
   user (see [Same-platform vs cross-platform
   delivery](#same-platform-vs-cross-platform-delivery)). A malicious core can
   still lie about its own users, and a peer core of an earlier release does not
-  check this on its side. A holder of an invite link can still post an accept
-  naming an account on that account's real endpoint with a token that does not
-  work: the requester records a dead relationship (nothing reaches the
-  holder). Relationships recorded before the check are not re-verified.
+  check this on its side. Endpoint equality names the account, not the token:
+  before recording, healing or re-pairing a relationship, the requester's core
+  therefore reads `access-info` with the granted token and requires the grant
+  to be the one the accepter's core minted for it (`clientData.cmc.role` and
+  `clientData.cmc.counterparty`, stamped by every v2 release; refused
+  `cmc-incoming-accept-grant-mismatch`, retried while unreadable). A holder of
+  an invite link can thus neither record a relationship in another account's
+  name on a grant that account gave the holder, nor re-pair an existing one
+  onto it, nor leave a dead relationship with a token that opens nothing.
+  Residual: a peer core of an earlier release does not make this check on its
+  side; a malicious core can still mint, on its own account, a grant naming
+  any requester (it speaks for its own users only). Relationships recorded
+  before the check are not re-verified.
 - **`read` on `:_cmc:inbox` holds every grant token.** The accept mirrors keep
   the data grants' endpoints for the apps that start a relationship from them,
   so whatever reads the inbox can act with every grant of the account. See

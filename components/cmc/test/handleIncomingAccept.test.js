@@ -142,6 +142,64 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       nothingMade(mall);
     });
 
+    it('[CIAV3] the granted access must be the one minted for this account: refused (permanent) or unreadable (retried) before anything is made; the check gets this account, the accepter and the role', async () => {
+      const seen = [];
+      const runWith = (confirmGrant, mall = fakeMall({ requestEvent: ORIGINAL_REQUEST_EVENT })) => handleIncomingAccept({
+        userId: 'u1', acceptEvent: ACCEPT_FROM_INBOX, selfIdentity: SELF, deps: { mall, confirmGrant },
+      }).then((r) => ({ r, mall }));
+      let { r, mall } = await runWith(async (p) => { seen.push(p); return { ok: false, reason: 'mismatch', cause: 'not-for-this-account' }; });
+      assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH);
+      assert.equal(r.detail.cause, 'not-for-this-account');
+      assert.equal(isRetryableReason(r.reason, r.detail), false);
+      assert.deepEqual(seen, [{ grantedApiEndpoint: 'https://granted-tok@accepter.pryv.me/', requester: SELF, accepter: { username: 'alice', host: 'pryv.me' }, role: 'counterparty' }]);
+      nothingMade(mall);
+      ({ r, mall } = await runWith(async () => ({ ok: false, reason: 'unavailable', cause: 'http-503' })));
+      assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_GRANT_UNREADABLE);
+      assert.equal(isRetryableReason(r.reason, r.detail), true);
+      nothingMade(mall);
+      // An existing relationship of the same counterparty and scope is not touched.
+      const existing = { id: 'rel-1', type: 'shared', clientData: { cmc: { role: 'counterparty', scopeStreamId: ':_cmc:apps:my-app:campaign-2026', counterparty: { username: 'alice', host: 'pryv.me', apiEndpoint: 'https://accepter.pryv.me/' } } }, peerEndpoints: { counterparty: 'https://old-tok@accepter.pryv.me/' } };
+      const withRel = fakeMall({ requestEvent: ORIGINAL_REQUEST_EVENT, existingAccesses: [existing] });
+      ({ r } = await runWith(async () => ({ ok: false, reason: 'mismatch', cause: 'not-for-this-account' }), withRel));
+      assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH);
+      assert.equal(withRel.calls.accessesUpdated, undefined, 'the existing pairing is untouched');
+      // No confirmer wired: refused (fail closed).
+      const { setGrantConfirmerForTests } = require('../src/counterpartyIdentity.ts');
+      setGrantConfirmerForTests(null);
+      try {
+        ({ r, mall } = await runWith(undefined));
+        assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH);
+        assert.equal(r.detail.cause, 'no-confirmer');
+        nothingMade(mall);
+      } finally {
+        (await import('./_verifier.js')).configureTestVerifier();
+      }
+    });
+
+    it('[CIAV4] createGrantConfirmer reads access-info with the granted token and compares role, counterparty and account', async () => {
+      const { createGrantConfirmer } = require('../src/counterpartyIdentity.ts');
+      const answer = (status, body) => async (url, init) => {
+        assert.equal(url, 'https://accepter.pryv.me/access-info');
+        assert.equal(init.headers.authorization, 'granted-tok');
+        return { status, json: async () => body };
+      };
+      const grant = (cmc, username = 'alice') => ({ id: 'g', clientData: { cmc }, user: { username } });
+      const params = { grantedApiEndpoint: 'https://granted-tok@accepter.pryv.me/', requester: { username: 'Requester', host: 'Example.com' }, accepter: { username: 'alice', host: 'pryv.me' }, role: 'counterparty' };
+      const check = async (fetch, p = params) => await createGrantConfirmer({ fetch })(p);
+      const ours = { role: 'counterparty', counterparty: { username: 'requester', host: 'example.com' } };
+      assert.deepEqual(await check(answer(200, grant(ours))), { ok: true });
+      assert.equal((await check(answer(200, grant({ ...ours, role: 'member' })))).cause, 'role');
+      assert.deepEqual(await check(answer(200, grant({ role: 'member', counterparty: ours.counterparty })), { ...params, role: 'member' }), { ok: true });
+      assert.equal((await check(answer(200, grant({ ...ours, counterparty: { username: 'mallory', host: 'example.com' } })))).cause, 'not-for-this-account');
+      assert.equal((await check(answer(200, grant(ours, 'bob')))).cause, 'other-account');
+      assert.equal((await check(answer(200, { id: 'g' }))).cause, 'role', 'not a consent grant');
+      for (const status of [401, 403, 404]) assert.equal((await check(answer(status, {}))).cause, 'token-invalid');
+      for (const status of [500, 503, 408, 429]) assert.equal((await check(answer(status, {}))).reason, 'unavailable');
+      assert.equal((await check(async () => { throw new Error('ECONNRESET'); })).reason, 'unavailable');
+      const refused = await check(async () => { throw Object.assign(new Error('refused'), { code: 'EPEERREFUSED', kind: 'address' }); });
+      assert.deepEqual([refused.reason, refused.cause], ['mismatch', 'destination-refused']);
+    });
+
     it('[CIAV2] without a verifier wired the accept is refused (fail closed)', async () => {
       setVerifierForTests(null);
       try {

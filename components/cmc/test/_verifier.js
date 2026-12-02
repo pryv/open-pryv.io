@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
  * `configureTestVerifier()`.
  */
 
-const { setVerifierForTests } = require('../src/counterpartyIdentity.ts');
+const { setVerifierForTests, setGrantConfirmerForTests } = require('../src/counterpartyIdentity.ts');
 const { endpointIdentity } = require('business/src/outbound/peerIdentity.ts');
 
 async function acceptingVerifier ({ claimed, endpoint, hostCandidates }) {
@@ -28,10 +28,16 @@ async function acceptingVerifier ({ claimed, endpoint, hostCandidates }) {
   return { ok: true, identity: { username: claimed.username.toLowerCase(), host }, endpointIdentity: id, via: 'local' };
 }
 
+/** Stands for the requester-side grant check (access-info read): every grant is this account's. */
+async function acceptingGrantConfirmer () {
+  return { ok: true };
+}
+
 function configureTestVerifier () {
   setVerifierForTests(acceptingVerifier);
+  setGrantConfirmerForTests(acceptingGrantConfirmer);
 }
 
 configureTestVerifier();
 
-export { acceptingVerifier, configureTestVerifier };
+export { acceptingVerifier, acceptingGrantConfirmer, configureTestVerifier };

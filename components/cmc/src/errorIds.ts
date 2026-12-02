@@ -150,6 +150,16 @@ const CmcErrorIds = {
   // its own capability (`:_cmc:_internal:offer:<capabilityId>`): it was not
   // minted by the requester's core. Permanent.
   CAPABILITY_OFFER_NOT_MINTED: 'cmc-capability-offer-not-minted',
+  // Requester side: the granted access of an incoming accept, read with its
+  // own token (`access-info`), is not the one the accepter's core minted for
+  // this account (another role, another counterparty, another account, or a
+  // token that opens nothing). Nothing is recorded or re-paired; permanent.
+  // Detail `{ cause }`: `role`, `not-for-this-account`, `other-account`,
+  // `token-invalid`, `invalid-endpoint`, `destination-refused`, `no-confirmer`.
+  INCOMING_ACCEPT_GRANT_MISMATCH: 'cmc-incoming-accept-grant-mismatch',
+  // The same check could not be made (the accepter's core unreachable, 5xx,
+  // 408 / 429, an unreadable answer). Nothing recorded; retried.
+  INCOMING_ACCEPT_GRANT_UNREADABLE: 'cmc-incoming-accept-grant-unreadable',
   // A back-channel delivery names another endpoint than the one the
   // relationship's counterparty was verified on. Nothing is stamped or ended.
   // Permanent.

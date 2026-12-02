@@ -1212,6 +1212,7 @@ const NON_RETRYABLE_REASONS = new Set([
   CmcErrorIds.COUNTERPARTY_UNVERIFIED,
   CmcErrorIds.CAPABILITY_OFFER_NOT_MINTED,
   CmcErrorIds.BACK_CHANNEL_ENDPOINT_MISMATCH,
+  CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH,
   'cmc-handler-data-grant-no-apiendpoint',
   'cmc-handler-data-grant-name-conflict',
   // An accept given through a delegation that has ended: re-running finds

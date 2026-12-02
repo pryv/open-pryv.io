@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import type { CmcLogger, CmcAccessLike as AccessLike, MallLike, VerifyCounterparty } from './_types.ts';
 import type { Features } from './features.ts';
 import type { MemberSweep } from './memberSweep.ts';
+import type { ConfirmGrant } from './counterpartyIdentity.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -120,6 +121,8 @@ async function handleIncomingAccept (params: {
     memberSweep?: Partial<Pick<MemberSweep, 'sweepRelationship'>>;
     // The identity check of `content.from` (counterpartyIdentity.ts).
     verifyCounterparty?: VerifyCounterparty;
+    // The check that the granted access is the one minted for this account.
+    confirmGrant?: ConfirmGrant;
   };
 }): Promise<IncomingAcceptResult> {
   const { userId, acceptEvent, selfIdentity, deps } = params;
@@ -230,6 +233,27 @@ async function handleIncomingAccept (params: {
       appCode = 'unknown';
       scopeStreamId = C.NS_APPS + ':' + appCode;
     }
+  }
+
+  // The granted access must be the one the accepter's core minted for THIS
+  // account (endpoint equality names the account, not the token): read with
+  // its own token before any relationship is recorded, healed or re-paired
+  // (counterpartyIdentity.confirmGrant). A membership grant has role
+  // `member`. A refusal leaves every existing pairing untouched.
+  const expectMembership = offerCopy.event != null
+    ? (offerCopy.event.content as { request?: { membership?: unknown } } | undefined)?.request?.membership === true
+    : acceptEvent.content?.membership === true;
+  const grantVerdict = await counterpartyIdentity.confirmGrant(deps, {
+    grantedApiEndpoint,
+    requester: { username: selfIdentity.username, host: selfIdentity.host },
+    accepter: counterparty,
+    role: expectMembership ? C.ROLE_MEMBER : C.ROLE_COUNTERPARTY,
+  });
+  if (!grantVerdict.ok) {
+    deps.logger?.warn?.('cmc/handleIncomingAccept: the granted access is not the one minted for this account; refused', {
+      acceptEventId: acceptEvent.id ?? null, cause: grantVerdict.cause, reason: grantVerdict.reason,
+    });
+    return counterpartyIdentity.grantFailureOf(grantVerdict);
   }
 
   // Compute the relevant slugs + stream-ids. The peer's stream-ids

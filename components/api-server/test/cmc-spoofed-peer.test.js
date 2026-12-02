@@ -104,7 +104,7 @@ function remoteOffer ({ claimUser, claimHost = REMOTE, scope, membership = false
 describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
   this.timeout(120_000);
 
-  let fixtures, originalFetch, previousTransport;
+  let fixtures, originalFetch, previousTransport, platformHost;
   let bob, patient, mallory;
   // Remote hosts answered in-process: `host` -> handler. A host not listed
   // under a test domain answers 404, never a socket.
@@ -125,6 +125,17 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
         return jsonResponse(200, { api, name: 'cspf ' + host });
       }
       const user = '/' + u.pathname.split('/')[1];
+      // The granted access, as the accepter's core minted it for bob (the
+      // requester of every holder accept in this file): read by bob's core.
+      if (method === 'GET' && u.pathname.endsWith('/access-info')) {
+        const parts = u.pathname.split('/').filter(Boolean);
+        return jsonResponse(200, {
+          id: cuid(),
+          type: 'shared',
+          clientData: { cmc: { role: 'counterparty', counterparty: { username: bob.username, host: platformHost } } },
+          user: { username: parts[parts.length - 2] },
+        });
+      }
       if (method === 'GET') {
         const offer = remoteOffers.get(host + user);
         return jsonResponse(200, { events: offer == null ? [] : [offer] });
@@ -142,6 +153,7 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
   before(async function () {
     await initTests();
     await initCore();
+    platformHost = require('api-server/src/methods/helpers/selfIdentityHost.ts').selfIdentityHost(await require('@pryv/boiler').getConfig());
     resetPeerIdentityCacheForTests();
     originalFetch = globalThis.fetch;
     const shim = buildFetchShim(originalFetch, global.coreServer);
@@ -376,25 +388,21 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
     const del = await coreRequest.delete(mallory.eventsPath + '/' + offer.id).set('Authorization', mallory.token);
     assert.strictEqual(del.status, 404, 'delete of the offer: ' + JSON.stringify(del.body));
 
-    // A second offer written into the offer stream with the personal token:
-    // either refused, or the capability then serves two offers and the accept fails.
+    // A second offer written into the offer stream with the personal token is
+    // refused: only the core writes there (through the mall).
     const second = await coreRequest.post(mallory.eventsPath).set('Authorization', mallory.token).send({
       streamIds: [offer.streamIds[0]],
       type: 'consent/request-cmc',
       content: { ...offer.content, requesterUsername: bobIdentity.username, requesterHost: bobIdentity.host },
     });
+    assert.strictEqual(second.status, 403, JSON.stringify(second.body));
+    assert.strictEqual(second.body.error?.data?.id ?? second.body.error?.id, 'cmc-protected-event-write', JSON.stringify(second.body));
     const accept = await patientAccepts(capabilityUrl);
     const settled = await settledTrigger(patient, accept.id);
-    if (second.status === 201) {
-      assert.strictEqual(settled.content.status, 'failed', 'two offers served: the accept fails: ' + JSON.stringify(settled.content));
-    } else {
-      assert.strictEqual(settled.content.status, 'completed', JSON.stringify(settled.content));
-      assert.deepStrictEqual(settled.content.from?.username, mallory.username, 'the accept names mallory');
-    }
-    // Bob's grant is untouched either way.
+    assert.strictEqual(settled.content.status, 'completed', JSON.stringify(settled.content));
+    assert.deepStrictEqual(settled.content.from?.username, mallory.username, 'the accept names mallory');
+    // Bob's grant is untouched.
     assert.ok((await accessesOf(patient)).some((a) => a.id === real.grant.id), 'bob\'s grant is still live');
-    this.test.title += ' (second offer write: ' + second.status + (second.body?.error?.id ? ' ' + second.body.error.id : '') +
-      '; accept: ' + settled.content.status + (settled.content.failure?.reason ? ' ' + settled.content.failure.reason : '') + ')';
   });
 
   it('[CSPF3] mirror: an accept naming a real account of this platform with a granted endpoint on another host is refused; nothing is recorded or delivered, the invite stays usable', async function () {
@@ -501,7 +509,7 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
       deps: {
         mall,
         dispatch: cmc.dispatch.dispatch,
-        dispatchDeps: { mall, fetch: (url, init) => peerFetch(url, init), selfIdentityFor: cmcSelfIdentityFor, verifyCounterparty: cmcCounterpartyVerifier(), enqueueRetries: false },
+        dispatchDeps: { mall, fetch: (url, init) => peerFetch(url, init), selfIdentityFor: cmcSelfIdentityFor, verifyCounterparty: cmcCounterpartyVerifier(), confirmGrant: require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts').cmcGrantConfirmer(), enqueueRetries: false },
         now: () => Date.now() + 3_600_000,
       },
     });
@@ -535,34 +543,29 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
   });
 
   it('[CSPF9] an offer not minted by the requester\'s core (written on a plain stream, read through a shared access) is refused, data offer and membership offer alike', async function () {
-    await ensureStream(mallory, { id: 'cspf9-plain', name: 'cspf9' });
     for (const membership of [false, true]) {
+      // One plain stream per round: its share serves exactly one event.
+      const plain = 'cspf9-plain-' + (membership ? 'm' : 'd');
+      await ensureStream(mallory, { id: plain, name: plain });
       const request = membership
         ? { ...REQUEST, membership: true, permissions: [{ streamId: APP_ROOT + ':team-a', level: 'contribute' }] }
         : REQUEST;
       const written = await coreRequest.post(mallory.eventsPath).set('Authorization', mallory.token).send({
-        streamIds: ['cspf9-plain'],
+        streamIds: [plain],
         type: 'consent/request-cmc',
         content: { to: null, capabilityId: 'cspf9cap' + cuid().slice(-6), requesterUsername: bob.username, requesterHost: 'x.pryv.me', requesterMeta: { username: bob.username, appId: APP }, request },
       });
-      if (written.status !== 201) {
-        // Refused at write: the hand-made offer cannot even exist here.
-        assert.ok(written.status >= 400, JSON.stringify(written.body));
-        continue;
-      }
+      assert.strictEqual(written.status, 201, 'the hand-made offer exists on a plain stream: ' + JSON.stringify(written.body));
       const share = await coreRequest.post(mallory.accessesPath).set('Authorization', mallory.token).send({
-        name: 'cspf9-share-' + cuid().slice(-6), type: 'shared', permissions: [{ streamId: 'cspf9-plain', level: 'read' }],
+        name: 'cspf9-share-' + cuid().slice(-6), type: 'shared', permissions: [{ streamId: plain, level: 'read' }],
       });
       assert.strictEqual(share.status, 201, JSON.stringify(share.body));
       const before = (await accessesOf(patient)).length;
       const accept = await patientAccepts(share.body.access.apiEndpoint);
       const settled = await settledTrigger(patient, accept.id);
       assert.strictEqual(settled.content.status, 'failed', JSON.stringify(settled.content));
-      assert.ok([CmcErrorIds.CAPABILITY_OFFER_NOT_MINTED, 'cmc-capability-multiple-offers'].includes(settled.content.failure.reason), JSON.stringify(settled.content.failure));
+      assert.strictEqual(settled.content.failure.reason, CmcErrorIds.CAPABILITY_OFFER_NOT_MINTED, JSON.stringify(settled.content.failure));
       assert.strictEqual((await accessesOf(patient)).length, before, 'no access left');
-      // Remove it so the next round's share serves one event.
-      await coreRequest.delete(mallory.eventsPath + '/' + written.body.event.id).set('Authorization', mallory.token);
-      await coreRequest.delete(mallory.eventsPath + '/' + written.body.event.id).set('Authorization', mallory.token);
     }
   });
 
@@ -582,6 +585,153 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
       name: 'cspfb-child-' + cuid().slice(-6), type: 'shared', permissions: [{ streamId: offerStream, level: 'read' }],
     });
     assert.ok(grant.status >= 400, 'access on the offer stream: ' + grant.status + ' ' + JSON.stringify(grant.body));
+  });
+
+  it('[CSPFE] a subdomain-style remote platform (`{username}.D`, service information on reg.D): identity host D and x.D verify, D:443 does not', async function () {
+    const D = 'cspf-dns.example.com';
+    const template = 'https://{username}.' + D + '/';
+    serviceInfoReads.clear();
+    resetPeerIdentityCacheForTests();
+    // The apex answers no service information; reg.D and x.D (a core, by the platform's wildcard DNS) do.
+    hosts.set(D, async ({ u }) => { countServiceInfo(D); return jsonResponse(404, { path: u.pathname }); });
+    hosts.set('reg.' + D, async ({ u }) => {
+      countServiceInfo('reg.' + D);
+      return u.pathname === '/service/info' ? jsonResponse(200, { api: template }) : jsonResponse(404, {});
+    });
+    hosts.set('x.' + D, async ({ u }) => (u.pathname === '/reg/service/info' ? jsonResponse(200, { api: template }) : jsonResponse(404, {})));
+    const userHost = 'rmtsubby.' + D;
+    let offer = null;
+    hosts.set(userHost, async ({ u, method, body }) => {
+      if (method === 'GET') return jsonResponse(200, { events: offer == null ? [] : [offer] });
+      remoteDeliveries.push({ host: userHost, path: u.pathname, body });
+      return jsonResponse(201, { event: { id: cuid() } });
+    });
+    const accept = async (claimHost) => {
+      offer = remoteOffer({ claimUser: 'rmtsubby', claimHost, scope: APP_ROOT + ':cspfe-' + cuid().slice(-6) });
+      const a = await patientAccepts('https://' + cuid() + '@' + userHost + '/');
+      return { settled: await settledTrigger(patient, a.id), scope: offer.content.originStreamId };
+    };
+    let { settled, scope } = await accept(D);
+    assert.strictEqual(settled.content.status, 'completed', JSON.stringify(settled.content));
+    assert.deepStrictEqual(settled.content.from, { username: 'rmtsubby', host: D });
+    assert.strictEqual((await grantsFor('rmtsubby', scope))[0].clientData.cmc.counterparty.verifiedEndpoint, 'https://' + userHost);
+    assert.strictEqual(serviceInfoReads.get(D), 1, 'the apex was asked first');
+    assert.strictEqual(serviceInfoReads.get('reg.' + D), 1, 'then reg.D');
+    ({ settled } = await accept('x.' + D));
+    assert.strictEqual(settled.content.status, 'completed', JSON.stringify(settled.content));
+    assert.deepStrictEqual(settled.content.from, { username: 'rmtsubby', host: 'x.' + D });
+    ({ settled } = await accept(D + ':443'));
+    assert.strictEqual(settled.content.failure?.reason, CmcErrorIds.COUNTERPARTY_UNVERIFIED, JSON.stringify(settled.content));
+    assert.strictEqual(settled.content.failure.detail.cause, 'host-not-anchored');
+  });
+
+  it('[CSPFF] a back-channel through a grant recorded before the check, on its counterparty\'s own endpoint, is verified and stamped', async function () {
+    const real = await realBobGrant(APP_ROOT + ':cspff-real');
+    const bobIdentity = { username: real.grant.clientData.cmc.counterparty.username, host: real.grant.clientData.cmc.counterparty.host };
+    const bobEndpoint = new URL(real.grant.clientData.cmc.counterparty.apiEndpoint);
+    bobEndpoint.username = cuid();
+    const scope = APP_ROOT + ':cspff-' + cuid().slice(-6);
+    const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const patientId = await (await getUsersRepository()).getUserIdForUsername(patient.username);
+    const cmcMall = await buildMallForCmc();
+    const seeded = await cmcMall.accesses.create(patientId, {
+      type: 'shared',
+      name: 'cspff-seeded-' + cuid().slice(-6),
+      permissions: [{ streamId: 'vitals', level: 'read' }, { streamId: ':_cmc:inbox', level: 'create-only' }],
+      clientData: { cmc: { role: 'counterparty', appCode: APP, scopeStreamId: scope, acceptEventId: 'cspff-' + cuid(), offerEventId: null, backChannelApiEndpoint: null, features: { chat: false, systemMessaging: true }, counterparty: { ...bobIdentity } } },
+    });
+    const bc = await coreRequest.post(patient.eventsPath).set('Authorization', seeded.token).send({
+      streamIds: [':_cmc:inbox'],
+      type: 'consent/back-channel-cmc',
+      content: { from: bobIdentity, apiEndpoint: bobEndpoint.toString(), scopeStreamId: scope, appCode: APP },
+    });
+    assert.strictEqual(bc.status, 201, JSON.stringify(bc.body));
+    const stamped = await pollUntil('the legacy grant stamped', async () =>
+      (await accessesOf(patient)).find((a) => a.id === seeded.id && a.clientData?.cmc?.counterparty?.verifiedEndpoint != null) ?? null);
+    assert.strictEqual(stamped.clientData.cmc.counterparty.verifiedEndpoint, bobEndpoint.protocol + '//' + bobEndpoint.host + bobEndpoint.pathname.replace(/\/+$/, ''));
+    assert.deepStrictEqual({ username: stamped.clientData.cmc.counterparty.username, host: stamped.clientData.cmc.counterparty.host }, bobIdentity);
+  });
+
+  /** mallory holds a working grant the patient gave her (her own invite, accepted by the patient): its URL and the patient's identity. */
+  async function patientGrantToMallory () {
+    const mScope = APP_ROOT + ':cspfg-m-' + cuid().slice(-6);
+    const mReq = await publishRequest(mallory, mScope);
+    const mAccept = await patientAccepts(mReq.content.capabilityUrl);
+    assert.strictEqual((await settledTrigger(patient, mAccept.id)).content.status, 'completed');
+    const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const malloryId = await (await getUsersRepository()).getUserIdForUsername(mallory.username);
+    const cmcMall = await buildMallForCmc();
+    const malloryRel = await pollUntil('mallory\'s relationship with the patient', async () =>
+      (await cmcMall.accesses.get(malloryId, {})).find((a) => a.clientData?.cmc?.counterparty?.username === patient.username &&
+        a.clientData.cmc.capabilityId === mReq.content.capabilityId && typeof a.peerEndpoints?.counterparty === 'string') ?? null);
+    return { grantUrl: malloryRel.peerEndpoints.counterparty, patientIdentity: { username: patient.username, host: malloryRel.clientData.cmc.counterparty.host } };
+  }
+
+  /** Bob's relationship accesses naming `username` on `scope`, as stored (peer endpoints included). */
+  async function bobRelationshipsOn (username, scope) {
+    const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const bobId = await (await getUsersRepository()).getUserIdForUsername(bob.username);
+    return (await (await buildMallForCmc()).accesses.get(bobId, {})).filter((a) => a.clientData?.cmc?.role === 'counterparty' &&
+      a.clientData.cmc.counterparty?.username === username && a.clientData.cmc.scopeStreamId === scope);
+  }
+
+  it('[CSPFG] a holder of an invite link with a working grant the named account gave it cannot record a relationship in that account\'s name: the grant is not one minted for the requester', async function () {
+    const { grantUrl, patientIdentity } = await patientGrantToMallory();
+    const deliveriesBefore = remoteDeliveries.length;
+    const forged = await holderAccepts(APP_ROOT + ':cspfg-' + cuid().slice(-6), patientIdentity, grantUrl);
+    assert.strictEqual(forged.content.status, 'failed', JSON.stringify(forged.content));
+    assert.strictEqual(forged.content.failure.reason, CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH);
+    assert.strictEqual(forged.content.failure.detail.cause, 'not-for-this-account');
+    assert.strictEqual(await bobRelationship(patient.username, forged.capabilityId), null, 'no relationship recorded');
+    assert.strictEqual(remoteDeliveries.length, deliveriesBefore);
+    // The real patient can still take the link.
+    const accept = await patientAccepts(forged.req.content.capabilityUrl);
+    assert.strictEqual((await settledTrigger(patient, accept.id)).content.status, 'completed');
+  });
+
+  it('[CSPFH] the same holder cannot re-pair an existing relationship onto that grant; the account\'s own second accept still heals it', async function () {
+    const scope = APP_ROOT + ':cspfh-' + cuid().slice(-6);
+    // bob <-> patient on `scope` (the patient accepts bob's first invite).
+    const first = await publishRequest(bob, scope);
+    const firstAccept = await patientAccepts(first.content.capabilityUrl);
+    assert.strictEqual((await settledTrigger(patient, firstAccept.id)).content.status, 'completed');
+    const before = await pollUntil('bob\'s relationship with the patient', async () => {
+      const rels = await bobRelationshipsOn(patient.username, scope);
+      return rels.length === 1 && typeof rels[0].peerEndpoints?.counterparty === 'string' ? rels[0] : null;
+    });
+    const { grantUrl, patientIdentity } = await patientGrantToMallory();
+    // mallory accepts bob's second invite on the same scope in the patient's name, with that grant.
+    const second = await publishRequest(bob, scope);
+    const capToken = decodeURIComponent(new URL(second.content.capabilityUrl).username);
+    const forged = await coreRequest.post(bob.eventsPath).set('Authorization', capToken).send({
+      streamIds: [':_cmc:_internal:responses:' + second.content.capabilityId],
+      type: 'consent/accept-cmc',
+      content: { from: patientIdentity, capabilityId: second.content.capabilityId, grantedAccess: { apiEndpoint: grantUrl } },
+    });
+    assert.strictEqual(forged.status, 201, JSON.stringify(forged.body));
+    const { getMall } = require('mall');
+    const mall = await getMall();
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const bobId = await (await getUsersRepository()).getUserIdForUsername(bob.username);
+    const content = await pollUntil('forged accept settled', async () => {
+      const c = (await mall.events.getOne(bobId, forged.body.event.id))?.content;
+      return (c?.status === 'failed' || c?.status === 'completed') ? c : null;
+    });
+    assert.strictEqual(content.failure?.reason, CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH, JSON.stringify(content));
+    const untouched = await bobRelationshipsOn(patient.username, scope);
+    assert.deepStrictEqual(untouched.map((a) => [a.id, a.peerEndpoints?.counterparty]), [[before.id, before.peerEndpoints.counterparty]], 'the existing pairing is untouched');
+    // The patient's own accept of the second invite heals the relationship onto its new grant.
+    const healAccept = await patientAccepts(second.content.capabilityUrl);
+    assert.strictEqual((await settledTrigger(patient, healAccept.id)).content.status, 'completed');
+    const healed = await pollUntil('the relationship re-paired by the patient', async () => {
+      const rels = await bobRelationshipsOn(patient.username, scope);
+      return rels.length === 1 && rels[0].peerEndpoints?.counterparty !== before.peerEndpoints.counterparty ? rels[0] : null;
+    });
+    assert.strictEqual(healed.id, before.id, 'healed in place');
+    assert.notStrictEqual(healed.peerEndpoints.counterparty, grantUrl);
   });
 
   it('[CSPFD] the identity this core presents for an account it cannot read is never made up', async function () {

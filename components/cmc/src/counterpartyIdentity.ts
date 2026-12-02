@@ -22,19 +22,24 @@
  * only by a newer grant of the same endpoint.
  */
 
-import { endpointIdentity } from 'business/src/outbound/peerIdentity.ts';
+import { endpointIdentity, truncated } from 'business/src/outbound/peerIdentity.ts';
 import { CmcErrorIds } from './errorIds.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
+import * as outbound from './outbound.ts';
+import * as slugMod from './slug.ts';
 import type { CmcAccessLike, CounterpartyVerdict, VerifyCounterparty, CmcLogger } from './_types.ts';
 
 type Failure = { ok: false; reason: string; detail: Record<string, unknown> };
 
 // The plugin's unit suites stand for a wired core with a stub (set once in
-// their setup file). Module state only: no config key or API reaches it.
+// their setup file). Module state only: no config key or API reaches it, and
+// it is ignored outside `NODE_ENV=test` (the seam is the fail-open of a
+// security check).
 let verifierForTests: VerifyCounterparty | null = null;
 
-/** Tests only: the verifier used when the deps carry none; `null` restores the refusal. */
+/** Tests only (`NODE_ENV=test`, else a no-op): the verifier used when the deps carry none; `null` restores the refusal. */
 function setVerifierForTests (fn: VerifyCounterparty | null): void {
+  if (process.env.NODE_ENV !== 'test') return;
   verifierForTests = fn;
 }
 
@@ -43,8 +48,10 @@ async function verifyCounterparty (
   deps: { verifyCounterparty?: VerifyCounterparty; logger?: CmcLogger },
   params: { claimed: { username?: unknown; host?: unknown }; endpoint: string; hostCandidates?: string[] }
 ): Promise<CounterpartyVerdict> {
-  const claimed = { username: params.claimed?.username ?? null, host: params.claimed?.host ?? null };
-  const verifier = typeof deps.verifyCounterparty === 'function' ? deps.verifyCounterparty : verifierForTests;
+  const claimed = { username: truncated(params.claimed?.username), host: truncated(params.claimed?.host) };
+  const verifier = typeof deps.verifyCounterparty === 'function'
+    ? deps.verifyCounterparty
+    : (process.env.NODE_ENV === 'test' ? verifierForTests : null);
   if (verifier == null) {
     return { ok: false, reason: 'unverified', cause: 'no-verifier', detail: { claimed, cause: 'no-verifier' } };
   }
@@ -76,10 +83,127 @@ function recordedEndpointIdentity (access: CmcAccessLike | null | undefined): st
   return endpointIdentity(peerEndpointOf(access, 'counterparty') ?? cp?.apiEndpoint);
 }
 
+// ---- the granted access is ours (requester side) ----
+
+/**
+ * Endpoint equality names the account, not the token: a holder of an invite
+ * link could name an account on that account's real endpoint with a grant the
+ * account gave the holder. Before a relationship is recorded or re-paired, the
+ * requester's core therefore reads `access-info` with the granted token and
+ * requires the access to be the one the accepter's core minted for THIS
+ * account: `clientData.cmc.role` the expected one (`counterparty`, `member`
+ * for a membership), `clientData.cmc.counterparty` this account's identity
+ * (as every release of the plugin stamps it on the grant it mints), and the
+ * account it opens the named accepter.
+ */
+type GrantVerdict =
+  | { ok: true }
+  | { ok: false; reason: 'mismatch' | 'unavailable'; cause: string; detail?: Record<string, unknown> };
+type ConfirmGrant = (params: {
+  grantedApiEndpoint: string;
+  requester: { username: string; host: string };
+  accepter: { username: string; host: string };
+  role: string;
+}) => Promise<GrantVerdict>;
+type GrantFetch = (url: string, init?: { method?: string; headers?: Record<string, string>; signal?: AbortSignal; redirect?: string }) =>
+Promise<{ status: number; json?: () => Promise<unknown>; text?: () => Promise<string> }>;
+
+const GRANT_CHECK_TIMEOUT_MS = 10_000;
+
+function sameSlug (a: { username?: unknown; host?: unknown } | null | undefined, b: { username: string; host: string }): boolean {
+  if (typeof a?.username !== 'string' || typeof a?.host !== 'string') return false;
+  try {
+    return slugMod.counterpartySlug({ username: a.username.toLowerCase(), host: a.host }) ===
+      slugMod.counterpartySlug({ username: b.username.toLowerCase(), host: b.host });
+  } catch (_e) {
+    return false;
+  }
+}
+
+/** The production confirmer: `GET <grant>/access-info` through the guarded peer fetch. */
+function createGrantConfirmer (opts: { fetch: GrantFetch; timeoutMs?: number }): ConfirmGrant {
+  return async function confirmGrant ({ grantedApiEndpoint, requester, accepter, role }) {
+    const mismatch = (cause: string, extra: Record<string, unknown> = {}): GrantVerdict =>
+      ({ ok: false, reason: 'mismatch', cause, detail: { cause, ...extra } });
+    let token: string;
+    let base: string;
+    try {
+      ({ token, base } = outbound.parseApiEndpoint(grantedApiEndpoint));
+    } catch (_e) {
+      return mismatch('invalid-endpoint');
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? GRANT_CHECK_TIMEOUT_MS);
+    let res: Awaited<ReturnType<GrantFetch>>;
+    try {
+      res = await opts.fetch(base + 'access-info', { method: 'GET', headers: { authorization: token, accept: 'application/json' }, signal: controller.signal, redirect: 'error' });
+    } catch (err: unknown) {
+      const e = err as { code?: unknown; kind?: unknown; message?: unknown };
+      if (e?.code === 'EPEERREFUSED') return mismatch('destination-refused', { kind: String(e.kind ?? 'refused') });
+      return { ok: false, reason: 'unavailable', cause: 'unreachable', detail: { cause: 'unreachable' } };
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.status >= 500 || res.status === 408 || res.status === 429) {
+      return { ok: false, reason: 'unavailable', cause: 'http-' + res.status, detail: { cause: 'http-' + res.status } };
+    }
+    // 401 / 403 / 404: the token opens nothing there (a dead or foreign token).
+    if (res.status < 200 || res.status >= 300) return mismatch('token-invalid', { status: res.status });
+    let body: { clientData?: { cmc?: { role?: unknown; counterparty?: unknown } }; user?: { username?: unknown } } | null;
+    try {
+      body = typeof res.json === 'function' ? await res.json() as typeof body : JSON.parse(await res.text!()) as typeof body;
+    } catch (_e) {
+      return { ok: false, reason: 'unavailable', cause: 'not-json', detail: { cause: 'not-json' } };
+    }
+    const cmc = body?.clientData?.cmc;
+    if (cmc?.role !== role) return mismatch('role', { role: typeof cmc?.role === 'string' ? cmc.role : null, expected: role });
+    if (!sameSlug(cmc.counterparty as { username?: unknown; host?: unknown } | null, requester)) return mismatch('not-for-this-account');
+    const opened = body?.user?.username;
+    if (typeof opened === 'string' && opened.toLowerCase() !== accepter.username.toLowerCase()) return mismatch('other-account');
+    return { ok: true };
+  };
+}
+
+let grantConfirmerForTests: ConfirmGrant | null = null;
+
+/** Tests only (`NODE_ENV=test`, else a no-op): the confirmer used when the deps carry none; `null` restores the refusal. */
+function setGrantConfirmerForTests (fn: ConfirmGrant | null): void {
+  if (process.env.NODE_ENV !== 'test') return;
+  grantConfirmerForTests = fn;
+}
+
+/** Run the injected confirmer; refused without one, unavailable when it throws. */
+async function confirmGrant (deps: { confirmGrant?: ConfirmGrant; logger?: CmcLogger }, params: Parameters<ConfirmGrant>[0]): Promise<GrantVerdict> {
+  const confirmer = typeof deps.confirmGrant === 'function'
+    ? deps.confirmGrant
+    : (process.env.NODE_ENV === 'test' ? grantConfirmerForTests : null);
+  if (confirmer == null) return { ok: false, reason: 'mismatch', cause: 'no-confirmer', detail: { cause: 'no-confirmer' } };
+  try {
+    return await confirmer(params);
+  } catch (err: unknown) {
+    deps.logger?.warn?.('cmc/counterpartyIdentity: the grant check threw', { error: String((err as Error)?.message || err) });
+    return { ok: false, reason: 'unavailable', cause: 'threw', detail: { cause: 'threw' } };
+  }
+}
+
+/** The handler failure for a grant verdict that is not ok. */
+function grantFailureOf (verdict: Exclude<GrantVerdict, { ok: true }>): Failure {
+  return {
+    ok: false,
+    reason: verdict.reason === 'unavailable' ? CmcErrorIds.INCOMING_ACCEPT_GRANT_UNREADABLE : CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH,
+    detail: { cause: verdict.cause, ...(verdict.detail ?? {}) },
+  };
+}
+
 export {
+  createGrantConfirmer,
+  setGrantConfirmerForTests,
+  confirmGrant,
+  grantFailureOf,
   verifyCounterparty,
   setVerifierForTests,
   failureOf,
   recordedEndpointIdentity,
   endpointIdentity,
 };
+export type { ConfirmGrant, GrantVerdict };
