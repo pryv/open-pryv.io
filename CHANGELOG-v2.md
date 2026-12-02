@@ -2,7 +2,20 @@
 
 ## Unreleased
 
-### Fixed: CMC accepter's `clientData.cmc.appCode` is the requester's app scope
+### Behaviour change: a `none` permission needs no `defaultName` and never creates a stream
+
+- **`accesses.checkApp`** refused a `none` entry without `defaultName` (`invalid-parameters-format`),
+  so an auth request masking a stream (`[{ streamId: 'diary', level: 'read', defaultName: 'Diary' },
+  { streamId: 'diary-private', level: 'none' }]`) could not pass the authentication page's check.
+  A `none` entry now needs no `defaultName`: one given is dropped, the entry comes back with the
+  stream's `name` when the stream exists, and it is never given an alternative name proposal (no
+  `item-already-exists` notice) nor refused as an account field name.
+- **`accesses.create` / `accesses.update`** (personal access) no longer create nor untrash the stream a
+  `none` entry names, even with a `defaultName` (which created an empty stream, or brought a trashed
+  one back, only for the access to be denied it). Other levels, `create-only` included, are unchanged:
+  a stream entry still needs `defaultName` in `accesses.checkApp`, and still creates or untrashes its
+  stream with it.
+ `clientData.cmc.appCode` is the requester's app scope
 
 - The accepter's data-grant took its `clientData.cmc.appCode` (and its default access name
   `cmc:<app>:<user>@<host>`, `cmc-member:<app>:...` for a membership) from the request's

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Accesses: `none` entries in checkApp and stream provisioning
+
+- `methods/accesses.ts`: `checkPermissions` resolves a `none` entry before the `defaultName`
+  requirement (name from the stream when it exists, no similar-name or account-field check);
+  `ensurePermissionStream` and `accountFieldNameCollisionError` skip `none` entries.
+- Tests: `accesses-none-permission.test.js` (`[NONE1-7]`, including an auth request with a `none`
+  mask through checkApp, create and ACCEPTED).
+
 ### CMC: one source for the accepter's app-code
 
 - `acceptOrchestration.requesterAppCodeFromOffer`: the app-code of an offer, `getAppCode` of its
