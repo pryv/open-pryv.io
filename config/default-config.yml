@@ -1120,7 +1120,8 @@ dns:
   # per client network (/24 IPv4, /56 IPv6) and second. Past it the answers are
   # dropped, except every `slip`-th, sent truncated (TC=1) so a real resolver
   # retries over TCP, which a forged source address cannot. Bounds the lookups
-  # forged queries cost. Other names and TCP are not limited by it.
+  # forged queries cost. Other names are limited by it only for a UDP answer above
+  # 512 octets (possible with EDNS); TCP is not limited by it.
   # perSecond 0 = no limit; slip 0 = drop every refused answer.
   # missesPerSecond: for the whole DNS server, UDP lookups of names not already
   # known (not a core, not an account in the routing cache) that found nothing,

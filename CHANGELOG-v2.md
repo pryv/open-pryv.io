@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Embedded DNS: EDNS(0)
+
+The embedded DNS server (`dns.active: true`) now implements EDNS(0) (RFC 6891). Before, a query
+carrying an OPT record was answered without one, which strict resolvers reject (for example
+`dig +trace` reported `expected opt record in response`).
+
+- A query with an OPT record gets an OPT in every reply (answers, NXDOMAIN, REFUSED, truncated and
+  rate-limited replies, FORMERR / NOTIMP): UDP payload size 1232, EDNS version 0, no options. The
+  query's DO bit is echoed as RFC 3225 requires; the zone is unsigned and no DNSSEC record is served.
+- UDP answers to such a query may be up to the size the client offers, at least 512 and at most 1232
+  octets, before being truncated (TC set). Without an OPT the limit stays 512 octets; TCP is unchanged.
+- A UDP answer sent whole above 512 octets now counts against the per-network response rate limit
+  (`dns.responseRateLimit.perSecond`) whatever the name (apex, `reg` / `access` / `mfa` / `lsc`,
+  hosted sites, `dns.staticEntries`, core and account names); past it the answer is dropped or sent
+  truncated (`slip`) as for account lookups, and a real resolver retries over TCP. So the larger
+  answers EDNS allows cannot be drawn unmetered with a forged source address. Answers of 512 octets
+  or less on the names that were not limited stay unlimited; TCP is not limited.
+- An EDNS version above 0 is answered BADVERS. A malformed OPT (owner not the root, bad option
+  framing, more than one OPT, which RFC 6891 section 6.1.1 makes FORMERR) is answered FORMERR, and
+  without an OPT so the client falls back to plain DNS.
+- Operators: nothing to configure. A larger UDP answer (for example several TXT records) now reaches
+  EDNS resolvers in one datagram instead of a retry over TCP, so keep UDP/53 and TCP/53 both open as
+  before.
+
 ### Fixed
 
 - `bin/backup.js --help`: the restore exit codes are no longer listed as applying only with
