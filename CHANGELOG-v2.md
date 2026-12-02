@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Docs: a CMC scope request is checked for its shape only on the collector's core
+
+- The CMC README, implementers' guide and internals said the collector's core pre-validates a
+  `consent/scope-request-cmc` against the permission-chain rules before delivering it, failing the
+  trigger with `scope-update-offending-children`. No such check exists, nor that reason: the
+  collector's core checks the content's shape at write (`cmc-invalid-event-content`) and delivers.
+  The chain rules are enforced on the user's core when the user accepts
+  (`consent/scope-update-cmc`: `cmc-insufficient-permissions` or `cmc-offer-invalid-permissions`,
+  nothing applied, nothing delivered back). No behaviour change.
+
 ### Behaviour change: a `none` permission needs no `defaultName` and never creates a stream
 
 - **`accesses.checkApp`** refused a `none` entry without `defaultName` (`invalid-parameters-format`),
