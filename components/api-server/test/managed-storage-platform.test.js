@@ -665,7 +665,7 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       await mint(who);
     });
 
-    it('[MGS8] bin/admin.js root create on a production-like configuration: `service.api` derived from `dnsLess.publicUrl`, and refused before minting without it', async () => {
+    it('[MGS8] bin/admin.js root create on a production-like configuration: `service.api` derived from `dnsLess.publicUrl` or from `core.url` and `dns.domain`, and refused before minting without it', async () => {
       const fs = require('node:fs');
       const os = require('node:os');
       const who = await account('mgs');
@@ -698,9 +698,30 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
         assert.equal(r.status, 0, r.out);
         assert.match(r.out, /, existing/);
         assert.equal(/apiEndpoint\s+(\S+)/.exec(r.out)?.[1], endpoint);
+        // multi-core (`core.url` and `dns.domain`): the per-user subdomain under the domain
+        r = run({ dnsLess__isActive: 'false', core__url: 'https://mgs8-core.mgs8.example.org', dns__domain: 'mgs8.example.org' }, ['managed-storage', 'root', 'create', who.username]);
+        assert.equal(r.status, 0, r.out);
+        assert.match(r.out, /, existing/);
+        assert.equal(/apiEndpoint\s+(\S+)/.exec(r.out)?.[1], 'https://' + minted.token + '@' + who.username + '.mgs8.example.org/', r.out);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
+    });
+
+    it('[MGS9] the root route on a core without `service.api`: refused (`invalid-operation`) before anything is created', async () => {
+      const who = await account('mgs');
+      const serviceApi = config.get('service:api');
+      config.set('service:api', '');
+      let res;
+      try {
+        res = await coreRequest.post(rootPath(who.username)).set('Authorization', adminKey);
+      } finally {
+        config.set('service:api', serviceApi);
+      }
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'invalid-operation');
+      assert.match(res.body.error.message, /service\.api.*Nothing was created/s);
+      assert.equal((await coreRequest.get(accountPath(who.username)).set('Authorization', adminKey)).body.enabled, false, 'no root minted');
     });
   });
 

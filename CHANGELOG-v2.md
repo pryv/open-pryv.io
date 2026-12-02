@@ -6,18 +6,22 @@
 
 - **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's
   personal token and to its apps whenever the user policy held no entry for the store root (the
-  guide's example policy), while naming a stream of the store worked. It now lists the readable part
-  of the store: the streams the access can read (for an app of the holder, the narrower of its own
-  grant and the policy), each subtree once, a listed stream whose parent is not readable shown with
-  `parentId: null`. An access that can read nothing there is still refused (`403`), as before; no
-  read or write right changes. With a policy covering the store root, the listing (which came back
-  empty for the personal token) now holds the whole tree but the streams the policy withholds.
+  guide's example policy), while naming a stream of the store worked. It now lists the part of the
+  store the access may see: the streams at `read` level or above (for the personal token also
+  `create-only`; for an app of the holder, the narrower of its own grant and the policy), each
+  subtree once and without the streams withheld inside it, a listed stream whose parent the access
+  may not see (a withheld one included) shown with `parentId: null`. An access that may see nothing
+  there is still refused (`403`), as before; no read or write right changes. With a policy covering
+  the store root, the listing (which came back empty for the personal token) now holds the whole
+  tree but the streams the policy withholds.
 - **`node bin/admin.js managed-storage root create <username>`** minted the root on a core that
   derives `service.api` from `dnsLess.publicUrl` (or `core.url` and `dns.domain`), then failed
   with `Cannot read properties of undefined (reading 'replace')` without printing its token. The
-  tool now derives `service.api` as the API server does and prints the token and the same
-  `apiEndpoint` as the administration route. Without any `service.api` it refuses before creating
-  anything, saying so. To get the token of a root minted by the failing release, run
+  tool now derives `service.api` as the API server does at boot (from the core's configuration
+  files, environment and `--config` file) and prints the token and the same `apiEndpoint` as the
+  administration route. Without any `service.api` it refuses before creating anything, saying so;
+  the route `POST /system/admin/managed-storage/accounts/{username}/root` answers the same case with
+  `400 invalid-operation` (was `500`). To get the token of a root minted by the failing release, run
   `managed-storage root create` again: it prints the existing root (recorded as `created: false`).
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
