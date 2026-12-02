@@ -1368,6 +1368,67 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(tokenUrl.test(JSON.stringify(grantView.clientData)), false, JSON.stringify(grantView.clientData));
     });
 
+    it('[MSBAB] the patient\'s back-channel cannot update, trash or delete a group member\'s reply on the group\'s copy; nothing changes', async function () {
+      const { p } = await chatSetup();
+      const backChannel = p.relationship.token;
+      const reply = await memberReply('Not yours to edit.');
+      const replyPath = group.eventsPath + '/' + reply.id;
+      const upd = await coreRequest.put(replyPath).set('Authorization', backChannel).send({ description: 'edited by the peer' });
+      assert.strictEqual(upd.status, 403, JSON.stringify(upd.body));
+      assert.strictEqual(upd.body.error?.id, 'forbidden');
+      assert.strictEqual(upd.body.error?.data?.id, 'cmc-counterparty-not-author');
+      const contentEdit = await coreRequest.put(replyPath).set('Authorization', backChannel).send({ content: { content: 'rewritten' } });
+      assert.strictEqual(contentEdit.status, 403, JSON.stringify(contentEdit.body));
+      const del = await coreRequest.delete(replyPath).set('Authorization', backChannel);
+      assert.strictEqual(del.status, 403, JSON.stringify(del.body));
+      assert.strictEqual(del.body.error?.data?.id, 'cmc-counterparty-not-author');
+      const stored = (await coreRequest.get(replyPath).set('Authorization', group.token)).body.event;
+      assert.strictEqual(stored.description, undefined);
+      assert.strictEqual(stored.content.content, 'Not yours to edit.');
+      assert.strictEqual(stored.content.from, undefined, 'no from stamped on the member\'s reply');
+      assert.strictEqual(stored.trashed, undefined);
+      assert.deepStrictEqual(stored.content.sentBy, reply.content.sentBy);
+    });
+
+    it('[MSBAC] a peer edits the messages it delivered, on both sides: the patient\'s answer on the group\'s copy, the group\'s reply on the patient\'s copy; not the other side\'s', async function () {
+      const { p, groupChat, patientChat } = await chatSetup();
+      const answer = await coreRequest.post(patient.eventsPath).set('Authorization', patient.token).send({
+        streamIds: [patientChat], type: 'message/chat-cmc', content: { content: 'Answer to edit.' },
+      });
+      assert.strictEqual(answer.status, 201, JSON.stringify(answer.body));
+      // The delivered copy on the group's account, written by the back-channel.
+      const delivered = await pollUntil('the answer on the group\'s chat stream', async () => {
+        const r = await coreRequest.get(group.eventsPath).set('Authorization', group.token)
+          .query({ streams: [groupChat], types: ['message/chat-cmc'], limit: 100 });
+        return (r.body.events || []).find((e) => e.content?.content === 'Answer to edit.');
+      });
+      assert.strictEqual(delivered.createdBy.split(' ')[0].split(':')[0], p.relationship.id.split(':')[0]);
+      const own = await coreRequest.put(group.eventsPath + '/' + delivered.id).set('Authorization', p.relationship.token)
+        .send({ content: { content: 'Answer, edited.' } });
+      assert.strictEqual(own.status, 200, JSON.stringify(own.body));
+      assert.strictEqual(own.body.event.content.content, 'Answer, edited.');
+      assert.deepStrictEqual(own.body.event.content.from, { username: patient.username, host: TEST_HOST });
+      // Patient side: the group's reply was delivered through the group's grant, which may edit it...
+      const reply = await memberReply('Reply to edit on the patient side.');
+      const onPatient = await pollUntil('the reply on the patient\'s chat stream', async () => {
+        const r = await coreRequest.get(patient.eventsPath).set('Authorization', patient.token)
+          .query({ streams: [patientChat], types: ['message/chat-cmc'], limit: 100 });
+        return (r.body.events || []).find((e) => e.content?.content === 'Reply to edit on the patient side.');
+      });
+      assert.ok(reply.id != null);
+      const grantEdit = await coreRequest.put(patient.eventsPath + '/' + onPatient.id).set('Authorization', p.grant.token).send({ description: 'edited by its writer' });
+      assert.strictEqual(grantEdit.status, 200, JSON.stringify(grantEdit.body));
+      // ...but not the patient's own message.
+      const notOwn = await coreRequest.put(patient.eventsPath + '/' + answer.body.event.id).set('Authorization', p.grant.token).send({ description: 'not mine' });
+      assert.strictEqual(notOwn.status, 403, JSON.stringify(notOwn.body));
+      assert.strictEqual(notOwn.body.error?.data?.id, 'cmc-counterparty-not-author');
+      const notOwnDel = await coreRequest.delete(patient.eventsPath + '/' + answer.body.event.id).set('Authorization', p.grant.token);
+      assert.strictEqual(notOwnDel.status, 403, JSON.stringify(notOwnDel.body));
+      // The peer's own delivered message can be trashed by its writer.
+      const trash = await coreRequest.delete(group.eventsPath + '/' + delivered.id).set('Authorization', p.relationship.token);
+      assert.strictEqual(trash.status, 200, JSON.stringify(trash.body));
+    });
+
     it('[MSBA8] the pseudonym key: no update or delete by id with the owner\'s token; a `*` manage app neither lists, reads nor updates it', async function () {
       await chatSetup();
       assert.strictEqual((await setSettings(group, { memberAttribution: 'pseudonym' })).status, 200);

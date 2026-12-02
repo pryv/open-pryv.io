@@ -1159,11 +1159,60 @@ const MEMBER_RECORD_TYPES = new Set<string>([C.ET_MEMBER_ACCESS, C.ET_MEMBER_REV
  * `cmc-protected-event-write`). Runs after the stored event is loaded
  * (`context.oldEvent`). Personal accesses pass through unchanged.
  */
+// The message types of a CMC channel (chat, system messages, scope requests
+// and updates): the ones a peer delivers.
+const CMC_CHANNEL_TYPES = new Set<string>([
+  C.ET_CHAT, C.ET_SYSTEM_ALERT, C.ET_SYSTEM_ACK,
+  C.ET_SYSTEM_SCOPE_REQUEST, C.ET_SYSTEM_SCOPE_UPDATE,
+]);
+
+/** A channel message: a CMC message type, or an event on a `chats` / `collectors` stream. */
+function isChannelEvent (event: { type?: unknown; streamIds?: unknown } | null | undefined): boolean {
+  if (event == null) return false;
+  if (typeof event.type === 'string' && CMC_CHANNEL_TYPES.has(event.type)) return true;
+  return Array.isArray(event.streamIds) && event.streamIds.some((s) => typeof s === 'string' && C.isAppNestedPluginStream(s));
+}
+
+/** The base id of an access reference or a `createdBy` (`<id>[:<serial>][ <callerId>]`). */
+function accessBaseOf (ref: unknown): string | null {
+  if (typeof ref !== 'string' || ref.length === 0) return null;
+  const base = ref.split(' ')[0].split(':')[0];
+  return base.length > 0 ? base : null;
+}
+
+/**
+ * The refusal of a counterparty access's change to a channel message it did
+ * not create, or null. A counterparty access is the peer's token on this
+ * account (a relationship's back-channel, or the consent grant the requester's
+ * core delivers through): it may change the messages it delivered, never the
+ * account's own nor a third party's (on a group account, a member's reply,
+ * whose `content.from` a peer's update would re-stamp). The author is the
+ * event's `createdBy`, compared by base id (an access's serial and a caller
+ * id do not change who it is). The plugin itself never updates or deletes a
+ * peer's events: every delivery is a create. Judged on the stored event and,
+ * on update, on the new one (moving an event into a chat stream).
+ */
+function counterpartyNotAuthorRefusal (deps: Deps, context: MethodContext): ApiError | null {
+  const access = context?.access;
+  if (access?.clientData?.cmc?.role !== C.ROLE_COUNTERPARTY) return null;
+  const oldEvent = context?.oldEvent as ({ type?: unknown; streamIds?: unknown; createdBy?: unknown } | undefined);
+  if (oldEvent == null) return null;
+  if (!isChannelEvent(oldEvent) && !isChannelEvent(context?.newEvent)) return null;
+  const author = accessBaseOf(oldEvent.createdBy);
+  if (author != null && author === accessBaseOf(access?.id)) return null;
+  return deps.errors.forbidden(
+    'A counterparty access may only change the messages it wrote',
+    { id: CmcErrorIds.COUNTERPARTY_NOT_AUTHOR }
+  );
+}
+
 function createEventDeleteGuardHook (deps: Deps): Middleware {
   return function cmcEventDeleteGuard (context, _params, _result, next) {
     if (isPersonalAccess(context?.access)) return next();
     const oldEvent = context?.oldEvent;
     if (oldEvent == null) return next();
+    const notAuthor = counterpartyNotAuthorRefusal(deps, context);
+    if (notAuthor != null) return next(notAuthor);
     const streamIds: string[] = Array.isArray(oldEvent.streamIds) ? oldEvent.streamIds : [];
     if (streamIds.some(isProtectedStreamId)) {
       return next(deps.errors.forbidden(
@@ -1213,6 +1262,8 @@ function createEventUpdateGuardHook (deps: Deps): Middleware {
       if (!changesValidatedFields(oldEvent, newEvent)) return next();
       return validateContent(context, params, result, next);
     }
+    const notAuthor = counterpartyNotAuthorRefusal(deps, context);
+    if (notAuthor != null) return next(notAuthor);
     const oldStreamIds: string[] = Array.isArray(oldEvent.streamIds) ? oldEvent.streamIds : [];
     const newStreamIds: string[] = Array.isArray(newEvent.streamIds) ? newEvent.streamIds : [];
     if (oldStreamIds.some(isProtectedStreamId) || newStreamIds.some(isProtectedStreamId)) {

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Security: a counterparty changes only the messages it wrote (behaviour change)
+
+- A CMC counterparty access (the peer's token on this account: the back-channel of a relationship, or the
+  consent grant used by the requester's core to deliver) may update, trash, delete, or add or delete attachments of
+  a chat or system message (`message/chat-cmc`, `notification/alert-cmc`, `notification/ack-cmc`, the scope request
+  and update) or of any event on a `chats` / `collectors` stream, only when it created that event (its `createdBy`
+  names that access, any serial or caller id). Any other such target answers `403 forbidden` with
+  `error.data.id: 'cmc-counterparty-not-author'` and nothing changes. Before, the patient's core could edit or trash
+  a group member's reply on the group's copy of the conversation, and such an edit re-stamped its `content.from` as
+  the patient. A peer still edits and trashes the messages it delivered (no core uses this today: deliveries are
+  creates only). Access permission levels are unchanged. Data events written through a consent grant are not
+  concerned.
+
 ### Group accounts: what a member's chat reply discloses to the patient (`memberAttribution`)
 
 - New methods `account.getGroupSettings` and `account.setGroupSettings` (`GET` / `PUT /<username>/account/group-settings`,

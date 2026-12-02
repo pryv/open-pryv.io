@@ -1446,9 +1446,10 @@ describe('[CMCHOOK] cmc/hooks', () => {
     it('[CHU3] re-stamps content.from for a counterparty and validates CMC content', async () => {
       const { factory } = fakeErrors();
       const mw = createEventUpdateGuardHook({ errors: factory });
-      const counterparty = { isPersonal: () => false, clientData: { cmc: { role: 'counterparty', counterparty: { username: 'bob', host: 'x.pryv.me' } } } };
+      const counterparty = { id: 'acc-bob', isPersonal: () => false, clientData: { cmc: { role: 'counterparty', counterparty: { username: 'bob', host: 'x.pryv.me' } } } };
       const chat = ':_cmc:apps:my-app:chats:bob--x-pryv-me';
-      const context = ctx(counterparty, { streamIds: [chat], type: 'message/chat-cmc' },
+      // Its own delivered message (a counterparty changes only what it wrote).
+      const context = ctx(counterparty, { streamIds: [chat], type: 'message/chat-cmc', createdBy: 'acc-bob' },
         { streamIds: [chat], type: 'message/chat-cmc', content: { content: 'edited', from: { username: 'eve', host: 'evil.example' } } });
       assert.equal(await runMiddleware(mw, context, {}, {}), undefined);
       assert.deepEqual(context.newEvent.content.from, { username: 'bob', host: 'x.pryv.me' });

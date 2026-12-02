@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### CMC: counterparty writes limited to its own channel messages
+
+- `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by
+  `createEventUpdateGuardHook` and `createEventDeleteGuardHook` (so events.update, attachments added through it,
+  events.delete and events.deleteAttachment): an access with role `counterparty` whose old event (or, on update,
+  the new one) is a channel message (`CMC_CHANNEL_TYPES`, or a stream under `chats` / `collectors`) must be its
+  author: `createdBy` base id (serial and caller id ignored) equal to the access's base id. New error id
+  `CmcErrorIds.COUNTERPARTY_NOT_AUTHOR` (`cmc-counterparty-not-author`). The plugin never updates or deletes a
+  peer's events (every delivery is a create), so no flow depends on it. Tests `[CPWR1]`, `[MSBAB]`, `[MSBAC]`.
+
 ### CMC group accounts: member attribution setting and pseudonym
 
 - `business/src/cmcGroupSettings.ts`: the group setting as the account field `cmcGroup` (`effectiveGroupSettings`

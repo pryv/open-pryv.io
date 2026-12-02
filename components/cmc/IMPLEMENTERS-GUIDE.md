@@ -1007,6 +1007,8 @@ Sent and received chat events live in the same per-counterparty stream on each s
 }                                              //   absent when the group discloses nothing
 ```
 
+A counterparty access (the peer's token on your account) may update, trash or delete a chat or system message, or change its attachments, only when it wrote it (its `createdBy`); otherwise `403` with `error.data.id: 'cmc-counterparty-not-author'`. Your own messages and the copies of a group's member replies cannot be changed by the peer.
+
 `sentBy` is server-owned: a client value is dropped on create and the stored one kept on update (see [Replying to a patient](#replying-to-a-patient)). Always show `from`, and `sentBy` under it as a statement of `from`'s core ("<from>, written by <sentBy>"), never as the author on its own. Do not assume `sentBy.username`: a `{ pseudonym }` (`mp_` and 22 base64url characters) is never an account; show it as "a team member", with a short tag from it if members must be told apart.
 
 ## Family 3: System messages, incl. scope-update (anchored at `:_cmc:apps:<app-code>:[<path>:]collectors:<counterparty-slug>`)

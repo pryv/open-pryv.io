@@ -504,6 +504,45 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.deepEqual(await deliver({ username: 'nurse-x', host: 'elsewhere.example.org' }), { username: 'nurse-x', host: 'elsewhere.example.org' }, 'anyone else is the peer\'s statement, kept');
     });
 
+    it('[CPWR1] a counterparty access updates, trashes or deletes only the channel messages it wrote (createdBy, any serial or caller id)', async () => {
+      const { factory } = fakeErrors();
+      const updGuard = hooks.createEventUpdateGuardHook({ errors: factory });
+      const delGuard = hooks.createEventDeleteGuardHook({ errors: factory });
+      const PEER = { id: 'acc-peer', type: 'shared', clientData: { cmc: { role: 'counterparty', counterparty: { ...PATIENT_ID } } } };
+      const chat = (createdBy, over = {}) => ({ id: 'ev1', type: C.ET_CHAT, streamIds: [PATIENT_CHAT], createdBy, content: { content: 'hi', from: { ...PATIENT_ID } }, ...over });
+      const update = (old) => run(updGuard, { user: { id: 'group' }, oldEvent: old, newEvent: { ...old, description: 'x' }, access: PEER }, {}, {});
+      const del = (old) => run(delGuard, { user: { id: 'group' }, oldEvent: old, access: PEER }, {}, {});
+      for (const createdBy of ['acc-peer', 'acc-peer:3', 'acc-peer caller-x', 'acc-peer:2 caller-x']) {
+        assert.equal(await update(chat(createdBy)), undefined, createdBy);
+        assert.equal(await del(chat(createdBy)), undefined, createdBy);
+      }
+      const others = [
+        chat('acc-membership', { content: { content: 'hi', sentBy: { ...MEMBER_ID } } }),
+        chat('owner-personal'),
+        chat(undefined),
+        chat('acc-peer-other'),
+        { id: 'ev2', type: C.ET_SYSTEM_ALERT, streamIds: [TEAM_A + ':collectors:pat--patient-example-com'], createdBy: 'owner', content: { level: 'info' } },
+        { id: 'ev3', type: 'note/txt', streamIds: [PATIENT_CHAT], createdBy: 'owner', content: 'x' },
+      ];
+      for (const old of others) {
+        const u = await update(old);
+        assert.equal(u?.kind, 'forbidden', JSON.stringify(old));
+        assert.equal(u?.details?.id, CmcErrorIds.COUNTERPARTY_NOT_AUTHOR);
+        const d = await del(old);
+        assert.equal(d?.details?.id, CmcErrorIds.COUNTERPARTY_NOT_AUTHOR, JSON.stringify(old));
+      }
+      // Not a channel event (a data event through a consent grant), or another writer: unchanged.
+      const data = { id: 'ev4', type: 'mass/kg', streamIds: ['vitals'], createdBy: 'patient-app', content: 70 };
+      assert.equal(await update(data), undefined);
+      assert.equal(await del(data), undefined);
+      for (const access of [{ id: 'app', type: 'app' }, { isPersonal: () => true }]) {
+        assert.equal(await run(delGuard, { oldEvent: chat('someone'), access }, {}, {}), undefined);
+      }
+      // Moving someone else's data event into a chat stream is judged as a channel write.
+      const moved = await run(updGuard, { oldEvent: data, newEvent: { ...data, streamIds: [PATIENT_CHAT] }, access: PEER }, {}, {});
+      assert.equal(moved?.details?.id, CmcErrorIds.COUNTERPARTY_NOT_AUTHOR);
+    });
+
     it('[MBCH7] a member cannot delete or trash a chat message; the owner\'s token is unchanged', async () => {
       const { factory } = fakeErrors();
       const guard = hooks.createEventDeleteGuardHook({ errors: factory });
