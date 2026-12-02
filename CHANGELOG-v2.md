@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Delegation: no chains, and internal credentials no longer listed
+
+- **A delegate token no longer acts as a delegate (behaviour change, security).** A delegate token is the
+  personal-class token an accepted delegate holds on the account it manages. Used on that account, it could ask a
+  delegate token for the accounts that account itself manages
+  (`POST /<username>/delegations/controlled/<account>/token`), accept a delegation invite for it or create a
+  controlled account for it. So a delegate of a delegate obtained an owner-equivalent token on an account whose
+  owner never chose it and whose records did not name it. These three calls now answer `403
+  delegation-chain-not-allowed` to a delegate token (also inside a batch call); they need a sign-in of the account
+  itself. Listing, refusing an invite, dismissing a stale row and inviting another delegate for the account are
+  unchanged. A token obtained this way before the upgrade is the delegate's own session on the account: it ends
+  with that session (which stays alive while it is used, `auth.sessionMaxAge` after its last use) and can no longer
+  be renewed through the chain. To end it at once, the delegate signs out with its delegate token and asks a new
+  one, or the account detaches and invites the delegate again. On a multi-core platform the rule holds once every
+  core runs this release.
+- **Delegation's internal credentials are no longer returned by the accesses methods.** The accesses the platform
+  keeps for a delegation (the control and notify channels, a pending invite's capability, the delegate's token) are
+  listed without `token` and `apiEndpoint` by `accesses.get`, `accesses.getOne`, `accesses.update` and
+  `accesses.checkApp`, for every caller but the access itself; `clientData.delegation` still identifies them. Before,
+  a delegate could read the notify credential in its own access list and use it to remove its own record of a
+  delegation while its delegate token kept working and the account still listed it; and an account could read its
+  delegate's token. Accesses a delegate granted (apps, shares, consents) are unchanged.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

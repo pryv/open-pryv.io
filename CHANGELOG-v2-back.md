@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Delegation: chain gate and marker credentials
+
+- `methods/delegations.ts`: `CHAIN_REFUSED_METHODS` (one constant: `getToken`, `acceptAttach`, `createAccount`)
+  and `refuseDelegatedSession` (after `requirePersonalAccess`, test `isGenuineLoginAccess`, any marker kind
+  fails closed); new id `DelegationErrorIds.CHAIN_NOT_ALLOWED`. No peer protocol change: the gate runs on the
+  core of the account the token acts as.
+- `methods/accesses.ts` `mayShowCredentials`: a plugin-owned marker access (`isPluginOwnedMarker`, now exported by
+  the delegation component) shows its credentials to itself only. Tests that need a marker token read it from the
+  storage layer.
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
