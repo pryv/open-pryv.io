@@ -11,8 +11,8 @@ const assert = require('node:assert');
 
 /**
  * [RCON] separation of duties in the OAuth review, decided on the owner's
- * home core only, from the owner's list of delegates and its memberships
- * (team members); any other core sends
+ * home core only, from the owner's list of delegates, its memberships
+ * (team members) and the delegates of its members of that core; any other core sends
  * the act there; a failed lookup or a cut list is never read as "no
  * relationship".
  */
@@ -193,5 +193,112 @@ describe('[RCON] review conflict of interest', function () {
     }
     const u = conflictRefusal({ verdict: 'unavailable' }, 'this application', { clientId: 'c' });
     assert.ok(!u.message.includes('acts for'), u.message);
+  });
+
+  const readOf = (c, id) => c.calls.some(([name, arg]) => name === 'delegatesOf' && arg === id);
+
+  it('[RCON15] an active delegate (by id) of a member of this core is refused; an invited or stale delegation, another delegate, an expired membership (not read) and a member of another core (not read) are clear', async () => {
+    const c = core({
+      accounts: { own: 'owner', mem: 'member', mem2: 'member2', gone: 'former' },
+      delegates: {
+        mem: [{ status: 'invite', delegate: { username: 'x', userId: 'inv' } }, { status: 'stale', delegate: { username: 'y', userId: 'old' } }, active({ username: 'r', userId: 'rev' })],
+        mem2: [active({ username: 'o', userId: 'other-dlg' })],
+        gone: [active({ username: 'e', userId: 'exp-dlg' })],
+        'far-mem': [active({ username: 'f', userId: 'far-dlg' })]
+      },
+      members: {
+        own: [{ username: 'member', userId: 'mem' }, { username: 'member2', userId: 'mem2' }, { username: 'former', userId: 'gone', expires: NOW - 1 }, { username: 'f', userId: 'far-mem' }]
+      }
+    });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', c.lookups, NOW), { verdict: 'conflict', reason: 'delegate-of-member' });
+    for (const id of ['inv', 'old', 'unrelated']) assert.deepEqual(await reviewConflictOf(session(id), 'own', c.lookups, NOW), { verdict: 'clear' }, id);
+    c.calls.length = 0;
+    assert.deepEqual(await reviewConflictOf(session('exp-dlg'), 'own', c.lookups, NOW), { verdict: 'clear' }, 'a delegate of a former (expired) member');
+    assert.ok(readOf(c, 'mem') && readOf(c, 'mem2'), 'the members of this core are read');
+    assert.ok(!readOf(c, 'gone'), 'an expired membership: its delegates are not read');
+    assert.ok(!readOf(c, 'far-mem'), 'a member not on this core: not read');
+    assert.deepEqual(await reviewConflictOf(session('far-dlg'), 'own', c.lookups, NOW), { verdict: 'clear' }, 'a delegate of a member of another core (not seen)');
+    assert.deepEqual(await reviewConflictOf(session('other-dlg'), 'own', c.lookups, NOW), { verdict: 'conflict', reason: 'delegate-of-member' }, 'the second member');
+  });
+
+  it('[RCON16] a member named by username on this core is read; a delegate record without id is resolved or unverified; a cut list is unverified; precedence', async () => {
+    const c = core({
+      accounts: { own: 'owner', mem: 'member', rev: 'reviewer', loc: 'local' },
+      aliases: { 'old-rev': 'rev' },
+      delegates: { mem: [active({ username: 'Reviewer', hostSlug: 'here' })] },
+      members: { own: [{ username: 'Member' }] }
+    });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', c.lookups, NOW), { verdict: 'conflict', reason: 'delegate-of-member' }, 'member by name, delegate by name, any case');
+    assert.ok(readOf(c, 'mem'));
+    assert.deepEqual(await reviewConflictOf(session('loc'), 'own', c.lookups, NOW), { verdict: 'clear' }, 'another local account');
+    assert.deepEqual(await reviewConflictOf(session('far'), 'own', c.lookups, NOW), { verdict: 'clear' }, 'the delegate is local, the reviewer not: not it');
+    const alias = core({ accounts: { own: 'owner', mem: 'member', rev: 'reviewer' }, aliases: { 'old-rev': 'rev' }, delegates: { mem: [active({ username: 'Old-Rev' })] }, members: { own: [{ username: 'm', userId: 'mem' }] } });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', alias.lookups, NOW), { verdict: 'conflict', reason: 'delegate-of-member' }, 'a former username (alias)');
+    // A delegate record naming an account neither on this core, the reviewer not here either: cannot be told apart.
+    const remote = core({ accounts: { own: 'owner', mem: 'member', loc: 'local' }, delegates: { mem: [active({ username: 'remote', hostSlug: 'core-a' })] }, members: { own: [{ username: 'm', userId: 'mem' }] } });
+    assert.deepEqual(await reviewConflictOf(session('far'), 'own', remote.lookups, NOW), { verdict: 'conflict', reason: 'member-delegation-unverified' });
+    assert.deepEqual(await reviewConflictOf(session('loc'), 'own', remote.lookups, NOW), { verdict: 'clear' }, 'a local reviewer is not a remote delegate');
+    // A member's list cut at its read limit.
+    const many = Array.from({ length: DELEGATES_READ_LIMIT }, (_, i) => ({ status: 'invite', delegate: { username: 'n' + i, userId: 'u' + i } }));
+    const cut = core({ accounts: { own: 'owner', mem: 'member' }, delegates: { mem: many }, members: { own: [{ username: 'm', userId: 'mem' }] } });
+    assert.deepEqual(await reviewConflictOf(session('stranger'), 'own', cut.lookups, NOW), { verdict: 'conflict', reason: 'member-delegation-unverified' });
+    const under = core({ accounts: { own: 'owner', mem: 'member' }, delegates: { mem: many.slice(1) }, members: { own: [{ username: 'm', userId: 'mem' }] } });
+    assert.deepEqual(await reviewConflictOf(session('stranger'), 'own', under.lookups, NOW), { verdict: 'clear' });
+    // Precedence: a member itself, or a membership that cannot be told apart, is answered without reading any member's delegates.
+    const member = core({ accounts: { own: 'owner', mem: 'member', mem2: 'member2' }, delegates: { mem2: [active({ username: 'r', userId: 'mem' })] }, members: { own: [{ username: 'm2', userId: 'mem2' }, { username: 'm', userId: 'mem' }] } });
+    assert.deepEqual(await reviewConflictOf(session('mem'), 'own', member.lookups, NOW), { verdict: 'conflict', reason: 'member-of-owner' });
+    assert.ok(!readOf(member, 'mem2'));
+    const legacy = core({ accounts: { own: 'owner', mem: 'member' }, delegates: { mem: [active({ username: 'r', userId: 'far' })] }, members: { own: [{ username: 'm', userId: 'mem' }, { username: 'remote' }] } });
+    assert.deepEqual(await reviewConflictOf(session('far'), 'own', legacy.lookups, NOW), { verdict: 'conflict', reason: 'membership-unverified' });
+    assert.ok(!readOf(legacy, 'mem'));
+    // A match on the second member decides over a first member's list that cannot be told apart.
+    const second = core({
+      accounts: { own: 'owner', m1: 'one', m2: 'two' },
+      delegates: { m1: [active({ username: 'remote', hostSlug: 'core-a' })], m2: [active({ username: 'r', userId: 'far' })] },
+      members: { own: [{ username: 'one', userId: 'm1' }, { username: 'two', userId: 'm2' }] }
+    });
+    assert.deepEqual(await reviewConflictOf(session('far'), 'own', second.lookups, NOW), { verdict: 'conflict', reason: 'delegate-of-member' });
+  });
+
+  it('[RCON17] fail closed: a member\'s list of delegates that cannot be read makes the verdict `unavailable`', async () => {
+    const c = core({ accounts: { own: 'owner', mem: 'member' }, members: { own: [{ username: 'm', userId: 'mem' }] }, failing: ['delegatesOf', 2] });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', c.lookups, NOW), { verdict: 'unavailable' });
+    assert.ok(readOf(c, 'mem'));
+    const name = core({ accounts: { own: 'owner', mem: 'member' }, members: { own: [{ username: 'm', userId: 'mem' }] }, failing: ['usernameOf', 2] });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', name.lookups, NOW), { verdict: 'unavailable' }, 'whether the member is on this core');
+  });
+
+  it('[RCON19] the owner\'s list: a record naming the reviewer decides over a record that cannot be told apart, also in a list at its read limit', async () => {
+    const unknownFirst = core({ accounts: { own: 'owner' }, delegates: { own: [active({ username: 'remote', hostSlug: 'core-a' }), active({ username: 'r', userId: 'far' })] } });
+    assert.deepEqual(await reviewConflictOf(session('far'), 'own', unknownFirst.lookups, NOW), { verdict: 'conflict', reason: 'delegate-of-owner' });
+    const full = Array.from({ length: DELEGATES_READ_LIMIT - 1 }, (_, i) => ({ status: 'invite', delegate: { username: 'n' + i, userId: 'u' + i } }));
+    const cut = core({ accounts: { own: 'owner' }, delegates: { own: [...full, active({ username: 'r', userId: 'far' })] } });
+    assert.deepEqual(await reviewConflictOf(session('far'), 'own', cut.lookups, NOW), { verdict: 'conflict', reason: 'delegate-of-owner' }, 'a match in a cut list');
+    assert.deepEqual(await reviewConflictOf(session('stranger'), 'own', cut.lookups, NOW), { verdict: 'conflict', reason: 'delegation-unverified' }, 'no match in a cut list');
+  });
+
+  it('[RCON20] members\' delegates: a membership naming the owner is not read twice, one member named twice is read once, a membership whose id is not of this core is not read even when its username is', async () => {
+    const countOf = (c, id) => c.calls.filter(([name, arg]) => name === 'delegatesOf' && arg === id).length;
+    const self = core({ accounts: { own: 'owner' }, members: { own: [{ username: 'owner', userId: 'own' }] } });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', self.lookups, NOW), { verdict: 'clear' });
+    assert.equal(countOf(self, 'own'), 1, 'the owner\'s list is read once, as the owner\'s');
+    const twice = core({ accounts: { own: 'owner', mem: 'member' }, members: { own: [{ username: 'member', userId: 'mem' }, { username: 'Member' }, { username: 'member', userId: 'mem' }] } });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', twice.lookups, NOW), { verdict: 'clear' });
+    assert.equal(countOf(twice, 'mem'), 1, 'one member, read once');
+    // The id decides where the member is: an id not of this core is not read, whatever its username names here.
+    const mixed = core({ accounts: { own: 'owner', mem: 'member' }, delegates: { mem: [active({ username: 'r', userId: 'rev' })] }, members: { own: [{ username: 'member', userId: 'far-id' }] } });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', mixed.lookups, NOW), { verdict: 'clear' });
+    assert.ok(!readOf(mixed, 'mem'));
+  });
+
+  it('[RCON18] the answers for a delegate of a member: 403 with the reason in data and message, nothing else in data', () => {
+    for (const reason of ['delegate-of-member', 'member-delegation-unverified']) {
+      const r = conflictRefusal({ verdict: 'conflict', reason }, 'this application', { clientId: 'c' });
+      assert.deepEqual([r.id, r.httpStatus, r.data], ['review-conflict-of-interest', 403, { clientId: 'c', reason }]);
+      assert.ok(r.message.includes('(reason ' + reason + ')'), r.message);
+      assert.ok(r.message.includes('delegate of a member'), r.message);
+      const p = conflictRefusal({ verdict: 'conflict', reason }, 'the publisher row', { publisherUserId: 'p' });
+      assert.deepEqual(p.data, { publisherUserId: 'p', reason });
+    }
   });
 });
