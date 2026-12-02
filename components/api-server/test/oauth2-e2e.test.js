@@ -1853,7 +1853,7 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
       assert.deepEqual({ grants: counts.grants, sessions: counts.sessions, accounts: counts.accounts }, { grants: 1, sessions: 2, accounts: 2 });
       const left = await grantsOf();
       assert.equal(left.some((a) => a.clientData.cmc.appCode === 'e2e-purge'), false, 'data-grant deleted');
-      assert.ok(left.some((a) => a.clientData.cmc.appCode === 'e2e-oauth'),'the other client\'s data-grant kept');
+      assert.ok(left.some((a) => a.clientData.cmc.appCode === 'e2e-oauth'), 'the other client\'s data-grant kept');
       const read = await coreRequest.get('/' + username + '/events').set('Authorization', flow.tokenRes.body.access_token);
       assert.equal(read.status, 403);
       const refreshed = await coreRequest.post('/oauth2/token').type('form')
