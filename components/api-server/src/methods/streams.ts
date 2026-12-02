@@ -151,6 +151,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         continue;
       }
       const [, inStoreId] = storeDataUtils.parseStoreIdAndStoreItemId(id);
+      // Its own trashed state only: a trashed ancestor above the withheld one is not looked at (hiding it then would tell the withheld one's state).
       const [alone] = await mall.streams.get(context.user.id, { id: inStoreId, storeId: MANAGED_STORE_ID, childrenDepth: -1, includeTrashed, excludedIds }) as StreamLike[];
       if (alone == null || (alone.trashed === true && !includeTrashed)) continue;
       if (alone.parentId != null && !(await context.access.canListStream(alone.parentId))) found.push(structuredClone(alone));

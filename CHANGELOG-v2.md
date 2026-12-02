@@ -10,10 +10,11 @@
   store the access may see: the streams at `read` level or above (for the personal token also
   `create-only`; for an app of the holder, the narrower of its own grant and the policy), each
   subtree once and without the streams withheld inside it, a listed stream whose parent the access
-  may not see (a withheld one included) shown with `parentId: null`. An access that may see nothing
-  there is still refused (`403`), as before; no read or write right changes. With a policy covering
-  the store root, the listing (which came back empty for the personal token) now holds the whole
-  tree but the streams the policy withholds.
+  may not see shown with `parentId: null` (a visible stream under a withheld ancestor included, listed
+  on its own). An access that may see nothing there is still refused (`403`), as before; no read or
+  write right changes. With a policy covering the store root, the listing (which came back empty for
+  the personal token) now holds the root's tree minus the withheld streams and their subtrees (a
+  visible stream under a withheld one is read by naming it as `parentId`).
 - **`node bin/admin.js managed-storage root create <username>`** minted the root on a core that
   derives `service.api` from `dnsLess.publicUrl` (or `core.url` and `dns.domain`), then failed
   with `Cannot read properties of undefined (reading 'replace')` without printing its token. The

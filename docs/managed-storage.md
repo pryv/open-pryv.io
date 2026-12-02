@@ -316,9 +316,12 @@ GET https://alice.example.com/events?streams=[":_managed:ai-budget"]&limit=1   A
   `parentId: ':_managed:'` lists the streams the access may see, with or without a store-root entry
   in the policy: those at `read` level or above (for the personal token also `create-only`; for an
   app of the holder, the narrower of its own grant and the policy), each subtree once, without the
-  streams withheld inside it. A stream shown whose parent the access may not see has
-  `parentId: null` (a visible stream under a withheld one included). An access that may see nothing
-  in the store is refused (`forbidden`).
+  streams withheld inside it, a stream shown whose parent the access may not see with
+  `parentId: null`. Without a store-root entry, a visible stream under a withheld ancestor is listed
+  on its own, with `parentId: null`. With a store-root entry the access may see, the listing is the
+  root's tree minus the withheld streams and their subtrees: a visible stream under a withheld one is
+  not in it (read it by naming it as `parentId`). An access that may see nothing in the store is
+  refused (`forbidden`).
 - The holder may hand on, to their own apps and shares, at most what the policy gives (see above).
 - **"Download my data"**: an export made with the personal token holds what the policy lets the
   holder read and nothing else; platform accesses are not in it (they are not listed to the holder).
