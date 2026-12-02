@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- `bin/backup.js --help`: the restore exit codes are no longer listed as applying only with
+  `--verify-integrity`. Codes 3 (nothing restored: every account of the backup was erased after it)
+  and 4 (an erasure record could not be marked restored) apply to every restore, 1 also means an
+  error; only 2 and the integrity meaning of 1 need `--verify-integrity`. Behaviour unchanged.
+
 ### Delegation: no chains, and internal credentials no longer listed
 
 - **A delegate token no longer acts as a delegate (behaviour change, security).** A delegate token is the

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### CMC group accounts: member ledger lookup
+
+- `memberLedger.findRecord`: a failed read of the pair's record by id is logged (debug) and tried once
+  more before the ledger is scanned (warn when it failed twice). It was swallowed silently, so a
+  transient SQLite error turned an idempotency check into a full scan unseen (an intermittent
+  `[GA18]` failure under the full SQLite suite). Test `[MA37]`.
+
 ### Delegation: chain gate and marker credentials
 
 - `methods/delegations.ts`: `CHAIN_REFUSED_METHODS` (one constant: `getToken`, `acceptAttach`, `createAccount`)
