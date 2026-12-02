@@ -372,6 +372,45 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
     assert.equal(empty.status, 400, JSON.stringify(empty.body));
   });
 
+  it('[DNSZ18] the gitops lockdown profile refuses the acts of dns:zone on both routes, ordinary records stay writable', async () => {
+    const fs = require('node:fs');
+    const yaml = require('js-yaml');
+    const gitops = yaml.load(fs.readFileSync(new URL('../../../config/lockdown-profiles/gitops.yml', import.meta.url), 'utf8')).admin.lockdown;
+    assert.deepEqual(gitops.permissions, { refused: ['dns:zone'] });
+    const owner = await session();
+    const refusedAsLocked = (res, what) => {
+      assert.equal(res.status, 403, what + ': ' + JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'admin-lockdown-permission', what);
+      assert.deepEqual(res.body.error.data, { permission: 'dns:zone' }, what);
+    };
+    const apex = { txt: ['dnsz18'] };
+    await platform.setDnsRecord('@', { mx: [{ priority: 10, exchange: 'mx.example.net' }], updatedAt: Date.now() });
+    await withInjectedConfig({ admin: { lockdown: gitops }, dns: { domain: DOMAIN, staticEntries: { 'dnsz-static18': { a: ['192.0.2.33'] }, 'dnsz-static18k': { a: ['192.0.2.34'] } } } }, async () => {
+      await platform.refreshPlatformNames();
+      // An administrator session holding dns:zone (the owner's).
+      refusedAsLocked(await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: apex }), 'session: @ set');
+      refusedAsLocked(await coreRequest.delete(DNS + '/@').set('authorization', owner), 'session: @ delete');
+      refusedAsLocked(await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: 'dnsz-static18', records: { a: ['192.0.2.33'] } }), 'session: adoption');
+      const plain = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: 'dnsz-plain18', records: { a: ['192.0.2.35'] } });
+      assert.equal(plain.status, 200, JSON.stringify(plain.body));
+      assert.equal((await coreRequest.delete(DNS + '/dnsz-plain18').set('authorization', owner)).status, 200);
+      // The admin key on /reg/records.
+      refusedAsLocked(await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: '@', records: apex }), 'key: @ set');
+      refusedAsLocked(await coreRequest.delete('/reg/records/@').set('authorization', adminKey), 'key: @ delete');
+      refusedAsLocked(await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: 'dnsz-static18k', records: { a: ['192.0.2.34'] } }), 'key: adoption');
+      const plainKey = await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: 'dnsz-plain18k', records: { a: ['192.0.2.36'] } });
+      assert.equal(plainKey.status, 200, JSON.stringify(plainKey.body));
+      assert.equal((await coreRequest.delete('/reg/records/dnsz-plain18k').set('authorization', adminKey)).status, 200);
+      // The portal context says so.
+      const ctx = await coreRequest.get('/system/admin/portal/context').set('authorization', owner);
+      assert.equal(ctx.status, 200, JSON.stringify(ctx.body));
+      assert.deepEqual(ctx.body.portalContext.lockdown.permissions, { refused: ['dns:zone'] });
+    });
+    await platform.refreshPlatformNames();
+    assert.deepEqual((await platform.getDnsRecord('@')).mx, [{ priority: 10, exchange: 'mx.example.net' }], 'the bare domain unchanged');
+    for (const name of ['dnsz-static18', 'dnsz-static18k', 'dnsz-plain18', 'dnsz-plain18k']) assert.equal(await platform.getDnsRecord(name), null, name);
+  });
+
   it('[DNSZ16] the zone through the master: its DNS server answers, says it runs none, or stays silent', async () => {
     const store = {
       async getAllDnsRecords () { return [{ subdomain: 'www', records: { a: ['192.0.2.70'] } }]; },

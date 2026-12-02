@@ -59,8 +59,10 @@ export async function runLockdownBoot (opts: LockdownBootOptions): Promise<Lockd
   if (lockdown.view != null) {
     const caps = Object.entries(lockdown.view.capabilities).map(([n, s]) => `${n} (${s})`);
     const keys = lockdown.view.platformConfig.readonly;
+    const perms = lockdown.view.permissions?.refused ?? [];
     logger.info('[admin-lockdown] managed outside the API on this core: ' +
-      [caps.length > 0 ? 'capabilities ' + caps.join(', ') : null, keys.length > 0 ? 'platform configuration keys ' + keys.join(', ') : null]
+      [caps.length > 0 ? 'capabilities ' + caps.join(', ') : null, keys.length > 0 ? 'platform configuration keys ' + keys.join(', ') : null,
+        perms.length > 0 ? 'acts of the permissions ' + perms.join(', ') : null]
         .filter((s) => s != null).join('; '));
   }
 

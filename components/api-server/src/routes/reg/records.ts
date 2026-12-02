@@ -22,14 +22,17 @@ const require = createRequire(import.meta.url);
  * Auth: `auth:adminAccessKey` (BOOTSTRAP, must be identical across cores),
  * refused under `auth.adminAccessKeyScope: break-glass`.
  * A missing or wrong key answers 404, like the other admin routes. Writes of
- * the capability `dns`: a core whose `admin.lockdown` locks it answers 403.
+ * the capability `dns`: a core whose `admin.lockdown` locks it answers 403;
+ * the acts of `dns:zone` (`@` written or deleted, a static entry of the files
+ * moved to the store) answer 403 `admin-lockdown-permission` when its
+ * `permissions.refused` names that permission.
  */
 
 const { getPlatform } = require('platform');
 const { dnsRecordProblem, recordTypesOf, dnsWriteDiff, storeDnsRecord, removeDnsRecord, zoneWriteGuards, acknowledgementsOf, withoutServerFields, APEX } = require('../../methods/helpers/dnsRecords.ts') as typeof import('../../methods/helpers/dnsRecords.ts');
 const errors = require('errors').factory;
 const { isAdminKeyInFullScope } = require('middleware/src/isAdminKey.ts');
-const { lockdownRefusal } = require('business/src/admin/lockdown.ts');
+const { lockdownRefusal, lockdownPermissionRefusal } = require('business/src/admin/lockdown.ts');
 const { isPlatformNoAnswer } = require('storages/interfaces/platformStorage/noAnswer.ts');
 const { clientIp } = require('middleware/src/clientIp.ts');
 const { redactUrl } = require('utils/src/redactUrl.ts');
@@ -95,6 +98,10 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         adopted = platform.isStaticEntryName(subdomain);
       }
       setRouteAct(res, { target: { subdomain: subdomain.slice(0, 256) }, diff: dnsWriteDiff({ subdomain, records, before, acknowledged, adopted }) });
+      if (subdomain === APEX || adopted) {
+        const zoneLocked = lockdownPermissionRefusal(app.config, 'dns:zone');
+        if (zoneLocked != null) return next(zoneLocked);
+      }
       const { refusal, warnings } = await zoneWriteGuards(platform, app.config, subdomain, records, acknowledged);
       if (refusal != null) {
         return res.status(refusal.httpStatus).json({ error: { id: refusal.id, message: refusal.message, ...(refusal.data != null ? { data: refusal.data } : {}) } });
@@ -132,7 +139,11 @@ export default function (expressApp: ExpressApp, app: AppLike) {
 
     try {
       const platform = await getPlatform();
-      if (subdomain === APEX) setRouteAct(res, { target: { subdomain: APEX }, diff: { before: await platform.getDnsRecord(APEX), after: null } });
+      if (subdomain === APEX) {
+        setRouteAct(res, { target: { subdomain: APEX }, diff: { before: await platform.getDnsRecord(APEX), after: null } });
+        const zoneLocked = lockdownPermissionRefusal(app.config, 'dns:zone');
+        if (zoneLocked != null) return next(zoneLocked);
+      }
       if (await removeDnsRecord(platform, subdomain) === 'unknown') {
         return res.status(404).json({
           error: { id: 'unknown-resource', message: `No DNS record for subdomain '${subdomain}'` }

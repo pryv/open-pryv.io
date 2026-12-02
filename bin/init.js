@@ -1095,6 +1095,8 @@ ${hasLockdown
 # #     capabilities: {}               # <capability>: editable | readonly | hidden
 # #     platformConfig:
 # #       readonly: []                 # platform configuration keys
+# #     permissions:
+# #       refused: []                  # acts of these permissions refused (dns:zone)
 # #   # ready-made blocks: config/lockdown-profiles/ (init --lockdown-profile=<name>)
 `}
 # # Applications registered by developers (oauth.clientRegistration.mode:
@@ -2281,6 +2283,8 @@ async function main () {
     const locked = Object.entries(lockdownProfile.block.capabilities || {}).map(([c, s]) => `${c} ${s}`);
     const readonlyKeys = lockdownProfile.block.platformConfig?.readonly || [];
     if (readonlyKeys.length > 0) locked.push(`${readonlyKeys.length} platform configuration key(s) readonly`);
+    const refusedPermissions = lockdownProfile.block.permissions?.refused || [];
+    if (refusedPermissions.length > 0) locked.push(`acts of ${refusedPermissions.join(', ')} refused`);
     console.log(`  profile ${lockdownProfile.name}${lockdownProfile.implied ? ' (implied by --inside-paas; --lockdown-profile=none for no lockdown)' : ''}: ${locked.join(', ') || 'nothing locked'}`);
     console.log();
   }

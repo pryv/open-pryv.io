@@ -335,6 +335,8 @@ admin:
       dns: hidden
     platformConfig:
       readonly: [service.name]
+    permissions:
+      refused: ['dns:zone']
 ```
 
 - `readonly` and `hidden` refuse the capability's writes (403 `admin-lockdown-capability`), for administrators and
@@ -343,6 +345,10 @@ admin:
 - `platformConfig.readonly` keys cannot be written to the platform store through the API (403 `admin-lockdown-key`).
   A key the core's release does not know stops it at boot: a list written for a newer release stops an older core
   (on a rollback, remove the newer keys).
+- `permissions.refused` refuses the acts only that permission allows, the rest of its capability staying editable
+  (403 `admin-lockdown-permission`). `dns:zone` is the one this release knows: the bare domain's row `@` written or
+  deleted, a static entry of the files moved to the store; ordinary runtime records stay writable. The `gitops`
+  profile refuses it. `bin/dns-records.js` on a core's shell is not bound by lockdown.
 - `users` or `delegation` locked (`readonly` or `hidden`) also refuses the calls other cores make to this core's
   `/system` routes for those writes (account creation, delegations): a flow started on another core then fails
   here. No ready-made block locks them.

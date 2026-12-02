@@ -19,6 +19,7 @@ import { isStepUpFresh } from 'business/src/admin/sessions.ts';
 import { activeGrants, effectivePermissions } from 'business/src/admin/roles.ts';
 import { coreContext } from 'business/src/admin/scopes.ts';
 import { readLocalPolicy } from 'business/src/admin/localPolicy.ts';
+import { lockdownPermissionRefusal } from 'business/src/admin/lockdown.ts';
 import type { AdminPermission } from 'business/src/admin/permissions.ts';
 import { ledgerKey } from 'business/src/erasureLedger/index.ts';
 import { endpointRefusal } from 'business/src/observability/endpointPolicy.ts';
@@ -40,8 +41,9 @@ import * as storages from 'storages';
  *   system.observability.set      change them (recent second factor)
  *   system.dnsRecords.list        the runtime DNS records (the bare domain's `@` row included)
  *   system.dnsRecords.set         add or replace one (recent second factor; the bare
- *                                 domain and a static entry moved to the store: `dns:zone`)
- *   system.dnsRecords.delete      remove one (recent second factor; `@`: `dns:zone`)
+ *                                 domain and a static entry moved to the store: `dns:zone`,
+ *                                 refused when this core's lockdown refuses that permission)
+ *   system.dnsRecords.delete      remove one (recent second factor; `@`: `dns:zone`, idem)
  *   system.dnsZone.get            what this core's DNS serves (bare domain with sources, static entries, digest)
  *   system.dnsZone.refresh        the same, after this core's DNS reloaded the store rows
  *
@@ -474,6 +476,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const audit = (adopted: boolean) => setAuditDetails(context, { target: { subdomain: name.slice(0, 256) }, diff: dnsWriteDiff({ subdomain: name, records, before, acknowledged, adopted }) });
       audit(false);
       if (apex && !holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('The bare domain\'s records');
+      if (apex) {
+        const locked = lockdownPermissionRefusal(config, 'dns:zone');
+        if (locked != null) return locked;
+      }
       let adopted = false;
       if (!apex && await p.getDnsRecord(name) == null) {
         // A new record under a name the platform answers itself (a core id, a
@@ -487,6 +493,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
             if (!holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('Moving a static entry of the configuration files to the platform');
             adopted = true;
             audit(true);
+            const locked = lockdownPermissionRefusal(config, 'dns:zone');
+            if (locked != null) return locked;
           } else {
             return new APIError('dns-name-reserved',
               `The platform answers '${name}' itself (a core, a service, a hosted site, a static entry or the OAuth issuer): a record under it would take that host. ` +
@@ -523,6 +531,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         // Back to this core's files (and the generated NS / SOA), type by type.
         setAuditDetails(context, { target: { subdomain: APEX }, diff: { before: await p.getDnsRecord(APEX), after: null } });
         if (!holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('The bare domain\'s records');
+        const locked = lockdownPermissionRefusal(config, 'dns:zone');
+        if (locked != null) return locked;
       }
       if (stepUpMissing(context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       if (await removeDnsRecord(p, subdomain) === 'unknown') return errors.unknownResource('DNS record', subdomain);

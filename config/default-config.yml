@@ -1271,6 +1271,8 @@ admin:
   #     dns: readonly                  # editable | readonly | hidden, per capability
   #   platformConfig:
   #     readonly: []                   # platform configuration keys
+  #   permissions:
+  #     refused: []                    # acts of these permissions refused (dns:zone)
 
 # === PER-CORE (the NAME SET and the `paths` are PLATFORM-WIDE by intent) ===
 # --- Adapter routes (a sidecar served under /adapter/<name>/ on every host this core serves) ---

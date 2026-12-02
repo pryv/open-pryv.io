@@ -22,6 +22,8 @@ import { SCHEMA } from '../platformConfig/schema.ts';
  *         dns: readonly        # editable (default) | readonly | hidden
  *       platformConfig:
  *         readonly: [service.name]
+ *       permissions:
+ *         refused: ['dns:zone']
  *
  * - `readonly`: the capability's writes answer 403 `admin-lockdown-capability`;
  *   its reads still work.
@@ -29,12 +31,19 @@ import { SCHEMA } from '../platformConfig/schema.ts';
  *   `capabilities` (the portal does not show the module).
  * - `platformConfig.readonly`: writing or deleting one of these platform
  *   configuration keys answers 403 `admin-lockdown-key`.
+ * - `permissions.refused`: the acts only these permissions allow answer 403
+ *   `admin-lockdown-permission`, the other writes of their capability go on
+ *   (`LOCKABLE_PERMISSIONS`: `dns:zone`, the bare domain's `@` row written or
+ *   deleted and a static entry of the files moved to the store; ordinary
+ *   runtime records stay writable).
  *
  * It binds every subject: administrator sessions, the setup session and the
  * admin key, on the `/system` routes and on the admin-key writes outside
  * them (`/reg/records` = dns, `/reg/admin/servers/.../rename/...` = cores,
  * `/reg/admin/invitations/post` = invitations, account deletion by the admin
- * key = users; see `lockdownRefusal`). It never locks reads, the session routes, setup, role listing /
+ * key = users; see `lockdownRefusal`); a refused permission likewise on the
+ * session and admin-key routes of its acts (`lockdownPermissionRefusal`), not
+ * in the shell tools. It never locks reads, the session routes, setup, role listing /
  * grant / revocation, nor claim codes: the way to administer the platform is
  * restricted with `auth.adminAccessKeyScope` and roles, not here, so a copied
  * profile cannot lock an operator out of removing an administrator. Naming
@@ -53,16 +62,21 @@ export type LockdownReport = {
   warnings: string[];
 };
 
-/** What the portal context shows: the capabilities that are not editable, the read-only keys. */
+/**
+ * What the portal context shows: the capabilities that are not editable, the
+ * read-only keys, and the refused permissions (only when there are some).
+ */
 export type LockdownView = {
   capabilities: Record<string, 'readonly' | 'hidden'>;
   platformConfig: { readonly: string[] };
+  permissions?: { refused: string[] };
 };
 
 /** `admin.lockdown` resolved: invalid or never-lockable entries are left out. */
 export type Lockdown = {
   capabilities: ReadonlyMap<string, 'readonly' | 'hidden'>;
   readonlyKeys: ReadonlySet<string>;
+  refusedPermissions: ReadonlySet<string>;
   /** Null when nothing is locked. */
   view: LockdownView | null;
   /** SHA-256 (hex) of the resolved lockdown: equal on two cores that lock the same things. */
@@ -74,6 +88,13 @@ export const LOCKDOWN_STATES: readonly LockdownState[] = Object.freeze(['editabl
 
 /** Capabilities lockdown never locks: setup, role management, claim codes. */
 export const NEVER_LOCKED_CAPABILITIES: ReadonlySet<string> = new Set(['setup', 'roles', 'claimCodes']);
+
+/**
+ * Permissions `permissions.refused` may name: those that allow acts of their
+ * own within an editable capability (`dns:zone`: the bare domain's records
+ * and the move of a static entry of the files to the store).
+ */
+export const LOCKABLE_PERMISSIONS: readonly string[] = Object.freeze(['dns:zone']);
 
 /** A platform configuration key: dotted names of letters, digits, `_` and `-`. */
 const KEY_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
@@ -95,14 +116,15 @@ export function parseLockdown (raw: unknown, schemaKeys: ReadonlySet<string> | n
     problems.push({ message: `${path} ${message}`, path: path.split('.') });
   const capabilities = new Map<string, 'readonly' | 'hidden'>();
   const readonlyKeys = new Set<string>();
+  const refusedPermissions = new Set<string>();
 
   if (raw != null) {
     if (!isPlainObject(raw)) {
-      problem('admin.lockdown', 'must be a map with `capabilities` and / or `platformConfig`, or absent');
+      problem('admin.lockdown', 'must be a map with `capabilities`, `platformConfig` and / or `permissions`, or absent');
     } else {
       for (const k of Object.keys(raw)) {
-        if (k !== 'capabilities' && k !== 'platformConfig') {
-          problem('admin.lockdown.' + k, 'is not a lockdown setting (known: capabilities, platformConfig)');
+        if (k !== 'capabilities' && k !== 'platformConfig' && k !== 'permissions') {
+          problem('admin.lockdown.' + k, 'is not a lockdown setting (known: capabilities, platformConfig, permissions)');
         }
       }
       const caps = raw.capabilities;
@@ -152,18 +174,51 @@ export function parseLockdown (raw: unknown, schemaKeys: ReadonlySet<string> | n
           }
         }
       }
+      const perms = raw.permissions;
+      if (perms != null) {
+        if (!isPlainObject(perms)) {
+          problem('admin.lockdown.permissions', 'must be a map with `refused` (a list of permissions)');
+        } else {
+          for (const k of Object.keys(perms)) {
+            if (k !== 'refused') problem('admin.lockdown.permissions.' + k, 'is not a lockdown setting (known: refused)');
+          }
+          const refused = perms.refused;
+          if (refused != null) {
+            if (!Array.isArray(refused)) {
+              problem('admin.lockdown.permissions.refused', `must be a list of permissions (known: ${LOCKABLE_PERMISSIONS.join(', ')})`);
+            } else {
+              for (const p of refused) {
+                if (typeof p !== 'string' || !LOCKABLE_PERMISSIONS.includes(p)) {
+                  problem('admin.lockdown.permissions.refused', `holds ${JSON.stringify(p)}, which is not a permission lockdown refuses in this release (known: ${LOCKABLE_PERMISSIONS.join(', ')})`);
+                } else {
+                  refusedPermissions.add(p);
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 
   const sortedCaps = [...capabilities].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const sortedKeys = [...readonlyKeys].sort();
-  const view: LockdownView | null = sortedCaps.length === 0 && sortedKeys.length === 0
+  const sortedPermissions = [...refusedPermissions].sort();
+  const view: LockdownView | null = sortedCaps.length === 0 && sortedKeys.length === 0 && sortedPermissions.length === 0
     ? null
-    : { capabilities: Object.fromEntries(sortedCaps), platformConfig: { readonly: sortedKeys } };
+    : {
+        capabilities: Object.fromEntries(sortedCaps),
+        platformConfig: { readonly: sortedKeys },
+        ...(sortedPermissions.length > 0 ? { permissions: { refused: sortedPermissions } } : {})
+      };
+  // Refused permissions are hashed only when there are some: a lockdown
+  // without them keeps the digest of earlier releases (compared across cores).
   const digest = createHash('sha256')
-    .update(JSON.stringify({ capabilities: sortedCaps, readonly: sortedKeys }))
+    .update(JSON.stringify(sortedPermissions.length > 0
+      ? { capabilities: sortedCaps, readonly: sortedKeys, refused: sortedPermissions }
+      : { capabilities: sortedCaps, readonly: sortedKeys }))
     .digest('hex');
-  return { capabilities, readonlyKeys, view, digest, report: { problems, warnings } };
+  return { capabilities, readonlyKeys, refusedPermissions, view, digest, report: { problems, warnings } };
 }
 
 /**
@@ -206,7 +261,12 @@ export function describeLockdown (config: ConfigReader): LockdownReport {
 /** The lockdown as the portal context shows it, or null when nothing is locked. */
 export function lockdownView (config: ConfigReader): LockdownView | null {
   const { view } = readLockdown(config);
-  return view == null ? null : { capabilities: { ...view.capabilities }, platformConfig: { readonly: [...view.platformConfig.readonly] } };
+  if (view == null) return null;
+  return {
+    capabilities: { ...view.capabilities },
+    platformConfig: { readonly: [...view.platformConfig.readonly] },
+    ...(view.permissions != null ? { permissions: { refused: [...view.permissions.refused] } } : {})
+  };
 }
 
 /** `names` without the capabilities the lockdown hides. */
@@ -250,6 +310,26 @@ export function lockdownRefusal (config: ConfigReader, capability: string): APIE
   return new APIError('admin-lockdown-capability',
     `The capability "${capability}" is managed outside the API on this core (admin.lockdown): it cannot be changed here.`,
     { httpStatus: 403, data: { capability } });
+}
+
+/**
+ * The refusal of an act only `permission` allows (`LOCKABLE_PERMISSIONS`) on
+ * this core, or null: 500 `admin-lockdown-invalid` for an invalid
+ * `admin.lockdown` (as `lockdownRefusal`), 403 `admin-lockdown-permission`
+ * when `permissions.refused` names it. Checked where the act is told apart
+ * from the other writes of its capability (the routes of the DNS records).
+ */
+export function lockdownPermissionRefusal (config: ConfigReader, permission: string): APIError | null {
+  const lockdown = readLockdown(config);
+  if (lockdown.report.problems.length > 0) {
+    return new APIError('admin-lockdown-invalid',
+      'This core\'s admin.lockdown is invalid: administration writes are refused until it is fixed (see bin/check-config.js).',
+      { httpStatus: 500 });
+  }
+  if (!lockdown.refusedPermissions.has(permission)) return null;
+  return new APIError('admin-lockdown-permission',
+    `The acts of the permission "${permission}" are managed outside the API on this core (admin.lockdown): they cannot be done here.`,
+    { httpStatus: 403, data: { permission } });
 }
 
 /** The refusal of a write or deletion of the platform configuration `key` on this core, or null. */

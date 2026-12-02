@@ -20,7 +20,8 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import {
   describeLockdown, lockdownView, withoutHiddenCapabilities, parseLockdown, readLockdown,
-  capabilityState, isPlatformConfigKeyReadonly, NEVER_LOCKED_CAPABILITIES, lockdownRefusal, lockdownKeyRefusal
+  capabilityState, isPlatformConfigKeyReadonly, NEVER_LOCKED_CAPABILITIES, lockdownRefusal, lockdownKeyRefusal,
+  LOCKABLE_PERMISSIONS, lockdownPermissionRefusal
 } from '../../src/admin/lockdown.ts';
 import { runLockdownBoot, LOCKDOWN_HASH_PREFIX } from '../../src/admin/lockdownBoot.ts';
 import { describeAdminConfig } from '../../src/admin/config.ts';
@@ -241,6 +242,36 @@ describe('[ADLK] admin lockdown', function () {
       assert.equal(err.id, 'admin-lockdown-key');
       assert.deepEqual(err.data, { key });
       assert.equal(lockdownKeyRefusal(c, key + 'x'), null);
+    });
+
+    it('[LK24] permissions.refused: only the lockable permissions, in the view and the digest only when named', function () {
+      assert.deepEqual([...LOCKABLE_PERMISSIONS], ['dns:zone']);
+      const parsed = parseLockdown({ permissions: { refused: ['dns:zone', 'dns:zone'] } }, null);
+      assert.deepEqual(parsed.report.problems, []);
+      assert.deepEqual(parsed.view, { capabilities: {}, platformConfig: { readonly: [] }, permissions: { refused: ['dns:zone'] } });
+      assert.deepEqual(lockdownView(config({ permissions: { refused: ['dns:zone'] } })).permissions, { refused: ['dns:zone'] });
+      // Without refused permissions: the view and the digest of earlier releases.
+      assert.equal(parseLockdown({ permissions: { refused: [] } }, null).view, null);
+      assert.equal(parseLockdown({ permissions: {} }, null).digest, parseLockdown(undefined, null).digest);
+      assert.equal(parseLockdown({ capabilities: { mail: 'readonly' } }, null).view.permissions, undefined);
+      assert.notEqual(parsed.digest, parseLockdown(undefined, null).digest);
+      for (const bad of [{ permissions: ['dns:zone'] }, { permissions: { refused: 'dns:zone' } }, { permissions: { refused: ['dns:write'] } },
+        { permissions: { refused: [42] } }, { permissions: { other: [] } }]) {
+        assert.equal(messages(bad).length, 1, JSON.stringify(bad));
+      }
+      assert.match(messages({ permissions: { refused: ['users:write'] } })[0], /^admin\.lockdown\.permissions\.refused .*known: dns:zone/);
+    });
+
+    it('[LK25] lockdownPermissionRefusal: 403 admin-lockdown-permission for a refused permission, 500 when the configuration is invalid', function () {
+      const c = config({ permissions: { refused: ['dns:zone'] } });
+      const err = lockdownPermissionRefusal(c, 'dns:zone');
+      assert.equal(err.httpStatus, 403);
+      assert.equal(err.id, 'admin-lockdown-permission');
+      assert.deepEqual(err.data, { permission: 'dns:zone' });
+      assert.equal(lockdownPermissionRefusal(config(undefined), 'dns:zone'), null);
+      assert.equal(lockdownPermissionRefusal(config({ capabilities: { mail: 'readonly' } }), 'dns:zone'), null);
+      assert.equal(lockdownRefusal(c, 'dns'), null, 'the capability stays editable');
+      assert.equal(lockdownPermissionRefusal(config({ permissions: { refused: ['nope'] } }), 'dns:zone').id, 'admin-lockdown-invalid');
     });
   });
 
