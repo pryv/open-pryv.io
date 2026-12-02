@@ -243,11 +243,21 @@ async function handleIncomingAccept (params: {
   const expectMembership = offerCopy.event != null
     ? (offerCopy.event.content as { request?: { membership?: unknown } } | undefined)?.request?.membership === true
     : acceptEvent.content?.membership === true;
+  // The requester identity the grant must name is the one this side stamped
+  // on its own offer (an account renamed since the mint keeps it: the old
+  // name stays an alias that serves the invite link), else the current one.
+  // The invite's scope is this side's offer copy's, when the accept came
+  // through a capability.
+  const copyContent = (offerCopy.event?.content ?? null) as { requesterUsername?: unknown; requesterHost?: unknown; originStreamId?: unknown } | null;
+  const stampedRequester = typeof copyContent?.requesterUsername === 'string' && typeof copyContent?.requesterHost === 'string'
+    ? { username: copyContent.requesterUsername, host: copyContent.requesterHost }
+    : { username: selfIdentity.username, host: selfIdentity.host };
   const grantVerdict = await counterpartyIdentity.confirmGrant(deps, {
     grantedApiEndpoint,
-    requester: { username: selfIdentity.username, host: selfIdentity.host },
+    requester: stampedRequester,
     accepter: counterparty,
     role: expectMembership ? C.ROLE_MEMBER : C.ROLE_COUNTERPARTY,
+    scopeStreamId: offerCopy.via === 'responses-stream' && typeof copyContent?.originStreamId === 'string' ? copyContent.originStreamId : null,
   });
   if (!grantVerdict.ok) {
     deps.logger?.warn?.('cmc/handleIncomingAccept: the granted access is not the one minted for this account; refused', {

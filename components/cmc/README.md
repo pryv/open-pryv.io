@@ -348,9 +348,13 @@ A group account (a practice, a research team) is an ordinary Pryv account whose 
   check this on its side. Endpoint equality names the account, not the token:
   before recording, healing or re-pairing a relationship, the requester's core
   therefore reads `access-info` with the granted token and requires the grant
-  to be the one the accepter's core minted for it (`clientData.cmc.role` and
-  `clientData.cmc.counterparty`, stamped by every v2 release; refused
-  `cmc-incoming-accept-grant-mismatch`, retried while unreadable). A holder of
+  to be the one the accepter's core minted for it (`clientData.cmc.role`;
+  `clientData.cmc.counterparty` exactly the identity this account stamped on
+  its offer, which every v2 release copies there; the invite's scope when the
+  grant names one; refused `cmc-incoming-accept-grant-mismatch`, retried while
+  unreadable). An invite minted by an earlier release without its identity
+  stamp gives a grant named after the link's host and is refused: issue it
+  again. A holder of
   an invite link can thus neither record a relationship in another account's
   name on a grant that account gave the holder, nor re-pair an existing one
   onto it, nor leave a dead relationship with a token that opens nothing.

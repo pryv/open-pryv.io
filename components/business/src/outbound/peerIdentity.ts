@@ -327,8 +327,9 @@ function createPeerIdentityVerifier (opts: {
   }
 
   // `host` is the normalised form every check uses; `givenHost` the host as
-  // claimed (trimmed), returned in the identity: relationships recorded before
-  // the check carry the stamped spelling, and the slugs compare case-blind.
+  // claimed (trimmed, lower case, a trailing dot kept), returned in the
+  // identity: relationships recorded before the check carry the stamped
+  // spelling, and the slugs compare case-blind.
   async function verifyOne (username: string, host: string, givenHost: string, endpoint: string, endpointId: string, settings: VerifierSettings): Promise<VerifyResult> {
     const claimed = { username, host: givenHost };
     const endpointForDetail = withoutCredentials(endpoint);
@@ -391,11 +392,11 @@ function createPeerIdentityVerifier (opts: {
     const hosts: Array<{ host: string; given: string }> = [];
     if (params?.claimed?.host != null) {
       const h = normaliseHost(params.claimed.host);
-      if (h != null) hosts.push({ host: h, given: String(params.claimed.host).trim() });
+      if (h != null) hosts.push({ host: h, given: String(params.claimed.host).trim().toLowerCase() });
     } else {
       for (const c of params?.hostCandidates ?? []) {
         const h = normaliseHost(c);
-        if (h != null && !hosts.some((x) => x.host === h)) hosts.push({ host: h, given: String(c).trim() });
+        if (h != null && !hosts.some((x) => x.host === h)) hosts.push({ host: h, given: String(c).trim().toLowerCase() });
       }
     }
     if (endpointId == null || !USERNAME_RE.test(username) || hosts.length === 0) {

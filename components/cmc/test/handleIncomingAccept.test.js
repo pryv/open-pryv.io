@@ -151,7 +151,7 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH);
       assert.equal(r.detail.cause, 'not-for-this-account');
       assert.equal(isRetryableReason(r.reason, r.detail), false);
-      assert.deepEqual(seen, [{ grantedApiEndpoint: 'https://granted-tok@accepter.pryv.me/', requester: SELF, accepter: { username: 'alice', host: 'pryv.me' }, role: 'counterparty' }]);
+      assert.deepEqual(seen, [{ grantedApiEndpoint: 'https://granted-tok@accepter.pryv.me/', requester: SELF, accepter: { username: 'alice', host: 'pryv.me' }, role: 'counterparty', scopeStreamId: null }]);
       nothingMade(mall);
       ({ r, mall } = await runWith(async () => ({ ok: false, reason: 'unavailable', cause: 'http-503' })));
       assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_GRANT_UNREADABLE);
@@ -193,8 +193,20 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal((await check(answer(200, grant({ ...ours, counterparty: { username: 'mallory', host: 'example.com' } })))).cause, 'not-for-this-account');
       assert.equal((await check(answer(200, grant(ours, 'bob')))).cause, 'other-account');
       assert.equal((await check(answer(200, { id: 'g' }))).cause, 'role', 'not a consent grant');
-      for (const status of [401, 403, 404]) assert.equal((await check(answer(status, {}))).cause, 'token-invalid');
-      for (const status of [500, 503, 408, 429]) assert.equal((await check(answer(status, {}))).reason, 'unavailable');
+      for (const status of [401, 403, 400]) assert.equal((await check(answer(status, {}))).cause, 'token-invalid');
+      for (const status of [404, 500, 503, 408, 429]) assert.equal((await check(answer(status, {}))).reason, 'unavailable', String(status));
+      // Exact identities, not slugs: colliding hosts and a port are other accounts.
+      const on = (host, cp) => check(answer(200, grant({ role: 'counterparty', counterparty: cp })), { ...params, requester: { username: 'bob', host } });
+      assert.equal((await on('ex-ample.com', { username: 'bob', host: 'ex.ample-com' })).cause, 'not-for-this-account');
+      assert.equal((await on('clinic.example.com', { username: 'bob', host: 'clinic-example.com' })).cause, 'not-for-this-account');
+      assert.equal((await on('example.com', { username: 'bob', host: 'example.com:8443' })).cause, 'not-for-this-account');
+      assert.deepEqual(await on('Example.COM.', { username: 'BOB', host: 'example.com' }), { ok: true }, 'case and one trailing dot do not count');
+      // The invite's scope against the grant's, when both are known.
+      const scoped = (grantScope, inviteScope) => check(answer(200, grant({ ...ours, ...(grantScope != null ? { scopeStreamId: grantScope } : {}) })), { ...params, scopeStreamId: inviteScope });
+      assert.equal((await scoped(':_cmc:apps:a:s1', ':_cmc:apps:a:s2')).cause, 'other-scope');
+      assert.deepEqual(await scoped(':_cmc:apps:a:s1', ':_cmc:apps:a:s1'), { ok: true });
+      assert.deepEqual(await scoped(null, ':_cmc:apps:a:s1'), { ok: true }, 'a grant of an earlier release names no scope');
+      assert.deepEqual(await scoped(':_cmc:apps:a:s1', null), { ok: true }, 'no offer copy: no scope to compare');
       assert.equal((await check(async () => { throw new Error('ECONNRESET'); })).reason, 'unavailable');
       const refused = await check(async () => { throw Object.assign(new Error('refused'), { code: 'EPEERREFUSED', kind: 'address' }); });
       assert.deepEqual([refused.reason, refused.cause], ['mismatch', 'destination-refused']);

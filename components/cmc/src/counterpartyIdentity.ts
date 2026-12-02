@@ -26,7 +26,6 @@ import { endpointIdentity, truncated } from 'business/src/outbound/peerIdentity.
 import { CmcErrorIds } from './errorIds.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
 import * as outbound from './outbound.ts';
-import * as slugMod from './slug.ts';
 import type { CmcAccessLike, CounterpartyVerdict, VerifyCounterparty, CmcLogger } from './_types.ts';
 
 type Failure = { ok: false; reason: string; detail: Record<string, unknown> };
@@ -104,25 +103,37 @@ type ConfirmGrant = (params: {
   requester: { username: string; host: string };
   accepter: { username: string; host: string };
   role: string;
+  // The invite's scope as this side's own offer copy names it; compared with
+  // the grant's when both are known (a grant is bound to its invite, not
+  // only to the two accounts).
+  scopeStreamId?: string | null;
 }) => Promise<GrantVerdict>;
 type GrantFetch = (url: string, init?: { method?: string; headers?: Record<string, string>; signal?: AbortSignal; redirect?: string }) =>
 Promise<{ status: number; json?: () => Promise<unknown>; text?: () => Promise<string> }>;
 
 const GRANT_CHECK_TIMEOUT_MS = 10_000;
 
-function sameSlug (a: { username?: unknown; host?: unknown } | null | undefined, b: { username: string; host: string }): boolean {
+/** A host as compared here: lower case, one trailing dot removed, port kept. */
+function comparableHost (host: string): string {
+  const h = host.trim().toLowerCase();
+  return h.endsWith('.') ? h.slice(0, -1) : h;
+}
+
+/**
+ * Whether the identity stamped on a grant is exactly `b`: usernames equal
+ * (lower case), hosts equal (`comparableHost`). Not the counterparty slug,
+ * which is lossy (it drops the port and maps every `.` to `-`, so
+ * `bob@a.b-c` and `bob@a-b.c` share one): a different identity must never
+ * pass for this account.
+ */
+function sameIdentity (a: { username?: unknown; host?: unknown } | null | undefined, b: { username: string; host: string }): boolean {
   if (typeof a?.username !== 'string' || typeof a?.host !== 'string') return false;
-  try {
-    return slugMod.counterpartySlug({ username: a.username.toLowerCase(), host: a.host }) ===
-      slugMod.counterpartySlug({ username: b.username.toLowerCase(), host: b.host });
-  } catch (_e) {
-    return false;
-  }
+  return a.username.toLowerCase() === b.username.toLowerCase() && comparableHost(a.host) === comparableHost(b.host);
 }
 
 /** The production confirmer: `GET <grant>/access-info` through the guarded peer fetch. */
 function createGrantConfirmer (opts: { fetch: GrantFetch; timeoutMs?: number }): ConfirmGrant {
-  return async function confirmGrant ({ grantedApiEndpoint, requester, accepter, role }) {
+  return async function confirmGrant ({ grantedApiEndpoint, requester, accepter, role, scopeStreamId }) {
     const mismatch = (cause: string, extra: Record<string, unknown> = {}): GrantVerdict =>
       ({ ok: false, reason: 'mismatch', cause, detail: { cause, ...extra } });
     let token: string;
@@ -144,12 +155,14 @@ function createGrantConfirmer (opts: { fetch: GrantFetch; timeoutMs?: number }):
     } finally {
       clearTimeout(timer);
     }
-    if (res.status >= 500 || res.status === 408 || res.status === 429) {
+    // A 404 is more often a proxy or a core starting up than an answer about
+    // the token (a deleted access answers 401 / 403): retried like a 5xx.
+    if (res.status >= 500 || res.status === 408 || res.status === 429 || res.status === 404) {
       return { ok: false, reason: 'unavailable', cause: 'http-' + res.status, detail: { cause: 'http-' + res.status } };
     }
-    // 401 / 403 / 404: the token opens nothing there (a dead or foreign token).
+    // 401 / 403 and the other 4xx: the token opens nothing there (a dead or foreign token).
     if (res.status < 200 || res.status >= 300) return mismatch('token-invalid', { status: res.status });
-    let body: { clientData?: { cmc?: { role?: unknown; counterparty?: unknown } }; user?: { username?: unknown } } | null;
+    let body: { clientData?: { cmc?: { role?: unknown; counterparty?: unknown; scopeStreamId?: unknown } }; user?: { username?: unknown } } | null;
     try {
       body = typeof res.json === 'function' ? await res.json() as typeof body : JSON.parse(await res.text!()) as typeof body;
     } catch (_e) {
@@ -157,7 +170,15 @@ function createGrantConfirmer (opts: { fetch: GrantFetch; timeoutMs?: number }):
     }
     const cmc = body?.clientData?.cmc;
     if (cmc?.role !== role) return mismatch('role', { role: typeof cmc?.role === 'string' ? cmc.role : null, expected: role });
-    if (!sameSlug(cmc.counterparty as { username?: unknown; host?: unknown } | null, requester)) return mismatch('not-for-this-account');
+    if (!sameIdentity(cmc.counterparty as { username?: unknown; host?: unknown } | null, requester)) return mismatch('not-for-this-account');
+    // The grant's scope (stamped since 2.0.0-rc.12, the offer's origin
+    // stream) against the invite's, when both are known.
+    if (typeof scopeStreamId === 'string' && typeof cmc.scopeStreamId === 'string' && cmc.scopeStreamId !== scopeStreamId) {
+      return mismatch('other-scope');
+    }
+    // `access-info` reports an access's alias in place of the username; a
+    // consent grant never has one (the plugin mints it through the mall, and
+    // `accesses.update` refuses `alias`), so the name is the account's.
     const opened = body?.user?.username;
     if (typeof opened === 'string' && opened.toLowerCase() !== accepter.username.toLowerCase()) return mismatch('other-account');
     return { ok: true };

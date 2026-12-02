@@ -27,10 +27,14 @@
 - Endpoint equality names the account, not the token. Before an incoming accept records, heals or re-pairs
   a relationship, the requester's core reads `access-info` with the granted token and requires the grant
   to be the one the accepter's core minted for this account: `clientData.cmc.role` (`counterparty`, or
-  `member` for a membership), `clientData.cmc.counterparty` this account (stamped by every 2.0 release),
-  and the account it opens the named accepter. Otherwise `cmc-incoming-accept-grant-mismatch` (permanent;
+  `member` for a membership), `clientData.cmc.counterparty` exactly the identity this account stamped on its
+  own offer (username and host compared, case aside; every 2.0 release stamps the offer's
+  `requesterHost` there), `clientData.cmc.scopeStreamId` the invite's scope when the grant names one, and
+  the account it opens the named accepter. Otherwise `cmc-incoming-accept-grant-mismatch` (permanent;
   nothing recorded, an existing pairing untouched); `cmc-incoming-accept-grant-unreadable` while the check
-  cannot be made (retried). This closes a holder of an invite link recording a relationship in another
+  cannot be made (5xx, 404, 408, 429, network; retried). An invite minted by an earlier release that could
+  not stamp its own identity on the offer yields a grant named after the link's host and is refused: issue
+  it again. This closes a holder of an invite link recording a relationship in another
   account's name on a grant that account gave the holder (or re-pairing one onto it), and the dead
   relationships of a token that opens nothing.
 - New ids: `cmc-counterparty-unverified` (accept trigger, incoming accept; permanent; detail `{ claimed,
@@ -41,8 +45,8 @@
   `cmc-mint-identity-unavailable` (API error on `events.create` of a request with a link),
   `cmc-protected-stream-grant` (403 on `accesses.create` / `accesses.update`),
   `cmc-incoming-accept-grant-mismatch` (incoming accept; permanent; detail `{ cause }`: `role`,
-  `not-for-this-account`, `other-account`, `token-invalid`, `invalid-endpoint`, `destination-refused`,
-  `no-confirmer`) and `cmc-incoming-accept-grant-unreadable` (retried).
+  `not-for-this-account`, `other-scope`, `other-account`, `token-invalid`, `invalid-endpoint`,
+  `destination-refused`, `no-confirmer`) and `cmc-incoming-accept-grant-unreadable` (retried).
 
 ### Behaviour change (CMC): handshakes the identity check refuses, and `cmc.trustedPeers`
 
