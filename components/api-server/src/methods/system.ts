@@ -273,11 +273,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         }
         result.total = entries.length;
         if (paged) entries = entries.slice(skip, skip + limit);
-        const users: Array<{ username: string; id: string; email: string; language: string; core?: string | null }> = [];
+        type ListedUser = { username: string; id: string; email: string; language: string; core?: string | null; [field: string]: unknown };
+        const users: ListedUser[] = [];
         for (const [username, userId] of entries) {
           const user = await usersRepository.getUserById(userId);
           if (user == null) continue;
-          const entry: { username: string, id: string, email: string, language: string, core?: string | null } = {
+          // The account fields the platform shows (`isShown` in the account-field
+          // schema: its custom fields, `storageUsed`, ...), never the hidden ones
+          // (`appId`, `invitationToken`, `referer`) nor the password.
+          const entry: ListedUser = {
+            ...user.getReadableAccount(),
             username,
             id: userId,
             email: user.email,
