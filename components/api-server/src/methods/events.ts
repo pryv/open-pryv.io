@@ -50,7 +50,8 @@ const { TypeRepository, isSeriesType } = require('business').types;
 
 const { getLogger, ready } = require('@pryv/boiler');
 const { getPlatform } = require('platform');
-const { getStorageLayer } = require('storage');
+const { getStorageLayer, getUserAccountStorage } = require('storage');
+const { createGroupSettingsState } = require('business/src/cmcGroupSettings.ts');
 const { buildMallForCmc, buildBackgroundMallForCmc, cmcLoopUserIds, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
 const { buildMemberSweep, cmcSelfIdentityFor: sharedCmcSelfIdentityFor } = require('./helpers/cmcMemberSweep.ts');
 
@@ -576,7 +577,16 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // per-app stream. inboxWriteHook covers :_cmc:inbox; this hook covers
   // everything else. Local self-writes (personal/app token) pass
   // through unchanged — they aren't a cross-actor forge vector.
-  const cmcCounterpartyFromStampingHook = cmc.createCounterpartyFromStampingHook({ errors });
+  // A member's chat: `sentBy` per the group's `memberAttribution` setting
+  // (account field `cmcGroup`), the pseudonym key held in the group's
+  // plugin-internal ledger stream.
+  const cmcCounterpartyFromStampingHook = cmc.createCounterpartyFromStampingHook({
+    errors,
+    mall: mallForCmc,
+    logger: getLogger('cmc:member-attribution'),
+    memberAttributionOf: async (userId: string) =>
+      (await createGroupSettingsState(await getUserAccountStorage()).get(userId)).memberAttribution,
+  });
   // A counterparty's direct chat (or user alert / ack) write is refused when
   // the relationship's features turn it off: 403, `data.id` the CMC id. A
   // membership's chat is admitted only as a reply on a patient chat stream of
@@ -585,7 +595,21 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   const cmcCounterpartyFeatureGateHook = cmc.createCounterpartyFeatureGateHook({ errors, registry: cmcMemberMintRegistry, mall: mallForCmc });
   // A chat's server-owned `sentBy` (and a member's `content.from`) settled
   // before the event-type content validation judges the content.
-  const cmcChatServerOwnedFieldsHook = cmc.createChatServerOwnedFieldsHook({ mall: mallForCmc });
+  // A peer's `{ pseudonym }` is kept only when the catalogue in force accepts
+  // it: a core still on a catalogue without it drops the value (the message
+  // arrives unattributed) instead of refusing the delivery.
+  const cmcChatServerOwnedFieldsHook = cmc.createChatServerOwnedFieldsHook({
+    mall: mallForCmc,
+    acceptsPseudonymSentBy: async () => {
+      if (!typeRepo.isKnown(cmc.ET_CHAT)) return true;
+      try {
+        await typeRepo.validate({ type: cmc.ET_CHAT, content: { content: 'x', sentBy: { pseudonym: 'mp_' + 'A'.repeat(22) } } });
+        return true;
+      } catch (_err) {
+        return false;
+      }
+    },
+  });
   // App and shared accesses: the plugin-internal subtree only through the
   // capability's own responses stream (create), and the create-time CMC
   // protections on update (no inbox / internal records, no protocol retyping,

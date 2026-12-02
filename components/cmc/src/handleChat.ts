@@ -36,9 +36,10 @@ const chatOrch = require('./chatOrchestration.ts');
 const relationshipKey = require('./relationshipKey.ts');
 const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
-const { isStampIdentity }: { isStampIdentity: (v: unknown) => v is Counterparty } = require('./hooks.ts');
+const { forwardedSentByOf }: { forwardedSentByOf: (v: unknown) => ForwardedSentBy | null } = require('./hooks.ts');
 
 type Counterparty = { username: string; host: string };
+type ForwardedSentBy = Counterparty | { pseudonym: string };
 
 type ChatHandlerResult =
   | {
@@ -157,9 +158,12 @@ async function handleChat (params: {
   // Body shape mirrors chatOrchestration.deliverChatToPeer but we pass the
   // full payload through so apps can attach metadata (attachments, etc.).
   const content = triggerEvent.content?.content;
-  // A member's reply relayed as the group: who wrote it travels with it
-  // (stamped on this core from the membership, never client-supplied).
-  const sentBy = triggerEvent.content?.sentBy;
+  // A member's reply relayed as the group: what the group discloses of who
+  // wrote it travels with it, as recorded on the stored message when it was
+  // written (stamped on this core from the membership and the group's
+  // setting, never client-supplied): the account, a pseudonym, or nothing.
+  // A retry delivers the same, whatever the setting says now.
+  const sentBy = forwardedSentByOf(triggerEvent.content?.sentBy);
   let delivery: DeliveryResult;
   try {
     delivery = await chatOrch.deliverChatToPeer({
@@ -167,7 +171,7 @@ async function handleChat (params: {
       remoteChatStreamId,
       content,
       selfIdentity,
-      sentBy: isStampIdentity(sentBy) ? sentBy : null,
+      sentBy,
       deps,
     });
   } catch (err) {

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### CMC group accounts: member attribution setting and pseudonym
+
+- `business/src/cmcGroupSettings.ts`: the group setting as the account field `cmcGroup` (`effectiveGroupSettings`
+  reads absent, `null` or unknown as `member`). `api-server/src/methods/accountGroupSettings.ts`, its schema and
+  route; `AccessLogic.can` (personal only) and `audit/src/ApiMethods.ts` list both ids; `core-process.js` registers
+  them for the in-process test core.
+- `cmc/src/memberPseudonym.ts`: the modes, the pseudonym (HMAC-SHA256 under a per-group 32-byte key) and the key
+  event `cmc-internal/pseudonym-key-cmc` at the fixed id `cmcpk_v1` in `:_cmc:_internal:members` (created at the
+  first pseudonymous reply; a lost create race reads the winner's key).
+- `createCounterpartyFromStampingHook` is async and takes `memberAttributionOf`, `mall` and `logger`; a member's
+  chat create is stamped per the mode, an update keeps the stored `sentBy`. `isPseudonymSentBy`,
+  `isForwardedSentBy`, `forwardedSentByOf` join `isStampIdentity`; `handleChat` forwards `forwardedSentByOf` of the
+  stored value, and `deliverChatToPeer` takes either shape. `createChatServerOwnedFieldsHook` takes
+  `acceptsPseudonymSentBy` (events.ts validates a sample against the type repository) and drops a peer's
+  `{ pseudonym }` on an account holding a `member` access.
+- The bundled catalogues carry `message/chat-cmc` 1.6.0; `scripts/event-types-pending.json` lists the two
+  replacements (type description, `sentBy`) so the drift guard compares them with the published 1.5.0 until 1.6.0
+  is published (then remove those two entries). The vendored `version` stays 1.5.0 until the re-vendor.
+- Tests: `memberRole.test.js` `[CMCMB-SENTBY]` (`SBPS1`-`SBPSA`), `cmc-group-accounts.test.js` `[CMCGA-SENTBY]`
+  (`MSBA1`-`MSBA6`).
+
 ### OAuth tests: one scope stream per offer
 
 - `oauth2-permission-merge.test.js` published its 17 offers on one scope stream, so each test's

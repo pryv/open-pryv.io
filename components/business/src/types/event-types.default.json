@@ -2575,7 +2575,7 @@
       ]
     },
     "message/chat-cmc": {
-      "description": "Chat message exchanged on a CMC consent's per-counterparty chat stream (`cmc/chat-v1` lineage). Plain string up to 10 KB; the plugin handles delivery to the peer's matching chat stream. `from` and `sentBy` are set by the platform: on a group account, a member's reply is sent as the group (`from`) and names the member who wrote it (`sentBy`).",
+      "description": "Chat message exchanged on a CMC consent's per-counterparty chat stream (`cmc/chat-v1` lineage). Plain string up to 10 KB; the plugin handles delivery to the peer's matching chat stream. `from` and `sentBy` are set by the platform: on a group account, a member's reply is sent as the group (`from`) and says who wrote it (`sentBy`) as far as the group's setting discloses it: the member's account, a pseudonym, or nothing.",
       "type": "object",
       "properties": {
         "content": {
@@ -2601,7 +2601,7 @@
         },
         "sentBy": {
           "type": "object",
-          "description": "Set by the platform: the group member who wrote the message, when a member replied on a group account's chat stream. On the group account it is taken from the member's membership access; on the receiving account it is the value the group's core forwarded, kept only when well formed. A client-supplied value is discarded on create, and the stored value is kept on update. Absent on any other message.",
+          "description": "Set by the platform: the group member who wrote the message, when a member replied on a group account's chat stream. On the group account it is taken from the member's membership access and always names the member's account (`username`, `host`), with `disclosure` when the group's setting forwards less than that. On the receiving account it is what the group's core forwarded, kept only when well formed: the member's account (`username`, `host`), or a pseudonym only (`pseudonym`); absent when the group discloses nothing. A client-supplied value is discarded on create, and the stored value is kept on update. Absent on any other message.",
           "properties": {
             "username": {
               "type": "string",
@@ -2610,11 +2610,33 @@
             "host": {
               "type": "string",
               "minLength": 1
+            },
+            "pseudonym": {
+              "type": "string",
+              "pattern": "^mp_[A-Za-z0-9_-]{22}$",
+              "description": "A stable pseudonymous id of the member within the group: the same for one member across the group's patients, unrelated between groups, never an account. On the group account it sits beside the member's account; on the receiving account it is alone."
+            },
+            "disclosure": {
+              "type": "string",
+              "enum": [
+                "pseudonym",
+                "none"
+              ],
+              "description": "Group account only: what the counterparty received when the message was written, when not the member's account. `pseudonym`: the pseudonym only; `none`: nothing. Never forwarded."
             }
           },
-          "required": [
-            "username",
-            "host"
+          "anyOf": [
+            {
+              "required": [
+                "username",
+                "host"
+              ]
+            },
+            {
+              "required": [
+                "pseudonym"
+              ]
+            }
           ]
         }
       },

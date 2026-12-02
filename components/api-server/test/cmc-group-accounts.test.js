@@ -73,6 +73,7 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
     // first-booting caller decides the set; the delegations family is needed
     // here (api.register overwrites idempotently).
     await require('api-server/src/methods/delegations.ts').default(global.app.api);
+    await require('api-server/src/methods/accountGroupSettings.ts').default(global.app.api);
     originalFetch = globalThis.fetch;
     globalThis.fetch = buildFetchShim(originalFetch, global.coreServer);
     fixtures = getNewFixture();
@@ -1124,6 +1125,180 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
       assert.strictEqual(refused.body.error?.id, 'forbidden');
       assert.strictEqual(refused.body.error?.data?.id, undefined);
+    });
+  });
+
+  describe('[CMCGA-SENTBY] what a member\'s reply discloses to the patient (the group\'s setting)', function () {
+    const PSEUDONYM_RE = /^mp_[A-Za-z0-9_-]{22}$/;
+    const settingsPath = (actor) => '/' + actor.username + '/account/group-settings';
+    const getSettings = (actor, token = actor.token) => coreRequest.get(settingsPath(actor)).set('Authorization', token);
+    const setSettings = (actor, body, token = actor.token) => coreRequest.put(settingsPath(actor)).set('Authorization', token).send(body);
+    // One membership and one patient chat for the whole block.
+    let chat = null;
+    async function chatSetup () {
+      if (chat != null) return chat;
+      const m = await joinGroup('team-sentby');
+      const p = await invitePatient(m.teamStream, m.membershipToken, { chat: true });
+      const patientSlug = C.slug.counterpartySlug({ username: patient.username, host: TEST_HOST });
+      const groupSlug = C.slug.counterpartySlug({ username: group.username, host: TEST_HOST });
+      chat = { m, p, groupChat: p.inviteStream + ':chats:' + patientSlug, patientChat: p.inviteStream + ':chats:' + groupSlug };
+      return chat;
+    }
+    async function memberReply (text) {
+      const { m, groupChat } = await chatSetup();
+      const reply = await coreRequest.post(group.eventsPath).set('Authorization', m.membershipToken).send({
+        streamIds: [groupChat], type: 'message/chat-cmc', content: { content: text },
+      });
+      assert.strictEqual(reply.status, 201, JSON.stringify(reply.body));
+      return reply.body.event;
+    }
+    async function arrivedOnPatient (text) {
+      const { patientChat } = await chatSetup();
+      return await pollUntil('the reply on the patient chat stream: ' + text, async () => {
+        const r = await coreRequest.get(patient.eventsPath).set('Authorization', patient.token)
+          .query({ streams: [patientChat], types: ['message/chat-cmc'], limit: 50 });
+        return (r.body.events || []).find((e) => e.content?.content === text);
+      });
+    }
+
+    after(async function () {
+      // The group is shared with the other blocks: back to the default.
+      await setSettings(group, { memberAttribution: 'member' });
+    });
+
+    it('[MSBA1] account.getGroupSettings answers the default; set and get round trip; another value is refused', async function () {
+      const fresh = await makeActor('grp-' + cuid().slice(-8));
+      const res = await getSettings(fresh);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.deepStrictEqual(res.body.groupSettings, { memberAttribution: 'member' });
+      for (const value of ['pseudonym', 'none', 'member']) {
+        const set = await setSettings(fresh, { memberAttribution: value });
+        assert.strictEqual(set.status, 200, JSON.stringify(set.body));
+        assert.deepStrictEqual(set.body.groupSettings, { memberAttribution: value });
+        assert.deepStrictEqual((await getSettings(fresh)).body.groupSettings, { memberAttribution: value });
+      }
+      for (const body of [{ memberAttribution: 'everyone' }, {}, { memberAttribution: 'none', other: 1 }, { memberAttribution: null }]) {
+        const bad = await setSettings(fresh, body);
+        assert.strictEqual(bad.status, 400, JSON.stringify(body) + ' ' + JSON.stringify(bad.body));
+        assert.strictEqual(bad.body.error?.id, 'invalid-parameters-format', JSON.stringify(bad.body));
+      }
+      assert.deepStrictEqual((await getSettings(fresh)).body.groupSettings, { memberAttribution: 'member' }, 'a refused set changes nothing');
+    });
+
+    it('[MSBA2] only the owner or a delegate administrator: a membership, an app and a shared access are refused', async function () {
+      const { m } = await chatSetup();
+      const appRes = await coreRequest.post(group.accessesPath).set('Authorization', group.token)
+        .send({ name: 'sb-app-' + cuid().slice(-6), type: 'app', permissions: [{ streamId: '*', level: 'manage' }] });
+      assert.strictEqual(appRes.status, 201, JSON.stringify(appRes.body));
+      const sharedRes = await coreRequest.post(group.accessesPath).set('Authorization', group.token)
+        .send({ name: 'sb-shared-' + cuid().slice(-6), type: 'shared', permissions: [{ streamId: m.teamStream, level: 'read' }] });
+      assert.strictEqual(sharedRes.status, 201, JSON.stringify(sharedRes.body));
+      for (const [label, token] of [['membership', m.membershipToken], ['app', appRes.body.access.token], ['shared', sharedRes.body.access.token]]) {
+        const get = await getSettings(group, token);
+        assert.strictEqual(get.status, 403, label + ' ' + JSON.stringify(get.body));
+        const set = await setSettings(group, { memberAttribution: 'none' }, token);
+        assert.strictEqual(set.status, 403, label + ' ' + JSON.stringify(set.body));
+        assert.strictEqual(set.body.error?.id, 'forbidden');
+      }
+      assert.deepStrictEqual((await getSettings(group)).body.groupSettings, { memberAttribution: 'member' });
+      // A delegate administrator of another group sets it.
+      const grp = await makeActor('grp-' + cuid().slice(-8));
+      const carer = await makeActor('carer-' + cuid().slice(-8));
+      const reqRes = await coreRequest.post(grp.delegationsPath + '/attach-request').set('Authorization', grp.token).send({ delegateUsername: carer.username });
+      assert.strictEqual(reqRes.status, 201, JSON.stringify(reqRes.body));
+      const accRes = await coreRequest.post(carer.delegationsPath + '/controlled/' + grp.username + '/accept').set('Authorization', carer.token).send({});
+      assert.strictEqual(accRes.status, 200, JSON.stringify(accRes.body));
+      const tokRes = await coreRequest.post(carer.delegationsPath + '/controlled/' + grp.username + '/token').set('Authorization', carer.token).send({});
+      assert.strictEqual(tokRes.status, 200, JSON.stringify(tokRes.body));
+      const set = await setSettings(grp, { memberAttribution: 'pseudonym' }, tokRes.body.token);
+      assert.strictEqual(set.status, 200, JSON.stringify(set.body));
+      assert.deepStrictEqual((await getSettings(grp, tokRes.body.token)).body.groupSettings, { memberAttribution: 'pseudonym' });
+      assert.deepStrictEqual((await getSettings(grp)).body.groupSettings, { memberAttribution: 'pseudonym' });
+    });
+
+    it('[MSBA3] pseudonym end to end: the patient\'s event holds the pseudonym only; the group\'s copy maps it to the member; the key stays internal', async function () {
+      await chatSetup();
+      assert.strictEqual((await setSettings(group, { memberAttribution: 'pseudonym' })).status, 200);
+      const reply = await memberReply('Pseudonymous reply.');
+      const sentBy = reply.content.sentBy;
+      assert.strictEqual(sentBy.username, member.username);
+      assert.strictEqual(sentBy.host, TEST_HOST);
+      assert.strictEqual(sentBy.disclosure, 'pseudonym');
+      assert.match(sentBy.pseudonym, PSEUDONYM_RE);
+      const arrived = await arrivedOnPatient('Pseudonymous reply.');
+      assert.deepStrictEqual(arrived.content.sentBy, { pseudonym: sentBy.pseudonym });
+      assert.deepStrictEqual(arrived.content.from, { username: group.username, host: TEST_HOST });
+      assert.strictEqual(JSON.stringify(arrived).includes(member.username), false, 'no trace of the member\'s account on the patient\'s event');
+      // Stable: a second reply carries the same pseudonym.
+      const again = await memberReply('Second pseudonymous reply.');
+      assert.strictEqual(again.content.sentBy.pseudonym, sentBy.pseudonym);
+      // The group maps it back with a plain query on its own chat stream.
+      const { groupChat } = await chatSetup();
+      const own = await coreRequest.get(group.eventsPath).set('Authorization', group.token)
+        .query({ streams: [groupChat], types: ['message/chat-cmc'], limit: 50 });
+      const mapped = (own.body.events || []).filter((e) => e.content?.sentBy?.pseudonym === sentBy.pseudonym);
+      assert.ok(mapped.length >= 2, JSON.stringify(own.body));
+      assert.ok(mapped.every((e) => e.content.sentBy.username === member.username));
+      // The key event: not listed, not readable by id, even with the owner's token.
+      const listed = await coreRequest.get(group.eventsPath).set('Authorization', group.token)
+        .query({ types: ['cmc-internal/pseudonym-key-cmc'], limit: 50 });
+      assert.strictEqual(listed.status, 200, JSON.stringify(listed.body));
+      assert.deepStrictEqual(listed.body.events, []);
+      const byId = await coreRequest.get(group.eventsPath + '/cmcpk_v1').set('Authorization', group.token);
+      assert.strictEqual(byId.status, 404, JSON.stringify(byId.body));
+      const write = await coreRequest.post(group.eventsPath).set('Authorization', group.token)
+        .send({ id: 'cmcpk_v1', streamIds: [':_cmc:_internal:members'], type: 'cmc-internal/pseudonym-key-cmc', content: { key: 'x' } });
+      assert.ok([400, 409].includes(write.status), JSON.stringify(write.body));
+      const again2 = await memberReply('Third pseudonymous reply.');
+      assert.strictEqual(again2.content.sentBy.pseudonym, sentBy.pseudonym, 'the key is unchanged');
+    });
+
+    it('[MSBA4] none end to end: the patient\'s event has no sentBy; the group\'s copy records the member and the mode', async function () {
+      await chatSetup();
+      assert.strictEqual((await setSettings(group, { memberAttribution: 'none' })).status, 200);
+      const reply = await memberReply('Unattributed reply.');
+      assert.deepStrictEqual(reply.content.sentBy, { username: member.username, host: TEST_HOST, disclosure: 'none' });
+      const arrived = await arrivedOnPatient('Unattributed reply.');
+      assert.strictEqual('sentBy' in arrived.content, false, JSON.stringify(arrived.content));
+      assert.strictEqual(JSON.stringify(arrived).includes(member.username), false);
+      // Back to member: a new reply names the member again.
+      assert.strictEqual((await setSettings(group, { memberAttribution: 'member' })).status, 200);
+      await memberReply('Named reply.');
+      assert.deepStrictEqual((await arrivedOnPatient('Named reply.')).content.sentBy, { username: member.username, host: TEST_HOST });
+    });
+
+    it('[MSBA5] every change is a version of the account field, never account data; both methods are audited', async function () {
+      const { pollUntil: pollFor } = require('test-helpers');
+      const fresh = await makeActor('grp-' + cuid().slice(-8));
+      for (const value of ['pseudonym', 'none']) assert.strictEqual((await setSettings(fresh, { memberAttribution: value })).status, 200);
+      assert.strictEqual((await getSettings(fresh)).status, 200);
+      const storage = require('storages').userAccountStorage;
+      const history = await storage.getAccountFieldHistory(fresh.fixture.attrs.id, 'cmcGroup');
+      assert.deepStrictEqual(history.map((h) => h.value?.memberAttribution), ['none', 'pseudonym']);
+      assert.ok(history.every((h) => typeof h.createdBy === 'string' && h.createdBy.length > 0));
+      const account = await coreRequest.get('/' + fresh.username + '/account').set('Authorization', fresh.token);
+      assert.strictEqual(account.status, 200, JSON.stringify(account.body));
+      assert.strictEqual(JSON.stringify(account.body).includes('memberAttribution'), false, 'not account data');
+      for (const methodId of ['account.setGroupSettings', 'account.getGroupSettings']) {
+        const trail = async () => (await coreRequest.get(fresh.eventsPath).set('Authorization', fresh.token)
+          .query({ streams: JSON.stringify([':_audit:action-' + methodId]), limit: 20 })).body.events ?? [];
+        const events = await pollFor(trail, (list) => list.length >= 1, { timeoutMs: 5000 });
+        assert.ok(events.length >= 1, methodId + ' ' + JSON.stringify(events));
+      }
+    });
+
+    it('[MSBA6] the bundled catalogue accepts the three sentBy shapes and still refuses an empty or malformed one', async function () {
+      const { TypeRepository } = require('business').types;
+      const repo = new TypeRepository();
+      const ok = async (sentBy) => { await repo.validate({ type: 'message/chat-cmc', content: { content: 'x', ...(sentBy !== undefined ? { sentBy } : {}) } }); };
+      await ok(undefined);
+      await ok({ username: 'dr-amy', host: TEST_HOST });
+      await ok({ pseudonym: 'mp_abc-DEF_ghi01234567890' });
+      await ok({ username: 'dr-amy', host: TEST_HOST, disclosure: 'pseudonym', pseudonym: 'mp_abc-DEF_ghi01234567890' });
+      await ok({ username: 'dr-amy', host: TEST_HOST, disclosure: 'none' });
+      for (const bad of [{}, { username: 'dr-amy' }, { pseudonym: 'dr-amy' }, { disclosure: 'none' }, { username: 'a', host: 'h', disclosure: 'member' }]) {
+        await assert.rejects(ok(bad), JSON.stringify(bad));
+      }
     });
   });
 

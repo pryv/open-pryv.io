@@ -1,6 +1,38 @@
 {
-  "comment": "Account transfer: the vendored catalogue carries the transfer fields that master ships, the published catalogue does not until the transfer is released. The drift guard applies these exact replacements to the vendored copies before comparing. Remove this file when the full catalogue is published (the guard then reports the drift, which is the signal).",
+  "comment": "Account transfer, and the member pseudonym of message/chat-cmc sentBy (catalogue 1.6.0): the vendored catalogue carries the fields that master ships, the published catalogue does not until they are released. The drift guard applies these exact replacements to the vendored copies before comparing. Remove the entries of a feature when the catalogue is published with it, and this file when it is empty (the guard then reports the drift, which is the signal).",
   "entries": [
+    {
+      "type": "message/chat-cmc",
+      "path": [
+        "description"
+      ],
+      "value": "Chat message exchanged on a CMC consent's per-counterparty chat stream (`cmc/chat-v1` lineage). Plain string up to 10 KB; the plugin handles delivery to the peer's matching chat stream. `from` and `sentBy` are set by the platform: on a group account, a member's reply is sent as the group (`from`) and names the member who wrote it (`sentBy`)."
+    },
+    {
+      "type": "message/chat-cmc",
+      "path": [
+        "properties",
+        "sentBy"
+      ],
+      "value": {
+        "type": "object",
+        "description": "Set by the platform: the group member who wrote the message, when a member replied on a group account's chat stream. On the group account it is taken from the member's membership access; on the receiving account it is the value the group's core forwarded, kept only when well formed. A client-supplied value is discarded on create, and the stored value is kept on update. Absent on any other message.",
+        "properties": {
+          "username": {
+            "type": "string",
+            "minLength": 1
+          },
+          "host": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "username",
+          "host"
+        ]
+      }
+    },
     {
       "type": "audit-log/account",
       "path": [

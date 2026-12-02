@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Group accounts: what a member's chat reply discloses to the patient (`memberAttribution`)
+
+- New methods `account.getGroupSettings` and `account.setGroupSettings` (`GET` / `PUT /<username>/account/group-settings`,
+  body `{ memberAttribution }`, answer `{ groupSettings: { memberAttribution } }`). Personal token only: the account
+  owner's, or a delegate administrator's; a membership, an app or a shared access is refused `403 forbidden`. Another
+  value: `400 invalid-parameters-format`. Both methods are audited, and every change is kept as a version of the
+  setting.
+- `memberAttribution` decides the `sentBy` a member's reply carries to the patient: `member` (default, unchanged
+  behaviour, also for every group that never set it): `{ username, host }`; `pseudonym`: `{ pseudonym }` only, a
+  stable id of the member within the group (`mp_` and 22 base64url characters, the same across the group's patients,
+  unrelated between groups, never an account); `none`: no `sentBy`. The group's own copy always keeps the member's
+  account, with `sentBy.disclosure` (`pseudonym` or `none`) and `sentBy.pseudonym` in the two new modes, so the group
+  maps a pseudonym back with a query on its chat streams. The mode is applied when the member writes; delivery and
+  its retries follow what the message recorded, so a change of setting applies to new messages only. A setting or
+  key that cannot be read refuses the member's write (`500 unexpected-error`) rather than disclosing more.
+- Receiving core: a delivered `sentBy: { pseudonym }` is kept when well formed, and dropped (never refused) when it
+  has another key, when the receiving account holds a `member` access, or when the event-type catalogue in force
+  does not accept it. Readers must not assume `sentBy.username`. A patient core of rc.97 or rc.98 drops a
+  `{ pseudonym }` (the message arrives without `sentBy`); an older core validates it against the published
+  catalogue, which accepts it from catalogue 1.6.0.
+- The setting covers chat only: a member who opens a patient's data still gets a `member-child` access that names
+  the member on the patient's core.
+- Event types: `message/chat-cmc` `sentBy` gains `pseudonym` and `disclosure`, and requires either `username` and
+  `host` or `pseudonym` (catalogue 1.6.0, additive: every content valid before stays valid). The bundled copies carry
+  it; until the catalogue is published, a core that downloads the published 1.5.0 drops a delivered pseudonym.
+
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
 - **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's
