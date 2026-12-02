@@ -374,6 +374,42 @@ describe('[CMCBC] cmc/handleIncomingBackChannel', () => {
     assert.equal(r.dataGrantAccessId, 'a-grant');
   });
 
+  // A grant minted while the accepter took the app-code from the requester's
+  // self-declared app id is realigned on the requester's value, only when the
+  // grant's own stamped scope names that same app.
+  it('[BCAC1] a writer-bound delivery realigns a grant whose app-code disagrees with its own scope', async () => {
+    const capture = {};
+    const stale = grantFor('a-grant', { appCode: 'example-app', scopeStreamId: ':_cmc:apps:my-app:study-a' });
+    const r = await handleIncomingBackChannel({
+      userId: 'u1',
+      event: { ...deliveryWith('my-app'), streamIds: [':_cmc:inbox'], createdBy: 'a-grant' },
+      deps: { mall: fakeMall([stale], capture) },
+    });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(capture.updates[0].update.clientData.cmc.appCode, 'my-app');
+  });
+
+  it('[BCAC2] no realignment when the delivered app-code is not the one the grant\'s scope names, or the delivery is not writer-bound', async () => {
+    const cases = [
+      // The peer's value does not match the grant's own scope.
+      { grant: { appCode: 'example-app', scopeStreamId: ':_cmc:apps:my-app:study-a' }, appCode: 'other-app', createdBy: 'a-grant' },
+      // No stamped scope to confirm the value against.
+      { grant: { appCode: 'example-app' }, appCode: 'my-app', createdBy: 'a-grant' },
+      // Selector fallback (no resolvable writer): a guess changes nothing.
+      { grant: { appCode: 'example-app', scopeStreamId: ':_cmc:apps:my-app:study-a' }, appCode: 'my-app', createdBy: undefined },
+    ];
+    for (const c of cases) {
+      const capture = {};
+      const r = await handleIncomingBackChannel({
+        userId: 'u1',
+        event: { ...deliveryWith(c.appCode), streamIds: [':_cmc:inbox'], ...(c.createdBy != null ? { createdBy: c.createdBy } : {}) },
+        deps: { mall: fakeMall([grantFor('a-grant', c.grant)], capture) },
+      });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(capture.updates[0].update.clientData.cmc.appCode, 'example-app', JSON.stringify(c));
+    }
+  });
+
   describe('[CMCBC-REPLACE] the back-channel of a newer grant ends the older grants of the same relationship', () => {
     const { stampWithdrawalOnAccept } = require('../src/acceptWithdrawal.ts');
     const { setOlderPeerForTests } = require('../src/replacedGrants.ts');

@@ -1846,13 +1846,14 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
       const grantsOf = async () => ((await coreRequest.get('/' + username + '/accesses').set('Authorization', personalToken)).body.accesses ?? [])
         .filter((a) => a.clientData?.cmc?.role === 'counterparty');
       const before = await grantsOf();
-      assert.ok(before.some((a) => a.clientData.cmc.appCode === 'oauth-e2e-purge'), 'its data-grant: ' + JSON.stringify(before.map((a) => a.clientData.cmc)));
+      // The grant's app-code is the app segment of the offer's stream, not its requesterMeta.appId.
+      assert.ok(before.some((a) => a.clientData.cmc.appCode === 'e2e-purge'), 'its data-grant: ' + JSON.stringify(before.map((a) => a.clientData.cmc)));
 
       const counts = await purgeClientGrants(purgedId);
       assert.deepEqual({ grants: counts.grants, sessions: counts.sessions, accounts: counts.accounts }, { grants: 1, sessions: 2, accounts: 2 });
       const left = await grantsOf();
-      assert.equal(left.some((a) => a.clientData.cmc.appCode === 'oauth-e2e-purge'), false, 'data-grant deleted');
-      assert.ok(left.some((a) => a.clientData.cmc.appCode === 'oauth-e2e'), 'the other client\'s data-grant kept');
+      assert.equal(left.some((a) => a.clientData.cmc.appCode === 'e2e-purge'), false, 'data-grant deleted');
+      assert.ok(left.some((a) => a.clientData.cmc.appCode === 'e2e-oauth'), 'the other client\'s data-grant kept');
       const read = await coreRequest.get('/' + username + '/events').set('Authorization', flow.tokenRes.body.access_token);
       assert.equal(read.status, 403);
       const refreshed = await coreRequest.post('/oauth2/token').type('form')

@@ -2335,42 +2335,93 @@ assigned to its region (for another account it gets 404).
 
 **Separation of duties.** An administrator does not decide about its own
 account's applications. An administrator session whose account owns the
-client (a developer's client) or is the publisher, or is an **active
+client (a developer's client) or is the publisher, is an **active
 delegate** of that account (a delegate's token is a personal token of the
-account), is refused `approve`, `unvalidate`, `resume`, `submission/approve`,
-`submission/reject` and every publisher decision: `403
-review-conflict-of-interest`, `data: { clientId | publisherUserId, reason }`
-with `reason` `own-account`, `delegate-of-owner` or `delegation-unverified`
-(below); nothing is written and the refusal is recorded in the platform trail
-like other refused acts (who tried, the error id, and the target with
-`conflict`: the reason, `elsewhere` for a 421 or `unavailable` for a 503). `suspend` stays open to it: it only stops a client
-(for instance on a leaked key), and lifting the suspension (`resume`) is left
-to another reviewer. The admin key holds no account and is not concerned; a
-client without owner (an operator's or a metadata-document client) is never
-concerned, while a developer's client naming no owner is refused to every
-session (`delegation-unverified`). The check comes after the region rule (out
-of reach: 404). A relationship that is invited, stale or detached does not
-count (an invitation becomes active only by the delegate's own accept).
+account), holds an **active membership** of that account (a team member
+of a group account), or is an **active delegate of such a member** (member on
+the owner's core: a delegate token of the member's account reads the
+membership's endpoint there and may draft as that member), is refused
+`approve`, `unvalidate`, `resume`, `submission/approve`, `submission/reject`
+and every publisher decision: `403 review-conflict-of-interest`, `data: {
+clientId | publisherUserId, reason }` with `reason` `own-account`,
+`delegate-of-owner`, `delegation-unverified`, `member-of-owner`,
+`membership-unverified`, `delegate-of-member` or
+`member-delegation-unverified` (below); nothing is written and
+the refusal is recorded in the platform trail like other refused acts (who
+tried, the error id, and the target with `conflict`: the reason, `elsewhere`
+for a 421 or `unavailable` for a 503). `suspend` stays open to it: it only
+stops a client (for instance on a leaked key), and lifting the suspension
+(`resume`) is left to another reviewer. The admin key holds no account and is
+not concerned; a client without owner (an operator's or a metadata-document
+client) is never concerned, while a developer's client naming no owner is
+refused to every session (`delegation-unverified`). The check comes after the
+region rule (out of reach: 404). A relationship that is invited, stale or
+detached does not count (an invitation becomes active only by the delegate's
+own accept), nor a membership request not yet accepted, nor a membership
+ended or expired; any membership of the account counts, whatever its team and
+level.
 
-The delegation records live in the owner's account, so **for an
-administrator session these acts are served by the owner's home core only**
-(its list of delegates, the record a delegate's token is issued from), as
-`submission` is. Any other core, the administrator's own included, answers
-`421 not-home-core` with `data.check: 'review-conflict'`: send the request to
-the owner's home core. A client built on Node's `fetch` (undici) sends a
-request that got a 421 once more on its own, so one refused call can leave
-two refusal records in the platform trail; the core still answers 421, not a
-redirect. What the administrator's own account records about its
-relationships is not read: the delegate's side grants nothing. A record without
-the delegate's account id (written when the delegate's core did not report it,
-for instance an older core), when neither that username nor the
-administrator's account is on the owner's core, cannot be told apart from the
-administrator: refused as `delegation-unverified` (this tells such an
-administrator that the owner has an active delegate recorded that way). An
-owner with more delegation records than one read returns (1000) is refused the
-same way. A lookup that fails answers `503 review-conflict-unavailable`
-(`data.check: 'review-conflict'`, nothing done, retry): it is never read as "no
-relationship".
+The delegation records and the memberships live in the owner's account, so
+**for an administrator session these acts are served by the owner's home core
+only** (its list of delegates, the record a delegate's token is issued from,
+and its membership accesses, and, for each member whose account is on that
+core, that member's list of delegates), as `submission` is. Any other core, the
+administrator's own included, answers `421 not-home-core` with `data.check:
+'review-conflict'`: send the request to the owner's home core. A client built
+on Node's `fetch` (undici) sends a request that got a 421 once more on its
+own, so one refused call can leave two refusal records in the platform trail;
+the core still answers 421, not a redirect. What the administrator's own
+account records about its relationships is not read: the delegate's or
+member's side grants nothing. A record without the delegate's account id
+(written when the delegate's core did not report it, for instance an older
+core), when neither that username nor the administrator's account is on the
+owner's core, cannot be told apart from the administrator: refused as
+`delegation-unverified` (this tells such an administrator that the owner has
+an active delegate recorded that way). An owner with 1000 active delegation
+records or more (one read returns at most 1000; invited and stale records are
+not read) is refused the same way. A record naming the administrator decides
+first: the answer is then `delegate-of-owner`. A membership records its
+member's account id (`clientData.cmc.membership.memberUserId`, stamped by the
+member's core on the membership request); one made before that (an earlier
+release, or a member's core of an earlier release) names its member by
+username only, and when neither that username nor the administrator's account
+is on the owner's core it is refused as `membership-unverified`: another
+reviewer, one whose account is on the owner's core, or the admin key decides.
+On a multi-core platform, one such membership whose member is on another core
+makes every reviewer whose account is not on the owner's core refused until
+the membership is re-issued (the member leaves and asks again, the owner
+accepts). A member's active delegate is compared the same way as the owner's,
+and a delegate of any member naming the administrator decides first
+(`delegate-of-member`). Otherwise a member's active delegate recorded without
+its account id whose username is not on the owner's core, while the
+administrator's account is not on that core either, cannot be told apart from
+the administrator: every such administrator is refused
+`member-delegation-unverified` for that owner, while a reviewer whose account
+is on the owner's core is not. A member with 1000 active delegation records or
+more (invited and stale records are not read) has every administrator session
+refused the same way. The answer names neither the member nor the delegation:
+the operator finds the members from the owner's membership accesses. It is
+lifted when the member ends that delegation and attaches the delegate again
+(the new record carries its account id when the delegate's core reports it)
+or drops delegations, or when the
+owner ends the membership; meanwhile a reviewer whose account is on the
+owner's core, or the admin key, decides. A member whose account is on
+another core is not read (its delegation records are on its own core): its
+delegates are not seen by this rule. A lookup that fails answers `503 review-conflict-unavailable`
+(`data.check: 'review-conflict'`, nothing done, retry): it is never read as
+"no relationship".
+
+A membership is the owner's record of an offer it accepted: the member's name
+and account id are what that offer said. Matching by account id is a
+guarantee only for an offer minted by a platform core (it stamps the
+requesting account's own id, never a client value). Until membership offers
+are verified as coming from a platform core, an owner (or its delegate) that
+accepts an offer served by a host it controls, or by a core of another
+platform, can record a chosen reviewer as its member: that reviewer is then
+refused for this owner (`member-of-owner`) although it never asked to join.
+`member-of-owner` is therefore a relationship recorded by the owner's side,
+not proof of an act of the reviewer. Another reviewer, `suspend` or the admin
+key stay open, and each refusal is in the platform trail.
 
 Consequences: an owner whose home core refuses replicated grants (a strict
 local policy) is reviewed only by an administrator holding a local grant there,
@@ -2378,17 +2429,30 @@ or with the admin key; a client or publisher row whose account exists on no core
 (a deleted account) answers 421 on every core to a session, and is decided with
 the admin key or the CLI.
 
-**What this does not cover.** The rule compares accounts and direct active
-delegations, nothing more. It does not see: a team member of a group
-publisher (a membership on the app's stream) who drafted what is reviewed; a
-delegate of a delegate of the owner (the owner's records name its direct
-delegates only; such a delegate cannot obtain a token of the owner through
-the intermediate account, a delegate token is refused that act with `403
-delegation-chain-not-allowed`, but one that signs in as the intermediate
-account itself can); one person holding two accounts; a relationship ended by the
-owner just before the act, or begun just after it; the admin key and shell
-access (`bin/oauth-client.js`), which are the operator's. Who receives the
-`app-reviewer` role remains an organisational decision.
+**What this does not cover.** The rule compares accounts, direct active
+delegations, active memberships and the active delegates of members of the
+owner's core, nothing more. It does not see: a former
+team member who drafted what is reviewed and left the team before the act
+(the draft's `modifiedBy` and the deleted membership keep the trace); a
+delegate of a member whose account is on another core than the owner's (the
+member's delegation records are not on the owner's core); a former delegate
+of a member that kept the membership's endpoint (a bearer credential that does
+not end with the delegation: detaching a delegate does not revoke the
+relationship credentials it already read from the account's inbox, see
+"Account delegation and relationship credentials" in
+`components/cmc/README.md`); a membership held
+under another identity (a second account, an account of another platform, a
+plain shared access the owner hands over, or a membership offer not minted by
+a platform core that names another account: see above); a delegate of a
+delegate of the owner
+(the owner's records name its direct delegates only; such a delegate cannot
+obtain a token of the owner through the intermediate account, a delegate
+token is refused that act with `403 delegation-chain-not-allowed`, but one
+that signs in as the intermediate account itself can); one person holding
+two accounts; a relationship ended by the owner just before the act, or begun
+just after it; the admin key and shell access (`bin/oauth-client.js`), which
+are the operator's. Who receives the `app-reviewer` role remains an
+organisational decision.
 
 **A client** is answered as `show` prints it: `{ client, validation, digest,
 reviewStands, inQueue }`, where `client` is the row with `"clientSecretHash":
@@ -2663,7 +2727,10 @@ and writes drafts there; the member can call none of the methods above. A
 draft changes nothing by itself: the server reads a draft only when the owner
 or a delegate submits it. These streams are not hidden: an access of the
 publisher account holding `*` (or the stream) reads drafts and threads, as it
-reads the rest of the account. Nothing secret is written there.
+reads the rest of the account. Nothing secret is written there. A team member,
+or an active delegate of a team member, who is also a platform reviewer is
+refused the review acts on the account's applications (§ 3d, separation of
+duties).
 
 **`submit { draftEventId, draftModified }`** reads that event on this core
 (it must be an `oauth-app/draft` event of the app's own stream, not trashed:

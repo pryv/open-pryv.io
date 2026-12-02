@@ -165,11 +165,17 @@ async function convertRecord (mall: MallLike, userId: string, eventId: string | 
   return written != null;
 }
 
-/** The anchor events of a user as stored (credentials not opened): the operator passes only. */
-async function listAnchorsStored (mall: MallLike, userId: string): Promise<EventLike[]> {
+/**
+ * The anchor events of a user as stored (credentials not opened): the
+ * operator passes, and with `status` the anchors in that status only (the
+ * filter is part of the query, so the read limit counts those anchors only;
+ * the result is not filtered again, a caller still checks each status).
+ */
+async function listAnchorsStored (mall: MallLike, userId: string, opts: { status?: string } = {}): Promise<EventLike[]> {
   const events = await mall.events.get(userId, {
     streams: [{ any: [C.delegatesStreamId()] }],
     types: [C.ET_ANCHOR],
+    ...(opts.status == null ? {} : { content: [{ field: 'content', path: ['status'], op: 'eq', value: opts.status }] }),
     limit: 1000,
   });
   return (events || []).filter((e) => e?.type === C.ET_ANCHOR);

@@ -51,6 +51,8 @@ type OfferShape = {
     requesterMeta?: { username?: string; from?: { username?: string; host?: string }; host?: string; [k: string]: unknown };
     requesterUsername?: string;
     requesterHost?: string;
+    // A membership offer: the member's account id, stamped by the member's core.
+    requesterUserId?: unknown;
     [k: string]: unknown;
   };
   [k: string]: unknown;
@@ -314,7 +316,7 @@ async function handleAccept (params: {
       // and its channels name one relationship consistently.
       scopeStreamId: anchorScope,
       // `approvedBy` is completed once the delegation lineage is known (3c).
-      membership: isMembership ? { approvedBy: null } : undefined,
+      membership: isMembership ? { approvedBy: null, memberUserId: memberUserIdOf(offer) } : undefined,
     });
   } catch (err: unknown) {
     const e = err as { id?: string; message?: string };
@@ -652,7 +654,9 @@ async function handleAccept (params: {
   // root). Without this, the back-channel anchors at the bare
   // :_cmc:apps:<app-code> and chat/system handlers can't match the
   // per-request scope the app uses.
-  const requesterAppCode = (offer?.content?.requesterMeta as { appId?: string } | undefined)?.appId;
+  // The same app-code the data-grant was stamped with (origin stream first,
+  // requesterMeta.appId only for offers without one).
+  const requesterAppCode = ao.requesterAppCodeFromOffer(offer) ?? undefined;
   const originStreamId = (offer?.content as { originStreamId?: string } | undefined)?.originStreamId;
   let delivery: { ok?: boolean; response?: { status?: number; reason?: string; body?: unknown }; [k: string]: unknown } | undefined;
   try {
@@ -1219,6 +1223,18 @@ function inferCounterparty (offer: OfferShape, capabilityUrl: string): { usernam
   }
   if (host == null) return null;
   return { username, host };
+}
+
+/**
+ * The member's account id a membership offer carries (`requesterUserId`,
+ * stamped by the member's core): 1 to 100 characters of the account id
+ * charset (letters, digits, `.`, `_`, `-`), else null (an offer of an
+ * earlier release, or a malformed value).
+ */
+const MEMBER_USER_ID_RE = /^[A-Za-z0-9._-]{1,100}$/;
+function memberUserIdOf (offer: OfferShape): string | null {
+  const v = offer?.content?.requesterUserId;
+  return typeof v === 'string' && MEMBER_USER_ID_RE.test(v) ? v : null;
 }
 
 /** Whether the capability URL's token is one of this account's own accesses. */

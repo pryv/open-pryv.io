@@ -50,6 +50,99 @@
   needs `pseudonym` (catalogue 1.6.0, additive: every content valid before stays valid). The bundled copies carry
   it; until the catalogue is published, a core that downloads the published 1.5.0 drops a delivered pseudonym.
 
+### Docs: a CMC scope request is checked for its shape only on the collector's core
+
+- The CMC README, implementers' guide and internals said the collector's core pre-validates a
+  `consent/scope-request-cmc` against the permission-chain rules before delivering it, failing the
+  trigger with `scope-update-offending-children`. No such check exists, nor that reason: the
+  collector's core checks the content's shape at write (`cmc-invalid-event-content`) and delivers.
+  The chain rules are enforced on the user's core when the user accepts
+  (`consent/scope-update-cmc`: `cmc-insufficient-permissions` or `cmc-offer-invalid-permissions`,
+  nothing applied, nothing delivered back). No behaviour change.
+
+### Behaviour change: a `none` permission needs no `defaultName` and never creates a stream
+
+- **`accesses.checkApp`** refused a `none` entry without `defaultName` (`invalid-parameters-format`),
+  so an auth request masking a stream (`[{ streamId: 'diary', level: 'read', defaultName: 'Diary' },
+  { streamId: 'diary-private', level: 'none' }]`) could not pass the authentication page's check.
+  A `none` entry now needs no `defaultName`: one given is dropped, the entry comes back with the
+  stream's `name` when the stream exists, and it is never given an alternative name proposal (no
+  `item-already-exists` notice) nor refused as an account field name.
+- **`accesses.create` / `accesses.update`** (personal access) no longer create nor untrash the stream a
+  `none` entry names, even with a `defaultName` (which created an empty stream, or brought a trashed
+  one back, only for the access to be denied it). Other levels, `create-only` included, are unchanged:
+  a stream entry still needs `defaultName` in `accesses.checkApp`, and still creates or untrashes its
+  stream with it.
+
+### Behaviour change (CMC): the accepter's `clientData.cmc.appCode` is the requester's app scope
+
+- The accepter's data-grant took its `clientData.cmc.appCode` (and its default access name
+  `cmc:<app>:<user>@<host>`, `cmc-member:<app>:...` for a membership) from the request's
+  self-declared `requesterMeta.appId`, while the requester's side takes it from the stream the
+  request was written on. A request published on `:_cmc:apps:my-app:study-A` with
+  `appId: 'example-app'` left the two accounts with different app-codes for one relationship. The
+  accepter now uses the app segment of the request's stream (`my-app`), stamped on the offer as
+  `originStreamId`; `requesterMeta.appId` is only used for an offer without it (older requester
+  cores). The accept delivered to the requester carries the same value (`requesterAppCode`).
+- **Clients reading `appCode`:** on the accepting account, a relationship created from now on carries
+  the scope's app segment where it used to carry `requesterMeta.appId` (the two are equal when the
+  app uses its app-code as `appId`). A grant minted before has its `appCode` realigned when the
+  requester's back-channel arrives through it, only when the delivered value is the app named by
+  the grant's own `scopeStreamId`. `requesterMeta.appId` stays display metadata.
+
+### OAuth review: a team member no longer reviews its group's applications
+
+- The separation of duties of `/system/admin/oauth` now also covers **members of the owner's account**
+  (a group account's team): an administrator session whose account holds an active membership of the
+  account that owns the client, or of the publisher, is refused `approve`, `unvalidate`, `resume`,
+  `submission/approve`, `submission/reject` and every publisher decision with `403
+  review-conflict-of-interest`, `data.reason` `member-of-owner`. Any membership of that account counts,
+  whatever its team and level; a request not yet accepted, and a membership ended or expired, do not.
+  `suspend` stays open. As before the owner's home core decides, a failed lookup answers `503
+  review-conflict-unavailable`, and the admin key is not concerned.
+- New `data.reason` `membership-unverified`: a membership recorded without its member's account id (made
+  before this release, or by a member's core of an earlier release) whose member the owner's core cannot
+  tell apart from the administrator (neither account is on that core). Another reviewer, one of the
+  owner's core, or the admin key decides. **Multi-core operators:** an owner holding one membership made
+  before this release whose member is on another core has every reviewer not on the owner's core refused
+  (`membership-unverified`) until that membership is re-issued (the member leaves and asks again, the owner
+  accepts, once every core runs this release); meanwhile review from the owner's core or with the admin key.
+- A membership now records its member's account id (`clientData.cmc.membership.memberUserId`), stamped by
+  the member's core on the membership request (`requesterUserId`, membership offers only); a
+  `requesterUserId` written by the client is removed from every offer.
+- A membership is what the owner's side recorded of the offer it accepted: the account-id match is a
+  guarantee only for offers minted by a platform core, and an owner accepting an offer served by a host it
+  controls can record a chosen reviewer as its member (refused for that owner) until membership offers are
+  verified as coming from a platform core. `suspend`, another reviewer and the admin key stay open; every
+  refusal is in the platform trail.
+
+### OAuth review: a delegate of a team member no longer reviews the group's applications
+
+- The separation of duties of `/system/admin/oauth` now also covers the **active delegates of the
+  members of the owner's account**: an administrator session whose account is an active delegate of an
+  account holding an active membership of the owner (or of the publisher) is refused `approve`,
+  `unvalidate`, `resume`, `submission/approve`, `submission/reject` and every publisher decision with
+  `403 review-conflict-of-interest`, `data.reason` `delegate-of-member`. `suspend` stays open; the admin
+  key is not concerned; a failed lookup answers `503 review-conflict-unavailable`.
+- New `data.reason` `member-delegation-unverified`: a member's active delegate recorded without its
+  account id that the owner's core cannot tell apart from the administrator (a reviewer whose account is
+  on the owner's core is not concerned), or a member with 1000 active delegation records or more (every
+  session refused). The answer names no member; it is lifted when the member re-attaches or drops that
+  delegation, or the owner ends the membership; meanwhile a reviewer of the owner's core or the admin
+  key decides (`docs/oauth2.md` § 3d).
+- Only **active** delegation records are read, for the owner and for its members: invited and stale
+  records no longer count toward the read limit of 1000, which before made `delegation-unverified` reachable
+  with records in any status.
+- The owner's reason precedence: a delegation record naming the administrator now answers
+  `delegate-of-owner` also when it comes after a record that cannot be told apart, or in a list at the
+  read limit (before: `delegation-unverified`). Both are refused as before.
+- Limit: the delegates of a member are read on the owner's home core, so only for members whose account
+  is on that core. A member on another core is not read: its delegates are not seen by this rule.
+- Nothing changes for delegate tokens: what a delegated session may read or do is as before.
+- Docs: detaching a delegate does not revoke the relationship credentials (CMC endpoints, a membership's
+  endpoint included) it already read from the account's `:_cmc:inbox`; the account rotates them by ending
+  the relationship and creating it again (CMC README, `docs/oauth2.md`).
+
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
 - **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's
@@ -157,6 +250,40 @@ carrying an OPT record was answered without one, which strict resolvers reject (
 `username`, `id`, `email`, `language` and `core`. Hidden fields (`appId`, `invitationToken`,
 `referer`) and the password are never listed. Nothing else changed: same paging, same audit record.
 The platform portal offers them as columns of its account list.
+
+### Operator tool: rebuild the account rows of a platform store lost or partly restored (`reconcile-user-cores --fields`)
+
+- **New pass `node bin/reconcile-user-cores.js --fields`.** It checks the unique and indexed platform rows of
+  this core's accounts (`user-unique/`, `user-indexed/`) against their account stores, the source of truth:
+  account unique fields, the primary email and every extra email that is not pending, the aliases, and the
+  indexed fields (language, appId, custom indexed fields). Until now only the primary email row had a repair
+  (`--emails`). It REPORTS by default (`--dry-run` accepted, changes nothing); `--apply` claims each missing
+  unique row, never over another holder (a value another account holds is a conflict, listed with its holder:
+  a username in cleartext mode, a token in hashed mode, resolve it by hand), and writes each missing indexed row
+  or one holding another value. A row is written only when a second read after the settle delay (`--settle`,
+  default 10 s) still finds it so, and only while the account is still indexed under the same name, has no
+  unfinished erasure and is not routed to another core; an account deleted or renamed during the writes has them
+  taken back. `--user-id <id>` (repeatable) limits the pass, report included.
+- **Nothing is deleted.** Rows an account owns but no longer holds are listed only. Third-party sign-in bindings
+  (`sso-*`) are platform-only and never written: a copy of the platform store is their only source.
+- **Storage guard.** An account whose store cannot be read, or reads empty, is listed and never healed from;
+  when most accounts are, nothing is written (a wrong storage path or `--config` is more likely). An empty users
+  index facing routing rows of this core is refused (exit 3) unless `--force-empty-local`.
+- **Exit codes:** 0 clean or applied, 2 conflicts remain, 3 empty-index refusal, 1 failure (an account that could
+  not be read or reconciled).
+- Run it once per core, best with the core's API stopped: with it running, an update in flight can leave a row
+  for the next run, and an account deleted while its name is registered again by a new account during the
+  writes can leave its former indexed values (its language, for instance) on the new account's rows until the
+  next run reports them as holding another value and writes them over. `--emails` is unchanged (it still
+  writes by default). INSTALL.md gains a recovery runbook for a single core whose platform store was lost: the
+  order of the repair passes, and what only a backup restores.
+
+### Platform integrity check: the username reservation of a pre-registered account
+
+The platform integrity check (`GET /system/check-platform-integrity`, the last step of the runbook above) no longer
+reports, as data of an unknown account, the username reservation that an admin pre-registration
+(`POST /system/users/validate`) writes and keeps once the account is registered. A reservation of a name no
+account holds is still reported.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

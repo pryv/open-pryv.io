@@ -89,6 +89,23 @@
 // deletes the rows of an id that holds nothing else and has no erasure record,
 // re-checking both in the delete itself. Never part of an upgrade: an empty
 // users index facing such rows is refused (exit 3) unless --force-empty-local.
+//
+// With --fields it checks the unique and indexed platform rows of this core's
+// accounts (`user-unique/`, `user-indexed/`) against their account stores:
+// after a platform store lost or partly restored, the rows nothing else
+// rebuilds. It REPORTS by default (--dry-run is accepted and changes nothing);
+// --apply claims each missing unique row (account unique fields, the primary
+// email and every extra email that is not pending, the aliases), never over
+// another holder (a conflict, listed with its holders), and writes each
+// missing or different indexed row, once a second read after the settle
+// delay (--settle, default 10 s) still finds it so. --user-id <id>
+// (repeatable) limits the pass to those accounts, report included. Nothing is
+// deleted: rows an account owns but does not hold are listed only.
+// Third-party sign-in bindings (`sso-*`) are platform-only and never written.
+// An account whose store cannot be read is listed and never healed from; when
+// most are, nothing is written. Exit 0 when clean or applied, 2 when
+// conflicts remain, 3 on the empty-index refusal, 1 on a failure (an account
+// that could not be read or reconciled).
 
 const path = require('path');
 
@@ -165,6 +182,17 @@ require('@pryv/boiler').init({
       printRegistrationsSummary(s, platform.coreId);
       if (s.refusedEmptyLocal === true) process.exit(3);
       process.exit(s.noPassword.some((c) => c.status === 'failed') ? 1 : 0);
+    }
+
+    if (args.fields) {
+      const s = await usersRepository.reconcileFieldRows({
+        apply: args.apply,
+        userIds: args.userIds,
+        settleMs: args.settleSeconds == null ? undefined : args.settleSeconds * 1000,
+        forceEmptyLocal: args.forceEmptyLocal
+      });
+      printFieldsSummary(s, platform.coreId);
+      process.exit(fieldsExitCode(s));
     }
 
     if (args.cmcRetries) {
@@ -387,12 +415,82 @@ function printCmcRetriesSummary (s, coreId) {
   }
 }
 
+const FIELD_ROW_STATUS = {
+  'to-heal': 'to heal with --apply',
+  healed: 'healed',
+  changed: 'changed meanwhile (no longer missing or different, or the account changed): not written',
+  conflict: 'claimed by another account meanwhile: not written',
+  released: 'written, then taken back: the account was deleted or renamed meanwhile'
+};
+const FIELD_SKIP_REASONS = {
+  gone: 'no longer indexed under this name (deleted or renamed meanwhile)',
+  'erasure-record': 'an erasure of this account is unfinished: its rows belong to the erasure',
+  'other-core': 'its name is routed to another core: that core\'s account'
+};
+
+function printFieldsSummary (s, coreId) {
+  console.log('reconcile-user-cores --fields: ' + (s.applied ? 'applied' : 'DRY-RUN (no writes)') + ' on core "' + coreId + '"');
+  if (s.refusedEmptyLocal === true) {
+    console.log('    ! REFUSED: this core\'s users index is empty while the platform routes names to this core. That is ' +
+      'more likely a lost index (a partial restore, a wrong --config) than a core with no account left. Nothing was ' +
+      'written. Check the core\'s storage; if the index is really meant to be empty, run again with --force-empty-local.');
+    return;
+  }
+  if (s.applied) console.log('  settle                  ' + (s.settleMs / 1000) + ' s');
+  console.log('  accounts read           ' + s.accounts);
+  console.log('  rows to heal            ' + s.rows.length +
+    ' (' + s.rows.filter((r) => r.issue === 'missing').length + ' missing, ' +
+    s.rows.filter((r) => r.issue === 'different').length + ' indexed rows holding another value)');
+  if (s.applied) {
+    const count = (status) => s.rows.filter((r) => r.status === status).length;
+    console.log('  rows healed             ' + count('healed') + ' (changed meanwhile ' + count('changed') +
+      ', claimed by another account meanwhile ' + count('conflict') + ', taken back ' + count('released') +
+      ', not written ' + count('to-heal') + ')');
+  }
+  for (const r of s.rows) {
+    console.log('    - ' + r.username + ' (' + r.userId + '): ' + r.field + ' (' + r.kind + ', ' + r.issue + '): ' +
+      (FIELD_ROW_STATUS[r.status] ?? r.status));
+  }
+  console.log('  conflicts               ' + s.conflicts.length);
+  for (const c of s.conflicts) {
+    console.log('    ! ' + c.username + ' (' + c.userId + '): its ' + c.field + ' (' + c.kind + ') is held by ' + c.heldBy.join(', ') +
+      ': resolve by hand (this tool never writes over another holder)');
+  }
+  console.log('  rows owned, not held    ' + s.stale.length + ' (listed only, never deleted)');
+  for (const st of s.stale) console.log('    - ' + st.username + ' (' + st.userId + '): ' + st.field + ' (' + st.kind + ')');
+  if (s.skipped.length > 0) {
+    console.log('  accounts left alone     ' + s.skipped.length);
+    for (const k of s.skipped) console.log('    - ' + k.username + ' (' + k.userId + '): ' + (FIELD_SKIP_REASONS[k.reason] ?? k.reason));
+  }
+  if (s.unknownUserIds.length > 0) console.log('  named, not indexed      ' + s.unknownUserIds.join(', '));
+  if (s.unreadable.length > 0) {
+    console.log('  unreadable accounts     ' + s.unreadable.length + ' (never healed from)');
+    for (const u of s.unreadable) console.log('    - ' + u.username + ' (' + u.userId + '): ' + u.reason);
+  }
+  if (s.mostUnreadable) {
+    console.log('    ! MOST ACCOUNTS CANNOT BE READ: that is more likely account storage this run cannot reach (a wrong ' +
+      'storage path, an unmounted user directory, a wrong --config) than damaged accounts. Nothing was written. Check ' +
+      'the core\'s storage first.');
+  }
+  if (s.failed.length > 0) {
+    console.log('  could not be reconciled ' + s.failed.length + ': ' + s.failed.map((f) => f.username).join(', ') + ' (see the log; run again)');
+  }
+}
+
+function fieldsExitCode (s) {
+  if (s.refusedEmptyLocal === true) return 3;
+  if (s.failed.length > 0 || s.unreadable.length > 0 || s.mostUnreadable) return 1;
+  if (s.conflicts.length > 0) return 2;
+  return 0;
+}
+
 function parseArgs (argv) {
-  const args = { dryRun: false, extIds: false, emails: false, addressAliasShape: false, oldPepper: null, forceEmptyLocal: false, settleSeconds: null, registrations: false, cmcRetries: false, apply: false, userIds: [], graceHours: null };
+  const args = { dryRun: false, extIds: false, emails: false, addressAliasShape: false, oldPepper: null, forceEmptyLocal: false, settleSeconds: null, registrations: false, cmcRetries: false, fields: false, apply: false, userIds: [], graceHours: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
     else if (a === '--registrations') args.registrations = true;
+    else if (a === '--fields') args.fields = true;
     else if (a === '--cmc-retries') args.cmcRetries = true;
     else if (a === '--apply') args.apply = true;
     else if (a === '--user-id') {
@@ -451,23 +549,32 @@ function parseArgs (argv) {
     console.error('--user-id, --grace, --settle and --old-pepper belong to other passes, not to --cmc-retries');
     process.exit(1);
   }
-  if (!args.registrations && !args.cmcRetries && args.apply) {
-    console.error('--apply belongs to the --registrations and --cmc-retries passes');
+  if (args.fields && (args.registrations || args.cmcRetries || args.emails || args.extIds || args.addressAliasShape)) {
+    console.error('--fields is a separate pass: run it alone');
     process.exit(1);
   }
-  if (!args.registrations && (args.userIds.length > 0 || args.graceHours != null)) {
-    console.error('--user-id and --grace belong to the --registrations pass');
+  if (args.fields && (args.graceHours != null || args.oldPepper != null)) {
+    console.error('--grace and --old-pepper belong to other passes, not to --fields');
+    process.exit(1);
+  }
+  if (!args.registrations && !args.cmcRetries && !args.fields && args.apply) {
+    console.error('--apply belongs to the --registrations and --cmc-retries passes (and to --fields)');
+    process.exit(1);
+  }
+  if (!args.registrations && ((args.userIds.length > 0 && !args.fields) || args.graceHours != null)) {
+    console.error('--user-id and --grace belong to the --registrations pass (--user-id also to --fields)');
     process.exit(1);
   }
   if (args.apply && args.dryRun) {
     console.error('--apply and --dry-run contradict each other');
     process.exit(1);
   }
-  if (args.userIds.length > 0 && !args.apply) {
+  // --fields: --user-id alone limits the report to those accounts.
+  if (args.userIds.length > 0 && !args.apply && !args.fields) {
     console.error('--user-id names the accounts --apply may erase: without --apply nothing is erased, the report lists every account');
     process.exit(1);
   }
-  if (args.userIds.length > 0 && args.settleSeconds != null && args.settleSeconds < MIN_ERASE_SETTLE_SECONDS) {
+  if (args.registrations && args.userIds.length > 0 && args.settleSeconds != null && args.settleSeconds < MIN_ERASE_SETTLE_SECONDS) {
     console.error('--settle: erasing a named account (--apply --user-id) needs ' + MIN_ERASE_SETTLE_SECONDS +
       ' s or more, so that a registration or restore in flight is seen before the erasure');
     process.exit(1);
@@ -525,6 +632,19 @@ function printUsage (stream) {
     '                                              # holds a counterparty\'s invite URL); --apply',
     '                                              # deletes those of ids holding nothing else and',
     '                                              # with no erasure record (PostgreSQL only)',
+    '  node bin/reconcile-user-cores.js --fields [--apply] [--user-id <id>]... [--settle <seconds>]',
+    '                                              # check the unique and indexed platform rows',
+    '                                              # of this core\'s accounts against their',
+    '                                              # account stores (after a platform store lost',
+    '                                              # or partly restored); reports by default',
+    '                                              # (--dry-run is a no-op here); --apply claims',
+    '                                              # the missing unique rows (never over another',
+    '                                              # holder: conflicts listed) and writes the',
+    '                                              # missing or different indexed rows still so',
+    '                                              # after the settle (default 10); deletes',
+    '                                              # nothing (rows not held are listed); exit 2',
+    '                                              # when conflicts remain; best run with this',
+    '                                              # core\'s API stopped',
     '',
     'On a multi-core joiner that layers a host-config file (PG host, storage',
     'paths) on top, pass it through so the tool reads the same storage:',

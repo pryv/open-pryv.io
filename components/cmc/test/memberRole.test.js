@@ -941,6 +941,29 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.deepEqual(r.features, { chat: false, systemMessaging: true });
     });
 
+    it('[MB36] the member\'s account id stamped on the offer reaches the membership record; a malformed or absent one gives none', async () => {
+      const recorded = async (requesterUserId) => {
+        const mall = fakeMall();
+        const content = { ...MEMBERSHIP_OFFER.content, requesterUserId };
+        if (requesterUserId === undefined) delete content.requesterUserId;
+        const { fetch } = fakeFetch([{ status: 200, body: { events: [{ ...MEMBERSHIP_OFFER, content }] } }, { status: 201, body: { event: { id: 'r' } } }]);
+        const r = await handleAccept({
+          userId: 'group',
+          triggerEvent: { id: 'evt-acc-m36', type: 'consent/accept-cmc', streamIds: [':_cmc:apps:practice'], content: { capabilityUrl: 'https://Tok@member.example.com/' } },
+          selfIdentity: GROUP_ID,
+          deps: { mall, fetch },
+        });
+        assert.equal(r.ok, true, JSON.stringify(r));
+        return mall.calls.accessesCreated[0].clientData.cmc.membership;
+      };
+      assert.deepEqual(await recorded('member-account-id'), { approvedBy: null, requestedScopes: [TEAM_A, ':_cmc:apps:practice:team-b'], memberUserId: 'member-account-id' });
+      for (const bad of [undefined, null, '', 42, { id: 'x' }, 'x'.repeat(101), 'a b', 'a/b', 'id‮']) {
+        assert.equal('memberUserId' in (await recorded(bad)), false, JSON.stringify(bad));
+      }
+      assert.equal((await recorded('x'.repeat(100))).memberUserId, 'x'.repeat(100));
+      assert.equal((await recorded('c.id_-9')).memberUserId, 'c.id_-9');
+    });
+
     it('[MB35] any offer asking a stream the plugin manages on the accepter\'s account fails the accept with cmc-offer-stream-not-offerable, minting nothing', async () => {
       const mall = fakeMall();
       const offer = { ...MEMBERSHIP_OFFER, content: { ...MEMBERSHIP_OFFER.content, request: { ...MEMBERSHIP_OFFER.content.request, membership: false, permissions: [{ streamId: 'fertility', level: 'read' }, { streamId: ':_cmc:inbox', level: 'read' }] } } };
