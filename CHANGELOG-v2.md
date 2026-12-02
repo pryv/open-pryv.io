@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+### Security: a CMC counterparty is verified against the host it names
+
+- In the consent handshake a peer names itself (`user@host`): in the offer the accepter reads through
+  the invite link, and in the accept (`from`) the requester receives. That name was taken as written, so
+  any server could present itself as an account of another host, in both directions, and could then
+  receive data meant for that account or have a relationship recorded in its name.
+- The identity is now taken only when the endpoint the traffic uses (the invite link, the granted
+  `apiEndpoint`, the back-channel endpoint) is the one the named host's platform gives that user: this
+  platform's own `service.api` for its own accounts; for another host, the `api` template it publishes at
+  `https://<host>/reg/service/info` (then `https://reg.<host>/service/info`), which must sit on that host
+  (or `{username}.<host>`); or a `cmc.trustedPeers` pin. Nothing is provisioned, minted or delivered
+  before. A core is still trusted about its own users; it can no longer speak for another host's.
+- An offer is valid only in the offer stream of its own invite link (where the requester's core mints
+  it): an event of the offer's type written anywhere else and read through a shared access is refused.
+- The identity fields of an offer (`requesterUsername`, `requesterHost`, `requesterUserId`) are always
+  stamped by the requester's core; a request is refused when this core cannot read its own account's
+  identity, instead of being minted without it.
+- An app or shared access can no longer create or update an access with a permission under
+  `:_cmc:_internal` (the invite links' offer and response streams), whatever its own `*` permission.
+- New ids: `cmc-counterparty-unverified` (accept trigger, incoming accept; permanent; detail `{ claimed,
+  endpoint (no token), cause }`, cause `invalid-claim`, `service-info-invalid`, `host-not-anchored`,
+  `endpoint-mismatch`, `destination-refused` or `no-verifier`), `cmc-counterparty-verification-unavailable`
+  (the named host's service information could not be read; retried), `cmc-capability-offer-not-minted`
+  (accept trigger; permanent), `cmc-back-channel-endpoint-mismatch` (incoming back-channel; permanent),
+  `cmc-mint-identity-unavailable` (API error on `events.create` of a request with a link) and
+  `cmc-protected-stream-grant` (403 on `accesses.create` / `accesses.update`).
+
+### Behaviour change (CMC): handshakes the identity check refuses, and `cmc.trustedPeers`
+
+- **Refused now:** an accept whose offer names an account the invite link does not belong to; an
+  incoming accept whose granted endpoint is not the named account's; a back-channel on another endpoint
+  than the relationship's; a peer platform whose identity host does not carry its `api` template, or
+  whose service information is at neither well-known URL (a reverse proxy with a path prefix, an identity
+  host unrelated to the `api` host), or cannot be reached from this core. Peers of earlier releases keep
+  working when their service information answers at one of the two URLs (every stock core does).
+- **`cmc.trustedPeers`** (default `[]`, checked at boot): `[{ host, api }]`, `host` as the peer names
+  itself, `api` its URL template with `{username}` once (https, http only with
+  `cluster.allowInsecurePeerUrl`). A pin replaces the lookup for that host; the endpoint must still be the
+  pin's. It is the only way to admit a non-standard platform: there is no switch that turns the check off.
+- **Replacement:** a newer accept of the same account ends an older grant of the same relationship only
+  when both name the same endpoint; a grant recorded without any endpoint (never paired, made before this
+  release) is left in place, and lingers until revoked.
+- **Relationships recorded before this release are not re-verified.** The verified endpoint is stamped on
+  new grants and back-channels (`clientData.cmc.counterparty.verifiedEndpoint`, server-owned); an older
+  grant is verified when its back-channel arrives.
+
 ### Docs: a CMC scope request is checked for its shape only on the collector's core
 
 - The CMC README, implementers' guide and internals said the collector's core pre-validates a
@@ -61,12 +107,15 @@
   accepts, once every core runs this release); meanwhile review from the owner's core or with the admin key.
 - A membership now records its member's account id (`clientData.cmc.membership.memberUserId`), stamped by
   the member's core on the membership request (`requesterUserId`, membership offers only); a
-  `requesterUserId` written by the client is removed from every offer.
-- A membership is what the owner's side recorded of the offer it accepted: the account-id match is a
-  guarantee only for offers minted by a platform core, and an owner accepting an offer served by a host it
-  controls can record a chosen reviewer as its member (refused for that owner) until membership offers are
-  verified as coming from a platform core. `suspend`, another reviewer and the admin key stay open; every
-  refusal is in the platform trail.
+  `requesterUserId` written by the client is removed from every offer. The owner's core records it only
+  for a member of this platform verified on its own endpoint (see "a CMC counterparty is verified against
+  the host it names" below): when the account is on the owner's core with that id, or the platform places
+  it on another of its cores. A member of another platform is recorded by name only.
+- A membership is what the owner's side recorded of the offer it accepted, and that offer is now checked:
+  it must sit in the offer stream of its own invite link and be served from the named member's own
+  endpoint, so an owner can no longer record a reviewer of this platform who never asked to join.
+  Memberships recorded before this release are not re-verified. `suspend`, another reviewer and the admin
+  key stay open; every refusal is in the platform trail.
 
 ### OAuth review: a delegate of a team member no longer reviews the group's applications
 

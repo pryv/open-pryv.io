@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### CMC: counterparty identity bound to its endpoint
+
+- `business/src/outbound/peerIdentity.ts` (new): `createPeerIdentityVerifier({ fetch, settings, now })`
+  (local identity host, `cmc.trustedPeers` pin, else the claimed host's service information through
+  `peerFetch`: two fixed well-known URLs, no credentials, 64 KiB, 5 s each, 8 s in all; template
+  sanity, anchoring, endpoint equality), a per-process template cache (10 min, unreachable 60 s, 500
+  hosts, re-read once on a mismatch against a template older than 60 s,
+  `resetPeerIdentityCacheForTests`), `endpointIdentity`, `trustedPeersProblems` (boot check, called by
+  `describeCmcConfig`, which now takes `cluster.allowInsecurePeerUrl`).
+- `api-server/.../helpers/cmcCounterpartyVerifier.ts` (new): one verifier per process (local host from
+  `selfIdentityHost`, config read per call), injected as `verifyCounterparty` into the dispatch, the retry
+  loop and the member sweep, with `memberAccountOf` (`cmcMemberSweep.ts`: the account's id on this core,
+  or "on another core" from the platform store).
+- `cmc/src/counterpartyIdentity.ts` (new): runs the injected verifier (refused without one, unavailable
+  when it throws), maps a verdict to the handler failure, reads a grant's recorded endpoint identity.
+  `handleAccept` (offer provenance, claim via `counterpartyClaim`, verification before anything is made,
+  `verifiedEndpoint` on the grant, member id confirmation), `handleIncomingAccept` (verification of
+  `from`), `handleIncomingBackChannel` (endpoint check, recorded identity kept), `replacedGrants`
+  (`replacedBy` / `newerGrantOf` restricted to the same endpoint; `endReplacedGrants` takes
+  `keeperEndpoint`). `inferCounterparty` removed.
+- `capability.mintCapability` requires `requesterIdentity` and always replaces the offer's identity
+  fields; `capabilityMintHook` refuses a request when the identity lookup fails; `cmcSelfIdentityFor`
+  throws instead of answering `'unknown'`.
+- `hooks.createAccessInternalPermissionsGuardHook` on `accesses.create` / `accesses.update`.
+- Tests: `peerIdentity.test.js` (`[PIDV1-9]`, `[PIDVA-E]`); cmc unit `[CHID1-4]`, `[CIAV1-2]`, `[CBCE1-2]`,
+  `[CRGE1]`, `[CMIN1-2]`, `[CSPFA]` (the cmc suites load a stub verifier from `test/_verifier.js`;
+  `setVerifierForTests(null)` checks the fail-closed path); api-server `cmc-spoofed-peer.test.js`
+  (`[CSPF1-9]`, `[CSPFB]`, `[CSPFD]`; remote platforms answered by the peer transport seam, no socket);
+  `delegation-child.test.js` retry pass wires the verifier.
+
 ### Accesses: `none` entries in checkApp and stream provisioning
 
 - `methods/accesses.ts`: `checkPermissions` resolves a `none` entry before the `defaultName`

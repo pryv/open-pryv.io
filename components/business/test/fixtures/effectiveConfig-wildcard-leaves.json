@@ -72,6 +72,7 @@
   "cmc.retryLoop.intervalMs",
   "cmc.retryLoop.perUserLimit",
   "cmc.retryLoop.startScheduler",
+  "cmc.trustedPeers",
   "core.available",
   "core.cname",
   "core.hosting",

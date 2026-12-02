@@ -264,7 +264,7 @@ const accessInfo = await cap.accessInfo();
 // accessInfo.user.username = 'alice' on example.com
 ```
 
-The patient's app renders the consent screen.
+The patient's app renders the consent screen. Show the requester as the link's host and the offer's `requesterUsername` / `requesterHost`: the patient's core accepts only an offer whose named requester owns the link (see [Who the counterparty is](#who-the-counterparty-is-identity-bound-to-its-endpoint)); an accept of a link that names someone else fails with `cmc-counterparty-unverified`, and one whose offer is not in its own offer stream with `cmc-capability-offer-not-minted`, before anything is granted.
 
 ## Step 4: User accepts (single write on patient's own platform)
 
@@ -800,6 +800,12 @@ The walkthroughs above work **identically** whether the parties are on:
 **There is no platform-to-platform protocol.** The bidirectional access pair created at acceptance IS the federation. Every subsequent action is a single trigger on the actor's platform; the actor's plugin uses the stored counterparty apiEndpoint to deliver to the other side; the receiving plugin processes locally.
 
 **Topology variation** (`dnsLess: true` vs `false`) is invisible because all addressing is through `apiEndpoint` URLs.
+
+## Who the counterparty is: identity bound to its endpoint
+
+A party names itself (`user@host`) in the offer and in the accept's `from`. Each core takes that name only when the endpoint the traffic uses (the invite link on the accepter's side, the granted `apiEndpoint` on the requester's side, the back-channel endpoint later) is exactly the one the named host's platform gives that user: its `api` URL template with `{username}` replaced, compared on scheme, host, port and path. The template is this core's own `service.api` for its own identity host; a `cmc.trustedPeers` pin; or, for any other host, the `api` the host publishes at `https://<host>/reg/service/info`, else `https://reg.<host>/service/info`, which must sit on that host (path-style) or be `{username}.<host>`. So the `from` your app shows (on the accept trigger, on the inbox mirror) is an identity the core checked, not a value a peer wrote.
+
+**For platform operators:** a stock core answers both well-known URLs. A platform behind a reverse proxy with a path prefix, or whose identity host is not the host of its `api` template, or whose service information other cores cannot reach, is refused by verifying cores (`cmc-counterparty-unverified`, or `cmc-counterparty-verification-unavailable` while unreachable) until they pin it in `cmc.trustedPeers` (`[{ host, api }]`). There is no switch that turns the check off. Relationships recorded before a core ran this check are not re-verified.
 
 ## The one limitation: directed invites are not routed
 
@@ -1466,7 +1472,7 @@ The hand-off is the **capability URL** (QR code or link) the member shows to an 
 }
 ```
 
-`memberUserId` comes from the offer: the member's core stamps `requesterUserId` (the account the request is written in) on the offer content of a membership request, and on no other offer; a value the client wrote there is replaced or removed. The platform's review of OAuth applications tells a group's members apart by it.
+`memberUserId` comes from the offer: the member's core stamps `requesterUserId` (the account the request is written in) on the offer content of a membership request, and on no other offer; a value the client wrote there is replaced or removed. The group's core records it only for a member of its own platform, verified on the member's own endpoint, whose account is on the group's core with that id or placed by the platform on another of its cores; a member of another platform is recorded by name only. The platform's review of OAuth applications tells a group's members apart by it.
 
 The granted team streams are created on the group account if missing. On the member's account, the accept mirrored into `:_cmc:inbox` carries `membership: true` and `grantedAccess.apiEndpoint`, the membership's endpoint: the member's app opens a `pryv.Connection` on it to act in the group. Match the mirror on `from` (the group) and `requesterAppCode`, and require `membership: true` when present.
 
@@ -1713,7 +1719,13 @@ npm package.
 | `HANDLER_WRONG_TYPE` | `cmc-handler-wrong-type` | Dispatch invoked a handler with a trigger whose `.type` doesn't match (defensive, should be unreachable). |
 | `HANDLER_THREW` | `cmc-handler-threw` | The handler threw an unexpected exception not classified above. |
 | `HANDLER_OFFER_READ_FAILED` | `cmc-handler-offer-read-failed` | `readOfferViaCapability` threw without a more specific id. |
-| `HANDLER_COUNTERPARTY_UNKNOWN` | `cmc-handler-counterparty-unknown` | The offer didn't carry enough info to derive `{username, host}`. The capability-mint hook now stamps the requester identity on the offer, so this is unreachable in practice, surface for ops if it ever fires. |
+| `HANDLER_COUNTERPARTY_UNKNOWN` | `cmc-handler-counterparty-unknown` | The offer names no requester username at all (`requesterUsername`, `requesterMeta.username` or `requesterMeta.from.username`). A requester core of this release always stamps one (and refuses to mint without it), so it comes from another server. Permanent. |
+| `COUNTERPARTY_UNVERIFIED` | `cmc-counterparty-unverified` | The counterparty's claimed identity is not the one the endpoint belongs to (accept trigger: the offer's requester vs the invite link; incoming accept on the requester's side: `from` vs the granted `apiEndpoint`). `failure.detail = { claimed, endpoint (no token), cause }`, cause `invalid-claim`, `service-info-invalid`, `host-not-anchored`, `endpoint-mismatch`, `destination-refused` or `no-verifier`. Nothing is provisioned, minted or delivered; permanent. Patient-side UX: "this invite does not come from who it names." See [Who the counterparty is](#who-the-counterparty-is-identity-bound-to-its-endpoint). |
+| `COUNTERPARTY_VERIFICATION_UNAVAILABLE` | `cmc-counterparty-verification-unavailable` | The named host's service information could not be read (timeout, network, 5xx, 404 on both well-known URLs). Nothing is made; retried by the retry loop, or accept again later. |
+| `CAPABILITY_OFFER_NOT_MINTED` | `cmc-capability-offer-not-minted` | The event read through the link is not in the offer stream of its own capability (`:_cmc:_internal:offer:<capabilityId>`): not an offer the requester's core minted. Detail `{ offerEventId, streamIds }`. Permanent. |
+| `BACK_CHANNEL_ENDPOINT_MISMATCH` | `cmc-back-channel-endpoint-mismatch` | Accepter side: a `consent/back-channel-cmc` named another endpoint than the one the relationship's counterparty was verified on (or, for a grant recorded before that stamp, one its counterparty's platform does not give it). Nothing is stamped or ended. Permanent. |
+| `MINT_IDENTITY_UNAVAILABLE` | `cmc-mint-identity-unavailable` | API error on `events.create` of a `consent/request-cmc` with `capabilityRequested: true`: the core could not read the identity of its own account to stamp on the offer. Nothing is stored; write it again. |
+| `PROTECTED_STREAM_GRANT` | `cmc-protected-stream-grant` | 403 on `accesses.create` / `accesses.update` by an app or shared access naming a stream under `:_cmc:_internal` (the links' offer and response streams), whatever its own `*` permission. |
 | `HANDLER_DATA_GRANT_CREATE_FAILED` | `cmc-handler-data-grant-create-failed` | `mall.accesses.create` rejected the payload. |
 | `HANDLER_DATA_GRANT_NAME_CONFLICT` | `cmc-handler-data-grant-name-conflict` | The data-grant access name collided with an existing access AND the deterministic uniquified retry collided too. Permanent (non-retryable), accept again with a different `accessName`. |
 | `HANDLER_DATA_GRANT_NO_APIENDPOINT` | `cmc-handler-data-grant-no-apiendpoint` | The created access lacks `apiEndpoint`. Wiring bug, surface for ops. |

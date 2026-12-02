@@ -222,6 +222,8 @@ When a `consent/request-cmc` is written with `capabilityRequested: true`, the pl
 
 The access's `apiEndpoint` IS the capability URL, a standard `pryv.Connection(url)` works against it. Capability accesses are listed by `accesses.get` like any other access; select them with `clientData.cmc.kind === 'capability'`.
 
+**An offer is valid only in its own offer stream.** The accepter's core refuses (`cmc-capability-offer-not-minted`) an offer read through a link whose `streamIds` are not exactly `[':_cmc:_internal:offer:<its capabilityId>']`: an event of the offer's type written on another stream and read through a shared access is not an offer. Only the plugin writes there (an app or shared access cannot write under `:_cmc:_internal`, nor grant a permission on it: `cmc-protected-event-write`, `cmc-protected-stream-grant`), and the offer's identity fields (`requesterUsername`, `requesterHost`, `requesterUserId` for a membership) are always stamped by the requester's core, never taken from the trigger (`cmc-mint-identity-unavailable` when the core cannot read its own account).
+
 The invite's outcome is written on the `consent/request-cmc` trigger itself: `content.status` becomes `accepted` (with `acceptedBy`, `acceptedAt`, `backChannelAccessId`), `refused` (`refusedBy`, `refusedAt`, `reason`), `revoked` (`revokedAt`, the relationship withdrawn after acceptance) or `invalidated` (`invalidatedAt`, the requester withdrew the link before anyone accepted it) for a single-use invite, and `invalidated` (`invalidatedAt`) for an open-link one. An open-link invite stays `pending` / `delivered` while it accepts joiners. See the Implementer's Guide section "State as trigger-event content".
 
 ### Access-state-mutating triggers: token-class + access-permission gates
@@ -271,6 +273,16 @@ After this exchange, both plugins hold each other's apiEndpoints in their access
 | Different core, same platform | HTTPS call to the peer core's `/events` endpoint using the stored counterparty apiEndpoint (which already carries an access token). The receiving plugin processes normally. |
 | Different platform | HTTPS call to the remote platform's `/events` endpoint using the stored counterparty apiEndpoint. Identical mechanism to cross-core; the only difference is destination host. |
 
+**Who the counterparty is: bound to its endpoint.** Each side names itself (`user@host`) in content it writes: the offer the accepter reads, the accept (`from`) the requester receives. A core takes that name only when the endpoint the traffic uses (the capability URL, the granted `apiEndpoint`, later the back-channel endpoint) is the one the named host's platform gives that user, `template(username)` compared on scheme, host, port and path:
+
+| Named host | Where the `api` template comes from |
+|---|---|
+| This platform's identity host (as it stamps its own accounts) | This core's own `service.api`, no call. Covers same-core and cross-core of one platform. |
+| Pinned in `cmc.trustedPeers` (`{ host, api }`) | The pin, no call. For non-standard platforms and closed networks. |
+| Any other host | Its service information, `https://<host>/reg/service/info` then `https://reg.<host>/service/info`, read through the guarded peer fetch (no credentials). The template must sit on that host (path style) or be `{username}.<host>` (a host `x.<domain>` is accepted for `{username}.<domain>`). Cached 10 min. |
+
+Otherwise the accept (accepter side) or the incoming accept (requester side) fails with `cmc-counterparty-unverified` (`cause`: `invalid-claim`, `service-info-invalid`, `host-not-anchored`, `endpoint-mismatch`, `destination-refused`, `no-verifier`), or `cmc-counterparty-verification-unavailable` when the service information cannot be read (retried); nothing is provisioned, minted or delivered. The endpoint the identity was verified on is recorded on the relationship (`clientData.cmc.counterparty.verifiedEndpoint`, server-owned): a back-channel on another endpoint is refused (`cmc-back-channel-endpoint-mismatch`), and a newer grant replaces an older one of the same relationship only when both name that endpoint. The trust anchor is the DNS and TLS of the named host: a core is trusted about its own users, never about another host's. Relationships recorded before this check are not re-verified; an older grant is verified when its back-channel arrives.
+
 **Open invite (`to: null`):** Capability-URL-based. The request stays on the requester's platform; recipient's plugin pulls it via the capability access when the recipient's app writes `consent/accept-cmc` (or `consent/refuse-cmc`).
 
 **Directed invite (`to: <username>`):** Capability-URL-only, same platform or not. `content.to` is validated and stored for the requester's own bookkeeping; the plugin does not write into another account's `:_cmc:inbox` (it has no authenticated way to do so without an existing access pair, and an in-process shortcut for a same-platform recipient is not implemented). The requester hands the capability URL over (link, QR code, email). Auto-routing would need federation auth and is out of scope for v1.
@@ -302,7 +314,7 @@ A group account (a practice, a research team) is an ordinary Pryv account whose 
 
 **Teams** are user-creatable scope streams of the group account (`:_cmc:apps:<app>:<team>`). A membership covers its team streams and every stream under them.
 
-**The membership.** The member is the requester and the group the accepter. The member writes `consent/request-cmc` on their own account with `request.membership: true` and permissions on the group's team streams, and hands the capability URL (link or QR code) to an administrator: the group's owner, or a delegate of the group account. The administrator accepts with their personal or delegate token, choosing the teams. The access the accept mints on the group account is the membership: `type: 'shared'`, `clientData.cmc.role: 'member'`, `clientData.cmc.membership = { approvedBy, requestedScopes, memberUserId }` (`approvedBy` names the delegate, `null` for the owner; `memberUserId` is the member's account id, stamped by the member's core on the membership request as `requesterUserId`, absent on a membership requested from an earlier release). The member's app reads its endpoint from the accept that arrives in the member's `:_cmc:inbox`, marked `membership: true`.
+**The membership.** The member is the requester and the group the accepter. The member writes `consent/request-cmc` on their own account with `request.membership: true` and permissions on the group's team streams, and hands the capability URL (link or QR code) to an administrator: the group's owner, or a delegate of the group account. The administrator accepts with their personal or delegate token, choosing the teams. The access the accept mints on the group account is the membership: `type: 'shared'`, `clientData.cmc.role: 'member'`, `clientData.cmc.membership = { approvedBy, requestedScopes, memberUserId }` (`approvedBy` names the delegate, `null` for the owner; `memberUserId` is the member's account id, stamped by the member's core on the membership request as `requesterUserId`, recorded only for a member of this platform verified on its own endpoint whose account is on the group's core with that id or placed by the platform on another of its cores; absent for a member of another platform and on a membership requested from an earlier release). The member's app reads its endpoint from the accept that arrives in the member's `:_cmc:inbox`, marked `membership: true`.
 
 **Account delegation and relationship credentials.** A delegate token of an account reads the account's `:_cmc:inbox` as the account's owner does, so it can read the endpoints of the account's relationships delivered there (a membership's endpoint included). Detaching a delegate does not revoke the relationship credentials it already read: the account rotates them by ending the relationship and creating it again (for a membership, the member leaves and asks again).
 
@@ -328,6 +340,15 @@ A group account (a practice, a research team) is an ordinary Pryv account whose 
   to read first when reviewing security. It rejects a forged `content.from` by
   stamping the value itself from the access's stored counterparty identity, and
   it refuses event types outside the family that the relationship allows.
+- **A counterparty's identity rests on its host's DNS and TLS.** A core takes
+  a peer's `user@host` only on the endpoint that host's platform gives that
+  user (see [Same-platform vs cross-platform
+  delivery](#same-platform-vs-cross-platform-delivery)). A malicious core can
+  still lie about its own users, and a peer core of an earlier release does not
+  check this on its side. A holder of an invite link can still post an accept
+  naming an account on that account's real endpoint with a token that does not
+  work: the requester records a dead relationship (nothing reaches the
+  holder). Relationships recorded before the check are not re-verified.
 - **`read` on `:_cmc:inbox` holds every grant token.** The accept mirrors keep
   the data grants' endpoints for the apps that start a relationship from them,
   so whatever reads the inbox can act with every grant of the account. See

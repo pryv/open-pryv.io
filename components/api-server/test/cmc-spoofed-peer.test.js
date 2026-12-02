@@ -112,7 +112,7 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
   const evil = { reads: 0, deliveries: [], offer: null };
   const serviceInfoReads = new Map();
   const remoteDeliveries = [];
-  let remoteOffers = new Map(); // `/<user>` -> offer
+  const remoteOffers = new Map(); // `/<user>` -> offer
 
   function countServiceInfo (host) { serviceInfoReads.set(host, (serviceInfoReads.get(host) ?? 0) + 1); }
 

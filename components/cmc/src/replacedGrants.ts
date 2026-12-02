@@ -16,7 +16,9 @@
  *   - accepter (`endReplacedGrants`, called by handleIncomingBackChannel once
  *     the requester's back-channel for the newer grant is stamped, which is
  *     the proof that the requester took that accept): every OLDER grant of
- *     the same role, counterparty and scope is deleted through the mall (the
+ *     the same role, counterparty, scope and endpoint (the one the keeper's
+ *     counterparty was verified on; a grant naming no endpoint is left in
+ *     place) is deleted through the mall (the
  *     route's deletion: deletion record, the accesses it manages with it, so
  *     a member access made through it dies too) and the person's accept event
  *     that made it is marked withdrawn, `by: 'replaced'`, naming the newer
