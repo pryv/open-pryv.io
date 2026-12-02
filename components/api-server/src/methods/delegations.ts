@@ -81,6 +81,20 @@ const CHAIN_REFUSED_METHODS: ReadonlySet<string> = new Set([
   'delegations.createAccount',
 ]);
 
+/**
+ * The client-facing methods a delegated session may call: they act on this
+ * account only. Every method gated by `clientGate` is in exactly one of the
+ * two sets, else the registration throws: a new method is classified on
+ * purpose, never ungated by default.
+ */
+const DELEGATED_SESSION_OPEN_METHODS: ReadonlySet<string> = new Set([
+  'delegations.requestAttach',
+  'delegations.refuseAttach',
+  'delegations.listDelegates',
+  'delegations.listControlled',
+  'delegations.dismissControlled',
+]);
+
 function nowSeconds (): number { return Math.floor(Date.now() / 1000); }
 function newRelId (): string { return createCuid(); }
 
@@ -587,11 +601,14 @@ export default async function produceDelegationsApiMethods (api: { register (...
     next();
   }
 
-  /** The token gate of a client-facing method (see CHAIN_REFUSED_METHODS). */
+  /**
+   * The token gate of a client-facing method (see CHAIN_REFUSED_METHODS and
+   * DELEGATED_SESSION_OPEN_METHODS). An id in neither set fails the boot.
+   */
   function clientGate (methodId: string): unknown[] {
-    return CHAIN_REFUSED_METHODS.has(methodId)
-      ? [commonFns.requirePersonalAccess, refuseDelegatedSession]
-      : [commonFns.requirePersonalAccess];
+    if (CHAIN_REFUSED_METHODS.has(methodId)) return [commonFns.requirePersonalAccess, refuseDelegatedSession];
+    if (DELEGATED_SESSION_OPEN_METHODS.has(methodId)) return [commonFns.requirePersonalAccess];
+    throw new Error('delegations: method ' + JSON.stringify(methodId) + ' is not classified for a delegated session (CHAIN_REFUSED_METHODS or DELEGATED_SESSION_OPEN_METHODS)');
   }
 
   // ======================================================= client-facing

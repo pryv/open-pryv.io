@@ -562,12 +562,11 @@ describe('[DPAT] delegate PAT (in-process integration)', function () {
       const refused = await coreRequest.post(mid.delegationsPath + '/controlled/' + inviter.username + '/refuse')
         .set('Authorization', subOnMid).send({});
       assert.strictEqual(refused.status, 200, JSON.stringify(refused.body));
-      // Dismissing a row: the same answer as to the account's own sign-in.
+      // Dismissing a row: the delegate token reaches the method (the row is
+      // active, so it is not dismissed: the answer of the method, not the gate's).
       const dismissPath = mid.delegationsPath + '/controlled/' + owner.username;
       const byDelegate = await coreRequest.delete(dismissPath).set('Authorization', subOnMid);
-      const byOwnSignIn = await coreRequest.delete(dismissPath).set('Authorization', mid.token);
-      assert.deepStrictEqual([byDelegate.status, byDelegate.body.error?.id], [byOwnSignIn.status, byOwnSignIn.body.error?.id], JSON.stringify(byDelegate.body));
-      assert.notStrictEqual(byDelegate.body.error?.id, 'delegation-chain-not-allowed');
+      assert.deepStrictEqual([byDelegate.status, byDelegate.body.error?.id], [409, 'delegation-mirror-not-stale'], JSON.stringify(byDelegate.body));
       // Inviting another delegate for the account: recorded on it by name, not a chain.
       const other = await makeActor('dcnx-' + cuid().slice(-8));
       const invited = await coreRequest.post(mid.delegationsPath + '/attach-request')
@@ -591,6 +590,30 @@ describe('[DPAT] delegate PAT (in-process integration)', function () {
       const ids = batch.body.results.map((r) => r.error?.id ?? null);
       assert.deepStrictEqual(ids, ['delegation-chain-not-allowed', 'delegation-chain-not-allowed', 'delegation-chain-not-allowed', null], JSON.stringify(batch.body));
       assert.ok(batch.body.results[3].controlled.some((c) => c.controlled.username === owner.username));
+    });
+
+    it('[DCN7] every registered delegations method is classified (a new one must be placed on purpose)', function () {
+      const expected = {
+        chainRefused: ['delegations.acceptAttach', 'delegations.createAccount', 'delegations.getToken'],
+        openToDelegatedSession: ['delegations.dismissControlled', 'delegations.listControlled', 'delegations.listDelegates',
+          'delegations.refuseAttach', 'delegations.requestAttach'],
+        genuineLoginOnly: ['delegations.cancelInvite', 'delegations.detachDelegate'],
+        delegationCredential: ['delegations.acceptComplete', 'delegations.acceptResponse', 'delegations.controlledStatus',
+          'delegations.issueToken', 'delegations.notifyDetach', 'delegations.refuseResponse', 'delegations.releaseControl'],
+        unclassified: []
+      };
+      const found = { chainRefused: [], openToDelegatedSession: [], genuineLoginOnly: [], delegationCredential: [], unclassified: [] };
+      for (const [id, fns] of global.app.api.map) {
+        if (!id.startsWith('delegations.')) continue;
+        const names = fns.map((f) => f.name);
+        let cls = 'unclassified';
+        if (names.includes('delegationMarkerGate')) cls = 'delegationCredential';
+        else if (names.includes('requireGenuineLogin')) cls = 'genuineLoginOnly';
+        else if (names.includes('requirePersonalAccess')) cls = names.includes('refuseDelegatedSession') ? 'chainRefused' : 'openToDelegatedSession';
+        found[cls].push(id);
+      }
+      for (const k of Object.keys(found)) found[k].sort();
+      assert.deepStrictEqual(found, expected);
     });
   });
 });
