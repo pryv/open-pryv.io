@@ -30,6 +30,11 @@
   app id was answered the delegate's live token, which the account could then use under the delegate's name.
   Sign-in (`auth.login`) and registration now answer `400 invalid-operation` to an app id starting with
   `delegation:` (in any case), before the password is checked.
+- **`clientData.delegation` is refused to clients also when delegation is off (behaviour change).** With
+  `delegation.active: false`, `accesses.create` and `accesses.update` accepted a client-written
+  `clientData.delegation`, which delegation would have trusted as its own once turned on. They now answer `400
+  invalid-operation` (`data.id: delegation-clientdata-forbidden`) whatever the setting, as they already did with
+  delegation on. Only clients writing this plugin-reserved key are affected.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

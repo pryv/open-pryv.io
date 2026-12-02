@@ -24,7 +24,7 @@ const require = createRequire(import.meta.url);
  *   - detach revokes every one of them and nothing else.
  */
 
-/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid, withInjectedConfig */
 
 const base = (id) => String(id).split(':')[0];
 const DIARY = { streamId: 'diary', defaultName: 'Diary', level: 'contribute' };
@@ -994,5 +994,110 @@ describe('[DCHC] consent accepted by a delegate for the account it manages (in-p
     assert.deepStrictEqual(Object.keys(content.withdrawal || {}).sort(), ['at', 'by', 'relId'], JSON.stringify(content));
     assert.strictEqual(content.withdrawal.by, 'delegation-detach');
     assert.strictEqual(content.withdrawal.relId, rel.relId);
+  });
+});
+
+/**
+ * [DFRG] A client never writes `clientData.delegation`, whether delegation is
+ * on or off: a marker written while it is off would be trusted once it is
+ * turned on. The accesses methods read `delegation:active` when they are
+ * registered, so each setting re-registers them on the running core.
+ */
+describe('[DFRG] a client never writes a delegation marker, delegation on or off', function () {
+  this.timeout(60_000);
+
+  let fixtures, owner;
+  const forged = { kind: 'control', relId: 'dfrg', delegate: { username: 'someone', hostSlug: 'x' } };
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    await require('api-server/src/methods/delegations.ts').default(global.app.api);
+    fixtures = getNewFixture();
+    owner = await makeActor('dfrgo-' + cuid().slice(-8));
+  });
+
+  after(async function () {
+    // Back to the accesses methods of the base configuration.
+    await registerAccesses();
+    if (fixtures != null) { try { await fixtures.clean(); } catch (_e) { /* best-effort */ } }
+  });
+
+  async function makeActor (username) {
+    const token = cuid();
+    const u = await fixtures.user(username);
+    await u.access({ token, type: 'personal' });
+    await u.session(token);
+    return { username, token, accessesPath: '/' + username + '/accesses', delegationsPath: '/' + username + '/delegations' };
+  }
+
+  async function registerAccesses () {
+    await require('api-server/src/methods/accesses.ts').default(global.app.api);
+  }
+
+  /** Run `fn` with the accesses methods registered under `delegation.active = active`. */
+  async function withDelegation (active, fn) {
+    await withInjectedConfig({ delegation: { active } }, async () => {
+      await registerAccesses();
+      const names = global.app.api.map.get('accesses.create').map((f) => f.name);
+      assert.ok(names.includes('delegationAccessCreateForgePreventionHook'), 'the forge hook is registered');
+      // The other delegation hooks follow the setting (a passthrough when off).
+      assert.strictEqual(names.includes('delegationPassthrough'), !active, 'the chain reflects delegation.active = ' + active);
+      await fn();
+    });
+    await registerAccesses();
+  }
+
+  /** A create and an update carrying a client marker: [status, error id, delegation error id] of each. */
+  async function forgeAttempts () {
+    const name = 'dfrg-' + cuid().slice(-8);
+    const created = await coreRequest.post(owner.accessesPath).set('Authorization', owner.token)
+      .send({ type: 'app', name, permissions: [{ streamId: '*', level: 'read' }], clientData: { app: name, delegation: forged } });
+    const plain = await coreRequest.post(owner.accessesPath).set('Authorization', owner.token)
+      .send({ type: 'app', name: name + '-p', permissions: [{ streamId: '*', level: 'read' }], clientData: { app: name } });
+    assert.strictEqual(plain.status, 201, 'a plain clientData is written: ' + JSON.stringify(plain.body));
+    const updated = await coreRequest.put(owner.accessesPath + '/' + plain.body.access.id).set('Authorization', owner.token)
+      .send({ clientData: { app: name, delegation: forged } });
+    const shape = (res) => [res.status, res.body.error?.id, res.body.error?.data?.id];
+    return [shape(created), shape(updated)];
+  }
+
+  async function storedMarkers () {
+    const res = await coreRequest.get(owner.accessesPath).set('Authorization', owner.token);
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    return (res.body.accesses || []).filter((a) => a.clientData?.delegation != null);
+  }
+
+  const REFUSED = [400, 'invalid-operation', 'delegation-clientdata-forbidden'];
+
+  it('[DFRG1] delegation on: a client marker is refused on create and update', async function () {
+    await withDelegation(true, async () => {
+      assert.deepStrictEqual(await forgeAttempts(), [REFUSED, REFUSED]);
+    });
+    assert.deepStrictEqual(await storedMarkers(), []);
+  });
+
+  it('[DFRG2] delegation off: the same refusal, nothing stored that delegation would trust once on', async function () {
+    await withDelegation(false, async () => {
+      assert.deepStrictEqual(await forgeAttempts(), [REFUSED, REFUSED]);
+    });
+    assert.deepStrictEqual(await storedMarkers(), []);
+  });
+
+  it('[DFRG3] delegation on: the plugin\'s own marker accesses are still written', async function () {
+    await withDelegation(true, async () => {
+      const delegate = await makeActor('dfrgd-' + cuid().slice(-8));
+      const asked = await coreRequest.post(owner.delegationsPath + '/attach-request')
+        .set('Authorization', owner.token).send({ delegateUsername: delegate.username });
+      assert.strictEqual(asked.status, 201, JSON.stringify(asked.body));
+      const accepted = await coreRequest.post(delegate.delegationsPath + '/controlled/' + owner.username + '/accept')
+        .set('Authorization', delegate.token).send({});
+      assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+      const tok = await coreRequest.post(delegate.delegationsPath + '/controlled/' + owner.username + '/token')
+        .set('Authorization', delegate.token).send({});
+      assert.strictEqual(tok.status, 200, JSON.stringify(tok.body));
+      const kinds = (await storedMarkers()).map((a) => a.clientData.delegation.kind).sort();
+      assert.deepStrictEqual(kinds, ['control', 'delegate-pat']);
+    });
   });
 });

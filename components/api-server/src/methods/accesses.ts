@@ -412,19 +412,17 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
   // Account-delegation guard hooks. Gated on `delegation:active` (default
   // true). When inactive each slot is a passthrough so the register chains
-  // below stay structurally identical.
+  // below stay structurally identical. Except the two forge hooks: a client
+  // never writes `clientData.delegation`, delegation on or off, or a marker
+  // written while it is off would be trusted once it is turned on.
   const delegationActive = config.get('delegation:active') !== false;
   // How many aliases (minted access aliases and former usernames) one account
   // may hold before `randomAlias` is refused. Read per request so a config
   // change applies without a restart.
   const getMaxAliasesPerAccount = (): number => maxAliasesPerAccount(config);
   const delegationPassthrough = (context: MethodContext, params: unknown, result: unknown, next: MethodNext) => next();
-  const delegationAccessCreateForgePreventionHook = delegationActive
-    ? delegation.createAccessCreateForgePreventionHook({ errors })
-    : delegationPassthrough;
-  const delegationAccessUpdateForgePreventionHook = delegationActive
-    ? delegation.createAccessUpdateForgePreventionHook({ errors })
-    : delegationPassthrough;
+  const delegationAccessCreateForgePreventionHook = delegation.createAccessCreateForgePreventionHook({ errors });
+  const delegationAccessUpdateForgePreventionHook = delegation.createAccessUpdateForgePreventionHook({ errors });
   const delegationAccessesUpdateGuardHook = delegationActive
     ? delegation.createAccessesUpdateGuardHook({ errors })
     : delegationPassthrough;

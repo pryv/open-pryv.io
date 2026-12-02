@@ -13,6 +13,8 @@
 - `commonFns.refuseReservedAppId` (in `auth.login`, `auth.ssoLogin`, `auth.register`): an app id starting with
   `delegation:` (`DELEGATE_APP_ID_PREFIX`, `isReservedAppId` in `components/delegation/src/constants.ts`, used by
   `patMint.delegateAppId`) is refused with `invalid-operation`, whatever `delegation:active` says.
+- `methods/accesses.ts`: the delegation forge hooks of `accesses.create` / `accesses.update` are registered whatever
+  `delegation:active` says (the other delegation hooks stay passthroughs when it is off).
 - `methods/accesses.ts` `mayShowCredentials`: a plugin-owned marker access (`isPluginOwnedMarker`, now exported by
   the delegation component) shows its credentials to itself only. Tests that need a marker token read it from the
   storage layer.
