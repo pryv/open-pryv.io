@@ -1588,6 +1588,33 @@ If the rehearsal fails (e.g. `DROP TABLE` reports "database disk image is malfor
 
 **Repair (PostgreSQL).** Delete the unwanted duplicates by `ctid` (`SELECT ctid, key, value FROM platform_kv WHERE key = '<key>'`, after `SET enable_indexscan = off; SET enable_bitmapscan = off;` in the same `psql` session), then `REINDEX TABLE platform_kv`.
 
+## Platform DB lost or partly restored (single core)
+
+The platform store holds what the accounts' own stores rebuild, and what nothing but a copy of the store brings back. On a single core whose platform store was lost, or restored from a copy older than its accounts:
+
+1. **Stop the core's API.** Every pass below can run with it up, but with it stopped no registration, update, rename or deletion races them.
+2. **Restore the platform store from its latest copy** when there is one: an rqlite backup (`/db/backup`, loaded with `/db/load` on the leader), or the platform part of a whole-core `bin/backup.js` run (a restore without `--user`). It is the only source of the data listed below.
+3. **Start the core once, then stop it again**: its boot rewrites the rows derived from its configuration (its own core entry, the setup state, the lockdown hash) and seeds the mail templates when none are stored.
+4. **Rebuild what the accounts' stores hold**, each pass first as a report, read before writing:
+   - `node bin/reconcile-user-cores.js --dry-run`, then without `--dry-run`: the routing rows of the usernames and aliases.
+   - `node bin/reconcile-user-cores.js --fields`, then `--fields --apply`: the unique rows (unique account fields, primary and extra emails that are not pending, aliases) and the indexed rows of every account. It claims, never writes over another holder: resolve the conflicts it lists by hand (exit 2 while any remains). It deletes nothing; rows an account owns but no longer holds are listed. When it lists most accounts as unreadable, it writes nothing: check the storage path and `--config` first.
+   - `node bin/reconcile-user-cores.js --ext-ids --dry-run`, then without `--dry-run`: the external ids. It needs the namespace rows (with their salts) from a copy of the store; without them the ids are reported under "namespace missing".
+   - `node bin/backfill-access-index.js --resync`: the breach-scope index of the accesses.
+   - `node bin/platform-config.js import <file>` with an export taken before (`node bin/platform-config.js export`), or `seed` to copy this core's configuration where no row exists.
+5. **Check**: `node bin/integrity-check.js --platform`, and once the API runs again `GET /system/check-platform-integrity` (it compares the whole platform store with this core's accounts, so it is meaningful on a single core only); a second `--fields` report finds nothing to heal.
+
+Only a copy of the platform store restores, otherwise they are lost:
+
+- **Third-party sign-in bindings** (`sso-*`, the link from a provider's subject to its account): a sign-in through the provider no longer finds the account, and no tool writes a binding back.
+- **Administrator roles**: grant them again (`node bin/admin.js roles grant`).
+- **OAuth clients** and their revocations, developer apps and publisher decisions, revoked DPoP keys: register the clients again (`bin/oauth-client.js`); tokens and codes in flight are lost too, so apps sign in again.
+- **Platform-wide settings** set through the API or the CLI and never exported.
+- **The erasure ledger**: without it a later restore of an older backup no longer knows which of its accounts were erased since.
+- **External-id namespace salts**: the ids of a namespace whose salt is lost cannot be matched again.
+- **Operator DNS records** (`bin/dns-records.js`) and the consumed state of invitation tokens.
+
+Rebuilt on their own: TLS certificates are issued again by the ACME client (mind the certificate authority's rate limits when many names are issued again at once); throttles, counters and sessions in flight start from zero.
+
 ## Troubleshooting
 
 ### Socket.IO: "Transport unknown" or "xhr poll error"
