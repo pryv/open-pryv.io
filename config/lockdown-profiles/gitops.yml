@@ -8,11 +8,18 @@
 # hold in this release is read-only through the API (reads still work).
 # The DNS zone the files define is kept the same way: the acts of the permission dns:zone are
 # refused through the API (the bare domain's row "@", which replaces dns.records.root type by
-# type, written or deleted; a static entry of the files moved to the store), so no store row
-# hides a name or a record type of the files. Ordinary runtime records (names no file holds)
-# stay writable. On a core's shell, bin/dns-records.js is not bound by lockdown.
-# The platform configuration is platform-wide while lockdown is per core: put this block on
-# every core, or a core without it still writes these keys for the whole platform.
+# type, written or deleted; a static entry of the files moved to the store), and so is a new
+# row under another name the platform answers itself (a core id, a service or hosted-site
+# name, the OAuth issuer label) through the admin key's /reg/records: no store row written
+# through the API hides a name or a record type of the files. Ordinary runtime records (names
+# no file holds) stay writable. On a core's shell, bin/dns-records.js is not bound by lockdown.
+# Rows already in the store when the block is applied are kept, and "@" can no longer be
+# removed through the API: remove it (and any row under a static entry) from a core's shell
+# with `bin/dns-records.js delete @` (`delete <name>`), before or after applying the block;
+# the core warns at boot while such a row exists.
+# The platform configuration and the "@" row are platform-wide while lockdown is per core: put
+# this block on every core, or a core without it still writes these keys and "@" for the whole
+# platform.
 # A core refuses to start when `readonly` names a key its release does not know: a list
 # written for a newer release stops an older one (on a rollback, remove the newer keys).
 # Likewise a release that predates `permissions` refuses to start with it (on such a

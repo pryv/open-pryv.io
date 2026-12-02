@@ -71,14 +71,20 @@ called on each core).
   `admin.lockdown.permissions.refused` list refuses the acts only a permission allows (403
   `admin-lockdown-permission`, administrator sessions and the admin key alike, `/reg/records`
   included); `dns:zone` is the one this release knows: writing or deleting `@`, and moving a static
-  entry of the files to the store. The `gitops` profile now lists it, so no store row hides the
-  files' zone; ordinary runtime records stay writable. A release without this setting refuses to
-  start with it (on a rollback, remove it).
+  entry of the files to the store; while it is refused, `/reg/records` also refuses a new record
+  under a name the platform answers itself (a core id, a service or hosted-site name, the issuer
+  label). The `gitops` profile now lists it, so no store row written through the API hides the
+  files' zone; ordinary runtime records stay writable. Rows already in the store are kept: a core
+  warns at boot (`[admin-lockdown-permission]`) while `@` or a row under a static entry exists,
+  naming `bin/dns-records.js delete`. A release without this setting refuses to start with it (on
+  a rollback, remove it).
 - **`bin/dns-records.js` leaves a platform-trail record** of every write and removal (`@`
   included), as the administration routes do: `admin.cli.dnsRecords.set` / `.delete`, subject
-  `cli` with the OS user, the name, the record kinds (for `@` its values before and after), and
-  `force` on a write done with `--force`. A write whose record this process cannot write is
-  refused before anything is done (run the tool as the server's OS user).
+  `cli` with the OS user, the name, the record kinds (for `@` its values before and after),
+  `adopted` when a new row takes a static entry's name, and `force` on a write done with
+  `--force`. A write whose record this process cannot write is refused before anything is done
+  (run the tool as the server's OS user; `--dry-run` warns that it would be); when the trail
+  becomes unwritable during a run, the tool ends with exit status 3.
 - **Core-info rows** now carry `release`, `dns: true` on a core running the DNS server, and
   `domainMismatch`: the first core records the platform's domain in the store; a core whose
   `dns.domain` differs logs an error at boot and reports `domainMismatch: true` (it still boots).

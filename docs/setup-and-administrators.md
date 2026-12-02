@@ -293,6 +293,14 @@ runs on; give the user id for an account of another core.
 set together with `portal.url`). Service info (`/service/info`, `/reg/service/info`) carries
 `portal: { contract, url }` when either gives the portal an address.
 
+`admin.lockdown` (per core, see INSTALL.md, Lockdown) refuses writes for sessions and the admin key alike: 403
+`admin-lockdown-capability` (`data.capability`) for a capability that is not editable, 403 `admin-lockdown-key`
+(`data.key`) for a read-only platform configuration key, 403 `admin-lockdown-permission` (`data.permission`) for the
+acts of a refused permission (`dns:zone`: the bare domain's `@` row written or deleted, a static entry of the files
+moved to the store; with the admin key, also a new record under a name the platform answers itself), and 500
+`admin-lockdown-invalid` while the block is invalid. The portal reads `portalContext.lockdown` to hide or disable
+what is refused.
+
 The portal signs in with the app id `pryv-platform-portal`: `auth.trustedApps` must accept it from the portal's
 origin. The install wizard adds `pryv-platform-portal@<portal origin>` when it writes a `portal.site` entry; with
 `portal.url`, add `pryv-platform-portal@<origin of portal.url>` yourself, or the portal's sign-in is refused.

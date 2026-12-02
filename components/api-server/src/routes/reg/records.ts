@@ -25,14 +25,16 @@ const require = createRequire(import.meta.url);
  * the capability `dns`: a core whose `admin.lockdown` locks it answers 403;
  * the acts of `dns:zone` (`@` written or deleted, a static entry of the files
  * moved to the store) answer 403 `admin-lockdown-permission` when its
- * `permissions.refused` names that permission.
+ * `permissions.refused` names that permission, and so does then a new record
+ * under another name the platform answers itself (a core id, a service or
+ * hosted-site name, the issuer label).
  */
 
 const { getPlatform } = require('platform');
 const { dnsRecordProblem, recordTypesOf, dnsWriteDiff, storeDnsRecord, removeDnsRecord, zoneWriteGuards, acknowledgementsOf, withoutServerFields, APEX } = require('../../methods/helpers/dnsRecords.ts') as typeof import('../../methods/helpers/dnsRecords.ts');
 const errors = require('errors').factory;
 const { isAdminKeyInFullScope } = require('middleware/src/isAdminKey.ts');
-const { lockdownRefusal, lockdownPermissionRefusal } = require('business/src/admin/lockdown.ts');
+const { lockdownRefusal, lockdownPermissionRefusal } = require('business/src/admin/lockdown.ts') as typeof import('business/src/admin/lockdown.ts');
 const { isPlatformNoAnswer } = require('storages/interfaces/platformStorage/noAnswer.ts');
 const { clientIp } = require('middleware/src/clientIp.ts');
 const { redactUrl } = require('utils/src/redactUrl.ts');
@@ -93,12 +95,17 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       // new record under a static entry of a core's files moves it to the store.
       const before = await platform.getDnsRecord(subdomain);
       let adopted = false;
+      let routed = false;
       if (subdomain !== APEX && before == null) {
         await platform.refreshPlatformNames();
         adopted = platform.isStaticEntryName(subdomain);
+        routed = platform.isNameRoutedByPlatform(subdomain);
       }
       setRouteAct(res, { target: { subdomain: subdomain.slice(0, 256) }, diff: dnsWriteDiff({ subdomain, records, before, acknowledged, adopted }) });
-      if (subdomain === APEX || adopted) {
+      // Under a refused dns:zone, no new row hides a name the platform answers
+      // itself either (a core id, a service or hosted-site name, the issuer
+      // label): the administration routes refuse those to everyone.
+      if (subdomain === APEX || adopted || routed) {
         const zoneLocked = lockdownPermissionRefusal(app.config, 'dns:zone');
         if (zoneLocked != null) return next(zoneLocked);
       }

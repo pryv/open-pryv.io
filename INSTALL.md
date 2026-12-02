@@ -347,8 +347,14 @@ admin:
   (on a rollback, remove the newer keys).
 - `permissions.refused` refuses the acts only that permission allows, the rest of its capability staying editable
   (403 `admin-lockdown-permission`). `dns:zone` is the one this release knows: the bare domain's row `@` written or
-  deleted, a static entry of the files moved to the store; ordinary runtime records stay writable. The `gitops`
-  profile refuses it. `bin/dns-records.js` on a core's shell is not bound by lockdown.
+  deleted, a static entry of the files moved to the store; ordinary runtime records stay writable. While it is
+  refused, `/reg/records` (admin key) also refuses a new row under a name the platform answers itself (a core id,
+  `reg`, `access`, `mfa`, `lsc`, a hosted site, the issuer label), which the administration routes refuse to
+  everyone. The `gitops` profile refuses it. `bin/dns-records.js` on a core's shell is not bound by lockdown. The
+  `@` row is platform-wide: a core without the block still writes it for every core. Rows already in the store
+  are kept and `@` can no longer be removed through the API: remove it from a core's shell with
+  `bin/dns-records.js delete @` (likewise a row under a static entry), before or after applying the block; the
+  core warns at boot (`[admin-lockdown-permission]`) while such a row exists.
 - `users` or `delegation` locked (`readonly` or `hidden`) also refuses the calls other cores make to this core's
   `/system` routes for those writes (account creation, delegations): a flow started on another core then fails
   here. No ready-made block locks them.
@@ -1410,7 +1416,8 @@ When the embedded DNS server is active (`dns.active: true`), runtime DNS entries
 
 From the administration portal (`/system/admin/dns/records`), records under names the platform answers itself (core
 ids, service and hosted-site names, the issuer label) and ACME challenge records cannot be written; use
-`bin/dns-records.js` or `/reg/records` with the admin key. A name of a core's `dns.staticEntries` can be: an owner
+`bin/dns-records.js` or `/reg/records` with the admin key (the latter not while the core's lockdown refuses
+`dns:zone`). A name of a core's `dns.staticEntries` can be: an owner
 (permission `dns:zone`) moves it to the store, the other cores serve it within their refresh, and the file entry
 still wins on the core that has it until you remove it there.
 

@@ -246,6 +246,8 @@ describe('[ADLK] admin lockdown', function () {
 
     it('[LK24] permissions.refused: only the lockable permissions, in the view and the digest only when named', function () {
       assert.deepEqual([...LOCKABLE_PERMISSIONS], ['dns:zone']);
+      const { PERMISSIONS } = require('../../src/admin/permissions.ts');
+      for (const p of LOCKABLE_PERMISSIONS) assert.ok(PERMISSIONS.includes(p), p + ' is an administrator permission');
       const parsed = parseLockdown({ permissions: { refused: ['dns:zone', 'dns:zone'] } }, null);
       assert.deepEqual(parsed.report.problems, []);
       assert.deepEqual(parsed.view, { capabilities: {}, platformConfig: { readonly: [] }, permissions: { refused: ['dns:zone'] } });
@@ -325,10 +327,38 @@ describe('[ADLK] admin lockdown', function () {
       await runLockdownBoot({ config: locked, logger: log, db, coreId: 'core-a' });
       await runLockdownBoot({ config: locked, logger: log, db, coreId: 'core-a' });
       assert.deepEqual(writes, [LOCKDOWN_HASH_PREFIX + 'core-a'], 'same digest at the next boot: not written again');
+      assert.deepEqual(log.warns, [], 'no DNS rows to read: no warning');
       // The lock removed: the row says so (other cores compare with it).
       await runLockdownBoot({ config: config(undefined), logger: log, db, coreId: 'core-a' });
       assert.equal(writes.length, 2);
       assert.equal(JSON.parse(db.kv.get(LOCKDOWN_HASH_PREFIX + 'core-a')).digest, parseLockdown(undefined, null).digest);
+    });
+
+    it('[LK26] dns:zone refused while the store holds "@" or a row under a static entry: a warning naming bin/dns-records.js delete', async function () {
+      const db = memoryStore(null);
+      const rows = [{ subdomain: 'www', records: {} }];
+      db.getAllDnsRecords = async () => rows;
+      db.getAllCoreInfos = async () => [{ id: 'core-a' }, { id: 'core-b', staticNames: ['Mail'] }];
+      const refused = config({ permissions: { refused: ['dns:zone'] } });
+      const withStatic = { get: (k) => (k === 'dns:staticEntries' ? { www: { a: ['192.0.2.1'] }, '_acme-challenge': { txt: ['x'] } } : refused.get(k)) };
+      let log = logger();
+      await runLockdownBoot({ config: refused, logger: log, db, coreId: 'core-a' });
+      assert.deepEqual(log.warns, [], 'an ordinary runtime record: nothing to say');
+      rows.push({ subdomain: '@', records: {} }, { subdomain: 'mail', records: {} }, { subdomain: '_acme-challenge', records: {} });
+      log = logger();
+      await runLockdownBoot({ config: withStatic, logger: log, db, coreId: 'core-a' });
+      assert.equal(log.warns.length, 1, JSON.stringify(log.warns));
+      assert.match(log.warns[0], /^\[admin-lockdown-permission\] .*"@".*static entries of the files: mail, www\b/);
+      assert.match(log.warns[0], /bin\/dns-records\.js delete @, bin\/dns-records\.js delete mail, bin\/dns-records\.js delete www on a core's shell/);
+      // Not refused: no warning; a store failure: a warning, the boot goes on.
+      log = logger();
+      await runLockdownBoot({ config: config({ capabilities: { mail: 'readonly' } }), logger: log, db, coreId: 'core-a' });
+      assert.deepEqual(log.warns, []);
+      db.getAllDnsRecords = async () => { throw new Error('store down'); };
+      log = logger();
+      assert.notEqual(await runLockdownBoot({ config: refused, logger: log, db, coreId: 'core-a' }), null);
+      assert.equal(log.warns.length, 1);
+      assert.match(log.warns[0], /^\[admin-lockdown-permission\] could not check .*store down/);
     });
   });
 

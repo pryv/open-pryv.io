@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { APIError } from 'errors';
 import { CAPABILITY_NAMES } from './capabilities.ts';
 import { SCHEMA } from '../platformConfig/schema.ts';
+import type { AdminPermission } from './permissions.ts';
 
 /**
  * This core's lockdown (`admin.lockdown`, per-core YAML, never in the
@@ -34,8 +35,9 @@ import { SCHEMA } from '../platformConfig/schema.ts';
  * - `permissions.refused`: the acts only these permissions allow answer 403
  *   `admin-lockdown-permission`, the other writes of their capability go on
  *   (`LOCKABLE_PERMISSIONS`: `dns:zone`, the bare domain's `@` row written or
- *   deleted and a static entry of the files moved to the store; ordinary
- *   runtime records stay writable).
+ *   deleted and a static entry of the files moved to the store, and on the
+ *   admin key's `/reg/records` a new record under another name the platform
+ *   answers itself; ordinary runtime records stay writable).
  *
  * It binds every subject: administrator sessions, the setup session and the
  * admin key, on the `/system` routes and on the admin-key writes outside
@@ -94,7 +96,14 @@ export const NEVER_LOCKED_CAPABILITIES: ReadonlySet<string> = new Set(['setup', 
  * own within an editable capability (`dns:zone`: the bare domain's records
  * and the move of a static entry of the files to the store).
  */
-export const LOCKABLE_PERMISSIONS: readonly string[] = Object.freeze(['dns:zone']);
+export const LOCKABLE_PERMISSIONS = Object.freeze(['dns:zone'] as const satisfies readonly AdminPermission[]);
+
+/** A permission `permissions.refused` may name. */
+export type LockablePermission = (typeof LOCKABLE_PERMISSIONS)[number];
+
+function isLockablePermission (p: unknown): p is LockablePermission {
+  return typeof p === 'string' && (LOCKABLE_PERMISSIONS as readonly string[]).includes(p);
+}
 
 /** A platform configuration key: dotted names of letters, digits, `_` and `-`. */
 const KEY_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/;
@@ -188,7 +197,7 @@ export function parseLockdown (raw: unknown, schemaKeys: ReadonlySet<string> | n
               problem('admin.lockdown.permissions.refused', `must be a list of permissions (known: ${LOCKABLE_PERMISSIONS.join(', ')})`);
             } else {
               for (const p of refused) {
-                if (typeof p !== 'string' || !LOCKABLE_PERMISSIONS.includes(p)) {
+                if (!isLockablePermission(p)) {
                   problem('admin.lockdown.permissions.refused', `holds ${JSON.stringify(p)}, which is not a permission lockdown refuses in this release (known: ${LOCKABLE_PERMISSIONS.join(', ')})`);
                 } else {
                   refusedPermissions.add(p);
@@ -319,7 +328,7 @@ export function lockdownRefusal (config: ConfigReader, capability: string): APIE
  * when `permissions.refused` names it. Checked where the act is told apart
  * from the other writes of its capability (the routes of the DNS records).
  */
-export function lockdownPermissionRefusal (config: ConfigReader, permission: string): APIError | null {
+export function lockdownPermissionRefusal (config: ConfigReader, permission: LockablePermission): APIError | null {
   const lockdown = readLockdown(config);
   if (lockdown.report.problems.length > 0) {
     return new APIError('admin-lockdown-invalid',

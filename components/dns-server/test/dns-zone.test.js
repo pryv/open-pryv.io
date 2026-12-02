@@ -434,6 +434,25 @@ describe('[DNZ] DNS zone: MX and CAA answers, the bare domain in the store, gene
     assert.ok((await rawQuery(udp, D, 'SOA')).answers[0].serial >= Math.floor(before / 1000));
   });
 
+  it('[DNZ13] a store row under a core id or the issuer label is served ahead of what the platform answers there', async () => {
+    const store = createStore({ coreInfos: [{ id: 'core-a', ip: '192.0.2.10', dns: true, release: 'x' }, { id: 'core-b', ip: '192.0.2.11', dns: true, release: 'x' }] });
+    const config = createConfig({ 'oauth:issuer': 'https://auth.' + D, 'dns:staticEntries': { auth: { a: ['192.0.2.12'] } } });
+    const { server, resolver } = await start(store, config);
+    await server.refreshFromPlatform();
+    assert.deepStrictEqual(await resolver.resolve4('core-b.' + D), ['192.0.2.11'], 'the core-info row');
+    await store.setDnsRecord('core-b', { a: ['203.0.113.9'] });
+    await server.refreshFromPlatform();
+    assert.deepStrictEqual(await resolver.resolve4('core-b.' + D), ['203.0.113.9'], 'the store row wins over the core-info row');
+    // The issuer label from the files' static entry: the file wins on this core ...
+    await store.setDnsRecord('auth', { a: ['203.0.113.10'] });
+    await server.refreshFromPlatform();
+    assert.deepStrictEqual(await resolver.resolve4('auth.' + D), ['192.0.2.12']);
+    // ... and a core without that entry serves the store row.
+    const other = await start(store, createConfig({ 'core:id': 'core-b', 'oauth:issuer': 'https://auth.' + D }));
+    await other.server.refreshFromPlatform();
+    assert.deepStrictEqual(await other.resolver.resolve4('auth.' + D), ['203.0.113.10']);
+  });
+
   it('[DNZ7] a bare domain row of the wrong shape is not served: the files stay', async () => {
     const warnings = [];
     const store = createStore({ rows: { '@': { cname: 'elsewhere.example.net' } } });
