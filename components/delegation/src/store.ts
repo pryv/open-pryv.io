@@ -300,6 +300,102 @@ async function findByRelId (kind: RecordKind, mall: MallLike, userId: string, re
   return events.length > 0 ? await openedRecord(mall, userId, events[0]) : null;
 }
 
+// ------------------------------------------------------------ invite expiry
+
+/**
+ * When a pending invite expires (unix seconds): its `expiresAt`, else (an
+ * invite recorded by an earlier release) 30 days after it was requested,
+ * which no invite ever outlived.
+ */
+function inviteExpiresAt (event: EventLike): number {
+  const c = (event?.content || {}) as { expiresAt?: unknown; requestedAt?: unknown };
+  if (typeof c.expiresAt === 'number' && Number.isFinite(c.expiresAt)) return c.expiresAt;
+  const since = typeof c.requestedAt === 'number' && Number.isFinite(c.requestedAt) ? c.requestedAt : (event?.time ?? 0);
+  return since + C.LEGACY_INVITE_TTL_SECONDS;
+}
+
+/** True for a pending invite past its expiry. */
+function isExpiredInvite (event: EventLike, now: number): boolean {
+  return event?.content?.status === C.STATUS.INVITE && inviteExpiresAt(event) <= now;
+}
+
+/** Runs one removal; a failure is skipped (the next write retries it). */
+async function bestEffort (step: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await step();
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
+
+/**
+ * Delete the expired invites among `rows` (records of `kind` as stored, read
+ * by the caller, oldest first), at most `EXPIRED_SWEEP_MAX`, best effort.
+ * Returns how many were deleted.
+ *
+ * - mirrors (the delegate's side): with the notify access an interrupted
+ *   accept may have left;
+ * - anchors (the requester's side): with their invite capability. Expiry is
+ *   the anchor's `expiresAt`, else its capability's, else 30 days after the
+ *   request (a missing capability counts only then). An invite sent for an
+ *   account transfer is never deleted here: the transfer flow reads it as
+ *   expired and withdraws it itself. Nothing is sent to the delegate's core:
+ *   its mirror expires by the same rule.
+ */
+async function sweepExpiredInvites (kind: RecordKind, mall: MallLike, userId: string, rows: EventLike[], now: number): Promise<number> {
+  const pending = rows.filter((r) => r?.content?.status === C.STATUS.INVITE);
+  if (pending.length === 0) return 0;
+  if (kind === 'mirror') {
+    const expired = pending.filter((r) => isExpiredInvite(r, now)).slice(0, C.EXPIRED_SWEEP_MAX);
+    if (expired.length === 0) return 0;
+    const relIds = new Set(expired.map((r) => String(r.content.relId)));
+    await bestEffort(async () => {
+      for (const a of (await mall.accesses.get(userId, {})) || []) {
+        const d = a?.clientData?.delegation as { kind?: string; relId?: string } | undefined;
+        if (d?.kind === C.CLIENTDATA_KIND.NOTIFY && relIds.has(String(d.relId))) await deleteAccessById(mall, userId, a.id);
+      }
+    });
+    let deleted = 0;
+    for (const r of expired) if (await bestEffort(() => deleteMirror(mall, userId, r))) deleted++;
+    return deleted;
+  }
+  const candidates = pending.filter((r) => (r.content as AnchorContent).purpose !== C.PURPOSE_ACCOUNT_TRANSFER);
+  if (candidates.length === 0) return 0;
+  // The capabilities, by relationship: needed for an anchor without its own
+  // expiry, and to delete the capability of an expired one.
+  let capabilities: Map<string, AccessRow> | null = null;
+  const needCapabilities = candidates.some((r) => {
+    const own = (r.content as AnchorContent).expiresAt;
+    return typeof own !== 'number' || own <= now;
+  });
+  if (needCapabilities) {
+    const ok = await bestEffort(async () => {
+      capabilities = new Map();
+      for (const a of (await mall.accesses.get(userId, {})) || []) {
+        const d = a?.clientData?.delegation as { kind?: string; relId?: string } | undefined;
+        if (d?.kind === C.CLIENTDATA_KIND.INVITE_CAPABILITY && d.relId != null) capabilities.set(String(d.relId), a);
+      }
+    });
+    if (!ok) return 0;
+  }
+  const caps = capabilities as Map<string, AccessRow> | null;
+  const expired = candidates.filter((r) => {
+    const c = r.content as AnchorContent;
+    if (typeof c.expiresAt === 'number') return c.expiresAt <= now;
+    const capability = caps?.get(String(c.relId));
+    if (capability != null && typeof capability.expires === 'number') return capability.expires <= now;
+    return inviteExpiresAt(r) <= now;
+  }).slice(0, C.EXPIRED_SWEEP_MAX);
+  let deleted = 0;
+  for (const r of expired) {
+    const capability = caps?.get(String(r.content.relId));
+    if (capability != null && !(await bestEffort(() => deleteAccessById(mall, userId, capability.id)))) continue;
+    if (await bestEffort(() => deleteAnchor(mall, userId, r))) deleted++;
+  }
+  return deleted;
+}
+
 /** A stored record with its credentials opened (see `openedRecord`). */
 async function openRecord (mall: MallLike, userId: string, event: EventLike): Promise<EventLike> {
   return await openedRecord(mall, userId, event);
@@ -601,6 +697,9 @@ export {
   ensureParents,
   readAllStored,
   openRecord,
+  inviteExpiresAt,
+  isExpiredInvite,
+  sweepExpiredInvites,
   listAnchorsStored,
   hasDelegationAnchor,
   listMirrorsStored,

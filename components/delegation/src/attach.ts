@@ -154,6 +154,11 @@ async function requestAttach (deps: RequestAttachDeps, params: {
     throw delegationError(DelegationErrorIds.UNKNOWN_USERNAME, 'Unknown delegate account "' + delegateUsername + '"', 404);
   }
 
+  // This account's pending requests, oldest first: the expired ones are
+  // deleted (one of them may be the duplicate checked below).
+  const sent = await store.listAnchorsStored(mall, params.bUserId, { status: C.STATUS.INVITE, sortAscending: true });
+  await store.sweepExpiredInvites('anchor', mall, params.bUserId, sent, now());
+
   // Duplicate rejection — an existing invite OR active relationship to the same
   // delegate blocks a second request. So does a stale one (its delegate
   // account is gone): one anchor per delegate name, and the stale one still
@@ -186,6 +191,7 @@ async function requestAttach (deps: RequestAttachDeps, params: {
     status: C.STATUS.INVITE,
     origin: C.ORIGIN.ATTACHED,
     requestedAt,
+    expiresAt,
   };
   if (typeof params.purpose === 'string' && params.purpose.length > 0) anchorContent.purpose = params.purpose;
   const anchor = await store.createAnchor(mall, params.bUserId, anchorContent, now);
@@ -273,13 +279,25 @@ async function handleSystemInvite (deps: SystemInviteDeps, payload: InvitePayloa
   const existing = await store.findMirrorByRelId(mall, aUserId, payload.relId);
   if (existing != null) return { ok: true };
 
+  // The pending invites the account holds, oldest first: the expired ones
+  // are deleted.
+  const at = now();
+  const pending = await store.listMirrorsStored(mall, aUserId, { status: C.STATUS.INVITE, sortAscending: true });
+  await store.sweepExpiredInvites('mirror', mall, aUserId, pending, at);
+
+  // The expiry the requesting core asks, never more than the longest an
+  // invite may stay pending; none asked (an older core) means that longest.
+  const asked = typeof payload.expiresAt === 'number' && Number.isFinite(payload.expiresAt)
+    ? payload.expiresAt
+    : at + C.LEGACY_INVITE_TTL_SECONDS;
   const mirrorContent: MirrorContent = {
     relId: payload.relId,
     controlled: { username: payload.controlled.username, hostSlug: payload.controlled.hostSlug },
     status: C.STATUS.INVITE,
     origin: C.ORIGIN.ATTACHED,
     capabilityUrl: payload.capabilityUrl,
-    requestedAt: now(),
+    requestedAt: at,
+    expiresAt: Math.min(asked, at + C.MAX_INVITE_TTL_SECONDS),
   };
   await store.createMirror(mall, aUserId, mirrorContent, now);
   return { ok: true };
@@ -313,6 +331,14 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
   if (content.status !== C.STATUS.INVITE) {
     throw delegationError(DelegationErrorIds.NOT_FOUND, 'This delegation invite is no longer pending', 404);
   }
+  // An expired invite is removed without asking the controlled account (its
+  // capability has expired too), as when that account answers 410.
+  if (store.isExpiredInvite(mirror, now())) {
+    await removeMirror(mall, params.aUserId, mirror);
+    await sweepPendingMirrors(mall, params.aUserId, now());
+    throw delegationError(DelegationErrorIds.INVITE_EXPIRED, 'The delegation invite has expired', 410);
+  }
+  await sweepPendingMirrors(mall, params.aUserId, now());
   const capabilityUrl = content.capabilityUrl;
   if (capabilityUrl == null) {
     throw delegationError(DelegationErrorIds.INVITE_EXPIRED, 'The delegation invite has expired', 410);
@@ -349,12 +375,7 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
       // 410: B withdrew it for good (expired, refused by its host, stale):
       // the mirror and the notify access minted above have nothing left to serve.
       // Best effort: a failed removal keeps the 410 answer (refuse removes it later).
-      if (peer.status === 410) {
-        try {
-          await dropNotifyAccess(mall, params.aUserId, content.relId);
-          await store.deleteMirror(mall, params.aUserId, mirror);
-        } catch (_e) { /* the mirror lingers until refused or reconciled */ }
-      }
+      if (peer.status === 410) await removeMirror(mall, params.aUserId, mirror);
       throw delegationError(DelegationErrorIds.INVITE_EXPIRED,
         'The delegation invite is no longer valid on the controlled account', 410, { peerStatus: peer.status });
     }
@@ -686,6 +707,7 @@ async function refuseAttach (deps: AcceptRefuseDeps, params: {
   }
   await dropNotifyAccess(mall, params.aUserId, content.relId);
   await store.deleteMirror(mall, params.aUserId, mirror);
+  await sweepPendingMirrors(mall, params.aUserId, deps.now());
   return {};
 }
 
@@ -782,8 +804,14 @@ async function listByStatus (kind: store.RecordKind, mall: MallLike, userId: str
   return { events, truncated };
 }
 
-async function listDelegates (mall: MallLike, bUserId: string): Promise<{ delegates: Array<Record<string, unknown>>; truncated: boolean }> {
-  const { events: anchors, truncated } = await listByStatus('anchor', mall, bUserId);
+/**
+ * `now` (unix seconds): expired invites are left out, except one sent for an
+ * account transfer (the owner sees the pending transfer; its lifecycle
+ * belongs to the transfer flow).
+ */
+async function listDelegates (mall: MallLike, bUserId: string, now: number = Math.floor(Date.now() / 1000)): Promise<{ delegates: Array<Record<string, unknown>>; truncated: boolean }> {
+  const { events, truncated } = await listByStatus('anchor', mall, bUserId);
+  const anchors = events.filter((a) => (a.content as AnchorContent).purpose === C.PURPOSE_ACCOUNT_TRANSFER || !store.isExpiredInvite(a, now));
   const delegates = anchors.map((a) => {
     const c = a.content as AnchorContent;
     return {
@@ -799,8 +827,10 @@ async function listDelegates (mall: MallLike, bUserId: string): Promise<{ delega
   return { delegates, truncated };
 }
 
-async function listControlled (mall: MallLike, aUserId: string): Promise<{ controlled: Array<Record<string, unknown>>; truncated: boolean }> {
-  const { events: mirrors, truncated } = await listByStatus('mirror', mall, aUserId);
+/** `now` (unix seconds): expired invites are left out. */
+async function listControlled (mall: MallLike, aUserId: string, now: number = Math.floor(Date.now() / 1000)): Promise<{ controlled: Array<Record<string, unknown>>; truncated: boolean }> {
+  const { events, truncated } = await listByStatus('mirror', mall, aUserId);
+  const mirrors = events.filter((m) => !store.isExpiredInvite(m, now));
   const controlled = mirrors.map((m) => {
     const c = m.content as MirrorContent;
     return {
@@ -816,6 +846,27 @@ async function listControlled (mall: MallLike, aUserId: string): Promise<{ contr
 }
 
 // ------------------------------------------------------------------ helpers
+
+/**
+ * Removes an invite the delegate's side holds for good (expired, or
+ * withdrawn by the controlled account), with the notify access an accept
+ * may have minted. Best effort: a failed removal leaves it for refuse or the
+ * next sweep.
+ */
+async function removeMirror (mall: MallLike, aUserId: string, mirror: store.EventLike): Promise<void> {
+  try {
+    await dropNotifyAccess(mall, aUserId, String(mirror.content?.relId));
+    await store.deleteMirror(mall, aUserId, mirror);
+  } catch (_e) { /* the mirror lingers until refused or swept */ }
+}
+
+/** Deletes the expired invites the account holds (the oldest page), best effort. */
+async function sweepPendingMirrors (mall: MallLike, aUserId: string, now: number): Promise<void> {
+  try {
+    const pending = await store.listMirrorsStored(mall, aUserId, { status: C.STATUS.INVITE, sortAscending: true });
+    await store.sweepExpiredInvites('mirror', mall, aUserId, pending, now);
+  } catch (_e) { /* the next write retries */ }
+}
 
 async function dropNotifyAccess (mall: MallLike, userId: string, relId: string): Promise<void> {
   const notify = await store.findMarkerAccess(mall, userId, relId, C.CLIENTDATA_KIND.NOTIFY);

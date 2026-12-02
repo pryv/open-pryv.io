@@ -12,10 +12,16 @@
  * then not offered.
  */
 
+import { constants as delegationConstants } from 'delegation';
+
 type UserRef = { id: string; username: string };
 
-/** The purpose recorded on a delegation invite sent for an account transfer. */
-export const TRANSFER_INVITE_PURPOSE = 'account-transfer';
+/**
+ * The purpose recorded on a delegation invite sent for an account transfer
+ * (the delegation plugin keeps such an invite past its expiry: the transfer
+ * flow withdraws it).
+ */
+export const TRANSFER_INVITE_PURPOSE: string = delegationConstants.PURPOSE_ACCOUNT_TRANSFER;
 
 export type RelationshipState = {
   status: 'active' | 'invite' | 'stale' | 'none';

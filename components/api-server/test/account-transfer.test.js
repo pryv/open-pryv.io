@@ -609,6 +609,28 @@ describe('[ACTR] account transfer', function () {
       assert.equal((await accept(claimant, owner)).status, 200, 'the new invite can be accepted');
     });
 
+    it('[DEXP7] an expired transfer invite is kept when the owner sends another request, and is then issued again', async function () {
+      const { owner, claimant, token } = await openFor();
+      assert.equal((await claim(owner, token, claimant)).status, 200);
+      const firstRel = (await state.getTransfer(owner.id)).claimedBy.relId;
+      const delegation = require('delegation');
+      const mall = await require('api-server/src/methods/helpers/cmcMall.ts').buildMallForCmc();
+      const anchor = await delegation.store.findAnchorByDelegate(mall, owner.id, claimant.username);
+      await delegation.store.updateAnchorContent(mall, owner.id, anchor, { expiresAt: timestamp.now() - 1 });
+      const accesses = await new Promise((resolve, reject) => storageLayer.accesses.find({ id: owner.id, username: owner.username }, {}, null, (err, rows) => (err ? reject(err) : resolve(rows))));
+      const capability = accesses.find((a) => a.clientData?.delegation?.kind === 'invite-capability');
+      await new Promise((resolve, reject) => storageLayer.accesses.updateOne({ id: owner.id, username: owner.username }, { id: capability.id }, { expires: timestamp.now() - 1 },
+        (err) => (err ? reject(err) : resolve())));
+      // Another request of the owner deletes its expired invites, never the transfer one.
+      const other = await freshUser('actd');
+      const req = await coreRequest.post(`/${owner.username}/delegations/attach-request`).set('Authorization', owner.token).send({ delegateUsername: other.username });
+      assert.equal(req.status, 201, JSON.stringify(req.body));
+      const kept = await delegation.store.findAnchorByDelegate(mall, owner.id, claimant.username);
+      assert.equal(kept?.content.relId, firstRel, 'the expired transfer invite is kept');
+      assert.equal((await claim(owner, token, claimant)).body.transfer.status, 'invited');
+      assert.notEqual((await state.getTransfer(owner.id)).claimedBy.relId, firstRel, 'read as expired: a new invite');
+    });
+
     it('[ACTR5F] refusals: a wrong token, a closed window, an unknown claimant', async function () {
       const { owner, claimant, token } = await openFor();
       assert.equal(errorId(await claim(owner, token.slice(1), claimant)), 'auto-deletion-transfer-invalid-link');

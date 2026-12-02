@@ -349,11 +349,11 @@ describe('delegation attach handshake', function () {
     const mall = makeFakeMall();
     const req = await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
 
-    let delegates = (await attach.listDelegates(mall, USER_B)).delegates;
+    let delegates = (await attach.listDelegates(mall, USER_B, nowSeconds())).delegates;
     assert.equal(delegates.length, 1);
     assert.equal(delegates[0].status, C.STATUS.INVITE);
 
-    let controlled = (await attach.listControlled(mall, USER_A)).controlled;
+    let controlled = (await attach.listControlled(mall, USER_A, nowSeconds())).controlled;
     assert.equal(controlled.length, 1);
     assert.equal(controlled[0].status, C.STATUS.INVITE);
     // No capability url / control endpoint / token leaked.
@@ -362,9 +362,9 @@ describe('delegation attach handshake', function () {
     assert.equal(JSON.stringify(controlled).includes('tok'), false);
 
     await attach.acceptAttach(acceptDeps(mall), { aUserId: USER_A, aUsername: NAME_A, controlledUsername: NAME_B });
-    delegates = (await attach.listDelegates(mall, USER_B)).delegates;
+    delegates = (await attach.listDelegates(mall, USER_B, nowSeconds())).delegates;
     assert.equal(delegates[0].status, C.STATUS.ACTIVE);
-    controlled = (await attach.listControlled(mall, USER_A)).controlled;
+    controlled = (await attach.listControlled(mall, USER_A, nowSeconds())).controlled;
     assert.equal(controlled[0].status, C.STATUS.ACTIVE);
     assert.equal(JSON.stringify(controlled).includes('controlApiEndpoint'), false, 'active mirror still hides control endpoint');
     assert.equal(controlled[0].relId, req.relId);
@@ -720,15 +720,15 @@ describe('[DLOR] delegation relationship origin (attach path)', function () {
     const req = await attach.requestAttach(requestDeps(mall), { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A });
     assert.equal((await anchorFor(mall, NAME_A)).content.origin, C.ORIGIN.ATTACHED, 'stored on the anchor at the request');
     assert.equal((await store.findMirrorByRelId(mall, USER_A, req.relId)).content.origin, C.ORIGIN.ATTACHED, 'stored on the mirror at the invite');
-    assert.equal((await attach.listDelegates(mall, USER_B)).delegates[0].origin, C.ORIGIN.ATTACHED);
-    assert.equal((await attach.listControlled(mall, USER_A)).controlled[0].origin, C.ORIGIN.ATTACHED);
+    assert.equal((await attach.listDelegates(mall, USER_B, nowSeconds())).delegates[0].origin, C.ORIGIN.ATTACHED);
+    assert.equal((await attach.listControlled(mall, USER_A, nowSeconds())).controlled[0].origin, C.ORIGIN.ATTACHED);
 
     // The fake clock never moves: requested and activated at the same instant,
     // which the rule for older records would read as "created". The stored
     // origin decides.
     await attach.acceptAttach(acceptDeps(mall), { aUserId: USER_A, aUsername: NAME_A, controlledUsername: NAME_B });
-    const delegates = (await attach.listDelegates(mall, USER_B)).delegates;
-    const controlled = (await attach.listControlled(mall, USER_A)).controlled;
+    const delegates = (await attach.listDelegates(mall, USER_B, nowSeconds())).delegates;
+    const controlled = (await attach.listControlled(mall, USER_A, nowSeconds())).controlled;
     assert.equal(delegates[0].status, C.STATUS.ACTIVE);
     assert.equal(delegates[0].requestedAt, delegates[0].activatedAt, 'same instant under the fake clock');
     assert.equal(delegates[0].origin, C.ORIGIN.ATTACHED);
@@ -770,7 +770,7 @@ describe('[DLOR] delegation relationship origin (attach path)', function () {
     for (const m of mirrors) await store.createMirror(mall, USER_A, m, nowSeconds);
 
     const byRel = (list) => Object.fromEntries(list.map((x) => [x.relId, x.origin]));
-    assert.deepEqual(byRel((await attach.listDelegates(mall, USER_B)).delegates), {
+    assert.deepEqual(byRel((await attach.listDelegates(mall, USER_B, nowSeconds())).delegates), {
       'r-created': 'created',
       'r-attached': 'attached',
       'r-invite': 'attached',
@@ -778,7 +778,7 @@ describe('[DLOR] delegation relationship origin (attach path)', function () {
       'r-stored': 'attached',
       'r-bogus': 'created',
     });
-    assert.deepEqual(byRel((await attach.listControlled(mall, USER_A)).controlled), {
+    assert.deepEqual(byRel((await attach.listControlled(mall, USER_A, nowSeconds())).controlled), {
       'm-created': 'created',
       'm-attached': 'attached',
       'm-no-times': 'attached',

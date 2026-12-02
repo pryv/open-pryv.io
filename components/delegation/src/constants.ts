@@ -170,6 +170,20 @@ const READ_PAGE = 1000;
 // (`truncated`), and a lookup by name refuses rather than answer "not found".
 const READ_MAX_PAGES = 20;
 
+// --- Pending invites ---
+
+// The longest an invite may stay pending: an expiry asked by a peer core is
+// clamped to it.
+const MAX_INVITE_TTL_SECONDS = 30 * 24 * 60 * 60;
+// The lifetime of an invite recorded without an expiry (an earlier release,
+// or a peer core that sends none): no invite ever lived longer.
+const LEGACY_INVITE_TTL_SECONDS = 30 * 24 * 60 * 60;
+// Expired invites one write deletes at most (oldest first).
+const EXPIRED_SWEEP_MAX = 200;
+// The purpose of an invite sent on the owner's behalf for an account
+// transfer: its lifecycle belongs to the transfer flow.
+const PURPOSE_ACCOUNT_TRANSFER = 'account-transfer';
+
 export {
   // namespaces (reserved roots)
   NS,
@@ -207,4 +221,10 @@ export {
   // reads
   READ_PAGE,
   READ_MAX_PAGES,
+
+  // pending invites
+  MAX_INVITE_TTL_SECONDS,
+  LEGACY_INVITE_TTL_SECONDS,
+  EXPIRED_SWEEP_MAX,
+  PURPOSE_ACCOUNT_TRANSFER,
 };

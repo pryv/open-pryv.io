@@ -64,6 +64,8 @@ type AnchorContent = {
   controlAccessId?: string;
   patAccessId?: string;
   lastTokenIssuedAt?: number;
+  /** When a pending invite expires (unix seconds); meaningful while `invite` only. See `inviteExpiresAt`. */
+  expiresAt?: number;
   /**
    * What the relationship was requested for, when not the owner's own choice
    * (`account-transfer`: requested on the owner's behalf for a transfer of the
@@ -86,6 +88,8 @@ type MirrorContent = {
   controlApiEndpoint?: string;
   requestedAt?: number;
   activatedAt?: number;
+  /** When a pending invite expires (unix seconds); meaningful while `invite` only. See `inviteExpiresAt`. */
+  expiresAt?: number;
 };
 
 /**

@@ -741,7 +741,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
     ...clientGate('delegations.listDelegates'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
       try {
-        const r = await delegation.listDelegates(mall, context.user.id);
+        const r = await delegation.listDelegates(mall, context.user.id, nowSeconds());
         result.delegates = r.delegates;
         // Only when a read was cut: the key is absent otherwise.
         if (r.truncated === true) result.truncated = true;
@@ -754,7 +754,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
     ...clientGate('delegations.listControlled'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
       try {
-        const r = await delegation.listControlled(mall, context.user.id);
+        const r = await delegation.listControlled(mall, context.user.id, nowSeconds());
         result.controlled = r.controlled;
         if (r.truncated === true) result.truncated = true;
         next();
@@ -1175,6 +1175,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
         return;
       }
       for (const stored of page) {
+        // An expired invite: nothing left to refuse or cancel on the other side.
+        if (delegation.store.isExpiredInvite(stored, nowSeconds())) continue;
         let record;
         try {
           record = await delegation.store.openRecord(mall, account.id, stored);

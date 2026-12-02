@@ -169,7 +169,7 @@ describe('[DRDS] delegation store reads', function () {
       assert.equal(opened, 1);
       opened = 0;
       const attach = require('../src/attach.ts');
-      const list = await attach.listControlled(mall, USER);
+      const list = await attach.listControlled(mall, USER, t);
       assert.equal(list.controlled.length, 5);
       assert.equal(opened, 0);
     } finally {
