@@ -140,14 +140,18 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
     await persistClient(db, row({ clientId: ids.op, tokenEndpointAuthMethod: 'client_secret_basic', clientSecretHash: 'scrypt$not-a-real-hash' }));
   }
 
-  /** Records of `methodId` (or an action) in a trail since `since` (seconds). */
-  async function trail (userId, action, since, atLeast = 1) {
+  /**
+   * Records of `methodId` (or an action) in a trail since `since` (seconds),
+   * polled until `atLeast` of them match `match` (records are written after
+   * the answer: a refusal of the same action may be there before the act).
+   */
+  async function trail (userId, action, since, atLeast = 1, match = () => true) {
     const deadline = Date.now() + 5000;
     for (;;) {
       const store = await auditStorage.forUser(userId);
       const rows = (await store.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + action] }]] }] }))
         .filter((e) => e.time >= since);
-      if (rows.length >= atLeast || Date.now() > deadline) return rows;
+      if (rows.filter(match).length >= atLeast || Date.now() > deadline) return rows;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
@@ -200,8 +204,8 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
     assert.equal(ok.body.client.validation.app.by, 'admin-key');
     if (audit != null) {
       // (The refusals above may fall in the same second: the record of the act done.)
-      const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.approve', since))
-        .find((e) => e.content.record.target?.clientId === ids.eu && e.content.record.diff != null);
+      const isAct = (e) => e.content.record.target?.clientId === ids.eu && e.content.record.diff != null;
+      const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.oauthClients.approve', since, 1, isAct)).find(isAct);
       assert.ok(rec != null, 'in the platform trail');
       assert.deepEqual(rec.content.record.subject, { via: 'admin-key' });
       assert.deepEqual(rec.content.record.target, { clientId: ids.eu });
@@ -338,11 +342,12 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
       assert.ok(filtered.body.publishers.every((p) => p.status === 'validated'));
       if (audit != null) {
         // (The creation may fall in the same second: the record of this decision.)
-        const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.publishers.set', since)).find((e) => e.content.record.diff?.to?.status === 'validated');
+        const isDecision = (e) => e.content.record.diff?.to?.status === 'validated';
+        const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.publishers.set', since, 1, isDecision)).find(isDecision);
         assert.deepEqual(rec.content.record.target, { publisherUserId: owner.userId });
         assert.deepEqual([rec.content.record.diff.from.status, rec.content.record.diff.to.status], ['pending', 'validated']);
-        const owns = await trail(owner.userId, 'oauth.publisher.reviewed', since);
-        const own = owns.find((e) => e.content.record.to?.status === 'validated');
+        const isReviewed = (e) => e.content.record.to?.status === 'validated';
+        const own = (await trail(owner.userId, 'oauth.publisher.reviewed', since, 1, isReviewed)).find(isReviewed);
         assert.ok(own != null, 'in the publisher\'s trail');
         assert.deepEqual([own.content.record.by, own.content.record.reason], ['platform-administrator', 'KYC done']);
         assert.ok(!JSON.stringify(own.content).includes(eu.userId), 'never the reviewing account');
