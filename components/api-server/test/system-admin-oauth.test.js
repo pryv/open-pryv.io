@@ -344,6 +344,7 @@ describe('[ADMO] OAuth client and publisher review over HTTP', function () {
         // (The creation may fall in the same second: the record of this decision.)
         const isDecision = (e) => e.content.record.diff?.to?.status === 'validated';
         const rec = (await trail(PLATFORM_TRAIL_USER_ID, 'system.publishers.set', since, 1, isDecision)).find(isDecision);
+        assert.ok(rec != null, 'the decision recorded in the platform trail');
         assert.deepEqual(rec.content.record.target, { publisherUserId: owner.userId });
         assert.deepEqual([rec.content.record.diff.from.status, rec.content.record.diff.to.status], ['pending', 'validated']);
         const isReviewed = (e) => e.content.record.to?.status === 'validated';
