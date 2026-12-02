@@ -21,7 +21,9 @@
  *     re-issue reuses the same session + the same access (create-or-update keyed
  *     on {name, type:personal}), never a second.
  *
- *   getToken — runs on the DELEGATE's core (A), gated on A's personal token. It
+ *   getToken: runs on the DELEGATE's core (A), gated on a personal token of A
+ *     that is not itself a delegated session (no chains: the host refuses a
+ *     delegate token of A with `delegation-chain-not-allowed`). It
  *     loads the mirror's control endpoint SERVER-SIDE (the control token never
  *     reaches A's client) and calls handleIssueToken on B (same-core direct
  *     dispatch or cross-core postToPeer). It returns the PAT + B's apiEndpoint to
