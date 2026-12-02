@@ -23,8 +23,8 @@ import { createServer } from 'node:net';
 import type { Socket as DgramSocket, RemoteInfo } from 'node:dgram';
 import type { Server as NetServer, Socket as NetSocket } from 'node:net';
 import type { ConfigLike as BoilerConfig, Logger } from '@pryv/boiler';
-import { validateRequest, isIgnorableUdpSource } from './wire.ts';
-import type { WireResult, WireHeader } from './wire.ts';
+import { validateRequest, isIgnorableUdpSource, TYPE_OPT } from './wire.ts';
+import type { WireResult, WireHeader, EdnsQuery } from './wire.ts';
 import { validateDnsRecord, isEncodableAnswer, normalizeStoredRecord } from './recordValidation.ts';
 import type { EncodableAnswer } from './recordValidation.ts';
 import { isPlatformNoAnswer } from 'storages/interfaces/platformStorage/noAnswer.ts';
@@ -75,8 +75,18 @@ const TCP_ABSOLUTE_DEADLINE_MS = 20000;
 /** Default cap on simultaneous TCP connections (config `dns.tcpMaxConnections`). */
 const DEFAULT_TCP_MAX_CONNECTIONS = 64;
 
-/** A UDP answer larger than this is sent truncated (TC=1, no records); no EDNS. */
+/**
+ * A UDP answer to a query without an OPT larger than this is sent truncated
+ * (TC=1, no records) (RFC 1035 section 4.2.1).
+ */
 const UDP_MAX_RESPONSE = 512;
+
+/**
+ * The UDP payload size this server advertises in its OPT, and the ceiling of a
+ * UDP answer to a query with an OPT: the requestor's size, at least 512, at
+ * most this (RFC 6891 section 6.2.3 to 6.2.5; 1232 avoids IP fragmentation).
+ */
+const EDNS_UDP_PAYLOAD = 1232;
 
 /** A DNS message carries a 16-bit length prefix over TCP, so 65535 is the ceiling. */
 const TCP_MAX_MESSAGE = 65535;
@@ -118,6 +128,33 @@ type PlatformLike = {
   peekUserCoreForRouting?: (username: string) => string | null | undefined;
 };
 type RrlOptions = { perSecond: number; slip: number; missesPerSecond?: number };
+
+/** Largest UDP answer for a query: 512 without an OPT, else the requestor's size within [512, 1232]. */
+function udpResponseLimit (edns: EdnsQuery | null): number {
+  if (edns == null) return UDP_MAX_RESPONSE;
+  return Math.min(Math.max(edns.udpPayloadSize, UDP_MAX_RESPONSE), EDNS_UDP_PAYLOAD);
+}
+
+/** DO bit of the OPT TTL (RFC 3225 section 3, RFC 6891 section 6.1.4). */
+const OPT_TTL_DO = 0x8000;
+
+/**
+ * The response OPT (RFC 6891 section 6.1.2 / 6.1.3): root owner, TYPE 41,
+ * CLASS = our UDP payload size, TTL = extended RCODE (the bits of `rcode`
+ * above the 4 header bits), version 0, the query's DO bit copied (RFC 3225
+ * section 3 makes the copy a MUST; no DNSSEC record is ever served, the zone is
+ * unsigned), the other Z bits 0, no options.
+ */
+function encodeOpt (rcode: number, edns: EdnsQuery): Buffer {
+  const opt = Buffer.alloc(11);
+  opt[0] = 0; // root owner name
+  opt.writeUInt16BE(TYPE_OPT, 1);
+  opt.writeUInt16BE(EDNS_UDP_PAYLOAD, 3);
+  const ttl = (((rcode >> 4) & 0xff) << 24 >>> 0) + (edns.do ? OPT_TTL_DO : 0);
+  opt.writeUInt32BE(ttl, 5);
+  opt.writeUInt16BE(0, 9); // RDLEN
+  return opt;
+}
 
 class DnsServer {
   #config: BoilerConfig;
@@ -544,12 +581,19 @@ class DnsServer {
       case 'ignore':
         this.#warnAgg('ignored', result.reason);
         return;
-      case 'error':
-        this.#safeSend(() => send(this.#encodeHeaderOnly(result.header, result.rcode)));
+      case 'error': {
+        const { rawQuestion } = result;
+        if (rawQuestion != null) {
+          const header = this.#responseHeader(result.header, { aa: 0, rcode: result.rcode });
+          this.#safeSend(() => send(this.#encodeResponse(header, rawQuestion, [], [], result.edns)));
+        } else {
+          this.#safeSend(() => send(this.#encodeHeaderOnly(result.header, result.rcode, result.edns)));
+        }
         return;
+      }
       case 'refused': {
         const header = this.#responseHeader(result.header, { aa: 0, rcode: RCODE_REFUSED });
-        this.#safeSend(() => send(this.#encodeResponse(header, result.rawQuestion, [], [])));
+        this.#safeSend(() => send(this.#encodeResponse(header, result.rawQuestion, [], [], result.edns)));
         return;
       }
       case 'ok':
@@ -560,30 +604,33 @@ class DnsServer {
   /**
    * Build and send the answer for a conformant query. Encoding is inside the
    * try with a SERVFAIL fallback; an over-size UDP answer is truncated (TC=1,
-   * no records) and an over-cap TCP answer falls back to SERVFAIL.
+   * no records) and an over-cap TCP answer falls back to SERVFAIL. Every reply
+   * to a query with an OPT carries one (RFC 6891 section 7), truncated ones
+   * included.
    */
   async #answerOk (result: Extract<WireResult, { kind: 'ok' }>, send: SendFn, transport: Transport, udpClientAddress: string | null) {
     const base = this.#responseHeader(result.header, { aa: 1, rcode: RCODE_NOERROR });
+    const { edns } = result;
     try {
       const built = await this.#buildAnswer(result.name, result.type, base, udpClientAddress);
       if (built.limited === 'drop') return;
       if (built.limited === 'slip') {
         // Truncated, no records: a real resolver retries over TCP.
-        send(this.#encodeResponse({ ...base, aa: 0, tc: 1 }, result.rawQuestion, [], []));
+        send(this.#encodeResponse({ ...base, aa: 0, tc: 1 }, result.rawQuestion, [], [], edns));
         return;
       }
-      let buf = this.#encodeResponse(built.header, result.rawQuestion, built.answers, built.authorities);
-      if (transport === 'udp' && buf.length > UDP_MAX_RESPONSE) {
-        buf = this.#encodeResponse({ ...built.header, tc: 1 }, result.rawQuestion, [], []);
+      let buf = this.#encodeResponse(built.header, result.rawQuestion, built.answers, built.authorities, edns);
+      if (transport === 'udp' && buf.length > udpResponseLimit(edns)) {
+        buf = this.#encodeResponse({ ...built.header, tc: 1 }, result.rawQuestion, [], [], edns);
       } else if (transport === 'tcp' && buf.length > TCP_MAX_MESSAGE) {
-        buf = this.#encodeResponse({ ...built.header, aa: 0, tc: 0, rcode: RCODE_SERVFAIL }, result.rawQuestion, [], []);
+        buf = this.#encodeResponse({ ...built.header, aa: 0, tc: 0, rcode: RCODE_SERVFAIL }, result.rawQuestion, [], [], edns);
       }
       send(buf);
     } catch (err) {
       this.#warnAgg('answer', `${JSON.stringify(result.name)}: ${(err as Error).message}`);
       this.#safeSend(() => {
         const header = this.#responseHeader(result.header, { aa: 0, rcode: RCODE_SERVFAIL });
-        send(this.#encodeResponse(header, result.rawQuestion, [], []));
+        send(this.#encodeResponse(header, result.rawQuestion, [], [], edns));
       });
     }
   }
@@ -598,10 +645,12 @@ class DnsServer {
 
   /**
    * Encode a response as header + the raw question bytes (spliced verbatim) +
-   * dns2-encoded answers and authorities. The question is echoed byte-for-byte
-   * so no re-encoding can alter it; answers are encoded without compression.
+   * dns2-encoded answers and authorities, + an OPT when the query carried one.
+   * The question is echoed byte-for-byte so no re-encoding can alter it;
+   * answers are encoded without compression. `header.rcode` may be an extended
+   * RCODE: its low 4 bits go in the header, the rest in the OPT.
    */
-  #encodeResponse (header: ResponseHeader, rawQuestion: Buffer, answers: DnsAnswer[], authorities: DnsAnswer[]): Buffer {
+  #encodeResponse (header: ResponseHeader, rawQuestion: Buffer, answers: DnsAnswer[], authorities: DnsAnswer[], edns: EdnsQuery | null): Buffer {
     const h = new Packet.Header({
       id: header.id,
       qr: 1,
@@ -611,11 +660,11 @@ class DnsServer {
       rd: header.rd,
       ra: 0,
       z: 0,
-      rcode: header.rcode,
+      rcode: header.rcode & 0xf,
       qdcount: 1,
       ancount: answers.length,
       nscount: authorities.length,
-      arcount: 0
+      arcount: edns != null ? 1 : 0
     });
     const headerBuf: Buffer = h.toBuffer();
     let bodyBuf = Buffer.alloc(0);
@@ -625,11 +674,13 @@ class DnsServer {
       for (const a of authorities) Packet.Resource.encode(a, writer);
       bodyBuf = writer.toBuffer();
     }
-    return Buffer.concat([headerBuf, rawQuestion, bodyBuf]);
+    const parts = [headerBuf, rawQuestion, bodyBuf];
+    if (edns != null) parts.push(encodeOpt(header.rcode, edns));
+    return Buffer.concat(parts);
   }
 
-  /** Encode a header-only reply (qdcount 0): NOTIMP / FORMERR. */
-  #encodeHeaderOnly (wire: WireHeader, rcode: number): Buffer {
+  /** Encode a header-only reply (qdcount 0): NOTIMP / FORMERR, + an OPT when the query carried a valid one. */
+  #encodeHeaderOnly (wire: WireHeader, rcode: number, edns: EdnsQuery | null): Buffer {
     const h = new Packet.Header({
       id: wire.id,
       qr: 1,
@@ -639,13 +690,14 @@ class DnsServer {
       rd: wire.rd,
       ra: 0,
       z: 0,
-      rcode,
+      rcode: rcode & 0xf,
       qdcount: 0,
       ancount: 0,
       nscount: 0,
-      arcount: 0
+      arcount: edns != null ? 1 : 0
     });
-    return h.toBuffer();
+    const headerBuf: Buffer = h.toBuffer();
+    return edns != null ? Buffer.concat([headerBuf, encodeOpt(rcode, edns)]) : headerBuf;
   }
 
   /**
