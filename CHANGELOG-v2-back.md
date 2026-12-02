@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## 2.0.0-rc.97 - 2026-12-01
+## 2.0.0-rc.97 - 2026-12-02
 
 ### Dependencies: `ws` 8.23.1 and `node-forge` 1.4.4 (security advisories)
 

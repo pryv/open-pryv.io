@@ -1,6 +1,6 @@
 # Changelog - API Changes
 
-## 2.0.0-rc.97 - 2026-12-01
+## 2.0.0-rc.97 - 2026-12-02
 
 ### Operator notices for this release
 
