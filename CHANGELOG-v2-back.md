@@ -20,6 +20,13 @@
 - Tests: `[AOAC1-3]`, `[HAAC1]`, `[BCAC1-2]`, `[CNAC1]` (accept + back-channel with an `appId`
   differing from the scope's app: both sides carry the scope's app-code).
 
+### Dependencies: `fast-xml-parser` advisory (S3 engine)
+
+- `package-lock.json` only: `@aws-sdk/xml-builder` 3.972.29 to 3.972.43 (and `@smithy/types` 4.14.3 to
+  4.20.0), pulled by `@aws-sdk/client-s3`. The new `xml-builder` parses XML itself and no longer depends on
+  `fast-xml-parser`, which leaves the tree (it was 5.12.0, GHSA-7cfw-w2rf-f3jc, moderate, runtime).
+  `npm audit --omit=dev` is now clean. The S3 client parses list, delete and error responses as before.
+
 ### OAuth tests: one scope stream per offer
 
 - `oauth2-permission-merge.test.js` published its 17 offers on one scope stream, so each test's
