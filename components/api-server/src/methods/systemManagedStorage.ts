@@ -7,7 +7,7 @@
 import type { ResultBag } from './_types.ts';
 import { auditAs, inActorTrail, setAuditDetails, wrap } from './helpers/adminAudit.ts';
 import type { AdminAuditContext } from './helpers/adminAudit.ts';
-import { managedStoreMounted, localAccount, accountStatus, createOrGetRoot, deleteRoot, RootNameTakenError } from './helpers/managedStorageAccounts.ts';
+import { managedStoreMounted, localAccount, accountStatus, createOrGetRoot, deleteRoot, RootNameTakenError, ServiceApiMissingError } from './helpers/managedStorageAccounts.ts';
 import type { ManagedAccount } from './helpers/managedStorageAccounts.ts';
 import { managedStorage, retainedOf, viewOf, listRetainedRecords, retainedStreams, retainedEvents, inStoreStreamId, isUserIdForm } from './helpers/managedStorageRetained.ts';
 import type { RetentionRecord, RetainedEventsQuery } from 'storages/interfaces/managedStorage/ManagedStorage.ts';
@@ -94,6 +94,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         // An access the holder made before the name was reserved: the caller
         // is an administrator, naming it tells the holder nothing.
         if (err instanceof RootNameTakenError) return errors.invalidOperation(err.message, { accessId: err.accessId });
+        // A core without `service.api`: refused before anything is written.
+        if (err instanceof ServiceApiMissingError) return errors.invalidOperation(err.message);
         throw err;
       }
       const { created, access } = minted;

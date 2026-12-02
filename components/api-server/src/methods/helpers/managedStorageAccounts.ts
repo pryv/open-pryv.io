@@ -59,9 +59,28 @@ async function accessRows (account: ManagedAccount): Promise<Row[]> {
   return (await fromCallback((cb: NodeCallback) => storageLayer.accesses.find(account, {}, FIND_OPTIONS, cb)) ?? []) as Row[];
 }
 
-function answerOf (row: Row, username: string): RootAnswer {
+/**
+ * The root's answer carries its apiEndpoint, built from `service.api`: a
+ * process without it (a tool not loading the service information) cannot
+ * answer a root. Raised before anything is written.
+ */
+export class ServiceApiMissingError extends Error {
+  constructor () {
+    super('`service.api` is not set in this configuration (neither from `serviceInfoUrl` nor derived from `dnsLess.publicUrl`, ' +
+      'or `core.url` and `dns.domain`): the apiEndpoint of the root access cannot be built. Nothing was created.');
+    this.name = 'ServiceApiMissingError';
+  }
+}
+
+function serviceApiFormat (): string {
+  const format = getConfigSync().get('service:api');
+  if (typeof format !== 'string' || format.length === 0) throw new ServiceApiMissingError();
+  return format;
+}
+
+function answerOf (row: Row, username: string, apiFormat: string): RootAnswer {
   const wire = composeWireAccess(row as never) as { id: string; token: string; alias?: string | null };
-  return { id: wire.id, token: wire.token, apiEndpoint: ApiEndpoint.buildForAccess(wire, username) };
+  return { id: wire.id, token: wire.token, apiEndpoint: ApiEndpoint.buildForAccess(wire, username, apiFormat) };
 }
 
 /** The account's status: enabled (it holds a root access) and what its managed store holds. */
@@ -111,12 +130,14 @@ export async function reservedNameHolders (account: ManagedAccount): Promise<Arr
  * The account's root access: the existing one, or a new one (`created`).
  * Two concurrent calls create one root: the loser of the insert answers the
  * winner's. Throws `RootNameTakenError` when an access that is no platform
- * access holds the root's name.
+ * access holds the root's name, `ServiceApiMissingError` (before anything is
+ * written) when the apiEndpoint cannot be built.
  */
 export async function createOrGetRoot (account: ManagedAccount): Promise<{ created: boolean; access: RootAnswer }> {
+  const apiFormat = serviceApiFormat();
   const rows = await accessRows(account);
   const existing = findRoot(rows);
-  if (existing != null) return { created: false, access: answerOf(existing, account.username) };
+  if (existing != null) return { created: false, access: answerOf(existing, account.username, apiFormat) };
   const holder = rootNameHolder(rows);
   if (holder != null) throw new RootNameTakenError(holder.id);
   const storageLayer = await getStorageLayer();
@@ -127,13 +148,13 @@ export async function createOrGetRoot (account: ManagedAccount): Promise<{ creat
   } catch (err) {
     const after = await accessRows(account);
     const raced = findRoot(after);
-    if (raced != null) return { created: false, access: answerOf(raced, account.username) };
+    if (raced != null) return { created: false, access: answerOf(raced, account.username, apiFormat) };
     const taken = rootNameHolder(after);
     if (taken != null) throw new RootNameTakenError(taken.id);
     throw err;
   }
   await reindexAccessNonFatal(account.username, inserted as never);
-  return { created: true, access: answerOf(inserted, account.username) };
+  return { created: true, access: answerOf(inserted, account.username, apiFormat) };
 }
 
 /**

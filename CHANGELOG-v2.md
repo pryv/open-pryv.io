@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Fixed: managed store root listing and the `bin/admin.js` root mint
+
+- **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's
+  personal token and to its apps whenever the user policy held no entry for the store root (the
+  guide's example policy), while naming a stream of the store worked. It now lists the part of the
+  store the access may see: the streams at `read` level or above (for the personal token also
+  `create-only`; for an app of the holder, the narrower of its own grant and the policy), each
+  subtree once and without the streams withheld inside it, a listed stream whose parent the access
+  may not see shown with `parentId: null` (a visible stream under a withheld ancestor included, listed
+  on its own). An access that may see nothing there is still refused (`403`), as before; no read or
+  write right changes. With a policy covering the store root, the listing (which came back empty for
+  the personal token) now holds the root's tree minus the withheld streams and their subtrees (a
+  visible stream under a withheld one is read by naming it as `parentId`).
+- **`node bin/admin.js managed-storage root create <username>`** minted the root on a core that
+  derives `service.api` from `dnsLess.publicUrl` (or `core.url` and `dns.domain`), then failed
+  with `Cannot read properties of undefined (reading 'replace')` without printing its token. The
+  tool now derives `service.api` as the API server does at boot (from the core's configuration
+  files, environment and `--config` file) and prints the token and the same `apiEndpoint` as the
+  administration route. Without any `service.api` it refuses before creating anything, saying so;
+  the route `POST /system/admin/managed-storage/accounts/{username}/root` answers the same case with
+  `400 invalid-operation` (was `500`). To get the token of a root minted by the failing release, run
+  `managed-storage root create` again: it prints the existing root (recorded as `created: false`).
+
 ### OAuth: one scope stream per `cmc:<name>` offer (documented, warned)
 
 - An app-account client's `cmcOffers` must each be published on their own scope stream (the offer's

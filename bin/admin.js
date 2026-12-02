@@ -76,10 +76,16 @@ require('@pryv/boiler').init({
   }, {
     plugin: require('../config/plugins/core-identity')
   }, ...(args.command === 'managed-storage'
-    // `service.api` (the apiEndpoint of a root access), as bin/master.js loads it
+    // `service.api` (the apiEndpoint of a root access), as the api-server
+    // gets it: from `serviceInfoUrl`, else derived (below)
     ? [{ scope: 'serviceInfo', key: 'service', urlFromKey: 'serviceInfoUrl' }]
     : []), ...(args.config != null
     ? [{ scope: 'host-config', file: path.resolve(process.cwd(), args.config) }]
+    : []), ...(args.command === 'managed-storage'
+    // `service.api` derived from `dnsLess.publicUrl` (or `core.url` and
+    // `dns.domain`), as the api-server does; last, so that it reads the
+    // `--config` file too
+    ? [{ plugin: require('../config/plugins/public-url') }]
     : [])]
 });
 
@@ -425,8 +431,14 @@ async function managedStorageCommand ({ config }, a) {
     try {
       minted = await accounts.createOrGetRoot(account);
     } catch (err) {
-      if (!(err instanceof accounts.RootNameTakenError)) throw err;
-      console.error('admin: ' + err.message);
+      if (err instanceof accounts.RootNameTakenError || err instanceof accounts.ServiceApiMissingError) {
+        console.error('admin: ' + err.message);
+        return 1;
+      }
+      // Whether the root was written before the failure is unknown here.
+      console.error('admin: ' + ((err && err.message) || err));
+      console.error('admin: the root access may have been created: `managed-storage status ' + account.username +
+        '` tells; if it says enabled, `managed-storage root create ' + account.username + '` prints it.');
       return 1;
     }
     const { created, access } = minted;

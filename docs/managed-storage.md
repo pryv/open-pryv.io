@@ -162,7 +162,12 @@ POST /system/admin/managed-storage/accounts/alice/root
 - The same from a core's shell: `node bin/admin.js managed-storage status <username>`,
   `managed-storage root create <username>` (prints the token, an existing root's too: keep the output
   out of shared logs; each print is recorded in the platform trail, `created: false` for an existing
-  root), `managed-storage root delete <username>`. They act on accounts of the core they run on.
+  root), `managed-storage root delete <username>`. They act on accounts of the core they run on,
+  with its configuration: the printed `apiEndpoint` is built from `service.api` as the core builds it
+  at boot (`serviceInfoUrl`, or derived from `dnsLess.publicUrl`, or from `core.url` and `dns.domain`
+  on a multi-core platform), from the core's configuration files, its environment and the `--config`
+  file; without one, `root create` refuses before creating anything (the route too, with
+  `invalid-operation`).
 - An access named `platform:root` that an account created before these names were reserved (not a
   platform access) holds the root's name: the mint then answers `invalid-operation` naming that
   access (`data.accessId`), and `managed-storage status` lists such accesses. The account holder
@@ -302,8 +307,21 @@ GET https://alice.example.com/events?streams=[":_managed:ai-budget"]&limit=1   A
 - With the personal token: exactly the user policy, on the listed streams and their descendants.
   Reading the store root gives the readable part only. A stream outside the policy (or under `none`)
   answers as an absent one; a change the policy does not allow is refused (403); the store root is
-  not listed among the root streams. `streams.get` at the root lists nothing of the store, even for
-  an access holding a grant there: ask with `parentId` (the store root, or a stream).
+  not listed among the root streams. `streams.get` at the account root lists nothing of the store
+  for the personal token, even with a store-root entry in the policy. An app of the holder gets
+  there, as for any other store, the streams of its own managed grants that it may see (each with
+  its subtree, without the streams withheld inside it; for a store-root grant, the store root and its
+  tree only when the policy covers the root). To list the store, ask with `parentId` (the store
+  root, or a stream).
+  `parentId: ':_managed:'` lists the streams the access may see, with or without a store-root entry
+  in the policy: those at `read` level or above (for the personal token also `create-only`; for an
+  app of the holder, the narrower of its own grant and the policy), each subtree once, without the
+  streams withheld inside it, a stream shown whose parent the access may not see with
+  `parentId: null`. Without a store-root entry, a visible stream under a withheld ancestor is listed
+  on its own, with `parentId: null`. With a store-root entry the access may see, the listing is the
+  root's tree minus the withheld streams and their subtrees: a visible stream under a withheld one is
+  not in it (read it by naming it as `parentId`). An access that may see nothing in the store is
+  refused (`forbidden`).
 - The holder may hand on, to their own apps and shares, at most what the policy gives (see above).
 - **"Download my data"**: an export made with the personal token holds what the policy lets the
   holder read and nothing else; platform accesses are not in it (they are not listed to the holder).

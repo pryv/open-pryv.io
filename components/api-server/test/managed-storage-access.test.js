@@ -28,7 +28,7 @@ const M = (id) => ':_managed:' + id;
 describe('[MGU] managed store: the personal token and its accesses', function () {
   this.timeout(30000);
 
-  let fixtures, username, personal, rootToken, capped, diaryId;
+  let fixtures, holderUser, username, personal, rootToken, capped, diaryId;
   const eventIds = {};
 
   function setPolicy (permissions) {
@@ -47,7 +47,7 @@ describe('[MGU] managed store: the personal token and its accesses', function ()
     rootToken = cuid();
     capped = cuid();
     diaryId = 'diary-' + username;
-    const user = await fixtures.user(username);
+    const user = holderUser = await fixtures.user(username);
     await user.stream({ id: diaryId, name: 'Diary' });
     await user.access({ token: personal, type: 'personal' });
     await user.session(personal);
@@ -152,7 +152,151 @@ describe('[MGU] managed store: the personal token and its accesses', function ()
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.streams.map((s) => s.id), [M('usage-llm')]);
     assert.equal((await api('get', 'streams', personal).query({ parentId: M('secret') })).status, 400, 'withheld: as an absent stream');
-    assert.equal((await api('get', 'streams', personal).query({ parentId: M('') })).status, 403);
+    // the store root: the readable part only (the policy holds no store-root entry)
+    res = await api('get', 'streams', personal).query({ parentId: M('') });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.streams.map((s) => s.id).sort(), [M('budget'), M('usage')]);
+  });
+
+  it('[MGU14] streams.get at the store root lists the readable part: the guide\'s policy (no store-root entry), the holder and its apps; nothing widened', async () => {
+    const guidePolicy = [{ streamId: M('usage'), level: 'read' }, { streamId: M('budget'), level: 'read' }];
+    const listRoot = (token, parentId = M('')) => api('get', 'streams', token).query({ parentId });
+    /** Every id of a stream tree. */
+    const allIds = (streams) => streams.flatMap((s) => [s.id, ...allIds(s.children ?? [])]);
+    function assertReadablePart (res, what) {
+      assert.equal(res.status, 200, what + ': ' + JSON.stringify(res.body));
+      assert.deepEqual(res.body.streams.map((s) => s.id).sort(), [M('budget'), M('usage')], what);
+      assert.deepEqual(allIds(res.body.streams).sort(), [M('budget'), M('usage'), M('usage-llm')], what);
+      for (const s of res.body.streams) assert.equal(s.parentId, null, what + ': the store root is not listable, so no parent shown');
+    }
+    setPolicy(guidePolicy);
+    assertReadablePart(await listRoot(personal), 'personal');
+    assertReadablePart(await listRoot(personal, ':local::_managed:'), 'personal, alias spelling of the root');
+    // an app holding contribute on the store root, capped by the policy
+    assertReadablePart(await listRoot(capped), 'capped app');
+    // an app the holder made, reading `usage` only: that subtree only
+    const created = await api('post', 'accesses', personal).send({ name: 'mgu-list-' + cuid().slice(-6), type: 'app', permissions: [{ streamId: M('usage'), level: 'read' }] });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const usageApp = created.body.access.token;
+    let res = await listRoot(usageApp);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(allIds(res.body.streams).sort(), [M('usage'), M('usage-llm')]);
+    // a stream and its descendant both covered: listed once
+    setPolicy([...guidePolicy, { streamId: M('usage-llm'), level: 'read' }]);
+    assertReadablePart(await listRoot(personal), 'personal, nested entries');
+    // a descendant only: listed without its parent
+    setPolicy([{ streamId: M('usage-llm'), level: 'read' }]);
+    res = await listRoot(personal);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.streams.map((s) => [s.id, s.parentId]), [[M('usage-llm'), null]]);
+    // negative: nothing readable there, refused as before (and as an app reading nothing of the store)
+    setPolicy(guidePolicy);
+    const noManaged = await api('post', 'accesses', personal).send({ name: 'mgu-none-' + cuid().slice(-6), type: 'app', permissions: [{ streamId: diaryId, level: 'read' }] });
+    assert.equal(noManaged.status, 201, JSON.stringify(noManaged.body));
+    const secretOnly = cuid();
+    await holderUser.access({ token: secretOnly, type: 'app', name: 'mgu-secret-only', permissions: [{ streamId: M('secret'), level: 'read' }] });
+    for (const [token, what] of [[noManaged.body.access.token, 'app without managed grant'], [secretOnly, 'app whose grant the policy does not cover']]) {
+      res = await listRoot(token);
+      assert.equal(res.status, 403, what + ': ' + JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'forbidden');
+    }
+    setPolicy([]);
+    for (const token of [personal, capped, usageApp]) assert.equal((await listRoot(token)).status, 403, 'empty policy: nothing to list');
+    // the policy covering the store root: the whole tree but what it withholds (`none`)
+    setPolicy([{ streamId: M(''), level: 'read' }, { streamId: M('secret'), level: 'none' }]);
+    for (const [token, what] of [[personal, 'personal'], [capped, 'capped app']]) {
+      res = await listRoot(token);
+      assert.equal(res.status, 200, what + ': ' + JSON.stringify(res.body));
+      const ids = allIds(res.body.streams);
+      for (const id of [M('usage'), M('usage-llm'), M('budget')]) assert.ok(ids.includes(id), what + ' lists ' + id);
+      assert.ok(!ids.includes(M('secret')), what + ': secret withheld');
+    }
+    // a withheld stream inside a listed subtree is not listed, trashed streams included (`state: 'all'`):
+    // the policy's `none` on a child, for the holder and a capped app
+    setPolicy([...guidePolicy, { streamId: M('usage-llm'), level: 'none' }]);
+    for (const [token, what] of [[personal, 'personal'], [capped, 'capped app']]) {
+      for (const state of [null, 'all']) {
+        res = await api('get', 'streams', token).query(state == null ? { parentId: M('') } : { parentId: M(''), state });
+        assert.equal(res.status, 200, what + ': ' + JSON.stringify(res.body));
+        assert.deepEqual(allIds(res.body.streams).sort(), [M('budget'), M('usage')], what + ', state ' + state + ': usage-llm withheld');
+      }
+    }
+    // an app's own `none` on a child of its grant
+    setPolicy(guidePolicy);
+    const ownNone = cuid();
+    await holderUser.access({ token: ownNone, type: 'app', name: 'mgu-own-none-' + cuid().slice(-6), permissions: [{ streamId: M('usage'), level: 'read' }, { streamId: M('usage-llm'), level: 'none' }] });
+    for (const state of [null, 'all']) {
+      res = await api('get', 'streams', ownNone).query(state == null ? { parentId: M('') } : { parentId: M(''), state });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.deepEqual(allIds(res.body.streams), [M('usage')], 'own none, state ' + state);
+    }
+    // nothing more readable than before: the events reads are unchanged
+    setPolicy(guidePolicy);
+    assert.equal((await eventsOf(personal, [M('secret')])).status, 400);
+    assert.equal((await eventsOf(capped, [M('secret')])).status, 400);
+    assert.equal((await api('post', 'streams', personal).send({ id: M('x5'), name: 'x5', parentId: M('') })).status, 403, 'listing gives no write');
+  });
+
+  it('[MGU15] streams.get at the store root lists a readable stream under a withheld one, without its parent (trashed only with `state: \'all\'`)', async () => {
+    const allIds = (streams) => streams.flatMap((s) => [s.id, ...allIds(s.children ?? [])]);
+    const created = [];
+    try {
+      for (const id of ['secret-sub', 'secret-old']) {
+        const res = await api('post', 'streams', rootToken).send({ id: M(id), name: id, parentId: M('secret') });
+        assert.equal(res.status, 201, JSON.stringify(res.body));
+        created.push(id);
+      }
+      assert.equal((await api('delete', 'streams/' + M('secret-old'), rootToken)).status, 200, 'trashed');
+      setPolicy([
+        { streamId: M('usage'), level: 'read' },
+        { streamId: M('secret'), level: 'none' },
+        { streamId: M('secret-sub'), level: 'read' },
+        { streamId: M('secret-old'), level: 'read' }
+      ]);
+      for (const [token, what] of [[personal, 'personal'], [capped, 'capped app']]) {
+        let res = await api('get', 'streams', token).query({ parentId: M('') });
+        assert.equal(res.status, 200, what + ': ' + JSON.stringify(res.body));
+        assert.deepEqual(res.body.streams.map((s) => [s.id, s.parentId]).sort(), [[M('secret-sub'), null], [M('usage'), null]], what);
+        assert.deepEqual(allIds(res.body.streams).sort(), [M('secret-sub'), M('usage'), M('usage-llm')], what);
+        res = await api('get', 'streams', token).query({ parentId: M(''), state: 'all' });
+        assert.equal(res.status, 200, what + ': ' + JSON.stringify(res.body));
+        assert.deepEqual(res.body.streams.map((s) => [s.id, s.parentId]).sort(), [[M('secret-old'), null], [M('secret-sub'), null], [M('usage'), null]], what + ', state all');
+        assert.ok(!allIds(res.body.streams).includes(M('secret')), what + ': secret withheld');
+      }
+    } finally {
+      for (const id of created) {
+        for (let i = 0; i < 2; i++) await api('delete', 'streams/' + M(id), rootToken); // trashed, then deleted
+      }
+    }
+  });
+
+  it('[MGU16] streams.get at the account root: the holder lists nothing of the store, an app its own grants there (capped, withheld streams excluded)', async () => {
+    const allIds = (streams) => streams.flatMap((s) => [s.id, ...allIds(s.children ?? [])]);
+    const managedIds = (res) => allIds(res.body.streams).filter((id) => id.startsWith(M(''))).sort();
+    let res = await api('get', 'streams', personal);
+    assert.equal(res.status, 200);
+    assert.deepEqual(managedIds(res), [], 'personal');
+    const usageApp = cuid();
+    await holderUser.access({ token: usageApp, type: 'app', name: 'mgu-root-usage-' + cuid().slice(-6), permissions: [{ streamId: M('usage'), level: 'read' }, { streamId: diaryId, level: 'read' }] });
+    res = await api('get', 'streams', usageApp);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(managedIds(res), [M('usage'), M('usage-llm')], 'an app: its own grant');
+    assert.equal(res.body.streams.find((s) => s.id === M('usage'))?.parentId, null);
+    setPolicy([{ streamId: M('usage'), level: 'read' }, { streamId: M('usage-llm'), level: 'none' }]);
+    res = await api('get', 'streams', usageApp);
+    assert.deepEqual(managedIds(res), [M('usage')], 'the policy withholds usage-llm');
+    setPolicy([{ streamId: M('budget'), level: 'read' }]);
+    res = await api('get', 'streams', usageApp);
+    assert.deepEqual(managedIds(res), [], 'a grant the policy does not cover');
+    res = await api('get', 'streams', capped);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(managedIds(res), [], 'a store-root grant the policy does not cover');
+    // a store-root grant, the policy covering the root: the store's tree but what the policy withholds
+    setPolicy([{ streamId: M(''), level: 'read' }, { streamId: M('secret'), level: 'none' }]);
+    res = await api('get', 'streams', capped);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(managedIds(res), [M(''), M('budget'), M('usage'), M('usage-llm')], 'store root covered');
+    assert.deepEqual(managedIds(await api('get', 'streams', personal)), [], 'personal, store root covered');
   });
 
   it('[MGU6] alias spellings are judged as the stream they name', async () => {

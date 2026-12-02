@@ -109,6 +109,59 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     if (await context.access.isManagedStreamWithheld(canonicalId)) return true;
     return (await context.streamForStreamId(canonicalId, null)) == null;
   }
+  /**
+   * The managed store root named as `parentId` by an access that is no
+   * platform access and cannot list the root itself, but can list streams
+   * below it (the user policy, for an access the holder created capped by
+   * it, without a store-root entry): listed, the answer holding only those
+   * streams (see `readableManagedSubtrees`). Nothing is widened: an access
+   * that can list nothing there is refused as before.
+   */
+  async function managedRootPartlyListable (context: MethodContext, streamId: string): Promise<boolean> {
+    if (!isManagedStream(streamId) || context.access.isPlatformAccess()) return false;
+    if (storeDataUtils.canonicalStreamId(streamId) !== MANAGED_STORE_ROOT) return false;
+    return (await listableManagedIds(context)).length > 0;
+  }
+  /** Full ids of the managed streams (not the root) this access lists through one of its candidate entries (its own, the policy's). */
+  async function listableManagedIds (context: MethodContext): Promise<string[]> {
+    const ids: string[] = [];
+    for (const entry of context.access.getStoresPermissions(MANAGED_STORE_ID) as Array<{ streamId: string }>) {
+      const fullId = storeDataUtils.getFullItemId(MANAGED_STORE_ID, entry.streamId);
+      if (fullId === MANAGED_STORE_ROOT || ids.includes(fullId)) continue;
+      if (await context.access.canListStream(fullId)) ids.push(fullId);
+    }
+    return ids;
+  }
+  /**
+   * The managed store's tree (the store root's children as the mall answers
+   * them, the streams this access cannot list excluded with their subtrees)
+   * cut down to the subtrees this access lists, each once (one inside another
+   * listed one is not repeated). A listed stream the tree lacks because its
+   * parent cannot be listed (excluded with its subtree) is read on its own,
+   * with the same exclusions. A listed stream whose parent this access cannot
+   * list gets `parentId: null`, as at the account root.
+   */
+  async function readableManagedSubtrees (context: MethodContext, tree: StreamLike[], includeTrashed: boolean): Promise<StreamLike[]> {
+    const excludedIds = context.access.getCannotListStreamsStreamIds(MANAGED_STORE_ID);
+    const found: StreamLike[] = [];
+    for (const id of await listableManagedIds(context)) {
+      const inTree = treeUtils.findById(tree, id) as StreamLike | null;
+      if (inTree != null) {
+        found.push(structuredClone(inTree));
+        continue;
+      }
+      const [, inStoreId] = storeDataUtils.parseStoreIdAndStoreItemId(id);
+      // Its own trashed state only: a trashed ancestor above the withheld one is not looked at (hiding it then would tell the withheld one's state).
+      const [alone] = await mall.streams.get(context.user.id, { id: inStoreId, storeId: MANAGED_STORE_ID, childrenDepth: -1, includeTrashed, excludedIds }) as StreamLike[];
+      if (alone == null || (alone.trashed === true && !includeTrashed)) continue;
+      if (alone.parentId != null && !(await context.access.canListStream(alone.parentId))) found.push(structuredClone(alone));
+    }
+    const tops = found.filter((s) => !found.some((other) => other !== s && other.id !== s.id && treeUtils.findById([other], s.id) != null));
+    for (const top of tops) {
+      if (top.parentId != null && !(await context.access.canListStream(top.parentId))) top.parentId = null;
+    }
+    return tops;
+  }
   // RETRIEVAL
   // Defense-in-depth: prune `:_cmc:_internal` subtree
   // from the response tree as a last step.
@@ -138,6 +191,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     if (await managedParentHidden(context, streamId)) {
       return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', storeDataUtils.canonicalStreamId(streamId), null));
     }
+    if (await managedRootPartlyListable(context, streamId)) return next();
     if (!(await context.access.canListStream(streamId))) {
       return next(errors.forbidden('Insufficient permissions or non-existant stream [' + streamId + ']'));
     }
@@ -155,14 +209,26 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // excludedIds comes from stored permissions, which cannot express "your own
     // shared-secret substream only" — so that rule is applied here.
     streams = sharedSecrets.filterVisibleStreams(streams, context.access);
-    const listsWholeRoot = streamId === '*' && await context.access.canListStream('*');
+    if (storeId === MANAGED_STORE_ID && streamId === '*' && !context.access.isPlatformAccess()) {
+      // The managed store root, for an access that is no platform access: the
+      // root's children when it can list the root (its withheld streams are
+      // already excluded), else only the subtrees it can list. Answered here,
+      // never through the single-stream unwrap below; no store root in the
+      // mall's answer: nothing listed.
+      const root = streams.find((s: StreamLike) => s.id === MANAGED_STORE_ROOT);
+      const children = root?.children ?? [];
+      result.streams = root == null
+        ? []
+        : (await context.access.canListStream(MANAGED_STORE_ROOT)) ? children : await readableManagedSubtrees(context, children, params.state === 'all');
+      return next();
+    }
     if (streamId !== '*') {
       const fullStreamId = storeDataUtils.getFullItemId(storeId, streamId);
       const inResult = treeUtils.findById(streams, fullStreamId);
       if (!inResult) {
         return next(errors.unknownReferencedResource('unknown Stream:', 'parentId', fullStreamId, null));
       }
-    } else if (listsWholeRoot) {
+    } else if (await context.access.canListStream('*')) {
       // The managed store is never listed implicitly (a personal token, a `*`
       // grant): it is reached by naming `:_managed:` as parentId.
       streams = streams.filter((s: StreamLike) => s.id !== MANAGED_STORE_ROOT);
