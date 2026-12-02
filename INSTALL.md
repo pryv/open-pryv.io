@@ -1376,25 +1376,25 @@ Re-running the setup script after removing `bin-ext/rqlited` also installs the p
 
 Before a dns-active deployment can issue a wildcard cert via Let's Encrypt DNS-01, the embedded DNS server must answer authoritatively for the zone: SOA + NS for the apex (`<domain>`), and an A record for `core.<domain>` (the canonical API hostname). Public recursors discard delegated answers when no SOA is present, so `acme-client`'s DNS-01 preflight errors with `No TXT records found for name: _acme-challenge.<domain>` before the LE round-trip even starts.
 
-`bin/master.js` seeds this chain on every boot when `dns.active: true` + `dns.domain` is set:
+With `dns.active: true` + `dns.domain` set:
 
-1. Reads `dns.publicIp` from the YAML — the wizard prompts for it (auto-detected via `checkip.amazonaws.com`); set it by hand for hand-written configs.
-2. Merges a default SOA (primary `core.<domain>.`, admin derived from `letsEncrypt.email` or `admin@<domain>`, RFC 1912 timing) into `dns.records.root.soa` **only if empty**.
-3. Merges a default NS (`core.<domain>.`) into `dns.records.root.ns` **only if empty**.
-4. Writes `A core.<domain> -> publicIp` to PlatformDB via `setDnsRecord('core', ...)` **only if no record under that subdomain exists**.
+1. `bin/master.js` reads `dns.publicIp` from the YAML (the wizard prompts for it, auto-detected via `checkip.amazonaws.com`; set it by hand for hand-written configs) and writes `A core.<domain> -> publicIp` to PlatformDB via `setDnsRecord('core', ...)` **only if no record under that subdomain exists**. The core's core-info row carries the same address and `dns: true`.
+2. The DNS server generates the apex NS and SOA when neither the platform store's bare-domain row (`@`, see "Managing persistent DNS records") nor `dns.records.root` gives them: NS `<coreId>.<domain>` for every core running the DNS server (in core-id order; a core joining the platform enters the set without an edit), SOA with primary the first of them, admin from `letsEncrypt.email` or `hostmaster@<domain>`, RFC 1912 timing, serial the time of the last write of `@`.
 
-Operator-edited records always win — anything you set under `dns.records.root.*` in YAML, or load via `bin/dns-records.js load` (see below), is left untouched.
+The bare domain is resolved type by type: the `@` row's value when it carries the type, else `dns.records.root.<type>` of this core's files, else (NS, SOA) generated. Records loaded via `bin/dns-records.js load` (see below) are left untouched.
+
+Earlier releases seeded `core.<domain>.` as the apex NS. If your registrar's delegation names `core.<domain>`, keep it in `dns.records.root.ns` or write it to the `@` row (`ns: ["core.<domain>"]`): the name resolves through the `core` record above.
 
 You still need the **parent zone NS delegation** in your registrar / parent DNS provider (Infomaniak, Route 53, Cloudflare, …):
 
 ```
-<domain>.    IN NS  core.<domain>.    ; or your designated NS hostname
-core.<domain>. IN A  <publicIp>        ; glue record at the parent
+<domain>.          IN NS  <coreId>.<domain>.    ; or your designated NS hostname
+<coreId>.<domain>. IN A   <publicIp>            ; glue record at the parent
 ```
 
-The glue record at the parent is what lets recursors find `core.<domain>` before they've ever talked to your authoritative server. Without it, NS chains break on the first lookup.
+The glue record at the parent is what lets recursors find the nameserver before they've ever talked to your authoritative server. Without it, NS chains break on the first lookup.
 
-**Delegate the zone to at least two nameservers.** With a single nameserver, every restart of the core that runs it (a deploy, an upgrade, a crash) leaves the zone with no authoritative server: resolvers answer `SERVFAIL` for every name in it (the API host, every `{username}.<domain>`, anything else the zone serves) until that core answers again, typically a minute or two. Services that resolve those names, including other services on the same host, fail for that time. On a multi-core platform, run the embedded DNS server (`dns.active: true`) on two or more cores, list each of them in `dns.records.root.ns` on every core (e.g. `core-a.<domain>.` and `core-b.<domain>.`), add each one to the parent delegation with its glue record, and restart those cores one at a time. Every core answers for users, cores and runtime DNS records from the replicated platform DB, so any of them can serve as nameserver; keep `dns.records` and `dns.staticEntries` identical on those cores, since they come from each core's own config. The embedded server does not do zone transfers (AXFR), so a secondary at an external DNS provider cannot copy the zone. A single-core dns-active deployment therefore has one nameserver and goes dark for the length of each restart: keep restarts short, or let an external DNS provider serve the zone instead.
+**Delegate the zone to at least two nameservers.** With a single nameserver, every restart of the core that runs it (a deploy, an upgrade, a crash) leaves the zone with no authoritative server: resolvers answer `SERVFAIL` for every name in it (the API host, every `{username}.<domain>`, anything else the zone serves) until that core answers again, typically a minute or two. Services that resolve those names, including other services on the same host, fail for that time. On a multi-core platform, run the embedded DNS server (`dns.active: true`) on two or more cores (the generated NS set then lists each of them; or set `ns` in the `@` row), add each one to the parent delegation with its glue record, and restart those cores one at a time. Every core answers for users, cores and runtime DNS records from the replicated platform DB, so any of them can serve as nameserver. Keep what still comes from each core's files (`dns.records.root` types the `@` row does not carry, `dns.staticEntries`) identical on those cores, or move it to the store. The embedded server does not do zone transfers (AXFR), so a secondary at an external DNS provider cannot copy the zone. A single-core dns-active deployment therefore has one nameserver and goes dark for the length of each restart: keep restarts short, or let an external DNS provider serve the zone instead.
 
 If `dns.publicIp` is unset on boot, master logs `FATAL: dns.publicIp is unset …` and **skips** the ACME orchestrator start (which would otherwise burn the LE rate limit on a guaranteed-fail issuance). Set the field and restart.
 
@@ -1403,8 +1403,21 @@ If `dns.publicIp` is unset on boot, master logs `FATAL: dns.publicIp is unset �
 When the embedded DNS server is active (`dns.active: true`), runtime DNS entries (ACME challenges, admin-managed subdomains) are persisted in PlatformDB so they survive restart and replicate across cores. Two ways to manage them:
 
 From the administration portal (`/system/admin/dns/records`), records under names the platform answers itself (core
-ids, service and hosted-site names, static entries, the issuer label) and ACME challenge records cannot be written;
-use `bin/dns-records.js` or `/reg/records` with the admin key.
+ids, service and hosted-site names, the issuer label) and ACME challenge records cannot be written; use
+`bin/dns-records.js` or `/reg/records` with the admin key. A name of a core's `dns.staticEntries` can be: an owner
+(permission `dns:zone`) moves it to the store, the other cores serve it at once, and the file entry still wins on
+the core that has it until you remove it there.
+
+Records hold `a`, `aaaa`, `cname`, `txt`, `mx` (`[{ priority, exchange }]`, or the null MX `[{ priority: 0, exchange:
+"." }]`) and `caa` (`[{ flags, tag, value }]`). The bare domain is the reserved name `@` (`a`, `aaaa`, `txt`, `mx`,
+`caa`, `ns`, `soa` with `admin`, `refresh`, `retry`, `expiration`, `minimum`): it replaces `dns.records.root` type by
+type on every core; deleting it gives the files back. From the portal it needs `dns:zone` (owner) and a recent
+second factor. Writes are refused while a core of an earlier release is listed (`dns-cores-not-ready`: it would drop
+the `@` row and any row holding MX or CAA), and, unless acknowledged, when a CAA set stops the platform's Let's
+Encrypt renewal (`acknowledge: ["caa-blocks-certificates"]`) or an `@` NS set reaches no core running the DNS server
+(`acknowledge: ["ns-delegates-away"]`). `GET /system/admin/dns/zone` shows what a core serves (each type with its
+source, the static entries against the store, a digest of the store rows it loaded); `POST /system/admin/dns/refresh`
+makes it reload first.
 
 ### HTTP (admin-key)
 
@@ -1430,12 +1443,17 @@ node bin/dns-records.js load records.yaml           # upsert from file
 node bin/dns-records.js load records.yaml --dry-run # preview only
 node bin/dns-records.js load records.yaml --replace # also delete records absent from file
 node bin/dns-records.js delete _acme-challenge
-node bin/dns-records.js export backup.yaml
+node bin/dns-records.js delete @                    # the bare domain back to the files
+node bin/dns-records.js export backup.yaml          # the zone the platform does not generate
 ```
 
 File format:
 ```yaml
 records:
+  - subdomain: "@"
+    records:
+      mx: [{ priority: 10, exchange: mail.example.net }]
+      caa: [{ flags: 0, tag: issue, value: letsencrypt.org }]
   - subdomain: _acme-challenge
     records:
       txt: ["validation-token"]
@@ -1447,11 +1465,11 @@ records:
       cname: core-a.example.com
 ```
 
-Static entries declared in `dns.staticEntries` config are authoritative and cannot be shadowed by PlatformDB entries; attempts to write a matching subdomain are rejected.
+Static entries declared in `dns.staticEntries` config are authoritative on the core that has them: a PlatformDB record of the same name is served by the other cores only.
 
 A runtime record name is never read as a username: like a static entry, it is refused at registration, and the api-server does not rewrite `<record>.<domain>/…` into `/<record>/…`, so a host pointed at a core with a runtime record serves the same paths as the core's own host (the api-server re-reads the names every 30 s, and at once after a `/reg/records` change on that core). The HFS and previews workers still skip only the names from the configuration (core id, `reg`/`access`/`mfa`, `dns.staticEntries`, hosted sites).
 
-The first-boot bootstrap (above) also writes through `bin/dns-records.js`-equivalent paths (`setDnsRecord('core', ...)` + an in-memory mutation of `dns.records.root` for SOA/NS). It only fills records that are missing — any subdomain you `load` via this CLI is left in place across restarts. To take ownership of the `core` A record (e.g. to point it at multiple IPs), `node bin/dns-records.js load core-override.yaml` once; the bootstrap will see it on the next boot and not overwrite.
+The first-boot bootstrap (above) also writes through `bin/dns-records.js`-equivalent paths (`setDnsRecord('core', ...)`). It only fills a record that is missing: any subdomain you `load` via this CLI is left in place across restarts. To take ownership of the `core` A record (e.g. to point it at multiple IPs), `node bin/dns-records.js load core-override.yaml` once; the bootstrap will see it on the next boot and not overwrite.
 
 ## Cluster security
 

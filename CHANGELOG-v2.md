@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+### DNS: the zone in the platform store (bare domain, MX, CAA, generated NS and SOA)
+
+Operators: the DNS records of the platform's domain can now be managed without editing each core's
+files, and a change reaches every core within the 30 s refresh (at once with the new refresh route).
+
+- **MX and CAA on runtime records.** `POST /system/admin/dns/records`, `/reg/records` and
+  `bin/dns-records.js` accept `mx: [{ priority, exchange }]` (priority 0 to 65535, a host name, or
+  the null MX `{ priority: 0, exchange: "." }` alone: "this name receives no mail", RFC 7505) and
+  `caa: [{ flags, tag, value }]` (flags 0 or 128, tags `issue`, `issuewild`, `iodef`, values checked
+  per RFC 8659), at most 16 each. A name with a `cname` holds neither; an MX whose exchange is a
+  CNAME of the platform's domain is refused. `dns:write` (owner and operator) as before.
+- **The bare domain in the store: the reserved row `@`** (`a`, `aaaa`, `txt`, `mx`, `caa`, `ns`,
+  `soa`). Type by type, its value replaces `dns.records.root` of every core's files (an empty list
+  means "none"); a type it does not carry stays as the files give it, so nothing changes at upgrade.
+  Writing or deleting `@` needs the new permission **`dns:zone`** (owner only, at scope platform,
+  a recent second factor); `DELETE /system/admin/dns/records/@` (or `bin/dns-records.js delete @`)
+  gives the files back at once. The platform trail records the bare domain's values before and
+  after (public DNS data); other names keep the record kinds only.
+- **NS and SOA are generated** when neither `@` nor the files give them: NS `<coreId>.<domain>` for
+  every core running the DNS server (in core-id order), SOA on the first of them, admin
+  `letsEncrypt.email` else `hostmaster@<domain>`, serial the time of the last write of `@`.
+  `@` may override `ns` and the SOA fields `admin`, `refresh`, `retry`, `expiration`, `minimum`.
+  **Upgrade note:** a DNS core without `dns.records.root.ns` used to seed NS `core.<domain>` in memory
+  at boot; it now serves `<coreId>.<domain>` of every DNS core. Installs made by `bin/init.js` use
+  `core.id: core`, so a single-core one serves the same name. Otherwise, if your registrar's
+  delegation names `core.<domain>`, keep `ns` in `dns.records.root` or write it to `@`
+  (`ns: ["core.<domain>"]`). The `A core.<domain>` record is still written from `dns.publicIp`.
+- **Static entries move to the store.** An owner (`dns:zone`) may write a record under a name held
+  by a core's `dns.staticEntries` (refused as `dns-name-reserved` before): the other cores serve it
+  at once; the file entry still wins on the core that has it, until removed from its file.
+- **Guards** (409): `dns-cores-not-ready` while a core of an earlier release is listed (its
+  core-info row has no `release`): it would drop the `@` row or a whole row holding MX or CAA, and
+  the name would stop resolving there (`bin/dns-records.js load --force` passes it);
+  `dns-caa-blocks-certificates` when `letsEncrypt.enabled` and a CAA set at `@` or at a name the
+  platform answers no longer allows `letsencrypt.org` (repeat with
+  `acknowledge: ["caa-blocks-certificates"]`; with another ACME directory a warning only);
+  `would-lock-out` when no name of an `@` NS set resolves, through the platform's own records, to a
+  core running the DNS server (`acknowledge: ["ns-delegates-away"]`).
+- **New routes** (`dns:read`): `GET /system/admin/dns/zone` answers what this core's DNS serves:
+  the bare domain type by type with its source (`store`, `files`, `generated`), this core's static
+  entries compared with the store, the names the platform answers itself, the cores not ready, and a
+  `digest` of the store rows the core loaded; `POST /system/admin/dns/refresh` reloads them first
+  (at most once per second per core). Comparing the digests of every core after a write shows that
+  all of them serve it.
+- **Core-info rows** now carry `release`, `dns: true` on a core running the DNS server, and
+  `domainMismatch`: the first core records the platform's domain in the store; a core whose
+  `dns.domain` differs logs an error at boot and reports `domainMismatch: true` (it still boots).
+- **Fixed:** a `dns.records.root.mx` of priority 0 was served as 10, and CAA flags were not checked
+  (`|| 0`); an MX without a priority in the files is still served as 10.
+
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
 - **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's

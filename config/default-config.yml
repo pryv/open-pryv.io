@@ -1099,19 +1099,22 @@ core:
 # === MIXED ===
 # `dns.domain` is BOOTSTRAP → PLATFORM-WIDE (seeded from YAML, PlatformDB authoritative after first boot — targeted for v2).
 # `dns.active`/`dns.port`/`dns.ip`/`dns.ip6`/`dns.defaultTTL`: PER-CORE (each node decides whether it runs an authoritative DNS server).
-# `dns.staticEntries` and `dns.records.root.*`: PER-CORE today; a future release may move `staticEntries` to PlatformDB so runtime records replicate.
+# `dns.staticEntries` and `dns.records.root.*`: PER-CORE files, the fallback of the platform store: a record written to
+# the store (`/system/admin/dns/records`, `/reg/records`, `bin/dns-records.js`) reaches every core; the bare domain's
+# row `@` replaces `dns.records.root` type by type.
 dns:
   domain: null           # primary domain (e.g. pryv.me); null = dnsLess mode
   active: false          # start DNS server (default off)
   port: 5353             # UDP and TCP port (5353 for dev, 53 in production, e.g. via Docker mapping)
   ip: '0.0.0.0'         # bind address (UDP and TCP)
   ip6: null              # IPv6 bind address, UDP and TCP (null = disabled)
-  publicIp: null         # host's public IPv4 (single-core dns-active boot only).
-                         # When set + dns.active + dns.domain, master.js seeds the
-                         # apex SOA + NS into dns.records.root in-memory and writes
-                         # `A core.<domain> -> publicIp` via PlatformDB on first
-                         # boot. Operator-edited records under dns.records.root /
-                         # dns.staticEntries / bin/dns-records.js always win.
+  publicIp: null         # host's public IPv4 (dns-active cores).
+                         # When set + dns.active + dns.domain, master.js writes
+                         # `A core.<domain> -> publicIp` via PlatformDB when it is
+                         # missing, and the core-info row carries it as the core's
+                         # address. The apex NS and SOA are generated (NS
+                         # `<coreId>.<domain>` for every core running a DNS server)
+                         # unless the store's `@` row or dns.records.root gives them.
                          # Unset + dns.active=true logs FATAL and skips ACME start
                          # (avoids burning the LE rate limit on a guaranteed fail).
   defaultTTL: 300        # TTL in seconds
@@ -1141,9 +1144,16 @@ dns:
   #  - Common operator-owned entries to add when present in your deployment:
   #      sw:   { a: ['<core-ip-1>', '<core-ip-2>'] }    # static web / auth UI
   #      mail: { a: ['<core-ip-1>', '<core-ip-2>'] }    # outbound mail target
-  #  - Entries here are authoritative — they shadow runtime records set
-  #    by the ACME orchestrator or admin API (see drift warning log).
+  #  - Entries here are authoritative on this core: they shadow runtime records
+  #    of the same name (see drift warning log). An owner moves an entry to the
+  #    platform store (POST /system/admin/dns/records, permission dns:zone):
+  #    the other cores serve it at once; remove it from this file afterwards so
+  #    later edits made in the store apply here too.
+  #  - mx: [{ priority, exchange }] and caa: [{ flags, tag, value }] are accepted too.
   records:               # root domain records
+    # A value written to the platform store (the `@` row) replaces this one, type
+    # by type; ns and soa are generated when neither gives them (soa here is a
+    # full record: primary, admin, serial, refresh, retry, expiration, minimum).
     root:
       a: []
       aaaa: []

@@ -1950,8 +1950,9 @@ async function main () {
     dnsDomain = await askNonEmpty('Root domain to serve (e.g. example.com — will serve *.example.com)', undefined, 'dnsdomain');
     publicUrl = `https://${SUBDOMAIN_CORE_ID}.${dnsDomain}`;
 
-    // Public IPv4 address — fed into `dns.publicIp` so master.js can seed
-    // the apex SOA/NS records + the `core.<domain>` A record on first boot.
+    // Public IPv4 address, fed into `dns.publicIp`: the `core.<domain>` A
+    // record written on first boot and this core's address in the generated
+    // apex NS set (the DNS server generates the SOA and NS).
     // Without this, the embedded DNS server has no authoritative answer
     // for the zone and ACME DNS-01 errors with
     // "No TXT records found for name: _acme-challenge.<domain>" before
@@ -2565,8 +2566,8 @@ async function main () {
     // path mapping). It MUST be flipped off here or the embedded DNS
     // resolves names whose requests the API then misroutes path-style.
     config.dnsLess = { isActive: false };
-    // `publicIp` feeds master.js's first-boot bootstrap of the apex
-    // SOA + NS records + the A record for `core.<domain>` — without it
+    // `publicIp` feeds the A record for `core.<domain>` and this core's
+    // address in the generated apex NS / SOA; without it
     // the embedded DNS server can't answer authoritatively for the zone
     // and DNS-01 issuance fails before contacting Let's Encrypt.
     config.dns = { active: true, domain: dnsDomain, port: 53, publicIp: dnsPublicIp };
@@ -2686,9 +2687,9 @@ async function main () {
       ['Each user gets a subdomain: https://<user>.<domain>/events.',
         'Requires embedded DNS server + delegated zone + port 53 (udp+tcp) on the host',
         'and DNS-01 (wildcard) LE challenge.',
-        'publicIp seeds the apex SOA + NS records + A core.<domain> on first boot.',
-        'Operator-edited records under dns.records.root or via bin/dns-records.js win;',
-        'the bootstrap only fills what is empty.',
+        'publicIp is the address of A core.<domain> (written on first boot) and of this',
+        'core in the apex NS set, generated with the SOA from the cores running a DNS server.',
+        'The bare domain\'s records set in the platform store (@) or under dns.records.root win.',
         'dnsLess.isActive MUST stay false here — it switches the API to',
         'path-based routing and disables the per-user subdomain handling.',
         `core.id ${SUBDOMAIN_CORE_ID}: this core is https://${SUBDOMAIN_CORE_ID}.<domain>, the host the A record names.`,
