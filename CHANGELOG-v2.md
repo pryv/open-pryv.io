@@ -25,7 +25,8 @@
   one back, only for the access to be denied it). Other levels, `create-only` included, are unchanged:
   a stream entry still needs `defaultName` in `accesses.checkApp`, and still creates or untrashes its
   stream with it.
- `clientData.cmc.appCode` is the requester's app scope
+
+### Behaviour change (CMC): the accepter's `clientData.cmc.appCode` is the requester's app scope
 
 - The accepter's data-grant took its `clientData.cmc.appCode` (and its default access name
   `cmc:<app>:<user>@<host>`, `cmc-member:<app>:...` for a membership) from the request's
