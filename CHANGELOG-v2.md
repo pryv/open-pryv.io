@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Fixed: managed store root listing and the `bin/admin.js` root mint
+
+- **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's
+  personal token and to its apps whenever the user policy held no entry for the store root (the
+  guide's example policy), while naming a stream of the store worked. It now lists the readable part
+  of the store: the streams the access can read (for an app of the holder, the narrower of its own
+  grant and the policy), each subtree once, a listed stream whose parent is not readable shown with
+  `parentId: null`. An access that can read nothing there is still refused (`403`), as before; no
+  read or write right changes. With a policy covering the store root, the listing (which came back
+  empty for the personal token) now holds the whole tree but the streams the policy withholds.
+- **`node bin/admin.js managed-storage root create <username>`** minted the root on a core that
+  derives `service.api` from `dnsLess.publicUrl` (or `core.url` and `dns.domain`), then failed
+  with `Cannot read properties of undefined (reading 'replace')` without printing its token. The
+  tool now derives `service.api` as the API server does and prints the token and the same
+  `apiEndpoint` as the administration route. Without any `service.api` it refuses before creating
+  anything, saying so. To get the token of a root minted by the failing release, run
+  `managed-storage root create` again: it prints the existing root (recorded as `created: false`).
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

@@ -162,7 +162,10 @@ POST /system/admin/managed-storage/accounts/alice/root
 - The same from a core's shell: `node bin/admin.js managed-storage status <username>`,
   `managed-storage root create <username>` (prints the token, an existing root's too: keep the output
   out of shared logs; each print is recorded in the platform trail, `created: false` for an existing
-  root), `managed-storage root delete <username>`. They act on accounts of the core they run on.
+  root), `managed-storage root delete <username>`. They act on accounts of the core they run on,
+  with its configuration: the printed `apiEndpoint` is built from `service.api` as the core builds it
+  (`serviceInfoUrl`, or derived from `dnsLess.publicUrl`); without one, `root create` refuses before
+  creating anything.
 - An access named `platform:root` that an account created before these names were reserved (not a
   platform access) holds the root's name: the mint then answers `invalid-operation` naming that
   access (`data.accessId`), and `managed-storage status` lists such accesses. The account holder
@@ -304,6 +307,10 @@ GET https://alice.example.com/events?streams=[":_managed:ai-budget"]&limit=1   A
   answers as an absent one; a change the policy does not allow is refused (403); the store root is
   not listed among the root streams. `streams.get` at the root lists nothing of the store, even for
   an access holding a grant there: ask with `parentId` (the store root, or a stream).
+  `parentId: ':_managed:'` lists the streams the access can read, with or without a store-root entry
+  in the policy (for an app of the holder, the narrower of its own grant and the policy): each
+  readable subtree once, a stream whose parent is not readable shown with `parentId: null`. An access
+  that can read nothing in the store is refused (`forbidden`).
 - The holder may hand on, to their own apps and shares, at most what the policy gives (see above).
 - **"Download my data"**: an export made with the personal token holds what the policy lets the
   holder read and nothing else; platform accesses are not in it (they are not listed to the holder).

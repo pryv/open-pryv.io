@@ -664,6 +664,44 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       assert.equal((await api(who, 'delete', 'accesses/' + blocker.attrs.id, who.personal)).status, 200);
       await mint(who);
     });
+
+    it('[MGS8] bin/admin.js root create on a production-like configuration: `service.api` derived from `dnsLess.publicUrl`, and refused before minting without it', async () => {
+      const fs = require('node:fs');
+      const os = require('node:os');
+      const who = await account('mgs');
+      // A service information without `api` (production cores derive it from the public URL)
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mgs8-'));
+      const serviceInfo = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../test/service-info.json'), 'utf8'));
+      delete serviceInfo.api;
+      const serviceInfoFile = path.join(dir, 'service-info.json');
+      fs.writeFileSync(serviceInfoFile, JSON.stringify(serviceInfo));
+      const run = (extraEnv, args) => {
+        const env = { ...process.env, ...childStorageEngineEnv(), managedStorage__active: 'true', serviceInfoUrl: 'file://' + serviceInfoFile, ...extraEnv };
+        const res = spawnSync('node', [ADMIN_CLI, ...args], { cwd: path.resolve(__dirname, '../../../'), env, encoding: 'utf8', timeout: 90000 });
+        return { status: res.status, out: (res.stdout || '') + (res.stderr || '') };
+      };
+      try {
+        // no `service.api` at all: refused, nothing created
+        let r = run({ dnsLess__isActive: 'false' }, ['managed-storage', 'root', 'create', who.username]);
+        assert.equal(r.status, 1, r.out);
+        assert.match(r.out, /service\.api.*Nothing was created/s);
+        assert.doesNotMatch(r.out, /reading 'replace'/);
+        assert.equal((await coreRequest.get(accountPath(who.username)).set('Authorization', adminKey)).body.enabled, false, 'no root minted');
+        // dnsLess with a public URL: the endpoint is the public URL's
+        const dnsLess = { dnsLess__isActive: 'true', dnsLess__publicUrl: 'https://mgs8.example.org/' };
+        r = run(dnsLess, ['managed-storage', 'root', 'create', who.username]);
+        assert.equal(r.status, 0, r.out);
+        const endpoint = /apiEndpoint\s+(\S+)/.exec(r.out)?.[1];
+        const minted = await mint(who);
+        assert.equal(endpoint, 'https://' + minted.token + '@mgs8.example.org/' + who.username + '/', r.out);
+        r = run(dnsLess, ['managed-storage', 'root', 'create', who.username]);
+        assert.equal(r.status, 0, r.out);
+        assert.match(r.out, /, existing/);
+        assert.equal(/apiEndpoint\s+(\S+)/.exec(r.out)?.[1], endpoint);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   // ------------------------------------------------------------ [MGI] the use case
