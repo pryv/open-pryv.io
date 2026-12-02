@@ -103,7 +103,8 @@ const RCODE_SERVFAIL = 2;
 type DnsAnswer = EncodableAnswer & { name: string };
 type ResponseHeader = { id: number; qr: number; opcode: number; aa: number; tc: number; rd: number; ra: number; z: number; rcode: number };
 // `limited`: refused by the response rate limit (dropped, or sent truncated).
-type BuiltResponse = { header: ResponseHeader; answers: DnsAnswer[]; authorities: DnsAnswer[]; limited?: 'slip' | 'drop' };
+// `rateChecked`: the per-network limit was already applied to this answer.
+type BuiltResponse = { header: ResponseHeader; answers: DnsAnswer[]; authorities: DnsAnswer[]; limited?: 'slip' | 'drop'; rateChecked?: boolean };
 type SendFn = (buf: Buffer) => void;
 type Transport = 'udp' | 'tcp';
 type ListenerKind = 'udp' | 'tcp' | 'udp6' | 'tcp6';
@@ -195,8 +196,8 @@ class DnsServer {
   // only when the stored value changes or the row comes back after a refresh
   // without it.
   #shadowedRows: Map<string, string> = new Map();
-  // UDP lookup answers per client network and second (dns.responseRateLimit),
-  // and its own aggregated warning.
+  // UDP lookup answers, and UDP answers above 512 octets, per client network
+  // and second (dns.responseRateLimit), and its own aggregated warning.
   #rateLimiter: ResponseRateLimiter;
   #rrlPending = 0;
   #rrlSample: string | null = null;
@@ -604,24 +605,31 @@ class DnsServer {
   /**
    * Build and send the answer for a conformant query. Encoding is inside the
    * try with a SERVFAIL fallback; an over-size UDP answer is truncated (TC=1,
-   * no records) and an over-cap TCP answer falls back to SERVFAIL. Every reply
-   * to a query with an OPT carries one (RFC 6891 section 7), truncated ones
-   * included.
+   * no records) and an over-cap TCP answer falls back to SERVFAIL. A UDP
+   * answer sent whole above 512 octets (only possible with EDNS) goes through
+   * the per-network response rate limit whatever branch built it, so the
+   * larger answers cannot be drawn unmetered. Every reply to a query with an
+   * OPT carries one (RFC 6891 section 7), truncated ones included.
    */
   async #answerOk (result: Extract<WireResult, { kind: 'ok' }>, send: SendFn, transport: Transport, udpClientAddress: string | null) {
     const base = this.#responseHeader(result.header, { aa: 1, rcode: RCODE_NOERROR });
     const { edns } = result;
+    // Truncated, no records: a real resolver retries over TCP.
+    const slip = () => this.#encodeResponse({ ...base, aa: 0, tc: 1 }, result.rawQuestion, [], [], edns);
     try {
       const built = await this.#buildAnswer(result.name, result.type, base, udpClientAddress);
       if (built.limited === 'drop') return;
       if (built.limited === 'slip') {
-        // Truncated, no records: a real resolver retries over TCP.
-        send(this.#encodeResponse({ ...base, aa: 0, tc: 1 }, result.rawQuestion, [], [], edns));
+        send(slip());
         return;
       }
       let buf = this.#encodeResponse(built.header, result.rawQuestion, built.answers, built.authorities, edns);
       if (transport === 'udp' && buf.length > udpResponseLimit(edns)) {
         buf = this.#encodeResponse({ ...built.header, tc: 1 }, result.rawQuestion, [], [], edns);
+      } else if (transport === 'udp' && buf.length > UDP_MAX_RESPONSE && udpClientAddress != null &&
+          built.rateChecked !== true && this.#rateLimited(built, udpClientAddress)) {
+        if (built.limited === 'drop') return;
+        buf = slip();
       } else if (transport === 'tcp' && buf.length > TCP_MAX_MESSAGE) {
         buf = this.#encodeResponse({ ...built.header, aa: 0, tc: 0, rcode: RCODE_SERVFAIL }, result.rawQuestion, [], [], edns);
       }
@@ -1150,10 +1158,12 @@ class DnsServer {
    * sample is JSON-escaped by the caller.
    */
   /**
-   * Response rate limit of a lookup answer over UDP: true (with
-   * `response.limited` set) when the client's network is past it.
+   * Response rate limit of a UDP answer (a lookup answer, or any answer above
+   * 512 octets): true (with `response.limited` set) when the client's network
+   * is past it.
    */
   #rateLimited (response: BuiltResponse, address: string): boolean {
+    response.rateChecked = true;
     const decision = this.#rateLimiter.decide(address);
     if (decision === 'answer') return false;
     response.limited = decision;
@@ -1192,7 +1202,7 @@ class DnsServer {
     this.#rrlSample = null;
     this.#rrlTimer = null;
     if (n > 0) {
-      this.#logger.warn(`DNS: ${n} UDP lookup answer(s) refused by dns.responseRateLimit in the last ${WARN_WINDOW_MS / 1000}s (sample network: ${sample})`);
+      this.#logger.warn(`DNS: ${n} UDP answer(s) refused by dns.responseRateLimit in the last ${WARN_WINDOW_MS / 1000}s (sample network: ${sample})`);
     }
   }
 

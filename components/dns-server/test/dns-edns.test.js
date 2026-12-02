@@ -189,7 +189,7 @@ describe('[DNED] DNS EDNS(0) (RFC 6891)', function () {
     assert.strictEqual(r.opt.extRcode, 1, 'BADVERS = 16 = extended RCODE 1, header 0');
   });
 
-  it('[DNE05] a malformed OPT is FORMERR without an OPT (RFC 6891 section 7)', async () => {
+  it('[DNE05] a malformed OPT is FORMERR, and (this server\'s choice) without an OPT', async () => {
     const owner = await udpSend(s.udp, query(`www.${DOMAIN}`, 'A', { additionals: [optRecord({ owner: Buffer.from([1, 0x61, 0]) })] }));
     const overrun = await udpSend(s.udp, query(`www.${DOMAIN}`, 'A', { additionals: [optRecord({ rdlen: 9 })] }));
     const twoOpts = await tcpSend(s.tcp, query(`www.${DOMAIN}`, 'A', { additionals: [optRecord(), optRecord()] }));
@@ -286,6 +286,49 @@ describe('[DNED] DNS EDNS(0) (RFC 6891)', function () {
         assert.strictEqual(r.ancount, 0);
         assertServerOpt(r, 'slip');
       }
+    } finally {
+      await limited.server.stop();
+    }
+  });
+
+  it('[DNE12] a UDP answer above 512 octets (a static TXT) is metered by the response rate limit; small answers, answers without an OPT and TCP are not', async () => {
+    const limited = await startServer({ responseRateLimit: { perSecond: 2, slip: 1 } });
+    try {
+      const mid = () => query(`mid.${DOMAIN}`, 'TXT', { additionals: [optRecord()] });
+      // Without an OPT the answer is truncated to fit 512 octets, as before, and not metered.
+      for (let i = 0; i < 3; i++) {
+        const plain = await udpSend(limited.udp, query(`mid.${DOMAIN}`, 'TXT'));
+        assert.strictEqual(plain.tc, 1);
+        assert.strictEqual(plain.ancount, 0);
+        assert.strictEqual(plain.opt, null);
+      }
+      // Under the budget the large answer is whole: the replies above did not use it.
+      const first = await udpSend(limited.udp, mid());
+      assert.strictEqual(first.tc, 0, 'under the budget: whole');
+      assert.strictEqual(first.ancount, 1);
+      assert.ok(first.length > 512, String(first.length));
+      // Past the budget: sent truncated (slip 1), no records, with an OPT.
+      const replies = [];
+      for (let i = 0; i < 5; i++) replies.push(await udpSend(limited.udp, mid()));
+      const truncated = replies.filter((r) => r.tc === 1);
+      assert.ok(truncated.length >= 1, 'past the budget the answer is metered');
+      for (const r of replies) {
+        if (r.tc === 1) {
+          assert.strictEqual(r.ancount, 0);
+          assertServerOpt(r, 'slip');
+        } else {
+          assert.strictEqual(r.ancount, 1);
+        }
+      }
+      // A small answer stays unmetered, and TCP is not limited.
+      for (let i = 0; i < 4; i++) {
+        const small = await udpSend(limited.udp, query(`www.${DOMAIN}`, 'A', { additionals: [optRecord()] }));
+        assert.strictEqual(small.tc, 0);
+        assert.strictEqual(small.ancount, 1);
+      }
+      const viaTcp = await tcpSend(limited.tcp, mid());
+      assert.strictEqual(viaTcp.tc, 0);
+      assert.strictEqual(viaTcp.ancount, 1);
     } finally {
       await limited.server.stop();
     }

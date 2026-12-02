@@ -219,11 +219,11 @@ describe('[DNW] DNS request validation (wire)', function () {
     assert.strictEqual(res.edns, null);
   });
 
-  it('[DNW20] an OPT in the additional section is parsed: payload size, version, DO, options length', () => {
+  it('[DNW20] an OPT in the additional section is parsed: payload size, version, DO (options framed, then ignored)', () => {
     const cookie = ednsOption(10, Buffer.alloc(8, 7));
     const res = validateRequest(message({ ar: 1 }, Buffer.concat([question(NAME), optRecord({ size: 4096, doBit: true, rdata: cookie })])));
     assert.strictEqual(res.kind, 'ok');
-    assert.deepStrictEqual(res.edns, { udpPayloadSize: 4096, extendedRcode: 0, version: 0, do: true, optionsLength: 12 });
+    assert.deepStrictEqual(res.edns, { udpPayloadSize: 4096, version: 0, do: true });
   });
 
   it('[DNW21] the OPT is found past answer and authority records', () => {
@@ -246,7 +246,7 @@ describe('[DNW] DNS request validation (wire)', function () {
     assert.strictEqual(res.edns, null);
   });
 
-  it('[DNW24] a malformed OPT is FORMERR without EDNS in the reply (RFC 6891 section 7)', () => {
+  it('[DNW24] a malformed OPT is FORMERR, and (this server\'s choice) without EDNS in the reply', () => {
     const cases = {
       'opt-owner': optRecord({ owner: Buffer.from([1, 0x61, 0]) }),
       'opt-rdata': optRecord({ rdlen: 20 }),
@@ -291,5 +291,16 @@ describe('[DNW] DNS request validation (wire)', function () {
     assert.strictEqual(res.kind, 'error');
     assert.strictEqual(res.rcode, RCODE_NOTIMP);
     assert.ok(res.edns != null);
+  });
+
+  it('[DNW29] an OPT owner written as a compression pointer: to a root label it is the root, to a name it is FORMERR', () => {
+    const q = question(NAME);
+    const rootAt = 12 + encodeName(NAME).length - 1; // the question name's terminating zero
+    const toRoot = validateRequest(message({ ar: 1 }, Buffer.concat([q, optRecord({ owner: Buffer.from([0xc0, rootAt]) })])));
+    assert.strictEqual(toRoot.kind, 'ok');
+    assert.ok(toRoot.edns != null);
+    const toName = validateRequest(message({ ar: 1 }, Buffer.concat([q, optRecord({ owner: Buffer.from([0xc0, 12]) })])));
+    assert.strictEqual(toName.kind, 'error');
+    assert.strictEqual(toName.reason, 'opt-owner');
   });
 });

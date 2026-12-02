@@ -67,11 +67,11 @@ const DOT = 0x2e;
 export type WireHeader = { id: number; opcode: number; rd: number };
 
 /**
- * The fields of a query's OPT record (RFC 6891 section 6.1.2 / 6.1.3):
- * requestor's UDP payload size (CLASS), and from the TTL the extended RCODE,
- * the EDNS version and the DO bit. `optionsLength` is RDLEN.
+ * The fields of a query's OPT record this server uses (RFC 6891 section
+ * 6.1.2 / 6.1.3): the requestor's UDP payload size (CLASS), and from the TTL
+ * the EDNS version and the DO bit.
  */
-export type EdnsQuery = { udpPayloadSize: number; extendedRcode: number; version: number; do: boolean; optionsLength: number };
+export type EdnsQuery = { udpPayloadSize: number; version: number; do: boolean };
 
 export type WireResult =
   /** Drop silently: no reply at all. */
@@ -92,7 +92,11 @@ type OptScan =
   /** No OPT, or the sections before it could not be walked (then left alone, as before EDNS support). */
   | { kind: 'none' }
   | { kind: 'opt'; edns: EdnsQuery }
-  /** An OPT that breaks RFC 6891: FORMERR, and the reply carries no OPT (section 7). */
+  /**
+   * An OPT that breaks RFC 6891 (a second OPT is FORMERR per section 6.1.1):
+   * FORMERR, and by this server's choice the reply carries no OPT, so the
+   * client falls back to plain DNS.
+   */
   | { kind: 'malformed'; reason: string };
 
 /** Fixed RR fields after the owner name: TYPE, CLASS, TTL, RDLENGTH (RFC 1035 section 4.1.3). */
@@ -102,6 +106,10 @@ const OPTION_HEADER = 4;
 
 type ParsedName =
   | { ok: true; name: string; endOffset: number; dotInLabel: boolean }
+  | { ok: false };
+
+type WalkedName =
+  | { ok: true; endOffset: number; dotInLabel: boolean; labelCount: number }
   | { ok: false };
 
 /**
@@ -114,6 +122,18 @@ type ParsedName =
  */
 export function parseName (buf: Buffer, start: number): ParsedName {
   const labels: string[] = [];
+  const walked = walkName(buf, start, labels);
+  if (!walked.ok) return walked;
+  return { ok: true, name: labels.join('.'), endOffset: walked.endOffset, dotInLabel: walked.dotInLabel };
+}
+
+/**
+ * Walk one domain name with the checks of `parseName`. Labels are decoded into
+ * `labels` only when it is given; with null nothing is allocated (the records
+ * skipped to reach the OPT), and `labelCount` 0 means the root name.
+ */
+function walkName (buf: Buffer, start: number, labels: string[] | null): WalkedName {
+  let labelCount = 0;
   let offset = start;
   let nameOctets = 0;
   let hops = 0;
@@ -140,9 +160,12 @@ export function parseName (buf: Buffer, start: number): ParsedName {
       nameOctets += len + 1;
       // The 255-octet bound counts the terminating zero octet (RFC 1035 section 3.1).
       if (nameOctets + 1 > MAX_NAME) return { ok: false };
-      const label = buf.subarray(from, to);
-      if (label.includes(DOT)) dotInLabel = true;
-      labels.push(label.toString('latin1'));
+      labelCount++;
+      if (labels != null) {
+        const label = buf.subarray(from, to);
+        if (label.includes(DOT)) dotInLabel = true;
+        labels.push(label.toString('latin1'));
+      }
       offset = to;
       continue;
     }
@@ -165,7 +188,7 @@ export function parseName (buf: Buffer, start: number): ParsedName {
     return { ok: false };
   }
 
-  return { ok: true, name: labels.join('.'), endOffset, dotInLabel };
+  return { ok: true, endOffset, dotInLabel, labelCount };
 }
 
 /** True when the EDNS options in rdata [from, to) are framed exactly (RFC 6891 section 6.1.2). */
@@ -183,16 +206,17 @@ function optionsWellFramed (buf: Buffer, from: number, to: number): boolean {
  * Look for the query's OPT record in the additional section. The question(s),
  * answer and authority records are walked (not interpreted) to reach it; each
  * step consumes at least one octet of the bounded buffer, so the walk is
- * bounded. When a section before the OPT cannot be walked, the additional
- * section is left alone as before EDNS support (`none`). An OPT whose owner is
- * not the root, whose RDATA overruns the message or holds badly framed
- * options, or a second OPT (RFC 6891 section 6.1.1), is `malformed`.
+ * bounded, and the names are walked without being decoded. When a section
+ * before the OPT cannot be walked, the additional section is left alone as
+ * before EDNS support (`none`). An OPT whose owner is not the root, whose
+ * RDATA overruns the message or holds badly framed options, or a second OPT
+ * (RFC 6891 section 6.1.1), is `malformed`.
  */
 export function scanOpt (buf: Buffer, qdcount: number, ancount: number, nscount: number, arcount: number): OptScan {
   if (arcount === 0) return { kind: 'none' };
   let offset = MIN_MESSAGE;
   for (let i = 0; i < qdcount; i++) {
-    const name = parseName(buf, offset);
+    const name = walkName(buf, offset, null);
     if (!name.ok || name.endOffset + 4 > buf.length) return { kind: 'none' };
     offset = name.endOffset + 4;
   }
@@ -201,7 +225,7 @@ export function scanOpt (buf: Buffer, qdcount: number, ancount: number, nscount:
   const records = ancount + nscount + arcount;
   for (let i = 0; i < records; i++) {
     const additional = i >= ancount + nscount;
-    const name = parseName(buf, offset);
+    const name = walkName(buf, offset, null);
     if (!name.ok || name.endOffset + RR_FIXED > buf.length) return stop();
     const type = buf.readUInt16BE(name.endOffset);
     const rdlength = buf.readUInt16BE(name.endOffset + 8);
@@ -214,16 +238,14 @@ export function scanOpt (buf: Buffer, qdcount: number, ancount: number, nscount:
       continue;
     }
     if (found != null) return { kind: 'malformed', reason: 'opt-count' };
-    if (name.name !== '') return { kind: 'malformed', reason: 'opt-owner' };
+    if (name.labelCount !== 0) return { kind: 'malformed', reason: 'opt-owner' };
     if (next > buf.length) return { kind: 'malformed', reason: 'opt-rdata' };
     if (!optionsWellFramed(buf, rdataStart, next)) return { kind: 'malformed', reason: 'opt-option' };
     const ttl = buf.readUInt32BE(name.endOffset + 4);
     found = {
       udpPayloadSize: buf.readUInt16BE(name.endOffset + 2),
-      extendedRcode: ttl >>> 24,
       version: (ttl >>> 16) & 0xff,
-      do: ((ttl >>> 15) & 0x1) === 1,
-      optionsLength: rdlength
+      do: ((ttl >>> 15) & 0x1) === 1
     };
     offset = next;
   }
@@ -234,12 +256,17 @@ export function scanOpt (buf: Buffer, qdcount: number, ancount: number, nscount:
  * Classify a raw inbound DNS message. Pure: the UDP caller additionally drops
  * a datagram whose source port is 0 (see `isIgnorableUdpSource`).
  *
- * EDNS order (RFC 6891): a malformed OPT is FORMERR without an OPT in the
- * reply (section 7); every other reply to a query with a valid OPT carries one
- * (section 7), error replies included. An EDNS version above 0 is BADVERS
- * (section 6.1.3) once the query is otherwise a conformant QUERY, so its reply
- * echoes the question; an earlier error (opcode, counts, question) wins and its
- * reply's OPT tells the client the version served.
+ * EDNS order (RFC 6891): a malformed OPT is FORMERR (section 6.1.1 for a
+ * second OPT), and by this server's choice its reply carries no OPT, so the
+ * client falls back to plain DNS; every other reply to a query with a valid
+ * OPT carries one (section 7), error replies included. An EDNS version above
+ * 0 is BADVERS (section 6.1.3) once the query is otherwise a conformant
+ * QUERY, so its reply echoes the question; an earlier error (opcode, counts,
+ * question) wins and its reply's OPT tells the client the version served.
+ *
+ * The OPT is looked for before the opcode and count checks because the
+ * NOTIMP / FORMERR replies carry an OPT only when the query's OPT is valid,
+ * and a malformed OPT takes precedence; the walk decodes no name.
  */
 export function validateRequest (buf: Buffer): WireResult {
   if (buf.length < MIN_MESSAGE) return { kind: 'ignore', reason: 'short' };
