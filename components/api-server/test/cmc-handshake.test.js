@@ -2727,37 +2727,37 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       const h = await runFreshHandshake('cd-a', 'cd-app-a', { mode: 'open-link' });
       const bc = await backChannelFor(alice, h.triggerStreamId);
       const dataGrant = await pollCounterpartyAccessForScope(bob, alice.username, h.triggerStreamId);
-      await postChat(alice, h.aliceChatStreamId, 'CN106 message');
+      await postChat(alice, h.aliceChatStreamId, 'CN109 message');
       await pollStreamFor(bob.eventsPath, bob.token, h.bobChatStreamId, 'message/chat-cmc',
-        (e) => e.content?.content === 'CN106 message');
+        (e) => e.content?.content === 'CN109 message');
 
       // A live relationship keeps its chat stream.
-      assertUndeletable(await deleteStreamTwice(alice, h.aliceChatStreamId), 'CN106 live (requester)');
-      assertUndeletable(await deleteStreamTwice(bob, h.bobChatStreamId), 'CN106 live (accepter)');
+      assertUndeletable(await deleteStreamTwice(alice, h.aliceChatStreamId), 'CN109 live (requester)');
+      assertUndeletable(await deleteStreamTwice(bob, h.bobChatStreamId), 'CN109 live (accepter)');
 
       const revRes = await coreRequest.post(bob.eventsPath)
         .set('Authorization', bob.token)
         .send({
           streamIds: [h.bobCollectorStreamId],
           type: 'consent/revoke-cmc',
-          content: { accessId: dataGrant.id, reason: { en: 'CN106 accepter withdraw' } },
+          content: { accessId: dataGrant.id, reason: { en: 'CN109 accepter withdraw' } },
         });
       assert.strictEqual(revRes.status, 201, JSON.stringify(revRes.body));
-      await pollAccessGone(bob, dataGrant.id, 'CN106 accepter');
-      await pollAccessGone(alice, bc.id, 'CN106 requester');
+      await pollAccessGone(bob, dataGrant.id, 'CN109 accepter');
+      await pollAccessGone(alice, bc.id, 'CN109 requester');
 
       // Merging would move the messages into the plugin's chats parent.
       assertUndeletable(await deleteStreamTwice(alice, h.aliceChatStreamId, { mergeEventsWithParent: true }),
-        'CN106 merge refused');
+        'CN109 merge refused');
 
       for (const [actor, streamId, side] of [[alice, h.aliceChatStreamId, 'requester'], [bob, h.bobChatStreamId, 'accepter']]) {
         const res = await deleteStreamTwice(actor, streamId);
-        assert.strictEqual(res.status, 200, 'CN106 ' + side + ': ' + JSON.stringify(res.body));
-        assert.equal(await streamExists(actor, streamId), false, 'CN106 ' + side + ': the chat stream must be gone');
-        await assertEventGone(actor, 'message/chat-cmc', (e) => e.content?.content === 'CN106 message', 'CN106 ' + side + ' message');
+        assert.strictEqual(res.status, 200, 'CN109 ' + side + ': ' + JSON.stringify(res.body));
+        assert.equal(await streamExists(actor, streamId), false, 'CN109 ' + side + ': the chat stream must be gone');
+        await assertEventGone(actor, 'message/chat-cmc', (e) => e.content?.content === 'CN109 message', 'CN109 ' + side + ' message');
       }
       // The plugin's own regions stay protected.
-      assertUndeletable(await deleteStreamTwice(alice, h.triggerStreamId + ':chats'), 'CN106 chats parent');
+      assertUndeletable(await deleteStreamTwice(alice, h.triggerStreamId + ':chats'), 'CN109 chats parent');
     });
 
     it('[CN107] requester withdraws: both sides may then delete their chat stream', async function () {
