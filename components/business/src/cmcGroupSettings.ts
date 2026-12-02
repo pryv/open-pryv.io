@@ -11,8 +11,9 @@
  *
  * Kept as the account field `cmcGroup`. Account fields keep every version, so
  * the history of the field is the record of who chose what and when. An
- * absent field, `null`, or an unknown value reads as the defaults: nothing to
- * migrate, and a group that never set it keeps the behaviour it always had.
+ * absent field or `null` reads as the defaults: nothing to migrate, and a
+ * group that never set it keeps the behaviour it always had. A present value
+ * this release does not know reads as `none` (see `effectiveGroupSettings`).
  *
  * `memberAttribution`: what a member's chat reply discloses to the
  * counterparty (`content.sentBy` of the copy the counterparty receives):
@@ -35,14 +36,20 @@ type AccountFieldStorage = {
   setAccountField (userId: string, field: string, value: unknown, createdBy: string, time?: number): Promise<unknown>;
 };
 
-/** The settings in effect for a stored value (defaults for anything absent or unknown). */
+/**
+ * The settings in effect for a stored value: absent, `null`, or an object
+ * without `memberAttribution` reads as the default; a value present but not
+ * one of the modes (written by a later release, corrupted) reads as `none`,
+ * the least disclosing (fails closed).
+ */
 export function effectiveGroupSettings (stored: unknown): GroupSettings {
-  const value = stored != null && typeof stored === 'object' && !Array.isArray(stored)
-    ? (stored as { memberAttribution?: unknown }).memberAttribution
-    : undefined;
+  if (stored == null) return { memberAttribution: DEFAULT_MEMBER_ATTRIBUTION };
+  if (typeof stored !== 'object' || Array.isArray(stored)) return { memberAttribution: 'none' };
+  const value = (stored as { memberAttribution?: unknown }).memberAttribution;
+  if (value == null) return { memberAttribution: DEFAULT_MEMBER_ATTRIBUTION };
   const memberAttribution = typeof value === 'string' && (MEMBER_ATTRIBUTIONS as readonly string[]).includes(value)
     ? value as MemberAttribution
-    : DEFAULT_MEMBER_ATTRIBUTION;
+    : 'none';
   return { memberAttribution };
 }
 

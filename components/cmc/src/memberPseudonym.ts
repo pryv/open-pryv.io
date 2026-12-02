@@ -55,11 +55,16 @@ const PSEUDONYM_PREFIX = 'mp_';
 const PSEUDONYM_RE = /^mp_[A-Za-z0-9_-]{22}$/;
 const DERIVATION_LABEL = 'cmc-member-pseudonym-v1';
 
-/** A stored or configured value read as a mode: anything unknown is the default. */
+/**
+ * A stored or configured value read as a mode: absent (`undefined`, `null`) is
+ * the default; a value present but not one of the modes (written by a later
+ * release, corrupted) reads as `none`, the least disclosing (fails closed).
+ */
 function memberAttributionOfValue (value: unknown): MemberAttribution {
+  if (value == null) return DEFAULT_MEMBER_ATTRIBUTION;
   return typeof value === 'string' && (MEMBER_ATTRIBUTIONS as readonly string[]).includes(value)
     ? value as MemberAttribution
-    : DEFAULT_MEMBER_ATTRIBUTION;
+    : 'none';
 }
 
 function isPseudonym (v: unknown): v is string {

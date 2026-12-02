@@ -16,16 +16,25 @@
   account, with `sentBy.disclosure` (`pseudonym` or `none`) and `sentBy.pseudonym` in the two new modes, so the group
   maps a pseudonym back with a query on its chat streams. The mode is applied when the member writes; delivery and
   its retries follow what the message recorded, so a change of setting applies to new messages only. A setting or
-  key that cannot be read refuses the member's write (`500 unexpected-error`) rather than disclosing more.
+  key that cannot be read refuses the member's write (`500 unexpected-error`) rather than disclosing more, and a
+  stored setting this release does not know reads as `none`.
+- A counterparty access (the patient's back-channel, which holds `contribute` on the group's chat stream for that
+  patient) reads a chat's `sentBy` only in the shape the group forwards: `events.get`, `events.getOne` (history
+  included) and the `events.create` / `update` / `delete` / `deleteAttachment` responses. Other readers are
+  unchanged.
 - Receiving core: a delivered `sentBy: { pseudonym }` is kept when well formed, and dropped (never refused) when it
-  has another key, when the receiving account holds a `member` access, or when the event-type catalogue in force
-  does not accept it. Readers must not assume `sentBy.username`. A patient core of rc.97 or rc.98 drops a
-  `{ pseudonym }` (the message arrives without `sentBy`); an older core validates it against the published
-  catalogue, which accepts it from catalogue 1.6.0.
+  has another key, when the receiving account is a group (a `member` access, or the group's key or member ledger
+  once its memberships ended), or when the event-type catalogue in force does not accept it. Readers must not
+  assume `sentBy.username`. A patient core of rc.97 or rc.98 drops a `{ pseudonym }` (the message arrives without
+  `sentBy`). An older core validates it against the published catalogue and refuses it (`400`) until catalogue
+  1.6.0 is published; the group's core then sends the message once more without `sentBy`, so it arrives
+  unattributed. **Data-types catalogue 1.6.0 must be published before groups enable `pseudonym`.**
+- A group account restored from a backup or re-created gets a new pseudonym key (new pseudonyms for its members).
 - The setting covers chat only: a member who opens a patient's data still gets a `member-child` access that names
   the member on the patient's core.
 - Event types: `message/chat-cmc` `sentBy` gains `pseudonym` and `disclosure`, and requires either `username` and
-  `host` or `pseudonym` (catalogue 1.6.0, additive: every content valid before stays valid). The bundled copies carry
+  `host` or `pseudonym`; `username` and `host` go together, `disclosure` needs both, and `disclosure: 'pseudonym'`
+  needs `pseudonym` (catalogue 1.6.0, additive: every content valid before stays valid). The bundled copies carry
   it; until the catalogue is published, a core that downloads the published 1.5.0 drops a delivered pseudonym.
 
 ### Fixed: managed store root listing and the `bin/admin.js` root mint

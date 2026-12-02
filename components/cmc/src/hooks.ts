@@ -52,6 +52,19 @@ type Deps = {
  * group account's `cmcGroup.memberAttribution` setting (absent: `member`);
  * `mall` holds the group's pseudonym key (needed for `pseudonym` only).
  */
+/**
+ * The receiving-side chat hook's dependencies: the accesses (and, for the
+ * group test, the events: pseudonym key, member ledger) of the receiving
+ * account, and whether the catalogue in force accepts a `{ pseudonym }`.
+ */
+type ChatServerOwnedDeps = {
+  mall?: {
+    accesses: Pick<MallAccessesLike, 'get'>;
+    events?: { getOne?: (userId: string, eventId: string) => Promise<Record<string, unknown> | null>; get?: (userId: string, params: Record<string, unknown>) => Promise<Array<Record<string, unknown>>> };
+  };
+  acceptsPseudonymSentBy?: () => Promise<boolean> | boolean;
+};
+
 type StampingDeps = Deps & {
   memberAttributionOf?: (userId: string) => Promise<MemberAttribution> | MemberAttribution;
   mall?: PseudonymMall;
@@ -843,6 +856,31 @@ function forwardedSentByOf (stored: unknown): { username: string; host: string }
   return null;
 }
 
+/**
+ * A `message/chat-cmc` as a counterparty access may read it (the API read
+ * paths and the write responses). The counterparty of a group (a patient's
+ * back-channel access) holds `contribute` on the group's chat stream for that
+ * patient, where the group keeps its copy of its members' replies with the
+ * member's account: such a reader gets the shape the group forwards
+ * (`forwardedSentByOf`), never more. A forwarded shape already stored (the
+ * peer's own delivery) is kept as is. Any other reader, and any other event,
+ * is returned unchanged (the same object).
+ */
+function chatEventForReader<T> (access: unknown, event: T): T {
+  const role = (access as { clientData?: { cmc?: { role?: unknown } | null } | null } | null | undefined)?.clientData?.cmc?.role;
+  if (role !== C.ROLE_COUNTERPARTY) return event;
+  const e = event as { type?: unknown; content?: unknown } | null | undefined;
+  if (e == null || e.type !== C.ET_CHAT) return event;
+  const content = e.content;
+  if (content == null || typeof content !== 'object' || Array.isArray(content) || !('sentBy' in content)) return event;
+  const stored = (content as Record<string, unknown>).sentBy;
+  if (isForwardedSentBy(stored)) return event;
+  const copy: Record<string, unknown> = { ...(content as Record<string, unknown>) };
+  const forwarded = forwardedSentByOf(stored);
+  if (forwarded == null) delete copy.sentBy; else copy.sentBy = forwarded;
+  return { ...(event as object), content: copy } as T;
+}
+
 /** Remove a client-supplied `sentBy` from a chat being created. */
 function dropClientSentBy (event: NonNullable<MethodContext['newEvent']>): void {
   const content = event.content;
@@ -861,8 +899,8 @@ function dropClientSentBy (event: NonNullable<MethodContext['newEvent']>): void 
  * this account itself or one of this account's own members (a peer cannot
  * attribute its message to someone the receiving account vouches for: on a
  * group account, a patient's message must never read as written by a
- * member); `{ pseudonym }`, unless this account holds a `member` access (a
- * patient must not make its message read as a pseudonymous member of the
+ * member); `{ pseudonym }`, unless this account is a group (`isGroupAccount`:
+ * a patient must not make its message read as a pseudonymous member of the
  * group it writes to) or the event-type catalogue in force does not accept it
  * (`acceptsPseudonymSentBy`: a core still on a catalogue older than the
  * pseudonym drops it rather than refusing the delivery). Every other shape,
@@ -871,7 +909,7 @@ function dropClientSentBy (event: NonNullable<MethodContext['newEvent']>): void 
  * before `context.newEvent` is set when wired early) and from
  * `context.newEvent` alike. Without `mall` the member checks are skipped.
  */
-function createChatServerOwnedFieldsHook (deps: { mall?: { accesses: Pick<MallAccessesLike, 'get'> }; acceptsPseudonymSentBy?: () => Promise<boolean> | boolean } = {}): Middleware {
+function createChatServerOwnedFieldsHook (deps: ChatServerOwnedDeps = {}): Middleware {
   return async function cmcChatServerOwnedFields (context, params, _result, next) {
     const event = (context?.newEvent ?? params) as MethodContext['newEvent'] | null | undefined;
     if (event == null || event.type !== C.ET_CHAT) return next();
@@ -890,7 +928,7 @@ function createChatServerOwnedFieldsHook (deps: { mall?: { accesses: Pick<MallAc
           if (isStampIdentity(sentBy)) {
             if (await namesOwnSide(context, deps, sentBy)) delete copy.sentBy;
           } else if (isPseudonymSentBy(sentBy)) {
-            if (await holdsMemberAccess(context, deps) ||
+            if (await isGroupAccount(context, deps) ||
                 (deps.acceptsPseudonymSentBy != null && !(await deps.acceptsPseudonymSentBy()))) delete copy.sentBy;
           } else {
             delete copy.sentBy;
@@ -907,12 +945,29 @@ function createChatServerOwnedFieldsHook (deps: { mall?: { accesses: Pick<MallAc
   };
 }
 
-/** Whether the receiving account holds at least one membership access (it is a group). */
-async function holdsMemberAccess (context: MethodContext, deps: { mall?: { accesses: Pick<MallAccessesLike, 'get'> } }): Promise<boolean> {
+/**
+ * Whether the receiving account is a group: it holds a membership access, or
+ * (all its memberships ended) it keeps the traces of having had members: its
+ * pseudonym key, or a record in its member ledger.
+ */
+async function isGroupAccount (context: MethodContext, deps: ChatServerOwnedDeps): Promise<boolean> {
   const userId = context.user?.id;
   if (deps.mall == null || typeof userId !== 'string') return false;
   const accesses = await deps.mall.accesses.get(userId, {});
-  return (accesses ?? []).some((a) => (a as { clientData?: { cmc?: { role?: unknown } } } | null)?.clientData?.cmc?.role === C.ROLE_MEMBER);
+  if ((accesses ?? []).some((a) => (a as { clientData?: { cmc?: { role?: unknown } } } | null)?.clientData?.cmc?.role === C.ROLE_MEMBER)) return true;
+  const events = deps.mall.events;
+  if (events?.getOne != null) {
+    let key: Record<string, unknown> | null = null;
+    try { key = await events.getOne(userId, memberPseudonym.PSEUDONYM_KEY_EVENT_ID); } catch (_e) { /* none */ }
+    if (key != null && key.type === memberPseudonym.ET_PSEUDONYM_KEY) return true;
+  }
+  if (events?.get != null) {
+    let ledger: Array<Record<string, unknown>> = [];
+    // A stream not created yet (never a group) reads as no record.
+    try { ledger = await events.get(userId, { streams: [{ any: [C.NS_INTERNAL_MEMBERS] }], limit: 1 }); } catch (_e) { /* none */ }
+    if (Array.isArray(ledger) && ledger.length > 0) return true;
+  }
+  return false;
 }
 
 /** Whether `sentBy` names the receiving account itself (by username) or one of its membership accesses' members. */
@@ -1627,6 +1682,7 @@ export {
   isPseudonymSentBy,
   isForwardedSentBy,
   forwardedSentByOf,
+  chatEventForReader,
   createCounterpartyFeatureGateHook,
   createEventUpdateGuardHook,
   createEventDeleteGuardHook,

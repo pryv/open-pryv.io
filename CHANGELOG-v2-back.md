@@ -20,8 +20,16 @@
 - The bundled catalogues carry `message/chat-cmc` 1.6.0; `scripts/event-types-pending.json` lists the two
   replacements (type description, `sentBy`) so the drift guard compares them with the published 1.5.0 until 1.6.0
   is published (then remove those two entries). The vendored `version` stays 1.5.0 until the re-vendor.
-- Tests: `memberRole.test.js` `[CMCMB-SENTBY]` (`SBPS1`-`SBPSA`), `cmc-group-accounts.test.js` `[CMCGA-SENTBY]`
-  (`MSBA1`-`MSBA6`).
+- Read projection: `hooks.chatEventForReader(access, event)` (exported by the plugin) gives a counterparty reader
+  the forwarded shape of a chat's `sentBy`; applied in `events.ts` (`checkIfAuthorized`, the history, and the
+  `cmcChatResultForReader` step closing the create, update, delete and deleteAttachment chains) and in
+  `eventsGetUtils.findEventsFromStore` (the per-store transform beside the shared-secret redaction).
+- `memberAttributionOfValue` / `effectiveGroupSettings`: a present unknown value reads as `none`.
+  `isGroupAccount` (receiving side) replaces the member-access check: a `member` access, the pseudonym key event, or
+  a member ledger record. `handleChat` resends once without `sentBy` when the peer answers a `{ pseudonym }` with
+  `400 invalid-parameters-format`. The plugin exports `memberPseudonym`.
+- Tests: `memberRole.test.js` `[CMCMB-SENTBY]` (`SBPS1`-`SBPSD`), `cmc-group-accounts.test.js` `[CMCGA-SENTBY]`
+  (`MSBA1`-`MSBAA`).
 
 ### OAuth tests: one scope stream per offer
 

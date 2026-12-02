@@ -665,11 +665,14 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         filesReadTokenSecret
       }));
     }
-    // A shared-secret item reads without its secret, signature value and key hash.
+    // A shared-secret item reads without its secret, signature value and key
+    // hash; a counterparty reads a chat's `sentBy` in the shape the group
+    // forwards, never the member account of a group's copy.
+    const reader = context.access;
     stream = utils.pipeThrough(stream, new Transform({
       objectMode: true,
       transform (event: unknown, _enc: unknown, cb: (e?: Error | null, v?: unknown) => void) {
-        cb(null, redactSharedSecret(event));
+        cb(null, cmc.chatEventForReader(reader, redactSharedSecret(event)));
       }
     }));
     const counted = countingStream(stream);

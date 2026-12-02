@@ -2625,16 +2625,57 @@
               "description": "Group account only: what the counterparty received when the message was written, when not the member's account. `pseudonym`: the pseudonym only; `none`: nothing. Never forwarded."
             }
           },
-          "anyOf": [
+          "dependencies": {
+            "username": [
+              "host"
+            ],
+            "host": [
+              "username"
+            ],
+            "disclosure": [
+              "username",
+              "host"
+            ]
+          },
+          "allOf": [
             {
-              "required": [
-                "username",
-                "host"
+              "anyOf": [
+                {
+                  "required": [
+                    "username",
+                    "host"
+                  ]
+                },
+                {
+                  "required": [
+                    "pseudonym"
+                  ]
+                }
               ]
             },
             {
-              "required": [
-                "pseudonym"
+              "anyOf": [
+                {
+                  "not": {
+                    "required": [
+                      "disclosure"
+                    ]
+                  }
+                },
+                {
+                  "properties": {
+                    "disclosure": {
+                      "enum": [
+                        "none"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "pseudonym"
+                  ]
+                }
               ]
             }
           ]
