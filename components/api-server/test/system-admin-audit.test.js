@@ -826,7 +826,7 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     }
   });
 
-  it('[SYAU8] GET /system/admin/users: each account carries the fields the platform shows, never the hidden ones', async () => {
+  it('[SYAU24] GET /system/admin/users: each account carries the fields the platform shows, never the hidden ones', async () => {
     const username = ('syaufl' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
     const fu = await getNewFixture().user(username, { password: PASSWORD, phoneNumber: '+41000000001', appId: 'syau-hidden-app', referer: 'syau-hidden-referer' });
     usedUsers.push(fu.attrs.id);
