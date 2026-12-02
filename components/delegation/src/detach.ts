@@ -404,7 +404,8 @@ async function handleDetachNotify (deps: NotifyDeps, params: {
  * refused so a live relationship is never silently dropped from A's view.
  */
 async function dismissControlledMirror (mall: MallLike, aUserId: string, controlledUsername: string): Promise<Record<string, never>> {
-  const mirror = await store.findMirrorByControlled(mall, aUserId, controlledUsername);
+  const mirror = await store.findMirrorByControlled(mall, aUserId, controlledUsername,
+    [C.STATUS.STALE, C.STATUS.ACTIVE, C.STATUS.INVITE]);
   if (mirror == null) {
     throw delegationError(DelegationErrorIds.NOT_FOUND,
       'No delegation relationship with "' + controlledUsername + '"', 404);

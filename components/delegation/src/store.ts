@@ -22,14 +22,17 @@
  * The credentials the records keep (see `recordSeal.ts`) are sealed here and
  * only here: at the writes (`createAnchor`, `createMirror`, the content
  * merges of `updateAnchorContent` / `updateMirrorContent`) and opened at the
- * reads (`listAnchors`, `listMirrors`, which every `find*` goes through). A
- * record read with a clear value (written by an earlier release) is
- * converted on that read. The rest of the plugin sees clear values only.
+ * reads that return a record (`listAnchors`, `listMirrors`, every `find*`,
+ * `openRecord`). A record read with a clear value (written by an earlier
+ * release) is converted on that read. The rest of the plugin sees clear
+ * values only.
  */
 
 import { createId } from '@paralleldrive/cuid2';
 import { getLogger } from '@pryv/boiler';
 import * as C from './constants.ts';
+import { DelegationErrorIds } from './errorIds.ts';
+import { delegationError } from './delegationError.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
 import { ANCHOR_SEALED_FIELDS, MIRROR_SEALED_FIELDS, sealedFieldsOf, clearFieldsOf, sealedContent, sealedIncoming, openedContent } from './recordSeal.ts';
 
@@ -165,20 +168,77 @@ async function convertRecord (mall: MallLike, userId: string, eventId: string | 
   return written != null;
 }
 
+// ------------------------------------------------------------------- reads
+//
+// An account's records are read by status or by relationship id, the
+// condition being part of the query: records of one status (pending invites
+// another account can send) never push records of another status out of a
+// read. A lookup by name opens the one record it returns, nothing else.
+
+type RecordKind = 'anchor' | 'mirror';
+type ListOpts = { status?: string; relId?: string; limit?: number; skip?: number; sortAscending?: boolean };
+
+function kindQuery (kind: RecordKind): { streamId: string; type: string } {
+  return kind === 'anchor'
+    ? { streamId: C.delegatesStreamId(), type: C.ET_ANCHOR }
+    : { streamId: C.controlledStreamId(), type: C.ET_MIRROR };
+}
+
 /**
- * The anchor events of a user as stored (credentials not opened): the
- * operator passes, and with `status` the anchors in that status only (the
- * filter is part of the query, so the read limit counts those anchors only;
- * the result is not filtered again, a caller still checks each status).
+ * One page of records of `kind`, as stored (credentials not opened), newest
+ * first unless `sortAscending`. `raw`: how many events the store returned (a
+ * page is full when it is `limit`). The `status` / `relId` conditions are
+ * part of the query; the records are checked against them again.
  */
-async function listAnchorsStored (mall: MallLike, userId: string, opts: { status?: string } = {}): Promise<EventLike[]> {
-  const events = await mall.events.get(userId, {
-    streams: [{ any: [C.delegatesStreamId()] }],
-    types: [C.ET_ANCHOR],
-    ...(opts.status == null ? {} : { content: [{ field: 'content', path: ['status'], op: 'eq', value: opts.status }] }),
-    limit: 1000,
-  });
-  return (events || []).filter((e) => e?.type === C.ET_ANCHOR);
+async function readPage (kind: RecordKind, mall: MallLike, userId: string, opts: ListOpts): Promise<{ events: EventLike[]; raw: number }> {
+  const { streamId, type } = kindQuery(kind);
+  const content: Array<Record<string, unknown>> = [];
+  if (opts.status != null) content.push({ field: 'content', path: ['status'], op: 'eq', value: opts.status });
+  if (opts.relId != null) content.push({ field: 'content', path: ['relId'], op: 'eq', value: opts.relId });
+  const events = (await mall.events.get(userId, {
+    streams: [{ any: [streamId] }],
+    types: [type],
+    ...(content.length > 0 ? { content } : {}),
+    limit: opts.limit ?? C.READ_PAGE,
+    ...(opts.skip != null && opts.skip > 0 ? { skip: opts.skip } : {}),
+    ...(opts.sortAscending === true ? { sortAscending: true } : {}),
+  })) || [];
+  return {
+    raw: events.length,
+    events: events.filter((e) => e?.type === type &&
+      (opts.status == null || e.content?.status === opts.status) &&
+      (opts.relId == null || e.content?.relId === opts.relId)),
+  };
+}
+
+/**
+ * Every record of `kind` (in `status` when given), as stored, newest first:
+ * pages of `READ_PAGE` up to `READ_MAX_PAGES`, then `truncated`. A record
+ * written between two pages shifts the next page: duplicates are dropped.
+ */
+async function readAllStored (kind: RecordKind, mall: MallLike, userId: string, status?: string): Promise<{ events: EventLike[]; truncated: boolean }> {
+  const seen = new Set<string>();
+  const out: EventLike[] = [];
+  for (let page = 0; page < C.READ_MAX_PAGES; page++) {
+    const { events, raw } = await readPage(kind, mall, userId, { status, skip: page * C.READ_PAGE });
+    for (const e of events) {
+      const key = String(e.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(e);
+    }
+    if (raw < C.READ_PAGE) return { events: out, truncated: false };
+  }
+  return { events: out, truncated: true };
+}
+
+/**
+ * The anchor events of a user as stored (credentials not opened), one page:
+ * with `status` / `relId` the anchors matching it only (the condition is part
+ * of the query, so the page counts those anchors only).
+ */
+async function listAnchorsStored (mall: MallLike, userId: string, opts: ListOpts = {}): Promise<EventLike[]> {
+  return (await readPage('anchor', mall, userId, opts)).events;
 }
 
 /**
@@ -191,7 +251,7 @@ async function listAnchorsStored (mall: MallLike, userId: string, opts: { status
 async function hasDelegationAnchor (mall: MallLike, userId: string): Promise<boolean> {
   let anchors: EventLike[];
   try {
-    anchors = await listAnchorsStored(mall, userId);
+    anchors = await listAnchorsStored(mall, userId, { limit: 1 });
   } catch (err: unknown) {
     const e = err as { id?: string; data?: { id?: string } };
     const id = e?.id || e?.data?.id;
@@ -201,14 +261,48 @@ async function hasDelegationAnchor (mall: MallLike, userId: string): Promise<boo
   return anchors.length > 0;
 }
 
-/** The mirror events of a user as stored (credentials not opened): the operator passes only. */
-async function listMirrorsStored (mall: MallLike, userId: string): Promise<EventLike[]> {
-  const events = await mall.events.get(userId, {
-    streams: [{ any: [C.controlledStreamId()] }],
-    types: [C.ET_MIRROR],
-    limit: 1000,
-  });
-  return (events || []).filter((e) => e?.type === C.ET_MIRROR);
+/** The mirror events of a user as stored (credentials not opened), one page; see `listAnchorsStored`. */
+async function listMirrorsStored (mall: MallLike, userId: string, opts: ListOpts = {}): Promise<EventLike[]> {
+  return (await readPage('mirror', mall, userId, opts)).events;
+}
+
+/**
+ * The first record of `kind` whose clear username (`controlled.username` of
+ * a mirror, `delegate.username` of an anchor, any case) is `username`,
+ * looked for status by status in the given order, credentials opened. A
+ * status read that was cut with no match throws (503): "not found" is never
+ * answered from a partial read.
+ */
+async function findByName (kind: RecordKind, mall: MallLike, userId: string, username: string, statuses: readonly string[]): Promise<EventLike | null> {
+  const target = String(username).toLowerCase();
+  const nameOf = (e: EventLike): unknown => kind === 'mirror'
+    ? (e.content as MirrorContent | undefined)?.controlled?.username
+    : (e.content as AnchorContent | undefined)?.delegate?.username;
+  const cut: string[] = [];
+  for (const status of statuses) {
+    const { events, truncated } = await readAllStored(kind, mall, userId, status);
+    const match = events.find((e) => String(nameOf(e) ?? '').toLowerCase() === target);
+    if (match != null) return await openedRecord(mall, userId, match);
+    if (truncated) cut.push(status);
+  }
+  if (cut.length > 0) {
+    try {
+      getLogger('delegation:store').warn('delegation records of user ' + JSON.stringify(userId) + ' too many to look one up (' + kind + ', ' + cut.join(', ') + ')');
+    } catch (_e) { /* logger not initialised (unit context) */ }
+    throw delegationError(DelegationErrorIds.DELIVERY_FAILED, 'Too many delegation records to look this one up', 503);
+  }
+  return null;
+}
+
+/** The record of `kind` of a relationship, credentials opened; null when there is none. */
+async function findByRelId (kind: RecordKind, mall: MallLike, userId: string, relId: string): Promise<EventLike | null> {
+  const { events } = await readPage(kind, mall, userId, { relId: String(relId), limit: 2 });
+  return events.length > 0 ? await openedRecord(mall, userId, events[0]) : null;
+}
+
+/** A stored record with its credentials opened (see `openedRecord`). */
+async function openRecord (mall: MallLike, userId: string, event: EventLike): Promise<EventLike> {
+  return await openedRecord(mall, userId, event);
 }
 
 /**
@@ -236,26 +330,22 @@ async function storedFormForDelete (mall: MallLike, userId: string, event: Event
   return { ...event, content };
 }
 
-/** All anchor events (B-side) for a user, credentials opened. */
+/** The anchor events (B-side) of a user, every status, credentials opened (up to `READ_MAX_PAGES` pages). */
 async function listAnchors (mall: MallLike, userId: string): Promise<EventLike[]> {
   const out: EventLike[] = [];
-  for (const e of await listAnchorsStored(mall, userId)) out.push(await openedRecord(mall, userId, e));
+  for (const e of (await readAllStored('anchor', mall, userId)).events) out.push(await openedRecord(mall, userId, e));
   return out;
 }
 
-async function findAnchorByDelegate (mall: MallLike, userId: string, delegateUsername: string): Promise<EventLike | null> {
-  const target = String(delegateUsername).toLowerCase();
-  const anchors = await listAnchors(mall, userId);
-  for (const a of anchors) {
-    const content = a.content as AnchorContent | undefined;
-    if (content?.delegate?.username?.toLowerCase() === target) return a;
-  }
-  return null;
+const ALL_STATUSES: readonly string[] = [C.STATUS.ACTIVE, C.STATUS.INVITE, C.STATUS.STALE];
+
+/** The anchor of the delegate named `delegateUsername` (any case), looked for in `statuses` in that order. */
+async function findAnchorByDelegate (mall: MallLike, userId: string, delegateUsername: string, statuses: readonly string[] = ALL_STATUSES): Promise<EventLike | null> {
+  return await findByName('anchor', mall, userId, delegateUsername, statuses);
 }
 
 async function findAnchorByRelId (mall: MallLike, userId: string, relId: string): Promise<EventLike | null> {
-  const anchors = await listAnchors(mall, userId);
-  return anchors.find((a) => (a.content as AnchorContent | undefined)?.relId === relId) ?? null;
+  return await findByRelId('anchor', mall, userId, relId);
 }
 
 /**
@@ -293,26 +383,20 @@ async function deleteAnchor (mall: MallLike, userId: string, anchor: EventLike):
 
 // --------------------------------------------------------------------- mirrors
 
-/** All mirror events (A-side) for a user, credentials opened. */
+/** The mirror events (A-side) of a user, every status, credentials opened (up to `READ_MAX_PAGES` pages). */
 async function listMirrors (mall: MallLike, userId: string): Promise<EventLike[]> {
   const out: EventLike[] = [];
-  for (const e of await listMirrorsStored(mall, userId)) out.push(await openedRecord(mall, userId, e));
+  for (const e of (await readAllStored('mirror', mall, userId)).events) out.push(await openedRecord(mall, userId, e));
   return out;
 }
 
-async function findMirrorByControlled (mall: MallLike, userId: string, controlledUsername: string): Promise<EventLike | null> {
-  const target = String(controlledUsername).toLowerCase();
-  const mirrors = await listMirrors(mall, userId);
-  for (const m of mirrors) {
-    const content = m.content as MirrorContent | undefined;
-    if (content?.controlled?.username?.toLowerCase() === target) return m;
-  }
-  return null;
+/** The mirror of the controlled account named `controlledUsername` (any case), looked for in `statuses` in that order. */
+async function findMirrorByControlled (mall: MallLike, userId: string, controlledUsername: string, statuses: readonly string[] = ALL_STATUSES): Promise<EventLike | null> {
+  return await findByName('mirror', mall, userId, controlledUsername, statuses);
 }
 
 async function findMirrorByRelId (mall: MallLike, userId: string, relId: string): Promise<EventLike | null> {
-  const mirrors = await listMirrors(mall, userId);
-  return mirrors.find((m) => (m.content as MirrorContent | undefined)?.relId === relId) ?? null;
+  return await findByRelId('mirror', mall, userId, relId);
 }
 
 async function createMirror (mall: MallLike, userId: string, content: MirrorContent, now: () => number): Promise<EventLike> {
@@ -512,9 +596,11 @@ async function ignoreNotFound<T> (p: Promise<T>): Promise<T | undefined> {
   }
 }
 
-export type { MallLike, EventLike, AccessRow };
+export type { MallLike, EventLike, AccessRow, RecordKind, ListOpts };
 export {
   ensureParents,
+  readAllStored,
+  openRecord,
   listAnchorsStored,
   hasDelegationAnchor,
   listMirrorsStored,

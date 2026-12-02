@@ -254,7 +254,9 @@ async function getToken (deps: GetTokenDeps, params: {
   controlledUsername: string;
 }): Promise<{ token: string; apiEndpoint: string }> {
   const { mall } = deps;
-  const mirror = await store.findMirrorByControlled(mall, params.aUserId, params.controlledUsername);
+  // The active relationship wins over a stale leftover or a pending invite of the same name.
+  const mirror = await store.findMirrorByControlled(mall, params.aUserId, params.controlledUsername,
+    [C.STATUS.ACTIVE, C.STATUS.STALE, C.STATUS.INVITE]);
   if (mirror == null) {
     throw delegationError(DelegationErrorIds.NOT_FOUND,
       'No delegation relationship with "' + params.controlledUsername + '"', 404);

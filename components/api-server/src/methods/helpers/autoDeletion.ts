@@ -85,8 +85,10 @@ async function findAccesses (user: UserRef): Promise<AccessRow[]> {
 async function hasActiveDelegate (userId: string): Promise<boolean> {
   try {
     const mall = await buildMallForCmc();
-    const anchors = await delegationStore.listAnchors(mall as unknown as Parameters<typeof delegationStore.listAnchors>[0], userId);
-    return anchors.some((a) => (a.content as { status?: unknown } | undefined)?.status === DELEGATION_STATUS.ACTIVE);
+    // One active anchor is enough: read by status, nothing opened.
+    const anchors = await delegationStore.listAnchorsStored(mall as unknown as Parameters<typeof delegationStore.listAnchorsStored>[0], userId,
+      { status: DELEGATION_STATUS.ACTIVE, limit: 1 });
+    return anchors.length > 0;
   } catch (err) {
     logger.warn(`auto-deletion: delegation state of user ${userId} not readable, counted as controlled: ${err instanceof Error ? err.message : String(err)}`);
     return true;

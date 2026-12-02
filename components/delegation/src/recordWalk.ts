@@ -27,7 +27,7 @@
  */
 
 import { isSealedValue, SEALED_PREFIX } from 'storages/interfaces/_shared/tokenProtection.ts';
-import { listAnchorsStored, listMirrorsStored, convertRecord } from './store.ts';
+import { readAllStored, convertRecord } from './store.ts';
 import type { MallLike, EventLike } from './store.ts';
 import { sealedFieldsOf, clearFieldsOf, recordFieldContext, requireRecordSeal } from './recordSeal.ts';
 
@@ -58,9 +58,12 @@ async function eachRecord (mall: MallLike, userIds: string[], visit: (userId: st
   const failed: FailedAccounts = [];
   for (const userId of userIds) {
     try {
-      for (const event of [...await listAnchorsStored(mall, userId), ...await listMirrorsStored(mall, userId)]) {
+      const anchors = await readAllStored('anchor', mall, userId);
+      const mirrors = await readAllStored('mirror', mall, userId);
+      for (const event of [...anchors.events, ...mirrors.events]) {
         if (event?.id != null) await visit(userId, event);
       }
+      if (anchors.truncated || mirrors.truncated) failed.push({ userId, error: 'too many delegation records: not all were visited' });
     } catch (err) {
       failed.push({ userId, error: String((err as Error)?.message ?? err) });
     }

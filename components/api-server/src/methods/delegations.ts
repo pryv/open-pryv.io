@@ -743,6 +743,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
       try {
         const r = await delegation.listDelegates(mall, context.user.id);
         result.delegates = r.delegates;
+        // Only when a read was cut: the key is absent otherwise.
+        if (r.truncated === true) result.truncated = true;
         next();
       } catch (err) { next(toApiError(err)); }
     });
@@ -754,6 +756,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
       try {
         const r = await delegation.listControlled(mall, context.user.id);
         result.controlled = r.controlled;
+        if (r.truncated === true) result.truncated = true;
         next();
       } catch (err) { next(toApiError(err)); }
     });
@@ -1019,7 +1022,19 @@ export default async function produceDelegationsApiMethods (api: { register (...
     const strict = options?.strict === true;
     const withoutEmail: string[] = [];
     const unchecked: string[] = [];
-    for (const mirror of await delegation.store.listMirrors(mall, account.id)) {
+    // The active relationships only, read by status: pending invites never
+    // push one out of the read. A read cut short holds the deletion (fails
+    // closed): what it did not see cannot be checked.
+    const active = await delegation.store.readAllStored('mirror', mall, account.id, delegation.STATUS.ACTIVE);
+    if (active.truncated) {
+      logger.warn('account deletion: too many controlled accounts to check them, holding the deletion');
+      return {
+        message: 'This account controls too many accounts to check them: contact the platform administrator.',
+        data: { unavailable: true },
+      };
+    }
+    for (const stored of active.events) {
+      const mirror = await delegation.store.openRecord(mall, account.id, stored);
       const m = mirror.content;
       if (m?.status !== delegation.STATUS.ACTIVE) continue;
       const controlledUsername = String(m.controlled?.username ?? '');
@@ -1142,25 +1157,56 @@ export default async function produceDelegationsApiMethods (api: { register (...
     }
   }
 
-  setDeletionTeardownStep('delegation', async function teardownDelegationsOfDeletedAccount (account: { id: string; username: string }) {
-    for (const mirror of await delegation.store.listMirrors(mall, account.id)) {
+  /**
+   * Every record of `kind` of the deleted account, page by page to the end
+   * (no ceiling), each opened and handed to `visit`. The steps never delete
+   * the account's own records (it is erased next), so the pages do not
+   * shift. A page that cannot be read stops the walk, logged; the deletion
+   * goes on.
+   */
+  async function eachRecordOfDeletedAccount (kind: 'mirror' | 'anchor', account: { id: string }, visit: (content: Record<string, unknown>) => Promise<void>): Promise<void> {
+    const list = kind === 'mirror' ? delegation.store.listMirrorsStored : delegation.store.listAnchorsStored;
+    for (let skip = 0; ; skip += delegation.constants.READ_PAGE) {
+      let page;
       try {
-        await releaseAsDeletedDelegate(account, mirror.content);
+        page = await list(mall, account.id, { skip });
+      } catch (err) {
+        logger.warn('account deletion: delegation records not readable (deletion continues)', { kind, error: String((err as Error)?.message ?? err) });
+        return;
+      }
+      for (const stored of page) {
+        let record;
+        try {
+          record = await delegation.store.openRecord(mall, account.id, stored);
+        } catch (err) {
+          logger.warn('account deletion: a delegation record not readable (deletion continues)', { kind, error: String((err as Error)?.message ?? err) });
+          continue;
+        }
+        await visit(record.content);
+      }
+      if (page.length < delegation.constants.READ_PAGE) return;
+    }
+  }
+
+  setDeletionTeardownStep('delegation', async function teardownDelegationsOfDeletedAccount (account: { id: string; username: string }) {
+    await eachRecordOfDeletedAccount('mirror', account, async (content) => {
+      try {
+        await releaseAsDeletedDelegate(account, content as Parameters<typeof releaseAsDeletedDelegate>[1]);
       } catch (err) {
         logger.warn('account deletion: delegation release failed (deletion continues)', {
-          relId: mirror.content?.relId, error: String((err as Error)?.message ?? err),
+          relId: content?.relId, error: String((err as Error)?.message ?? err),
         });
       }
-    }
-    for (const anchor of await delegation.store.listAnchors(mall, account.id)) {
+    });
+    await eachRecordOfDeletedAccount('anchor', account, async (content) => {
       try {
-        await notifyDelegateOfDeletedAccount(account, anchor.content);
+        await notifyDelegateOfDeletedAccount(account, content as Parameters<typeof notifyDelegateOfDeletedAccount>[1]);
       } catch (err) {
         logger.warn('account deletion: delegation detach notice failed (deletion continues)', {
-          relId: anchor.content?.relId, error: String((err as Error)?.message ?? err),
+          relId: content?.relId, error: String((err as Error)?.message ?? err),
         });
       }
-    }
+    });
   });
 
   logger.debug('delegations.* methods registered');

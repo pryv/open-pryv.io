@@ -162,6 +162,14 @@ const ORIGIN = {
 // itself: the platform's reserved access id, never the id of a real access.
 const SYSTEM_ACCESS_ID = 'system';
 
+// --- Reads of an account's delegation records ---
+
+// Records one read returns at most (one page).
+const READ_PAGE = 1000;
+// Pages a full read of one status walks at most: past it the read is cut
+// (`truncated`), and a lookup by name refuses rather than answer "not found".
+const READ_MAX_PAGES = 20;
+
 export {
   // namespaces (reserved roots)
   NS,
@@ -195,4 +203,8 @@ export {
 
   // server-side writes
   SYSTEM_ACCESS_ID,
+
+  // reads
+  READ_PAGE,
+  READ_MAX_PAGES,
 };

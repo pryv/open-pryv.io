@@ -38,24 +38,7 @@ import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
 import type { MallLike } from './store.ts';
 import type { AnchorContent, MirrorContent, DelegationOrigin } from './model.ts';
-
-// ------------------------------------------------------------------ error type
-
-class DelegationError extends Error {
-  id: string;
-  httpStatus: number;
-  data?: Record<string, unknown>;
-  constructor (id: string, message: string, httpStatus: number, data?: Record<string, unknown>) {
-    super(message);
-    this.id = id;
-    this.httpStatus = httpStatus;
-    this.data = data;
-  }
-}
-
-function delegationError (id: string, message: string, httpStatus: number, data?: Record<string, unknown>): DelegationError {
-  return new DelegationError(id, message, httpStatus, data);
-}
+import { DelegationError, delegationError } from './delegationError.ts';
 
 /**
  * True when a storage error signals a uniqueness violation (the control-access
@@ -310,7 +293,9 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
   controlledUsername: string;
 }): Promise<{ relId: string; controlled: { username: string; hostSlug: string }; status: string; activatedAt: number }> {
   const { mall, now, self } = deps;
-  const mirror = await store.findMirrorByControlled(mall, params.aUserId, params.controlledUsername);
+  // A pending invite wins over a leftover of the same name.
+  const mirror = await store.findMirrorByControlled(mall, params.aUserId, params.controlledUsername,
+    [C.STATUS.INVITE, C.STATUS.ACTIVE, C.STATUS.STALE]);
   if (mirror == null) {
     throw delegationError(DelegationErrorIds.NOT_FOUND, 'No delegation invite from "' + params.controlledUsername + '"', 404);
   }
@@ -683,7 +668,9 @@ async function refuseAttach (deps: AcceptRefuseDeps, params: {
   controlledUsername: string;
 }): Promise<Record<string, never>> {
   const { mall } = deps;
-  const mirror = await store.findMirrorByControlled(mall, params.aUserId, params.controlledUsername);
+  // Pending invites only: an active or stale relationship is ended by the
+  // controlled account (detach), never dropped from the delegate's side here.
+  const mirror = await store.findMirrorByControlled(mall, params.aUserId, params.controlledUsername, [C.STATUS.INVITE]);
   if (mirror == null) {
     throw delegationError(DelegationErrorIds.NOT_FOUND, 'No delegation invite from "' + params.controlledUsername + '"', 404);
   }
@@ -777,8 +764,26 @@ function originOf (c: { origin?: unknown; requestedAt?: number; activatedAt?: nu
   return (c.requestedAt != null && c.requestedAt === c.activatedAt) ? C.ORIGIN.CREATED : C.ORIGIN.ATTACHED;
 }
 
-async function listDelegates (mall: MallLike, bUserId: string): Promise<{ delegates: Array<Record<string, unknown>> }> {
-  const anchors = await store.listAnchors(mall, bUserId);
+/**
+ * The records of `kind`, as stored, read status by status (active, stale,
+ * then pending invites) so that no status hides another, newest first.
+ * Nothing is opened: a list returns no credential. `truncated`: one status
+ * held more records than a read returns.
+ */
+async function listByStatus (kind: store.RecordKind, mall: MallLike, userId: string): Promise<{ events: store.EventLike[]; truncated: boolean }> {
+  const events: store.EventLike[] = [];
+  let truncated = false;
+  for (const status of [C.STATUS.ACTIVE, C.STATUS.STALE, C.STATUS.INVITE]) {
+    const read = await store.readAllStored(kind, mall, userId, status);
+    events.push(...read.events);
+    if (read.truncated) truncated = true;
+  }
+  events.sort((a, b) => (b.time ?? 0) - (a.time ?? 0));
+  return { events, truncated };
+}
+
+async function listDelegates (mall: MallLike, bUserId: string): Promise<{ delegates: Array<Record<string, unknown>>; truncated: boolean }> {
+  const { events: anchors, truncated } = await listByStatus('anchor', mall, bUserId);
   const delegates = anchors.map((a) => {
     const c = a.content as AnchorContent;
     return {
@@ -791,11 +796,11 @@ async function listDelegates (mall: MallLike, bUserId: string): Promise<{ delega
       lastTokenIssuedAt: c.lastTokenIssuedAt,
     };
   });
-  return { delegates };
+  return { delegates, truncated };
 }
 
-async function listControlled (mall: MallLike, aUserId: string): Promise<{ controlled: Array<Record<string, unknown>> }> {
-  const mirrors = await store.listMirrors(mall, aUserId);
+async function listControlled (mall: MallLike, aUserId: string): Promise<{ controlled: Array<Record<string, unknown>>; truncated: boolean }> {
+  const { events: mirrors, truncated } = await listByStatus('mirror', mall, aUserId);
   const controlled = mirrors.map((m) => {
     const c = m.content as MirrorContent;
     return {
@@ -807,7 +812,7 @@ async function listControlled (mall: MallLike, aUserId: string): Promise<{ contr
       activatedAt: c.activatedAt,
     };
   });
-  return { controlled };
+  return { controlled, truncated };
 }
 
 // ------------------------------------------------------------------ helpers
