@@ -150,6 +150,40 @@ carrying an OPT record was answered without one, which strict resolvers reject (
 `referer`) and the password are never listed. Nothing else changed: same paging, same audit record.
 The platform portal offers them as columns of its account list.
 
+### Operator tool: rebuild the account rows of a platform store lost or partly restored (`reconcile-user-cores --fields`)
+
+- **New pass `node bin/reconcile-user-cores.js --fields`.** It checks the unique and indexed platform rows of
+  this core's accounts (`user-unique/`, `user-indexed/`) against their account stores, the source of truth:
+  account unique fields, the primary email and every extra email that is not pending, the aliases, and the
+  indexed fields (language, appId, custom indexed fields). Until now only the primary email row had a repair
+  (`--emails`). It REPORTS by default (`--dry-run` accepted, changes nothing); `--apply` claims each missing
+  unique row, never over another holder (a value another account holds is a conflict, listed with its holder:
+  a username in cleartext mode, a token in hashed mode, resolve it by hand), and writes each missing indexed row
+  or one holding another value. A row is written only when a second read after the settle delay (`--settle`,
+  default 10 s) still finds it so, and only while the account is still indexed under the same name, has no
+  unfinished erasure and is not routed to another core; an account deleted or renamed during the writes has them
+  taken back. `--user-id <id>` (repeatable) limits the pass, report included.
+- **Nothing is deleted.** Rows an account owns but no longer holds are listed only. Third-party sign-in bindings
+  (`sso-*`) are platform-only and never written: a copy of the platform store is their only source.
+- **Storage guard.** An account whose store cannot be read, or reads empty, is listed and never healed from;
+  when most accounts are, nothing is written (a wrong storage path or `--config` is more likely). An empty users
+  index facing routing rows of this core is refused (exit 3) unless `--force-empty-local`.
+- **Exit codes:** 0 clean or applied, 2 conflicts remain, 3 empty-index refusal, 1 failure (an account that could
+  not be read or reconciled).
+- Run it once per core, best with the core's API stopped: with it running, an update in flight can leave a row
+  for the next run, and an account deleted while its name is registered again by a new account during the
+  writes can leave its former indexed values (its language, for instance) on the new account's rows until the
+  next run reports them as holding another value and writes them over. `--emails` is unchanged (it still
+  writes by default). INSTALL.md gains a recovery runbook for a single core whose platform store was lost: the
+  order of the repair passes, and what only a backup restores.
+
+### Platform integrity check: the username reservation of a pre-registered account
+
+The platform integrity check (`GET /system/check-platform-integrity`, the last step of the runbook above) no longer
+reports, as data of an unknown account, the username reservation that an admin pre-registration
+(`POST /system/users/validate`) writes and keeps once the account is registered. A reservation of a name no
+account holds is still reported.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

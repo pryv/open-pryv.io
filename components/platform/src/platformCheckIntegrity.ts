@@ -243,6 +243,18 @@ export default async function platformCheckIntegrity (
           delete platformEntryByUser[usernameKey][field];
         }
       }
+      // The name's own `username` reservation row (written by the admin
+      // pre-registration, `POST /system/users/validate`, and kept once the
+      // account is registered): its value is the owner's own name (token in
+      // hashed mode). `username` is no account field, so the match pass never
+      // takes it. A reservation of a name no repository account holds stays
+      // reported by the leftover pass below.
+      const usernameRows = platformEntryByUser[usernameKey][USERNAME_FIELD];
+      if (usernameRows != null && !indexedFields.includes(USERNAME_FIELD)) {
+        const others = usernameRows.filter((row) => !(row.isUnique && row.value === usernameKey));
+        if (others.length === 0) delete platformEntryByUser[usernameKey][USERNAME_FIELD];
+        else platformEntryByUser[usernameKey][USERNAME_FIELD] = others;
+      }
       if (Object.keys(platformEntryByUser[usernameKey]).length === 0) delete platformEntryByUser[usernameKey];
     }
   }
