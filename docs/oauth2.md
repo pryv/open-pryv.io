@@ -2420,7 +2420,12 @@ account's own endpoint (this platform's `service.api` for that username).
 The member's account id is recorded only for a member of this platform, when
 the account is on the owner's core with that id or the platform places it on
 another of its cores (which stamped the offer it serves); a member of another
-platform is recorded by name only. So an owner can no longer record a chosen
+platform is recorded by name only. An id stamped by another core is as good as
+that core: the guarantee holds once every core of the platform runs this
+release (a core of an earlier release copies a client-written id). A
+membership whose recorded id is not the reviewer's while its verified name
+resolves on the owner's core to the reviewer is still the reviewer's
+(`member-of-owner`): a wrong id never clears a member. So an owner can no longer record a chosen
 reviewer of this platform as its member: the offer would have to be served
 from that reviewer's own endpoint, minted by its core, which happens only
 when the reviewer asks to join. `member-of-owner` therefore names a

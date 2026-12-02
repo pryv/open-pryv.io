@@ -291,6 +291,13 @@ describe('[RCON] review conflict of interest', function () {
     assert.ok(!readOf(mixed, 'mem'));
   });
 
+  it('[RCON21] a membership whose id is not the reviewer\'s but whose verified name resolves here to the reviewer is the reviewer\'s: a wrong id never clears a member', async () => {
+    const c = core({ accounts: { own: 'owner', rev: 'reviewer' }, members: { own: [{ username: 'reviewer', userId: 'wrong-id' }] } });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', c.lookups, NOW), { verdict: 'conflict', reason: 'member-of-owner' });
+    const other = core({ accounts: { own: 'owner', rev: 'reviewer', m: 'member' }, members: { own: [{ username: 'member', userId: 'wrong-id' }] } });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', other.lookups, NOW), { verdict: 'clear' }, 'the name names someone else');
+  });
+
   it('[RCON18] the answers for a delegate of a member: 403 with the reason in data and message, nothing else in data', () => {
     for (const reason of ['delegate-of-member', 'member-delegation-unverified']) {
       const r = conflictRefusal({ verdict: 'conflict', reason }, 'this application', { clientId: 'c' });

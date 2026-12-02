@@ -56,7 +56,11 @@ describe('[PIDV] counterparty identity bound to its endpoint (peerIdentity)', fu
   after(() => resetPeerIdentityCacheForTests());
 
   it('[PIDV1] endpointIdentity drops credentials, query, trailing slashes and the default port', function () {
-    assert.equal(endpointIdentity('https://tok@Bob.Example.com:443/a/b//?x=1#h'), 'https://bob.example.com/a/b');
+    assert.equal(endpointIdentity('https://tok@Bob.Example.com:443/a/b//'), 'https://bob.example.com/a/b');
+    // The string verified must be the one used: no query, no fragment.
+    for (const e of ['https://tok@bob.example.com/a/?x=1', 'https://bob.example.com/a#h', 'https://bob.example.com/a?', 'https://bob.example.com/a#']) {
+      assert.equal(endpointIdentity(e), null, e);
+    }
     assert.equal(endpointIdentity('https://bob.example.com'), 'https://bob.example.com');
     assert.equal(endpointIdentity('http://127.0.0.1:3000/bob/'), 'http://127.0.0.1:3000/bob');
     assert.equal(endpointIdentity('ftp://x/'), null);
@@ -124,6 +128,13 @@ describe('[PIDV] counterparty identity bound to its endpoint (peerIdentity)', fu
     }
     const noEndpoint = await verify({ claimed: { username: 'alice01', host: 'remote.example' }, endpoint: 'nope' });
     assert.equal(noEndpoint.cause, 'invalid-claim');
+    const withQuery = await verify({ claimed: { username: 'alice01', host: 'local.example' }, endpoint: 'https://tok@alice01.local.example/?auth=secret#x' });
+    assert.equal(withQuery.cause, 'invalid-claim', 'an endpoint with a query or a fragment');
+    assert.equal(JSON.stringify(withQuery.detail).includes('secret'), false, 'the query is not kept in the detail');
+    // A peer-supplied claim is kept at most 256 characters long in the detail.
+    const long = await verify({ claimed: { username: 'a'.repeat(5000), host: 'h'.repeat(5000) }, endpoint: 'https://tok@remote.example/x/' });
+    assert.equal(long.detail.claimed.username.length, 256);
+    assert.equal(long.detail.claimed.host.length, 256);
     assert.equal(fetch.calls.length, 0);
   });
 
@@ -184,12 +195,42 @@ describe('[PIDV] counterparty identity bound to its endpoint (peerIdentity)', fu
     assert.equal(back.ok, true, JSON.stringify(back));
   });
 
-  it('[PIDVA] a peerFetch refusal is refused destination-refused, not retried', async function () {
-    const refusing = async () => { const e = new Error('refused'); e.code = 'EPEERREFUSED'; e.kind = 'address'; throw e; };
-    const { verify } = verifierWith({ routes: { 'https://private.example/reg/service/info': refusing } });
-    const r = await verify({ claimed: { username: 'alice01', host: 'private.example' }, endpoint: 'https://tok@private.example/alice01/' });
+  it('[PIDVA] a peerFetch refusal on every candidate is refused destination-refused (not retried); a refused first candidate falls through to the next', async function () {
+    const refusing = (kind) => async () => { const e = new Error('refused'); e.code = 'EPEERREFUSED'; e.kind = kind; throw e; };
+    const both = verifierWith({ routes: { 'https://private.example/reg/service/info': refusing('address'), 'https://reg.private.example/service/info': refusing('redirect') } });
+    const r = await both.verify({ claimed: { username: 'alice01', host: 'private.example' }, endpoint: 'https://tok@private.example/alice01/' });
     assert.equal(r.reason, 'unverified');
     assert.equal(r.cause, 'destination-refused');
+    assert.equal(r.detail.kind, 'address', 'the first refusal\'s kind');
+    // An apex that redirects (a website) does not hide reg.<host>.
+    const apex = verifierWith({ routes: { 'https://dns.example/reg/service/info': refusing('redirect'), 'https://reg.dns.example/service/info': json(200, { api: 'https://{username}.dns.example/' }) } });
+    const ok = await apex.verify({ claimed: { username: 'alice01', host: 'dns.example' }, endpoint: 'https://tok@alice01.dns.example/' });
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    assert.deepEqual(apex.fetch.calls, ['https://dns.example/reg/service/info', 'https://reg.dns.example/service/info']);
+    // An oversized answer on the first falls through too.
+    const big = verifierWith({ routes: { 'https://dns.example/reg/service/info': refusing('too-large'), 'https://reg.dns.example/service/info': json(200, { api: 'https://{username}.dns.example/' }) } });
+    assert.equal((await big.verify({ claimed: { username: 'alice01', host: 'dns.example' }, endpoint: 'https://tok@alice01.dns.example/' })).ok, true);
+    // Refused then unreachable: refused (the refusal is the verdict).
+    const mixed = verifierWith({ routes: { 'https://mix.example/reg/service/info': refusing('redirect'), 'https://reg.mix.example/service/info': json(503, {}) } });
+    assert.equal((await mixed.verify({ claimed: { username: 'alice01', host: 'mix.example' }, endpoint: 'https://tok@mix.example/alice01/' })).cause, 'destination-refused');
+  });
+
+  it('[PIDVF] the cache is keyed by scheme and host; concurrent claims for one host share one lookup', async function () {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const routes = {
+      'https://shared.example/reg/service/info': async () => { await gate; return json(200, { api: 'https://shared.example/{username}/' }); },
+      'http://shared.example/reg/service/info': json(200, { api: 'http://shared.example/{username}/' }),
+    };
+    const { verify, fetch } = verifierWith({ routes, allowInsecure: true });
+    const pending = ['alice01', 'bobby01', 'carol01'].map((u) => verify({ claimed: { username: u, host: 'shared.example' }, endpoint: 'https://t@shared.example/' + u + '/' }));
+    release();
+    for (const r of await Promise.all(pending)) assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(fetch.calls.filter((u) => u === 'https://shared.example/reg/service/info').length, 1, 'one lookup for three claims');
+    // An http read is its own entry: it never answers an https claim, nor the reverse.
+    const insecure = await verify({ claimed: { username: 'alice01', host: 'shared.example' }, endpoint: 'http://t@shared.example/alice01/' });
+    assert.equal(insecure.ok, true, JSON.stringify(insecure));
+    assert.equal(fetch.calls.filter((u) => u === 'http://shared.example/reg/service/info').length, 1);
   });
 
   it('[PIDVB] a mismatch against a cached template older than 60 s reads it again once', async function () {

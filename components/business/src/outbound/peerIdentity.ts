@@ -78,28 +78,44 @@ type VerifierSettings = {
 type Verifier = (params: VerifyParams) => Promise<VerifyResult>;
 type TrustedPeer = { host: string; api: string };
 
-/** `protocol//host/path` of an endpoint: credentials, query and trailing slashes dropped, default port dropped; null if not a URL. */
+/**
+ * `protocol//host/path` of an endpoint: credentials and trailing slashes
+ * dropped, default port dropped; null if not an http(s) URL, or if it carries
+ * a query or a fragment (the string verified must be the string used: the
+ * callers append paths to the endpoint as given).
+ */
 function endpointIdentity (endpoint: unknown): string | null {
   if (typeof endpoint !== 'string' || endpoint.length === 0) return null;
   try {
     const u = new URL(endpoint);
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    if (u.search !== '' || u.hash !== '' || endpoint.includes('?') || endpoint.includes('#')) return null;
     return u.protocol + '//' + u.host + u.pathname.replace(/\/+$/, '');
   } catch (_e) {
     return null;
   }
 }
 
-/** The endpoint without its credentials (for a log line or a failure detail). */
+/** The endpoint without its credentials, query or fragment (a query can hold `auth=<token>`), for a log line or a failure detail. */
 function withoutCredentials (endpoint: string): string {
   try {
     const u = new URL(endpoint);
     u.username = '';
     u.password = '';
-    return u.toString();
+    u.search = '';
+    u.hash = '';
+    return truncated(u.toString()) ?? '';
   } catch (_e) {
     return '';
   }
+}
+
+const MAX_DETAIL_LENGTH = 256;
+
+/** A peer-supplied string as kept in a failure detail: at most 256 characters. */
+function truncated (value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return value.length > MAX_DETAIL_LENGTH ? value.slice(0, MAX_DETAIL_LENGTH) : value;
 }
 
 function normaliseHost (host: unknown): string | null {
@@ -262,6 +278,11 @@ async function lookupServiceInfo (fetchFn: PeerFetchLike, scheme: string, host: 
   if (!isIpLiteral(host)) candidates.push(scheme + '//reg.' + host + '/service/info');
   const started = Date.now();
   const misses: string[] = [];
+  // A refused candidate (a redirect, an oversized answer, a refused address)
+  // does not end the lookup: an apex that redirects to a website must not
+  // hide `reg.<host>`. Refused only when no candidate gave a template and at
+  // least one was refused (the first refusal's kind).
+  let refused: string | null = null;
   for (const url of candidates) {
     const remaining = TOTAL_TIMEOUT_MS - (Date.now() - started);
     if (remaining <= 0) break;
@@ -270,12 +291,13 @@ async function lookupServiceInfo (fetchFn: PeerFetchLike, scheme: string, host: 
     try {
       const r = await readServiceInfo(fetchFn, url, controller.signal);
       if ('api' in r) return r;
-      if ('refused' in r) return r;
-      misses.push(r.next);
+      if ('refused' in r) refused ??= r.refused;
+      else misses.push(r.next);
     } finally {
       clearTimeout(timer);
     }
   }
+  if (refused != null) return { refused };
   return { unreachable: misses.join('; ') || 'timeout' };
 }
 
@@ -292,9 +314,23 @@ function createPeerIdentityVerifier (opts: {
   now?: () => number;
 }): Verifier {
   const now = opts.now ?? Date.now;
+  // One lookup in flight per (scheme, host): concurrent claims share it.
+  const inFlight = new Map<string, Promise<Lookup>>();
+  function sharedLookup (scheme: string, host: string): Promise<Lookup> {
+    const key = scheme + '//' + host;
+    let p = inFlight.get(key);
+    if (p == null) {
+      p = lookupServiceInfo(opts.fetch, scheme, host).finally(() => inFlight.delete(key));
+      inFlight.set(key, p);
+    }
+    return p;
+  }
 
-  async function verifyOne (username: string, host: string, endpoint: string, endpointId: string, settings: VerifierSettings): Promise<VerifyResult> {
-    const claimed = { username, host };
+  // `host` is the normalised form every check uses; `givenHost` the host as
+  // claimed (trimmed), returned in the identity: relationships recorded before
+  // the check carry the stamped spelling, and the slugs compare case-blind.
+  async function verifyOne (username: string, host: string, givenHost: string, endpoint: string, endpointId: string, settings: VerifierSettings): Promise<VerifyResult> {
+    const claimed = { username, host: givenHost };
     const endpointForDetail = withoutCredentials(endpoint);
     const unverified = (cause: UnverifiedCause, extra: Record<string, unknown> = {}): VerifyResult =>
       ({ ok: false, reason: 'unverified', cause, detail: { claimed, endpoint: endpointForDetail, cause, ...extra } });
@@ -320,7 +356,10 @@ function createPeerIdentityVerifier (opts: {
       if (!matches(api)) return unverified('endpoint-mismatch', { via: 'service-info' });
       return null;
     };
-    const cached = cacheGet(host, now());
+    // The template is cached per scheme and host: an `http:` read (allowed
+    // with `cluster.allowInsecurePeerUrl`) never answers an `https:` claim.
+    const cacheKey = scheme + '//' + host;
+    const cached = cacheGet(cacheKey, now());
     if (cached != null && cached.api == null) {
       return { ok: false, reason: 'unavailable', cause: 'service-info-unreachable', detail: { claimed, cause: 'service-info-unreachable' } };
     }
@@ -331,13 +370,13 @@ function createPeerIdentityVerifier (opts: {
       const cause = (verdict as { cause?: string }).cause;
       if (!stale || (cause !== 'endpoint-mismatch' && cause !== 'host-not-anchored')) return verdict;
     }
-    const looked = await lookupServiceInfo(opts.fetch, scheme, host);
+    const looked = await sharedLookup(scheme, host);
     if ('refused' in looked) return unverified('destination-refused', { kind: looked.refused });
     if ('unreachable' in looked) {
-      cacheSet(host, null, now());
+      cacheSet(cacheKey, null, now());
       return { ok: false, reason: 'unavailable', cause: 'service-info-unreachable', detail: { claimed, cause: 'service-info-unreachable' } };
     }
-    cacheSet(host, looked.api, now());
+    cacheSet(cacheKey, looked.api, now());
     const verdict = judge(looked.api);
     if (verdict != null) return verdict;
     return { ok: true, identity: claimed, endpointIdentity: endpointId, via: 'service-info' };
@@ -349,14 +388,14 @@ function createPeerIdentityVerifier (opts: {
     const endpointId = endpointIdentity(endpoint);
     const rawUsername = params?.claimed?.username;
     const username = typeof rawUsername === 'string' ? rawUsername.toLowerCase() : '';
-    const hosts: string[] = [];
+    const hosts: Array<{ host: string; given: string }> = [];
     if (params?.claimed?.host != null) {
       const h = normaliseHost(params.claimed.host);
-      if (h != null) hosts.push(h);
+      if (h != null) hosts.push({ host: h, given: String(params.claimed.host).trim() });
     } else {
       for (const c of params?.hostCandidates ?? []) {
         const h = normaliseHost(c);
-        if (h != null && !hosts.includes(h)) hosts.push(h);
+        if (h != null && !hosts.some((x) => x.host === h)) hosts.push({ host: h, given: String(c).trim() });
       }
     }
     if (endpointId == null || !USERNAME_RE.test(username) || hosts.length === 0) {
@@ -365,7 +404,7 @@ function createPeerIdentityVerifier (opts: {
         reason: 'unverified',
         cause: 'invalid-claim',
         detail: {
-          claimed: { username: typeof rawUsername === 'string' ? rawUsername : null, host: typeof params?.claimed?.host === 'string' ? params.claimed.host : null },
+          claimed: { username: truncated(rawUsername), host: truncated(params?.claimed?.host) },
           endpoint: withoutCredentials(endpoint),
           cause: 'invalid-claim',
         },
@@ -373,8 +412,8 @@ function createPeerIdentityVerifier (opts: {
     }
     let firstFailure: VerifyResult | null = null;
     let unavailable: VerifyResult | null = null;
-    for (const host of hosts) {
-      const r = await verifyOne(username, host, endpoint, endpointId, settings);
+    for (const { host, given } of hosts) {
+      const r = await verifyOne(username, host, given, endpoint, endpointId, settings);
       if (r.ok) return r;
       if (r.reason === 'unavailable') unavailable ??= r;
       else firstFailure ??= r;
@@ -390,13 +429,14 @@ function noVerifierResult (claimed: { username?: unknown; host?: unknown }, endp
     ok: false,
     reason: 'unverified',
     cause: 'no-verifier',
-    detail: { claimed: { username: claimed?.username ?? null, host: claimed?.host ?? null }, endpoint: withoutCredentials(endpoint), cause: 'no-verifier' },
+    detail: { claimed: { username: truncated(claimed?.username), host: truncated(claimed?.host) }, endpoint: withoutCredentials(endpoint), cause: 'no-verifier' },
   };
 }
 
 export {
   endpointIdentity,
   withoutCredentials,
+  truncated,
   templateProblem,
   isAnchored,
   trustedPeersProblems,

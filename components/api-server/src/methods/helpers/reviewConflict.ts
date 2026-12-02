@@ -201,7 +201,13 @@ export async function reviewConflictOf (subject: AdminSubject | undefined, owner
     for (const member of await lookups.membersOf(ownerUserId)) {
       if (typeof member.expires === 'number' && nowSeconds > member.expires) continue;
       const named = { userId: text(member.userId), username: text(member.username) };
-      const which = await sameAccount(reviewer, named, lookups, memo);
+      let which = await sameAccount(reviewer, named, lookups, memo);
+      // The membership's name was verified on the member's own endpoint when
+      // it was recorded; its id is vouched by the member's core. When the id
+      // is not the reviewer's but the name resolves on this core to the
+      // reviewer, the name decides: a wrong id never clears a member.
+      if (which === 'other' && named.userId != null && named.username != null &&
+          (await lookups.userIdOf(named.username)) === reviewer) which = 'same';
       if (which === 'same') return conflict('member-of-owner');
       if (which === 'unknown') unverified = true;
       else notReviewer.push(named);
