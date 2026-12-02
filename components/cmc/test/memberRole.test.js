@@ -603,10 +603,11 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
         return mall.calls.accessesCreated[0].clientData.cmc.membership;
       };
       assert.deepEqual(await recorded('member-account-id'), { approvedBy: null, requestedScopes: [TEAM_A, ':_cmc:apps:practice:team-b'], memberUserId: 'member-account-id' });
-      for (const bad of [undefined, null, '', 42, { id: 'x' }, 'x'.repeat(101)]) {
+      for (const bad of [undefined, null, '', 42, { id: 'x' }, 'x'.repeat(101), 'a b', 'a/b', 'id‮']) {
         assert.equal('memberUserId' in (await recorded(bad)), false, JSON.stringify(bad));
       }
       assert.equal((await recorded('x'.repeat(100))).memberUserId, 'x'.repeat(100));
+      assert.equal((await recorded('c.id_-9')).memberUserId, 'c.id_-9');
     });
 
     it('[MB35] any offer asking a stream the plugin manages on the accepter\'s account fails the accept with cmc-offer-stream-not-offerable, minting nothing', async () => {

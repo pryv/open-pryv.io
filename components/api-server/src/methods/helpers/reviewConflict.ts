@@ -152,14 +152,18 @@ export async function reviewConflictOf (subject: AdminSubject | undefined, owner
       if (which === 'same') return conflict('delegate-of-owner');
       if (which === 'unknown') return conflict('delegation-unverified');
     }
-    // The owner's memberships: any team, any level; an expired one does not count.
+    // The owner's memberships: any team, any level; an expired one (now past
+    // its `expires`, as for any access) does not count. Every record is read
+    // before a record that cannot be told apart decides, so a member named by
+    // id is refused as a member wherever its record sits in the list.
+    let unverified = false;
     for (const member of await lookups.membersOf(ownerUserId)) {
-      if (typeof member.expires === 'number' && member.expires <= nowSeconds) continue;
+      if (typeof member.expires === 'number' && nowSeconds > member.expires) continue;
       const which = await sameAccount(reviewer, { userId: text(member.userId), username: text(member.username) }, lookups, memo);
       if (which === 'same') return conflict('member-of-owner');
-      if (which === 'unknown') return conflict('membership-unverified');
+      if (which === 'unknown') unverified = true;
     }
-    return CLEAR;
+    return unverified ? conflict('membership-unverified') : CLEAR;
   } catch (err) {
     getLogger('system-admin').error('review conflict check: a lookup failed (the act is refused)', err);
     return UNAVAILABLE;

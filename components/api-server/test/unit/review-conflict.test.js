@@ -25,10 +25,11 @@ describe('[RCON] review conflict of interest', function () {
 
   /**
    * One core: `accounts` = id -> username of the accounts it holds;
-   * `delegates` = id -> records; `members` = id -> membership records.
-   * `failing`: a lookup name, or `[name, nth]` to fail its nth call only.
+   * `aliases` = former username -> id; `delegates` = id -> records;
+   * `members` = id -> membership records. `failing`: a lookup name, or
+   * `[name, nth]` to fail its nth call only.
    */
-  function core ({ accounts = {}, delegates = {}, members = {}, failing = null } = {}) {
+  function core ({ accounts = {}, aliases = {}, delegates = {}, members = {}, failing = null } = {}) {
     const calls = [];
     const count = {};
     const fail = (name) => {
@@ -41,7 +42,7 @@ describe('[RCON] review conflict of interest', function () {
         async usernameOf (id) { calls.push(['usernameOf', id]); fail('usernameOf'); return accounts[id] ?? null; },
         async userIdOf (name) {
           calls.push(['userIdOf', name]); fail('userIdOf');
-          return Object.keys(accounts).find((id) => accounts[id] === name.toLowerCase()) ?? null;
+          return Object.keys(accounts).find((id) => accounts[id] === name.toLowerCase()) ?? aliases[name.toLowerCase()] ?? null;
         },
         async delegatesOf (id) { calls.push(['delegatesOf', id]); fail('delegatesOf'); return delegates[id] ?? []; },
         async membersOf (id) { calls.push(['membersOf', id]); fail('membersOf'); return members[id] ?? []; }
@@ -153,11 +154,26 @@ describe('[RCON] review conflict of interest', function () {
     assert.deepEqual(await reviewConflictOf(session('rev'), 'own', c.lookups, NOW), { verdict: 'conflict', reason: 'member-of-owner' }, 'local name, any case');
     assert.deepEqual(await reviewConflictOf(session('loc'), 'own', c.lookups, NOW), { verdict: 'clear' }, 'another local account');
     assert.deepEqual(await reviewConflictOf(session('far'), 'own', c.lookups, NOW), { verdict: 'clear' }, 'the member is local, the reviewer not: not it');
+    const renamed = core({ accounts: { own: 'owner', rev: 'reviewer' }, aliases: { 'old-name': 'rev' }, members: { own: [{ username: 'Old-Name' }] } });
+    assert.deepEqual(await reviewConflictOf(session('rev'), 'own', renamed.lookups, NOW), { verdict: 'conflict', reason: 'member-of-owner' }, 'a former username (alias)');
     const remote = core({ accounts: { own: 'owner', loc: 'local' }, members: { own: [{ username: 'remote' }] } });
     assert.deepEqual(await reviewConflictOf(session('loc'), 'own', remote.lookups, NOW), { verdict: 'clear' }, 'a local reviewer is not a remote member');
     assert.deepEqual(await reviewConflictOf(session('far'), 'own', remote.lookups, NOW), { verdict: 'conflict', reason: 'membership-unverified' });
     const nameless = core({ accounts: { own: 'owner', loc: 'local' }, members: { own: [{ userId: '' }] } });
     assert.deepEqual(await reviewConflictOf(session('loc'), 'own', nameless.lookups, NOW), { verdict: 'conflict', reason: 'membership-unverified' }, 'a record naming nobody');
+    // A member by id is told as such even after a record that cannot be told apart.
+    const both = core({ accounts: { own: 'owner' }, members: { own: [{ username: 'remote' }, { username: 'm', userId: 'far' }] } });
+    assert.deepEqual(await reviewConflictOf(session('far'), 'own', both.lookups, NOW), { verdict: 'conflict', reason: 'member-of-owner' }, 'the id decides first');
+  });
+
+  it('[RCON14] the expiry boundary follows the platform\'s: a membership expires once now is past `expires`; a non-number `expires` counts as active', async () => {
+    const c = core({ accounts: { own: 'owner' }, members: { own: [{ username: 'm', userId: 'mem', expires: NOW }] } });
+    assert.deepEqual(await reviewConflictOf(session('mem'), 'own', c.lookups, NOW), { verdict: 'conflict', reason: 'member-of-owner' }, 'at the instant: still active');
+    assert.deepEqual(await reviewConflictOf(session('mem'), 'own', c.lookups, NOW + 0.001), { verdict: 'clear' }, 'past it: expired');
+    for (const expires of [null, '1', undefined]) {
+      const odd = core({ accounts: { own: 'owner' }, members: { own: [{ username: 'm', userId: 'mem', expires }] } });
+      assert.deepEqual(await reviewConflictOf(session('mem'), 'own', odd.lookups, NOW), { verdict: 'conflict', reason: 'member-of-owner' }, String(expires));
+    }
   });
 
   it('[RCON12] fail closed: the memberships lookup failing makes the verdict `unavailable`', async () => {

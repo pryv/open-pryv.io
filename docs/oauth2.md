@@ -2362,26 +2362,42 @@ The delegation records and the memberships live in the owner's account, so
 only** (its list of delegates, the record a delegate's token is issued from,
 and its membership accesses), as `submission` is. Any other core, the
 administrator's own included, answers `421 not-home-core` with `data.check:
-'review-conflict'`: send the request to the owner's home core. A client built on Node's `fetch` (undici) sends a
-request that got a 421 once more on its own, so one refused call can leave
-two refusal records in the platform trail; the core still answers 421, not a
-redirect. What the administrator's own account records about its
-relationships is not read: the delegate's or member's side grants nothing. A record without
-the delegate's account id (written when the delegate's core did not report it,
-for instance an older core), when neither that username nor the
-administrator's account is on the owner's core, cannot be told apart from the
-administrator: refused as `delegation-unverified` (this tells such an
-administrator that the owner has an active delegate recorded that way). An
-owner with more delegation records than one read returns (1000) is refused the
-same way. A membership records its member's account id
-(`clientData.cmc.membership.memberUserId`, stamped by the member's core on the
-membership request); one made before that (an earlier release, or a member's
-core of an earlier release) names its member by username only, and when
-neither that username nor the administrator's account is on the owner's core
-it is refused as `membership-unverified`: another reviewer, one whose account
-is on the owner's core, or the admin key decides. A lookup that fails answers
-`503 review-conflict-unavailable` (`data.check: 'review-conflict'`, nothing
-done, retry): it is never read as "no relationship".
+'review-conflict'`: send the request to the owner's home core. A client built
+on Node's `fetch` (undici) sends a request that got a 421 once more on its
+own, so one refused call can leave two refusal records in the platform trail;
+the core still answers 421, not a redirect. What the administrator's own
+account records about its relationships is not read: the delegate's or
+member's side grants nothing. A record without the delegate's account id
+(written when the delegate's core did not report it, for instance an older
+core), when neither that username nor the administrator's account is on the
+owner's core, cannot be told apart from the administrator: refused as
+`delegation-unverified` (this tells such an administrator that the owner has
+an active delegate recorded that way). An owner with more delegation records
+than one read returns (1000) is refused the same way. A membership records its
+member's account id (`clientData.cmc.membership.memberUserId`, stamped by the
+member's core on the membership request); one made before that (an earlier
+release, or a member's core of an earlier release) names its member by
+username only, and when neither that username nor the administrator's account
+is on the owner's core it is refused as `membership-unverified`: another
+reviewer, one whose account is on the owner's core, or the admin key decides.
+On a multi-core platform, one such membership whose member is on another core
+makes every reviewer whose account is not on the owner's core refused until
+the membership is re-issued (the member leaves and asks again, the owner
+accepts). A lookup that fails answers `503 review-conflict-unavailable`
+(`data.check: 'review-conflict'`, nothing done, retry): it is never read as
+"no relationship".
+
+A membership is the owner's record of an offer it accepted: the member's name
+and account id are what that offer said. Matching by account id is a
+guarantee only for an offer minted by a platform core (it stamps the
+requesting account's own id, never a client value). Until membership offers
+are verified as coming from a platform core, an owner (or its delegate) that
+accepts an offer served by a host it controls, or by a core of another
+platform, can record a chosen reviewer as its member: that reviewer is then
+refused for this owner (`member-of-owner`) although it never asked to join.
+`member-of-owner` is therefore a relationship recorded by the owner's side,
+not proof of an act of the reviewer. Another reviewer, `suspend` or the admin
+key stay open, and each refusal is in the platform trail.
 
 Consequences: an owner whose home core refuses replicated grants (a strict
 local policy) is reviewed only by an administrator holding a local grant there,
@@ -2396,9 +2412,9 @@ team member who drafted what is reviewed and left the team before the act
 delegate of a member (a delegate token of the member's account reads the
 membership's endpoint there and may draft as that member); a membership held
 under another identity (a second account, an account of another platform, a
-plain shared access the owner hands over), while a membership request stamped
-by a core of another platform with a reviewer's name or id, once accepted,
-refuses that reviewer for this owner; a delegate of a delegate of the owner
+plain shared access the owner hands over, or a membership offer not minted by
+a platform core that names another account: see above); a delegate of a
+delegate of the owner
 (the owner's records name its direct delegates only; such a delegate cannot
 obtain a token of the owner through the intermediate account, a delegate
 token is refused that act with `403 delegation-chain-not-allowed`, but one

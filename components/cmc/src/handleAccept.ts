@@ -1227,12 +1227,14 @@ function inferCounterparty (offer: OfferShape, capabilityUrl: string): { usernam
 
 /**
  * The member's account id a membership offer carries (`requesterUserId`,
- * stamped by the member's core): a string of 1 to 100 characters, else null
- * (an offer of an earlier release, or a malformed value).
+ * stamped by the member's core): 1 to 100 characters of the account id
+ * charset (letters, digits, `.`, `_`, `-`), else null (an offer of an
+ * earlier release, or a malformed value).
  */
+const MEMBER_USER_ID_RE = /^[A-Za-z0-9._-]{1,100}$/;
 function memberUserIdOf (offer: OfferShape): string | null {
   const v = offer?.content?.requesterUserId;
-  return typeof v === 'string' && v.length > 0 && v.length <= 100 ? v : null;
+  return typeof v === 'string' && MEMBER_USER_ID_RE.test(v) ? v : null;
 }
 
 /** Whether the capability URL's token is one of this account's own accesses. */

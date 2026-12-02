@@ -55,9 +55,18 @@
 - New `data.reason` `membership-unverified`: a membership recorded without its member's account id (made
   before this release, or by a member's core of an earlier release) whose member the owner's core cannot
   tell apart from the administrator (neither account is on that core). Another reviewer, one of the
-  owner's core, or the admin key decides.
+  owner's core, or the admin key decides. **Multi-core operators:** an owner holding one membership made
+  before this release whose member is on another core has every reviewer not on the owner's core refused
+  (`membership-unverified`) until that membership is re-issued (the member leaves and asks again, the owner
+  accepts, once every core runs this release); meanwhile review from the owner's core or with the admin key.
 - A membership now records its member's account id (`clientData.cmc.membership.memberUserId`), stamped by
-  the member's core on the membership request (`requesterUserId`, membership offers only).
+  the member's core on the membership request (`requesterUserId`, membership offers only); a
+  `requesterUserId` written by the client is removed from every offer.
+- A membership is what the owner's side recorded of the offer it accepted: the account-id match is a
+  guarantee only for offers minted by a platform core, and an owner accepting an offer served by a host it
+  controls can record a chosen reviewer as its member (refused for that owner) until membership offers are
+  verified as coming from a platform core. `suspend`, another reviewer and the admin key stay open; every
+  refusal is in the platform trail.
 
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
