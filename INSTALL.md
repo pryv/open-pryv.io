@@ -1379,7 +1379,7 @@ Before a dns-active deployment can issue a wildcard cert via Let's Encrypt DNS-0
 With `dns.active: true` + `dns.domain` set:
 
 1. `bin/master.js` reads `dns.publicIp` from the YAML (the wizard prompts for it, auto-detected via `checkip.amazonaws.com`; set it by hand for hand-written configs) and writes `A core.<domain> -> publicIp` to PlatformDB via `setDnsRecord('core', ...)` **only if no record under that subdomain exists**. The core's core-info row carries the same address and `dns: true`.
-2. The DNS server generates the apex NS and SOA when neither the platform store's bare-domain row (`@`, see "Managing persistent DNS records") nor `dns.records.root` gives them: NS `<coreId>.<domain>` for every core running the DNS server (in core-id order; a core joining the platform enters the set without an edit), SOA with primary the first of them, admin from `letsEncrypt.email` or `hostmaster@<domain>`, RFC 1912 timing, serial the time of the last write of `@`.
+2. The DNS server generates the apex NS and SOA when neither the platform store's bare-domain row (`@`, see "Managing persistent DNS records") nor `dns.records.root` gives them: NS `<coreId>.<domain>` for every core running the DNS server and not marked unavailable (in core-id order; a core joining the platform enters the set without an edit), SOA with primary the first of them, admin from `letsEncrypt.email` or `hostmaster@<domain>`, RFC 1912 timing, serial the time of the last write of `@` (1 until then). The set follows the core-info rows: a core that no longer runs stays in it while its row says it runs a DNS server (no tool removes a core-info row yet), and resolvers then meet a nameserver that does not answer. Set `ns` in the `@` row to pin the set to the cores you keep.
 
 The bare domain is resolved type by type: the `@` row's value when it carries the type, else `dns.records.root.<type>` of this core's files, else (NS, SOA) generated. Records loaded via `bin/dns-records.js load` (see below) are left untouched.
 
@@ -1405,19 +1405,29 @@ When the embedded DNS server is active (`dns.active: true`), runtime DNS entries
 From the administration portal (`/system/admin/dns/records`), records under names the platform answers itself (core
 ids, service and hosted-site names, the issuer label) and ACME challenge records cannot be written; use
 `bin/dns-records.js` or `/reg/records` with the admin key. A name of a core's `dns.staticEntries` can be: an owner
-(permission `dns:zone`) moves it to the store, the other cores serve it at once, and the file entry still wins on
-the core that has it until you remove it there.
+(permission `dns:zone`) moves it to the store, the other cores serve it within their refresh, and the file entry
+still wins on the core that has it until you remove it there.
 
 Records hold `a`, `aaaa`, `cname`, `txt`, `mx` (`[{ priority, exchange }]`, or the null MX `[{ priority: 0, exchange:
 "." }]`) and `caa` (`[{ flags, tag, value }]`). The bare domain is the reserved name `@` (`a`, `aaaa`, `txt`, `mx`,
 `caa`, `ns`, `soa` with `admin`, `refresh`, `retry`, `expiration`, `minimum`): it replaces `dns.records.root` type by
-type on every core; deleting it gives the files back. From the portal it needs `dns:zone` (owner) and a recent
-second factor. Writes are refused while a core of an earlier release is listed (`dns-cores-not-ready`: it would drop
-the `@` row and any row holding MX or CAA), and, unless acknowledged, when a CAA set stops the platform's Let's
-Encrypt renewal (`acknowledge: ["caa-blocks-certificates"]`) or an `@` NS set reaches no core running the DNS server
+type on every core; deleting it gives the files back (each core reads a change at once when it handled the request,
+else within its 30 s refresh, or at once after `POST /system/admin/dns/refresh` on it). From the portal it needs
+`dns:zone` (owner) and a recent second factor. Writes using `@`, MX or CAA are refused while a core-info row has no
+`release` (`dns-cores-not-ready`: a core of an earlier release would drop the `@` row and any row holding MX or CAA;
+a core that has not started since the upgrade, was pre-registered and never joined, or no longer exists has no
+`release` either: no tool removes such a row yet, `bin/dns-records.js load <file> --force` writes anyway), and,
+unless acknowledged, when a write changes the CAA set of `@` or of a name the platform serves over TLS (a core id,
+`reg`, `access`, `mfa`, a hosted site, the issuer label) to one that stops the platform's Let's Encrypt renewal
+(`acknowledge: ["caa-blocks-certificates"]`) or an `@` NS set reaches no core running the DNS server
 (`acknowledge: ["ns-delegates-away"]`). `GET /system/admin/dns/zone` shows what a core serves (each type with its
-source, the static entries against the store, a digest of the store rows it loaded); `POST /system/admin/dns/refresh`
-makes it reload first.
+source, the static entries against the store, a digest of the store rows it loaded; `dnsServer: false` with
+`noAnswer: true` when the core's DNS server did not answer in time, so the view is computed and confirms nothing);
+`POST /system/admin/dns/refresh` makes it reload first.
+
+A `dns.records.root.caa` record of a tag or flags the store refuses (`issuemail`, `contactemail`, a flags octet other
+than 0 or 128) is still served from the files, with a warning at boot: the bare domain's CAA cannot be moved to `@`
+with it as is.
 
 ### HTTP (admin-key)
 
@@ -1441,9 +1451,10 @@ Useful during bootstrap, disaster recovery, or when the HTTP API is unreachable.
 node bin/dns-records.js list                        # print all records (YAML)
 node bin/dns-records.js load records.yaml           # upsert from file
 node bin/dns-records.js load records.yaml --dry-run # preview only
-node bin/dns-records.js load records.yaml --replace # also delete records absent from file
+node bin/dns-records.js load records.yaml --replace # also delete records absent from file, "@" kept
+node bin/dns-records.js load records.yaml --replace --replace-apex # "@" deleted too when absent
 node bin/dns-records.js delete _acme-challenge
-node bin/dns-records.js delete @                    # the bare domain back to the files
+node bin/dns-records.js delete @                    # the bare domain back to the files (within 30 s)
 node bin/dns-records.js export backup.yaml          # the zone the platform does not generate
 ```
 

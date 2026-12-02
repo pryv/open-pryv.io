@@ -5,52 +5,77 @@
 ### DNS: the zone in the platform store (bare domain, MX, CAA, generated NS and SOA)
 
 Operators: the DNS records of the platform's domain can now be managed without editing each core's
-files, and a change reaches every core within the 30 s refresh (at once with the new refresh route).
+files, and a change reaches every core within the 30 s refresh (at once with the new refresh route,
+called on each core).
 
 - **MX and CAA on runtime records.** `POST /system/admin/dns/records`, `/reg/records` and
   `bin/dns-records.js` accept `mx: [{ priority, exchange }]` (priority 0 to 65535, a host name, or
   the null MX `{ priority: 0, exchange: "." }` alone: "this name receives no mail", RFC 7505) and
   `caa: [{ flags, tag, value }]` (flags 0 or 128, tags `issue`, `issuewild`, `iodef`, values checked
-  per RFC 8659), at most 16 each. A name with a `cname` holds neither; an MX whose exchange is a
-  CNAME of the platform's domain is refused. `dns:write` (owner and operator) as before.
+  per RFC 8659), at most 16 each, at least one on a name (an empty list is a value at `@` only).
+  A name with a `cname` holds neither; an MX whose exchange is a CNAME of the platform's domain is
+  refused. `dns:write` (owner and operator) as before.
 - **The bare domain in the store: the reserved row `@`** (`a`, `aaaa`, `txt`, `mx`, `caa`, `ns`,
   `soa`). Type by type, its value replaces `dns.records.root` of every core's files (an empty list
   means "none"); a type it does not carry stays as the files give it, so nothing changes at upgrade.
   Writing or deleting `@` needs the new permission **`dns:zone`** (owner only, at scope platform,
   a recent second factor); `DELETE /system/admin/dns/records/@` (or `bin/dns-records.js delete @`)
-  gives the files back at once. The platform trail records the bare domain's values before and
-  after (public DNS data); other names keep the record kinds only.
+  gives the files back: at once on the core that handled the request (or after
+  `POST /system/admin/dns/refresh` on a core), within the 30 s refresh elsewhere and after a CLI
+  write. `updatedAt` in `@` is the server's (the time of the write, the SOA serial): a value sent by
+  a client is dropped. The platform trail records the bare domain's values before and after (public
+  DNS data); other names keep the record kinds only; both record the acknowledgements a write
+  carried and the move of a static entry (`adopted`).
 - **NS and SOA are generated** when neither `@` nor the files give them: NS `<coreId>.<domain>` for
-  every core running the DNS server (in core-id order), SOA on the first of them, admin
-  `letsEncrypt.email` else `hostmaster@<domain>`, serial the time of the last write of `@`.
-  `@` may override `ns` and the SOA fields `admin`, `refresh`, `retry`, `expiration`, `minimum`.
-  **Upgrade note:** a DNS core without `dns.records.root.ns` used to seed NS `core.<domain>` in memory
-  at boot; it now serves `<coreId>.<domain>` of every DNS core. Installs made by `bin/init.js` use
-  `core.id: core`, so a single-core one serves the same name. Otherwise, if your registrar's
-  delegation names `core.<domain>`, keep `ns` in `dns.records.root` or write it to `@`
-  (`ns: ["core.<domain>"]`). The `A core.<domain>` record is still written from `dns.publicIp`.
+  every core running the DNS server and not marked unavailable (in core-id order), SOA on the first
+  of them, admin `letsEncrypt.email` else `hostmaster@<domain>`, serial the time of the last write
+  of `@`. `@` may override `ns` and the SOA fields `admin`, `refresh`, `retry`, `expiration`,
+  `minimum`. **Upgrade note:** a DNS core without `dns.records.root.ns` used to seed NS
+  `core.<domain>` in memory at boot; it now serves `<coreId>.<domain>` of every DNS core. Installs
+  made by `bin/init.js` use `core.id: core`, so a single-core one serves the same name. Otherwise,
+  if your registrar's delegation names `core.<domain>`, keep `ns` in `dns.records.root` or write it
+  to `@` (`ns: ["core.<domain>"]`). The `A core.<domain>` record is still written from
+  `dns.publicIp`. The generated SOA serial is 1 until `@` is first written (it was the boot time):
+  harmless without zone transfers, but a zone checker comparing serials sees it go down once.
+  A core that no longer runs stays in the generated NS set until its core-info row is marked
+  unavailable or `ns` is set in `@`.
 - **Static entries move to the store.** An owner (`dns:zone`) may write a record under a name held
   by a core's `dns.staticEntries` (refused as `dns-name-reserved` before): the other cores serve it
-  at once; the file entry still wins on the core that has it, until removed from its file.
-- **Guards** (409): `dns-cores-not-ready` while a core of an earlier release is listed (its
-  core-info row has no `release`): it would drop the `@` row or a whole row holding MX or CAA, and
-  the name would stop resolving there (`bin/dns-records.js load --force` passes it);
-  `dns-caa-blocks-certificates` when `letsEncrypt.enabled` and a CAA set at `@` or at a name the
-  platform answers no longer allows `letsencrypt.org` (repeat with
-  `acknowledge: ["caa-blocks-certificates"]`; with another ACME directory a warning only);
+  within their refresh; the file entry still wins on the core that has it, until removed from its
+  file.
+- **Guards** (409): `dns-cores-not-ready` while a core-info row has no `release` (a core of an
+  earlier release, which would drop the `@` row or a whole row holding MX or CAA, so the name would
+  stop resolving there; also a core that has not started since the upgrade, or no longer exists):
+  `bin/dns-records.js load --force` passes it;
+  `dns-caa-blocks-certificates` when `letsEncrypt.enabled` and a write changes the CAA set at `@`
+  or at a name the platform serves over TLS itself (a core id, `reg`, `access`, `mfa`, a hosted
+  site, the OAuth issuer label) to one that no longer allows `letsencrypt.org` (repeat with
+  `acknowledge: ["caa-blocks-certificates"]`; with another ACME directory a warning only; a write
+  that keeps the stored set is not asked again);
   `would-lock-out` when no name of an `@` NS set resolves, through the platform's own records, to a
-  core running the DNS server (`acknowledge: ["ns-delegates-away"]`).
+  core running the DNS server (`acknowledge: ["ns-delegates-away"]`). An unknown acknowledgement
+  name answers 400.
 - **New routes** (`dns:read`): `GET /system/admin/dns/zone` answers what this core's DNS serves:
   the bare domain type by type with its source (`store`, `files`, `generated`), this core's static
   entries compared with the store, the names the platform answers itself, the cores not ready, and a
   `digest` of the store rows the core loaded; `POST /system/admin/dns/refresh` reloads them first
   (at most once per second per core). Comparing the digests of every core after a write shows that
-  all of them serve it.
+  all of them serve it. `dnsServer: true` when the core's DNS server answered; `dnsServer: false`
+  with `noAnswer: false` when the core runs none (the zone is computed from the store); with
+  `noAnswer: true` (and `refreshed: false`) when its DNS server did not answer in time: the view
+  is computed for display only and confirms nothing.
+- **`bin/dns-records.js`** prints the values before and after of every write or removal of `@`.
+  `load --replace` keeps `@` when the file has none (a file exported before it existed);
+  `--replace-apex` removes it too.
 - **Core-info rows** now carry `release`, `dns: true` on a core running the DNS server, and
   `domainMismatch`: the first core records the platform's domain in the store; a core whose
   `dns.domain` differs logs an error at boot and reports `domainMismatch: true` (it still boots).
 - **Fixed:** a `dns.records.root.mx` of priority 0 was served as 10, and CAA flags were not checked
-  (`|| 0`); an MX without a priority in the files is still served as 10.
+  (`|| 0`); an MX without a priority in the files is still served as 10. `dns.records.root.mx`
+  exchanges are normalised like store rows (lowercase, one trailing dot stripped). Every
+  `dns.records.root.caa` record earlier releases served is still served (any tag such as
+  `issuemail`, any flags octet); one the platform store would refuse is logged, since it cannot be
+  moved to `@` as is.
 
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
