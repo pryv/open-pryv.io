@@ -91,6 +91,17 @@ type VerifiedEmailDeps = {
   primaryEmailProved?: (userId: string) => Promise<boolean> | boolean;
 };
 
+/**
+ * Membership deps, wired by the api-server: where an account of this
+ * platform lives (its id when on this core, `onOtherCore` when the platform
+ * places it on another core, null when unknown). Absent, a membership is
+ * recorded without its member's account id.
+ */
+type MemberAccount = { userId: string } | { onOtherCore: true } | null;
+type MemberIdDeps = {
+  memberAccountOf?: (username: string) => Promise<MemberAccount> | MemberAccount;
+};
+
 type AcceptHandlerResult =
   | {
     ok: true;
@@ -128,7 +139,7 @@ async function handleAccept (params: {
   userId: string;
   triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[]; createdBy?: string };
   selfIdentity: { username: string; host: string };
-  deps: { mall: MallLike; retryContext?: RetryContext } & OutboundDeps & DelegationDeps & VerifiedEmailDeps;
+  deps: { mall: MallLike; retryContext?: RetryContext } & OutboundDeps & DelegationDeps & VerifiedEmailDeps & MemberIdDeps;
 }): Promise<AcceptHandlerResult> {
   const { userId, triggerEvent, selfIdentity, deps } = params;
   const { mall } = deps;
@@ -273,6 +284,7 @@ async function handleAccept (params: {
   }
   const counterparty: { username: string; host: string } = verdict.identity;
   const verifiedEndpoint = verdict.endpointIdentity;
+  const memberUserId = isMembership ? await confirmedMemberUserId({ offer, via: verdict.via, username: counterparty.username, deps }) : null;
   // Same account by identity (covers a capability served by another core
   // for this account): refused before any stream or access exists.
   if (sameIdentity(counterparty, selfIdentity)) {
@@ -342,7 +354,7 @@ async function handleAccept (params: {
       // and its channels name one relationship consistently.
       scopeStreamId: anchorScope,
       // `approvedBy` is completed once the delegation lineage is known (3c).
-      membership: isMembership ? { approvedBy: null, memberUserId: memberUserIdOf(offer) } : undefined,
+      membership: isMembership ? { approvedBy: null, memberUserId } : undefined,
     });
   } catch (err: unknown) {
     const e = err as { id?: string; message?: string };
@@ -1239,6 +1251,41 @@ const MEMBER_USER_ID_RE = /^[A-Za-z0-9._-]{1,100}$/;
 function memberUserIdOf (offer: OfferShape): string | null {
   const v = offer?.content?.requesterUserId;
   return typeof v === 'string' && MEMBER_USER_ID_RE.test(v) ? v : null;
+}
+
+/**
+ * The member's account id to record on a membership: the one the offer
+ * states, only when the member was verified as an account of this platform
+ * (`via: 'local'`: the offer was read from the member's own endpoint, in an
+ * offer stream its core minted), and
+ *   - the account is on this core and its id is that one, or
+ *   - the platform places the account on another of its cores (only that
+ *     core knows the id; it stamped the offer it serves for that account).
+ * An account id cannot be checked through another platform's service
+ * information, so it is trusted less than the name, never more: in every
+ * other case (a remote or pinned platform, a mismatch, an account the
+ * platform does not know, a lookup that fails) the membership is recorded
+ * without one.
+ */
+async function confirmedMemberUserId (params: {
+  offer: OfferShape;
+  via: string;
+  username: string;
+  deps: MemberIdDeps & { logger?: OutboundDeps['logger'] };
+}): Promise<string | null> {
+  const stated = memberUserIdOf(params.offer);
+  if (stated == null || params.via !== 'local' || typeof params.deps.memberAccountOf !== 'function') return null;
+  try {
+    const account = await params.deps.memberAccountOf(params.username);
+    if (account == null) return null;
+    if ('onOtherCore' in account) return account.onOtherCore === true ? stated : null;
+    return account.userId === stated ? stated : null;
+  } catch (err: unknown) {
+    params.deps.logger?.warn?.('cmc/handleAccept: the member\'s account id could not be confirmed; recorded without it', {
+      error: String((err as Error)?.message || err),
+    });
+    return null;
+  }
 }
 
 /** Whether the capability URL's token is one of this account's own accesses. */

@@ -249,6 +249,11 @@ const CmcErrorIds = {
   // events.create into `:_cmc:_internal:*` other than the capability's own
   // responses stream. Answered 403 `forbidden` with this `data.id`.
   PROTECTED_EVENT_WRITE: 'cmc-protected-event-write',
+  // An app or shared access tried to create (or update) an access with a
+  // permission under `:_cmc:_internal` (the capability offers and responses):
+  // only the plugin exposes those streams. Answered 403 `forbidden` with this
+  // `data.id`.
+  PROTECTED_STREAM_GRANT: 'cmc-protected-stream-grant',
 
   // --- Token-class gate on accept/scope-update/revoke triggers ---
   // The events.create trigger for consent/accept-cmc,

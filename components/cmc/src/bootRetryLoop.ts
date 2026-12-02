@@ -43,6 +43,8 @@ type BootDeps = {
   // The counterparty identity check, forwarded to the dispatch: a retried
   // accept, incoming accept or back-channel is verified like a live one.
   verifyCounterparty?: VerifyCounterparty;
+  // A member's stated account id is judged with it (handleAccept).
+  memberAccountOf?: (username: string) => Promise<{ userId: string } | { onOtherCore: true } | null>;
   fetch: (url: string, init?: Record<string, unknown>) => Promise<Response>;
   logger?: CmcLogger;
   userIdsProvider?: () => Promise<string[]> | string[];
@@ -147,6 +149,7 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
       logger: deps.logger,
       selfIdentityFor: deps.selfIdentityFor,
       verifyCounterparty: deps.verifyCounterparty,
+      memberAccountOf: deps.memberAccountOf,
       lineageOf: deps.lineageOf,
       relationshipExists: deps.relationshipExists,
       primaryEmailProved: deps.primaryEmailProved,

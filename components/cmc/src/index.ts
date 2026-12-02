@@ -133,6 +133,7 @@ export const {
   createEventDeleteGuardHook,
   createInternalWriteGuardHook,
   createAccessCreateForgePreventionHook,
+  createAccessInternalPermissionsGuardHook,
   createAccessUpdateForgePreventionHook,
   createAccessProvisionAppScopeHook,
   extractAppScopeLeavesToProvision,

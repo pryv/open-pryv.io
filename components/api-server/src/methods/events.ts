@@ -53,7 +53,7 @@ const { getLogger, ready } = require('@pryv/boiler');
 const { getPlatform } = require('platform');
 const { getStorageLayer } = require('storage');
 const { buildMallForCmc, buildBackgroundMallForCmc, cmcLoopUserIds, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
-const { buildMemberSweep, cmcSelfIdentityFor: sharedCmcSelfIdentityFor } = require('./helpers/cmcMemberSweep.ts');
+const { buildMemberSweep, cmcSelfIdentityFor: sharedCmcSelfIdentityFor, cmcMemberAccountOf } = require('./helpers/cmcMemberSweep.ts');
 
 const { pubsub } = require('messages');
 
@@ -652,6 +652,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     selfIdentityFor: cmcSelfIdentityFor,
     // A counterparty's claimed identity is taken only on its own endpoint.
     verifyCounterparty: cmcCounterpartyVerifier(),
+    // A member's stated account id is recorded only when this platform confirms it.
+    memberAccountOf: cmcMemberAccountOf,
     lineageOf: delegationLineageOf,
     relationshipExists: delegationRelationshipExists,
     primaryEmailProved: cmcPrimaryEmailProved,
@@ -773,6 +775,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     mall: backgroundMallForCmc,
     selfIdentityFor: cmcSelfIdentityFor,
     verifyCounterparty: cmcCounterpartyVerifier(),
+    memberAccountOf: cmcMemberAccountOf,
     lineageOf: delegationLineageOf,
     relationshipExists: delegationRelationshipExists,
     primaryEmailProved: cmcPrimaryEmailProved,

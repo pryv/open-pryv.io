@@ -244,6 +244,7 @@ describe('[CMCCAP] cmc/capability', () => {
       const offerOf = async (request, extra = {}) => {
         const mall = fakeMall();
         await mintCapability({
+          requesterIdentity: { username: 'requester1', host: 'example.com' },
           userId: 'u1',
           triggerEvent: { ...VALID_REQUEST_TRIGGER, content: { ...VALID_REQUEST_TRIGGER.content, request, ...extra } },
           deps: { mall, idGen: () => 'cap38', now: () => 1000 },

@@ -130,6 +130,9 @@ type DispatchDeps = {
   // accept, the incoming accept and the back-channel. Absent, every
   // counterparty identity is refused.
   verifyCounterparty?: VerifyCounterparty;
+  // Where an account of this platform lives (handleAccept judges a member's
+  // stated account id with it). Absent, none is recorded.
+  memberAccountOf?: (username: string) => Promise<{ userId: string } | { onOtherCore: true } | null>;
   // When true (default), retryable handler failures are auto-enqueued
   // in :_cmc:_internal:retries for later re-dispatch by the retry loop.
   // Disable for tests that don't want the side-effect.

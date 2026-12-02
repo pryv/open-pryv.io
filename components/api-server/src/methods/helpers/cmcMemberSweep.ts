@@ -12,6 +12,7 @@ import { peerFetch } from 'business/src/outbound/peerFetch.ts';
 import { buildBackgroundMallForCmc } from './cmcMall.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
 import { cmcCounterpartyVerifier } from './cmcCounterpartyVerifier.ts';
+import { getPlatform } from 'platform';
 
 import type { MemberSweep } from 'cmc/src/memberSweep.ts';
 
@@ -32,6 +33,22 @@ async function cmcSelfIdentityFor (userId: string): Promise<{ username: string; 
     throw new Error('cmc: no username for account ' + JSON.stringify(userId));
   }
   return { username, host: selfIdentityHost(config) };
+}
+
+/**
+ * Where an account of this platform lives, for the CMC accept to judge a
+ * member's stated account id (handleAccept, `memberAccountOf`): its id when
+ * it is on this core; `onOtherCore` when the platform places it on another
+ * core (whose id only that core knows); null when neither.
+ */
+async function cmcMemberAccountOf (username: string): Promise<{ userId: string } | { onOtherCore: true } | null> {
+  const usersRepository = await getUsersRepository();
+  const id = await usersRepository.getUserIdForUsername(username);
+  if (typeof id === 'string' && id.length > 0) return { userId: id };
+  const platform = await getPlatform();
+  if (platform.isSingleCore) return null;
+  const home = await platform.getUserCore(username);
+  return home != null && home !== platform.coreId ? { onOtherCore: true } : null;
 }
 
 /**
@@ -58,6 +75,7 @@ async function buildMemberSweep (): Promise<MemberSweep> {
     logger: getLogger('cmc:dispatch'),
     selfIdentityFor: cmcSelfIdentityFor,
     verifyCounterparty: cmcCounterpartyVerifier(),
+    memberAccountOf: cmcMemberAccountOf,
     // Nothing is queued for a loop that is off.
     enqueueRetries: config.get('cmc:retryLoop:enabled') === true,
   };
@@ -73,4 +91,4 @@ async function buildMemberSweep (): Promise<MemberSweep> {
   return built;
 }
 
-export { buildMemberSweep, cmcSelfIdentityFor };
+export { buildMemberSweep, cmcSelfIdentityFor, cmcMemberAccountOf };

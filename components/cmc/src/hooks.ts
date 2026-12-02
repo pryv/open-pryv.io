@@ -1131,6 +1131,32 @@ function createInternalWriteGuardHook (deps: Deps): Middleware {
 }
 
 /**
+ * accesses.create / accesses.update hook: an app or shared access may not
+ * grant a permission on the plugin-internal subtree (`:_cmc:_internal`: the
+ * capability offers and responses, the retry queue), whatever a `*`
+ * permission of its own would resolve to (403, `cmc-protected-stream-grant`).
+ * A capability's offer is valid only because nothing but the requester's core
+ * writes or exposes its offer stream (handleAccept). Personal accesses pass.
+ */
+function createAccessInternalPermissionsGuardHook (deps: Deps): Middleware {
+  return function cmcAccessInternalPermissionsGuard (context, params, _result, next) {
+    if (isPersonalAccess(context?.access)) return next();
+    const p = params as { permissions?: unknown; update?: { permissions?: unknown } } | null | undefined;
+    const permissions = Array.isArray(p?.permissions) ? p!.permissions as unknown[] : (Array.isArray(p?.update?.permissions) ? p!.update!.permissions as unknown[] : []);
+    for (const perm of permissions) {
+      const id = C.canonicalLocalStreamId((perm as { streamId?: unknown } | null)?.streamId);
+      if (typeof id === 'string' && C.isCmcInternalStreamId(id)) {
+        return next(deps.errors.forbidden(
+          'Permissions on ' + C.NS_INTERNAL + ' cannot be granted with this access',
+          { id: CmcErrorIds.PROTECTED_STREAM_GRANT, streamId: id }
+        ));
+      }
+    }
+    next();
+  };
+}
+
+/**
  * accesses.create / accesses.update hook — forge-prevention.
  *
  * The `clientData.cmc` namespace is owned end-to-end by the CMC plugin:
@@ -1541,6 +1567,7 @@ export {
   createEventDeleteGuardHook,
   createInternalWriteGuardHook,
   createAccessCreateForgePreventionHook,
+  createAccessInternalPermissionsGuardHook,
   createAccessUpdateForgePreventionHook,
   createAccessProvisionAppScopeHook,
   extractAppScopeLeavesToProvision,
