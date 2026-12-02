@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 33 (2026-12-01), covering releases 2.0.0-rc.40 to 2.0.0-rc.96.
+**Report revision:** 34 (2026-12-02), covering releases 2.0.0-rc.40 to 2.0.0-rc.97.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -64,7 +64,8 @@ in 2.0.0-rc.90, and a review of the administrator routes' handling of delegate t
 delegate token renewal, made in December 2026, added the one fixed in 2.0.0-rc.95, and an
 investigation of the cross-account messaging revoke path, a review of the storage engines' SQL
 building and a review of the OAuth review routes, made in December 2026, added the three fixed in
-2.0.0-rc.96; they were
+2.0.0-rc.96, and a dependency advisory published on 2026-12-01 and a review of the consent check on
+access requests, made in December 2026, added the two fixed in 2.0.0-rc.97; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -76,17 +77,17 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 78 findings, each rated and described individually in
+The review and its follow-ups recorded 80 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
 | Severity | Fixed | Open | Accepted |
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
-| High | 25 | 0 | 0 |
+| High | 26 | 0 | 0 |
 | Medium | 41 | 0 | 0 |
-| Low | 6 | 0 | 0 |
-| **Total** | **78** | **0** | **0** |
+| Low | 7 | 0 | 0 |
+| **Total** | **80** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -158,6 +159,7 @@ its applicability is stated with it.
 | 2.0.0-rc.94 | 2026-12-01 | no new counted finding; the credentials listed in section 5 as still in clear sealed at rest (the peer credentials of consent relationships, moved out of the access's `clientData` into a server-only property bound to its access; the consent retry queue), with webhook signing secrets and the credentials of delegation records; expired shared secrets scrubbed, and event reads no longer return a pending shared secret's payload nor accept a content condition that could test it; new opt-in surface (OAuth applications registered by developers, off unless `oauth.clientRegistration.mode: delegated`); lower-severity hardening (the error log of administration routes no longer names an account that does not exist; the optional requester name, logo and purpose of access requests shown as self-declared, logos only from `access:logoHosts`; mail subjects in plain text); dependency updates, not audit findings: `engine.io` 6.6.13 (GHSA-v775-f652-7rv6, high, runtime: the socket.io server) and `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m, critical, Windows only, no runtime exposure: development tools and an e-mail preview module the server turns off); operator action: run `node bin/access-tokens.js seal-records` once after the upgrade, then check `status`; before rolling back to an earlier image run `node bin/access-tokens.js unprotect --yes` with this image; roll back, or change the token key, while the consent retry queue is quiet; an app that read a peer token from `clientData.cmc` takes it from the accept in its `:_cmc:inbox`; a backup taken by this release does not restore on an earlier one (see that release below), pull the new image, or `npm install` on a native install | yes (2026-12-01) |
 | 2.0.0-rc.95 | 2026-12-01 | 1 High (a delegate token was accepted as the account's own sign-in by the administrator routes); lower-severity fixes (a renewed delegate token was unusable, rated Medium and not counted, availability only; a role could be granted to an id that is no account, rated Low and not counted); new rule: an account that has a delegate is not used for administration, and an account holding an administrator role takes no delegate; operator action: an administrator account that has a delegate detaches it, or cancels the pending request, before its next administrator session; revoke any role grant listed as not an account of this core that no core holds (`node bin/admin.js roles list`); on a multi-core platform, use the platform portal 0.3.1 (the default entry of this release) or send role grants to the account's home core (see that release below), pull the new image, or `npm install` on a native install | yes (2026-12-01) |
 | 2.0.0-rc.96 | 2026-12-01 | 1 Medium (a refused relationship revoke was carried out by the retry loop), 2 Low (PostgreSQL restore: item keys of a backup file reached the SQL text; an administrator could review its own account's OAuth applications); hardening (delegation failure answers without their internal detail, account erasure by an administrator with strict guards, platform trail reads recorded, no `username` in administration error logs, hosted-site `forwardQuery`); operator action: check past revokes in the retry records (see that release below), check a PostgreSQL core where an untrusted backup was restored, on a multi-core platform use the platform portal 0.4.0 (the default entry of this release), add `forwardQuery: false` to the portal's hosted site by hand, pull the new image, or `npm install` on a native install | yes (2026-12-01) |
+| 2.0.0-rc.97 | 2026-12-02 | 1 High (dependency `ws`: unbounded automatic pong replies could exhaust the server's memory, reachable without credential through the socket.io endpoint), 1 Low (the consent check on an access request read a cached copy of the access); hardening (`node-forge` 1.4.4, not reachable; managed user storage, off by default; auto-deletion sweep strict guards; legacy invitation cap; step-up refusals recorded); operator action: pull the new image, or `npm install` on a native install | yes (2026-12-02) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -3540,6 +3542,70 @@ review routes, all made in December 2026.
 - **Rule change, on purpose:** an app access holding `create-only` on a stream may create a shared access with
   `create-only` (or `none`) on that stream, never more; a created access still holds no capability its creator lacks.
 
+### Fixed in 2.0.0-rc.97 (deployed)
+
+2.0.0-rc.97 fixes two counted findings (one High, one Low). The High comes from a dependency advisory published on
+2026-12-01; the Low was found by a review of the consent check on access requests, made in December 2026. The release
+also ships the managed user storage (off by default) and hardening of the administration routes.
+
+#### A WebSocket client could exhaust the server's memory through automatic pong replies (dependency `ws`)
+
+- **Severity:** High (counted). Unauthenticated loss of availability.
+- **What could happen:** `ws` up to 8.22.2 (GHSA-37g9-w4hg-h9qr) answers every ping with an automatic pong without
+  bounding the replies waiting to be sent, so a client sending pings faster than it reads could make the server's
+  memory grow without limit. The core's socket.io endpoint uses `ws`, and it checks the access token in the socket.io
+  namespace middleware, after the WebSocket is open: a client with no credential could open `/socket.io/` and send
+  pings.
+- **Affected:** every release up to 2.0.0-rc.96 that serves socket.io.
+- **What changed:** `ws` 8.23.1 (with `socket.io-adapter` 2.5.9); lock file only. `npm audit --omit=dev` reports 0.
+- **Operator action:** pull the new image, or `npm install` on a native install. A reverse proxy that limits
+  WebSocket message rates lowers the exposure of an older release.
+
+#### The consent check on an access request read a cached copy of the access
+
+- **Severity:** Low (counted).
+- **What could happen:** when a user accepted an access request, the check that the grant does not exceed the offer
+  read the access behind the posted token through the access cache. On a core running several API workers, a copy
+  cached just before the auth page changed that access could be judged instead of the stored one for a short window,
+  accepting a grant wider than the offer, or refusing a valid one.
+- **Affected:** releases up to 2.0.0-rc.96 that run several API workers.
+- **What changed:** the check always reads the access from storage. When the account lives on another core, that
+  core's `access-info` still answers the check through its own cache.
+- **Operator action:** none.
+
+#### Hardening and changes in this release (not counted)
+
+- **Dependency `node-forge`** 1.4.4 (GHSA-w73w-hhm4-q25p, low: multi-prime RSA private keys read as two-prime keys).
+  The core uses it only to generate a short-lived self-signed placeholder certificate and never reads a private key
+  with it; the ACME client's own use goes through node's crypto. Not reachable.
+- **Managed user storage** (new, off by default, `managedStorage.active: false`): a per-account store the platform
+  controls. Every access the holder creates is capped by the platform's policy at each use. Platform accesses are
+  minted per account by an administration route (`managedStorage:write`, recent second factor); the holder never sees,
+  lists, changes or deletes them, and they cannot create webhooks or shared secrets nor hold permissions outside the
+  store. A managed stream the holder may not see answers exactly as an absent one. Every administration call is
+  recorded in the platform trail without content and without the account name in clear. Reviewed before release; no
+  counted finding. An `accesses.create` / `accesses.update` body with a `clientData.managedStorage` key, or an access
+  name starting with `platform:`, is refused (403). `streams.update` / `streams.delete` now judge the requested
+  canonical id rather than the in-store id the store answers.
+- **Cross-account messaging:**
+  - An app access holding `contribute` or `manage` on a relationship's scope stream may now end that relationship;
+    `*` at `contribute` or `manage` counts as every scope. This widens the 2.0.0-rc.96 revoke rule on purpose; shared
+    accesses never take this branch.
+  - Member replies on a group account carry a `sentBy` attribution: the group's core stamps it from the membership,
+    the receiving core drops one that names its own account or members, and readers show it only as the statement of
+    the sending core.
+  - Members can no longer delete chat messages; member chat is rate limited (`cmc.memberAccess.chatRatePerMinute`
+    60, `chatBurst` 120).
+- **Administration:**
+  - The auto-deletion sweep runs the deletion guards strict: a guard that cannot decide holds the erasure, retried at
+    the next pass.
+  - The legacy admin-key route `/reg/admin/invitations/post` has the same 10 000-row cap and description rule as the
+    administration route.
+  - A session refused for want of a recent second factor is recorded in the platform trail (never the token).
+  - The record of a platform trail read no longer holds a time range. A failed record no longer silences that reader
+    for the hour.
+  - Delegation log lines carry the error's name and code only, never its message, which could quote a request body.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -3674,3 +3740,4 @@ This report is updated with every release that carries a security fix:
 | 31 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.94 | Adds 2.0.0-rc.94: no new counted finding, counts unchanged (74, 24 High); credentials sealed at rest (the peer credentials of consent relationships, moved out of the access's `clientData` into a server-only property bound to its access; webhook signing secrets; the credentials of delegation records; the consent retry queue); expired shared secrets scrubbed, and a pending shared secret's payload withheld from event reads and content conditions; new opt-in surface (OAuth applications registered by developers); lower-severity hardening (the error log of administration routes, the self-declared requester display of access requests, plain-text mail subjects); `engine.io` 6.6.13 and `cross-spawn` 7.1.2 (dependency updates); section 5 updates the token hardening item. Deployed on the maintainers' platforms (2026-12-01). |
 | 32 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.95 | Adds 2.0.0-rc.95, a security hotfix of 2.0.0-rc.94: one counted finding (High: the administrator routes accepted a delegate token as the account's own sign-in), counts 75 (25 High); two lower-severity fixes not counted (a renewed delegate token was unusable; a role could be granted to an id that is no account); new rule keeping accounts with a delegate away from administration. Deployed on the maintainers' platforms (2026-12-01). |
 | 33 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.96 | Adds 2.0.0-rc.96: three counted findings (Medium: a refused relationship revoke was carried out by the retry loop; Low: PostgreSQL restore item keys reached the SQL text; Low: an administrator could review its own account's OAuth applications), counts 78 (41 Medium, 6 Low); hardening of the administration routes and delegation answers, not counted. Deployed on the maintainers' platforms (2026-12-01). |
+| 34 | 2026-12-02 | 2.0.0-rc.40 to 2.0.0-rc.97 | Adds 2.0.0-rc.97: two counted findings (High: dependency `ws` memory exhaustion through the socket.io endpoint; Low: the consent check on an access request read a cached access), counts 80 (26 High, 7 Low); managed user storage reviewed before release with no counted finding; administration and cross-account messaging hardening, not counted. Deployed on the maintainers' platforms (2026-12-02). |
