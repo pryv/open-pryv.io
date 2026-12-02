@@ -285,6 +285,41 @@ describe('[DNSCLI] bin/dns-records.js CLI', () => {
     }
   });
 
+  it('[DC13] a new row under a static entry of a core\'s files is recorded as adopted', async function () {
+    const config = await require('@pryv/boiler').getConfig();
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    const db = require('storages').platformDB;
+    // The core-info row is removed afterwards with the platform store's SQL (the store has no core-info removal).
+    if (typeof db?.execute !== 'function') return this.skip();
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    const since = Date.now() / 1000 - 1;
+    const recordsOf = async (subdomain) => {
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      return (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.dnsRecords.set'] }]] }] }))
+        .filter((e) => e.time >= since && e.content.record.target?.subdomain === subdomain);
+    };
+    const otherCore = 'dnscli-st-' + cuid().slice(-8).toLowerCase();
+    const staticName = 'dnscli-static-' + cuid().slice(-8).toLowerCase();
+    const plain = '_dnscli-plain-' + cuid();
+    const yamlPath = path.join(tmpDir, 'dc13.yaml');
+    fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: staticName, records: { txt: ['dc13'] } }, { subdomain: plain, records: { txt: ['dc13'] } }] }));
+    try {
+      // Another core's files hold the name as a static entry (advertised on its core-info row).
+      await db.setCoreInfo(otherCore, { id: otherCore, ip: '192.0.2.98', available: false, release: 'test', staticNames: [staticName], dnsNames: [staticName] });
+      const res = runCli(['load', yamlPath]);
+      assert.strictEqual(res.status, 0, res.stderr);
+      const [adopted] = await recordsOf(staticName);
+      assert.ok(adopted != null, 'the write recorded');
+      assert.deepStrictEqual(adopted.content.record.diff, { recordTypes: ['txt'], adopted: true });
+      const [ordinary] = await recordsOf(plain);
+      assert.deepStrictEqual(ordinary.content.record.diff, { recordTypes: ['txt'] });
+    } finally {
+      await db.execute('DELETE FROM keyValue WHERE key = ?', ['core-info/' + otherCore]);
+      await cleanupSubdomains([staticName, plain]);
+    }
+  });
+
   it('[DC12] a write whose platform-trail record this process cannot write is refused before it is done', async function () {
     const config = await require('@pryv/boiler').getConfig();
     const storage = require('storages').auditStorage;
@@ -300,6 +335,9 @@ describe('[DNSCLI] bin/dns-records.js CLI', () => {
     await platform.setDnsRecord(sub + '-x', { txt: ['x'] });
     fs.chmodSync(file, 0o444);
     try {
+      const dry = runCli(['load', yamlPath, '--dry-run']);
+      assert.strictEqual(dry.status, 0, dry.stderr);
+      assert.match(dry.stderr, /Warning: the real run would be refused, nothing done/);
       const load = runCli(['load', yamlPath]);
       assert.strictEqual(load.status, 1, load.stdout);
       assert.match(load.stderr, /refused, nothing done/);

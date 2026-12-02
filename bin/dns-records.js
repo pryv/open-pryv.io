@@ -86,6 +86,10 @@ require('@pryv/boiler').init({
         process.exit(1);
     }
 
+    if (recordsMissing > 0) {
+      console.error(`dns-records: done, but ${recordsMissing} platform-trail record(s) could not be written (see above).`);
+      process.exit(EXIT_RECORD_MISSING);
+    }
     process.exit(0);
   } catch (err) {
     console.error('Error:', err.message);
@@ -141,6 +145,11 @@ function refuseUnrecorded (methodIds) {
   }
 }
 
+// Exit status when every act was done but the record of one or more could
+// not be written to the trail (it became unwritable during the run).
+const EXIT_RECORD_MISSING = 3;
+let recordsMissing = 0;
+
 /** The record of one act done: `diff` as the administration routes record it. */
 async function recordAct (methodId, subdomain, diff) {
   try {
@@ -151,14 +160,15 @@ async function recordAct (methodId, subdomain, diff) {
     if (diff != null && Object.keys(diff).length > 0) record.diff = diff;
     await shellTrail().writeShellRecord(plan, 'dns-records-cli', record);
   } catch (err) {
+    recordsMissing++;
     console.error(`dns-records: the platform-trail record of the act on '${subdomain}' was not written: ` + ((err && err.message) || err));
   }
 }
 
-/** The audit diff of a write: "@" with its values before and after, another name its record kinds. */
-function writeDiff (subdomain, records, before, force) {
+/** The audit diff of a write: "@" with its values before and after, another name its record kinds (and `adopted` for a static entry moved to the store). */
+function writeDiff (subdomain, records, before, force, adopted = false) {
   const { dnsWriteDiff } = require('../components/api-server/src/methods/helpers/dnsRecords.ts');
-  const diff = dnsWriteDiff({ subdomain, records: withoutStamp(subdomain, records), before: before ?? null, acknowledged: [], adopted: false });
+  const diff = dnsWriteDiff({ subdomain, records: withoutStamp(subdomain, records), before: before ?? null, acknowledged: [], adopted });
   if (force) diff.force = true;
   return diff;
 }
@@ -251,22 +261,34 @@ async function runLoad (platform, args) {
   await refuseWhileCoresNotReady(platform, plan.filter(([op]) => op === 'put').map(([, subdomain, records]) => [subdomain, records]),
     { force: args.force || args.dryRun });
 
+  const acts = [...new Set(plan.map(([op]) => (op === 'put' ? ACT_SET : ACT_DELETE)))];
   if (args.dryRun) {
     for (const [op, subdomain] of plan) {
       console.log(`  ${op === 'put' ? 'PUT   ' : 'DELETE'} ${subdomain}`);
     }
     for (const [op, subdomain, records] of plan) if (subdomain === APEX) console.log(apexLine(op, existingBySubdomain.get(APEX), records, true));
+    // The real run would be refused: said here as a warning.
+    try {
+      refuseUnrecorded(acts);
+    } catch (err) {
+      console.error('Warning: the real run would be ' + err.message);
+    }
     console.log('(dry-run: no changes written)');
     return;
   }
 
-  refuseUnrecorded([...new Set(plan.map(([op]) => (op === 'put' ? ACT_SET : ACT_DELETE)))]);
+  refuseUnrecorded(acts);
+  // A new row under a static entry of a core's files moves it to the store: recorded as the routes record it.
+  if (plan.some(([op, subdomain]) => op === 'put' && subdomain !== APEX && !existingBySubdomain.has(subdomain))) {
+    await platform.refreshPlatformNames();
+  }
   for (const [op, subdomain, records] of plan) {
     const before = existingBySubdomain.get(subdomain);
     if (op === 'put') {
+      const adopted = before == null && subdomain !== APEX && platform.isStaticEntryName(subdomain);
       // The bare domain's row carries the time of its last write (the SOA serial); a file's own value is not kept.
       await platform.setDnsRecord(subdomain, subdomain === APEX ? { ...withoutStamp(APEX, records), updatedAt: Date.now() } : records);
-      await recordAct(ACT_SET, subdomain, writeDiff(subdomain, records, before, args.force));
+      await recordAct(ACT_SET, subdomain, writeDiff(subdomain, records, before, args.force, adopted));
     } else {
       await platform.deleteDnsRecord(subdomain);
       await recordAct(ACT_DELETE, subdomain, subdomain === APEX ? { before: before ?? null, after: null } : null);
@@ -410,9 +432,12 @@ The bare domain:
 Audit:
   Each write or removal leaves a record in this core's platform trail
   (admin.cli.dnsRecords.set / .delete): the name, the record kinds, for "@"
-  its values before and after, and --force when used. Run the tool as the
-  OS user the server runs as: a write whose record cannot be written is
-  refused before anything is done.
+  its values before and after, "adopted" when a new row takes a name of a
+  core's dns.staticEntries, and --force when used. Run the tool as the OS
+  user the server runs as: a write whose record cannot be written is
+  refused before anything is done (a dry run warns that it would be).
+  Exit status 3: every change was written but a record could not be (the
+  trail became unwritable during the run; the messages name the acts).
 
 Coexistence with master.js dns-active bootstrap:
   master.js writes "A core.<domain>" (via this same PlatformDB path) from
