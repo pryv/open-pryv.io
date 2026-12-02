@@ -183,6 +183,9 @@ const EXPIRED_SWEEP_MAX = 200;
 // The purpose of an invite sent on the owner's behalf for an account
 // transfer: its lifecycle belongs to the transfer flow.
 const PURPOSE_ACCOUNT_TRANSFER = 'account-transfer';
+// Pending invites an account may hold as a delegate, when the host gives no
+// limit (the host reads `delegation.maxPendingInvitesReceived`).
+const DEFAULT_MAX_PENDING_INVITES_RECEIVED = 50;
 
 export {
   // namespaces (reserved roots)
@@ -227,4 +230,5 @@ export {
   LEGACY_INVITE_TTL_SECONDS,
   EXPIRED_SWEEP_MAX,
   PURPOSE_ACCOUNT_TRANSFER,
+  DEFAULT_MAX_PENDING_INVITES_RECEIVED,
 };

@@ -103,6 +103,10 @@ const DelegationErrorIds = {
   // control. Control does not pass along: those acts need a sign-in of the
   // account itself.
   CHAIN_NOT_ALLOWED: 'delegation-chain-not-allowed',
+  // An account holds as many pending invites as it may: as a delegate
+  // (`data.side: 'received'`, it must answer some first) or as the account
+  // asking (`data.side: 'sent'`, it must cancel some first).
+  TOO_MANY_PENDING_INVITES: 'delegation-too-many-pending-invites',
 } as const;
 
 type DelegationErrorId = (typeof DelegationErrorIds)[keyof typeof DelegationErrorIds];

@@ -269,3 +269,99 @@ describe('[DEXP] pending delegation invites expire', function () {
     assert.equal(anchorsOf(mall, USER_B).length, 0, 'the sender\'s side is told');
   });
 });
+
+describe('[DCAP] pending delegation invites are bounded', function () {
+  const CAP = 3;
+  const recipients = { ...usernameMap };
+  for (let i = 0; i < 10; i++) recipients['sender-' + i] = 'user-s' + i;
+
+  beforeEach(function () { seq = 0; });
+
+  /** `count` accounts invite alice (each one invite, as the one-per-name rule allows). */
+  async function inviteAlice (mall, now, from, count, opts = {}) {
+    const out = [];
+    for (let i = from; i < from + count; i++) {
+      out.push(await attach.requestAttach(requestDeps(mall, now, { map: recipients, systemExtra: { maxPendingInvitesReceived: CAP }, ...opts }),
+        { bUserId: 'user-s' + i, bUsername: 'sender-' + i, delegateUsername: NAME_A, ...(opts.purpose ? { purpose: opts.purpose } : {}) }));
+    }
+    return out;
+  }
+
+  it('[DCAP1] past the cap, the invite is refused 429 and nothing is left on either account', async function () {
+    const mall = makeMall();
+    const now = clock();
+    await inviteAlice(mall, now, 0, CAP);
+    await assert.rejects(inviteAlice(mall, now, CAP, 1), (e) => {
+      assert.deepEqual([e.id, e.httpStatus, e.data], ['delegation-too-many-pending-invites', 429, { side: 'received' }]);
+      return true;
+    });
+    assert.equal(anchorsOf(mall, 'user-s' + CAP).length, 0, 'no anchor on the sender');
+    assert.equal(markers(mall, 'user-s' + CAP, C.CLIENTDATA_KIND.INVITE_CAPABILITY).length, 0, 'no capability on the sender');
+    assert.equal(mirrorsOf(mall, USER_A).length, CAP, 'no mirror on the recipient');
+  });
+
+  it('[DCAP2] once an invite is refused, a new one passes', async function () {
+    const mall = makeMall();
+    const now = clock();
+    await inviteAlice(mall, now, 0, CAP);
+    await attach.refuseAttach(acceptDeps(mall, now), { aUserId: USER_A, controlledUsername: 'sender-0' });
+    await inviteAlice(mall, now, CAP, 1);
+    assert.equal(mirrorsOf(mall, USER_A).length, CAP);
+  });
+
+  it('[DCAP3] a replay of a recorded invite answers ok at the cap', async function () {
+    const mall = makeMall();
+    const now = clock();
+    await inviteAlice(mall, now, 0, CAP);
+    const recorded = mirrorsOf(mall, USER_A)[0].content;
+    const res = await attach.handleSystemInvite(systemInviteDeps(mall, now, recipients, { maxPendingInvitesReceived: CAP }), {
+      action: 'create', relId: recorded.relId, controlled: recorded.controlled, delegateUsername: NAME_A, expiresAt: now() + DAY,
+    });
+    assert.deepEqual(res, { ok: true });
+  });
+
+  it('[DCAP4] a refusal by the delegate core without the cap id stays a 503 delivery failure', async function () {
+    const mall = makeMall();
+    const now = clock();
+    const deps = requestDeps(mall, now, { deliverInvite: async () => ({ ok: false, status: 429, body: { id: 'too-many-requests' } }) });
+    await assert.rejects(attach.requestAttach(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A }),
+      (e) => e.id === 'delegation-delivery-failed' && e.httpStatus === 503 && e.data.peerStatus === 429);
+  });
+
+  it('[DCAP5] the answer of another core (`{ error: { id } }`) maps too', async function () {
+    const mall = makeMall();
+    const now = clock();
+    const deps = requestDeps(mall, now, {
+      deliverInvite: async () => ({ ok: false, status: 429, body: { error: { id: 'delegation-too-many-pending-invites', message: 'x' } } }),
+    });
+    await assert.rejects(attach.requestAttach(deps, { bUserId: USER_B, bUsername: NAME_B, delegateUsername: NAME_A }),
+      (e) => e.id === 'delegation-too-many-pending-invites' && e.httpStatus === 429 && e.data.side === 'received');
+    assert.equal(anchorsOf(mall, USER_B).length, 0, 'rolled back');
+  });
+
+  it('[DCAP6] an invite sent for an account transfer passes at the cap', async function () {
+    const mall = makeMall();
+    const now = clock();
+    await inviteAlice(mall, now, 0, CAP);
+    await inviteAlice(mall, now, CAP, 1, { purpose: C.PURPOSE_ACCOUNT_TRANSFER });
+    assert.equal(mirrorsOf(mall, USER_A).length, CAP + 1);
+  });
+
+  it('[DCAP7] expired invites do not count', async function () {
+    const mall = makeMall();
+    const now = clock();
+    await inviteAlice(mall, now, 0, CAP, { ttl: 3600 });
+    now.set(T0 + 7200);
+    await inviteAlice(mall, now, CAP, 1);
+    assert.equal(mirrorsOf(mall, USER_A).length, 1, 'the expired ones were deleted by the new invite');
+  });
+
+  it('[DCAP14] a full read of pending invites refuses, whatever the cap', async function () {
+    const mall = makeMall();
+    const now = clock();
+    for (let i = 0; i < C.READ_PAGE; i++) pushLegacyMirror(mall, USER_A, i, now() - 10);
+    await assert.rejects(attach.handleSystemInvite(systemInviteDeps(mall, now, recipients, { maxPendingInvitesReceived: 500 }), {
+      action: 'create', relId: 'one-more', controlled: { username: 'carol', hostSlug: HOST_SLUG }, delegateUsername: NAME_A, expiresAt: now() + DAY,
+    }), (e) => e.id === 'delegation-too-many-pending-invites' && e.httpStatus === 429);
+  });
+});

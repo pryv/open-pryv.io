@@ -163,6 +163,44 @@ describe('[ICAP] delegation records of one account, read by status and bounded (
     });
   });
 
+  describe('[ICAP-C] pending invites are bounded', function () {
+    const { withInjectedConfig } = require('test-helpers');
+
+    it('[DCAP8] past the delegate\'s limit, the request answers 429 delegation-too-many-pending-invites (received)', async function () {
+      const victim = await makeActor('victim');
+      const senders = [];
+      for (let i = 0; i < 4; i++) senders.push(await makeActor('sender'));
+      await withInjectedConfig({ delegation: { maxPendingInvitesReceived: 3 } }, async () => {
+        for (let i = 0; i < 3; i++) await invite(senders[i], victim);
+        const res = await coreRequest.post(senders[3].delegationsPath + '/attach-request')
+          .set('Authorization', senders[3].token).send({ delegateUsername: victim.username });
+        assert.strictEqual(res.status, 429, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error?.id, 'delegation-too-many-pending-invites');
+        assert.strictEqual(res.body.error?.data?.side, 'received');
+        assert.deepStrictEqual((await listDelegates(senders[3])).delegates, [], 'nothing left on the sender');
+        assert.strictEqual((await listControlled(victim)).controlled.length, 3);
+      });
+    });
+
+    it('[DCAP9] the core-to-core invite route answers 429 with the error id', async function () {
+      const victim = await makeActor('victim');
+      const adminKey = (await require('@pryv/boiler').getConfig()).get('auth:adminAccessKey');
+      await withInjectedConfig({ delegation: { maxPendingInvitesReceived: 1 } }, async () => {
+        const post = (n) => coreRequest.post('/system/delegation/invite').set('Authorization', adminKey).send({
+          action: 'create',
+          relId: 'dcap9-' + n + '-' + cuid().slice(-6),
+          controlled: { username: 'remote-' + n, hostSlug: 'other-core-example-com' },
+          delegateUsername: victim.username,
+          expiresAt: Math.floor(Date.now() / 1000) + 3600,
+        });
+        assert.strictEqual((await post(1)).status, 200);
+        const res = await post(2);
+        assert.strictEqual(res.status, 429, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error?.id, 'delegation-too-many-pending-invites');
+      });
+    });
+  });
+
   describe('[ICAP-R] a delegate refuses pending invites only', function () {
     it('[DRDS6] refusing an active relationship answers 404 and leaves it active on both accounts', async function () {
       const bob = await makeActor('bob'); // controlled

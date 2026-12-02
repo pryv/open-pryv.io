@@ -47,6 +47,7 @@ const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const { selfIdentityHost } = require('./helpers/selfIdentityHost.ts');
 const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed } = require('./helpers/delegationAccounts.ts');
+const { buildSystemInviteDeps } = require('./helpers/delegationInvites.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
 const { setTransferDelegation, TRANSFER_INVITE_PURPOSE } = require('./helpers/transferDelegation.ts');
 // An account-transfer invite is accepted only while its transfer is claimed.
@@ -305,9 +306,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
     return logThrown('invite delivery', async function deliverInvite (target: { isSelf: boolean; coreBaseUrl?: string }, payload: Record<string, unknown>) {
       if (target.isSelf) {
         try {
-          const res = await delegation.handleSystemInvite(
-            { mall, now: nowSeconds, resolveLocalUserId: localUserId },
-            payload);
+          const res = await delegation.handleSystemInvite(await buildSystemInviteDeps(), payload);
           return { ok: true, status: 200, body: res };
         } catch (err) {
           if (isDelegationErr(err)) return { ok: false, status: err.httpStatus, body: { id: err.id } };

@@ -99,6 +99,8 @@ type SystemInviteDeps = {
   mall: MallLike;
   now: () => number;
   resolveLocalUserId: (username: string) => Promise<string | null>;
+  /** Pending invites the delegate may hold (default `DEFAULT_MAX_PENDING_INVITES_RECEIVED`). */
+  maxPendingInvitesReceived?: number;
 };
 
 type ControlledSideDeps = {
@@ -124,6 +126,12 @@ type InvitePayload = {
   delegateUsername: string;
   capabilityUrl?: string;
   expiresAt?: number;
+  /**
+   * Set by the server for an invite sent on the owner's behalf
+   * (`account-transfer`: outside the pending-invite limits). Never stored on
+   * the mirror.
+   */
+  purpose?: string;
 };
 
 // ============================================================ B-side: request
@@ -224,6 +232,7 @@ async function requestAttach (deps: RequestAttachDeps, params: {
     capabilityUrl,
     expiresAt,
   };
+  if (anchorContent.purpose != null) invitePayload.purpose = anchorContent.purpose;
 
   let delivered: PeerResult;
   try {
@@ -239,8 +248,7 @@ async function requestAttach (deps: RequestAttachDeps, params: {
   if (!delivered.ok) {
     await store.deleteAccessById(mall, params.bUserId, capability.id);
     await store.deleteAnchor(mall, params.bUserId, anchor);
-    throw delegationError(DelegationErrorIds.DELIVERY_FAILED,
-      'The delegate core rejected the delegation invite', 503, { peerStatus: delivered.status });
+    throw mapInviteRefusal(delivered);
   }
 
   return {
@@ -250,6 +258,23 @@ async function requestAttach (deps: RequestAttachDeps, params: {
     requestedAt,
     expiresAt,
   };
+}
+
+/**
+ * The answer to a refused invite delivery. The delegate's core refusing it
+ * because the delegate holds too many pending invites (429 with that id, in
+ * the same-core `{ id }` or the core-to-core `{ error: { id } }` shape) is
+ * said so; anything else (a proxy's own 429 included) is a delivery failure.
+ */
+function mapInviteRefusal (delivered: PeerResult): DelegationError {
+  const body = (delivered.body ?? {}) as { id?: unknown; error?: { id?: unknown } | null };
+  const id = body?.error?.id ?? body?.id;
+  if (delivered.status === 429 && id === DelegationErrorIds.TOO_MANY_PENDING_INVITES) {
+    return delegationError(DelegationErrorIds.TOO_MANY_PENDING_INVITES,
+      'The delegate account has too many pending delegation invites: it must answer some first', 429, { side: 'received' });
+  }
+  return delegationError(DelegationErrorIds.DELIVERY_FAILED,
+    'The delegate core rejected the delegation invite', 503, { peerStatus: delivered.status });
 }
 
 // =========================================================== A-side: system in
@@ -284,6 +309,20 @@ async function handleSystemInvite (deps: SystemInviteDeps, payload: InvitePayloa
   const at = now();
   const pending = await store.listMirrorsStored(mall, aUserId, { status: C.STATUS.INVITE, sortAscending: true });
   await store.sweepExpiredInvites('mirror', mall, aUserId, pending, at);
+
+  // At most `maxPendingInvitesReceived` live invites, and never a full read
+  // (its count is unknown). Counted then written, without a lock: invites
+  // arriving at the same moment may each pass, so the limit can be passed by
+  // those in flight, and the next one is refused. An invite sent for an
+  // account transfer is outside it.
+  if (payload.purpose !== C.PURPOSE_ACCOUNT_TRANSFER) {
+    const cap = deps.maxPendingInvitesReceived ?? C.DEFAULT_MAX_PENDING_INVITES_RECEIVED;
+    const live = pending.filter((m) => !store.isExpiredInvite(m, at)).length;
+    if (live >= cap || pending.length >= C.READ_PAGE) {
+      throw delegationError(DelegationErrorIds.TOO_MANY_PENDING_INVITES,
+        'This account has too many pending delegation invites', 429);
+    }
+  }
 
   // The expiry the requesting core asks, never more than the longest an
   // invite may stay pending; none asked (an older core) means that longest.

@@ -722,19 +722,10 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       if (config.get('delegation:active') === false) {
         return next(errors.unknownResource());
       }
-      const { buildMallForCmc } = require('../methods/helpers/cmcMall.ts');
-      const { getUsersRepository } = require('business/src/users/index.ts');
+      const { buildSystemInviteDeps } = require('../methods/helpers/delegationInvites.ts');
       const delegation = require('delegation');
-      const mall = await buildMallForCmc();
-      const usersRepository = await getUsersRepository();
       const payload = Object.assign({ action: 'create' }, req.body);
-      const result = await delegation.handleSystemInvite({
-        mall,
-        now: () => Math.floor(Date.now() / 1000),
-        resolveLocalUserId: async (username: string) => {
-          try { return (await usersRepository.getUserIdForUsername(username)) ?? null; } catch (_e) { return null; }
-        }
-      }, payload);
+      const result = await delegation.handleSystemInvite(await buildSystemInviteDeps(), payload);
       res.status(200).json(result);
     } catch (err) {
       if (err != null && typeof (err as { id?: string }).id === 'string' && (err as { httpStatus?: number }).httpStatus != null) {
