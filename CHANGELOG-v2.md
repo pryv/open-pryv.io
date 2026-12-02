@@ -12,18 +12,24 @@
   owner never chose it and whose records did not name it. These three calls now answer `403
   delegation-chain-not-allowed` to a delegate token (also inside a batch call); they need a sign-in of the account
   itself. Listing, refusing an invite, dismissing a stale row and inviting another delegate for the account are
-  unchanged. A token obtained this way before the upgrade is the delegate's own session on the account: it ends
-  with that session (which stays alive while it is used, `auth.sessionMaxAge` after its last use) and can no longer
-  be renewed through the chain. To end it at once, the delegate signs out with its delegate token and asks a new
-  one, or the account detaches and invites the delegate again. On a multi-core platform the rule holds once every
-  core runs this release.
+  unchanged. On a multi-core platform the rule holds once every core runs this release.
+  **Action for operators and account owners:** a token obtained through such a chain before the upgrade is the very
+  delegate token the account in the middle holds on the first account (one session per delegate, shared by all its
+  clients). Every ordinary use by the account in the middle keeps that session alive, so the copy does not expire
+  on its own; it only can no longer be renewed through the chain. To end it, the first account's owner detaches
+  that delegate and invites it again, or the delegate signs out with its delegate token and asks a new one.
 - **Delegation's internal credentials are no longer returned by the accesses methods.** The accesses the platform
   keeps for a delegation (the control and notify channels, a pending invite's capability, the delegate's token) are
-  listed without `token` and `apiEndpoint` by `accesses.get`, `accesses.getOne`, `accesses.update` and
-  `accesses.checkApp`, for every caller but the access itself; `clientData.delegation` still identifies them. Before,
-  a delegate could read the notify credential in its own access list and use it to remove its own record of a
-  delegation while its delegate token kept working and the account still listed it; and an account could read its
-  delegate's token. Accesses a delegate granted (apps, shares, consents) are unchanged.
+  listed without `token` and `apiEndpoint` by `accesses.get` and `accesses.getOne` (history included), for every
+  caller but the access itself; `clientData.delegation` still identifies them. Before, a delegate could read the
+  notify credential in its own access list and use it to remove its own record of a delegation while its delegate
+  token kept working and the account still listed it; and an account could read its delegate's token. Accesses a
+  delegate granted (apps, shares, consents) are unchanged.
+- **App ids starting with `delegation:` are reserved (behaviour change, security).** A delegate token is the session
+  of the app id `delegation:<delegate>@<host>` on the account it manages. A sign-in of that account naming the same
+  app id was answered the delegate's live token, which the account could then use under the delegate's name.
+  Sign-in (`auth.login`) and registration now answer `400 invalid-operation` to an app id starting with
+  `delegation:` (in any case), before the password is checked.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
