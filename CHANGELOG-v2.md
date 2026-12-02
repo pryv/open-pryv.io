@@ -137,6 +137,13 @@ The platform portal offers them as columns of its account list.
   writes by default). INSTALL.md gains a recovery runbook for a single core whose platform store was lost: the
   order of the repair passes, and what only a backup restores.
 
+### Platform integrity check: the username reservation of a pre-registered account
+
+The platform integrity check (`GET /system/check-platform-integrity`, the last step of the runbook above) no longer
+reports, as data of an unknown account, the username reservation that an admin pre-registration
+(`POST /system/users/validate`) writes and keeps once the account is registered. A reservation of a name no
+account holds is still reported.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
