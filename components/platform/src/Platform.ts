@@ -51,6 +51,13 @@ const { hostedSiteNames } = require('business/src/hostedSites.ts');
 const { coreIdProblem, isValidCoreId, peerUrlProblem, insecurePeerUrlAllowed } = require('./coreIdentity.ts');
 const { validateDnsRecord } = require('dns-server/src/recordValidation.ts');
 const { issuerLabelUnderDomain } = require('oauth2/src/issuerHost.ts');
+const { getAPIVersion } = require('middleware/src/project_version.ts');
+
+/**
+ * The platform's domain as the first core recorded it (insert-if-absent): a
+ * core whose `dns.domain` differs reports `domainMismatch` on its core-info row.
+ */
+export const PLATFORM_IDENTITY_DOMAIN_KEY = 'platform-identity/dns.domain';
 
 /**
  * Field name used when hashing a username as a key (i.e. when the
@@ -111,6 +118,10 @@ class Platform {
   // and this core's OAuth issuer label when the issuer is under `dns.domain`.
   // Refreshed by refreshPlatformNames().
   #platformDnsNames: Set<string> = new Set();
+  // Of those: the core ids, and the `dns.staticEntries` keys of every core
+  // (a static entry may be moved to the platform store: see isStaticEntryName).
+  #coreIdNames: Set<string> = new Set();
+  #staticEntryNames: Set<string> = new Set();
   #platformNamesReadAt: number = 0;
 
   // Null in `cleartext` mode (the opt-out; `default-config.yml` sets
@@ -802,8 +813,13 @@ class Platform {
     const cores = await this.#db.getAllCoreInfos();
     this.#setHostedSiteNames(cores);
     const names = new Set<string>([this.coreId.toLowerCase()]);
+    const coreIds = new Set<string>([this.coreId.toLowerCase()]);
+    const staticNames = new Set<string>(this.#localStaticEntryNames());
     for (const info of cores) {
-      if (typeof info?.id === 'string') names.add(info.id.toLowerCase());
+      if (typeof info?.id === 'string') {
+        names.add(info.id.toLowerCase());
+        coreIds.add(info.id.toLowerCase());
+      }
       // Every core's static entries and issuer label, as it advertises them
       // (see registerSelf), so a name only another core answers is refused too.
       if (Array.isArray(info?.dnsNames)) {
@@ -811,7 +827,14 @@ class Platform {
           if (typeof name === 'string' && name !== '') names.add(name.toLowerCase());
         }
       }
+      if (Array.isArray(info?.staticNames)) {
+        for (const name of info.staticNames) {
+          if (typeof name === 'string' && name !== '') staticNames.add(name.toLowerCase());
+        }
+      }
     }
+    this.#coreIdNames = coreIds;
+    this.#staticEntryNames = staticNames;
     for (const name of this.#localDnsNames()) names.add(name);
     for (const row of await this.#db.getAllDnsRecords()) {
       if (typeof row?.subdomain === 'string') names.add(row.subdomain.toLowerCase());
@@ -836,6 +859,63 @@ class Platform {
     const issuerLabel = issuerLabelUnderDomain(this.#config);
     if (issuerLabel != null) names.add(String(issuerLabel).toLowerCase());
     return [...names].sort();
+  }
+
+  /** This core's `dns.staticEntries` keys, lowercased, sorted. */
+  #localStaticEntryNames (): string[] {
+    if (this.#config == null) return [];
+    const staticEntries = this.#config.get('dns:staticEntries');
+    if (staticEntries == null || typeof staticEntries !== 'object') return [];
+    return [...new Set(Object.keys(staticEntries).map((name) => name.toLowerCase()))].sort();
+  }
+
+  /**
+   * Records the platform's domain at the first boot of the first core
+   * (insert-if-absent), and compares this core's `dns.domain` with it: true
+   * when they differ (logged as an error; the core boots, a wrong record must
+   * not stop it), false when equal, null when this core has no `dns.domain`
+   * or the store did not answer.
+   */
+  async #checkPlatformDomain (): Promise<boolean | null> {
+    const raw = this.#config.get('dns:domain');
+    if (typeof raw !== 'string' || raw.trim() === '') return null;
+    const domain = raw.trim().toLowerCase().replace(/\.$/, '');
+    try {
+      if (await this.#db.setPlatformKvIfAbsent(PLATFORM_IDENTITY_DOMAIN_KEY, JSON.stringify(domain))) return false;
+      const recorded = await this.getRecordedPlatformDomain();
+      if (recorded == null || recorded === domain) return false;
+      logger.error(`dns.domain of this core (${JSON.stringify(domain)}) differs from the platform's domain recorded by its first core ` +
+        `(${JSON.stringify(recorded)}): this core's names, certificates and account URLs do not match the other cores'. ` +
+        'Set dns.domain to the platform\'s domain; changing a platform\'s domain is a migration, not a setting.');
+      return true;
+    } catch (err) {
+      logger.warn('could not compare dns.domain with the platform\'s recorded domain: ' + (err instanceof Error ? err.message : String(err)));
+      return null;
+    }
+  }
+
+  /** The platform's domain as recorded by its first core, or null. */
+  async getRecordedPlatformDomain (): Promise<string | null> {
+    const raw = await this.#db.getPlatformKv(PLATFORM_IDENTITY_DOMAIN_KEY);
+    if (raw == null) return null;
+    try {
+      const value = JSON.parse(raw);
+      return typeof value === 'string' ? value : null;
+    } catch {
+      return raw;
+    }
+  }
+
+  /**
+   * Whether `name` is a `dns.staticEntries` key of this core or of any core
+   * (as advertised on its core-info row), and not a core id: the record an
+   * owner may write under it moves the entry to the platform store. As of the
+   * last refreshPlatformNames().
+   */
+  isStaticEntryName (name: string): boolean {
+    const lower = name.toLowerCase();
+    if (this.#coreIdNames.has(lower) || DNS_SERVICE_NAMES.has(lower) || this.#hostedSiteNames.has(lower)) return false;
+    return this.#staticEntryNames.has(lower);
   }
 
   /**
@@ -900,6 +980,20 @@ class Platform {
     // every core refuses them as usernames and never reads them as an account.
     const dnsNames = this.#localDnsNames();
     if (dnsNames.length > 0) info.dnsNames = dnsNames;
+    // The static entries alone: an owner may move one to the platform store.
+    const staticNames = this.#localStaticEntryNames();
+    if (staticNames.length > 0) info.staticNames = staticNames;
+    // This core's release: a DNS write that a core of an earlier release would
+    // drop (the bare domain's row, MX, CAA) is refused while one is listed
+    // without it. And whether it runs a DNS server (the generated NS set).
+    try {
+      info.release = String(await getAPIVersion());
+    } catch (err) {
+      logger.warn('could not read this core\'s release: ' + (err instanceof Error ? err.message : String(err)));
+    }
+    if (this.#config.get('dns:active') === true) info.dns = true;
+    const mismatch = await this.#checkPlatformDomain();
+    if (mismatch != null) info.domainMismatch = mismatch;
     await this.#db.setCoreInfo(this.coreId, info);
     // Refresh the in-memory coreId→URL cache so this core's own entry is
     // visible immediately. Changes made by OTHER cores are picked up by the

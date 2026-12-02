@@ -62,6 +62,18 @@ export interface CoreInfo {
    * them as usernames and never reads them as an account's host.
    */
   dnsNames?: string[];
+  /** The core's `dns.staticEntries` keys (lowercased), when it has some: an owner may move one to the platform store. */
+  staticNames?: string[];
+  /**
+   * The release the core runs (its API version), written by
+   * `Platform.registerSelf()`. A row without it is a core of an earlier
+   * release, which drops the bare domain's DNS row and the MX / CAA records.
+   */
+  release?: string;
+  /** True when the core runs the embedded DNS server (`dns.active`): its name enters the generated NS set. */
+  dns?: boolean;
+  /** True when the core's `dns.domain` differs from the platform's domain recorded by its first core. */
+  domainMismatch?: boolean;
   [key: string]: unknown;
 }
 

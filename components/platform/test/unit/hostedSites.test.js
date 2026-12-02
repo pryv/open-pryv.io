@@ -152,6 +152,42 @@ describe('[PLHS] hosted-site names are reserved usernames', () => {
     assert.equal(b.isUsernameReserved('someuser'), false);
   });
 
+  it('[PLH9] registerSelf advertises release, dns, the static entry names; another core knows them as static entries', async () => {
+    const a = makePlatform({ config: { 'dns:domain': 'example.org', 'dns:active': true, 'dns:staticEntries': { Www: { a: ['10.0.0.1'] } } } });
+    await a.platform.registerSelf();
+    const row = a.db.rows.get('core-a');
+    assert.deepEqual(row.staticNames, ['www']);
+    assert.equal(row.dns, true);
+    assert.equal(typeof row.release, 'string');
+    assert.ok(row.release.length > 0);
+    const b = new Platform();
+    b._setDependenciesForTests(a.db, null, makeConfig({ 'core:id': 'core-b', 'dns:domain': 'example.org' }));
+    await b.refreshPlatformNames();
+    assert.equal(b.isStaticEntryName('www'), true);
+    assert.equal(b.isStaticEntryName('core-a'), false, 'a core id is never a static entry to move');
+    assert.equal(b.isStaticEntryName('other'), false);
+  });
+
+  it('[PLH10] the first core records the platform\'s domain; a core with another one reports domainMismatch', async () => {
+    const kv = new Map();
+    const withKv = (p) => {
+      p.db.setPlatformKvIfAbsent = async (k, v) => { if (kv.has(k)) return false; kv.set(k, v); return true; };
+      p.db.getPlatformKv = async (k) => kv.get(k) ?? null;
+      return p;
+    };
+    const first = withKv(makePlatform({ config: { 'dns:domain': 'Example.org.' } }));
+    await first.platform.registerSelf();
+    assert.equal(first.db.rows.get('core-a').domainMismatch, false);
+    assert.equal(kv.get('platform-identity/dns.domain'), JSON.stringify('example.org'));
+    const other = withKv(makePlatform({ config: { 'dns:domain': 'other.org' } }));
+    await other.platform.registerSelf();
+    assert.equal(other.db.rows.get('core-a').domainMismatch, true, 'the core still registers');
+    assert.equal(await other.platform.getRecordedPlatformDomain(), 'example.org');
+    const none = withKv(makePlatform());
+    await none.platform.registerSelf();
+    assert.equal('domainMismatch' in none.db.rows.get('core-a'), false, 'no dns.domain: nothing to compare');
+  });
+
   it('[OPUR2] a core without static entries and with a derived issuer advertises no dnsNames (snapshot hash unchanged)', async () => {
     const { platform, db } = makePlatform({ config: { 'dns:domain': 'example.org' } });
     const before = platform.getPlatformConfigSnapshot().hash;
