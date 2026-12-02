@@ -10,7 +10,7 @@ import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { auditAs, actorOf, inActorTrail, setAuditDetails, wrap } from './helpers/adminAudit.ts';
 import { MAX_INVITATION_ROWS, MAX_DESCRIPTION_LENGTH, isValidInvitationDescription, invitationsLimitError } from './helpers/invitationRules.ts';
 import type { AdminAuditContext } from './helpers/adminAudit.ts';
-import { dnsRecordProblem, recordTypesOf, storeDnsRecord, removeDnsRecord, zoneWriteGuards, acknowledgementsOf, APEX } from './helpers/dnsRecords.ts';
+import { dnsRecordProblem, recordTypesOf, dnsWriteDiff, storeDnsRecord, removeDnsRecord, zoneWriteGuards, acknowledgementsOf, withoutServerFields, APEX } from './helpers/dnsRecords.ts';
 import type { DnsPlatform, DnsRefusal } from './helpers/dnsRecords.ts';
 import { readDnsZone } from './helpers/dnsZone.ts';
 import type { ZonePlatform } from './helpers/dnsZone.ts';
@@ -453,7 +453,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     wrap(async (context: Context, params, result: ResultBag) => {
       const extra = extraParams(params, ['subdomain', 'records', 'acknowledge']);
       if (extra != null) return extra;
-      const { subdomain, records } = params;
+      const { subdomain } = params;
+      // The bare domain's `updatedAt` is the server's: a client's value is never read nor recorded.
+      const records = withoutServerFields(subdomain, params.records);
       const apex = subdomain === APEX;
       // The name and the kinds of record, not their values (the bare domain: its values, see below).
       if (typeof subdomain === 'string' && subdomain !== '') {
@@ -467,11 +469,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // Refused whatever the session: no second factor asked for an act that cannot be done.
       if (isAcmeChallenge(name)) return acmeChallengeRefusal(name);
       const p = await platform();
-      if (apex) {
-        // Public DNS data: who changed the bare domain's records, from what to what.
-        setAuditDetails(context, { target: { subdomain: APEX }, diff: { before: await p.getDnsRecord(APEX), after: records } });
-        if (!holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('The bare domain\'s records');
-      }
+      // Public DNS data for the bare domain: who changed its records, from what to what.
+      const before = apex ? await p.getDnsRecord(APEX) : null;
+      const audit = (adopted: boolean) => setAuditDetails(context, { target: { subdomain: name.slice(0, 256) }, diff: dnsWriteDiff({ subdomain: name, records, before, acknowledged, adopted }) });
+      audit(false);
+      if (apex && !holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('The bare domain\'s records');
       let adopted = false;
       if (!apex && await p.getDnsRecord(name) == null) {
         // A new record under a name the platform answers itself (a core id, a
@@ -484,6 +486,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           if (p.isStaticEntryName(name)) {
             if (!holdsPlatformWide(context.adminSubject, 'dns:zone')) return zoneRefusal('Moving a static entry of the configuration files to the platform');
             adopted = true;
+            audit(true);
           } else {
             return new APIError('dns-name-reserved',
               `The platform answers '${name}' itself (a core, a service, a hosted site, a static entry or the OAuth issuer): a record under it would take that host. ` +

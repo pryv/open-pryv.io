@@ -24,6 +24,8 @@ const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const { KEYS } = require('business/src/admin/store.ts');
 const { PLATFORM_IDENTITY_DOMAIN_KEY } = require('platform/src/Platform.ts');
+const { EventEmitter } = require('node:events');
+const { readDnsZone, zoneRequestHandler, forgetLocalZone } = require('api-server/src/methods/helpers/dnsZone.ts');
 
 /* global initTests, initCore, coreRequest, assert, cuid */
 
@@ -62,6 +64,7 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
   });
 
   async function reset () {
+    forgetLocalZone();
     coreInfos = [{ id: coreId, ip: '192.0.2.10', dns: true, release: 'test' }];
     await db.deletePlatformKv(KEYS.setupState);
     for (const { key } of await db.listPlatformKvEntries(KEYS.rolePrefix)) await db.deletePlatformKv(key);
@@ -176,12 +179,33 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
       assert.equal((await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: [...OTHER_CAA, ...LE_CAA] } })).status, 200);
       const acked = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: OTHER_CAA }, acknowledge: ['caa-blocks-certificates'] });
       assert.equal(acked.status, 200, JSON.stringify(acked.body));
-      // A name the platform does not answer itself: its certificates are not the platform's.
-      assert.equal((await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: 'dnsz-ext', records: { caa: OTHER_CAA } })).status, 200);
+      // A name the platform does not serve over TLS itself: its certificates are not the platform's. The same write twice, the same answer.
+      for (let i = 0; i < 2; i++) {
+        const ext = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: 'dnsz-ext', records: { caa: OTHER_CAA } });
+        assert.equal(ext.status, 200, 'write ' + i + ': ' + JSON.stringify(ext.body));
+      }
       assert.equal((await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: OTHER_CAA }, acknowledge: 'yes' })).status, 400);
+      const typo = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: OTHER_CAA }, acknowledge: ['caa-blocks-certificate'] });
+      assert.equal(typo.status, 400, 'an unknown acknowledgement name: ' + JSON.stringify(typo.body));
+      // The stored set unchanged (already acknowledged): another type of the row is written without asking again.
+      const keep = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: [...OTHER_CAA].reverse(), mx: [{ priority: 10, exchange: 'mx.example.net' }] } });
+      assert.equal(keep.status, 200, JSON.stringify(keep.body));
+      const change = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: [{ flags: 128, tag: 'issue', value: 'pki.example.net' }] } });
+      assert.equal(change.status, 409, 'a changed set is asked again: ' + JSON.stringify(change.body));
+      // A name the platform serves over TLS (a core's own name, through the admin key): guarded, and not asked again once stored.
+      try {
+        const core = await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: coreId, records: { a: ['192.0.2.10'], caa: OTHER_CAA } });
+        assert.equal(core.status, 409, JSON.stringify(core.body));
+        assert.equal(core.body.error.id, 'dns-caa-blocks-certificates');
+        assert.equal((await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: coreId, records: { a: ['192.0.2.10'], caa: OTHER_CAA }, acknowledge: ['caa-blocks-certificates'] })).status, 200);
+        assert.equal((await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: coreId, records: { a: ['192.0.2.10'], caa: OTHER_CAA } })).status, 200);
+      } finally {
+        await db.deleteDnsRecord(coreId);
+        await platform.refreshPlatformNames();
+      }
     });
     await withInjectedConfig({ letsEncrypt: { enabled: true, directoryUrl: 'https://acme.pki.example.net/directory' } }, async () => {
-      const res = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: OTHER_CAA } });
+      const res = await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: [{ flags: 0, tag: 'issue', value: 'acme.pki.example.net' }] } });
       assert.equal(res.status, 200, JSON.stringify(res.body));
       assert.equal(res.body.warnings.length, 1, 'another ACME directory: a warning only');
     });
@@ -248,9 +272,10 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
     assert.equal(first.status, 200, JSON.stringify(first.body));
     assert.equal(first.headers['cache-control'], 'no-store');
     const z = first.body.zone;
-    assert.deepEqual(Object.keys(z).sort(), ['apex', 'coresNotReady', 'digest', 'dnsServer', 'domain', 'domainMismatch', 'generated', 'loadedAt', 'recordedDomain', 'refreshed', 'staticEntries']);
+    assert.deepEqual(Object.keys(z).sort(), ['apex', 'coresNotReady', 'digest', 'dnsServer', 'domain', 'domainMismatch', 'generated', 'loadedAt', 'noAnswer', 'recordedDomain', 'refreshed', 'staticEntries']);
     assert.deepEqual(Object.keys(z.apex).sort(), ['a', 'aaaa', 'caa', 'mx', 'ns', 'soa', 'txt']);
     assert.equal(z.dnsServer, false, 'no DNS server in a test process: computed from the store');
+    assert.equal(z.noAnswer, false);
     assert.match(z.digest, /^[0-9a-f]{64}$/);
     const again = await coreRequest.post(REFRESH).set('authorization', auth);
     assert.equal(again.body.zone.refreshed, false, 'within a second: the last reload answers');
@@ -274,19 +299,143 @@ describe('[DNSZ] administration: the DNS zone in the platform store', function (
     };
     const owner = await session();
     try {
-      await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { mx: [{ priority: 10, exchange: 'one.example.net' }] } });
+      await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { mx: [{ priority: 10, exchange: 'one.example.net' }], updatedAt: 5 } });
       await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { mx: [{ priority: 20, exchange: 'two.example.net' }] } });
       await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: 'dnsz-plain', records: { a: ['192.0.2.50'] } });
+      // A guard passed knowingly, and a static entry moved to the store: both in the record.
+      await withInjectedConfig({ letsEncrypt: { enabled: true } }, async () => {
+        await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: '@', records: { caa: OTHER_CAA }, acknowledge: ['caa-blocks-certificates'] });
+      });
+      await withInjectedConfig({ dns: { domain: DOMAIN, staticEntries: { 'dnsz-adopt': { a: ['192.0.2.51'] } } } }, async () => {
+        await platform.refreshPlatformNames();
+        await coreRequest.post(DNS).set('authorization', owner).send({ subdomain: 'dnsz-adopt', records: { a: ['192.0.2.51'] } });
+      });
+      await platform.refreshPlatformNames();
       for (let i = 0; i < 20; i++) await new Promise((resolve) => setTimeout(resolve, 25));
     } finally {
       audit.validApiCall = valid;
     }
-    assert.equal(records.length, 3, JSON.stringify(records));
-    assert.deepEqual(records[0].record.diff, { before: null, after: { mx: [{ priority: 10, exchange: 'one.example.net' }] } });
+    assert.equal(records.length, 5, JSON.stringify(records));
+    assert.deepEqual(records[0].record.diff, { before: null, after: { mx: [{ priority: 10, exchange: 'one.example.net' }] } }, 'a client\'s updatedAt is not recorded');
+    assert.ok((await platform.getDnsRecord('@')).updatedAt > Date.now() - MIN, 'the server stamps the time of the write');
     assert.deepEqual(records[1].record.diff.before.mx, [{ priority: 10, exchange: 'one.example.net' }]);
     assert.deepEqual(records[1].record.diff.after, { mx: [{ priority: 20, exchange: 'two.example.net' }] });
     assert.deepEqual(records[2].record.diff, { recordTypes: ['a'] });
     assert.ok(!JSON.stringify(records[2].record).includes('192.0.2.50'));
+    assert.deepEqual(records[3].record.diff.acknowledged, ['caa-blocks-certificates']);
+    assert.deepEqual(records[3].record.diff.after, { caa: OTHER_CAA });
+    assert.deepEqual(records[4].record.diff, { recordTypes: ['a'], adopted: true });
+  });
+
+  it('[DNSZ13] the second factor: adopting a static entry and removing the bare domain ask a recent one', async () => {
+    const stale = await session('owner', 'platform', 60 * MIN);
+    await withInjectedConfig({ dns: { domain: DOMAIN, staticEntries: { 'dnsz-static2': { a: ['192.0.2.32'] } } } }, async () => {
+      await platform.refreshPlatformNames();
+      const res = await coreRequest.post(DNS).set('authorization', stale).send({ subdomain: 'dnsz-static2', records: { a: ['192.0.2.32'] } });
+      assert.equal(res.status, 403, JSON.stringify(res.body));
+      assert.equal(res.body.error.data.stepUp, true);
+      assert.equal(await platform.getDnsRecord('dnsz-static2'), null);
+    });
+    await platform.refreshPlatformNames();
+    await platform.setDnsRecord('@', { mx: [{ priority: 10, exchange: 'mx.example.net' }], updatedAt: Date.now() });
+    const del = await coreRequest.delete(DNS + '/@').set('authorization', stale);
+    assert.equal(del.status, 403, JSON.stringify(del.body));
+    assert.equal(del.body.error.data.stepUp, true);
+    assert.notEqual(await platform.getDnsRecord('@'), null);
+  });
+
+  it('[DNSZ14] an operator cannot reach the bare domain under another spelling (`@.`, `%40`)', async () => {
+    const operator = await session('operator');
+    await platform.setDnsRecord('@', { mx: [{ priority: 10, exchange: 'mx.example.net' }], updatedAt: Date.now() });
+    for (const subdomain of ['@.', '%40', '@@', ' @']) {
+      const res = await coreRequest.post(DNS).set('authorization', operator).send({ subdomain, records: { mx: [{ priority: 10, exchange: 'evil.example.net' }] } });
+      assert.equal(res.status, 400, subdomain + ': ' + JSON.stringify(res.body));
+    }
+    assert.equal((await coreRequest.delete(DNS + '/@.').set('authorization', operator)).status, 404);
+    const encoded = await coreRequest.delete(DNS + '/%40').set('authorization', operator);
+    assert.equal(encoded.status, 403, 'decoded to the bare domain: dns:zone: ' + JSON.stringify(encoded.body));
+    assert.deepEqual((await platform.getDnsRecord('@')).mx, [{ priority: 10, exchange: 'mx.example.net' }]);
+  });
+
+  it('[DNSZ15] /reg/records with the bare domain: refused under lockdown of dns and under a break-glass admin key', async () => {
+    const body = { subdomain: '@', records: { txt: ['dnsz15'] } };
+    await withInjectedConfig({ admin: { lockdown: { capabilities: { dns: 'readonly' } } } }, async () => {
+      assert.equal((await coreRequest.post('/reg/records').set('authorization', adminKey).send(body)).status, 403);
+      assert.equal((await coreRequest.delete('/reg/records/@').set('authorization', adminKey)).status, 403);
+    });
+    await withInjectedConfig({ auth: { adminAccessKeyScope: 'break-glass' } }, async () => {
+      assert.equal((await coreRequest.post('/reg/records').set('authorization', adminKey).send(body)).status, 404);
+    });
+    assert.equal(await platform.getDnsRecord('@'), null);
+    // An empty MX or CAA list is "none" at the bare domain only.
+    const empty = await coreRequest.post('/reg/records').set('authorization', adminKey).send({ subdomain: 'dnsz-empty', records: { mx: [] } });
+    assert.equal(empty.status, 400, JSON.stringify(empty.body));
+  });
+
+  it('[DNSZ16] the zone through the master: its DNS server answers, says it runs none, or stays silent', async () => {
+    const store = {
+      async getAllDnsRecords () { return [{ subdomain: 'www', records: { a: ['192.0.2.70'] } }]; },
+      async getAllCoreInfos () { return []; },
+      async getCoreInfo () { return null; },
+      async getUserCore () { return null; }
+    };
+    const settings = { 'dns:domain': DOMAIN, 'dns:active': true, 'core:id': 'dnsz-core' };
+    const fakeConfig = { get: (k) => settings[k] };
+    const zone = { domain: DOMAIN, loadedAt: 1, digest: 'd'.repeat(64), apex: {}, staticEntries: [], generated: [], coresNotReady: [] };
+    function fakeProcess (replyOf) {
+      const ee = new EventEmitter();
+      ee.send = (msg, cb) => {
+        queueMicrotask(() => {
+          const reply = replyOf(msg);
+          if (reply !== undefined) ee.emit('message', reply);
+        });
+        if (cb) cb(null);
+      };
+      return ee;
+    }
+    const read = (processHandle, refresh = true) => {
+      forgetLocalZone();
+      return readDnsZone({ refresh, config: fakeConfig, platform: async () => store, processHandle, isWorker: true, timeoutMs: 100 });
+    };
+    const answered = await read(fakeProcess((m) => ({ type: 'dns:zone:reply', requestId: m.requestId, zone, refreshed: true })));
+    assert.deepEqual([answered.dnsServer, answered.noAnswer, answered.refreshed, answered.digest], [true, false, true, zone.digest]);
+    const none = await read(fakeProcess((m) => ({ type: 'dns:zone:reply', requestId: m.requestId, zone: null, refreshed: false })));
+    assert.deepEqual([none.dnsServer, none.noAnswer, none.refreshed], [false, false, true], 'no DNS server: computed here');
+    const silent = await read(fakeProcess(() => undefined));
+    assert.deepEqual([silent.dnsServer, silent.noAnswer, silent.refreshed], [false, true, false], 'a DNS server that did not answer: unconfirmed');
+    assert.match(silent.digest, /^[0-9a-f]{64}$/, 'the computed view, for display');
+    settings['dns:active'] = false;
+    const inactive = await read(fakeProcess(() => undefined));
+    assert.equal(inactive.noAnswer, false, 'no dns.active: no DNS server to wait for');
+    // Reads in flight share one listener.
+    const busy = fakeProcess((m) => ({ type: 'dns:zone:reply', requestId: m.requestId, zone, refreshed: false }));
+    await Promise.all(Array.from({ length: 15 }, () => readDnsZone({ refresh: false, config: fakeConfig, platform: async () => store, processHandle: busy, isWorker: true, timeoutMs: 100 })));
+    assert.equal(busy.listenerCount('message'), 1);
+  });
+
+  it('[DNSZ17] the master: at most one reload per second, a request within it answers the last one; no DNS server, no zone', async () => {
+    let reloads = 0;
+    let clock = 10_000;
+    const server = { zoneView: () => ({ reloads }), refreshFromPlatform: async () => { reloads++; } };
+    const handler = zoneRequestHandler(server, () => {}, () => clock);
+    const sent = [];
+    const worker = { send: (m) => sent.push(m) };
+    const ask = async (refresh) => {
+      handler(worker, { type: 'dns:zone', requestId: 'r' + sent.length, refresh });
+      await new Promise((resolve) => setImmediate(resolve));
+      return sent[sent.length - 1];
+    };
+    assert.deepEqual(await ask(true), { type: 'dns:zone:reply', requestId: 'r0', zone: { reloads: 1 }, refreshed: true });
+    clock += 500;
+    assert.deepEqual([(await ask(true)).refreshed, reloads], [false, 1], 'within a second');
+    clock += 600;
+    assert.deepEqual([(await ask(true)).refreshed, reloads], [true, 2]);
+    assert.deepEqual([(await ask(false)).refreshed, reloads], [false, 2], 'a read does not reload');
+    handler(worker, { type: 'other' });
+    assert.equal(sent.length, 4, 'other messages are not answered');
+    const noDns = zoneRequestHandler(null, () => {});
+    noDns(worker, { type: 'dns:zone', requestId: 'x', refresh: true });
+    assert.deepEqual(sent[sent.length - 1], { type: 'dns:zone:reply', requestId: 'x', zone: null, refreshed: false });
   });
 
   it('[DNSZ11] /reg/records (admin key) writes, lists and removes the bare domain\'s row', async () => {

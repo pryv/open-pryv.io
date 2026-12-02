@@ -26,7 +26,7 @@ const require = createRequire(import.meta.url);
  */
 
 const { getPlatform } = require('platform');
-const { dnsRecordProblem, recordTypesOf, storeDnsRecord, removeDnsRecord, zoneWriteGuards, acknowledgementsOf, APEX } = require('../../methods/helpers/dnsRecords.ts') as typeof import('../../methods/helpers/dnsRecords.ts');
+const { dnsRecordProblem, recordTypesOf, dnsWriteDiff, storeDnsRecord, removeDnsRecord, zoneWriteGuards, acknowledgementsOf, withoutServerFields, APEX } = require('../../methods/helpers/dnsRecords.ts') as typeof import('../../methods/helpers/dnsRecords.ts');
 const errors = require('errors').factory;
 const { isAdminKeyInFullScope } = require('middleware/src/isAdminKey.ts');
 const { lockdownRefusal } = require('business/src/admin/lockdown.ts');
@@ -65,11 +65,13 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         });
       }
       const given = body as { subdomain?: unknown; records?: unknown; acknowledge?: unknown };
+      // The bare domain's `updatedAt` is the server's: a client's value is never read nor recorded.
+      const givenRecords = withoutServerFields(given.subdomain, given.records);
       // The name and the kinds of record, not their values.
       if (typeof given.subdomain === 'string' && given.subdomain !== '') {
-        setRouteAct(res, { target: { subdomain: given.subdomain.slice(0, 256) }, diff: { recordTypes: recordTypesOf(given.records) } });
+        setRouteAct(res, { target: { subdomain: given.subdomain.slice(0, 256) }, diff: { recordTypes: recordTypesOf(givenRecords) } });
       }
-      const problem = dnsRecordProblem(given.subdomain, given.records);
+      const problem = dnsRecordProblem(given.subdomain, givenRecords);
       if (problem != null) {
         return res.status(400).json({ error: { id: 'invalid-parameters', message: problem } });
       }
@@ -77,17 +79,22 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       if (typeof ack === 'string') return res.status(400).json({ error: { id: 'invalid-parameters', message: ack } });
       acknowledged = ack;
       subdomain = given.subdomain as string;
-      records = given.records as Record<string, unknown>;
+      records = givenRecords as Record<string, unknown>;
     } catch (err) {
       return next(err);
     }
 
     try {
       const platform = await getPlatform();
-      if (subdomain === APEX) {
-        // Public DNS data: the bare domain's records before and after.
-        setRouteAct(res, { target: { subdomain: APEX }, diff: { before: await platform.getDnsRecord(APEX), after: records } });
+      // Public DNS data for the bare domain: its records before and after. A
+      // new record under a static entry of a core's files moves it to the store.
+      const before = await platform.getDnsRecord(subdomain);
+      let adopted = false;
+      if (subdomain !== APEX && before == null) {
+        await platform.refreshPlatformNames();
+        adopted = platform.isStaticEntryName(subdomain);
       }
+      setRouteAct(res, { target: { subdomain: subdomain.slice(0, 256) }, diff: dnsWriteDiff({ subdomain, records, before, acknowledged, adopted }) });
       const { refusal, warnings } = await zoneWriteGuards(platform, app.config, subdomain, records, acknowledged);
       if (refusal != null) {
         return res.status(refusal.httpStatus).json({ error: { id: refusal.id, message: refusal.message, ...(refusal.data != null ? { data: refusal.data } : {}) } });

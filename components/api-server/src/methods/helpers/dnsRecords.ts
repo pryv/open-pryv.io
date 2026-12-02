@@ -6,7 +6,8 @@
  */
 import { isIPv4, isIPv6 } from 'node:net';
 import { getLogger } from '@pryv/boiler';
-import { validateDnsRecord, caaIssuer, APEX } from 'dns-server/src/recordValidation.ts';
+import { validateDnsRecord, caaIssuer, withoutServerFields, APEX } from 'dns-server/src/recordValidation.ts';
+import { forgetLocalZone } from './dnsZone.ts';
 
 /**
  * Writes of the runtime DNS records, shared by the admin-key route
@@ -33,6 +34,8 @@ export type DnsPlatform = {
   refreshPlatformNames: () => Promise<void>;
   getAllCoreInfos: () => Promise<CoreInfoLike[]>;
   isNameRoutedByPlatform: (name: string) => boolean;
+  isPlatformTlsName: (name: string) => boolean;
+  isStaticEntryName: (name: string) => boolean;
 };
 
 /** A write refused by a guard of the zone: the error id, its message, the HTTP status, its data. */
@@ -42,18 +45,24 @@ export type DnsRefusal = { id: string; message: string; httpStatus: number; data
 export const ACK_CAA_BLOCKS_CERTIFICATES = 'caa-blocks-certificates';
 export const ACK_NS_DELEGATES_AWAY = 'ns-delegates-away';
 
-/** The bare domain's row name. */
-export { APEX };
+/** The bare domain's row name; a client's `updatedAt` dropped from it (the server's). */
+export { APEX, withoutServerFields };
 
 const logger = getLogger('dns-records');
 
-/** The parameter `acknowledge`: a list of acknowledgement names, or why it is not one. */
+const ACKNOWLEDGEMENTS: readonly string[] = [ACK_CAA_BLOCKS_CERTIFICATES, ACK_NS_DELEGATES_AWAY];
+
+/**
+ * The parameter `acknowledge`: a list of known acknowledgement names, or why
+ * it is not one (an unknown name is refused: a typo must not answer the same
+ * refusal again).
+ */
 export function acknowledgementsOf (value: unknown): string[] | string {
   if (value == null) return [];
-  if (!Array.isArray(value) || value.length > 8 || !value.every((v) => typeof v === 'string' && v.length <= 64)) {
-    return '`acknowledge` must be a list of acknowledgement names (' + [ACK_CAA_BLOCKS_CERTIFICATES, ACK_NS_DELEGATES_AWAY].join(', ') + ').';
+  if (!Array.isArray(value) || value.length > 8 || !value.every((v) => typeof v === 'string' && ACKNOWLEDGEMENTS.includes(v))) {
+    return '`acknowledge` must be a list of acknowledgement names (' + ACKNOWLEDGEMENTS.join(', ') + ').';
   }
-  return value as string[];
+  return [...new Set(value as string[])];
 }
 
 /** Whether a write uses what a core of an earlier release drops: the bare domain's row, MX or CAA. */
@@ -122,6 +131,28 @@ export function caaBlocksLetsEncrypt (caa: unknown): boolean {
   return false;
 }
 
+/** `isPlatformTlsName` on the platform's names as of now (a core or site added since the last read counts). */
+async function isPlatformTlsName (platform: DnsPlatform, name: string): Promise<boolean> {
+  await platform.refreshPlatformNames();
+  return platform.isPlatformTlsName(name);
+}
+
+/**
+ * Whether two CAA sets hold the same records, whatever their order (flags
+ * absent = 0): a write that keeps the stored set (already accepted, with its
+ * acknowledgement when one was needed) does not ask again.
+ */
+function sameCaaSet (a: unknown, b: unknown): boolean {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const key = (c: unknown) => {
+    const r = (c ?? {}) as { flags?: unknown; tag?: unknown; value?: unknown };
+    return JSON.stringify([r.flags ?? 0, r.tag, r.value]);
+  };
+  const left = a.map(key).sort();
+  const right = b.map(key).sort();
+  return left.every((k, i) => k === right[i]);
+}
+
 /** Whether the ACME directory is Let's Encrypt's (production or staging). */
 function usesLetsEncrypt (config: ConfigReader): boolean {
   const url = config.get('letsEncrypt:directoryUrl');
@@ -142,8 +173,10 @@ function usesLetsEncrypt (config: ConfigReader): boolean {
  * - an MX exchange under the platform's domain whose own record is a CNAME
  *   (RFC 2181 section 10.3);
  * - a CAA set that stops Let's Encrypt, at the bare domain or a name the
- *   platform answers, while the platform renews its certificates with it
- *   (unless acknowledged; with another ACME directory a warning only);
+ *   platform serves over TLS itself (`isPlatformTlsName`), while the platform
+ *   renews its certificates with it (unless acknowledged; with another ACME
+ *   directory a warning only); a write that keeps the name's stored CAA set
+ *   unchanged is not asked again;
  * - an NS set at the bare domain none of whose names reaches a core running
  *   the DNS server (it would delegate the zone away; unless acknowledged).
  */
@@ -155,8 +188,10 @@ export async function zoneWriteGuards (platform: DnsPlatform, config: ConfigRead
       return {
         refusal: {
           id: 'dns-cores-not-ready',
-          message: 'These cores run an earlier release, which drops the bare domain\'s record and any record holding MX or CAA ' +
-            `(the name would stop resolving there): ${notReady.join(', ')}. Upgrade them first.`,
+          message: `These cores have not registered a release since the upgrade: ${notReady.join(', ')}. A core of an earlier release drops ` +
+            'the bare domain\'s record and any record holding MX or CAA (the name would stop resolving there). Upgrade them, or start ' +
+            'them once on this release. A core pre-registered and never joined, or one that no longer exists, keeps its row (no tool ' +
+            'removes it yet): write the record from a core\'s shell with `bin/dns-records.js load <file> --force`.',
           httpStatus: 409,
           data: { cores: notReady }
         },
@@ -182,8 +217,9 @@ export async function zoneWriteGuards (platform: DnsPlatform, config: ConfigRead
       };
     }
   }
-  if (records.caa != null && config.get('letsEncrypt:enabled') === true &&
-      (subdomain === APEX || platform.isNameRoutedByPlatform(subdomain)) && caaBlocksLetsEncrypt(records.caa)) {
+  if (records.caa != null && config.get('letsEncrypt:enabled') === true && caaBlocksLetsEncrypt(records.caa) &&
+      (subdomain === APEX || await isPlatformTlsName(platform, subdomain)) &&
+      !sameCaaSet(records.caa, (await platform.getDnsRecord(subdomain))?.caa)) {
     if (!usesLetsEncrypt(config)) {
       warnings.push('The CAA set does not name letsencrypt.org; the platform renews its certificates with another ACME directory: check that this set names its CA.');
     } else if (!acknowledged.includes(ACK_CAA_BLOCKS_CERTIFICATES)) {
@@ -257,6 +293,19 @@ export function recordTypesOf (records: unknown): string[] {
 }
 
 /**
+ * The audit `diff` of a write: for the bare domain its values before and
+ * after (public DNS data), for another name its record kinds only; plus the
+ * acknowledgements the write carried (a guard passed knowingly) and whether
+ * it moved a static entry of the files to the store.
+ */
+export function dnsWriteDiff ({ subdomain, records, before, acknowledged, adopted }: { subdomain: string; records: unknown; before?: unknown; acknowledged: readonly string[]; adopted: boolean }): Record<string, unknown> {
+  const diff: Record<string, unknown> = subdomain === APEX ? { before: before ?? null, after: records } : { recordTypes: recordTypesOf(records) };
+  if (acknowledged.length > 0) diff.acknowledged = [...acknowledged];
+  if (adopted) diff.adopted = true;
+  return diff;
+}
+
+/**
  * Stores a record checked by `dnsRecordProblem`. `held`: the name is new and
  * an account holds it (a record answers before usernames, so it would take
  * that account's host); an existing record may change. Errors of the
@@ -290,6 +339,7 @@ export async function removeDnsRecord (platform: Pick<DnsPlatform, 'getDnsRecord
  * way: a failed read is only logged, the next refresh catches up.
  */
 async function afterChange (platform: Pick<DnsPlatform, 'refreshPlatformNames'>, subdomain: string): Promise<void> {
+  forgetLocalZone();
   try {
     await platform.refreshPlatformNames();
   } catch (err) {

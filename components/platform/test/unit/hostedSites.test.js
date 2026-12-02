@@ -168,6 +168,25 @@ describe('[PLHS] hosted-site names are reserved usernames', () => {
     assert.equal(b.isStaticEntryName('other'), false);
   });
 
+  it('[PLH11] the names the platform serves over TLS: core ids, services, hosted sites, issuer labels; not static entries nor records', async () => {
+    const a = makePlatform({
+      config: {
+        'dns:domain': 'example.org',
+        'dns:staticEntries': { www: { a: ['10.0.0.1'] } },
+        'oauth:issuer': 'https://auth-a.example.org',
+        hostedSites: { portal: { static: '/srv/p' } }
+      }
+    });
+    await a.platform.registerSelf();
+    a.db.dnsRecords.push({ subdomain: 'shop', records: { a: ['10.0.0.2'] } });
+    const b = new Platform();
+    b._setDependenciesForTests(a.db, null, makeConfig({ 'core:id': 'core-b', 'dns:domain': 'example.org' }));
+    await b.refreshPlatformNames();
+    for (const name of ['core-a', 'CORE-B', 'reg', 'access', 'mfa', 'portal', 'auth-a']) assert.equal(b.isPlatformTlsName(name), true, name);
+    for (const name of ['www', 'shop', 'lsc', 'other']) assert.equal(b.isPlatformTlsName(name), false, name);
+    assert.equal(b.isNameRoutedByPlatform('shop'), true, 'a record name is still routed by the platform');
+  });
+
   it('[PLH10] the first core records the platform\'s domain; a core with another one reports domainMismatch', async () => {
     const kv = new Map();
     const withKv = (p) => {

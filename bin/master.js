@@ -942,23 +942,8 @@ if (cluster.isPrimary) {
     // reload of the store rows when asked (POST /system/admin/dns/refresh): at
     // most one reload per second, a request within it answers the last one.
     // Without a DNS server the reply carries no zone: the worker computes it.
-    let lastDnsZoneRefreshAt = 0;
-    cluster.on('message', (worker, msg) => {
-      if (!msg || msg.type !== 'dns:zone' || typeof msg.requestId !== 'string') return;
-      const reply = (zone, refreshed) => {
-        try { worker.send({ type: 'dns:zone:reply', requestId: msg.requestId, zone, refreshed }); } catch (err) {
-          log('[dns] zone reply to worker failed: ' + err.message);
-        }
-      };
-      if (!dnsServer) return reply(null, false);
-      const now = Date.now();
-      if (msg.refresh !== true || now - lastDnsZoneRefreshAt < 1000) return reply(dnsServer.zoneView(), false);
-      lastDnsZoneRefreshAt = now;
-      dnsServer.refreshFromPlatform().then(() => reply(dnsServer.zoneView(), true), (err) => {
-        log('DNS refresh on request failed: ' + err.message);
-        reply(dnsServer.zoneView(), false);
-      });
-    });
+    const { zoneRequestHandler } = require('../components/api-server/src/methods/helpers/dnsZone.ts');
+    cluster.on('message', zoneRequestHandler(dnsServer, log));
 
     // Relay mail-template invalidations to every sibling worker so their
     // in-process `mail` templates re-materialise from PlatformDB at once.

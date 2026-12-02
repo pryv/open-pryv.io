@@ -122,6 +122,8 @@ class Platform {
   // (a static entry may be moved to the platform store: see isStaticEntryName).
   #coreIdNames: Set<string> = new Set();
   #staticEntryNames: Set<string> = new Set();
+  // The OAuth issuer labels of every core (refreshPlatformNames).
+  #issuerLabels: Set<string> = new Set();
   #platformNamesReadAt: number = 0;
 
   // Null in `cleartext` mode (the opt-out; `default-config.yml` sets
@@ -815,26 +817,35 @@ class Platform {
     const names = new Set<string>([this.coreId.toLowerCase()]);
     const coreIds = new Set<string>([this.coreId.toLowerCase()]);
     const staticNames = new Set<string>(this.#localStaticEntryNames());
+    const issuerLabels = new Set<string>();
+    const localIssuer = this.#config == null ? null : issuerLabelUnderDomain(this.#config);
+    if (localIssuer != null) issuerLabels.add(String(localIssuer).toLowerCase());
     for (const info of cores) {
       if (typeof info?.id === 'string') {
         names.add(info.id.toLowerCase());
         coreIds.add(info.id.toLowerCase());
       }
-      // Every core's static entries and issuer label, as it advertises them
-      // (see registerSelf), so a name only another core answers is refused too.
-      if (Array.isArray(info?.dnsNames)) {
-        for (const name of info.dnsNames) {
-          if (typeof name === 'string' && name !== '') names.add(name.toLowerCase());
-        }
-      }
+      const ownStatic = new Set<string>();
       if (Array.isArray(info?.staticNames)) {
         for (const name of info.staticNames) {
-          if (typeof name === 'string' && name !== '') staticNames.add(name.toLowerCase());
+          if (typeof name === 'string' && name !== '') ownStatic.add(name.toLowerCase());
         }
       }
+      // Every core's static entries and issuer label, as it advertises them
+      // (see registerSelf), so a name only another core answers is refused too.
+      // Its `dnsNames` that are not static entries are its issuer label.
+      if (Array.isArray(info?.dnsNames)) {
+        for (const name of info.dnsNames) {
+          if (typeof name !== 'string' || name === '') continue;
+          names.add(name.toLowerCase());
+          if (!ownStatic.has(name.toLowerCase())) issuerLabels.add(name.toLowerCase());
+        }
+      }
+      for (const name of ownStatic) staticNames.add(name);
     }
     this.#coreIdNames = coreIds;
     this.#staticEntryNames = staticNames;
+    this.#issuerLabels = issuerLabels;
     for (const name of this.#localDnsNames()) names.add(name);
     for (const row of await this.#db.getAllDnsRecords()) {
       if (typeof row?.subdomain === 'string') names.add(row.subdomain.toLowerCase());
@@ -916,6 +927,20 @@ class Platform {
     const lower = name.toLowerCase();
     if (this.#coreIdNames.has(lower) || DNS_SERVICE_NAMES.has(lower) || this.#hostedSiteNames.has(lower)) return false;
     return this.#staticEntryNames.has(lower);
+  }
+
+  /**
+   * Whether the platform itself serves `<name>.<domain>` over TLS with its
+   * own certificates: a core id, a service host (`reg`, `access`, `mfa`), a
+   * hosted site, or the OAuth issuer label of any core. A CAA set at such a
+   * name decides whether the platform's certificate for it renews. Static
+   * entries and runtime records point elsewhere (their certificates are not
+   * the platform's). As of the last refreshPlatformNames().
+   */
+  isPlatformTlsName (name: string): boolean {
+    const lower = name.toLowerCase();
+    if (lower === 'lsc') return false; // cluster discovery: a DNS name, no service behind it
+    return DNS_SERVICE_NAMES.has(lower) || this.#coreIdNames.has(lower) || this.#hostedSiteNames.has(lower) || this.#issuerLabels.has(lower);
   }
 
   /**
