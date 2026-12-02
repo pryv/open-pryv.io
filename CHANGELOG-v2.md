@@ -42,6 +42,23 @@
   requester's back-channel arrives through it, only when the delivered value is the app named by
   the grant's own `scopeStreamId`. `requesterMeta.appId` stays display metadata.
 
+### OAuth review: a team member no longer reviews its group's applications
+
+- The separation of duties of `/system/admin/oauth` now also covers **members of the owner's account**
+  (a group account's team): an administrator session whose account holds an active membership of the
+  account that owns the client, or of the publisher, is refused `approve`, `unvalidate`, `resume`,
+  `submission/approve`, `submission/reject` and every publisher decision with `403
+  review-conflict-of-interest`, `data.reason` `member-of-owner`. Any membership of that account counts,
+  whatever its team and level; a request not yet accepted, and a membership ended or expired, do not.
+  `suspend` stays open. As before the owner's home core decides, a failed lookup answers `503
+  review-conflict-unavailable`, and the admin key is not concerned.
+- New `data.reason` `membership-unverified`: a membership recorded without its member's account id (made
+  before this release, or by a member's core of an earlier release) whose member the owner's core cannot
+  tell apart from the administrator (neither account is on that core). Another reviewer, one of the
+  owner's core, or the admin key decides.
+- A membership now records its member's account id (`clientData.cmc.membership.memberUserId`), stamped by
+  the member's core on the membership request (`requesterUserId`, membership offers only).
+
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
 - **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's

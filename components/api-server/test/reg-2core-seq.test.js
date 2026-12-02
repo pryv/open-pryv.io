@@ -2082,6 +2082,90 @@ describe('[RG2C] Two-core integration tests', function () {
       const atUserHost = await requestWithHost(CORE_A_PORT, 'POST', '/oauth2/clients/validation', dev.username + '.' + DOMAIN, body, headers);
       assert.deepStrictEqual([atUserHost.status, atUserHost.body], [200, { clients: {} }], JSON.stringify(atUserHost.body));
     });
+
+    it('[2C85] a team member on Core B of the owner\'s group account on Core A: the membership records the member\'s id, Core B answers 421 and Core A refuses its review acts', async () => {
+      const roles = require('business/src/admin/roles.ts');
+      const sessions = require('business/src/admin/sessions.ts');
+      const setup = require('business/src/admin/setupState.ts');
+      const { KEYS } = require('business/src/admin/store.ts');
+      const setupBefore = await platformDB.getPlatformKv(KEYS.setupState);
+      if ((await setup.readSetupState(platformDB))?.state === 'pending') await setup.recordLegacyReady(platformDB, { coreId: CORE_A_ID, now: Date.now() });
+      // The member's account on Core B; its id as Core B lists it.
+      const mname = 'trvm' + Date.now().toString(36);
+      const reg = await httpRequest(CORE_B_PORT, 'POST', '/users', {
+        appId: 'test-2core',
+        username: mname,
+        password: 'testpassw0rd',
+        email: mname + '@test.example.com',
+        insurancenumber: String(Math.floor(Math.random() * 900) + 100),
+        language: 'en',
+        hosting: CORE_B_HOSTING
+      });
+      assert.strictEqual(reg.status, 201, JSON.stringify(reg.body));
+      const mem = { username: mname, token: new URL(reg.body.apiEndpoint).username };
+      const listed = await httpRequest(CORE_B_PORT, 'GET', '/system/admin/users', null, { Authorization: ADMIN_KEY });
+      const memId = (listed.body.users || []).find((u) => u.username === mname)?.id;
+      assert.ok(memId != null, 'the member is listed on Core B: ' + JSON.stringify(listed.body));
+      const team = APP_ROOT + ':team-2c85';
+      let membershipId = null;
+      try {
+        // The member asks (Core B), the owner accepts (Core A) through the real cross-core accept.
+        for (const [id, parentId] of [[APP_ROOT, ':_cmc:apps'], [team, APP_ROOT]]) {
+          for (const [port, actor] of [[CORE_B_PORT, mem], [CORE_A_PORT, dev]]) {
+            const s = await httpRequest(port, 'POST', '/' + actor.username + '/streams', { id, parentId, name: id.split(':').pop() }, { Authorization: actor.token });
+            assert.ok(s.status === 201 || s.body?.error?.id === 'item-already-exists', JSON.stringify(s.body));
+          }
+        }
+        const ask = await httpRequest(CORE_B_PORT, 'POST', '/' + mname + '/events', {
+          streamIds: [team],
+          type: 'consent/request-cmc',
+          content: {
+            to: null,
+            capabilityRequested: true,
+            request: { title: { en: 'Join' }, description: { en: 'd' }, consent: { en: 'c' }, membership: true, permissions: [{ streamId: team, level: 'contribute' }], features: { chat: false } },
+            requesterMeta: { username: mname, appId: 'pryv-platform-portal' }
+          }
+        }, { Authorization: mem.token });
+        assert.strictEqual(ask.status, 201, JSON.stringify(ask.body));
+        const accept = await httpRequest(CORE_A_PORT, 'POST', '/' + dev.username + '/events', {
+          streamIds: [APP_ROOT], type: 'consent/accept-cmc', content: { capabilityUrl: ask.body.event.content.capabilityUrl, accessName: 'team-2c85' }
+        }, { Authorization: dev.token });
+        assert.strictEqual(accept.status, 201, JSON.stringify(accept.body));
+        let membership = null;
+        for (const deadline = Date.now() + 30000; membership == null && Date.now() < deadline;) {
+          const res = await httpRequest(CORE_A_PORT, 'GET', '/' + dev.username + '/accesses', null, { Authorization: dev.token });
+          membership = (res.body?.accesses || []).find((a) => a.clientData?.cmc?.role === 'member' && a.clientData.cmc.acceptEventId === accept.body.event.id) ?? null;
+          if (membership == null) await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        assert.ok(membership != null, 'the membership is minted on Core A');
+        membershipId = membership.id;
+        assert.strictEqual(membership.clientData.cmc.membership.memberUserId, memId, 'the id travelled from Core B');
+
+        const now = Date.now();
+        await roles.grantRole(platformDB, memId, { role: 'app-reviewer', scope: 'platform', grantedBy: 'test', via: 'grant', now });
+        const asMem = 'AdminSession ' + (await sessions.createAdminSession(platformDB, { userId: memId, homeCore: CORE_B_ID, mfaAt: now, now: now + 1, ttlMs: 10 * 60 * 1000 })).token;
+        const call = (port, method, p, body) => httpRequest(port, method, '/system/admin/oauth' + p, body, { Authorization: asMem });
+        const onB = await call(CORE_B_PORT, 'POST', '/clients/' + clientId + '/unvalidate', { reason: 'x' });
+        assert.deepStrictEqual([onB.status, onB.body.error?.id, onB.body.error?.data?.check], [421, 'not-home-core', 'review-conflict'], JSON.stringify(onB.body));
+        const onA = await call(CORE_A_PORT, 'POST', '/clients/' + clientId + '/unvalidate', { reason: 'x' });
+        assert.deepStrictEqual([onA.status, onA.body.error?.id, onA.body.error?.data?.reason], [403, 'review-conflict-of-interest', 'member-of-owner'], JSON.stringify(onA.body));
+        const ownerId = (await oauthStorage.getClient(platformDB, clientId)).owner.userId;
+        const pub = await call(CORE_A_PORT, 'PUT', '/publishers/' + ownerId, { status: 'validated', reason: 'x' });
+        assert.deepStrictEqual([pub.status, pub.body.error?.data?.reason], [403, 'member-of-owner'], JSON.stringify(pub.body));
+
+        // The membership ended by the owner: the former member reviews on Core A.
+        const del = await httpRequest(CORE_A_PORT, 'DELETE', '/' + dev.username + '/accesses/' + membershipId, null, { Authorization: dev.token });
+        assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+        membershipId = null;
+        const back = await call(CORE_A_PORT, 'POST', '/clients/' + clientId + '/unvalidate', { reason: 'x' });
+        assert.strictEqual(back.status, 200, JSON.stringify(back.body));
+      } finally {
+        if (membershipId != null) await httpRequest(CORE_A_PORT, 'DELETE', '/' + dev.username + '/accesses/' + membershipId, null, { Authorization: dev.token }).catch(() => {});
+        await platformDB.deletePlatformKv(KEYS.rolePrefix + memId).catch(() => {});
+        if (setupBefore == null) await platformDB.deletePlatformKv(KEYS.setupState).catch(() => {});
+        else await platformDB.setPlatformKv(KEYS.setupState, setupBefore);
+      }
+    });
   });
 
   describe('Delegation and administrator erasure across cores', () => {

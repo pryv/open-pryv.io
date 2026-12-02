@@ -6,6 +6,7 @@
  */
 import { getLogger } from '@pryv/boiler';
 import { APIError } from 'errors';
+import { ROLE_MEMBER } from 'cmc';
 import { store as delegationStore, STATUS as DELEGATION_STATUS } from 'delegation';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { getUsersRepository } from 'business/src/users/index.ts';
@@ -15,27 +16,30 @@ import { buildMallForCmc } from './cmcMall.ts';
  * Separation of duties in the OAuth review: an administrator does not decide
  * about an application or a publisher of its own account, nor of an account
  * it acts for as an active delegate (a delegate's token is a personal token
- * of that account).
+ * of that account), nor of an account it is a member of (a team member of a
+ * group account drafts the account's applications).
  *
  * The administrator session's account id is compared with the owner's (a
  * platform-wide fact: decided on every core). Then the owner's delegation
- * records, which live in the owner's account only: **the owner's home core
- * decides**, from the owner's list of delegates, the record a delegate's
- * token is issued from and only while it is `active`. A record naming its
- * delegate by account id is compared by id; one without that id (written
- * when the delegate's core did not report it) is compared through the
- * username resolved on this core, and counts as a conflict
- * (`delegation-unverified`) when it cannot be told apart from the reviewer.
+ * records and memberships, which live in the owner's account only: **the
+ * owner's home core decides**. From the owner's list of delegates, the record
+ * a delegate's token is issued from and only while it is `active`; from the
+ * owner's accesses, every membership (role `member`, any team, any level)
+ * that is not deleted nor expired. A record naming its delegate or member by
+ * account id is compared by id; one without that id (written when the other
+ * core did not report it) is compared through the username resolved on this
+ * core, and counts as a conflict (`delegation-unverified`,
+ * `membership-unverified`) when it cannot be told apart from the reviewer.
  * Every other core answers `421 not-home-core`: what the reviewer's own
  * account says about its relationships grants nothing and is not read.
  *
  * Fail closed: a lookup that fails answers `503 review-conflict-unavailable`
- * (never "no relationship"); a list cut at its read limit counts as
- * `delegation-unverified`. The admin key, a setup session and a core-to-core
- * call hold no account: never a conflict.
+ * (never "no relationship"); a list of delegates cut at its read limit counts
+ * as `delegation-unverified`. The admin key, a setup session and a
+ * core-to-core call hold no account: never a conflict.
  */
 
-export type ConflictReason = 'own-account' | 'delegate-of-owner' | 'delegation-unverified';
+export type ConflictReason = 'own-account' | 'delegate-of-owner' | 'delegation-unverified' | 'member-of-owner' | 'membership-unverified';
 
 export type ReviewConflict =
   | { verdict: 'clear' }
@@ -46,6 +50,8 @@ export type ReviewConflict =
   | { verdict: 'unavailable' };
 
 type DelegationRecord = { status?: unknown; delegate?: unknown };
+/** A membership of the account, as its access records it: the member's username and account id, the expiry. */
+type MemberRecord = { username?: unknown; userId?: unknown; expires?: unknown };
 
 /** How many delegation records one read returns at most (`listAnchorsStored`): a full read may be cut. */
 export const DELEGATES_READ_LIMIT = 1000;
@@ -58,6 +64,8 @@ export type ConflictLookups = {
   userIdOf: (name: string) => Promise<string | null>;
   /** The delegation records naming the account's delegates, as stored (the account on this core). */
   delegatesOf: (userId: string) => Promise<DelegationRecord[]>;
+  /** The memberships of the account (its live accesses of role `member`, expired ones included), the account on this core. */
+  membersOf: (userId: string) => Promise<MemberRecord[]>;
 };
 
 const CLEAR: ReviewConflict = Object.freeze({ verdict: 'clear' });
@@ -67,7 +75,7 @@ const conflict = (reason: ConflictReason): ReviewConflict => ({ verdict: 'confli
 
 type MallArg = Parameters<typeof delegationStore.listAnchorsStored>[0];
 
-/** The lookups of this core: its users index and the owner's delegation records (read as stored: no credential opened, nothing written). */
+/** The lookups of this core: its users index, the owner's delegation records and memberships (read as stored: no credential opened, nothing written). */
 export const coreLookups: ConflictLookups = {
   async usernameOf (userId) {
     return (await (await getUsersRepository()).getUsernameForUserId(userId)) ?? null;
@@ -78,17 +86,54 @@ export const coreLookups: ConflictLookups = {
   async delegatesOf (userId) {
     const mall = await buildMallForCmc();
     return (await delegationStore.listAnchorsStored(mall as unknown as MallArg, userId)).map((e) => (e.content ?? {}) as DelegationRecord);
+  },
+  async membersOf (userId) {
+    const mall = await buildMallForCmc();
+    // The account's live accesses (a deleted one is not read), without limit.
+    return (await mall.accesses.get(userId, {}))
+      .filter((a) => a?.clientData?.cmc?.role === ROLE_MEMBER)
+      .map((a) => {
+        const cmcData = a.clientData!.cmc as { counterparty?: { username?: unknown } | null; membership?: { memberUserId?: unknown } | null };
+        return { username: cmcData.counterparty?.username, userId: cmcData.membership?.memberUserId, expires: (a as { expires?: unknown }).expires };
+      });
   }
 };
 
+const text = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
+
 function field (ref: unknown, name: string): string | null {
-  const v = ref != null && typeof ref === 'object' ? (ref as Record<string, unknown>)[name] : null;
-  return typeof v === 'string' && v !== '' ? v : null;
+  return text(ref != null && typeof ref === 'object' ? (ref as Record<string, unknown>)[name] : null);
 }
 
-/** Whether the administrator of `subject` may decide about the account `ownerUserId`'s application or publisher row. */
+/** What one decision learned about the reviewer: whether its account is on this core (read once). */
+type Memo = { reviewerLocal: boolean | null };
+
+/**
+ * Whether a record naming an account (by id, else by username) names the
+ * reviewer's account: `same`, `other`, or `unknown` when this core cannot
+ * tell. A record with an id is compared by id. One with a username only:
+ * resolved on this core (aliases included) and compared by id; a name not of
+ * this core is not the reviewer's when the reviewer is an account of this
+ * core (a former username stays an alias of its account, so a local reviewer
+ * would have resolved); otherwise, or when the record names nobody, unknown.
+ */
+async function sameAccount (reviewer: string, named: { userId: string | null; username: string | null },
+  lookups: ConflictLookups, memo: Memo): Promise<'same' | 'other' | 'unknown'> {
+  if (named.userId != null) return named.userId === reviewer ? 'same' : 'other';
+  const localId = named.username == null ? null : await lookups.userIdOf(named.username);
+  if (localId != null) return localId === reviewer ? 'same' : 'other';
+  memo.reviewerLocal ??= (await lookups.usernameOf(reviewer)) != null;
+  if (named.username != null && memo.reviewerLocal) return 'other';
+  return 'unknown';
+}
+
+/**
+ * Whether the administrator of `subject` may decide about the account
+ * `ownerUserId`'s application or publisher row. `nowSeconds` decides which
+ * memberships have expired.
+ */
 export async function reviewConflictOf (subject: AdminSubject | undefined, ownerUserId: string | null | undefined,
-  lookups: ConflictLookups = coreLookups): Promise<ReviewConflict> {
+  lookups: ConflictLookups = coreLookups, nowSeconds: number = Date.now() / 1000): Promise<ReviewConflict> {
   if (subject?.kind !== 'session') return CLEAR;
   // A session without an account cannot pass through the gate: never cleared.
   if (typeof subject.userId !== 'string' || subject.userId === '') return conflict('delegation-unverified');
@@ -100,27 +145,19 @@ export async function reviewConflictOf (subject: AdminSubject | undefined, owner
     const records = await lookups.delegatesOf(ownerUserId);
     // A cut list may leave an active record out.
     if (records.length >= DELEGATES_READ_LIMIT) return conflict('delegation-unverified');
-    let reviewerLocal: boolean | null = null;
+    const memo: Memo = { reviewerLocal: null };
     for (const record of records) {
       if (record.status !== DELEGATION_STATUS.ACTIVE) continue;
-      const delegateId = field(record.delegate, 'userId');
-      if (delegateId != null) {
-        if (delegateId === reviewer) return conflict('delegate-of-owner');
-        continue;
-      }
-      // A record naming its delegate by username only.
-      const name = field(record.delegate, 'username');
-      const localId = name == null ? null : await lookups.userIdOf(name);
-      if (localId != null) {
-        if (localId === reviewer) return conflict('delegate-of-owner');
-        continue;
-      }
-      // The delegate's account is not on this core: it is not the reviewer's
-      // when that one is (a former username stays an alias of its account, so
-      // a local reviewer would have resolved above).
-      reviewerLocal ??= (await lookups.usernameOf(reviewer)) != null;
-      if (name != null && reviewerLocal) continue;
-      return conflict('delegation-unverified');
+      const which = await sameAccount(reviewer, { userId: field(record.delegate, 'userId'), username: field(record.delegate, 'username') }, lookups, memo);
+      if (which === 'same') return conflict('delegate-of-owner');
+      if (which === 'unknown') return conflict('delegation-unverified');
+    }
+    // The owner's memberships: any team, any level; an expired one does not count.
+    for (const member of await lookups.membersOf(ownerUserId)) {
+      if (typeof member.expires === 'number' && member.expires <= nowSeconds) continue;
+      const which = await sameAccount(reviewer, { userId: text(member.userId), username: text(member.username) }, lookups, memo);
+      if (which === 'same') return conflict('member-of-owner');
+      if (which === 'unknown') return conflict('membership-unverified');
     }
     return CLEAR;
   } catch (err) {
@@ -132,7 +169,9 @@ export async function reviewConflictOf (subject: AdminSubject | undefined, owner
 const REASON_TEXT: Record<ConflictReason, string> = {
   'own-account': 'the reviewing administrator\'s account is the owner',
   'delegate-of-owner': 'the reviewing administrator\'s account is an active delegate of the owner',
-  'delegation-unverified': 'a delegate of the owner could not be told apart from the reviewing administrator\'s account'
+  'delegation-unverified': 'a delegate of the owner could not be told apart from the reviewing administrator\'s account',
+  'member-of-owner': 'the reviewing administrator\'s account is a member of the owner\'s account',
+  'membership-unverified': 'a member of the owner\'s account could not be told apart from the reviewing administrator\'s account'
 };
 
 /**
@@ -162,7 +201,7 @@ export function conflictRefusal (verdict: ReviewConflict, subjectText: string, d
     case 'clear': return null;
     case 'elsewhere': return ownerNotHere(subjectText, { ...data, check: 'review-conflict' });
     case 'unavailable':
-      return new APIError('review-conflict-unavailable', 'Whether the reviewing administrator acts for the owner of ' + subjectText + ' could not be checked: nothing was done, retry later.',
+      return new APIError('review-conflict-unavailable', 'Whether the reviewing administrator is related to the owner of ' + subjectText + ' could not be checked: nothing was done, retry later.',
         { httpStatus: 503, data: { ...data, check: 'review-conflict' } });
     case 'conflict':
       return new APIError('review-conflict-of-interest', 'This review act is refused: ' + REASON_TEXT[verdict.reason] + ' (reason ' + verdict.reason + '). Another reviewer decides.',
