@@ -1,6 +1,75 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.98 - 2026-12-02
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back for the dependencies).
+
+- **Delegation (security):** a delegate token no longer gets a delegate token for another account, accepts a
+  delegation invite or creates a controlled account (`403 delegation-chain-not-allowed`); app ids starting with
+  `delegation:` are refused at sign-in and registration; delegation's internal accesses are listed without their
+  credentials; a client-written `clientData.delegation` is refused also with delegation off. On a multi-core platform
+  the rule holds once every core runs this release. A token obtained through a chain before the upgrade does not
+  expire on its own: the first account's owner detaches that delegate and invites it again.
+- **DNS zone in the platform store:** a DNS core whose files set `dns.records.root.ns` (and `dns.records.root.soa`)
+  serves the same NS and SOA after the upgrade. A DNS core without `dns.records.root.ns` now serves the generated NS
+  set `<coreId>.<domain>` of every DNS core instead of `core.<domain>`: if your registrar's delegation names
+  `core.<domain>`, keep `ns` in `dns.records.root` (or write it to `@`) before upgrading. Where the SOA is
+  generated (no `dns.records.root.soa`), its serial is 1 until `@` is first written (it was the boot time). Writes of
+  `@` and DNS writes with MX or CAA are refused (`dns-cores-not-ready`) until every core runs this release and has
+  started once. Run `bin/dns-records.js` as the server's OS user (`docker exec -u node` in the image): it now records
+  its writes in the platform trail and refuses a write it cannot record.
+- **Lockdown by permission:** `admin.lockdown.permissions.refused` is new (the `gitops` profile now lists `dns:zone`).
+  A release earlier than this one refuses to start with `admin.lockdown.permissions`: remove it before a rollback.
+- **Embedded DNS: EDNS(0).** Nothing to configure; keep UDP/53 and TCP/53 open; UDP answers above 512 octets now
+  count against `dns.responseRateLimit.perSecond`: watch its warnings after the upgrade.
+- **OAuth review:** team members of the owner's group account (`member-of-owner`), and the active delegates of its
+  members on the owner's core (`delegate-of-member`), are refused the review acts. Multi-core: an owner holding a
+  membership made before this release whose member is on another core has reviewers outside the owner's core refused
+  (`membership-unverified`) until that membership is re-issued; review from the owner's core or with the admin key
+  meanwhile.
+- **Clients:** on the accepting account, a new CMC relationship's `clientData.cmc.appCode` is the app segment of the
+  offer's stream; a `none` permission entry needs no `defaultName` and never creates or untrashes a stream; an OAuth
+  app-account client publishes each `cmc:` offer on its own scope stream (the core logs a warning otherwise).
+- **Managed storage:** `node bin/admin.js managed-storage root create <username>` prints the token of a root the
+  2.0.0-rc.97 tool created without printing it (run it again).
+- **Dependencies:** `fast-xml-parser` is out of the tree (GHSA-7cfw-w2rf-f3jc, moderate, via the S3 client). Pull
+  the new image.
+
+### Delegation: no chains, and internal credentials no longer listed
+
+- **A delegate token no longer acts as a delegate (behaviour change, security).** A delegate token is the
+  personal-class token an accepted delegate holds on the account it manages. Used on that account, it could ask a
+  delegate token for the accounts that account itself manages
+  (`POST /<username>/delegations/controlled/<account>/token`), accept a delegation invite for it or create a
+  controlled account for it. So a delegate of a delegate obtained an owner-equivalent token on an account whose
+  owner never chose it and whose records did not name it. These three calls now answer `403
+  delegation-chain-not-allowed` to a delegate token (also inside a batch call); they need a sign-in of the account
+  itself. Listing, refusing an invite, dismissing a stale row and inviting another delegate for the account are
+  unchanged. On a multi-core platform the rule holds once every core runs this release.
+  **Action for operators and account owners:** a token obtained through such a chain before the upgrade is the very
+  delegate token the account in the middle holds on the first account (one session per delegate, shared by all its
+  clients). Every ordinary use by the account in the middle keeps that session alive, so the copy does not expire
+  on its own; it only can no longer be renewed through the chain. To end it, the first account's owner detaches
+  that delegate and invites it again, or the delegate signs out with its delegate token and asks a new one.
+- **Delegation's internal credentials are no longer returned by the accesses methods.** The accesses the platform
+  keeps for a delegation (the control and notify channels, a pending invite's capability, the delegate's token) are
+  listed without `token` and `apiEndpoint` by `accesses.get` and `accesses.getOne` (history included), for every
+  caller but the access itself; `clientData.delegation` still identifies them. Before, a delegate could read the
+  notify credential in its own access list and use it to remove its own record of a delegation while its delegate
+  token kept working and the account still listed it; and an account could read its delegate's token. Accesses a
+  delegate granted (apps, shares, consents) are unchanged.
+- **App ids starting with `delegation:` are reserved (behaviour change, security).** A delegate token is the session
+  of the app id `delegation:<delegate>@<host>` on the account it manages. A sign-in of that account naming the same
+  app id was answered the delegate's live token, which the account could then use under the delegate's name.
+  Sign-in (`auth.login`) and registration now answer `400 invalid-operation` to an app id starting with
+  `delegation:` (in any case), before the password is checked.
+- **`clientData.delegation` is refused to clients also when delegation is off (behaviour change).** With
+  `delegation.active: false`, `accesses.create` and `accesses.update` accepted a client-written
+  `clientData.delegation`, which delegation would have trusted as its own once turned on. They now answer `400
+  invalid-operation` (`data.id: delegation-clientdata-forbidden`) whatever the setting, as they already did with
+  delegation on. Only clients writing this plugin-reserved key are affected.
 
 ### DNS: the zone in the platform store (bare domain, MX, CAA, generated NS and SOA)
 
@@ -95,45 +164,29 @@ called on each core).
   `issuemail`, any flags octet); one the platform store would refuse is logged, since it cannot be
   moved to `@` as is.
 
-### Docs: a CMC scope request is checked for its shape only on the collector's core
+### Embedded DNS: EDNS(0)
 
-- The CMC README, implementers' guide and internals said the collector's core pre-validates a
-  `consent/scope-request-cmc` against the permission-chain rules before delivering it, failing the
-  trigger with `scope-update-offending-children`. No such check exists, nor that reason: the
-  collector's core checks the content's shape at write (`cmc-invalid-event-content`) and delivers.
-  The chain rules are enforced on the user's core when the user accepts
-  (`consent/scope-update-cmc`: `cmc-insufficient-permissions` or `cmc-offer-invalid-permissions`,
-  nothing applied, nothing delivered back). No behaviour change.
+The embedded DNS server (`dns.active: true`) now implements EDNS(0) (RFC 6891). Before, a query
+carrying an OPT record was answered without one, which strict resolvers reject (for example
+`dig +trace` reported `expected opt record in response`).
 
-### Behaviour change: a `none` permission needs no `defaultName` and never creates a stream
-
-- **`accesses.checkApp`** refused a `none` entry without `defaultName` (`invalid-parameters-format`),
-  so an auth request masking a stream (`[{ streamId: 'diary', level: 'read', defaultName: 'Diary' },
-  { streamId: 'diary-private', level: 'none' }]`) could not pass the authentication page's check.
-  A `none` entry now needs no `defaultName`: one given is dropped, the entry comes back with the
-  stream's `name` when the stream exists, and it is never given an alternative name proposal (no
-  `item-already-exists` notice) nor refused as an account field name.
-- **`accesses.create` / `accesses.update`** (personal access) no longer create nor untrash the stream a
-  `none` entry names, even with a `defaultName` (which created an empty stream, or brought a trashed
-  one back, only for the access to be denied it). Other levels, `create-only` included, are unchanged:
-  a stream entry still needs `defaultName` in `accesses.checkApp`, and still creates or untrashes its
-  stream with it.
-
-### Behaviour change (CMC): the accepter's `clientData.cmc.appCode` is the requester's app scope
-
-- The accepter's data-grant took its `clientData.cmc.appCode` (and its default access name
-  `cmc:<app>:<user>@<host>`, `cmc-member:<app>:...` for a membership) from the request's
-  self-declared `requesterMeta.appId`, while the requester's side takes it from the stream the
-  request was written on. A request published on `:_cmc:apps:my-app:study-A` with
-  `appId: 'example-app'` left the two accounts with different app-codes for one relationship. The
-  accepter now uses the app segment of the request's stream (`my-app`), stamped on the offer as
-  `originStreamId`; `requesterMeta.appId` is only used for an offer without it (older requester
-  cores). The accept delivered to the requester carries the same value (`requesterAppCode`).
-- **Clients reading `appCode`:** on the accepting account, a relationship created from now on carries
-  the scope's app segment where it used to carry `requesterMeta.appId` (the two are equal when the
-  app uses its app-code as `appId`). A grant minted before has its `appCode` realigned when the
-  requester's back-channel arrives through it, only when the delivered value is the app named by
-  the grant's own `scopeStreamId`. `requesterMeta.appId` stays display metadata.
+- A query with an OPT record gets an OPT in every reply (answers, NXDOMAIN, REFUSED, truncated and
+  rate-limited replies, FORMERR / NOTIMP): UDP payload size 1232, EDNS version 0, no options. The
+  query's DO bit is echoed as RFC 3225 requires; the zone is unsigned and no DNSSEC record is served.
+- UDP answers to such a query may be up to the size the client offers, at least 512 and at most 1232
+  octets, before being truncated (TC set). Without an OPT the limit stays 512 octets; TCP is unchanged.
+- A UDP answer sent whole above 512 octets now counts against the per-network response rate limit
+  (`dns.responseRateLimit.perSecond`) whatever the name (apex, `reg` / `access` / `mfa` / `lsc`,
+  hosted sites, `dns.staticEntries`, core and account names); past it the answer is dropped or sent
+  truncated (`slip`) as for account lookups, and a real resolver retries over TCP. So the larger
+  answers EDNS allows cannot be drawn unmetered with a forged source address. Answers of 512 octets
+  or less on the names that were not limited stay unlimited; TCP is not limited.
+- An EDNS version above 0 is answered BADVERS. A malformed OPT (owner not the root, bad option
+  framing, more than one OPT, which RFC 6891 section 6.1.1 makes FORMERR) is answered FORMERR, and
+  without an OPT so the client falls back to plain DNS.
+- Operators: nothing to configure. A larger UDP answer (for example several TXT records) now reaches
+  EDNS resolvers in one datagram instead of a retry over TCP, so keep UDP/53 and TCP/53 both open as
+  before.
 
 ### OAuth review: a team member no longer reviews its group's applications
 
@@ -188,6 +241,36 @@ called on each core).
   endpoint included) it already read from the account's `:_cmc:inbox`; the account rotates them by ending
   the relationship and creating it again (CMC README, `docs/oauth2.md`).
 
+### Behaviour change (CMC): the accepter's `clientData.cmc.appCode` is the requester's app scope
+
+- The accepter's data-grant took its `clientData.cmc.appCode` (and its default access name
+  `cmc:<app>:<user>@<host>`, `cmc-member:<app>:...` for a membership) from the request's
+  self-declared `requesterMeta.appId`, while the requester's side takes it from the stream the
+  request was written on. A request published on `:_cmc:apps:my-app:study-A` with
+  `appId: 'example-app'` left the two accounts with different app-codes for one relationship. The
+  accepter now uses the app segment of the request's stream (`my-app`), stamped on the offer as
+  `originStreamId`; `requesterMeta.appId` is only used for an offer without it (older requester
+  cores). The accept delivered to the requester carries the same value (`requesterAppCode`).
+- **Clients reading `appCode`:** on the accepting account, a relationship created from now on carries
+  the scope's app segment where it used to carry `requesterMeta.appId` (the two are equal when the
+  app uses its app-code as `appId`). A grant minted before has its `appCode` realigned when the
+  requester's back-channel arrives through it, only when the delivered value is the app named by
+  the grant's own `scopeStreamId`. `requesterMeta.appId` stays display metadata.
+
+### Behaviour change: a `none` permission needs no `defaultName` and never creates a stream
+
+- **`accesses.checkApp`** refused a `none` entry without `defaultName` (`invalid-parameters-format`),
+  so an auth request masking a stream (`[{ streamId: 'diary', level: 'read', defaultName: 'Diary' },
+  { streamId: 'diary-private', level: 'none' }]`) could not pass the authentication page's check.
+  A `none` entry now needs no `defaultName`: one given is dropped, the entry comes back with the
+  stream's `name` when the stream exists, and it is never given an alternative name proposal (no
+  `item-already-exists` notice) nor refused as an account field name.
+- **`accesses.create` / `accesses.update`** (personal access) no longer create nor untrash the stream a
+  `none` entry names, even with a `defaultName` (which created an empty stream, or brought a trashed
+  one back, only for the access to be denied it). Other levels, `create-only` included, are unchanged:
+  a stream entry still needs `defaultName` in `accesses.checkApp`, and still creates or untrashes its
+  stream with it.
+
 ### Fixed: managed store root listing and the `bin/admin.js` root mint
 
 - **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's
@@ -222,71 +305,6 @@ called on each core).
   ends a grant of the same app on the same scope stream, and `bin/oauth-client.js create` / `update`
   print a reminder when a client registers several offers (an offer's scope is known only once it is
   read through its capability, which registration does not do). `docs/oauth2.md` § 1b.
-
-### Embedded DNS: EDNS(0)
-
-The embedded DNS server (`dns.active: true`) now implements EDNS(0) (RFC 6891). Before, a query
-carrying an OPT record was answered without one, which strict resolvers reject (for example
-`dig +trace` reported `expected opt record in response`).
-
-- A query with an OPT record gets an OPT in every reply (answers, NXDOMAIN, REFUSED, truncated and
-  rate-limited replies, FORMERR / NOTIMP): UDP payload size 1232, EDNS version 0, no options. The
-  query's DO bit is echoed as RFC 3225 requires; the zone is unsigned and no DNSSEC record is served.
-- UDP answers to such a query may be up to the size the client offers, at least 512 and at most 1232
-  octets, before being truncated (TC set). Without an OPT the limit stays 512 octets; TCP is unchanged.
-- A UDP answer sent whole above 512 octets now counts against the per-network response rate limit
-  (`dns.responseRateLimit.perSecond`) whatever the name (apex, `reg` / `access` / `mfa` / `lsc`,
-  hosted sites, `dns.staticEntries`, core and account names); past it the answer is dropped or sent
-  truncated (`slip`) as for account lookups, and a real resolver retries over TCP. So the larger
-  answers EDNS allows cannot be drawn unmetered with a forged source address. Answers of 512 octets
-  or less on the names that were not limited stay unlimited; TCP is not limited.
-- An EDNS version above 0 is answered BADVERS. A malformed OPT (owner not the root, bad option
-  framing, more than one OPT, which RFC 6891 section 6.1.1 makes FORMERR) is answered FORMERR, and
-  without an OPT so the client falls back to plain DNS.
-- Operators: nothing to configure. A larger UDP answer (for example several TXT records) now reaches
-  EDNS resolvers in one datagram instead of a retry over TCP, so keep UDP/53 and TCP/53 both open as
-  before.
-
-### Fixed
-
-- `bin/backup.js --help`: the restore exit codes are no longer listed as applying only with
-  `--verify-integrity`. Codes 3 (nothing restored: every account of the backup was erased after it)
-  and 4 (an erasure record could not be marked restored) apply to every restore, 1 also means an
-  error; only 2 and the integrity meaning of 1 need `--verify-integrity`. Behaviour unchanged.
-
-### Delegation: no chains, and internal credentials no longer listed
-
-- **A delegate token no longer acts as a delegate (behaviour change, security).** A delegate token is the
-  personal-class token an accepted delegate holds on the account it manages. Used on that account, it could ask a
-  delegate token for the accounts that account itself manages
-  (`POST /<username>/delegations/controlled/<account>/token`), accept a delegation invite for it or create a
-  controlled account for it. So a delegate of a delegate obtained an owner-equivalent token on an account whose
-  owner never chose it and whose records did not name it. These three calls now answer `403
-  delegation-chain-not-allowed` to a delegate token (also inside a batch call); they need a sign-in of the account
-  itself. Listing, refusing an invite, dismissing a stale row and inviting another delegate for the account are
-  unchanged. On a multi-core platform the rule holds once every core runs this release.
-  **Action for operators and account owners:** a token obtained through such a chain before the upgrade is the very
-  delegate token the account in the middle holds on the first account (one session per delegate, shared by all its
-  clients). Every ordinary use by the account in the middle keeps that session alive, so the copy does not expire
-  on its own; it only can no longer be renewed through the chain. To end it, the first account's owner detaches
-  that delegate and invites it again, or the delegate signs out with its delegate token and asks a new one.
-- **Delegation's internal credentials are no longer returned by the accesses methods.** The accesses the platform
-  keeps for a delegation (the control and notify channels, a pending invite's capability, the delegate's token) are
-  listed without `token` and `apiEndpoint` by `accesses.get` and `accesses.getOne` (history included), for every
-  caller but the access itself; `clientData.delegation` still identifies them. Before, a delegate could read the
-  notify credential in its own access list and use it to remove its own record of a delegation while its delegate
-  token kept working and the account still listed it; and an account could read its delegate's token. Accesses a
-  delegate granted (apps, shares, consents) are unchanged.
-- **App ids starting with `delegation:` are reserved (behaviour change, security).** A delegate token is the session
-  of the app id `delegation:<delegate>@<host>` on the account it manages. A sign-in of that account naming the same
-  app id was answered the delegate's live token, which the account could then use under the delegate's name.
-  Sign-in (`auth.login`) and registration now answer `400 invalid-operation` to an app id starting with
-  `delegation:` (in any case), before the password is checked.
-- **`clientData.delegation` is refused to clients also when delegation is off (behaviour change).** With
-  `delegation.active: false`, `accesses.create` and `accesses.update` accepted a client-written
-  `clientData.delegation`, which delegation would have trusted as its own once turned on. They now answer `400
-  invalid-operation` (`data.id: delegation-clientdata-forbidden`) whatever the setting, as they already did with
-  delegation on. Only clients writing this plugin-reserved key are affected.
 
 ### Administration: the account list carries the account fields the platform shows
 
@@ -330,96 +348,22 @@ reports, as data of an unknown account, the username reservation that an admin p
 (`POST /system/users/validate`) writes and keeps once the account is registered. A reservation of a name no
 account holds is still reported.
 
-### Account auto-deletion reset and erasure ledger: the account transfer parts
+### Fixed: `bin/backup.js --help` restore exit codes
 
-With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
+- `bin/backup.js --help`: the restore exit codes are no longer listed as applying only with
+  `--verify-integrity`. Codes 3 (nothing restored: every account of the backup was erased after it)
+  and 4 (an erasure record could not be marked restored) apply to every restore, 1 also means an
+  error; only 2 and the integrity meaning of 1 need `--verify-integrity`. Behaviour unchanged.
 
-- A transfer claim window not claimed yet is cancelled as a use of the account would (inactivity
-  schedules; the transfer stays armed unless the setting is removed), the beneficiary is told. A
-  pending claim invite is withdrawn first (on this core; the claimant's core is told best effort, an
-  unreachable one does not block the call). If this core could not remove it (a storage error), the
-  call answers `503 api-unavailable`, nothing changed, and can be repeated. Once the claimant
-  controls the account the transfer is done: completed, answered `409 auto-deletion-transfer-claimed`,
-  and recorded in the account's own trail.
-- The answer gains `transferCancelled`; the trail row records the transfer status before the call.
-- The sweep also reads the transfer record again before a claim window opens, ends or is cancelled:
-  a claim made meanwhile stops that account's pass.
-- The erasure ledger takes the `trigger` value `transfer-fallback` (the fallback deletion at the end
-  of a claim window). Nothing is written for an account transfer (it erases no account).
+### Docs: a CMC scope request is checked for its shape only on the collector's core
 
-### Account transfer to a beneficiary
-
-- **Account transfer to a beneficiary (`account.setAutoDeletion` with `action: 'transfer'`).** Instead
-  of being deleted at its date or after its period without use, an account can be handed over to a
-  beneficiary, who then becomes its controller (account delegation). The setting takes `transfer: {
-  email, name?, dateOfBirth?, notifyBeneficiary: 'atSetup' | 'atTrigger', fallback: 'delete' |
-  'keep' }` with `mode: 'date'` or `'inactivity'`; `fallback: 'delete'` is offered only where the
-  holder may delete the account themselves. Setting or changing a transfer (beneficiary, fallback,
-  notice, name or date of birth) needs the account password, like arming a schedule; moving from
-  `transfer` to `delete` counts as bringing the deletion nearer. Name and date of birth are optional,
-  stored encrypted in their own account field (never answered by the API: the setting shows
-  `identityGiven: true`), kept for the same beneficiary, and erased with every version when the
-  beneficiary changes, the action changes, the transfer completes, lapses or is declined, and with
-  the account. `getAutoDeletion` adds `transfer` (the state of the current or last transfer:
-  `status` `named | open | claimed | completed | declined | cancelled | lapsed | fallback-delete`,
-  `email`, `openedAt`, `endsAt`, `claimedBy`, `failedClaims`, `ownerNotifiedAt`, `closedAt`,
-  `closedReason`) and
-  `claimWindowDays`. With `notifyBeneficiary: 'atSetup'` the beneficiary is mailed at once, with a
-  decline link. When the schedule is due the account is not erased: a claim window opens
-  (`account.autoDeletion.transfer.claimWindowDays`, default 90), the beneficiary is mailed a claim
-  link (again 30 and 60 days later, the same link) and the holder is told. Use of the account before
-  a claim cancels the transfer in `inactivity` mode (the clock restarts), up to the moment the
-  fallback would apply; the holder can change or cancel it in the account app at any time (a new
-  date or period not yet due closes an open window). At the window end without a claim the holder's
-  `fallback` applies: `keep` lapses the transfer and leaves the setting at `never` (or the
-  platform's preset, with its full schedule, where opting out is not allowed); `delete` erases the
-  account as a direct deletion would (deletion guards, self-deletion, `maxDeletionsPerPass`).
-  `transfer` appears in `actions` and `features.autoDeletion.actions` where account delegation is
-  on, mail can be sent with the claim mail switched on (`atSetup` also needs the beneficiary-named
-  mail), and `service.account` is set (the claim and decline pages are pages of the
-  account app). The feature is now advertised when `transfer` alone is offered.
-- **New public methods `account.transferClaim` (`POST /{username}/account/auto-deletion/transfer-claim`,
-  `{ appId, token, claimant }`) and `account.transferDecline` (`POST
-  /{username}/account/auto-deletion/transfer-decline`, `{ appId, token }`).** The token of the mailed
-  link is the credential (trusted apps only, never inside a batch call). A claim binds the transfer to
-  the first account that claims it (`claimant`, on any core of the platform), sends that account a
-  delegation invite on the holder's behalf and answers `{ transfer: { status: 'invited', username }
-  }`; the claimant accepts it with `delegations.acceptAttach` on its own core, and the next claim
-  (or the sweep) completes the transfer: `{ status: 'completed' }`, the holder's setting cleared, the
-  identity erased, both parties mailed. A repeat by the same account answers the same; an invite that
-  lapsed inside the window is issued again; a claimant that already controls the account completes it
-  at once. Refusals: `auto-deletion-transfer-invalid-link` (unknown, replaced or closed: one answer),
-  `auto-deletion-transfer-expired` (window ended), `auto-deletion-transfer-claimed` (another account
-  claimed it). A valid link always proceeds; wrong ones are counted for the holder
-  (`transfer.failedClaims`) and refuse nothing else. Failed links also count on the caller's
-  address budget of failed secrets (`auth.passwordAttempts.perIp`, `too-many-attempts`). A decline
-  before the deadline turns the setting into the holder's fallback (`delete` on the same schedule, or
-  `never`); during the window, a claim made meanwhile included (its invite is withdrawn), it applies
-  the fallback at once (`keep`) or at the next pass (`delete`). A claimant who refuses the delegation
-  invite declines the same way; a decline after the claimant accepted is refused
-  (`auto-deletion-transfer-claimed`) and the transfer completes. A use of the account by its holder
-  (inactivity) also cancels a claim not accepted yet. The setting rejects an invalid transfer with `auto-deletion-transfer-invalid`
-  (`data.param`).
-- **Six new mails:** `account-transfer-named`, `-claim`, `-started`, `-cancelled`, `-lapsed`,
-  `-completed` (en, fr), switches `services.email.sendAccountTransfer{Named,Claim,Started,
-  Cancelled,Lapsed,Completed}` and template keys `accountTransfer…Template` (variables in
-  `default-config.yml`). The confirmation and reminder mails say "transferred to" for a transfer
-  (new variables `ACTION_TRANSFER`, `BENEFICIARY`, `FALLBACK_DELETE`, `FALLBACK_KEEP`, ...).
-  **Existing platforms:** the seeder fills an empty template store only: add the six templates (and
-  the updated `account-deletion-scheduled` and `account-deletion-reminder`) with `bin/mail.js
-  templates set`.
-- **With the held-address rule of 2.0.0-rc.72** (no notice to an address another account holds): the
-  owner of a transfer whose stored address another account holds is not marked told of its start (it
-  is tried again at each pass); mails to a transfer beneficiary are unchanged.
-- **A transfer that ended cannot be completed by accepting its old invite.** The owner's core
-  accepts a delegation invite sent for a transfer only while that transfer is still claimed by the
-  invited account, checked before the control access is created and again once the relationship is
-  active; otherwise the accept is refused (`410`) and the invite withdrawn: it leaves the owner's
-  delegate list, and the claimant's core drops it from the claimant's list. This covers a transfer
-  cancelled (the owner using the account again or changing the setting, an administrator's reset),
-  declined or lapsed while the claimant's invite could not be withdrawn. An accept interrupted
-  before it completed is checked the same way when it is repeated. Ordinary delegation invites are
-  not affected.
+- The CMC README, implementers' guide and internals said the collector's core pre-validates a
+  `consent/scope-request-cmc` against the permission-chain rules before delivering it, failing the
+  trigger with `scope-update-offending-children`. No such check exists, nor that reason: the
+  collector's core checks the content's shape at write (`cmc-invalid-event-content`) and delivers.
+  The chain rules are enforced on the user's core when the user accepts
+  (`consent/scope-update-cmc`: `cmc-insufficient-permissions` or `cmc-offer-invalid-permissions`,
+  nothing applied, nothing delivered back). No behaviour change.
 
 ## 2.0.0-rc.97 - 2026-12-02
 
