@@ -190,6 +190,54 @@ export type EmailReconcileSummary = {
 };
 type Operation = import('platform/src/Platform.ts').PlatformOperation;
 
+// The unique field of the aliases (platform-only: no account field).
+const ALIAS_FIELD = 'alias';
+
+/** `reconcileFieldRows` options. */
+export type FieldRowsOptions = {
+  /** Write; otherwise report only. */
+  apply?: boolean;
+  /** Only these accounts (default: every account of the users index). */
+  userIds?: string[];
+  /** Delay between the first read and the second, before writing (default 10 s). */
+  settleMs?: number;
+  forceEmptyLocal?: boolean;
+};
+/** `unique`: an account unique field (the email included); `alias`: an alias of the account. */
+export type FieldRowKind = 'unique' | 'indexed' | 'alias';
+/** `to-heal`: not written (report, or not reached); `changed`: no longer missing or different after the settle, or the account changed meanwhile (not written); `conflict`: claimed by another account meanwhile; `released`: written, then taken back (account deleted or renamed meanwhile). */
+export type FieldRowStatus = 'to-heal' | 'healed' | 'changed' | 'conflict' | 'released';
+export type FieldRowReport = { userId: string; username: string; field: string; kind: FieldRowKind; issue: 'missing' | 'different'; status: FieldRowStatus };
+/** A unique value of the account another account holds (`heldBy`: holders in storage form, tokens in hashed mode). */
+export type FieldRowConflict = { userId: string; username: string; field: string; kind: FieldRowKind; heldBy: string[] };
+/** A row the account owns but does not hold (listed, never deleted). */
+export type FieldRowStale = { userId: string; username: string; field: string; kind: FieldRowKind };
+export type FieldRowsSkipReason = 'gone' | 'erasure-record' | 'other-core';
+export type FieldRowsSummary = {
+  applied: boolean;
+  settleMs: number;
+  /** Accounts read (skipped ones apart). */
+  accounts: number;
+  rows: FieldRowReport[];
+  conflicts: FieldRowConflict[];
+  stale: FieldRowStale[];
+  unreadable: Array<{ userId: string; username: string; reason: string }>;
+  skipped: Array<{ userId: string; username: string; reason: FieldRowsSkipReason }>;
+  /** Ids given in `userIds` the users index does not hold. */
+  unknownUserIds: string[];
+  failed: Array<{ userId: string; username: string }>;
+  /** Most accounts unreadable (at least `UNFINISHED_SUSPECT_MIN`): nothing written. */
+  mostUnreadable: boolean;
+  refusedEmptyLocal?: boolean;
+};
+type PlannedFieldRow = { field: string; kind: FieldRowKind; issue: 'missing' | 'different'; value: string };
+type FieldRowsPlanOk = {
+  rows: PlannedFieldRow[];
+  conflicts: Array<{ field: string; kind: FieldRowKind; heldBy: string[] }>;
+  stale: Array<{ field: string; kind: FieldRowKind }>;
+};
+type FieldRowsPlan = FieldRowsPlanOk | { unreadable: string };
+
 class UsersRepository {
   // Storage-layer plumbing, typed with the storage contracts. All set by
   // init() before any use (definite assignment).
@@ -1280,20 +1328,16 @@ class UsersRepository {
         const email = await this.getOnePropertyValue(id, field);
         if (typeof email !== 'string' || email === '' || await this.#otherCoreOf(username) != null) continue;
         summary.scanned++;
-        if (await isEmailHeldByAnother(this.platform, username, email)) {
+        const state = await this.#emailRowState(username, email);
+        if (state === 'held') {
           summary.heldElsewhere.push(username);
           if (!this.platform.piiModeIsHashed) {
-            const own = this.platform.hashFor('username', username);
-            summary.heldBy[username] = (await this.platform.getUniqueValueRows(field, this.platform.hashFor(field, email)))
-              .filter((row) => row.username !== own).map((row) => ({ holder: row.username, spelling: row.value }));
+            summary.heldBy[username] = (await this.#emailRowsOfOthers(username, email))
+              .map((row) => ({ holder: row.username, spelling: row.value }));
           }
           continue;
         }
-        // Not held by another account: the row is this account's, or absent.
-        // In cleartext mode its own row may spell the address in another case
-        // than the stored email (data written before the any-case uniqueness):
-        // that row is the account's address, no second row is claimed.
-        if (await this.platform.getUniqueValueOwner(field, email) != null) continue;
+        if (state === 'present') continue;
         summary.missing.push(username);
         if (dryRun) continue;
         if (await this.platform.setUserUniqueFieldIfNotExists(username, field, email)) summary.claimed.push(username);
@@ -1304,6 +1348,308 @@ class UsersRepository {
       }
     }
     return summary;
+  }
+
+  /**
+   * The platform row of an email address of `username`: `held` when another
+   * account holds it (in cleartext mode, in any of its spellings), `present`
+   * when the account holds it (in cleartext mode its own row may spell the
+   * address in another case than the stored one, data written before the
+   * any-case uniqueness: that row is the account's address, no second row is
+   * claimed), `missing` when nobody does.
+   */
+  async #emailRowState (username: string, email: string): Promise<'held' | 'present' | 'missing'> {
+    const field = emailsConstants.UNIQUE_FIELD;
+    if (await isEmailHeldByAnother(this.platform, username, email)) return 'held';
+    return (await this.platform.getUniqueValueOwner(field, email)) != null ? 'present' : 'missing';
+  }
+
+  /** The email rows of `email` other accounts hold (storage form: owner and spelling). */
+  async #emailRowsOfOthers (username: string, email: string): Promise<Array<{ value: string, username: string }>> {
+    const field = emailsConstants.UNIQUE_FIELD;
+    const own = this.platform.hashFor('username', username);
+    return (await this.platform.getUniqueValueRows(field, this.platform.hashFor(field, email)))
+      .filter((row) => row.username !== own);
+  }
+
+  /**
+   * The unique and indexed platform rows of this core's accounts
+   * (`bin/reconcile-user-cores.js --fields`), checked against their account
+   * stores, the source of truth: what a platform store lost or partly restored
+   * is missing. Reports by default; with `apply`:
+   *  - a missing unique row (an account unique field, the primary email and
+   *    every extra email that is not pending, an alias of the account) is
+   *    CLAIMED, never written over another holder: a value another account
+   *    holds is a conflict, listed with its holders (storage form) and left;
+   *  - a missing indexed row is written, and one holding another value than
+   *    the account is written over (the row is keyed by the username, so no
+   *    other account's row is touched).
+   * A row is written only when a second read after `settleMs` (default 10 s)
+   * still finds it missing or different with the same value (an update in
+   * flight writes the platform first), and only while the account is still
+   * indexed under the same name, with no local erasure record and not routed
+   * to another core, checked right before the writes. Checked again right
+   * after: an account deleted or renamed meanwhile gets this run's writes
+   * under its former name taken back (owner-guarded, never a value an
+   * account now holding the name holds itself).
+   * Nothing is ever deleted otherwise: rows the account owns but does not
+   * hold (`stale`) are listed only. `sso-*` bindings and `_*` rows are
+   * neither written nor listed (platform-only). An account whose store cannot
+   * be read, or reads empty, is listed in `unreadable` and never healed from;
+   * when most accounts are (at least `UNFINISHED_SUSPECT_MIN`), nothing is
+   * written (`mostUnreadable`: more likely a wrong storage path or
+   * --config). An empty users index facing routing rows of this core is
+   * refused (`refusedEmptyLocal`) unless `forceEmptyLocal`. Works in both
+   * piiModes (storage form through `Platform`).
+   */
+  async reconcileFieldRows (options: FieldRowsOptions = {}): Promise<FieldRowsSummary> {
+    const apply = options.apply === true;
+    const settleMs = options.settleMs ?? RECONCILE_SETTLE_MS;
+    const summary: FieldRowsSummary = {
+      applied: apply,
+      settleMs,
+      accounts: 0,
+      rows: [],
+      conflicts: [],
+      stale: [],
+      unreadable: [],
+      skipped: [],
+      unknownUserIds: [],
+      failed: [],
+      mostUnreadable: false
+    };
+    const byUsername = await this.usersIndex.getAllByUsername(); // { username: userId }
+    if (Object.keys(byUsername).length === 0 && options.forceEmptyLocal !== true &&
+        (await this.platform.getAllUserCores()).some(({ coreId }) => coreId === this.platform.coreId)) {
+      summary.refusedEmptyLocal = true;
+      return summary;
+    }
+    let accounts = Object.entries(byUsername).map(([username, userId]) => ({ userId, username }));
+    if (options.userIds != null && options.userIds.length > 0) {
+      const named = new Set(options.userIds);
+      accounts = accounts.filter((a) => named.has(a.userId));
+      for (const id of named) {
+        if (!accounts.some((a) => a.userId === id)) summary.unknownUserIds.push(id);
+      }
+    }
+    const erasures = await (await import('../auth/erasures.ts')).getErasuresLocal();
+
+    // First read of every account.
+    const planned: Array<{ userId: string; username: string; plan: FieldRowsPlanOk }> = [];
+    for (const { userId, username } of accounts) {
+      try {
+        const skip = await this.#fieldRowsSkipReason(userId, username, erasures);
+        if (skip != null) {
+          summary.skipped.push({ userId, username, reason: skip });
+          continue;
+        }
+        summary.accounts++;
+        const plan = await this.#fieldRowsPlan(userId, username);
+        if ('unreadable' in plan) {
+          summary.unreadable.push({ userId, username, reason: plan.unreadable });
+          continue;
+        }
+        for (const c of plan.conflicts) summary.conflicts.push({ userId, username, ...c });
+        for (const s of plan.stale) summary.stale.push({ userId, username, ...s });
+        for (const r of plan.rows) summary.rows.push({ userId, username, field: r.field, kind: r.kind, issue: r.issue, status: 'to-heal' });
+        if (plan.rows.length > 0) planned.push({ userId, username, plan });
+      } catch (err) {
+        summary.failed.push({ userId, username });
+        logger.warn(`platform rows of user "${username}" not reconciled: ${(err as Error)?.message ?? String(err)}`);
+      }
+    }
+    summary.mostUnreadable = summary.unreadable.length >= UNFINISHED_SUSPECT_MIN &&
+      summary.unreadable.length * 2 > summary.accounts;
+    if (!apply || summary.mostUnreadable || planned.length === 0) return summary;
+
+    if (settleMs > 0) await setTimeout(settleMs);
+    for (const { userId, username, plan } of planned) {
+      const reports = summary.rows.filter((r) => r.userId === userId);
+      const mark = (row: PlannedFieldRow, status: FieldRowStatus) => {
+        const report = reports.find((r) => r.field === row.field && r.kind === row.kind && r.issue === row.issue && r.status === 'to-heal');
+        if (report != null) report.status = status;
+      };
+      try {
+        // Second read: only what is still missing or different, with the
+        // same value, is written.
+        let rows = plan.rows;
+        if (settleMs > 0) {
+          const again = await this.#fieldRowsPlan(userId, username);
+          const stillThere = 'unreadable' in again ? [] : again.rows;
+          rows = plan.rows.filter((row) => {
+            const kept = stillThere.some((r) => r.field === row.field && r.kind === row.kind && r.issue === row.issue && r.value === row.value);
+            if (!kept) mark(row, 'changed');
+            return kept;
+          });
+        }
+        if (await this.#fieldRowsSkipReason(userId, username, erasures) != null) {
+          for (const row of rows) mark(row, 'changed');
+          continue;
+        }
+        const written: PlannedFieldRow[] = [];
+        for (const row of rows) {
+          if (row.kind === 'indexed') {
+            await this.platform.setUserIndexedField(username, row.field, row.value);
+          } else if (!await this.platform.setUserUniqueFieldIfNotExists(username, row.field, row.value)) {
+            mark(row, 'conflict');
+            summary.conflicts.push({ userId, username, field: row.field, kind: row.kind, heldBy: await this.#uniqueHolders(username, row.field, row.value) });
+            continue;
+          }
+          written.push(row);
+          mark(row, 'healed');
+        }
+        // Deleted or renamed meanwhile: what was written under the former name is taken back.
+        if (written.length > 0 && await this.usersIndex.getUsername(userId) !== username) {
+          await this.#releaseFieldRows(userId, username, written);
+          for (const row of written) {
+            const report = reports.find((r) => r.field === row.field && r.kind === row.kind && r.issue === row.issue && r.status === 'healed');
+            if (report != null) report.status = 'released';
+          }
+        }
+      } catch (err) {
+        summary.failed.push({ userId, username });
+        logger.warn(`platform rows of user "${username}" not reconciled: ${(err as Error)?.message ?? String(err)}`);
+      }
+    }
+    return summary;
+  }
+
+  /** Why `reconcileFieldRows` leaves an account alone (null: it does not). */
+  async #fieldRowsSkipReason (userId: string, username: string, erasures: { get (userId: string): Promise<unknown> }): Promise<FieldRowsSkipReason | null> {
+    if (await this.usersIndex.getUsername(userId) !== username) return 'gone';
+    if (await erasures.get(userId) != null) return 'erasure-record';
+    if (await this.#otherCoreOf(username) != null) return 'other-core';
+    return null;
+  }
+
+  /**
+   * What `reconcileFieldRows` would write for one account (read only): its
+   * missing or different rows with the values to write (unique values in
+   * plaintext), the unique values other accounts hold, and the rows it owns
+   * that its account does not hold.
+   */
+  async #fieldRowsPlan (userId: string, username: string): Promise<FieldRowsPlan> {
+    let user: Record<string, unknown> | null;
+    try {
+      user = await this.getUserById(userId) as Record<string, unknown> | null;
+    } catch (err) {
+      return { unreadable: 'account store error: ' + ((err as Error)?.message ?? String(err)) };
+    }
+    if (user == null) return { unreadable: 'no account field' };
+    const platform = this.platform;
+    const own = platform.hashFor('username', username);
+    const emailField = emailsConstants.UNIQUE_FIELD;
+    const uniqueFields: string[] = accountStreams.uniqueFieldNames;
+    const indexedFields: string[] = accountStreams.indexedFieldNames;
+    const ownRows = await platform.listUserRows(username);
+    // Own rows the account holds: `u/<field>/<stored value>` or `i/<field>`.
+    const held = new Set<string>();
+    const plan: FieldRowsPlanOk = { rows: [], conflicts: [], stale: [] };
+
+    for (const field of uniqueFields) {
+      if (field === emailField) continue;
+      const raw = user[field];
+      if (raw == null || raw === '') continue;
+      const value = String(raw);
+      const stored = platform.hashFor(field, value);
+      held.add('u/' + field + '/' + stored);
+      const holders = await platform.getUniqueValueOwners(field, stored);
+      const others = holders.filter((h) => h !== own);
+      if (others.length > 0) plan.conflicts.push({ field, kind: 'unique', heldBy: others });
+      else if (holders.length === 0) plan.rows.push({ field, kind: 'unique', issue: 'missing', value });
+    }
+
+    if (uniqueFields.includes(emailField)) {
+      const emails: string[] = [];
+      const primary = user[emailField];
+      if (typeof primary === 'string' && primary !== '') emails.push(primary);
+      for (const event of await emailsContainer.getRawEvents(userId) as Array<{ content?: { value?: unknown; status?: unknown } }>) {
+        const value = event.content?.value;
+        if (typeof value !== 'string' || value === '') continue;
+        // A pending address holds no row (claimed when proved): not missing, not stale.
+        for (const row of await platform.getUniqueValueRows(emailField, platform.hashFor(emailField, value))) {
+          if (row.username === own) held.add('u/' + emailField + '/' + row.value);
+        }
+        if (event.content?.status === emailsConstants.STATUS_PENDING) continue;
+        if (!emails.some((e) => platform.hashFor(emailField, e) === platform.hashFor(emailField, value))) emails.push(value);
+      }
+      for (const email of emails) {
+        for (const row of await platform.getUniqueValueRows(emailField, platform.hashFor(emailField, email))) {
+          if (row.username === own) held.add('u/' + emailField + '/' + row.value);
+        }
+        const state = await this.#emailRowState(username, email);
+        if (state === 'held') {
+          plan.conflicts.push({ field: emailField, kind: 'unique', heldBy: [...new Set((await this.#emailRowsOfOthers(username, email)).map((r) => r.username))] });
+        } else if (state === 'missing') {
+          plan.rows.push({ field: emailField, kind: 'unique', issue: 'missing', value: email });
+        }
+      }
+    }
+
+    for (const field of indexedFields) {
+      if (uniqueFields.includes(field)) continue;
+      const raw = user[field];
+      if (raw == null) continue;
+      held.add('i/' + field);
+      const row = ownRows.find((r) => !r.isUnique && r.field === field);
+      // Indexed account-field values are strings (system-streams config).
+      if (row == null) plan.rows.push({ field, kind: 'indexed', issue: 'missing', value: raw as string });
+      else if (String(row.value) !== String(raw)) plan.rows.push({ field, kind: 'indexed', issue: 'different', value: raw as string });
+    }
+
+    for (const alias of await this.usersIndex.getAliasesForId(userId)) {
+      held.add('u/' + ALIAS_FIELD + '/' + platform.hashFor(ALIAS_FIELD, alias));
+      const owner = await platform.getUsersUniqueField(ALIAS_FIELD, alias);
+      if (owner == null) plan.rows.push({ field: ALIAS_FIELD, kind: 'alias', issue: 'missing', value: alias });
+      else if (owner !== own) plan.conflicts.push({ field: ALIAS_FIELD, kind: 'alias', heldBy: [owner] });
+    }
+
+    for (const row of ownRows) {
+      // Platform-only rows: internal ones, and third-party sign-in bindings.
+      if (row.field.startsWith('_')) continue;
+      if (row.field.startsWith('sso-') && !indexedFields.includes(row.field) && !uniqueFields.includes(row.field)) continue;
+      // The name's own reservation row (a pre-registration writes one).
+      if (row.isUnique && row.field === 'username' && row.value === own) continue;
+      if (held.has(row.isUnique ? 'u/' + row.field + '/' + row.value : 'i/' + row.field)) continue;
+      plan.stale.push({ field: row.field, kind: row.field === ALIAS_FIELD ? 'alias' : (row.isUnique ? 'unique' : 'indexed') });
+    }
+    return plan;
+  }
+
+  /** The holders (storage form) of a unique value, other than `username`. */
+  async #uniqueHolders (username: string, field: string, value: string): Promise<string[]> {
+    const own = this.platform.hashFor('username', username);
+    return (await this.platform.getUniqueValueOwners(field, this.platform.hashFor(field, value))).filter((h) => h !== own);
+  }
+
+  /**
+   * Takes back rows `reconcileFieldRows` wrote under `username` for an account
+   * deleted or renamed meanwhile. A unique value is released only while
+   * `username` owns its row, and kept when an account now holding the name
+   * holds it itself; an alias is kept when an account holds it as an alias;
+   * an indexed row is deleted only while no account holds the name and the
+   * row still holds the value written.
+   */
+  async #releaseFieldRows (userId: string, username: string, written: PlannedFieldRow[]): Promise<void> {
+    const successorId = (await this.usersIndex.getAllByUsername())[username];
+    for (const row of written) {
+      try {
+        if (row.kind === 'indexed') {
+          if (successorId == null && await this.platform.getUserIndexedField(username, row.field) === row.value) {
+            await this.platform.deleteUserIndexedField(username, row.field);
+          }
+        } else if (row.kind === 'alias') {
+          const aliasHolder = await this.usersIndex.getUserIdForAlias(row.value);
+          if (aliasHolder == null || aliasHolder !== successorId || successorId === userId) {
+            await this.platform.releaseUserUniqueValue(username, row.field, row.value);
+          }
+        } else if (successorId == null || successorId === userId || !await this.holdsUniqueValue(successorId, row.field, row.value)) {
+          await this.platform.releaseUserUniqueValue(username, row.field, row.value);
+        }
+      } catch (err) {
+        logger.warn(`platform row of former name "${username}" not taken back: ${(err as Error)?.message ?? String(err)}`);
+      }
+    }
   }
 
   /**
