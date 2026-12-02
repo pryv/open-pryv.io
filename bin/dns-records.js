@@ -13,7 +13,7 @@
 //
 // Usage:
 //   node bin/dns-records.js list
-//   node bin/dns-records.js load records.yaml [--dry-run] [--replace]
+//   node bin/dns-records.js load records.yaml [--dry-run] [--replace [--replace-apex]] [--force]
 //   node bin/dns-records.js delete <subdomain>
 //   node bin/dns-records.js export [file]
 //
@@ -152,12 +152,20 @@ async function runLoad (platform, args) {
   let removed = 0;
   const plan = [];
 
+  // --replace keeps the bare domain's row when the file has none (a file
+  // exported before the row existed would otherwise give every core's MX,
+  // CAA... back to its files): --replace-apex removes it too.
+  if (args.replaceApex && !args.replace) throw new Error('load: --replace-apex goes with --replace');
+  let apexKept = false;
   if (args.replace) {
     for (const { subdomain } of existing) {
-      if (!incoming.has(subdomain)) {
-        plan.push(['delete', subdomain, null]);
-        removed++;
+      if (incoming.has(subdomain)) continue;
+      if (subdomain === APEX && !args.replaceApex) {
+        apexKept = true;
+        continue;
       }
+      plan.push(['delete', subdomain, null]);
+      removed++;
     }
   }
 
@@ -179,6 +187,7 @@ async function runLoad (platform, args) {
   }
 
   console.log(`Plan: +${added} added, ~${updated} updated, =${unchanged} unchanged, -${removed} removed`);
+  if (apexKept) console.log(`Kept "${APEX}" (the bare domain's records): not in the file; --replace-apex removes it too.`);
   // A dry run reports the refusal as a warning.
   await refuseWhileCoresNotReady(platform, plan.filter(([op]) => op === 'put').map(([, subdomain, records]) => [subdomain, records]),
     { force: args.force || args.dryRun });
@@ -187,19 +196,36 @@ async function runLoad (platform, args) {
     for (const [op, subdomain] of plan) {
       console.log(`  ${op === 'put' ? 'PUT   ' : 'DELETE'} ${subdomain}`);
     }
+    for (const [op, subdomain, records] of plan) if (subdomain === APEX) console.log(apexLine(op, existingBySubdomain.get(APEX), records, true));
     console.log('(dry-run: no changes written)');
     return;
   }
 
   for (const [op, subdomain, records] of plan) {
     if (op === 'put') {
-      // The bare domain's row carries the time of its last write (the SOA serial).
-      await platform.setDnsRecord(subdomain, subdomain === APEX ? { ...records, updatedAt: Date.now() } : records);
+      // The bare domain's row carries the time of its last write (the SOA serial); a file's own value is not kept.
+      await platform.setDnsRecord(subdomain, subdomain === APEX ? { ...withoutStamp(APEX, records), updatedAt: Date.now() } : records);
     } else {
       await platform.deleteDnsRecord(subdomain);
     }
+    if (subdomain === APEX) console.log(apexLine(op, existingBySubdomain.get(APEX), records, false));
   }
   console.log('Done.');
+}
+
+/**
+ * The line printed for a write or removal of the bare domain's row: the one
+ * place where the mail and the certificate authorities of every name change,
+ * so the act is named with its values before and after.
+ */
+function apexLine (op, before, after, dryRun) {
+  const show = (r) => (r == null ? 'none' : JSON.stringify(withoutStamp(APEX, r)));
+  const verb = op === 'put' ? (dryRun ? 'Would write' : 'Wrote') : (dryRun ? 'Would delete' : 'Deleted');
+  const tail = op === 'put'
+    ? 'it replaces dns.records.root type by type on every core'
+    : 'every core serves its dns.records.root (and the generated NS / SOA) again';
+  return `${verb} "${APEX}" (the bare domain): ${show(before)} -> ${op === 'put' ? show(after) : 'none'}; ${tail}, ` +
+    'within the next refresh (30 s at most).';
 }
 
 /** The records without the server-set time of the bare domain's row, to compare them. */
@@ -223,8 +249,11 @@ async function refuseWhileCoresNotReady (platform, puts, args) {
     .map((c) => c.id)
     .sort();
   if (notReady.length === 0) return;
-  const message = `these cores run an earlier release, which drops the bare domain's record and any record holding mx or caa: ${notReady.join(', ')}`;
-  if (!args.force) throw new Error(message + ' (names: ' + uses.map(([s]) => s).join(', ') + '). Upgrade them first, or repeat with --force.');
+  const message = `these cores have not registered a release since the upgrade (a core of an earlier release drops the bare domain's record and any record holding mx or caa): ${notReady.join(', ')}`;
+  if (!args.force) {
+    throw new Error(message + ' (names: ' + uses.map(([s]) => s).join(', ') + '). Upgrade them or start them once on this release; ' +
+      'for a core that never joined or no longer exists, repeat with --force.');
+  }
   console.error('Warning: ' + message + '.');
 }
 
@@ -236,7 +265,8 @@ async function runDelete (platform, args) {
     process.exit(2);
   }
   await platform.deleteDnsRecord(args.subdomain);
-  console.log(`Deleted '${args.subdomain}'.`);
+  if (args.subdomain === APEX) console.log(apexLine('delete', existing, null, false));
+  else console.log(`Deleted '${args.subdomain}'.`);
 }
 
 async function runExport (platform, args) {
@@ -256,7 +286,7 @@ async function runExport (platform, args) {
 // ---------------------------------------------------------------------------
 
 function parseArgs (argv) {
-  const out = { command: null, dryRun: false, replace: false, force: false, help: false };
+  const out = { command: null, dryRun: false, replace: false, replaceApex: false, force: false, help: false };
   const positional = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -264,6 +294,7 @@ function parseArgs (argv) {
     if (a === '--help' || a === '-h') out.help = true;
     else if (a === '--dry-run') out.dryRun = true;
     else if (a === '--replace') out.replace = true;
+    else if (a === '--replace-apex') out.replaceApex = true;
     else if (a === '--force') out.force = true;
     else positional.push(a);
   }
@@ -285,23 +316,30 @@ function printUsage (stream = process.stderr) {
   stream.write(
 `Usage:
   node bin/dns-records.js list
-  node bin/dns-records.js load <file> [--dry-run] [--replace] [--force]
+  node bin/dns-records.js load <file> [--dry-run] [--replace [--replace-apex]] [--force]
   node bin/dns-records.js delete <subdomain>
   node bin/dns-records.js export [file]
 
 Flags:
-  --dry-run   (load) show what would change, don't write
-  --replace   (load) delete persisted records not present in the file
-  --force     (load) write the bare domain's row, mx or caa although a core
-              of an earlier release (which drops them) is listed
-  -h, --help  print this help
+  --dry-run       (load) show what would change, don't write
+  --replace       (load) delete persisted records not present in the file,
+                  except the bare domain's row "@" (kept when the file has
+                  none: a file exported before it existed must not remove it)
+  --replace-apex  (load, with --replace) delete "@" too when the file has none
+  --force         (load) write the bare domain's row, mx or caa although a
+                  core-info row without a release is listed (a core of an
+                  earlier release drops them; a core that never started on
+                  this release or no longer exists also has no release)
+  -h, --help      print this help
 
 The bare domain:
   The subdomain "@" holds the bare domain's records: a, aaaa, txt, mx, caa,
   ns (host names) and soa (admin, refresh, retry, expiration, minimum). A
   type it carries replaces dns.records.root of every core's files; NS and
   SOA are otherwise generated from the cores running a DNS server.
-  "delete @" gives the files (and the generated NS / SOA) back at once.
+  A write or removal of "@" prints its values before and after.
+  "delete @" gives the files (and the generated NS / SOA) back: each core's
+  DNS server reads the change at its next refresh (30 s at most).
   "export" holds the whole zone the platform does not generate.
 
 Coexistence with master.js dns-active bootstrap:

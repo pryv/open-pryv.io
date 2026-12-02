@@ -175,6 +175,66 @@ describe('[DNSCLI] bin/dns-records.js CLI', () => {
     }
   });
 
+  it('[DC09] a core-info row without a release: "@", mx and caa refused without --force; --dry-run warns', async function () {
+    const db = require('storages').platformDB;
+    // The row is removed afterwards with the platform store's SQL (the store has no core-info removal).
+    if (typeof db?.execute !== 'function') return this.skip();
+    const oldCore = 'dnscli-old-' + cuid().slice(-8).toLowerCase();
+    const yamlPath = path.join(tmpDir, 'dc09.yaml');
+    const sub = '_dnscli-mx-' + cuid();
+    fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: sub, records: { mx: [{ priority: 10, exchange: 'mx.example.net' }] } }] }));
+    try {
+      // A core of an earlier release: its row has no release (and it is not serving).
+      await db.setCoreInfo(oldCore, { id: oldCore, ip: '192.0.2.99', available: false });
+      let res = runCli(['load', yamlPath]);
+      assert.notStrictEqual(res.status, 0);
+      assert.match(res.stderr, /have not registered a release/);
+      assert.match(res.stderr, new RegExp(oldCore));
+      assert.strictEqual(await platform.getDnsRecord(sub), null, 'nothing written');
+      res = runCli(['load', yamlPath, '--dry-run']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.match(res.stderr, /Warning: these cores have not registered a release/);
+      res = runCli(['load', yamlPath, '--force']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.notStrictEqual(await platform.getDnsRecord(sub), null);
+    } finally {
+      await db.execute('DELETE FROM keyValue WHERE key = ?', ['core-info/' + oldCore]);
+      await cleanupSubdomains([sub]);
+    }
+  });
+
+  it('[DC10] the bare domain: its writes and removals are named; --replace keeps it unless --replace-apex', async () => {
+    const yamlPath = path.join(tmpDir, 'dc10.yaml');
+    const other = '_dnscli-other-' + cuid();
+    try {
+      fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: '@', records: { mx: [{ priority: 10, exchange: 'mx.example.net' }], updatedAt: 1 } }] }));
+      let res = runCli(['load', yamlPath, '--force']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.match(res.stdout, /Wrote "@" \(the bare domain\): none -> \{"mx":\[\{"priority":10,"exchange":"mx\.example\.net"\}\]\}/);
+      assert.ok((await platform.getDnsRecord('@')).updatedAt > Date.now() - 60000, 'a file\'s updatedAt is not kept');
+      // A file without "@" (exported before it existed): --replace keeps it.
+      fs.writeFileSync(yamlPath, yaml.dump({ records: [{ subdomain: other, records: { txt: ['x'] } }] }));
+      res = runCli(['load', yamlPath, '--replace', '--force']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.match(res.stdout, /Kept "@"/);
+      assert.notStrictEqual(await platform.getDnsRecord('@'), null);
+      assert.notStrictEqual(runCli(['load', yamlPath, '--replace-apex']).status, 0, '--replace-apex goes with --replace');
+      res = runCli(['load', yamlPath, '--replace', '--replace-apex', '--dry-run']);
+      assert.match(res.stdout, /Would delete "@"/);
+      assert.notStrictEqual(await platform.getDnsRecord('@'), null);
+      res = runCli(['load', yamlPath, '--replace', '--replace-apex', '--force']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.match(res.stdout, /Deleted "@" \(the bare domain\): \{"mx".*\} -> none/);
+      assert.strictEqual(await platform.getDnsRecord('@'), null);
+      await platform.setDnsRecord('@', { txt: ['dc10'], updatedAt: Date.now() });
+      res = runCli(['delete', '@']);
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.match(res.stdout, /Deleted "@" \(the bare domain\): \{"txt":\["dc10"\]\} -> none; every core serves its dns\.records\.root/);
+    } finally {
+      await cleanupSubdomains(['@', other]);
+    }
+  });
+
   it('[DC05] load rejects malformed file', () => {
     const yamlPath = path.join(tmpDir, 'dc05.yaml');
     fs.writeFileSync(yamlPath, 'not: a valid records list\n');
