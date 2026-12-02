@@ -130,9 +130,12 @@ The platform portal offers them as columns of its account list.
   index facing routing rows of this core is refused (exit 3) unless `--force-empty-local`.
 - **Exit codes:** 0 clean or applied, 2 conflicts remain, 3 empty-index refusal, 1 failure (an account that could
   not be read or reconciled).
-- Run it once per core, best with the core's API stopped (an update in flight can otherwise leave a row for the
-  next run). `--emails` is unchanged (it still writes by default). INSTALL.md gains a recovery runbook for a
-  single core whose platform store was lost: the order of the repair passes, and what only a backup restores.
+- Run it once per core, best with the core's API stopped: with it running, an update in flight can leave a row
+  for the next run, and an account deleted while its name is registered again by a new account during the
+  writes can leave its former indexed values (its language, for instance) on the new account's rows until the
+  next run reports them as holding another value and writes them over. `--emails` is unchanged (it still
+  writes by default). INSTALL.md gains a recovery runbook for a single core whose platform store was lost: the
+  order of the repair passes, and what only a backup restores.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

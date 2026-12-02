@@ -1606,7 +1606,7 @@ The platform store holds what the accounts' own stores rebuild, and what nothing
 Only a copy of the platform store restores, otherwise they are lost:
 
 - **Third-party sign-in bindings** (`sso-*`, the link from a provider's subject to its account): a sign-in through the provider no longer finds the account, and no tool writes a binding back.
-- **Administrator roles**: grant them again (`node bin/admin.js roles grant`).
+- **Administrator roles**: grant them again (`node bin/admin.js roles grant <userId | username> --role <role> --scope <scope>`).
 - **OAuth clients** and their revocations, developer apps and publisher decisions, revoked DPoP keys: register the clients again (`bin/oauth-client.js`); tokens and codes in flight are lost too, so apps sign in again.
 - **Platform-wide settings** set through the API or the CLI and never exported.
 - **The erasure ledger**: without it a later restore of an older backup no longer knows which of its accounts were erased since.

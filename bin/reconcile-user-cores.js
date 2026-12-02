@@ -438,10 +438,15 @@ function printFieldsSummary (s, coreId) {
   }
   if (s.applied) console.log('  settle                  ' + (s.settleMs / 1000) + ' s');
   console.log('  accounts read           ' + s.accounts);
-  const count = (status) => s.rows.filter((r) => r.status === status).length;
-  console.log((s.applied ? '  rows healed             ' + count('healed') : '  rows to heal            ' + s.rows.length) +
+  console.log('  rows to heal            ' + s.rows.length +
     ' (' + s.rows.filter((r) => r.issue === 'missing').length + ' missing, ' +
     s.rows.filter((r) => r.issue === 'different').length + ' indexed rows holding another value)');
+  if (s.applied) {
+    const count = (status) => s.rows.filter((r) => r.status === status).length;
+    console.log('  rows healed             ' + count('healed') + ' (changed meanwhile ' + count('changed') +
+      ', claimed by another account meanwhile ' + count('conflict') + ', taken back ' + count('released') +
+      ', not written ' + count('to-heal') + ')');
+  }
   for (const r of s.rows) {
     console.log('    - ' + r.username + ' (' + r.userId + '): ' + r.field + ' (' + r.kind + ', ' + r.issue + '): ' +
       (FIELD_ROW_STATUS[r.status] ?? r.status));

@@ -342,6 +342,7 @@ describe('[RCFD] platform field rows reconcile', function () {
     const subject = 'rcfsubject' + cuid();
     assert.ok(await platform.setUserUniqueFieldIfNotExists(a.uname, 'sso-rcfprovider', subject));
     await platform.setUserIndexedField(a.uname, '_rcfinternal', 'x');
+    const holder = freshName('rcfaliasholder');
     try {
       const applied = await fields({ userIds: [a.userId], apply: true });
       assert.deepStrictEqual(of(applied.rows, a).map((r) => [r.field, r.kind, r.status]), [['alias', 'alias', 'healed']]);
@@ -352,14 +353,51 @@ describe('[RCFD] platform field rows reconcile', function () {
 
       // An alias another name holds stays with it.
       await platform.deleteUserUniqueField('alias', alias);
-      const holder = freshName('rcfaliasholder');
       assert.ok(await platform.setUserUniqueFieldIfNotExists(holder, 'alias', alias));
       const conflict = await fields({ userIds: [a.userId], apply: true });
       assert.deepStrictEqual(of(conflict.conflicts, a).map((c) => [c.field, c.kind, c.heldBy]), [['alias', 'alias', [platform.hashFor('username', holder)]]]);
       assert.strictEqual(await platform.getUsersUniqueField('alias', alias), platform.hashFor('username', holder));
-      await platform.releaseUserUniqueValue(holder, 'alias', alias);
     } finally {
+      await platform.releaseUserUniqueValue(holder, 'alias', alias);
       await platform.deleteUserIndexedField(a.uname, '_rcfinternal');
+    }
+  });
+
+  it('[RCF16] with a settle delay, a row filled or an account value changed meanwhile is not written, nor anything of an account whose erasure started meanwhile; the rest is healed', async function () {
+    const a = await account('rcfw');
+    const erased = await account('rcfx');
+    await platform.deleteUser(a.uname, null);
+    await platform.deleteUser(erased.uname, null);
+    // An update of the language in flight: the platform written first, the account not yet.
+    await platform.setUserIndexedField(a.uname, 'language', 'it');
+    const original = usersRepository.getUserById;
+    const reads = {};
+    // The second read of each account (after the settle) sees what happened meanwhile.
+    usersRepository.getUserById = async function (id) {
+      reads[id] = (reads[id] ?? 0) + 1;
+      if (reads[id] === 2 && id === a.userId) {
+        assert.ok(await platform.setUserUniqueFieldIfNotExists(a.uname, 'email', a.email));
+        await usersRepository.updateOne({ id: a.userId }, { language: 'it' }, 'system');
+      }
+      if (reads[id] === 2 && id === erased.userId) {
+        const now = Date.now();
+        await erasures.insertIfAbsent({ userId: erased.userId, username: erased.uname, trigger: 'test', startedAt: now, updatedAt: now, doneSteps: [], seriesNamespaces: null, attempts: 1, lastError: null });
+      }
+      return await original.call(this, id);
+    };
+    try {
+      const applied = await usersRepository.reconcileFieldRows({ userIds: [a.userId, erased.userId], apply: true, settleMs: 50 });
+      assert.deepStrictEqual([reads[a.userId], reads[erased.userId]], [2, 2], 'read twice');
+      const status = (who, field) => of(applied.rows, who).find((r) => r.field === field)?.status;
+      assert.strictEqual(status(a, 'email'), 'changed', JSON.stringify(applied.rows));
+      assert.strictEqual(status(a, 'language'), 'changed');
+      for (const field of ['appId', 'invitationToken']) assert.strictEqual(status(a, field), 'healed', field);
+      assert.strictEqual(await platform.getUserIndexedField(a.uname, 'language'), 'it', 'the new value is not written over');
+      assert.ok(of(applied.rows, erased).length > 0 && of(applied.rows, erased).every((r) => r.status === 'changed'), JSON.stringify(applied.rows));
+      assert.deepStrictEqual(await platform.listUserRows(erased.uname), [], 'nothing written for the account being erased');
+    } finally {
+      delete usersRepository.getUserById;
+      await erasures.delete(erased.userId);
     }
   });
 
@@ -411,7 +449,22 @@ describe('[RCFD] platform field rows reconcile', function () {
       await platform.releaseUserUniqueValue(holder, 'email', b.email);
     }
 
-    // Exit 3 (the CLI maps `refusedEmptyLocal`): an empty users index facing routing rows of this core.
+    // Exit 3: an empty users index facing routing rows of this core. Through
+    // the CLI on SQLite (an empty storage directory); on the summary flag on
+    // both engines.
+    if (require('storages').databasePG == null) {
+      const fs = require('node:fs');
+      const os = require('node:os');
+      const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcf-empty-index-'));
+      try {
+        const refused = spawnSync('node', [path.join(repoRoot, 'bin/reconcile-user-cores.js'), '--fields', '--apply', '--settle', '0'],
+          { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, ...childStorageEngineEnv(), storages__engines__sqlite__path: emptyDir }, timeout: 90000 });
+        assert.strictEqual(refused.status, 3, refused.stdout + refused.stderr);
+        assert.match(refused.stdout, /REFUSED/);
+      } finally {
+        fs.rmSync(emptyDir, { recursive: true, force: true });
+      }
+    }
     const usersIndex = usersRepository.usersIndex;
     const originalAll = usersIndex.getAllByUsername;
     usersIndex.getAllByUsername = async () => ({});

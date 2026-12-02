@@ -25,6 +25,7 @@ const encryption = require('utils').encryption;
 const errors = require('errors').factory;
 const { getMall } = require('mall');
 const { getPlatform } = require('platform');
+const { PiiHasher } = require('platform/src/PiiHasher.ts') as typeof import('platform/src/PiiHasher.ts');
 // Breach-scope reverse-index: a personal access is created with the user at
 // registration (a distinct site from accesses.create + login), so index it too;
 // and a user's index rows are cleaned up (Art.17) when the account is erased.
@@ -1487,23 +1488,27 @@ class UsersRepository {
           continue;
         }
         const written: PlannedFieldRow[] = [];
-        for (const row of rows) {
-          if (row.kind === 'indexed') {
-            await this.platform.setUserIndexedField(username, row.field, row.value);
-          } else if (!await this.platform.setUserUniqueFieldIfNotExists(username, row.field, row.value)) {
-            mark(row, 'conflict');
-            summary.conflicts.push({ userId, username, field: row.field, kind: row.kind, heldBy: await this.#uniqueHolders(username, row.field, row.value) });
-            continue;
+        try {
+          for (const row of rows) {
+            if (row.kind === 'indexed') {
+              await this.platform.setUserIndexedField(username, row.field, row.value);
+            } else if (!await this.platform.setUserUniqueFieldIfNotExists(username, row.field, row.value)) {
+              mark(row, 'conflict');
+              summary.conflicts.push({ userId, username, field: row.field, kind: row.kind, heldBy: await this.#uniqueHolders(username, row.field, row.value) });
+              continue;
+            }
+            written.push(row);
+            mark(row, 'healed');
           }
-          written.push(row);
-          mark(row, 'healed');
-        }
-        // Deleted or renamed meanwhile: what was written under the former name is taken back.
-        if (written.length > 0 && await this.usersIndex.getUsername(userId) !== username) {
-          await this.#releaseFieldRows(userId, username, written);
-          for (const row of written) {
-            const report = reports.find((r) => r.field === row.field && r.kind === row.kind && r.issue === row.issue && r.status === 'healed');
-            if (report != null) report.status = 'released';
+        } finally {
+          // Deleted or renamed meanwhile (a write that failed midway too):
+          // what was written under the former name is taken back.
+          if (written.length > 0 && await this.usersIndex.getUsername(userId) !== username) {
+            await this.#releaseFieldRows(username, written);
+            for (const row of written) {
+              const report = reports.find((r) => r.field === row.field && r.kind === row.kind && r.issue === row.issue && r.status === 'healed');
+              if (report != null) report.status = 'released';
+            }
           }
         }
       } catch (err) {
@@ -1571,7 +1576,8 @@ class UsersRepository {
           if (row.username === own) held.add('u/' + emailField + '/' + row.value);
         }
         if (event.content?.status === emailsConstants.STATUS_PENDING) continue;
-        if (!emails.some((e) => platform.hashFor(emailField, e) === platform.hashFor(emailField, value))) emails.push(value);
+        // One address in two spellings (another case, surrounding spaces) is claimed once.
+        if (!emails.some((e) => PiiHasher.normalize(emailField, e) === PiiHasher.normalize(emailField, value))) emails.push(value);
       }
       for (const email of emails) {
         for (const row of await platform.getUniqueValueRows(emailField, platform.hashFor(emailField, email))) {
@@ -1630,7 +1636,7 @@ class UsersRepository {
    * an indexed row is deleted only while no account holds the name and the
    * row still holds the value written.
    */
-  async #releaseFieldRows (userId: string, username: string, written: PlannedFieldRow[]): Promise<void> {
+  async #releaseFieldRows (username: string, written: PlannedFieldRow[]): Promise<void> {
     const successorId = (await this.usersIndex.getAllByUsername())[username];
     for (const row of written) {
       try {
@@ -1640,10 +1646,10 @@ class UsersRepository {
           }
         } else if (row.kind === 'alias') {
           const aliasHolder = await this.usersIndex.getUserIdForAlias(row.value);
-          if (aliasHolder == null || aliasHolder !== successorId || successorId === userId) {
+          if (aliasHolder == null || aliasHolder !== successorId) {
             await this.platform.releaseUserUniqueValue(username, row.field, row.value);
           }
-        } else if (successorId == null || successorId === userId || !await this.holdsUniqueValue(successorId, row.field, row.value)) {
+        } else if (successorId == null || !await this.holdsUniqueValue(successorId, row.field, row.value)) {
           await this.platform.releaseUserUniqueValue(username, row.field, row.value);
         }
       } catch (err) {
