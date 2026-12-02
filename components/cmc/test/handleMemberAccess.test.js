@@ -1052,6 +1052,31 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       assert.equal((await ledger.listRecords({ mall: big }, 'group')).length, 120_000);
     });
 
+    it('[MA37] a failed read of the pair\'s record is tried once more, then the ledger is scanned; each failure is logged', async () => {
+      const mall = fakeMall({ events: [] });
+      const logs = [];
+      const logger = { debug: (msg) => logs.push(['debug', msg]), warn: (msg) => logs.push(['warn', msg]) };
+      const deps = { mall, logger, now: () => 100 };
+      await ledger.writeRecord(deps, 'group', base);
+      const realGetOne = mall.events.getOne;
+      let failures = 1;
+      mall.events.getOne = async function (...args) {
+        if (failures-- > 0) { mall.calls.eventsGetOne += 1; throw new Error('SQLITE_BUSY: database is locked'); }
+        return realGetOne.apply(this, args);
+      };
+      const before = { get: mall.calls.eventsGet, getOne: mall.calls.eventsGetOne };
+      assert.equal((await ledger.findRecord(deps, 'group', 'm', 'r'))?.childAccessId, base.childAccessId);
+      assert.deepEqual([mall.calls.eventsGet - before.get, mall.calls.eventsGetOne - before.getOne], [0, 2], 'read twice by id, no page');
+      assert.deepEqual(logs.map((l) => l[0]), ['debug']);
+      // Failing twice: the ledger is scanned, the record still found, a warning logged.
+      failures = 2;
+      logs.length = 0;
+      const before2 = mall.calls.eventsGet;
+      assert.equal((await ledger.findRecord(deps, 'group', 'm', 'r'))?.childAccessId, base.childAccessId);
+      assert.ok(mall.calls.eventsGet > before2, 'scanned');
+      assert.deepEqual(logs.map((l) => l[0]), ['debug', 'warn']);
+    });
+
     it('[MA36] two writers moving the same record at a random id to the pair\'s id, for the same child, both apply; one record is left', async () => {
       const mall = fakeMall({ events: [] });
       const deps = { mall, now: () => 100 };

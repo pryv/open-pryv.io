@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- `bin/backup.js --help`: the restore exit codes are no longer listed as applying only with
+  `--verify-integrity`. Codes 3 (nothing restored: every account of the backup was erased after it)
+  and 4 (an erasure record could not be marked restored) apply to every restore, 1 also means an
+  error; only 2 and the integrity meaning of 1 need `--verify-integrity`. Behaviour unchanged.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

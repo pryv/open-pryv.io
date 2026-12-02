@@ -312,10 +312,22 @@ async function findRecord (deps: LedgerDeps, userId: string, membershipAccessId:
   let atPair: Record<string, unknown> | null = null;
   let probed = false;
   if (deps.mall.events.getOne != null) {
-    try {
-      atPair = await deps.mall.events.getOne(userId, pairEventIdOf(membershipAccessId, relationshipAccessId));
-      probed = true;
-    } catch (_e) { /* scanned below */ }
+    const pairId = pairEventIdOf(membershipAccessId, relationshipAccessId);
+    // A read that fails is tried once more (a transient store error, e.g. a
+    // busy or just-reopened SQLite file); failing twice, the ledger is scanned.
+    for (let attempt = 1; attempt <= 2 && !probed; attempt++) {
+      try {
+        atPair = await deps.mall.events.getOne(userId, pairId);
+        probed = true;
+      } catch (err: unknown) {
+        const details = { userId, eventId: pairId, error: String((err as Error)?.message || err) };
+        if (attempt === 1) {
+          deps.logger?.debug?.('cmc/memberLedger: the read of a pair\'s record failed, trying once more', details);
+        } else {
+          deps.logger?.warn?.('cmc/memberLedger: the read of a pair\'s record failed twice; the ledger is scanned', details);
+        }
+      }
+    }
   }
   if (probed) {
     const r = pairRecordOf(atPair, membershipAccessId, relationshipAccessId);

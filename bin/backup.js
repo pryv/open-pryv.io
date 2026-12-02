@@ -1000,10 +1000,13 @@ Inspect (reads the directory only; no storage access):
 General:
   --help, -h                Show this help
 
-Restore exit codes (with --verify-integrity):
-  0   all restored users verified clean (or nothing to verify)
-  1   an integrity failure was found and rolled back
-  2   restored, but one or more users could not be verified
+Restore exit codes:
+  0   restored (with --verify-integrity: all restored users verified clean,
+      or nothing to verify)
+  1   an error; with --verify-integrity also: an integrity failure was found
+      and rolled back
+  2   with --verify-integrity: restored, but one or more users could not be
+      verified
   3   nothing restored: every account of the backup was erased after it
       (see --restore-erased)
   4   restored with --restore-erased, but an erasure record could not be

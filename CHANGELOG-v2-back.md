@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### CMC group accounts: member ledger lookup
+
+- `memberLedger.findRecord`: a failed read of the pair's record by id is logged (debug) and tried once
+  more before the ledger is scanned (warn when it failed twice). It was swallowed silently, so a
+  transient SQLite error turned an idempotency check into a full scan unseen (an intermittent
+  `[GA18]` failure under the full SQLite suite). Test `[MA37]`.
+
 ### Password reset and notices: auto-deletion notices, transfer claim mails
 
 - `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
