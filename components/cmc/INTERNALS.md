@@ -813,7 +813,7 @@ Every sweep failure in a hook is logged and does not fail the delete, the revoke
 
 ## What a member's reply discloses: `memberAttribution`
 
-The group's setting is the account field `cmcGroup` (`business/src/cmcGroupSettings.ts`, methods `account.getGroupSettings` / `account.setGroupSettings` in `api-server/src/methods/accountGroupSettings.ts`, personal token: owner or delegate PAT; every version of the field kept, both methods audited). Absent, `null` or unknown reads as `member`. The api-server wires `memberAttributionOf(userId)` and the mall into `createCounterpartyFromStampingHook`; the plugin never imports account storage. Code: `memberPseudonym.ts`.
+The group's setting is the account field `cmcGroup` (`business/src/cmcGroupSettings.ts`, methods `account.getGroupSettings` / `account.setGroupSettings` in `api-server/src/methods/accountGroupSettings.ts`, personal token: owner or delegate PAT; every version of the field kept, both methods audited). Absent or `null` reads as `member`; a value present but not one of the modes reads as `none` (fails closed). The api-server wires `memberAttributionOf(userId)` and the mall into `createCounterpartyFromStampingHook`; the plugin never imports account storage. Code: `memberPseudonym.ts`.
 
 | Mode | Group's copy, stamped at create | Forwarded by `handleChat` (`forwardedSentByOf`) |
 |---|---|---|

@@ -15,7 +15,7 @@
 ### CMC group accounts: member attribution setting and pseudonym
 
 - `business/src/cmcGroupSettings.ts`: the group setting as the account field `cmcGroup` (`effectiveGroupSettings`
-  reads absent, `null` or unknown as `member`). `api-server/src/methods/accountGroupSettings.ts`, its schema and
+  reads absent or `null` as `member`, an unknown stored value as `none`). `api-server/src/methods/accountGroupSettings.ts`, its schema and
   route; `AccessLogic.can` (personal only) and `audit/src/ApiMethods.ts` list both ids; `core-process.js` registers
   them for the in-process test core.
 - `cmc/src/memberPseudonym.ts`: the modes, the pseudonym (HMAC-SHA256 under a per-group 32-byte key) and the key
