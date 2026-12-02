@@ -423,7 +423,7 @@ describe('[CMCBC] cmc/handleIncomingBackChannel', () => {
         id,
         ...(created != null ? { created } : {}),
         type: 'app',
-        clientData: { cmc: { role: 'counterparty', acceptEventId: 'accept-' + id, scopeStreamId: SCOPE, counterparty: { ...GROUP }, ...cmc } },
+        clientData: { cmc: { role: 'counterparty', acceptEventId: 'accept-' + id, scopeStreamId: SCOPE, counterparty: { ...GROUP, verifiedEndpoint: 'https://group.example.com/practice' }, ...cmc } },
       };
     }
     function replaceMall (accesses, opts = {}) {
@@ -547,6 +547,75 @@ describe('[CMCBC] cmc/handleIncomingBackChannel', () => {
       const mall2 = replaceMall([grant('g1', 100)]);
       await stampWithdrawalOnAccept({ userId: 'u1', relationshipCmc: grant('g1', 100).clientData.cmc, by: 'accesses.delete', accessId: 'g1', replacedBy: { acceptEventId: 'x', accessId: 'y' }, deps: { mall: mall2 } });
       assert.equal(mall2.acceptEvents.get('accept-g1').content.withdrawal.replacedBy, undefined);
+    });
+
+    it('[CBCE1] only older grants of the keeper\'s endpoint are ended: one of another endpoint, or with none recorded, stays', async () => {
+      const accesses = [
+        grant('g-same', 100),
+        grant('g-other', 110, { counterparty: { ...GROUP, verifiedEndpoint: 'https://evil.example.net' } }),
+        // Recorded before the verified endpoint existed, paired with another endpoint.
+        grant('g-legacy-other', 120, { counterparty: { ...GROUP, apiEndpoint: 'https://evil.example.net/' } }),
+        // Recorded before the verified endpoint existed, paired with the keeper's endpoint.
+        grant('g-legacy-same', 130, { counterparty: { ...GROUP, apiEndpoint: 'https://group.example.com/practice/' } }),
+        // Never paired, no endpoint at all: a guess never deletes.
+        grant('g-none', 140, { counterparty: { ...GROUP } }),
+        grant('g-keeper', 200),
+      ];
+      const mall = replaceMall(accesses);
+      const r = await handleIncomingBackChannel({ userId: 'u1', event: delivery('g-keeper'), deps: { mall } });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.deepEqual(mall.calls.deleted.sort(), ['g-legacy-same', 'g-same']);
+    });
+
+    it('[CBCE2] a back-channel on another endpoint than the verified one is refused for good; a grant recorded before the stamp is verified against it now', async () => {
+      const { setVerifierForTests } = require('../src/counterpartyIdentity.ts');
+      const { configureTestVerifier } = await import('./_verifier.js');
+      const { CmcErrorIds } = require('../src/errorIds.ts');
+      // Verified endpoint recorded: compared, no verifier call.
+      const evil = { ...delivery('g2'), content: { ...delivery('g2').content, apiEndpoint: 'https://bc-tok@evil.example.net/' } };
+      let mall = replaceMall([grant('g1', 100), grant('g2', 200)]);
+      let r = await handleIncomingBackChannel({ userId: 'u1', event: evil, deps: { mall, verifyCounterparty: async () => { throw new Error('not called'); } } });
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, CmcErrorIds.BACK_CHANNEL_ENDPOINT_MISMATCH);
+      assert.equal(JSON.stringify(r.detail).includes('bc-tok'), false, 'no token in the detail');
+      assert.equal(isRetryableReason(r.reason, r.detail), false);
+      assert.deepEqual([mall.calls.updated, mall.calls.deleted], [[], []], 'nothing stamped, nothing ended');
+      // A grant without the stamp: the grant's own counterparty is verified on the delivered endpoint.
+      const legacy = (id, created) => grant(id, created, { counterparty: { ...GROUP } });
+      const seen = [];
+      const verdicts = { 'https://group.example.com/practice': true };
+      const verifyCounterparty = async ({ claimed, endpoint }) => {
+        seen.push([claimed, endpoint]);
+        const id = new URL(endpoint);
+        const key = id.protocol + '//' + id.host + id.pathname.replace(/\/+$/, '');
+        return verdicts[key] ? { ok: true, identity: { username: claimed.username, host: claimed.host }, endpointIdentity: key, via: 'local' } : { ok: false, reason: 'unverified', cause: 'endpoint-mismatch' };
+      };
+      mall = replaceMall([legacy('l2', 200)]);
+      r = await handleIncomingBackChannel({ userId: 'u1', event: { ...evil, createdBy: 'l2' }, deps: { mall, verifyCounterparty } });
+      assert.equal(r.reason, CmcErrorIds.BACK_CHANNEL_ENDPOINT_MISMATCH);
+      assert.deepEqual(seen[0][0], GROUP, 'the grant\'s recorded identity is the one verified');
+      // The delivery's `from` only selects: the recorded identity is kept.
+      mall = replaceMall([legacy('l2', 200)]);
+      const renamed = { ...delivery('l2'), content: { ...delivery('l2').content, from: { username: 'someone-else', host: 'elsewhere.example' } } };
+      r = await handleIncomingBackChannel({ userId: 'u1', event: renamed, deps: { mall, verifyCounterparty } });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.deepEqual(r.counterparty, GROUP);
+      // Unavailable: retryable, nothing stamped.
+      mall = replaceMall([legacy('l2', 200)]);
+      r = await handleIncomingBackChannel({ userId: 'u1', event: delivery('l2'), deps: { mall, verifyCounterparty: async () => ({ ok: false, reason: 'unavailable', cause: 'service-info-unreachable' }) } });
+      assert.equal(r.reason, CmcErrorIds.COUNTERPARTY_VERIFICATION_UNAVAILABLE);
+      assert.equal(isRetryableReason(r.reason, r.detail), true);
+      assert.deepEqual(mall.calls.updated, []);
+      // No verifier wired: refused (fail closed).
+      setVerifierForTests(null);
+      try {
+        mall = replaceMall([legacy('l2', 200)]);
+        r = await handleIncomingBackChannel({ userId: 'u1', event: delivery('l2'), deps: { mall } });
+        assert.equal(r.reason, CmcErrorIds.BACK_CHANNEL_ENDPOINT_MISMATCH);
+        assert.equal(r.detail.cause, 'no-verifier');
+      } finally {
+        configureTestVerifier();
+      }
     });
   });
 

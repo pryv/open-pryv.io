@@ -60,13 +60,12 @@ type Deps = {
   now?: () => number;
   serviceUrlBase?: string;
   logger?: CmcLogger;
-  // Optional: when present, the resolved {username, host} is stamped on
-  // the offer event as content.requesterHost so the accepter's
-  // handleAccept can compute the counterparty's CANONICAL host (e.g.
-  // `pryv.me` in a federated subdomain-style deployment) instead of
-  // the per-user URL hostname (`<username>.pryv.me`). Without this,
-  // both sides compute different slugs for the same identity and
-  // chat / system delivery 4xx with `unknown-referenced-resource`.
+  // The account's {username, host}, stamped on the offer event as
+  // content.requesterUsername / requesterHost so the accepter's handleAccept
+  // can verify it and compute the counterparty's CANONICAL host (e.g.
+  // `pryv.me` in a federated subdomain-style deployment) instead of the
+  // per-user URL hostname (`<username>.pryv.me`). Required: absent, or a
+  // lookup that fails, refuses the request (`cmc-mint-identity-unavailable`).
   selfIdentityFor?: (userId: string) => Promise<{ username: string; host: string }> | { username: string; host: string };
 };
 
@@ -152,13 +151,26 @@ function createCapabilityMintHook (deps: Deps): Middleware {
       ));
     }
 
+    // The identity stamped on the offer is this core's account, never a
+    // value of the trigger. A lookup that fails or names no account refuses
+    // the request: no offer without it (the trigger is not stored).
     let requesterIdentity: { username: string; host: string } | null = null;
     if (typeof deps.selfIdentityFor === 'function') {
       try {
         requesterIdentity = await Promise.resolve(deps.selfIdentityFor(userId));
-      } catch (_e) {
+      } catch (err: unknown) {
+        deps.logger?.warn?.('cmc/capability-mint: the requester identity could not be read', {
+          userId, error: String((err as Error)?.message || err),
+        });
         requesterIdentity = null;
       }
+    }
+    if (requesterIdentity == null || typeof requesterIdentity.username !== 'string' || requesterIdentity.username.length === 0 ||
+        typeof requesterIdentity.host !== 'string' || requesterIdentity.host.length === 0) {
+      return next(deps.errors.invalidOperation(
+        'CMC capability mint: this account\'s identity could not be read; write the request again',
+        { id: CmcErrorIds.MINT_IDENTITY_UNAVAILABLE }
+      ));
     }
 
     // Per-invite TTL from `content.request.expiresAt` (absolute
@@ -222,7 +234,7 @@ function createCapabilityMintHook (deps: Deps): Middleware {
           now: deps.now,
           serviceUrlBase: deps.serviceUrlBase,
         },
-        requesterIdentity: requesterIdentity ?? undefined,
+        requesterIdentity,
       });
 
       // Stamp the trigger's content BEFORE createEvent persists it, so

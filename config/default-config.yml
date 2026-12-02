@@ -1797,6 +1797,21 @@ cmc:
   # private network that may be called: host names (exact match), IPs or CIDR
   # ranges, e.g. ['peer.internal', '10.1.2.0/24'].
   allowedPrivateHosts: []
+  # A counterparty names itself (user@host) in the offer or the accept it
+  # writes. That identity is taken only when the endpoint its traffic uses
+  # (the invite link, the granted endpoint) is the one host's platform gives
+  # that user: this platform's own `service.api` for its own identity host,
+  # else the `api` template host publishes at https://host/reg/service/info
+  # (then https://reg.host/service/info), which must sit on host (or
+  # {username}.host). Anything else is refused (`cmc-counterparty-unverified`).
+  # Pin here a platform that does not publish it there (a reverse proxy with
+  # a path prefix, an identity host unrelated to its api host, a closed
+  # network): { host, api }, host as the peer names itself (with its port, if
+  # any), api its URL template holding {username} once, https (http only with
+  # cluster.allowInsecurePeerUrl), e.g.
+  # [{ host: 'health.example.org', api: 'https://api.example.org/pryv/{username}/' }].
+  # A pin replaces discovery for that host; the endpoint must still match it.
+  trustedPeers: []
   # Durable retry of failed deliveries (one worker re-dispatches from the
   # per-user `:_cmc:_internal:retries` queue): a consent revoke whose
   # counterparty could not be reached, an offboarding sweep that left member

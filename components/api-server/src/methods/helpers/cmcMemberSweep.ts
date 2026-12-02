@@ -11,6 +11,7 @@ import { getUsersRepository } from 'business/src/users/index.ts';
 import { peerFetch } from 'business/src/outbound/peerFetch.ts';
 import { buildBackgroundMallForCmc } from './cmcMall.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
+import { cmcCounterpartyVerifier } from './cmcCounterpartyVerifier.ts';
 
 import type { MemberSweep } from 'cmc/src/memberSweep.ts';
 
@@ -18,12 +19,18 @@ import type { MemberSweep } from 'cmc/src/memberSweep.ts';
  * The identity this core presents to a counterparty for an account:
  * `{ username, host }`. Shared by the dispatch wiring (events.ts) and the
  * member sweep (this file). The host derivation is `selfIdentityHost`.
+ * Throws when the account or its username cannot be read: every caller
+ * turns that into a failure (a refused mint, a failed trigger), never a
+ * made-up identity.
  */
 async function cmcSelfIdentityFor (userId: string): Promise<{ username: string; host: string }> {
   const config = await getConfig();
   const usersRepository = await getUsersRepository();
   const user = await usersRepository.getUserById(userId);
-  const username = user?.username || 'unknown';
+  const username = user?.username;
+  if (typeof username !== 'string' || username.length === 0) {
+    throw new Error('cmc: no username for account ' + JSON.stringify(userId));
+  }
   return { username, host: selfIdentityHost(config) };
 }
 
@@ -50,6 +57,7 @@ async function buildMemberSweep (): Promise<MemberSweep> {
     timeoutMs: 15_000,
     logger: getLogger('cmc:dispatch'),
     selfIdentityFor: cmcSelfIdentityFor,
+    verifyCounterparty: cmcCounterpartyVerifier(),
     // Nothing is queued for a loop that is off.
     enqueueRetries: config.get('cmc:retryLoop:enabled') === true,
   };

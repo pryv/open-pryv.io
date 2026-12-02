@@ -34,6 +34,9 @@ type OutboundDeps = {
   fetch: FetchLike;
   timeoutMs?: number;
   logger?: CmcLogger;
+  // The counterparty identity check (see VerifyCounterparty below). Absent,
+  // every identity is refused (`cmc-counterparty-unverified`, `no-verifier`).
+  verifyCounterparty?: VerifyCounterparty;
 };
 
 // ───────────────────── Mall views (DI seams) ─────────────────────
@@ -52,7 +55,25 @@ export type CounterpartyRef = {
   apiEndpoint?: string;
   remoteChatStreamId?: string;
   remoteCollectorStreamId?: string;
+  // Server-stamped: the endpoint (`protocol//host/path`, no token) the
+  // counterparty's identity was verified on (counterpartyIdentity.ts).
+  verifiedEndpoint?: string;
 };
+
+/** The verdict on a counterparty's claimed identity (counterpartyIdentity.ts). */
+export type CounterpartyVerdict =
+  | { ok: true; identity: { username: string; host: string }; endpointIdentity: string; via: string }
+  | { ok: false; reason: 'unverified' | 'unavailable'; cause: string; detail?: Record<string, unknown> };
+
+/**
+ * Injected by the api-server (business/src/outbound/peerIdentity.ts): accepts
+ * `claimed` only on the endpoint its host's platform gives that user.
+ */
+export type VerifyCounterparty = (params: {
+  claimed: { username?: unknown; host?: unknown };
+  endpoint: string;
+  hostCandidates?: string[];
+}) => Promise<CounterpartyVerdict>;
 
 /** The `clientData.cmc` bag CMC stamps on accesses — union of all fields
  *  the handlers read/write (role decides which subset is present). */

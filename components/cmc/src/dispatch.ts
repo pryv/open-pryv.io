@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
-import type { CmcLogger, OutboundDeps, RetryContext, MallLike } from './_types.ts';
+import type { CmcLogger, OutboundDeps, RetryContext, MallLike, VerifyCounterparty } from './_types.ts';
 import type { CredentialStash } from './credentialScrub.ts';
 import type { MemberAccessOptions, MintBudgetHandle, MintTarget } from './handleMemberAccess.ts';
 import { settleMemberMint } from './memberMintRegistry.ts';
@@ -126,6 +126,10 @@ type DispatchDeps = {
   timeoutMs?: number;
   logger?: CmcLogger;
   selfIdentityFor: (userId: string) => Promise<SelfIdentity> | SelfIdentity;
+  // The counterparty identity check (counterpartyIdentity.ts), for the
+  // accept, the incoming accept and the back-channel. Absent, every
+  // counterparty identity is refused.
+  verifyCounterparty?: VerifyCounterparty;
   // When true (default), retryable handler failures are auto-enqueued
   // in :_cmc:_internal:retries for later re-dispatch by the retry loop.
   // Disable for tests that don't want the side-effect.

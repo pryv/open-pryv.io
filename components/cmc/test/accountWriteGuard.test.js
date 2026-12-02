@@ -184,6 +184,7 @@ describe('[CMCWG] cmc account write guard', () => {
     const OFFER = {
       id: 'evt-offer',
       type: 'consent/request-cmc',
+      streamIds: [':_cmc:_internal:offer:cap-x'],
       content: {
         request: { title: { en: 't' }, description: { en: 'd' }, consent: { en: 'c' }, permissions: [{ streamId: 'fertility', level: 'read' }] },
         requesterMeta: { username: 'provider-a', appId: 'example-app' },

@@ -101,9 +101,27 @@ const VALID_REQUEST_TRIGGER = {
 
 describe('[CMCCAP] cmc/capability', () => {
   describe('[CMCCAP-MINT] mintCapability', () => {
+    it('[CMIN2] the requester identity is required, and replaces the identity fields of the trigger', async () => {
+      const { CmcErrorIds } = require('../src/errorIds.ts');
+      for (const requesterIdentity of [undefined, null, { username: '', host: 'example.com' }, { username: 'requester1' }]) {
+        const mall = fakeMall();
+        await assert.rejects(
+          mintCapability({ requesterIdentity, userId: 'u1', triggerEvent: VALID_REQUEST_TRIGGER, deps: { mall } }),
+          (e) => e.id === CmcErrorIds.MINT_IDENTITY_UNAVAILABLE
+        );
+        assert.deepEqual([mall.calls.streamsCreated.length, mall.calls.eventsCreated.length], [0, 0], 'nothing minted');
+      }
+      const mall = fakeMall();
+      const forged = { ...VALID_REQUEST_TRIGGER, content: { ...VALID_REQUEST_TRIGGER.content, requesterUsername: 'bob-real', requesterHost: 'bob.example', requesterUserId: 'bob-id' } };
+      await mintCapability({ requesterIdentity: { username: 'requester1', host: 'example.com' }, userId: 'u1', triggerEvent: forged, deps: { mall } });
+      const offer = mall.calls.eventsCreated[0].content;
+      assert.deepEqual([offer.requesterUsername, offer.requesterHost, 'requesterUserId' in offer], ['requester1', 'example.com', false]);
+    });
+
     it('[CC01] creates two per-capability streams + one offer event + one shared access', async () => {
       const mall = fakeMall();
       const result = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         deps: { mall, idGen: () => 'cap123', now: () => 1000 },
@@ -150,6 +168,7 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC27] ttlSeconds null mints an open-link access without expires; undefined still means the default', async () => {
       const mall = fakeMall();
       const result = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         ttlSeconds: null,
@@ -161,6 +180,7 @@ describe('[CMCCAP] cmc/capability', () => {
 
       const mall2 = fakeMall();
       const result2 = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         ttlSeconds: undefined,
@@ -175,6 +195,7 @@ describe('[CMCCAP] cmc/capability', () => {
       const mall = fakeMall();
       await assert.rejects(
         mintCapability({
+          requesterIdentity: { username: 'requester1', host: 'example.com' },
           userId: 'u1',
           triggerEvent: VALID_REQUEST_TRIGGER,
           ttlSeconds: null,
@@ -194,6 +215,7 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC02] strips capabilityRequested + plugin-stamped fields from the offer event content', async () => {
       const mall = fakeMall();
       await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: {
           ...VALID_REQUEST_TRIGGER,
@@ -238,6 +260,7 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC03] honors a custom ttlSeconds', async () => {
       const mall = fakeMall();
       const r = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         ttlSeconds: 60,
@@ -251,6 +274,7 @@ describe('[CMCCAP] cmc/capability', () => {
       const mall = fakeMall();
       await assert.rejects(
         mintCapability({
+          requesterIdentity: { username: 'requester1', host: 'example.com' },
           userId: 'u1',
           triggerEvent: { type: 'message/chat-cmc', content: {} },
           deps: { mall },
@@ -270,6 +294,7 @@ describe('[CMCCAP] cmc/capability', () => {
         ...params,
       });
       const r = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         deps: { mall, idGen: () => 'cap5', now: () => 1000, serviceUrlBase: 'https://example.com' },
@@ -282,6 +307,7 @@ describe('[CMCCAP] cmc/capability', () => {
       mall.accesses.create = async (userId, params) => ({ id: 'acc-x', token: 'TOK', ...params });
       await assert.rejects(
         mintCapability({
+          requesterIdentity: { username: 'requester1', host: 'example.com' },
           userId: 'u1',
           triggerEvent: VALID_REQUEST_TRIGGER,
           deps: { mall },
@@ -380,6 +406,7 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC37] mint stamps `state: "open"` and default `mode: "single-use"` on clientData.cmc.capability', async () => {
       const mall = fakeMall();
       const r = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         deps: { mall, idGen: () => 'cap-lf-1', now: () => 5000 },
@@ -399,6 +426,7 @@ describe('[CMCCAP] cmc/capability', () => {
         content: { ...VALID_REQUEST_TRIGGER.content, capability: { mode: 'open-link' } },
       };
       const r = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: openLinkTrigger,
         deps: { mall, idGen: () => 'cap-lf-2', now: () => 5000 },
@@ -412,6 +440,7 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC16] findCapabilityAccess returns the capability access by capabilityId', async () => {
       const mall = fakeMall();
       const r = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         deps: { mall, idGen: () => 'cap-lf-3', now: () => 5000 },
@@ -433,6 +462,7 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC18] markCapabilityConsumed flips state to "consumed" + bumps stateChangedAt', async () => {
       const mall = fakeMall();
       const r = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         deps: { mall, idGen: () => 'cap-lf-4', now: () => 5000 },
@@ -452,6 +482,7 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC19] markCapabilityConsumed is idempotent (no-op when already consumed)', async () => {
       const mall = fakeMall();
       await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: VALID_REQUEST_TRIGGER,
         deps: { mall, idGen: () => 'cap-lf-5', now: () => 5000 },
@@ -488,7 +519,10 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC30] findCapabilityAccess reads the hinted access by id without scanning', async () => {
       const mall = withGetOne(fakeMall());
       const r = await mintCapability({
-        userId: 'u1', triggerEvent: VALID_REQUEST_TRIGGER, deps: { mall, idGen: () => 'cap-id-1', now: () => 5000 },
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
+        userId: 'u1',
+        triggerEvent: VALID_REQUEST_TRIGGER,
+        deps: { mall, idGen: () => 'cap-id-1', now: () => 5000 },
       });
       const found = await findCapabilityAccess({
         userId: 'u1', capabilityId: 'cap-id-1', accessId: r.accessId, deps: { mall },
@@ -500,7 +534,10 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC31] findCapabilityAccess falls back to the scan when the hint is not a capability access', async () => {
       const mall = withGetOne(fakeMall());
       const second = await mintCapability({
-        userId: 'u1', triggerEvent: VALID_REQUEST_TRIGGER, deps: { mall, idGen: () => 'cap-id-2b', now: () => 5000 },
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
+        userId: 'u1',
+        triggerEvent: VALID_REQUEST_TRIGGER,
+        deps: { mall, idGen: () => 'cap-id-2b', now: () => 5000 },
       });
       const other = await mall.accesses.create('u1', { name: 'plain', clientData: {} });
       for (const hint of [other.id, 'no-such-access']) {
@@ -517,10 +554,16 @@ describe('[CMCCAP] cmc/capability', () => {
       // by naming its capabilityId in the content.
       const mall = withGetOne(fakeMall());
       const first = await mintCapability({
-        userId: 'u1', triggerEvent: VALID_REQUEST_TRIGGER, deps: { mall, idGen: () => 'cap-id-6a', now: () => 5000 },
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
+        userId: 'u1',
+        triggerEvent: VALID_REQUEST_TRIGGER,
+        deps: { mall, idGen: () => 'cap-id-6a', now: () => 5000 },
       });
       await mintCapability({
-        userId: 'u1', triggerEvent: VALID_REQUEST_TRIGGER, deps: { mall, idGen: () => 'cap-id-6b', now: () => 5000 },
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
+        userId: 'u1',
+        triggerEvent: VALID_REQUEST_TRIGGER,
+        deps: { mall, idGen: () => 'cap-id-6b', now: () => 5000 },
       });
       const found = await findCapabilityAccess({
         userId: 'u1', capabilityId: 'cap-id-6b', accessId: first.accessId, deps: { mall },
@@ -532,7 +575,10 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC32] setRequestEventIdOnAccess reads the access by id, no scan', async () => {
       const mall = withGetOne(fakeMall());
       const r = await mintCapability({
-        userId: 'u1', triggerEvent: VALID_REQUEST_TRIGGER, deps: { mall, idGen: () => 'cap-id-3', now: () => 5000 },
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
+        userId: 'u1',
+        triggerEvent: VALID_REQUEST_TRIGGER,
+        deps: { mall, idGen: () => 'cap-id-3', now: () => 5000 },
       });
       const res = await setRequestEventIdOnAccess({
         userId: 'u1', accessId: r.accessId, requestEventId: 'req-3', deps: { mall },
@@ -545,7 +591,10 @@ describe('[CMCCAP] cmc/capability', () => {
     it('[CC33] without getOne on the mall the hint is ignored and the scan is used', async () => {
       const mall = fakeMall();
       const r = await mintCapability({
-        userId: 'u1', triggerEvent: VALID_REQUEST_TRIGGER, deps: { mall, idGen: () => 'cap-id-4', now: () => 5000 },
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
+        userId: 'u1',
+        triggerEvent: VALID_REQUEST_TRIGGER,
+        deps: { mall, idGen: () => 'cap-id-4', now: () => 5000 },
       });
       const found = await findCapabilityAccess({
         userId: 'u1', capabilityId: 'cap-id-4', accessId: r.accessId, deps: { mall },

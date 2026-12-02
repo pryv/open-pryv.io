@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 
 // Mall handle — pure pass-through to dispatch/retryScheduler (untyped
 // requires); never inspected here.
-import type { CmcLogger, MallLike } from './_types.ts';
+import type { CmcLogger, MallLike, VerifyCounterparty } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
 import type { DeletionOutbox } from './retryQueue.ts';
 import * as C from './constants.ts';
@@ -40,6 +40,9 @@ type BootDeps = {
   config: { get: (key: string) => unknown };
   mall: MallLike;
   selfIdentityFor: (userId: string) => Identity;
+  // The counterparty identity check, forwarded to the dispatch: a retried
+  // accept, incoming accept or back-channel is verified like a live one.
+  verifyCounterparty?: VerifyCounterparty;
   fetch: (url: string, init?: Record<string, unknown>) => Promise<Response>;
   logger?: CmcLogger;
   userIdsProvider?: () => Promise<string[]> | string[];
@@ -143,6 +146,7 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
       fetch: deps.fetch,
       logger: deps.logger,
       selfIdentityFor: deps.selfIdentityFor,
+      verifyCounterparty: deps.verifyCounterparty,
       lineageOf: deps.lineageOf,
       relationshipExists: deps.relationshipExists,
       primaryEmailProved: deps.primaryEmailProved,

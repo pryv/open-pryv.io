@@ -192,6 +192,7 @@ describe('[CMRPA] cmc/reservedParents', () => {
     // Capability mint: the offer and responses streams under `:_cmc:_internal`.
     removeSubtree(mall, C.NS_INTERNAL);
     const minted = await mintCapability({
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
       userId: 'u1',
       triggerEvent: { id: 'ev1', type: C.ET_REQUEST, content: { requesterAppCode: 'my-app' }, streamIds: [':_cmc:apps:my-app'] },
       deps: {

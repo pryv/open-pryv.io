@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
-import type { CmcLogger, CmcAccessLike as AccessLike, MallLike } from './_types.ts';
+import type { CmcLogger, CmcAccessLike as AccessLike, MallLike, VerifyCounterparty } from './_types.ts';
 import type { Features } from './features.ts';
 import type { MemberSweep } from './memberSweep.ts';
 
@@ -67,6 +67,7 @@ const { featuresFromOffer, resolveFeatures }: typeof import('./features.ts') = r
 // the close-out off at call time (replacedGrants.setOlderPeerForTests).
 const replacedGrants: typeof import('./replacedGrants.ts') = require('./replacedGrants.ts');
 const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./relationshipRecord.ts');
+const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
 const crypto = require('node:crypto');
 
 type Counterparty = { username: string; host: string };
@@ -117,6 +118,8 @@ async function handleIncomingAccept (params: {
     // The member accesses made through a former grant are swept when an
     // accept re-pairs the relationship (replacedGrants.closeOutFormerPairing).
     memberSweep?: Partial<Pick<MemberSweep, 'sweepRelationship'>>;
+    // The identity check of `content.from` (counterpartyIdentity.ts).
+    verifyCounterparty?: VerifyCounterparty;
   };
 }): Promise<IncomingAcceptResult> {
   const { userId, acceptEvent, selfIdentity, deps } = params;
@@ -135,9 +138,6 @@ async function handleIncomingAccept (params: {
   if (cp == null || typeof cp.username !== 'string' || typeof cp.host !== 'string') {
     return { ok: false, reason: 'cmc-incoming-accept-from-missing' };
   }
-  // Usernames are lowercase: a case variant would miss the relationship it
-  // names in the lookup below while still landing on its streams and name.
-  const counterparty: Counterparty = { username: cp.username.toLowerCase(), host: cp.host };
 
   // The capability this accept came through, taken from the responses stream
   // it was written to (the only stream the capability token can write, so
@@ -159,6 +159,22 @@ async function handleIncomingAccept (params: {
       },
     };
   }
+
+  // `content.from` is written by whoever holds the capability token: taken
+  // only once verified to be the identity the granted endpoint belongs to
+  // (the claimed host's platform gives that user this very endpoint). Before
+  // any relationship lookup, stream or access. Usernames come back lowercase:
+  // a case variant would miss the relationship it names in the lookup below
+  // while still landing on its streams and name.
+  const verdict = await counterpartyIdentity.verifyCounterparty(deps, { claimed: { username: cp.username, host: cp.host }, endpoint: grantedApiEndpoint });
+  if (!verdict.ok) {
+    deps.logger?.warn?.('cmc/handleIncomingAccept: the accept\'s identity is not the one of its granted endpoint; refused', {
+      acceptEventId: acceptEvent.id ?? null, cause: verdict.cause, reason: verdict.reason,
+    });
+    return counterpartyIdentity.failureOf(verdict);
+  }
+  const counterparty: Counterparty = verdict.identity;
+  const verifiedEndpoint = verdict.endpointIdentity;
 
   // The scope stream-id under which to anchor the chat/collectors streams,
   // and its appCode. Priority order (most authoritative first):
@@ -458,6 +474,8 @@ async function handleIncomingAccept (params: {
           host: counterparty.host,
           // Which endpoint: the token goes to `peerEndpoints`, server-only.
           apiEndpoint: peerEndpoints.clientDataEndpoint(grantedApiEndpoint),
+          // The endpoint the identity was verified on (counterpartyIdentity.ts).
+          verifiedEndpoint,
           remoteChatStreamId,
           remoteCollectorStreamId,
         },
@@ -869,13 +887,7 @@ function mayHealRelationship (existing: AccessLike, grantedApiEndpoint: string, 
 
 /** `protocol//host/path` of an apiEndpoint, credentials and trailing slash dropped; null if not a URL. */
 function endpointIdentity (apiEndpoint: string): string | null {
-  const outbound = require('./outbound.ts');
-  try {
-    const u = new URL(outbound.stripCredentials(apiEndpoint));
-    return u.protocol + '//' + u.host + u.pathname.replace(/\/+$/, '');
-  } catch (_e) {
-    return null;
-  }
+  return counterpartyIdentity.endpointIdentity(apiEndpoint);
 }
 
 /**

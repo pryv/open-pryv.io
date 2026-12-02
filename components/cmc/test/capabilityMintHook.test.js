@@ -91,10 +91,31 @@ const VALID_REQUEST_CONTENT = {
 };
 
 describe('[CMCMINT] cmc/capabilityMintHook', () => {
+  it('[CMIN1] the offer names this core\'s account, never a client value; no identity, no offer', async () => {
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    const forged = { ...VALID_REQUEST_CONTENT, requesterUsername: 'someone-else', requesterHost: 'elsewhere.example', requesterUserId: 'other-id' };
+    const mint = async (selfIdentityFor) => {
+      const errors = fakeErrors();
+      const mall = fakeMall();
+      const ctx = { newEvent: { type: 'consent/request-cmc', content: { ...forged } }, user: { id: 'u1' }, access: { type: 'personal' } };
+      const err = await runMiddleware(createCapabilityMintHook({ selfIdentityFor, mall, errors: errors.factory }), ctx, {}, {});
+      return { err, mall };
+    };
+    const ok = await mint(() => ({ username: 'requester1', host: 'example.com' }));
+    assert.equal(ok.err, undefined);
+    const offer = ok.mall.calls.eventsCreated[0].content;
+    assert.deepEqual([offer.requesterUsername, offer.requesterHost, 'requesterUserId' in offer], ['requester1', 'example.com', false]);
+    for (const failing of [() => { throw new Error('users down'); }, () => ({ username: '', host: 'example.com' }), () => null, undefined]) {
+      const ko = await mint(failing);
+      assert.equal(ko.err?.details?.id, CmcErrorIds.MINT_IDENTITY_UNAVAILABLE);
+      assert.deepEqual([ko.mall.calls.streamsCreated.length, ko.mall.calls.eventsCreated.length, ko.mall.calls.accessesCreated.length], [0, 0, 0]);
+    }
+  });
+
   it('[CM01] passes through non-consent/request-cmc events', async () => {
     const errors = fakeErrors();
     const mall = fakeMall();
-    const mw = createCapabilityMintHook({ mall, errors: errors.factory });
+    const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory });
     const ctx = { newEvent: { type: 'message/chat-cmc', content: { content: 'hi' } }, user: { id: 'u1' } };
     const err = await runMiddleware(mw, ctx, {}, {});
     assert.equal(err, undefined);
@@ -105,7 +126,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
   it('[CM02] passes through consent/request-cmc events WITHOUT capabilityRequested:true', async () => {
     const errors = fakeErrors();
     const mall = fakeMall();
-    const mw = createCapabilityMintHook({ mall, errors: errors.factory });
+    const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory });
     const ctx = {
       newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT, capabilityRequested: false } },
       user: { id: 'u1' },
@@ -120,6 +141,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
     const errors = fakeErrors();
     const mall = fakeMall();
     const mw = createCapabilityMintHook({
+      selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
       mall,
       errors: errors.factory,
       idGen: () => 'capX',
@@ -152,7 +174,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
   it('[CM04] preserves other content fields when stamping', async () => {
     const errors = fakeErrors();
     const mall = fakeMall();
-    const mw = createCapabilityMintHook({ mall, errors: errors.factory, idGen: () => 'capY' });
+    const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory, idGen: () => 'capY' });
     const ctx = {
       newEvent: {
         type: 'consent/request-cmc',
@@ -170,7 +192,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
     const mall = fakeMall();
     // Make accesses.create throw to simulate downstream failure.
     mall.accesses.create = async () => { throw new Error('mall-down'); };
-    const mw = createCapabilityMintHook({ mall, errors: errors.factory });
+    const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory });
     const ctx = {
       newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
       user: { id: 'u1' },
@@ -184,7 +206,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
   it('[CM06] rejects when user.id is missing on context', async () => {
     const errors = fakeErrors();
     const mall = fakeMall();
-    const mw = createCapabilityMintHook({ mall, errors: errors.factory });
+    const mw = createCapabilityMintHook({ selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }), mall, errors: errors.factory });
     const ctx = {
       newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
       // no user
@@ -205,6 +227,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const mall = fakeMall();
       // Now = 1000, expiresAt = 1000 + 3600 (1 h from now), within bounds.
       const mw = createCapabilityMintHook({
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
         mall,
         errors: errors.factory,
         idGen: () => 'capTTL1',
@@ -233,6 +256,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       const mw = createCapabilityMintHook({
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
         mall,
         errors: errors.factory,
         now: () => 1000,
@@ -258,6 +282,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       const mw = createCapabilityMintHook({
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
         mall,
         errors: errors.factory,
         now: () => 1000,
@@ -285,6 +310,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       const mw = createCapabilityMintHook({
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
         mall,
         errors: errors.factory,
         now: () => 1000,
@@ -308,6 +334,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       const mw = createCapabilityMintHook({
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
         mall,
         errors: errors.factory,
         idGen: () => 'capDef',
@@ -330,6 +357,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       const mw = createCapabilityMintHook({
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
         mall,
         errors: errors.factory,
         idGen: () => 'capStr',
@@ -359,6 +387,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       const mw = createCapabilityMintHook({
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
         mall,
         errors: errors.factory,
         idGen: () => 'capNX',
@@ -438,6 +467,7 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       const mintMw = createCapabilityMintHook({
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
         mall,
         errors: errors.factory,
         idGen: () => 'capPC',
@@ -479,7 +509,11 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       await runMiddleware(createCapabilityMintHook({
-        mall, errors: errors.factory, idGen: () => 'capIdem', now: () => 1000,
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
+        mall,
+        errors: errors.factory,
+        idGen: () => 'capIdem',
+        now: () => 1000,
       }), {
         newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
         user: { id: 'u1' },
@@ -537,7 +571,11 @@ describe('[CMCMINT] cmc/capabilityMintHook', () => {
       const errors = fakeErrors();
       const mall = fakeMall();
       await runMiddleware(createCapabilityMintHook({
-        mall, errors: errors.factory, idGen: () => 'capFail', now: () => 1000,
+        selfIdentityFor: () => ({ username: 'requester1', host: 'example.com' }),
+        mall,
+        errors: errors.factory,
+        idGen: () => 'capFail',
+        now: () => 1000,
       }), {
         newEvent: { type: 'consent/request-cmc', content: { ...VALID_REQUEST_CONTENT } },
         user: { id: 'u1' },

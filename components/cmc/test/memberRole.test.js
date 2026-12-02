@@ -536,6 +536,7 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
     const MEMBERSHIP_OFFER = {
       id: 'evt-offer-m',
       type: 'consent/request-cmc',
+      streamIds: [':_cmc:_internal:offer:cap-m'],
       content: {
         request: { ...MEMBERSHIP_OFFER_REQUEST, permissions: [{ streamId: TEAM_A, level: 'contribute' }, { streamId: ':_cmc:apps:practice:team-b', level: 'contribute' }], features: { chat: true } },
         requesterMeta: { username: MEMBER_ID.username, appId: 'practice' },

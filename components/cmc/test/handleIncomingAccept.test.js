@@ -120,6 +120,41 @@ const NEWEST_UNRELATED_EVENT = {
 };
 
 describe('[CMCIA] cmc/handleIncomingAccept', () => {
+  describe('[CMCIA-ID] the accept\'s `from` is verified against the granted endpoint', () => {
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    const { isRetryableReason } = require('../src/retryQueue.ts');
+    const { setVerifierForTests } = require('../src/counterpartyIdentity.ts');
+    const run = (verifyCounterparty, mall = fakeMall({ requestEvent: ORIGINAL_REQUEST_EVENT })) => handleIncomingAccept({
+      userId: 'u1', acceptEvent: ACCEPT_FROM_INBOX, selfIdentity: SELF, deps: { mall, ...(verifyCounterparty != null ? { verifyCounterparty } : {}) },
+    }).then((r) => ({ r, mall }));
+    const nothingMade = (mall) => assert.deepEqual([mall.calls.streamsCreated.length, mall.calls.accessesCreated.length, mall.calls.eventsCreated.length], [0, 0, 0]);
+
+    it('[CIAV1] refused or unavailable: no stream, access or mirror; the verifier gets `from` and the granted endpoint', async () => {
+      const seen = [];
+      let { r, mall } = await run(async (p) => { seen.push(p); return { ok: false, reason: 'unverified', cause: 'endpoint-mismatch' }; });
+      assert.equal(r.reason, CmcErrorIds.COUNTERPARTY_UNVERIFIED);
+      assert.equal(isRetryableReason(r.reason, r.detail), false, 'permanent, not queued');
+      assert.deepEqual(seen, [{ claimed: { username: 'alice', host: 'pryv.me' }, endpoint: 'https://granted-tok@accepter.pryv.me/' }]);
+      nothingMade(mall);
+      ({ r, mall } = await run(async () => ({ ok: false, reason: 'unavailable', cause: 'service-info-unreachable' })));
+      assert.equal(r.reason, CmcErrorIds.COUNTERPARTY_VERIFICATION_UNAVAILABLE);
+      assert.equal(isRetryableReason(r.reason, r.detail), true, 'the retry loop re-dispatches it');
+      nothingMade(mall);
+    });
+
+    it('[CIAV2] without a verifier wired the accept is refused (fail closed)', async () => {
+      setVerifierForTests(null);
+      try {
+        const { r, mall } = await run();
+        assert.equal(r.reason, CmcErrorIds.COUNTERPARTY_UNVERIFIED);
+        assert.equal(r.detail.cause, 'no-verifier');
+        nothingMade(mall);
+      } finally {
+        (await import('./_verifier.js')).configureTestVerifier();
+      }
+    });
+  });
+
   describe('[CMCIA-OK] happy path', () => {
     it('[IA01] mints a back-channel access + creates 4 anchor streams', async () => {
       const mall = fakeMall({ requestEvent: ORIGINAL_REQUEST_EVENT });
@@ -153,6 +188,8 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         // for OUR slug under the same scope.
         remoteChatStreamId: ':_cmc:apps:my-app:campaign-2026:chats:requester--example-com',
         remoteCollectorStreamId: ':_cmc:apps:my-app:campaign-2026:collectors:requester--example-com',
+        // The endpoint the identity was verified on.
+        verifiedEndpoint: 'https://accepter.pryv.me',
       });
       assert.deepEqual(acc.peerEndpoints, { counterparty: 'https://granted-tok@accepter.pryv.me/' });
       // Permissions

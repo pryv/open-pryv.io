@@ -134,6 +134,30 @@ const CmcErrorIds = {
   // counterparty's `{username, host}`. Should not happen with the bug #18
   // stamp in place.
   HANDLER_COUNTERPARTY_UNKNOWN: 'cmc-handler-counterparty-unknown',
+  // The counterparty's claimed identity (`{username, host}`) is not the one
+  // the endpoint its traffic uses belongs to: the claimed host's platform
+  // gives that user another endpoint, its `api` template is not anchored to
+  // that host, its service information is unusable, the claim is malformed,
+  // or the lookup destination may not be called. Accepter side (the accept
+  // trigger) and requester side (the incoming accept); nothing is minted or
+  // delivered. Detail `{ claimed, endpoint (no token), cause }`. Permanent.
+  COUNTERPARTY_UNVERIFIED: 'cmc-counterparty-unverified',
+  // The claimed host's service information could not be read (timeout,
+  // network, 5xx, 404 on both well-known URLs). Nothing is minted or
+  // delivered; retryable (the retry loop, or the person accepts again).
+  COUNTERPARTY_VERIFICATION_UNAVAILABLE: 'cmc-counterparty-verification-unavailable',
+  // The offer read through a capability URL is not in the offer stream of
+  // its own capability (`:_cmc:_internal:offer:<capabilityId>`): it was not
+  // minted by the requester's core. Permanent.
+  CAPABILITY_OFFER_NOT_MINTED: 'cmc-capability-offer-not-minted',
+  // A back-channel delivery names another endpoint than the one the
+  // relationship's counterparty was verified on. Nothing is stamped or ended.
+  // Permanent.
+  BACK_CHANNEL_ENDPOINT_MISMATCH: 'cmc-back-channel-endpoint-mismatch',
+  // A `consent/request-cmc` with a capability: this core could not tell
+  // which account writes it (its identity lookup failed). The trigger is not
+  // stored; write it again.
+  MINT_IDENTITY_UNAVAILABLE: 'cmc-mint-identity-unavailable',
 
   // --- Access mint (data-grant + back-channel) ---
   // mall.accesses.create rejected the payload.
