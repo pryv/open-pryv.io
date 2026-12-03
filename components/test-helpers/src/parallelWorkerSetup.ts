@@ -501,7 +501,7 @@ function cleanupPidFile (): void {
   pidFilePath = null;
 }
 
-function registerCleanupHooks (): void {
+export function registerCleanupHooks (): void {
   if (cleanupRegistered) return;
   cleanupRegistered = true;
 
@@ -525,7 +525,8 @@ function registerCleanupHooks (): void {
       if (pidFilePath != null) {
         try { fs.unlinkSync(pidFilePath); } catch { /* gone */ }
       }
-      process.exit(0);
+      // As a process ended by the signal: an interrupted worker is not a success.
+      process.exit(128 + require('node:os').constants.signals[sig]);
     });
   }
 }

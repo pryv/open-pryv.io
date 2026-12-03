@@ -42,6 +42,29 @@ describe('[THFX] test fixtures', function () {
     }
   });
 
+  it('[THFX3] a migration that fails is a failure of the run', async function () {
+    const { runTestMigrations } = require('test-helpers/src/dependencies.ts');
+    let ran = 0;
+    await runTestMigrations(async () => ({ runAll: async () => { ran++; } }));
+    assert.equal(ran, 1);
+    await assert.rejects(runTestMigrations(async () => ({ runAll: async () => { throw new Error('migration 12 failed'); } })), /migration 12 failed/);
+    await assert.rejects(runTestMigrations(async () => { throw new Error('no runner'); }), /no runner/);
+  });
+
+  it('[THFX4] a parallel worker ended by a signal does not exit as a success', async function () {
+    const { spawn } = require('node:child_process');
+    const helper = require.resolve('test-helpers/src/parallelWorkerSetup.ts');
+    for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+      const child = spawn(process.execPath, ['--input-type=module', '-e',
+        'const m = await import(' + JSON.stringify(helper) + '); m.registerCleanupHooks(); process.stdout.write("ready"); setInterval(() => {}, 1000);'],
+      { stdio: ['ignore', 'pipe', 'inherit'] });
+      await once(child.stdout, 'data');
+      const exited = once(child, 'exit');
+      child.kill(signal);
+      assert.deepEqual(await exited, [code, null], signal);
+    }
+  });
+
   it('[THFX2] a released ConditionVariable waiter keeps no timer', async function () {
     const cv = new ConditionVariable();
     const waiting = cv.wait(60_000);

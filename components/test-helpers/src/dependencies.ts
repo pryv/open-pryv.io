@@ -71,6 +71,18 @@ const passwordResetRequestsProxy = lazyProxy(makePreInitPlaceholder('passwordRes
  * target. `settings` is a copy of the configuration as of module load (the
  * api-server test helpers replace it with a live getter).
  */
+/**
+ * Run the pending migrations of the selected engines. An engine without the
+ * migrations capability is left out by the runner; a migration that fails is a
+ * failure of the run, never a test against a schema production does not have.
+ */
+async function runTestMigrations (
+  createRunner: () => Promise<{ runAll: () => Promise<unknown> }> = require('storages/interfaces/migrations/index.ts').createMigrationRunner
+): Promise<void> {
+  const runner = await createRunner();
+  await runner.runAll();
+}
+
 const dependencies = {
   settings: config.get(),
   storage: {
@@ -104,22 +116,14 @@ const dependencies = {
         // without going through master, so we run the migration runner
         // ourselves to bring the test DB up to the same schema shape as a
         // deployed server (e.g. the `head_id`-aware unique-token index).
-        try {
-          const { createMigrationRunner } = require('storages/interfaces/migrations/index.ts');
-          const runner = await createMigrationRunner();
-          await runner.runAll();
-        } catch (_err) {
-          // Some test contexts use engines that don't register the
-          // migrations capability: proceed (a migration that fails is
-          // ignored here as well).
-        }
+        await runTestMigrations();
       })();
       return inFlight;
     };
   })()
 };
 export default dependencies;
-export { dependencies };
+export { dependencies, runTestMigrations };
 export const settings = dependencies.settings;
 export const _storage = dependencies.storage;
 export { _storage as storage };
