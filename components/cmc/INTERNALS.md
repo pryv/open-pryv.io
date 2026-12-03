@@ -144,14 +144,23 @@ sequenceDiagram
 
     AccepterApp->>CoreB: events.create consent/accept-cmc<br/>content.capabilityUrl
     CoreB->>CoreA: events.get :_cmc:_internal:offer:<capId><br/>(via capabilityUrl)
-    CoreA-->>CoreB: request event (permissions, features, requesterMeta)
-    CoreB->>CoreB: accesses.create data-grant<br/>permissions = offer.permissions<br/>clientData.cmc = {role:'counterparty',<br/>counterparty:{username:'provider-a',host:'example.com'}}<br/>(persisted in Storage-B accesses table)
+    CoreA-->>CoreB: request event (permissions, features, requesterMeta,<br/>requesterUsername, requesterHost)
+    CoreB->>CoreB: offer in :_cmc:_internal:offer:<its capabilityId> only<br/>(else cmc-capability-offer-not-minted)
+    CoreB->>CoreA: GET https://example.com/reg/service/info<br/>(unless example.com is Core-B's own identity host, pinned, or cached)
+    CoreA-->>CoreB: { api: template }
+    CoreB->>CoreB: template anchored to example.com and<br/>template('provider-a') == capabilityUrl endpoint<br/>(else cmc-counterparty-unverified / -verification-unavailable, nothing made)
+    CoreB->>CoreB: accesses.create data-grant<br/>permissions = offer.permissions<br/>clientData.cmc = {role:'counterparty',<br/>counterparty:{username:'provider-a',host:'example.com',<br/>verifiedEndpoint}}<br/>(persisted in Storage-B accesses table)
     CoreB->>CoreB: streams.create :_cmc:apps:my-app:chats:provider-a--example-com (only with chat)<br/>streams.create :_cmc:apps:my-app:collectors:provider-a--example-com<br/>(persisted in Storage-B streams table)
     CoreB->>CoreA: events.create consent/accept-cmc in :_cmc:_internal:responses:<capId><br/>(via capabilityUrl)<br/>content.grantedAccess.apiEndpoint = data-grant.apiEndpoint
+    CoreA->>CoreA: content.from (alice@pryv.me) verified against grantedAccess.apiEndpoint<br/>(pryv.me's template, same rules; else refused before any write)
+    CoreA->>CoreB: GET access-info (with the granted token)
+    CoreB-->>CoreA: clientData.cmc {role, counterparty: provider-a@example.com}
+    CoreA->>CoreA: role expected, counterparty == this account, account == alice<br/>(else cmc-incoming-accept-grant-mismatch, nothing recorded or re-paired)
     CoreA->>CoreA: accesses.create back-channel<br/>permissions = create-only on :_cmc:inbox<br/>+ rights on :_cmc:apps:my-app:chats:alice--pryv-me (only with chat)<br/>+ rights on :_cmc:apps:my-app:collectors:alice--pryv-me<br/>peerEndpoints.counterparty = <data-grant apiEndpoint> (sealed)<br/>clientData.cmc.counterparty.apiEndpoint = same, without its token<br/>(persisted in Storage-A accesses table)
     CoreA->>CoreA: streams.create :_cmc:apps:my-app:chats:alice--pryv-me (only with chat)<br/>streams.create :_cmc:apps:my-app:collectors:alice--pryv-me
     CoreA->>CoreA: capability state flips to consumed (single-use), access kept
     CoreA-->>CoreB: response carries back-channel.apiEndpoint
+    CoreB->>CoreB: back-channel endpoint == data-grant's verifiedEndpoint<br/>(else cmc-back-channel-endpoint-mismatch)
     CoreB->>CoreB: accesses update data-grant<br/>peerEndpoints.{counterparty,backChannel} = <back-channel apiEndpoint> (sealed)<br/>clientData.cmc.{counterparty.apiEndpoint,backChannelApiEndpoint} = same, without its token
     CoreA->>CoreA: events.create consent/accept-cmc in requester's :_cmc:inbox<br/>(server-side delivery, persisted in Storage-A)
     CoreA-->>RequesterApp: socket.io push :_cmc:inbox
@@ -160,6 +169,12 @@ sequenceDiagram
 ```
 
 All persistence happens in the **per-user accesses/streams/events tables** of each core's standard storage (PG/SQLite). No rqlite, no separate engine.
+
+**The counterparty's identity is bound to its endpoint** (`counterpartyIdentity.ts`, verifier `business/src/outbound/peerIdentity.ts`, injected as `deps.verifyCounterparty`; without it every claim is refused). A claimed `{ username, host }` is accepted only when the endpoint (the capability URL on the accepter, `grantedAccess.apiEndpoint` on the requester) has the same `protocol//host/path` as `template(username)`, the template being this core's `service.api` when `host` is its own identity host (`selfIdentityHost`), a `cmc.trustedPeers` pin, or the `api` read from `<scheme>://<host>/reg/service/info` then `<scheme>://reg.<host>/service/info` through `peerFetch` (no credentials, 64 KiB, 5 s each, 8 s total; cached 10 min, unreachable 60 s, re-read once on a mismatch against a template older than 60 s), which must be anchored to `host` (path template on `host`; `{username}.D` with `host` `D` or `x.D`). On the accepter, `handleAccept` first requires the offer's `streamIds` to be exactly its own offer stream (`cmc-capability-offer-not-minted`), then verifies the claim (`counterpartyClaim`: `requesterUsername`, else `requesterMeta.username`, else `requesterMeta.from.username`; `requesterHost`, else the URL host then its parent as candidates). `unverified` (`cmc-counterparty-unverified`) is permanent, `unavailable` (`cmc-counterparty-verification-unavailable`) retryable; nothing is provisioned, minted or delivered before. The endpoint verified is stamped as `clientData.cmc.counterparty.verifiedEndpoint` on the data grant and on the back-channel. `handleIncomingBackChannel` requires the delivered endpoint to be the grant's `verifiedEndpoint` (no call), or, on a grant without it, verifies the grant's recorded identity against it then stamps it (`cmc-back-channel-endpoint-mismatch`); the grant's recorded `username` / `host` are kept. A membership's `memberUserId` is copied from the offer only when the member was verified `via: 'local'` and the platform confirms it (the account on this core with that id, or placed on another core of the platform: `deps.memberAccountOf`).
+
+**The granted access is this account's** (`counterpartyIdentity.createGrantConfirmer`, injected as `deps.confirmGrant`; without it every incoming accept is refused). Endpoint equality names the account, not the token, so before the relationship lookup (hence before any heal, re-pairing or `closeOutFormerPairing`) `handleIncomingAccept` reads `GET <grantedAccess.apiEndpoint>/access-info` with the granted token through `peerFetch` and requires `clientData.cmc.role` to be `counterparty` (`member` when this side's offer copy is a membership request); `clientData.cmc.counterparty` to be exactly the identity this side stamped on its own offer copy (else, without a copy, its current identity): usernames equal in lower case, hosts equal in lower case with one trailing dot removed, port kept. Not the counterparty slug, which is lossy (`a.b-c` and `a-b.c` share one, the port is dropped). The accepter's `buildDataGrantPayload` has stamped it since 2.0.0-rc.1, so a grant without it is refused. Taking the offer copy's stamp keeps an account renamed between mint and accept working (a former username stays an alias that still serves the invite link). It also requires `clientData.cmc.scopeStreamId` (stamped since 2.0.0-rc.12, the offer's origin stream) to equal the copy's `originStreamId` when the accept came through a capability and the grant names one (`other-scope`), and `user.username` to be the verified accepter (a consent grant never carries an access alias: the plugin mints it through the mall and `accesses.update` refuses `alias`). A 401 / 403 (any 4xx but 404, 408, 429) or a refused destination is `cmc-incoming-accept-grant-mismatch` (permanent); a network error, 5xx, 404, 408 / 429 or a body that is not JSON is `cmc-incoming-accept-grant-unreadable` (retried by the queue). Relationships and anchor streams themselves are still keyed by the counterparty slug.
+
+Details of the lookup: a refused candidate (a redirect, an oversized answer) does not end it, the next well-known URL is tried, and `destination-refused` is the verdict only when no candidate gave a template; templates are cached by scheme and host, and concurrent claims for one host share one lookup; an endpoint with a query or a fragment is never verified (`invalid-claim`), and the claimed strings kept in a failure detail are cut at 256 characters. The offer stream is written by the plugin only (through the mall): the API refuses an event created in it, or moved in or out of it, for every token. **One account, two host names:** for a `{username}.D` template both `D` and `x.D` verify, so the same account can be recorded under either name (the holder of a link chooses `from.host` on the requester side). No impersonation follows (the endpoint is the account's own), but relationships are matched by name, so the two spellings make two relationships. The same holds for `D` and `D.` (a trailing dot): the verifier checks the normalised host but returns the host as claimed (lower case, dot kept), so the stamped spelling of existing relationships is preserved, and the two spellings slug differently.
 
 **Atomicity worry:** if the single-use state flip to `consumed` happens after the back-channel access is created but the response is lost before it reaches the accepter, a retry through the same URL fails with `cmc-capability-consumed`. The capability access is not deleted (its state answers the retry). Recovery: operator-side cleanup script (backlog) reads back-channel accesses created without a paired data-grant and prunes. The race is surfaced as an error; pruning is operational.
 
@@ -539,16 +554,13 @@ does three things, in this order:
    code.
 
    **The bound on the sweep.** "Same counterparty" means the identity stamped on
-   the access at accept time, which on the accepter side comes from the offer
-   (`inferCounterparty` prefers the offer's asserted requester username / host
-   over the capability URL's host). The sweep therefore trusts exactly the
-   requester identity the accept already trusted, and no more: an accepted
-   offer that lied about who the requester is could see a revoke tear down
-   another grant stamped with that same claimed identity and scope. That is the
-   identity model's existing limit, which previously showed up as misrouted
-   deliveries; it is not widened here, but it does become a deletion rather than
-   a misroute. A deployment that cares about this should care about it at the
-   accept, which is the only point where the claim can still be refused.
+   the access at accept time, which on the accepter side comes from the offer,
+   verified against the capability URL (flow 3: the named host's platform must
+   give that user that endpoint). The sweep trusts exactly the requester
+   identity the accept verified. A grant recorded before that check (an earlier
+   release) may still carry an identity an offer claimed without proof; a
+   revoke through it could tear down another grant stamped with the same
+   identity and scope. Such grants are not re-verified.
 2. **Bookkeep** — on the requester side, mark the single-use invite the
    relationship descends from `revoked` on its `consent/request-cmc` trigger.
    An open-link invite needs nothing: the deleted access was the subject's
@@ -619,8 +631,10 @@ is one (counterparty, scope) pair on both accounts, and the latest accept wins:
 - **Accepter** (`handleIncomingBackChannel`): once the back-channel for a grant
   is stamped, on the path bound to the writing grant only (never on the
   selector fallback), every OLDER grant with the same role, both accepter-side
-  (an `acceptEventId`, no `capabilityId` key), the same stamped counterparty
-  and the same non-null scope is deleted through the mall (the route's
+  (an `acceptEventId`, no `capabilityId` key), the same stamped counterparty,
+  the same non-null scope and the same endpoint as the one just verified (the
+  target's `verifiedEndpoint`, else its recorded counterparty endpoint; a grant
+  naming no endpoint at all is left in place and logged at info) is deleted through the mall (the route's
   deletion, cascading to the accesses it manages, so its member accesses die
   with it) and its accept event marked `withdrawal.by: 'replaced'`, with
   `replacedBy: { acceptEventId, accessId }` of the newer grant (`endReplacedGrants`).
@@ -634,7 +648,7 @@ is one (counterparty, scope) pair on both accounts, and the latest accept wins:
 - **A replay never restores the older consent** (`handleAccept`). A queued retry of an accept first reads the
   trigger as stored (the queue's snapshot predates any marker): `withdrawal` set refuses it with
   `cmc-accept-withdrawn` (non-retryable) before anything is read, minted or delivered (a failed read is retried,
-  never a pass). Before the mint, a NEWER accepter-side grant of the same role, counterparty and scope than the
+  never a pass). Before the mint, a NEWER accepter-side grant of the same role, counterparty, scope and endpoint than the
   accept's own grant (or than the accept, when it minted none; `replacedGrants.newerGrantOf`) refuses it the same
   way; its own grant, when the requester never paired it (no back-channel), is deleted and its accept marked
   `replaced` (only once the delete succeeded or found it gone; another failure is retried,

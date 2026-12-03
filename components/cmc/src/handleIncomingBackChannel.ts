@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
-import type { CmcLogger, CmcAccessLike as AccessLike, MallAccessesLike, MallEventsLike, CmcClientData, CounterpartyRef } from './_types.ts';
+import type { CmcLogger, CmcAccessLike as AccessLike, MallAccessesLike, MallEventsLike, CmcClientData, CounterpartyRef, VerifyCounterparty } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
 
 const require = createRequire(import.meta.url);
@@ -45,6 +45,8 @@ const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoi
 // Through the module object, so a test standing for an older core can turn
 // the rule off at call time (replacedGrants.setOlderPeerForTests).
 const replacedGrants: typeof import('./replacedGrants.ts') = require('./replacedGrants.ts');
+const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
+const { CmcErrorIds } = require('./errorIds.ts');
 
 type Counterparty = {
   username: string;
@@ -52,6 +54,7 @@ type Counterparty = {
   apiEndpoint?: string;
   remoteChatStreamId?: string;
   remoteCollectorStreamId?: string;
+  verifiedEndpoint?: string;
 };
 type AccessClientData = { cmc?: CmcClientData; [k: string]: unknown };
 
@@ -91,6 +94,8 @@ async function handleIncomingBackChannel (params: {
     notifyEventChanged?: (userId: string, event: { id?: string }) => void;
     // A replaced membership is offboarded (its member accesses swept).
     memberSweep?: Partial<Pick<MemberSweep, 'sweepMembership'>>;
+    // The identity check for a grant recorded without `verifiedEndpoint`.
+    verifyCounterparty?: VerifyCounterparty;
   };
 }): Promise<IncomingBackChannelResult> {
   const { userId, event, deps } = params;
@@ -188,14 +193,40 @@ async function handleIncomingBackChannel (params: {
 
   const existingCmc: CmcClientData = chosen.clientData?.cmc || {};
   const existingCp: CounterpartyRef = existingCmc.counterparty || { username: fromUsername, host: fromHost };
+  // The delivered endpoint must be the one the relationship's counterparty
+  // was verified on (counterpartyIdentity.ts): the grant's recorded
+  // `verifiedEndpoint`, compared without any call; for a grant recorded
+  // before that stamp, the grant's counterparty is verified against the
+  // delivered endpoint now. Nothing is stamped or ended otherwise.
+  const deliveredEndpoint = counterpartyIdentity.endpointIdentity(apiEndpoint);
+  let verifiedEndpoint: string | null = null;
+  if (typeof existingCp.verifiedEndpoint === 'string' && existingCp.verifiedEndpoint.length > 0) {
+    if (deliveredEndpoint == null || deliveredEndpoint !== counterpartyIdentity.endpointIdentity(existingCp.verifiedEndpoint)) {
+      return endpointMismatch(chosen, apiEndpoint, deps.logger);
+    }
+    verifiedEndpoint = deliveredEndpoint;
+  } else {
+    const verdict = await counterpartyIdentity.verifyCounterparty(deps, {
+      claimed: { username: existingCp.username ?? fromUsername, host: existingCp.host ?? fromHost },
+      endpoint: apiEndpoint,
+    });
+    if (!verdict.ok) {
+      if (verdict.reason === 'unavailable') return counterpartyIdentity.failureOf(verdict);
+      return endpointMismatch(chosen, apiEndpoint, deps.logger, verdict.cause);
+    }
+    verifiedEndpoint = verdict.endpointIdentity;
+  }
   // `clientData` names the endpoint without its token; the token-bearing URL
   // is the server-only `peerEndpoints` (sealed at rest, never returned).
   const namedEndpoint = peerEndpoints.clientDataEndpoint(apiEndpoint);
+  // The identity stays the one recorded on the grant (stamped when the grant
+  // was made); the delivery's `from` only selects it.
   const updatedCp: Counterparty = {
     ...existingCp,
-    username: fromUsername,
-    host: fromHost,
+    username: existingCp.username ?? fromUsername,
+    host: existingCp.host ?? fromHost,
     apiEndpoint: namedEndpoint,
+    verifiedEndpoint,
     remoteChatStreamId: remoteChatStreamId ?? existingCp.remoteChatStreamId,
     remoteCollectorStreamId: remoteCollectorStreamId ?? existingCp.remoteCollectorStreamId,
   };
@@ -245,6 +276,8 @@ async function handleIncomingBackChannel (params: {
     const replaced = await replacedGrants.endReplacedGrants({
       userId,
       keeper: chosen,
+      // Only grants of this same endpoint (the same account) are replaced.
+      keeperEndpoint: verifiedEndpoint,
       accesses,
       deps: { mall: deps.mall, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged, memberSweep: deps.memberSweep },
     });
@@ -263,8 +296,20 @@ async function handleIncomingBackChannel (params: {
   return {
     ok: true,
     dataGrantAccessId: chosen.id,
-    counterparty: { username: fromUsername, host: fromHost },
+    counterparty: { username: updatedCp.username, host: updatedCp.host },
     ...(replacedAccessIds != null ? { replacedAccessIds } : {}),
+  };
+}
+
+function endpointMismatch (grant: AccessLike, apiEndpoint: string, logger?: CmcLogger, cause?: string): IncomingBackChannelResult {
+  const outbound = require('./outbound.ts');
+  logger?.warn?.('cmc/handleIncomingBackChannel: a back-channel names another endpoint than the relationship\'s counterparty; refused', {
+    dataGrantAccessId: grant.id, cause: cause ?? 'endpoint-mismatch',
+  });
+  return {
+    ok: false,
+    reason: CmcErrorIds.BACK_CHANNEL_ENDPOINT_MISMATCH,
+    detail: { dataGrantAccessId: grant.id, endpoint: outbound.stripCredentials(apiEndpoint), ...(cause != null ? { cause } : {}) },
   };
 }
 

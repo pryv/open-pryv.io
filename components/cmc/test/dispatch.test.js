@@ -100,6 +100,7 @@ const SELF = { username: 'alice', host: 'recipient.example.com' };
 const VALID_OFFER = {
   id: 'evt-offer',
   type: 'consent/request-cmc',
+  streamIds: [':_cmc:_internal:offer:cap-x'],
   content: {
     request: {
       title: { en: 'Example' },

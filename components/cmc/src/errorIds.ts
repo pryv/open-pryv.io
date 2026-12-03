@@ -134,6 +134,40 @@ const CmcErrorIds = {
   // counterparty's `{username, host}`. Should not happen with the bug #18
   // stamp in place.
   HANDLER_COUNTERPARTY_UNKNOWN: 'cmc-handler-counterparty-unknown',
+  // The counterparty's claimed identity (`{username, host}`) is not the one
+  // the endpoint its traffic uses belongs to: the claimed host's platform
+  // gives that user another endpoint, its `api` template is not anchored to
+  // that host, its service information is unusable, the claim is malformed,
+  // or the lookup destination may not be called. Accepter side (the accept
+  // trigger) and requester side (the incoming accept); nothing is minted or
+  // delivered. Detail `{ claimed, endpoint (no token), cause }`. Permanent.
+  COUNTERPARTY_UNVERIFIED: 'cmc-counterparty-unverified',
+  // The claimed host's service information could not be read (timeout,
+  // network, 5xx, 404 on both well-known URLs). Nothing is minted or
+  // delivered; retryable (the retry loop, or the person accepts again).
+  COUNTERPARTY_VERIFICATION_UNAVAILABLE: 'cmc-counterparty-verification-unavailable',
+  // The offer read through a capability URL is not in the offer stream of
+  // its own capability (`:_cmc:_internal:offer:<capabilityId>`): it was not
+  // minted by the requester's core. Permanent.
+  CAPABILITY_OFFER_NOT_MINTED: 'cmc-capability-offer-not-minted',
+  // Requester side: the granted access of an incoming accept, read with its
+  // own token (`access-info`), is not the one the accepter's core minted for
+  // this account (another role, another counterparty, another account, or a
+  // token that opens nothing). Nothing is recorded or re-paired; permanent.
+  // Detail `{ cause }`: `role`, `not-for-this-account`, `other-account`,
+  // `token-invalid`, `invalid-endpoint`, `destination-refused`, `no-confirmer`.
+  INCOMING_ACCEPT_GRANT_MISMATCH: 'cmc-incoming-accept-grant-mismatch',
+  // The same check could not be made (the accepter's core unreachable, 5xx,
+  // 408 / 429, an unreadable answer). Nothing recorded; retried.
+  INCOMING_ACCEPT_GRANT_UNREADABLE: 'cmc-incoming-accept-grant-unreadable',
+  // A back-channel delivery names another endpoint than the one the
+  // relationship's counterparty was verified on. Nothing is stamped or ended.
+  // Permanent.
+  BACK_CHANNEL_ENDPOINT_MISMATCH: 'cmc-back-channel-endpoint-mismatch',
+  // A `consent/request-cmc` with a capability: this core could not tell
+  // which account writes it (its identity lookup failed). The trigger is not
+  // stored; write it again.
+  MINT_IDENTITY_UNAVAILABLE: 'cmc-mint-identity-unavailable',
 
   // --- Access mint (data-grant + back-channel) ---
   // mall.accesses.create rejected the payload.
@@ -230,6 +264,11 @@ const CmcErrorIds = {
   // of an event on a `chats` / `collectors` stream, that it did not create.
   // Answered 403 `forbidden` with this `data.id`; nothing changes.
   COUNTERPARTY_NOT_AUTHOR: 'cmc-counterparty-not-author',
+  // An app or shared access tried to create (or update) an access with a
+  // permission under `:_cmc:_internal` (the capability offers and responses):
+  // only the plugin exposes those streams. Answered 403 `forbidden` with this
+  // `data.id`.
+  PROTECTED_STREAM_GRANT: 'cmc-protected-stream-grant',
 
   // --- Token-class gate on accept/scope-update/revoke triggers ---
   // The events.create trigger for consent/accept-cmc,

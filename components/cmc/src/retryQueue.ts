@@ -1205,6 +1205,14 @@ const NON_RETRYABLE_REASONS = new Set([
   // re-running cannot change that.
   'cmc-capability-invalid',
   'cmc-handler-counterparty-unknown',
+  // A counterparty identity the endpoint does not bind, an offer not minted
+  // by the requester's core, a back-channel on another endpoint: properties
+  // of the stored event and of the peer's published template. (The
+  // verification-unavailable reason is retryable.)
+  CmcErrorIds.COUNTERPARTY_UNVERIFIED,
+  CmcErrorIds.CAPABILITY_OFFER_NOT_MINTED,
+  CmcErrorIds.BACK_CHANNEL_ENDPOINT_MISMATCH,
+  CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH,
   'cmc-handler-data-grant-no-apiendpoint',
   'cmc-handler-data-grant-name-conflict',
   // An accept given through a delegation that has ended: re-running finds

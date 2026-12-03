@@ -1121,6 +1121,11 @@ function createCounterpartyFeatureGateHook (deps: FeatureGateDeps): Middleware {
   };
 }
 
+/** True for a capability offer stream, `:_cmc:_internal:offer:<capabilityId>` (canonical id). */
+function isOfferStreamId (id: unknown): id is string {
+  return typeof id === 'string' && id.startsWith(C.NS_INTERNAL + ':offer:');
+}
+
 /** True for the inbox and the plugin-internal subtree (store-prefix aware). */
 function isProtectedStreamId (id: unknown): boolean {
   const canonical = C.canonicalLocalStreamId(id);
@@ -1253,6 +1258,16 @@ function createEventUpdateGuardHook (deps: Deps): Middleware {
     const oldEvent = context?.oldEvent;
     const newEvent = context?.newEvent;
     if (oldEvent == null || newEvent == null) return next();
+    // Nothing is moved into or out of a capability offer stream, whatever the
+    // token (see createInternalWriteGuardHook).
+    const touchesOffer = [oldEvent.streamIds, newEvent.streamIds].some((ids) =>
+      (Array.isArray(ids) ? ids : []).some((s: unknown) => isOfferStreamId(C.canonicalLocalStreamId(s))));
+    if (touchesOffer) {
+      return next(deps.errors.forbidden(
+        'Events in a capability offer stream cannot be updated',
+        { id: CmcErrorIds.PROTECTED_EVENT_WRITE }
+      ));
+    }
     // The person's own update is not restricted, but what it writes is
     // judged as on create (strict for the person's own write). Only when it
     // changes what the validation reads (content, type, streams): an update
@@ -1301,10 +1316,20 @@ function createEventUpdateGuardHook (deps: Deps): Middleware {
  */
 function createInternalWriteGuardHook (deps: Deps): Middleware {
   return function cmcInternalWriteGuard (context, _params, _result, next) {
-    if (isPersonalAccess(context?.access)) return next();
     const event = context?.newEvent;
     if (event == null) return next();
     const streamIds: string[] = Array.isArray(event.streamIds) ? event.streamIds : [];
+    // A capability's offer stream holds the one offer its core minted (through
+    // the mall, never this API): no token writes there, a personal one
+    // included. An offer is valid only in that stream (handleAccept).
+    const offerStream = streamIds.map((s) => C.canonicalLocalStreamId(s)).find(isOfferStreamId);
+    if (offerStream != null) {
+      return next(deps.errors.forbidden(
+        'Events cannot be created in a capability offer stream',
+        { id: CmcErrorIds.PROTECTED_EVENT_WRITE, streamId: offerStream }
+      ));
+    }
+    if (isPersonalAccess(context?.access)) return next();
     const capabilityId = context?.access?.clientData?.cmc?.capabilityId;
     const ownResponses = typeof capabilityId === 'string' && capabilityId.length > 0
       ? C.responsesStreamIdFor(capabilityId)
@@ -1317,6 +1342,32 @@ function createInternalWriteGuardHook (deps: Deps): Middleware {
         return next(deps.errors.forbidden(
           'Events cannot be created in ' + C.NS_INTERNAL + ' with this access',
           { id: CmcErrorIds.PROTECTED_EVENT_WRITE, streamId: id }
+        ));
+      }
+    }
+    next();
+  };
+}
+
+/**
+ * accesses.create / accesses.update hook: an app or shared access may not
+ * grant a permission on the plugin-internal subtree (`:_cmc:_internal`: the
+ * capability offers and responses, the retry queue), whatever a `*`
+ * permission of its own would resolve to (403, `cmc-protected-stream-grant`).
+ * A capability's offer is valid only because nothing but the requester's core
+ * writes or exposes its offer stream (handleAccept). Personal accesses pass.
+ */
+function createAccessInternalPermissionsGuardHook (deps: Deps): Middleware {
+  return function cmcAccessInternalPermissionsGuard (context, params, _result, next) {
+    if (isPersonalAccess(context?.access)) return next();
+    const p = params as { permissions?: unknown; update?: { permissions?: unknown } } | null | undefined;
+    const permissions = Array.isArray(p?.permissions) ? p!.permissions as unknown[] : (Array.isArray(p?.update?.permissions) ? p!.update!.permissions as unknown[] : []);
+    for (const perm of permissions) {
+      const id = C.canonicalLocalStreamId((perm as { streamId?: unknown } | null)?.streamId);
+      if (typeof id === 'string' && C.isCmcInternalStreamId(id)) {
+        return next(deps.errors.forbidden(
+          'Permissions on ' + C.NS_INTERNAL + ' cannot be granted with this access',
+          { id: CmcErrorIds.PROTECTED_STREAM_GRANT, streamId: id }
         ));
       }
     }
@@ -1739,6 +1790,7 @@ export {
   createEventDeleteGuardHook,
   createInternalWriteGuardHook,
   createAccessCreateForgePreventionHook,
+  createAccessInternalPermissionsGuardHook,
   createAccessUpdateForgePreventionHook,
   createAccessProvisionAppScopeHook,
   extractAppScopeLeavesToProvision,

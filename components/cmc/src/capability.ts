@@ -30,6 +30,7 @@ const { randomBytes } = require('node:crypto');
 const C = require('./constants.ts');
 const slug = require('./slug.ts');
 const { createUnderReservedParent }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
+const { CmcErrorIds } = require('./errorIds.ts');
 
 /**
  * Capability semantics chosen at mint time.
@@ -145,17 +146,22 @@ async function mintCapability (params: {
   // `params.mode` wins. See type doc above.
   mode?: CapabilityMode;
   deps: MintDeps;
-  // Optional: when present, the requester's CANONICAL identity is
-  // stamped on the offer event content (`requesterUsername`,
-  // `requesterHost`). The accepter's handleAccept prefers these over
-  // the capability URL's hostname, which in subdomain-style
-  // deployments (e.g. https://<username>.pryv.me/) bakes the username
-  // into the host and gives a different slug on each side. Pass the
-  // selfIdentity result here when wiring the hook.
-  requesterIdentity?: { username: string; host: string };
+  // Required: the requester's CANONICAL identity, stamped on the offer
+  // event content (`requesterUsername`, `requesterHost`) over anything the
+  // trigger carried. The accepter verifies it against the capability URL;
+  // the host is the canonical one (in subdomain-style deployments, e.g.
+  // https://<username>.pryv.me/, the URL's host bakes the username in and
+  // would give a different slug on each side). The selfIdentity result.
+  requesterIdentity: { username: string; host: string };
 }): Promise<MintResult> {
   const { userId, triggerEvent, deps } = params;
   const requesterIdentity = params.requesterIdentity;
+  if (requesterIdentity == null || typeof requesterIdentity.username !== 'string' || requesterIdentity.username.length === 0 ||
+      typeof requesterIdentity.host !== 'string' || requesterIdentity.host.length === 0) {
+    const err: Error & { id?: string } = new Error('cmc/capability: the requester identity is required to mint an offer');
+    err.id = CmcErrorIds.MINT_IDENTITY_UNAVAILABLE;
+    throw err;
+  }
   // `??` would turn an explicit null (no expiry) into the default.
   const ttlSeconds = params.ttlSeconds === undefined ? DEFAULT_TTL_SECONDS : params.ttlSeconds;
   const triggerCapability = triggerEvent?.content?.capability ?? {};
@@ -227,21 +233,18 @@ async function mintCapability (params: {
       break;
     }
   }
-  // Stamp canonical requester identity (when supplied by the caller).
-  // The accepter's handleAccept prefers requesterHost over the
-  // capability URL hostname — see inferCounterparty.
-  if (requesterIdentity != null) {
-    if (typeof requesterIdentity.username === 'string' && requesterIdentity.username.length > 0) {
-      offerContent.requesterUsername = requesterIdentity.username;
-    }
-    if (typeof requesterIdentity.host === 'string' && requesterIdentity.host.length > 0) {
-      offerContent.requesterHost = requesterIdentity.host;
-    }
-  }
-  // A membership offer names the requester's account id (the account this
-  // request is written in, never a client value): the group's core records
-  // it on the membership. No other offer carries it.
+  // The requester's identity is this core's, never the client's: whatever
+  // the trigger carried is removed, then this account's canonical identity
+  // is stamped. The accepter verifies it against the capability URL
+  // (counterpartyClaim, counterpartyIdentity.ts).
+  delete offerContent.requesterUsername;
+  delete offerContent.requesterHost;
   delete offerContent.requesterUserId;
+  offerContent.requesterUsername = requesterIdentity.username;
+  offerContent.requesterHost = requesterIdentity.host;
+  // A membership offer also names the requester's account id (the account
+  // this request is written in, never a client value): the group's core
+  // records it on the membership. No other offer carries it.
   if ((offerContent.request as { membership?: unknown } | null | undefined)?.membership === true) {
     offerContent.requesterUserId = userId;
   }

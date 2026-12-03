@@ -4257,7 +4257,12 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         await sleep(POLL_INTERVAL_MS);
       }
       assert.strictEqual(content?.status, 'failed', JSON.stringify(content));
-      assert.strictEqual(content.failure?.reason, 'cmc-incoming-accept-counterparty-endpoint-mismatch');
+      // Refused at the identity check (the granted endpoint is mallory's, not
+      // bob's), before the relationship lookup whose endpoint comparison
+      // (`cmc-incoming-accept-counterparty-endpoint-mismatch`) stays as the
+      // second line.
+      assert.strictEqual(content.failure?.reason, 'cmc-counterparty-unverified');
+      assert.strictEqual(content.failure?.detail?.cause, 'endpoint-mismatch');
       assert.strictEqual(typeof before.clientData.cmc.counterparty.apiEndpoint, 'string');
       const after = (await coreRequest.get(alice.accessesPath).set('Authorization', alice.token)).body.accesses
         .find((a) => a.id === before.id);
@@ -4327,16 +4332,31 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         },
       });
       assert.strictEqual(forged.status, 201, JSON.stringify(forged.body));
-      // the back-channel lands on the writer (mallory's grant on bob's account)
+      // alice's core reads the granted access with its own token: it is the
+      // grant bob made for mallory, not one made for alice. The accept is
+      // refused before anything is recorded or delivered.
+      const { getMall } = require('mall');
+      const mall = await getMall();
+      const malloryGrant = (await rawAccesses(bob)).find((a) => a.token === malloryTokenOnBob);
       const t1 = Date.now();
-      let stamped = false;
+      let outcome = null;
       while (Date.now() - t1 < POLL_TIMEOUT_MS * 4) {
-        const grant = (await rawAccesses(bob)).find((a) => a.token === malloryTokenOnBob);
-        stamped = JSON.stringify(grant?.peerEndpoints ?? {}).includes(aliceRel.token);
-        if (stamped) break;
+        outcome = (await mall.events.getOne(alice.id, forged.body.event.id))?.content;
+        if (outcome?.status === 'failed' || outcome?.status === 'completed') break;
         await sleep(POLL_INTERVAL_MS);
       }
-      assert.ok(stamped, 'the delivery reached mallory\'s grant (the precondition of these tests)');
+      assert.strictEqual(outcome?.failure?.reason, 'cmc-incoming-accept-grant-mismatch', JSON.stringify(outcome));
+      assert.ok(!JSON.stringify((await rawAccesses(bob)).find((a) => a.id === malloryGrant.id)?.peerEndpoints ?? {}).includes(aliceRel.token));
+      // The precondition of the redaction tests, as a core of an earlier
+      // release could have recorded it: alice's credential stamped on
+      // mallory's grant.
+      const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
+      const cmcMall = await buildMallForCmc();
+      const aliceBc = (await cmcMall.accesses.get(alice.id, {})).find((a) => a.id === aliceRel.id)?.apiEndpoint;
+      assert.ok(typeof aliceBc === 'string' && aliceBc.includes(aliceRel.token));
+      await cmcMall.accesses.update(bob.id, { id: malloryGrant.id, update: { peerEndpoints: { counterparty: aliceBc, backChannel: aliceBc } } });
+      const stamped = JSON.stringify((await rawAccesses(bob)).find((a) => a.id === malloryGrant.id)?.peerEndpoints ?? {}).includes(aliceRel.token);
+      assert.ok(stamped, 'alice\'s credential on mallory\'s grant (the precondition of these tests)');
       return { malloryTokenOnBob, aliceToken: aliceRel.token };
     }
 

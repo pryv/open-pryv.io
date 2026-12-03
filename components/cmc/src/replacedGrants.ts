@@ -16,7 +16,9 @@
  *   - accepter (`endReplacedGrants`, called by handleIncomingBackChannel once
  *     the requester's back-channel for the newer grant is stamped, which is
  *     the proof that the requester took that accept): every OLDER grant of
- *     the same role, counterparty and scope is deleted through the mall (the
+ *     the same role, counterparty, scope and endpoint (the one the keeper's
+ *     counterparty was verified on; a grant naming no endpoint is left in
+ *     place) is deleted through the mall (the
  *     route's deletion: deletion record, the accesses it manages with it, so
  *     a member access made through it dies too) and the person's accept event
  *     that made it is marked withdrawn, `by: 'replaced'`, naming the newer
@@ -44,6 +46,7 @@ import * as acceptWithdrawal from './acceptWithdrawal.ts';
 import * as inviteState from './inviteState.ts';
 import * as ledger from './memberLedger.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
+import { endpointIdentity, recordedEndpointIdentity } from './counterpartyIdentity.ts';
 import type { CmcAccessLike, CmcClientData, CmcLogger, MallLike } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
 
@@ -124,36 +127,51 @@ function relationshipGrantsOf (params: {
 }
 
 /**
- * The grants `keeper` replaces among `accesses`: same role, both
- * accepter-side, same stamped counterparty, same non-null scope, created
- * strictly before the keeper (a newer grant is never ended: the requester
- * may be pairing an older accept that a retry delivered late).
+ * Whether `s` names the endpoint `endpoint` (an endpoint identity) for its
+ * counterparty: the verified one, else the one recorded. A grant naming no
+ * endpoint at all (never paired, made before the verified endpoint was
+ * stamped) matches nothing: a guess never ends or blocks anything.
  */
-function replacedBy (keeper: CmcAccessLike, accesses: CmcAccessLike[]): CmcAccessLike[] {
+function sameEndpoint (s: CmcAccessLike, endpoint: string | null): boolean {
+  if (endpoint == null) return false;
+  const recorded = recordedEndpointIdentity(s);
+  return recorded != null && recorded === endpointIdentity(endpoint);
+}
+
+/**
+ * The grants `keeper` replaces among `accesses`: same role, both
+ * accepter-side, same stamped counterparty, same non-null scope, same
+ * endpoint as the keeper's (`keeperEndpoint`, the one just verified),
+ * created strictly before the keeper (a newer grant is never ended: the
+ * requester may be pairing an older accept that a retry delivered late).
+ */
+function replacedBy (keeper: CmcAccessLike, accesses: CmcAccessLike[], keeperEndpoint: string | null): CmcAccessLike[] {
   const k = keeper.clientData?.cmc;
   if (k == null || !isAccepterSideGrant(k) || typeof k.role !== 'string') return [];
   if (typeof keeper.created !== 'number') return [];
   const keeperCreated = keeper.created;
   return relationshipGrantsOf({ accesses, role: k.role, counterparty: k.counterparty, scopeStreamId: relationshipKey.scopeOfAccess(keeper), excludeId: keeper.id })
-    .filter((s) => (s.created as number) < keeperCreated);
+    .filter((s) => (s.created as number) < keeperCreated && sameEndpoint(s, keeperEndpoint));
 }
 
 /**
  * Accepter side, before an accept mints or delivers anything: the newest
- * grant of the same relationship (role, counterparty, scope) created after
- * `after` (the accept's own grant, or the accept itself), or null. A retried
- * older accept must never re-mint or re-deliver over a consent the person
- * gave since.
+ * grant of the same relationship (role, counterparty, scope, endpoint)
+ * created after `after` (the accept's own grant, or the accept itself), or
+ * null. A retried older accept must never re-mint or re-deliver over a
+ * consent the person gave since; a grant of another endpoint under the same
+ * name is not that consent.
  */
 function newerGrantOf (params: {
   accesses: CmcAccessLike[];
   role: string;
   counterparty: CmcClientData['counterparty'];
   scopeStreamId: string | null;
+  endpoint: string | null;
   after: number;
   excludeId?: string | null;
 }): CmcAccessLike | null {
-  const newer = relationshipGrantsOf(params).filter((s) => (s.created as number) > params.after);
+  const newer = relationshipGrantsOf(params).filter((s) => (s.created as number) > params.after && sameEndpoint(s, params.endpoint));
   newer.sort((a, b) => (b.created as number) - (a.created as number));
   return newer[0] ?? null;
 }
@@ -167,13 +185,23 @@ function newerGrantOf (params: {
 async function endReplacedGrants (params: {
   userId: string;
   keeper: CmcAccessLike;
+  // The endpoint the keeper's counterparty was verified on.
+  keeperEndpoint: string | null;
   accesses: CmcAccessLike[];
   deps: ReplaceDeps;
 }): Promise<ReplaceOutcome> {
   const { userId, keeper, accesses, deps } = params;
   const outcome: ReplaceOutcome = { ended: [], failed: [] };
   if (olderPeer.accepter) return outcome;
-  const targets = replacedBy(keeper, accesses);
+  const targets = replacedBy(keeper, accesses, params.keeperEndpoint);
+  const sameNameOthers = relationshipGrantsOf({
+    accesses, role: keeper.clientData?.cmc?.role ?? '', counterparty: keeper.clientData?.cmc?.counterparty, scopeStreamId: relationshipKey.scopeOfAccess(keeper), excludeId: keeper.id,
+  }).filter((s) => typeof keeper.created === 'number' && (s.created as number) < keeper.created && !targets.includes(s));
+  if (sameNameOthers.length > 0) {
+    deps.logger?.info?.('cmc/replacedGrants: older grants under the same counterparty name with another endpoint, or none recorded, are left in place', {
+      keeperAccessId: keeper.id, accessIds: sameNameOthers.map((s) => s.id),
+    });
+  }
   if (targets.length === 0) return outcome;
   const del = deps.mall.accesses.delete;
   if (typeof del !== 'function') {

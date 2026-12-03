@@ -2411,17 +2411,29 @@ delegates are not seen by this rule. A lookup that fails answers `503 review-con
 (`data.check: 'review-conflict'`, nothing done, retry): it is never read as
 "no relationship".
 
-A membership is the owner's record of an offer it accepted: the member's name
-and account id are what that offer said. Matching by account id is a
-guarantee only for an offer minted by a platform core (it stamps the
-requesting account's own id, never a client value). Until membership offers
-are verified as coming from a platform core, an owner (or its delegate) that
-accepts an offer served by a host it controls, or by a core of another
-platform, can record a chosen reviewer as its member: that reviewer is then
-refused for this owner (`member-of-owner`) although it never asked to join.
-`member-of-owner` is therefore a relationship recorded by the owner's side,
-not proof of an act of the reviewer. Another reviewer, `suspend` or the admin
-key stay open, and each refusal is in the platform trail.
+A membership is the owner's record of an offer it accepted, and the owner's
+core checks that offer before recording it. The offer must be in the offer
+stream of its own invite link (where the member's core mints it, never an
+event written elsewhere and shared), and the member it names must be the
+account the link belongs to: for a member of this platform, the link is that
+account's own endpoint (this platform's `service.api` for that username).
+The member's account id is recorded only for a member of this platform, when
+the account is on the owner's core with that id or the platform places it on
+another of its cores (which stamped the offer it serves); a member of another
+platform is recorded by name only. An id stamped by another core is as good as
+that core: the guarantee holds once every core of the platform runs this
+release (a core of an earlier release copies a client-written id). A
+membership whose recorded id is not the reviewer's while its verified name
+resolves on the owner's core to the reviewer is still the reviewer's
+(`member-of-owner`): a wrong id never clears a member. So an owner can no longer record a chosen
+reviewer of this platform as its member: the offer would have to be served
+from that reviewer's own endpoint, minted by its core, which happens only
+when the reviewer asks to join. `member-of-owner` therefore names a
+membership the reviewer asked for. A membership recorded before this check
+(an earlier release) is not re-verified: an owner that accepted, then, an
+offer from a host it controls may hold a membership naming a reviewer who
+never asked; another reviewer, `suspend` or the admin key stay open, and each
+refusal is in the platform trail.
 
 Consequences: an owner whose home core refuses replicated grants (a strict
 local policy) is reviewed only by an administrator holding a local grant there,
@@ -2442,8 +2454,8 @@ relationship credentials it already read from the account's inbox, see
 "Account delegation and relationship credentials" in
 `components/cmc/README.md`); a membership held
 under another identity (a second account, an account of another platform, a
-plain shared access the owner hands over, or a membership offer not minted by
-a platform core that names another account: see above); a delegate of a
+plain shared access the owner hands over, or a membership recorded before
+memberships were checked that names another account: see above); a delegate of a
 delegate of the owner
 (the owner's records name its direct delegates only; such a delegate cannot
 obtain a token of the owner through the intermediate account, a delegate

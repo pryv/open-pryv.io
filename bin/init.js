@@ -1197,8 +1197,15 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # answers with a redirect; this platform's own host names are always allowed,
 # # IP literals are not. List a private core.url literal and other peers on a
 # # private network here (host names, IPs or CIDR ranges).
+# # cmc.trustedPeers: a counterparty's claimed identity (user@host) is taken
+# # only when the endpoint it uses is the one host's platform gives that user,
+# # read from host's service information (https://host/reg/service/info, then
+# # https://reg.host/service/info). Pin a platform that does not publish it
+# # there (a path-prefixed reverse proxy, a closed network): { host, api },
+# # host as the peer names itself, api its URL template with {username}.
 # # cmc:
 # #   allowedPrivateHosts: []
+# #   trustedPeers: []
 
 # # access.trustedAuthUrls — let apps request their OWN auth page on
 # # POST /reg/access (optional 'authUrl' body field). Only URLs matching an

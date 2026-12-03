@@ -890,6 +890,7 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
     const MEMBERSHIP_OFFER = {
       id: 'evt-offer-m',
       type: 'consent/request-cmc',
+      streamIds: [':_cmc:_internal:offer:cap-m'],
       content: {
         request: { ...MEMBERSHIP_OFFER_REQUEST, permissions: [{ streamId: TEAM_A, level: 'contribute' }, { streamId: ':_cmc:apps:practice:team-b', level: 'contribute' }], features: { chat: true } },
         requesterMeta: { username: MEMBER_ID.username, appId: 'practice' },
@@ -942,7 +943,8 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
     });
 
     it('[MB36] the member\'s account id stamped on the offer reaches the membership record; a malformed or absent one gives none', async () => {
-      const recorded = async (requesterUserId) => {
+      // This core confirms the stated id: the verified username resolves to it.
+      const recorded = async (requesterUserId, { memberAccountOf = async () => ({ userId: requesterUserId }), verifyCounterparty } = {}) => {
         const mall = fakeMall();
         const content = { ...MEMBERSHIP_OFFER.content, requesterUserId };
         if (requesterUserId === undefined) delete content.requesterUserId;
@@ -951,7 +953,7 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
           userId: 'group',
           triggerEvent: { id: 'evt-acc-m36', type: 'consent/accept-cmc', streamIds: [':_cmc:apps:practice'], content: { capabilityUrl: 'https://Tok@member.example.com/' } },
           selfIdentity: GROUP_ID,
-          deps: { mall, fetch },
+          deps: { mall, fetch, memberAccountOf, ...(verifyCounterparty != null ? { verifyCounterparty } : {}) },
         });
         assert.equal(r.ok, true, JSON.stringify(r));
         return mall.calls.accessesCreated[0].clientData.cmc.membership;
@@ -962,6 +964,42 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       }
       assert.equal((await recorded('x'.repeat(100))).memberUserId, 'x'.repeat(100));
       assert.equal((await recorded('c.id_-9')).memberUserId, 'c.id_-9');
+    });
+
+    it('[CSPFA] a stated account id is recorded only for a member of this platform whose username this core resolves to it', async () => {
+      const recordedWith = async (deps) => {
+        const mall = fakeMall();
+        const content = { ...MEMBERSHIP_OFFER.content, requesterUserId: 'member-account-id' };
+        const { fetch } = fakeFetch([{ status: 200, body: { events: [{ ...MEMBERSHIP_OFFER, content }] } }, { status: 201, body: { event: { id: 'r' } } }]);
+        const seen = [];
+        const r = await handleAccept({
+          userId: 'group',
+          triggerEvent: { id: 'evt-acc-cspfa', type: 'consent/accept-cmc', streamIds: [':_cmc:apps:practice'], content: { capabilityUrl: 'https://Tok@member.example.com/' } },
+          selfIdentity: GROUP_ID,
+          deps: { mall, fetch, ...deps, memberAccountOf: deps.memberAccountOf != null ? async (u) => { seen.push(u); return await deps.memberAccountOf(u); } : undefined },
+        });
+        assert.equal(r.ok, true, JSON.stringify(r));
+        return { membership: mall.calls.accessesCreated[0].clientData.cmc.membership, seen };
+      };
+      const verifiedVia = (via) => async ({ claimed }) => ({ ok: true, identity: { username: claimed.username.toLowerCase(), host: claimed.host }, endpointIdentity: 'https://member.example.com', via });
+      // Same platform, on this core, resolved to the stated id: recorded; the lookup is by the verified username.
+      let out = await recordedWith({ verifyCounterparty: verifiedVia('local'), memberAccountOf: async () => ({ userId: 'member-account-id' }) });
+      assert.equal(out.membership.memberUserId, 'member-account-id');
+      assert.deepEqual(out.seen, [MEMBER_ID.username]);
+      // Same platform, another core (which alone knows the id, and stamped the offer it serves).
+      out = await recordedWith({ verifyCounterparty: verifiedVia('local'), memberAccountOf: async () => ({ onOtherCore: true }) });
+      assert.equal(out.membership.memberUserId, 'member-account-id');
+      // Another platform (service information or a pin): never, whatever the offer states.
+      for (const via of ['service-info', 'pinned']) {
+        out = await recordedWith({ verifyCounterparty: verifiedVia(via), memberAccountOf: async () => ({ userId: 'member-account-id' }) });
+        assert.equal('memberUserId' in out.membership, false, via);
+        assert.deepEqual(out.seen, [], 'no lookup for ' + via);
+      }
+      // Another id on this core, an account the platform does not know, a failed lookup, no lookup wired.
+      for (const memberAccountOf of [async () => ({ userId: 'someone-else' }), async () => null, async () => { throw new Error('down'); }, undefined]) {
+        out = await recordedWith({ verifyCounterparty: verifiedVia('local'), memberAccountOf });
+        assert.equal('memberUserId' in out.membership, false);
+      }
     });
 
     it('[MB35] any offer asking a stream the plugin manages on the accepter\'s account fails the accept with cmc-offer-stream-not-offerable, minting nothing', async () => {

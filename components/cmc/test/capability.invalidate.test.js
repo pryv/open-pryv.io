@@ -105,6 +105,7 @@ describe('[CMCOL] cmc/capability open-link', () => {
     it('[CMCOL-MD1] open access becomes state=invalidated + bumps stateChangedAt', async () => {
       const mall = fakeMall();
       const r = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: OPEN_LINK_TRIGGER,
         deps: { mall, idGen: () => 'cap-ol-md', now: () => 1000 },
@@ -127,6 +128,7 @@ describe('[CMCOL] cmc/capability open-link', () => {
     it('[CMCOL-ME1] second call on an already-invalidated access is a no-op success', async () => {
       const mall = fakeMall();
       await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: OPEN_LINK_TRIGGER,
         deps: { mall, idGen: () => 'cap-ol-me', now: () => 1000 },
@@ -148,6 +150,7 @@ describe('[CMCOL] cmc/capability open-link', () => {
     it('[CMCOL-MF1] consumed (single-use) access is a no-op success', async () => {
       const mall = fakeMall();
       const r = await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
         userId: 'u1',
         triggerEvent: SINGLE_USE_TRIGGER,
         deps: { mall, idGen: () => 'cap-ol-mf', now: () => 1000 },

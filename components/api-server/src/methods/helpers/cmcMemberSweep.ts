@@ -11,6 +11,8 @@ import { getUsersRepository } from 'business/src/users/index.ts';
 import { peerFetch } from 'business/src/outbound/peerFetch.ts';
 import { buildBackgroundMallForCmc } from './cmcMall.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
+import { cmcCounterpartyVerifier, cmcGrantConfirmer } from './cmcCounterpartyVerifier.ts';
+import { getPlatform } from 'platform';
 
 import type { MemberSweep } from 'cmc/src/memberSweep.ts';
 
@@ -18,13 +20,35 @@ import type { MemberSweep } from 'cmc/src/memberSweep.ts';
  * The identity this core presents to a counterparty for an account:
  * `{ username, host }`. Shared by the dispatch wiring (events.ts) and the
  * member sweep (this file). The host derivation is `selfIdentityHost`.
+ * Throws when the account or its username cannot be read: every caller
+ * turns that into a failure (a refused mint, a failed trigger), never a
+ * made-up identity.
  */
 async function cmcSelfIdentityFor (userId: string): Promise<{ username: string; host: string }> {
   const config = await getConfig();
   const usersRepository = await getUsersRepository();
   const user = await usersRepository.getUserById(userId);
-  const username = user?.username || 'unknown';
+  const username = user?.username;
+  if (typeof username !== 'string' || username.length === 0) {
+    throw new Error('cmc: no username for account ' + JSON.stringify(userId));
+  }
   return { username, host: selfIdentityHost(config) };
+}
+
+/**
+ * Where an account of this platform lives, for the CMC accept to judge a
+ * member's stated account id (handleAccept, `memberAccountOf`): its id when
+ * it is on this core; `onOtherCore` when the platform places it on another
+ * core (whose id only that core knows); null when neither.
+ */
+async function cmcMemberAccountOf (username: string): Promise<{ userId: string } | { onOtherCore: true } | null> {
+  const usersRepository = await getUsersRepository();
+  const id = await usersRepository.getUserIdForUsername(username);
+  if (typeof id === 'string' && id.length > 0) return { userId: id };
+  const platform = await getPlatform();
+  if (platform.isSingleCore) return null;
+  const home = await platform.getUserCore(username);
+  return home != null && home !== platform.coreId ? { onOtherCore: true } : null;
 }
 
 /**
@@ -50,6 +74,9 @@ async function buildMemberSweep (): Promise<MemberSweep> {
     timeoutMs: 15_000,
     logger: getLogger('cmc:dispatch'),
     selfIdentityFor: cmcSelfIdentityFor,
+    verifyCounterparty: cmcCounterpartyVerifier(),
+    confirmGrant: cmcGrantConfirmer(),
+    memberAccountOf: cmcMemberAccountOf,
     // Nothing is queued for a loop that is off.
     enqueueRetries: config.get('cmc:retryLoop:enabled') === true,
   };
@@ -65,4 +92,4 @@ async function buildMemberSweep (): Promise<MemberSweep> {
   return built;
 }
 
-export { buildMemberSweep, cmcSelfIdentityFor };
+export { buildMemberSweep, cmcSelfIdentityFor, cmcMemberAccountOf };

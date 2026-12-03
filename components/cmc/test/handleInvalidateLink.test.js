@@ -119,6 +119,7 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
   it('[CMCIL-A] happy path: open-link capability invalidated → state=invalidated', async () => {
     const mall = fakeMall();
     const r = await mintCapability({
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
       userId: 'u1',
       triggerEvent: OPEN_LINK_TRIGGER,
       deps: { mall, idGen: () => 'cap-il-a', now: () => 1000 },
@@ -162,6 +163,7 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
     mall.events.getOne = async (userId, id) => (id === invite.id ? invite : null);
     mall.events.update = async (userId, event) => { Object.assign(invite, event); return event; };
     const r = await mintCapability({
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
       userId: 'u1',
       triggerEvent: SINGLE_USE_TRIGGER,
       deps: { mall, idGen: () => 'cap-il-c', now: () => 1000 },
@@ -202,6 +204,7 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
   it('[CMCIL-C2] a consumed single-use capability (accepted) → { ok:true, alreadyConsumed:true }, nothing written', async () => {
     const mall = fakeMall();
     const r = await mintCapability({
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
       userId: 'u1',
       triggerEvent: SINGLE_USE_TRIGGER,
       deps: { mall, idGen: () => 'cap-il-c2', now: () => 1000 },
@@ -255,7 +258,10 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
     const mall = fakeMall();
     const invite = withInvite(mall, OPEN_LINK_TRIGGER.id);
     await mintCapability({
-      userId: 'u1', triggerEvent: OPEN_LINK_TRIGGER, deps: { mall, idGen: () => 'cap-il-e', now: () => 1000 },
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
+      userId: 'u1',
+      triggerEvent: OPEN_LINK_TRIGGER,
+      deps: { mall, idGen: () => 'cap-il-e', now: () => 1000 },
     });
     const result = await handleInvalidateLink({
       userId: 'u1',
@@ -277,7 +283,10 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
     const mall = fakeMall();
     withInvite(mall, OPEN_LINK_TRIGGER.id, { throws: true });
     const r = await mintCapability({
-      userId: 'u1', triggerEvent: OPEN_LINK_TRIGGER, deps: { mall, idGen: () => 'cap-il-f', now: () => 1000 },
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
+      userId: 'u1',
+      triggerEvent: OPEN_LINK_TRIGGER,
+      deps: { mall, idGen: () => 'cap-il-f', now: () => 1000 },
     });
     const result = await handleInvalidateLink({
       userId: 'u1',
@@ -296,7 +305,10 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
   it('[CMCIL-G] the trigger must be written on the invite\'s app scope (or an ancestor): another scope, or an invite that cannot be read, is refused and the link stays open', async () => {
     const mall = fakeMall();
     const r = await mintCapability({
-      userId: 'u1', triggerEvent: OPEN_LINK_TRIGGER, deps: { mall, idGen: () => 'cap-il-g', now: () => 1000 },
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
+      userId: 'u1',
+      triggerEvent: OPEN_LINK_TRIGGER,
+      deps: { mall, idGen: () => 'cap-il-g', now: () => 1000 },
     });
     const at = (streamIds) => handleInvalidateLink({
       userId: 'u1',
@@ -320,7 +332,10 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
   it('[CMCIL-H] a capability minted before the offer copy carried its origin falls back to the invite; neither readable is refused', async () => {
     const mall = fakeMall();
     const r = await mintCapability({
-      userId: 'u1', triggerEvent: { ...OPEN_LINK_TRIGGER, streamIds: undefined }, deps: { mall, idGen: () => 'cap-il-h', now: () => 1000 },
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
+      userId: 'u1',
+      triggerEvent: { ...OPEN_LINK_TRIGGER, streamIds: undefined },
+      deps: { mall, idGen: () => 'cap-il-h', now: () => 1000 },
     });
     const at = (streamIds) => handleInvalidateLink({
       userId: 'u1',
@@ -331,7 +346,10 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
     assert.equal(result.ok, true, 'judged from the invite, which the fake serves on its stream');
     assert.equal(mall.accessesById.get(r.accessId).clientData.cmc.capability.state, 'invalidated');
     const r2 = await mintCapability({
-      userId: 'u1', triggerEvent: { ...OPEN_LINK_TRIGGER, id: 'evt-trigger-il-h2', streamIds: undefined }, deps: { mall, idGen: () => 'cap-il-h2', now: () => 1000 },
+      requesterIdentity: { username: 'requester1', host: 'example.com' },
+      userId: 'u1',
+      triggerEvent: { ...OPEN_LINK_TRIGGER, id: 'evt-trigger-il-h2', streamIds: undefined },
+      deps: { mall, idGen: () => 'cap-il-h2', now: () => 1000 },
     });
     mall.events.getOne = async () => null;
     result = await handleInvalidateLink({

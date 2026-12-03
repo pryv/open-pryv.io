@@ -70,6 +70,11 @@ function holdingPeer (answer, { held = true } = {}) {
     const u = new URL(rawUrl);
     if (u.hostname !== PEER_HOST) throw new Error('unexpected peer call: ' + u.hostname);
     const method = (init?.method ?? 'GET').toUpperCase();
+    // The requester's platform publishes its template: the accepter verifies
+    // the offer's requester against the link (path-style, on PEER_HOST).
+    if (method === 'GET' && u.pathname === '/reg/service/info') {
+      return jsonResponse(200, { api: 'https://' + PEER_HOST + '/{username}/' });
+    }
     if (method === 'GET') {
       peer.reads += 1;
       onHeld();
@@ -213,7 +218,7 @@ describe('[CMCER] cmc orchestration of an account erased meanwhile', function ()
     const res = await coreRequest.post('/' + account.username + '/events').set('Authorization', account.token).send({
       streamIds: [':_cmc:apps:my-app'],
       type: 'consent/accept-cmc',
-      content: { capabilityUrl: 'https://' + cuid() + '@' + PEER_HOST + '/', accessName: 'cmcer-grant-' + cuid().slice(-8) },
+      content: { capabilityUrl: 'https://' + cuid() + '@' + PEER_HOST + '/cmcerdoc/', accessName: 'cmcer-grant-' + cuid().slice(-8) },
     });
     assert.strictEqual(res.status, 201, JSON.stringify(res.body));
     return res.body.event;

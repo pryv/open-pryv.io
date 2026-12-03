@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
  */
 
 const assert = require('node:assert/strict');
-const { handleAccept, handleRefuse, inferCounterparty, pickScopeFromTrigger } = require('../src/handleAccept.ts');
+const { handleAccept, handleRefuse, counterpartyClaim, pickScopeFromTrigger } = require('../src/handleAccept.ts');
 const { assertEventUpdateShape, assertOutboundUrl, fakeUpdateWithMerge } = require('./_fake-assertions.cjs');
 
 function fakeMall (opts = {}) {
@@ -79,6 +79,7 @@ function fakeFetch (responses) {
 const VALID_OFFER = {
   id: 'evt-offer',
   type: 'consent/request-cmc',
+  streamIds: [':_cmc:_internal:offer:cap-xyz'],
   content: {
     request: {
       title: { en: 'Example' },
@@ -162,7 +163,7 @@ describe('[CMCHA] cmc/handleAccept', () => {
       const acc = mall.calls.accessesCreated[0];
       assert.equal(acc.type, 'shared');
       assert.equal(acc.clientData.cmc.role, 'counterparty');
-      assert.deepEqual(acc.clientData.cmc.counterparty, { username: 'provider-a', host: 'example.com' });
+      assert.deepEqual(acc.clientData.cmc.counterparty, { username: 'provider-a', host: 'example.com', verifiedEndpoint: 'https://example.com' });
       // No rollback delete
       assert.equal(mall.calls.accessesDeleted.length, 0);
       // Fetch: one GET (offer), one POST (accept)
@@ -628,17 +629,98 @@ describe('[CMCHA] cmc/handleAccept', () => {
     });
   });
 
-  describe('[CMCHA-IC] inferCounterparty', () => {
-    it('[HA14] picks requesterMeta.username + URL host', () => {
-      const r = inferCounterparty(
-        { content: { requesterMeta: { username: 'provider-a' } } },
-        'https://Tok@example.com:8443/'
+  describe('[CMCHA-ID] the requester identity is verified against the capability URL before anything is made', () => {
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    const { isRetryableReason } = require('../src/retryQueue.ts');
+    const { setVerifierForTests } = require('../src/counterpartyIdentity.ts');
+    async function accept (offer, verifyCounterparty) {
+      const mall = fakeMall();
+      const { fetch, calls } = fakeFetch([{ status: 200, body: { events: [offer] } }, { status: 201, body: { event: { id: 'r1' } } }]);
+      const r = await handleAccept({
+        userId: 'u1',
+        triggerEvent: ACCEPT_TRIGGER,
+        selfIdentity: { username: 'alice', host: 'recipient.example.com' },
+        deps: { mall, fetch, ...(verifyCounterparty != null ? { verifyCounterparty } : {}) },
+      });
+      return { r, mall, calls };
+    }
+    const nothingMade = ({ mall, calls }) => {
+      assert.deepEqual([mall.calls.streamsCreated.length, mall.calls.accessesCreated.length, calls.length], [0, 0, 1], 'only the offer read');
+    };
+
+    it('[CHID1] an identity the verifier refuses (or cannot check) fails the accept: no stream, grant or delivery; the claim reaches the verifier with the capability URL', async () => {
+      const seen = [];
+      const stamped = { ...VALID_OFFER, content: { ...VALID_OFFER.content, requesterUsername: 'Provider-A', requesterHost: 'example.com' } };
+      let out = await accept(stamped, async (p) => { seen.push(p); return { ok: false, reason: 'unverified', cause: 'endpoint-mismatch', detail: { cause: 'endpoint-mismatch' } }; });
+      assert.equal(out.r.ok, false);
+      assert.equal(out.r.reason, CmcErrorIds.COUNTERPARTY_UNVERIFIED);
+      assert.equal(out.r.detail.cause, 'endpoint-mismatch');
+      assert.equal(isRetryableReason(out.r.reason, out.r.detail), false);
+      assert.deepEqual(seen, [{ claimed: { username: 'Provider-A', host: 'example.com' }, endpoint: ACCEPT_TRIGGER.content.capabilityUrl, hostCandidates: undefined }]);
+      nothingMade(out);
+      out = await accept(stamped, async () => ({ ok: false, reason: 'unavailable', cause: 'service-info-unreachable' }));
+      assert.equal(out.r.reason, CmcErrorIds.COUNTERPARTY_VERIFICATION_UNAVAILABLE);
+      assert.equal(isRetryableReason(out.r.reason, out.r.detail), true);
+      nothingMade(out);
+      out = await accept(stamped, async () => { throw new Error('boom'); });
+      assert.equal(out.r.reason, CmcErrorIds.COUNTERPARTY_VERIFICATION_UNAVAILABLE, 'a verifier that throws is no pass');
+      nothingMade(out);
+    });
+
+    it('[CHID2] the verified identity (not the claim as written) is the counterparty; without a stamped host the URL suggests the candidates', async () => {
+      const seen = [];
+      const legacy = { ...VALID_OFFER, content: { ...VALID_OFFER.content, requesterMeta: { username: 'Provider-A', appId: 'example-app' } } };
+      const { r, mall } = await accept(legacy, async (p) => { seen.push(p); return { ok: true, identity: { username: 'provider-a', host: 'example.com' }, endpointIdentity: 'https://example.com', via: 'service-info' }; });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.deepEqual(seen[0].hostCandidates, ['example.com']);
+      assert.deepEqual(r.requesterIdentity, { username: 'provider-a', host: 'example.com' });
+      assert.equal(mall.calls.accessesCreated[0].clientData.cmc.counterparty.verifiedEndpoint, 'https://example.com');
+    });
+
+    it('[CHID3] without a verifier wired the accept is refused (fail closed)', async () => {
+      setVerifierForTests(null);
+      try {
+        const out = await accept(VALID_OFFER);
+        assert.equal(out.r.reason, CmcErrorIds.COUNTERPARTY_UNVERIFIED);
+        assert.equal(out.r.detail.cause, 'no-verifier');
+        nothingMade(out);
+      } finally {
+        (await import('./_verifier.js')).configureTestVerifier();
+      }
+    });
+
+    it('[CHID4] an offer outside the offer stream of its own capability was not minted by the requester\'s core: refused before the identity is looked at', async () => {
+      for (const streamIds of [undefined, [':_cmc:apps:example-app'], [':_cmc:_internal:offer:other-cap'], [':_cmc:_internal:offer:cap-xyz', 'extra']]) {
+        const offer = { ...VALID_OFFER, streamIds };
+        if (streamIds === undefined) delete offer.streamIds;
+        const out = await accept(offer, async () => { throw new Error('not reached'); });
+        assert.equal(out.r.reason, CmcErrorIds.CAPABILITY_OFFER_NOT_MINTED, JSON.stringify(streamIds));
+        assert.equal(isRetryableReason(out.r.reason, out.r.detail), false);
+        nothingMade(out);
+      }
+      const noCap = { ...VALID_OFFER, content: { ...VALID_OFFER.content, capabilityId: undefined } };
+      assert.equal((await accept(noCap)).r.reason, CmcErrorIds.CAPABILITY_OFFER_NOT_MINTED);
+    });
+  });
+
+  describe('[CMCHA-IC] counterpartyClaim', () => {
+    it('[HA14] the stamped identity first; without a stamped host, the URL host then its parent are candidates', () => {
+      assert.deepEqual(
+        counterpartyClaim({ content: { requesterUsername: 'provider-a', requesterHost: 'example.com', requesterMeta: { username: 'other' } } }, 'https://Tok@x.example.org/'),
+        { claimed: { username: 'provider-a', host: 'example.com' } }
       );
-      assert.deepEqual(r, { username: 'provider-a', host: 'example.com:8443' });
+      assert.deepEqual(
+        counterpartyClaim({ content: { requesterMeta: { username: 'provider-a' } } }, 'https://Tok@provider-a.example.com:8443/'),
+        { claimed: { username: 'provider-a' }, hostCandidates: ['provider-a.example.com:8443', 'example.com:8443'] }
+      );
+      assert.deepEqual(
+        counterpartyClaim({ content: { requesterMeta: { from: { username: 'provider-a' } } } }, 'https://Tok@example.com/'),
+        { claimed: { username: 'provider-a' }, hostCandidates: ['example.com'] }
+      );
     });
 
     it('[HA15] returns null when username can\'t be determined', () => {
-      assert.equal(inferCounterparty({ content: {} }, 'https://Tok@example.com/'), null);
+      assert.equal(counterpartyClaim({ content: {} }, 'https://Tok@example.com/'), null);
     });
   });
 
@@ -1379,7 +1461,7 @@ describe('[CMCHA] cmc/handleAccept', () => {
         created,
         type: 'app',
         apiEndpoint: 'https://' + id + '-tok@recipient.example.com/',
-        clientData: { cmc: { role: 'counterparty', acceptEventId: 'accept-of-' + id, scopeStreamId: SCOPE, counterparty: { username: 'provider-a', host: 'example.com' }, backChannelApiEndpoint: null, ...cmc } },
+        clientData: { cmc: { role: 'counterparty', acceptEventId: 'accept-of-' + id, scopeStreamId: SCOPE, counterparty: { username: 'provider-a', host: 'example.com', verifiedEndpoint: 'https://example.com' }, backChannelApiEndpoint: null, ...cmc } },
       };
     }
     function replayMall ({ stored, accesses = [], getOneThrows = false } = {}) {
@@ -1494,6 +1576,19 @@ describe('[CMCHA] cmc/handleAccept', () => {
       const { r } = await replay(mall, [{ status: 200, body: { events: [moved] } }, { status: 201, body: { event: { id: 'r1' } } }]);
       assert.equal(r.reason, CmcErrorIds.ACCEPT_WITHDRAWN, JSON.stringify(r));
       assert.deepEqual(mall.calls.accessesDeleted.map((d) => d.id), ['g-1']);
+    });
+
+    it('[CRGE1] a newer grant under the same name on another endpoint (or with none recorded) is not this relationship: the replay goes on', async () => {
+      for (const counterparty of [
+        { username: 'provider-a', host: 'example.com', verifiedEndpoint: 'https://evil.example.net' },
+        { username: 'provider-a', host: 'example.com', apiEndpoint: 'https://evil.example.net/' },
+        { username: 'provider-a', host: 'example.com' },
+      ]) {
+        const mall = replayMall({ accesses: [grant('g-other', 2000, { counterparty })] });
+        const { r } = await replay(mall);
+        assert.equal(r.ok, true, JSON.stringify([counterparty, r]));
+        assert.deepEqual(mall.calls.accessesDeleted, []);
+      }
     });
 
     it('[CSA46] a replay whose accept trigger the person deleted is refused for good (nothing left to stand on)', async () => {

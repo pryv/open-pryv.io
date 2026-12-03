@@ -402,6 +402,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   // CREATION
 
   const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({ errors });
+  // An app or shared access never grants the plugin-internal streams.
+  const cmcAccessInternalPermissionsGuardHook = cmc.createAccessInternalPermissionsGuardHook({ errors });
   const cmcAccessUpdateForgePreventionHook = cmc.createAccessUpdateForgePreventionHook({ errors });
   // After the target is loaded: an access carrying `clientData.cmc` keeps it.
   const cmcAccessUpdateStampGuardHook = cmc.createAccessUpdateStampGuardHook({ errors });
@@ -444,6 +446,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     commonFns.getParamsValidation(methodsSchema.create.params),
     canonicalizePermissionStreamIds,
     cmcAccessCreateForgePreventionHook,
+    cmcAccessInternalPermissionsGuardHook,
     delegationAccessCreateForgePreventionHook,
     delegationAccessCreateLineageHook,
     platformAccessCreateHook,
@@ -941,6 +944,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     commonFns.catchForbiddenUpdate(accessSchema('update'), false, getLogger('accesses')),
     canonicalizePermissionStreamIdsForUpdate,
     cmcAccessUpdateForgePreventionHook,
+    cmcAccessInternalPermissionsGuardHook,
     delegationAccessUpdateForgePreventionHook,
     platformAccessUpdateForgeHook,
     loadAccessForUpdate,

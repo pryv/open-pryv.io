@@ -5,12 +5,13 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
-import type { CmcLogger, OutboundDeps, RetryContext, MallLike } from './_types.ts';
+import type { CmcLogger, OutboundDeps, RetryContext, MallLike, VerifyCounterparty } from './_types.ts';
 import type { CredentialStash } from './credentialScrub.ts';
 import type { MemberAccessOptions, MintBudgetHandle, MintTarget } from './handleMemberAccess.ts';
 import { settleMemberMint } from './memberMintRegistry.ts';
 import type { MemberMintGateState, MemberMintRegistry, MintReservation } from './memberMintRegistry.ts';
 import type { MemberSweep } from './memberSweep.ts';
+import type { ConfirmGrant } from './counterpartyIdentity.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -126,6 +127,17 @@ type DispatchDeps = {
   timeoutMs?: number;
   logger?: CmcLogger;
   selfIdentityFor: (userId: string) => Promise<SelfIdentity> | SelfIdentity;
+  // The counterparty identity check (counterpartyIdentity.ts), for the
+  // accept, the incoming accept and the back-channel. Absent, every
+  // counterparty identity is refused.
+  verifyCounterparty?: VerifyCounterparty;
+  // The requester-side check that a granted access is the one minted for
+  // this account (counterpartyIdentity.createGrantConfirmer). Absent, every
+  // incoming accept is refused.
+  confirmGrant?: ConfirmGrant;
+  // Where an account of this platform lives (handleAccept judges a member's
+  // stated account id with it). Absent, none is recorded.
+  memberAccountOf?: (username: string) => Promise<{ userId: string } | { onOtherCore: true } | null>;
   // When true (default), retryable handler failures are auto-enqueued
   // in :_cmc:_internal:retries for later re-dispatch by the retry loop.
   // Disable for tests that don't want the side-effect.

@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import type { EventsQueryState } from '../../../../storages/interfaces/_shared/types.ts';
 import { openUploadedFile } from './helpers/uploadedFiles.ts';
 import { claimSingleUseAccept } from './helpers/cmcAcceptClaim.ts';
+import { cmcCounterpartyVerifier, cmcGrantConfirmer } from './helpers/cmcCounterpartyVerifier.ts';
 import { onWorkerStop } from '../workerStop.ts';
 import { eventTypesSources } from 'business/src/platformConfig/index.ts';
 import type { EventTypesSource } from 'business/src/platformConfig/index.ts';
@@ -53,7 +54,7 @@ const { getPlatform } = require('platform');
 const { getStorageLayer, getUserAccountStorage } = require('storage');
 const { createGroupSettingsState } = require('business/src/cmcGroupSettings.ts');
 const { buildMallForCmc, buildBackgroundMallForCmc, cmcLoopUserIds, cmcReservedRecoveryDeps } = require('./helpers/cmcMall.ts');
-const { buildMemberSweep, cmcSelfIdentityFor: sharedCmcSelfIdentityFor } = require('./helpers/cmcMemberSweep.ts');
+const { buildMemberSweep, cmcSelfIdentityFor: sharedCmcSelfIdentityFor, cmcMemberAccountOf } = require('./helpers/cmcMemberSweep.ts');
 
 const { pubsub } = require('messages');
 
@@ -636,9 +637,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // host); shared with the member sweep, see helpers/cmcMemberSweep.ts.
   const cmcSelfIdentityFor = sharedCmcSelfIdentityFor;
   // capabilityMintHook needs cmcSelfIdentityFor to stamp the canonical
-  // requester host on the offer event (so accepter's inferCounterparty
-  // doesn't fall back to the per-user URL hostname). Wired AFTER
-  // cmcSelfIdentityFor is declared.
+  // requester identity on the offer event (the accepter verifies it against
+  // the capability URL, and does not fall back to the per-user URL
+  // hostname). Wired AFTER cmcSelfIdentityFor is declared.
   const cmcCapabilityMintHook = cmc.createCapabilityMintHook({
     mall: mallForCmc,
     errors,
@@ -674,6 +675,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     timeoutMs: 15_000,
     logger: cmcDispatchLogger,
     selfIdentityFor: cmcSelfIdentityFor,
+    // A counterparty's claimed identity is taken only on its own endpoint.
+    verifyCounterparty: cmcCounterpartyVerifier(),
+    confirmGrant: cmcGrantConfirmer(),
+    // A member's stated account id is recorded only when this platform confirms it.
+    memberAccountOf: cmcMemberAccountOf,
     lineageOf: delegationLineageOf,
     relationshipExists: delegationRelationshipExists,
     primaryEmailProved: cmcPrimaryEmailProved,
@@ -804,6 +810,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     config,
     mall: backgroundMallForCmc,
     selfIdentityFor: cmcSelfIdentityFor,
+    verifyCounterparty: cmcCounterpartyVerifier(),
+    confirmGrant: cmcGrantConfirmer(),
+    memberAccountOf: cmcMemberAccountOf,
     lineageOf: delegationLineageOf,
     relationshipExists: delegationRelationshipExists,
     primaryEmailProved: cmcPrimaryEmailProved,
