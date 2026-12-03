@@ -162,7 +162,7 @@ const PINS = {
     interfaces: {}
   },
   platformStorage: {
-    version: 2,
+    version: 3,
     exports: ['createPlatformDB'],
     interfaces: {
       PlatformDB: [

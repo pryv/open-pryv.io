@@ -495,6 +495,61 @@ describe('[DCEV] the first proved address of an account without a primary email'
         assert.ok(!await usersRepository.getOnePropertyValue(u.userId, 'email'));
       });
 
+      it('[DCEL10] a work that does not end loses the lock after two minutes: no more renewal, no write starts, and others take it', async function () {
+        const userId = cuid();
+        const renewal = holdRenewal();
+        const c = clock();
+        let renewals = 0;
+        const real = stub('extendAccessStateIfValue', async (...args) => { renewals++; return await real(...args); });
+        let refusedAt;
+        await withPrimaryLock(userId, async (assertHeld) => {
+          for (let at = 10_000; at < 120_000; at += 10_000) {
+            c.ahead = at;
+            await renewal.run();
+            assertHeld();
+          }
+          assert.strictEqual(renewals, 11);
+          c.ahead = 120_000;
+          await renewal.run();
+          assert.throws(assertHeld, refused);
+          refusedAt = c.ahead;
+          await renewal.run();
+          assert.strictEqual(renewals, 11, 'no longer renewed');
+          c.ahead += 25_000; // past the end last set
+          assert.strictEqual(await platformDB.setAccessStateIfAbsent(keyOf(userId), 'next-holder', Date.now() + 60_000), true);
+        });
+        assert.strictEqual(refusedAt, 120_000);
+        assert.strictEqual(await held(userId), 'next-holder', 'kept by the release');
+        await platformDB.deleteAccessState(keyOf(userId));
+      });
+
+      it('[DCEL11] one renewal at a time: a slow one is not overtaken', async function () {
+        const userId = cuid();
+        const renewal = holdRenewal();
+        const c = clock();
+        let calls = 0;
+        let answer;
+        const real = stub('extendAccessStateIfValue', async (...args) => {
+          if (++calls === 1) await new Promise((resolve) => { answer = resolve; });
+          return await real(...args);
+        });
+        await withPrimaryLock(userId, async (assertHeld) => {
+          const slow = renewal.run(); // sets the end to +30 s
+          c.ahead = 12_000;
+          await renewal.run();
+          assert.strictEqual(calls, 1);
+          answer();
+          await slow;
+          c.ahead = 19_000;
+          assertHeld();
+          c.ahead = 21_000;
+          assert.throws(assertHeld, refused, 'the end is the one of the slow renewal');
+          await renewal.run();
+          assertHeld();
+          assert.strictEqual(calls, 2);
+        });
+      });
+
       it('[DCEL8] a failed release does not change the result; without a platform store the work runs', async function () {
         const userId = cuid();
         stub('deleteAccessStateIfValue', async () => { throw new Error('injected'); });

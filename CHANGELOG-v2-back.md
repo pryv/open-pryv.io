@@ -87,10 +87,12 @@
   `removeEmails`, `ensureSeeded` (checked again under it; not the seeding of a new account, which nothing can race),
   the stamping of a proved address (`stampProved`, for `verifyToken` and `verifyCode`, after the token or code matched)
   and `account.update { email }`, whose three steps are now one (`writeAccountFields` in `methods/account.ts`).
-- New `PlatformDB` methods, on PostgreSQL and rqlite: `deleteAccessStateIfValue`, `extendAccessStateIfValue` (atomic,
-  for an entry whose value names its holder). `getAccessState` and `sweepExpiredAccessStates` drop an expired row only
+- A work that has not ended after 2 minutes is no longer renewed: its lock counts as lost and ends by itself.
+- **`platformStorage` interface version 3**: new required `PlatformDB` methods, on PostgreSQL and rqlite:
+  `deleteAccessStateIfValue`, `extendAccessStateIfValue` (atomic, for an entry whose value names its holder). An
+  engine maintained elsewhere must implement both and declare 3. `getAccessState` and `sweepExpiredAccessStates` drop an expired row only
   as read, so a key taken again meanwhile is kept.
-- Tests `[DCEW1-8]`, `[DCEL1-9]`, platform conformance `[AS19]`, `[AS20]`.
+- Tests `[DCEW1-8]`, `[DCEL1-11]`, platform conformance `[AS19]`, `[AS20]`.
 
 ### Failed account insert: the invitation stays the claimer's to give back
 

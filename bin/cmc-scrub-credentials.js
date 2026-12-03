@@ -271,6 +271,8 @@ let readingRows = false;
     // (see the note at the top). Kept as `username/eventId` so the operator can
     // act on them.
     const dirtyHistory = [];
+    // Deleted records that keep a credential this run does not remove.
+    const dirtyDeleted = [];
     // Events with a row (version, or of a deleted record) whose stored integrity does not verify.
     const unverified = new Set();
 
@@ -334,6 +336,7 @@ let readingRows = false;
       counts.versionRows += rows.versions;
       counts.deletedRecords += rows.deleted;
       for (const [eventId, n] of rows.left) dirtyHistory.push(username + '/' + eventId + ' (' + n + ' version row(s))');
+      for (const eventId of rows.leftDeleted) dirtyDeleted.push(username + '/' + eventId);
       for (const eventId of rows.unverified) unverified.add(username + '/' + eventId);
     }
 
@@ -373,6 +376,11 @@ let readingRows = false;
       console.log('  Revoke the relationship to invalidate the token, or delete the record.');
       for (const entry of dirtyHistory) console.log('    ' + entry);
     }
+    if (dirtyDeleted.length > 0) {
+      console.log('');
+      console.log('  NOT CLEANED: ' + dirtyDeleted.length + ' deleted record(s) keep a credential this run cannot remove.');
+      for (const entry of dirtyDeleted) console.log('    ' + entry);
+    }
     process.exit(0);
   } catch (err) {
     crash(err);
@@ -390,8 +398,8 @@ function inCmcScope (cmc, streamIds) {
  * credential: rewritten (with `dryRun`, counted), except the versions of a
  * record still mid-flight and those that are not of a target type.
  * @param heads the account's live records: id => { unsettled, ours, others }
- * @returns {{ versions: number, deleted: number, left: Map<string, number>, unverified: Set<string> }}
- *   by event id, `left`: the version rows that keep a credential
+ * @returns {{ versions: number, deleted: number, left: Map<string, number>, leftDeleted: string[], unverified: Set<string> }}
+ *   by event id, `left`: the version rows that keep a credential; `leftDeleted`: the deleted records that do
  */
 async function scrubRows ({ mall, cmc, inScope, userId, heads, dryRun }) {
   const { storeDataUtils } = require('mall');
@@ -399,7 +407,7 @@ async function scrubRows ({ mall, cmc, inScope, userId, heads, dryRun }) {
   const { hasCredential, scrubCredentials } = cmc;
   const { integrityFor } = cmc.legacyCollectorRun;
   const hashing = { hashEvent: (event) => integrity.events.hash(event) };
-  const result = { versions: 0, deleted: 0, left: new Map(), unverified: new Set() };
+  const result = { versions: 0, deleted: 0, left: new Map(), leftDeleted: [], unverified: new Set() };
   const leave = (eventId, n) => { if (n > 0) result.left.set(eventId, (result.left.get(eventId) ?? 0) + n); };
 
   const store = mall.events.eventsStores.get(storeDataUtils.LocalStoreId);
@@ -419,7 +427,7 @@ async function scrubRows ({ mall, cmc, inScope, userId, heads, dryRun }) {
       if (cleaned == null) continue;
       const eventId = row.headId ?? row.id;
       if (hasCredential(cleaned)) {
-        leave(eventId, 1);
+        if (isVersion) leave(eventId, 1); else result.leftDeleted.push(eventId);
         continue;
       }
       if (!integrityFor(hashing, row, cleaned).verified) result.unverified.add(eventId);

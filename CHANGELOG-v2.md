@@ -127,7 +127,7 @@ Operators: the groundwork for configuring the platform without editing each core
   of one `emails` object are applied in order: those before the refused one stay applied (an `add` and its mail).
 - `POST /account/verify-email` never answers it: an address whose removal comes first answers the same
   `401 invalid-access-token` as any link or code that is not valid (as does one that could not get its turn: the link
-  can be opened again), and an address proved but not made primary answers `200` without `primary`, as before.
+  can be opened again; a code is spent, so use the link of the same mail or ask for a new one), and an address proved but not made primary answers `200` without `primary`, as before.
 
 ### Registration: the invitation token of a failed account creation is given back
 

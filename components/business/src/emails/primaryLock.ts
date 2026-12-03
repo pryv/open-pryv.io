@@ -24,7 +24,9 @@ type LockStore = {
 const TTL_MS = 30_000;
 /** The holder pushes that end away this often, while its work runs. */
 const RENEW_EVERY_MS = 5_000;
-/** No write starts with less than this left (renewals failing, or a stalled process). */
+/** A work that has not ended after this is taken for hung: no more renewal, the lock ends by itself. */
+const MAX_HELD_MS = 120_000;
+/** No change starts writing with less than this left (renewals failing, or a stalled process). */
 const MARGIN_MS = 10_000;
 /** How long a change waits for the one in progress before it is refused. */
 const WAIT_MS = 10_000;
@@ -51,7 +53,9 @@ function refused (): Error {
  * A change that waited too long is refused (429). Each retry is a platform
  * write, hence the growing delay. The lock names its holder: only that one
  * renews it, while `work` runs, and gives it back. `work` calls `assertHeld`
- * before its writes: it throws (429) when the lock is lost or about to end.
+ * before it starts to write: it throws (429) when the lock is lost or about to
+ * end (a change that has started writing goes on). A work that takes more than
+ * two minutes loses the lock.
  * Without a platform store the work runs unlocked (as the send throttle fails
  * open).
  */
@@ -73,16 +77,29 @@ async function withPrimaryLock<T> (userId: string, work: (assertHeld: () => void
     heldUntil = Date.now() + TTL_MS;
   }
 
+  const hungAt = Date.now() + MAX_HELD_MS;
   let lost = false;
+  let renewing = false; // one at a time: answers out of order would overstate the end
   const warn = (what: string, err: unknown) => getLogger('business:emails:lock').warn(
     what + ' of account ' + userId, err instanceof Error ? err.message : String(err));
   const renew = async () => {
+    if (lost) return;
+    if (Date.now() >= hungAt) {
+      lost = true;
+      clearInterval(renewal);
+      warn('the change of the emails has not ended, its lock is no longer renewed', 'held for ' + MAX_HELD_MS / 1000 + ' s');
+      return;
+    }
+    if (renewing) return;
+    renewing = true;
     const until = Date.now() + TTL_MS;
     try {
       if (await db.extendAccessStateIfValue(key, owner, until)) heldUntil = until;
       else lost = true;
     } catch (err) {
       warn('failed to renew the email lock', err); // tried again, until the margin is reached
+    } finally {
+      renewing = false;
     }
   };
   const renewal = setInterval(renew, RENEW_EVERY_MS);
