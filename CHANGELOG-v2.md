@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Operators: the platform backup carries the runtime DNS records
+
+- A whole-core `bin/backup.js` run (no `--user`) now writes the runtime DNS records of the platform store with its
+  platform rows: every `bin/dns-records.js` / `/reg/records` record, the bare domain's row `@` included. The ACME
+  challenge records (`_acme-challenge`, `_acme-challenge.<name>`) are left out: they are transient. Before, a platform
+  store rebuilt from a backup had none of them, and every core served its own files again (for a platform that serves
+  its bare domain from `@`: the MX, CAA, NS and SOA of the files).
+- A restore of a whole backup (no `--user`) writes the records the platform store does not hold; the bare domain's row
+  is written with the time of the restore (its SOA serial). A record present in the store is kept, also when its value
+  differs from the backup's (listed in the report; `bin/dns-records.js load` replaces it). A record the embedded DNS
+  would not serve, or under a name an account holds, is skipped and listed. A restore with `--user` writes none. The
+  restore report has a new line, `DNS records of the platform: … restored, … already present, … present with another
+  value (kept …), … skipped`.
+- ⚠ Backups written by earlier releases hold no DNS records: a platform rebuilt from one gets them back only from an
+  export. Keep a `node bin/dns-records.js export <file>` next to those backups (restore it with
+  `node bin/dns-records.js load <file>`), or take a new whole-core backup once this release runs.
+- Correction: the DNS records are keyed by their name in clear also with `platform.piiMode: hashed` (they are
+  operator names, not account data), as they have been since hashing became the default. `INSTALL.md` and the
+  configuration written by `bin/init.js` said otherwise, and `bin/platform-pii-rotate.js` told operators to write the
+  runtime DNS records again after a rotation: not needed, a rotation leaves them as they are.
+
 ### Security: a counterparty changes only the messages it wrote (behaviour change)
 
 - A CMC counterparty access (the peer's token on this account: the back-channel of a relationship, or the

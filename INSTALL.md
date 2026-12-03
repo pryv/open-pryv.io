@@ -1503,6 +1503,12 @@ A runtime record name is never read as a username: like a static entry, it is re
 
 The first-boot bootstrap (above) also writes through `bin/dns-records.js`-equivalent paths (`setDnsRecord('core', ...)`). It only fills a record that is missing: any subdomain you `load` via this CLI is left in place across restarts. To take ownership of the `core` A record (e.g. to point it at multiple IPs), `node bin/dns-records.js load core-override.yaml` once; the bootstrap will see it on the next boot and not overwrite.
 
+### Backups of the DNS records
+
+A whole-core `bin/backup.js` run (without `--user`) carries these records with the platform rows, the bare domain's `@` included; the ACME challenge records (`_acme-challenge`, `_acme-challenge.<name>`) are left out, as they only live for one certificate order. A restore of a whole backup (`--restore` without `--user`) writes the records the platform store does not hold, `@` with the time of the restore (its SOA serial); a record the store holds is kept, also when its value differs (the restore report lists it: `node bin/dns-records.js load` replaces it). A record the embedded DNS would not serve, or under a name an account now holds, is skipped and listed. A restore with `--user` writes no DNS record.
+
+Backups taken by releases before this one hold no DNS records. Keep an export next to them (`node bin/dns-records.js export dns-records.yaml`, restored with `node bin/dns-records.js load dns-records.yaml`), or take a new whole-core backup.
+
 ## Cluster security
 
 When you go multi-core, the Raft channel between cores carries replicated PlatformDB writes (registrations, DNS records, core-info). It must be authenticated. Open Pryv.io ships with a self-managed cluster CA model and bootstrap CLI that automates the setup — see [`SINGLE-TO-MULTIPLE.md`](SINGLE-TO-MULTIPLE.md) for the operator walkthrough. The security guarantees:
@@ -1520,7 +1526,7 @@ Single-core deployments do not need any of this — `tls: null` (the default) le
 
 ## PlatformDB PII hashing (default since 2.0.0-rc.3)
 
-PlatformDB rows are stored as deterministic HMAC-SHA-256 tokens (not cleartext) by default since 2.0.0-rc.3. In multi-region clusters every PlatformDB row crosses every region's Raft ring — without hashing, plaintext usernames + `isUnique` system-stream values (default: `email`) + persistent DNS subdomain keys would transit jurisdictions purely as a side effect of the routing/uniqueness index.
+PlatformDB rows are stored as deterministic HMAC-SHA-256 tokens (not cleartext) by default since 2.0.0-rc.3. In multi-region clusters every PlatformDB row crosses every region's Raft ring: without hashing, plaintext usernames + `isUnique` system-stream values (default: `email`) would transit jurisdictions purely as a side effect of the routing/uniqueness index. The persistent DNS records (`bin/dns-records.js`) are keyed by their name in clear in both modes: they are operator infrastructure names (`www`, `@`, `_acme-challenge`), not account data.
 
 `platform.piiMode: hashed` (the default) swaps those columns to opaque, deterministic tokens derived from a cluster-wide pepper. Equality lookups still work; the inverse is infeasible without the pepper. The mode is pseudonymisation under EDPB / WP29 Opinion 05/2014 — strengthens Art.32(1)(a) evidence + defence-in-depth; **does NOT** lift the requirement for an Art.46 mechanism (SCCs / BCRs) for cross-border replication. Recital 26 still applies to HMAC'd PII.
 
@@ -1643,7 +1649,7 @@ If the rehearsal fails (e.g. `DROP TABLE` reports "database disk image is malfor
 The platform store holds what the accounts' own stores rebuild, and what nothing but a copy of the store brings back. On a single core whose platform store was lost, or restored from a copy older than its accounts:
 
 1. **Stop the core's API.** Every pass below can run with it up, but with it stopped no registration, update, rename or deletion races them.
-2. **Restore the platform store from its latest copy** when there is one: an rqlite backup (`/db/backup`, loaded with `/db/load` on the leader), or the platform part of a whole-core `bin/backup.js` run (a restore without `--user`). It is the only source of the data listed below.
+2. **Restore the platform store from its latest copy** when there is one: an rqlite backup (`/db/backup`, loaded with `/db/load` on the leader), or the platform part of a whole-core `bin/backup.js` run (a restore without `--user`). It is the only source of the data listed below. The platform part of `bin/backup.js` holds the account rows (third-party sign-in bindings included), the erasure ledger, the external-id namespaces and the operator DNS records (see "Backups of the DNS records"); the other items of the list come back from a copy of the store only.
 3. **Start the core once, then stop it again**: its boot rewrites the rows derived from its configuration (its own core entry, the setup state, the lockdown hash) and seeds the mail templates when none are stored.
 4. **Rebuild what the accounts' stores hold**, each pass first as a report, read before writing:
    - `node bin/reconcile-user-cores.js --dry-run`, then without `--dry-run`: the routing rows of the usernames and aliases.
@@ -1661,7 +1667,7 @@ Only a copy of the platform store restores, otherwise they are lost:
 - **Platform-wide settings** set through the API or the CLI and never exported.
 - **The erasure ledger**: without it a later restore of an older backup no longer knows which of its accounts were erased since.
 - **External-id namespace salts**: the ids of a namespace whose salt is lost cannot be matched again.
-- **Operator DNS records** (`bin/dns-records.js`) and the consumed state of invitation tokens.
+- **Operator DNS records** (`bin/dns-records.js`, the bare domain's `@` included: without it every core serves its own files for the bare domain) and the consumed state of invitation tokens.
 
 Rebuilt on their own: TLS certificates are issued again by the ACME client (mind the certificate authority's rate limits when many names are issued again at once); throttles, counters and sessions in flight start from zero.
 
