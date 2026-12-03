@@ -1141,19 +1141,42 @@ describe('[RGMC] register: multi-core', function () {
       assert.strictEqual(coreBInfo.url, buildCoreUrl(CORE_B));
     });
 
-    it('[MC07B] lists the fingerprints of each core\'s secrets (keyed by the secret itself, never a value) and its release', async function () {
-      const { secretFingerprint } = require('business/src/platformConfig/secretFingerprints.ts');
+    it('[MC07B] lists the fingerprints of each core\'s secrets (keyed by the secret itself, never a value, only for a secret strong enough) and its release', async function () {
+      const { secretFingerprint, fingerprintable } = require('business/src/platformConfig/secretFingerprints.ts');
       const res = await request.get('/system/admin/cores').set('Authorization', 'some_key_yo');
       assert.strictEqual(res.status, 200);
       const coreAInfo = res.body.cores.find(c => c.id === CORE_A);
       const coreBInfo = res.body.cores.find(c => c.id === CORE_B);
-      // This core registered itself: its own secrets.
-      assert.strictEqual(coreAInfo.secretFingerprints['auth.adminAccessKey'], secretFingerprint('some_key_yo', 'auth.adminAccessKey'));
-      assert.strictEqual(coreAInfo.secretFingerprints['auth.filesReadTokenSecret'], secretFingerprint(config.get('auth:filesReadTokenSecret'), 'auth.filesReadTokenSecret'));
+      // This core registered itself: its own secrets. The test admin key is
+      // too short for the production rule: a guess of it would be tested
+      // offline at once, so no fingerprint is published for it.
+      assert.strictEqual(coreAInfo.secretFingerprints['auth.adminAccessKey'], undefined);
+      const filesSecret = config.get('auth:filesReadTokenSecret');
+      assert.strictEqual(coreAInfo.secretFingerprints['auth.filesReadTokenSecret'],
+        fingerprintable(filesSecret) ? secretFingerprint(filesSecret, 'auth.filesReadTokenSecret') : undefined);
       assert.strictEqual(typeof coreAInfo.release, 'string');
       assert.ok(!JSON.stringify(res.body).includes('some_key_yo'), 'no secret value');
       assert.deepStrictEqual(coreBInfo.secretFingerprints, { 'auth.adminAccessKey': 'abcd1234' });
       assert.strictEqual(coreBInfo.release, '9.9.9');
+    });
+
+    it('[MC07C] the fingerprints are answered to `config:security` holders only: a viewer gets the list without them', async function () {
+      const roles = require('business/src/admin/roles.ts');
+      const sessions = require('business/src/admin/sessions.ts');
+      const db = getPlatformDB();
+      const userId = 'mc07viewer' + Date.now().toString(36);
+      await roles.grantRole(db, userId, { role: 'viewer', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+      try {
+        const { token } = await sessions.createAdminSession(db, { userId, homeCore: CORE_A, mfaAt: Date.now(), now: Date.now(), ttlMs: 60 * 60 * 1000 });
+        const res = await request.get('/system/admin/cores').set('Authorization', 'AdminSession ' + token);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        const coreBInfo = res.body.cores.find(c => c.id === CORE_B);
+        assert.ok(coreBInfo, 'listed');
+        assert.deepStrictEqual(coreBInfo.secretFingerprints, {});
+        assert.strictEqual(coreBInfo.release, '9.9.9');
+      } finally {
+        await db.deletePlatformKv('admin-role/' + userId);
+      }
     });
   });
 

@@ -158,7 +158,12 @@ function checkRequiredWhen (config, problems) {
 // a config file (or a common stand-in) is as good as public, so it never boots;
 // in production a short value, or one published for development and tests, is
 // refused too.
-const SECRET_PATHS = ['auth:adminAccessKey', 'auth:filesReadTokenSecret', 'platform:piiHmacKey', 'oauth:stateKey', 'sso:stateKey'];
+// `letsEncrypt:atRestKey` is checked while Let's Encrypt is on (its REQUIRED_WHEN):
+// not in OPTIONAL_SECRET_PATHS, the shipped default is a placeholder the core
+// boots with while it is off. `accountErasure:ledger:hmacKey` is in neither: its
+// shape check requires base64 of 32 bytes, stricter than this rule.
+const SECRET_PATHS = ['auth:adminAccessKey', 'auth:filesReadTokenSecret', 'platform:piiHmacKey', 'oauth:stateKey', 'sso:stateKey',
+  'letsEncrypt:atRestKey'];
 const { weakSecretReason, MIN_SECRET_LENGTH } = require('../../components/business/src/secretValues.ts');
 
 // Secrets that may be left empty while their feature is off (REQUIRED_WHEN

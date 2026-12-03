@@ -91,11 +91,30 @@ describe('[PLCF] files report and secret fingerprints', function () {
     assert.match(notApplied['oauth.clientRegistration.mode'].reason, /not applied/);
   });
 
-  it('[PLCF3] secret fingerprints: HMAC of a label keyed by the secret itself, 8 hex characters, only for the secrets set', () => {
-    const config = readerOf({ auth: { adminAccessKey: 'key-one', filesReadTokenSecret: '' }, cluster: { peerKey: 'peer' } });
+  it('[PLCF4] a subtree the effective configuration reports as one redacted entry (secret, opaque) is one key: no inner name listed', () => {
+    const override = {
+      services: { mfa: { sms: { endpoints: { verify: { url: 'https://sms.example', headers: { 'x-vendor-key': 'k' } } } } } },
+      oauth: { extensionOptions: { vendorSetting: { nested: 1 } } },
+      storages: { engines: { postgresql: { password: 'pg-password-of-the-test' } } }
+    };
+    const lines = filesReport({ scopes: scopesOf({ override, defaults: { services: {}, oauth: {}, storages: {}, portal: {}, platform: {} } }), rows: new Map(), config: readerOf(override) });
+    const keys = lines.map((l) => l.key).sort();
+    assert.deepEqual(keys, ['oauth.extensionOptions', 'services.mfa.sms.endpoints', 'storages.engines.postgresql.password']);
+    assert.ok(!JSON.stringify(lines).includes('x-vendor-key') && !JSON.stringify(lines).includes('vendorSetting'), 'no inner name');
+  });
+
+  it('[PLCF3] secret fingerprints: HMAC of a label keyed by the secret itself, 8 hex characters, only for the secrets set and strong enough', () => {
+    const KEY_ONE = 'key-one-long-random-enough-0123456789';
+    const config = readerOf({
+      auth: { adminAccessKey: KEY_ONE, filesReadTokenSecret: '' },
+      cluster: { peerKey: 'peer-key-long-random-enough-9876543210' },
+      // Too short, a placeholder: a guess of it is tested offline in no time, nothing published.
+      platform: { piiHmacKey: 'short-key' },
+      letsEncrypt: { atRestKey: 'REPLACE ME' }
+    });
     const fps = secretFingerprints(config);
     assert.deepEqual(Object.keys(fps).sort(), ['auth.adminAccessKey', 'cluster.peerKey']);
-    assert.equal(fps['auth.adminAccessKey'], createHmac('sha256', 'key-one').update('pryv-secret-fingerprint:auth.adminAccessKey').digest('hex').slice(0, 8));
+    assert.equal(fps['auth.adminAccessKey'], createHmac('sha256', KEY_ONE).update('pryv-secret-fingerprint:auth.adminAccessKey').digest('hex').slice(0, 8));
     assert.match(fps['cluster.peerKey'], /^[0-9a-f]{8}$/);
     assert.equal(secretFingerprint('same', 'auth.adminAccessKey'), secretFingerprint('same', 'auth.adminAccessKey'), 'equal secrets, equal fingerprints');
     assert.notEqual(secretFingerprint('same', 'auth.adminAccessKey'), secretFingerprint('same', 'cluster.peerKey'), 'one per key');

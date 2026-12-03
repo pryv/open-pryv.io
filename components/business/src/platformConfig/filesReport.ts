@@ -28,7 +28,11 @@ import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
  *
  * No value is reported (secrets live in these layers). Only the sections the
  * configuration knows are read (the environment holds every variable of the
- * process).
+ * process). A subtree the effective configuration reports as one redacted
+ * entry (`secret` or `opaque`) is one key here too, its inner names left
+ * out. Keys use the encoded path of the effective configuration's `keys`;
+ * an array is one key (the effective configuration lists an array of
+ * objects per element, `<key>.<i>.<field>`).
  */
 
 export type FilesReportStatus = 'floor' | 'movable' | 'removable';
@@ -60,7 +64,17 @@ function getOwn (tree: unknown, segments: readonly string[]): { found: boolean; 
   return { found: cur !== undefined, value: cur };
 }
 
+/**
+ * The keys set under `node`: one per leaf, and one for a whole subtree the
+ * effective configuration reports as a single redacted entry (a rule of class
+ * `secret` or `opaque`), whose inner names are not listed either.
+ */
 function leaves (node: unknown, segments: string[], depth: number, out: string[][]): void {
+  const rule = findRule(segments);
+  if (rule != null && (rule.class === 'secret' || rule.class === 'opaque')) {
+    if (node !== undefined) out.push(segments);
+    return;
+  }
   if (isPlainObject(node) && depth < MAX_DEPTH) {
     for (const k of Object.keys(node)) leaves(node[k], [...segments, k], depth + 1, out);
     return;

@@ -11,6 +11,8 @@ import type { Platform } from 'platform/src/Platform.ts';
 import { ledgerKey, listErasureRecords, lookupErasureRecords, otherKeyRecordCount, parseCursor, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from 'business/src/erasureLedger/index.ts';
 import { buildEffectiveConfig, scopesFromStores } from 'business/src/effectiveConfig/index.ts';
 import { SECRET_FINGERPRINT_KEYS } from 'business/src/platformConfig/secretFingerprints.ts';
+import { permissionsOf } from 'business/src/admin/roles.ts';
+import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { filesReport } from 'business/src/platformConfig/filesReport.ts';
 
 const require = createRequire(import.meta.url);
@@ -307,6 +309,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   );
 
   // --------------------------------------------------------------- listCores
+  /** A core row's release, shape-checked as its neighbour (the row may be another release's): at most 64 characters. */
+  function releaseOf (raw: string): string | null {
+    return raw.length > 0 && raw.length <= 64 ? raw : null;
+  }
+
   /** A core row's secret fingerprints, shape-checked (the row may be another release's): `{}` when none. */
   function fingerprintsOf (raw: unknown): Record<string, string> {
     const out: Record<string, string> = {};
@@ -318,9 +325,22 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return out;
   }
 
+  /**
+   * Whether the caller holds `config:security` from a grant at scope platform
+   * (the owner; the admin key and the setup session hold every permission):
+   * a secret fingerprint lets its reader test guesses of the secret offline,
+   * so only the owner's drift view gets them.
+   */
+  function holdsConfigSecurity (context: MethodContext): boolean {
+    const subject = (context as { adminSubject?: AdminSubject }).adminSubject;
+    if (subject == null || !subject.permissions.has('config:security')) return false;
+    if (subject.kind === 'session' && !permissionsOf(subject.role ?? null, Date.now()).has('config:security')) return false;
+    return true;
+  }
+
   systemAPI.register('system.listCores',
     auditAs('subject'),
-    async function listCores (_context: MethodContext, _params: unknown, result: ResultBag, next: Next) {
+    async function listCores (context: MethodContext, _params: unknown, result: ResultBag, next: Next) {
       try {
         const allCores = await platform.getAllCoreInfos();
         // Count users per core from PlatformDB
@@ -334,15 +354,17 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
             counts[mapping.coreId]++;
           }
         }
+        const withFingerprints = holdsConfigSecurity(context);
         result.cores = allCores.map((core: { id: string; hosting?: string; available?: boolean; release?: unknown; secretFingerprints?: unknown }) => ({
           id: core.id,
           url: platform.coreIdToUrl(core.id),
           hosting: core.hosting || null,
           available: core.available !== false,
           userCount: counts[core.id] || 0,
-          release: typeof core.release === 'string' ? core.release : null,
-          // Of the secrets of each core's files (never a value): a core that differs holds another secret.
-          secretFingerprints: fingerprintsOf(core.secretFingerprints)
+          release: typeof core.release === 'string' ? releaseOf(core.release) : null,
+          // Of the secrets of each core's files (never a value): a core that
+          // differs holds another secret. `config:security` holders only, `{}` for others.
+          secretFingerprints: withFingerprints ? fingerprintsOf(core.secretFingerprints) : {}
         }));
         next();
       } catch (err) {
@@ -609,10 +631,15 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           } catch (err) {
             logger.warn('[config-effective-read] platform store rows not read for the files report: ' + (err instanceof Error ? err.message : String(err)));
           }
-          const files: Record<string, unknown> = {};
-          for (const line of filesReport({ scopes, rows, config })) files[line.key] = { status: line.status, reason: line.reason, layers: line.layers };
           result.keys = doc.keys;
-          result.files = files;
+          // A diagnostic beside the keys: its failure is logged, the keys are still answered (no `files`).
+          try {
+            const files: Record<string, unknown> = {};
+            for (const line of filesReport({ scopes, rows, config })) files[line.key] = { status: line.status, reason: line.reason, layers: line.layers };
+            result.files = files;
+          } catch (err) {
+            logger.warn('[config-effective-read] the files report failed: ' + (err instanceof Error ? err.message : String(err)));
+          }
         }
         next();
       } catch (err) {

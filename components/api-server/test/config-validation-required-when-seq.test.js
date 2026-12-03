@@ -858,6 +858,22 @@ describe('[CVWS] config-validation weak secrets', () => {
     }
   });
 
+  it('[CVWS2B] in production with Let\'s Encrypt on, a short letsEncrypt.atRestKey is refused; a 32-byte base64 key passes', () => {
+    const saved = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const base = { ...allHappy, 'auth:adminAccessKey': 'a1'.repeat(16), 'auth:filesReadTokenSecret': 'b2'.repeat(16), 'letsEncrypt:enabled': true };
+      let problems = [];
+      checkRequiredWhen(fakeConfig({ ...base, 'letsEncrypt:atRestKey': 'c2hvcnQ=' }), problems);
+      assert.ok(problems.find((p) => p.payload && p.payload.path === 'letsEncrypt:atRestKey' && p.payload.weakSecret), JSON.stringify(problems));
+      problems = [];
+      checkRequiredWhen(fakeConfig({ ...base, 'letsEncrypt:atRestKey': Buffer.alloc(32, 7).toString('base64') }), problems);
+      assert.deepStrictEqual(problems.filter((p) => p.payload && p.payload.path === 'letsEncrypt:atRestKey'), []);
+    } finally {
+      process.env.NODE_ENV = saved;
+    }
+  });
+
   it('[CVPK1] hashed PII without a piiHmacKey (absent, empty or placeholder) refuses the boot', () => {
     for (const value of [undefined, '', 'REPLACE ME', 0]) {
       const problems = [];
