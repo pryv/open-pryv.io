@@ -65,7 +65,7 @@ describe('[RQLI] node-local platform reads (real rqlited, leader + non-voter)', 
     await leader.init();
     follower = new DBrqlite(bUrl());
     await waitFor(async () => (await follower.query('SELECT 1 FROM keyValue LIMIT 1', [], 'none')) != null, 15_000, 'the table on the follower');
-    // `/readyz?sync` answered: node-local reads are used from now on.
+    // Seen in sync: node-local reads are used from now on.
     assert.equal(await follower.syncLocalReads(), true);
   });
 

@@ -11,20 +11,22 @@
   `getSessionIndex` (`localHit`) and `getRevokedAt` (`local`). rqlited answers a refused read with HTTP 200
   `{"results":[],"error":"stale read"}`.
 - `freshness_strict` does not bound the age of the applied data while a node catches up (it passes as long as
-  the node applies entries). So node-local reads are used only once `syncLocalReads()` saw `/readyz?sync`
-  answered (the node applied the leader's commit index); any read or write without an answer or that cannot
+  the node applies entries). So node-local reads are used only once `syncLocalReads()` saw the node in sync: a
+  `strong` read answers the index of its Raft entry (`raft_index`), then the node's `/status` must show
+  `fsm_index` at or past it (`/readyz?sync` compares commit indexes only, so it passes before the entries are
+  applied); any read or write without an answer or that cannot
   connect, a local attempt refused or unanswered, and `localSyncIdleMs` (5 s) without an answered exchange in
   this process clear that mark (per `DBrqlite` instance, so per process), and the next mode read starts a new
   check (not waited for: meanwhile mode reads go to the leader). A generation counter keeps a check answered
   before a clearing from setting the mark after it. Cost on a quiet follower: the first introspection after
-  5 s idle pays one leader round trip. Remaining gap: an outage this process did not notice, shorter than
+  5 s idle pays one leader round trip, and its check one strong read (a Raft log entry). Remaining gap: an outage this process did not notice, shorter than
   that idle bound. A lazy-expired row read node-locally is deleted only if the leader still holds the same
   value.
 - New config key `storages.engines.rqlite.localReadFreshnessMs` (per-core, default 1000, whole ms, at most
   60000, 0 = off): default config, engine manifest, effective-config classification, the `bin/init.js`
   appendix, `INSTALL.md`.
 - `routes/oauth2/perUserIssuer.ts` reads through `getUserCoreForRouting`, a miss confirmed by `getUserCore`.
-- Tests `[RQLR1]` to `[RQLR8]`, `[RQLI1]` to `[RQLI4]` (new `local-reads-integration.test.js`, two real rqlited
+- Tests `[RQLR1]` to `[RQLR9]`, `[RQLI1]` to `[RQLI4]` (new `local-reads-integration.test.js`, two real rqlited
   nodes), `[OXI09]`, `[OXI10]`, `[PUIR1]`.
 
 ### CMC: counterparty writes limited to its own channel messages

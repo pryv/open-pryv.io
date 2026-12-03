@@ -40,8 +40,8 @@ type ReadLevel = 'none' | 'weak' | 'linearizable' | 'strong';
 const READ_RETRY_MS = 100;
 /** Ceiling of `localReadFreshnessMs` (one minute: past it, node-local reads bound nothing useful). */
 const MAX_LOCAL_READ_FRESHNESS_MS = 60_000;
-/** How long one `/readyz?sync` check waits for the node to catch up. */
-const SYNC_CHECK_TIMEOUT = '2s';
+/** Pause between two reads of this node's applied index during a sync check. */
+const SYNC_POLL_MS = 25;
 
 /**
  * A statement rqlite did not answer: no leader, leader unreachable, HTTP 503,
@@ -89,7 +89,7 @@ class DBrqlite {
    * goes to the leader. In normal replication the copy is then at most the
    * replication delay behind; a node catching up after an outage can still be
    * applying older entries, which is why node-local reads also wait until the
-   * node reported itself in sync (`/readyz?sync`, see `syncLocalReads`) since
+   * node was seen in sync (see `syncLocalReads`) since
    * this process last lost contact or went `localSyncIdleMs` without an
    * answered exchange. What remains is an outage this process did not notice,
    * shorter than that. 0 = no node-local reads.
@@ -101,9 +101,11 @@ class DBrqlite {
    * happened meanwhile): the next node-local read then checks again.
    */
   localSyncIdleMs: number = 5000;
+  /** How long one sync check may take (its read at the leader, then the node catching up). */
+  localSyncWaitMs: number = 2000;
   /**
-   * Set once this node answered `/readyz?sync` (it applied the leader's commit
-   * index); cleared whenever a read or write gets no answer or cannot connect
+   * Set once this node was seen in sync (`syncLocalReads`: it applied the
+   * entry of a read confirmed through Raft); cleared whenever a read or write gets no answer or cannot connect
    * (contact lost), and after `localSyncIdleMs` without an answered exchange.
    * Node-local reads are used only while it is set.
    */
@@ -112,7 +114,7 @@ class DBrqlite {
   #syncGeneration: number = 0;
   /** When this process last had an answered exchange with its platform node (ms). */
   #lastAnswerAt: number = 0;
-  /** The `/readyz?sync` check in progress, if any. */
+  /** The sync check in progress, if any. */
   #syncCheck: Promise<boolean> | null = null;
   /**
    * Set when a read used its whole wait without an answer: later reads make
@@ -144,10 +146,16 @@ class DBrqlite {
 
   /**
    * Whether this node may answer node-local reads: checks once (concurrent
-   * callers share the check) that rqlited reports itself in sync with the
-   * leader (`/readyz?sync`: it applied the leader's commit index), so a node
-   * that comes back after an outage replays the missed entries before its copy
-   * is read. Not blocking for reads: until it passes, they go to the leader.
+   * callers share the check) that this node is in sync with the leader, so a
+   * node that comes back after an outage replays the missed entries before its
+   * copy is read: a `strong` read goes through the leader and the Raft log and
+   * answers the index of its own log entry; the node is in sync once its
+   * database has applied that entry (`fsm_index` of its `/status`).
+   * Not `/readyz?sync`: in rqlite 10 it compares commit indexes only, the
+   * node's against the last one it received from the leader, so it passes
+   * before the entries are applied, and at once on a node that has not heard
+   * of what it missed yet.
+   * Not blocking for reads: until it passes, they go to the leader.
    */
   async syncLocalReads (): Promise<boolean> {
     if (this.#isLocalSynced()) return true;
@@ -155,9 +163,9 @@ class DBrqlite {
       const generation = this.#syncGeneration;
       this.#syncCheck = (async () => {
         try {
-          const res = await fetch(this.url + '/readyz?sync&timeout=' + SYNC_CHECK_TIMEOUT, { headers: this.#headers() });
+          const inSync = await this.#checkSync();
           // Contact lost while the check was answered: it says nothing any more.
-          if (res.ok && generation === this.#syncGeneration) {
+          if (inSync && generation === this.#syncGeneration) {
             this.#localSynced = true;
             this.#answered();
           }
@@ -167,6 +175,29 @@ class DBrqlite {
       })();
     }
     return await this.#syncCheck;
+  }
+
+  /** One sync check, see `syncLocalReads`; throws or answers false when not shown in sync in time. */
+  async #checkSync (): Promise<boolean> {
+    const deadline = Date.now() + this.localSyncWaitMs;
+    const fetchJson = async (path: string, body?: string) => {
+      const res = await fetch(this.url + path, {
+        method: body == null ? 'GET' : 'POST',
+        headers: this.#headers(),
+        body,
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))
+      });
+      return res.ok ? await res.json() : null;
+    };
+    const read = await fetchJson('/db/query?level=strong&raft_index', '[["SELECT 1"]]');
+    const target = read?.error == null && read?.results?.[0]?.error == null ? read?.raft_index : null;
+    if (!Number.isSafeInteger(target) || target < 1) return false;
+    for (;;) {
+      const applied = (await fetchJson('/status'))?.store?.fsm_index;
+      if (Number.isSafeInteger(applied) && applied >= target) return true;
+      if (Date.now() + SYNC_POLL_MS >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, SYNC_POLL_MS));
+    }
   }
 
   /** The in-sync mark, dropped when this process went `localSyncIdleMs` without an answered exchange. */

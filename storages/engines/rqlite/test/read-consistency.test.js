@@ -285,28 +285,41 @@ describe('[RQNA] rqlite writes without a result', () => {
 
 // Reads that tolerate a short delay may be answered by this node's own copy
 // when it is fresh (`level=none&freshness=...&freshness_strict`), once the node
-// reported itself in sync (`/readyz?sync`); a refused, unanswered or failed
+// was seen in sync (`syncLocalReads`); a refused, unanswered or failed
 // attempt, and a row not found in `localHit` mode, fall back to the
 // default-level read.
 describe('[RQLR] node-local reads', () => {
   const LOCAL = /[?&]level=none&freshness=1000ms&freshness_strict(&|$)/;
   const row = (value) => ({ results: [{ columns: ['value'], values: [[value]] }] });
   const NO_ROW = { results: [{ columns: ['value'] }] };
-  let db, originalFetch, calls, urls, bodies, syncChecks, syncStatus;
-  // When set, `/readyz` answers only once this promise resolves.
+  const SYNC_READ = '/db/query?level=strong&raft_index';
+  let db, originalFetch, calls, urls, bodies, syncChecks, syncStatus, raftIndex, fsmIndexes;
+  // When set, the sync check's read answers only once this promise resolves.
   let syncHeld = null;
 
-  // `/readyz` requests are answered `syncStatus` and counted apart.
+  // The two requests of a sync check are counted apart: the strong read answers
+  // `syncStatus` (200: the index `raftIndex`), `/status` the next of `fsmIndexes`
+  // (the last one repeated).
   function answer (answers) {
     calls = 0;
     urls = [];
     bodies = [];
     syncChecks = [];
     global.fetch = async (url, init) => {
-      if (url.includes('/readyz')) {
+      if (url.endsWith(SYNC_READ)) {
         syncChecks.push(url);
         if (syncHeld != null) await syncHeld;
-        return { ok: syncStatus === 200, status: syncStatus, async text () { return ''; } };
+        return {
+          ok: syncStatus === 200,
+          status: syncStatus,
+          async json () { return { ...row(1), raft_index: raftIndex }; },
+          async text () { return ''; }
+        };
+      }
+      if (url.endsWith('/status')) {
+        syncChecks.push(url);
+        const fsmIndex = fsmIndexes.length > 1 ? fsmIndexes.shift() : fsmIndexes[0];
+        return { ok: true, status: 200, async json () { return { store: { fsm_index: fsmIndex } }; } };
       }
       urls.push(url);
       bodies.push(init?.body);
@@ -322,6 +335,8 @@ describe('[RQLR] node-local reads', () => {
     db = new DBrqlite('http://localhost:4001');
     originalFetch = global.fetch;
     syncStatus = 200;
+    raftIndex = 7;
+    fsmIndexes = [7];
     answer([]);
     assert.equal(await db.syncLocalReads(), true);
   });
@@ -436,7 +451,7 @@ describe('[RQLR] node-local reads', () => {
     assert.doesNotMatch(urls[0], /[?&]level=/);
     assert.equal(await fresh.syncLocalReads(), false);
     assert.ok(syncChecks.length >= 1);
-    for (const url of syncChecks) assert.match(url, /\/readyz\?sync&timeout=/);
+    for (const url of syncChecks) assert.ok(url.endsWith(SYNC_READ), 'no index: nothing to compare');
     // Once in sync, node-local.
     syncStatus = 200;
     assert.equal(await fresh.syncLocalReads(), true);
@@ -509,5 +524,36 @@ describe('[RQLR] node-local reads', () => {
     await notLocal(across);
     answer([]);
     assert.equal(await across.syncLocalReads(), true, 'a new check sets it');
+  });
+
+  it('[RQLR9] in sync only once this node applied the entry of a read confirmed through Raft', async () => {
+    const behind = new DBrqlite('http://localhost:4001');
+    answer([]);
+    // Behind, then caught up while the check waits.
+    raftIndex = 42;
+    fsmIndexes = [40, 41, 42];
+    assert.equal(await behind.syncLocalReads(), true);
+    assert.equal(syncChecks.filter((url) => url.endsWith('/status')).length, 3);
+    // Still behind at the end of the wait, and answers that show nothing.
+    const never = async (what) => {
+      const lagging = new DBrqlite('http://localhost:4001');
+      lagging.localSyncWaitMs = 80;
+      answer([row('leader')]);
+      assert.equal(await lagging.syncLocalReads(), false, what);
+      assert.equal(await lagging.getPlatformKv('k', 'local'), 'leader', what);
+      assert.doesNotMatch(urls[0], /[?&]level=/);
+      await lagging.syncLocalReads();
+    };
+    fsmIndexes = [41];
+    await never('applied index behind');
+    for (const index of [undefined, '42', NaN]) {
+      fsmIndexes = [index];
+      await never('applied index ' + index);
+    }
+    fsmIndexes = [42];
+    for (const index of [undefined, 0, '42']) {
+      raftIndex = index;
+      await never('no usable index: ' + index);
+    }
   });
 });

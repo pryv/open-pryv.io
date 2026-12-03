@@ -1521,7 +1521,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # storages.engines.rqlite.localReadFreshnessMs: reads that tolerate a short
 # # delay (OAuth token introspection: client records, client revocations, the
 # # token index) are answered by this core's own copy of the platform DB once it
-# # reported itself in sync with the leader and while it hears from the leader
+# # was seen in sync with the leader and while it hears from the leader
 # # within this time (default 1000 ms, at most 60000); otherwise by the leader.
 # # In normal replication an operator's revoke or suspend reaches a core that is
 # # not the leader after the replication delay; a copy catching up after an
