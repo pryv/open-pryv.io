@@ -170,15 +170,44 @@ that id with the stored base id and did not find the access:
   gone. It is deleted under its current id, and looked for by its base id. The member access ask records and answers
   the base id.
 - **`consent/scope-update-cmc`** takes `accessId` with its current serial (it was refused with
-  `cmc-scope-update-target-not-counterparty`) or none; an id read before a later `accesses.update` of the grant
-  fails with `stale-access-id`, nothing changed. (A scope update does not change the serial.)
+  `cmc-scope-update-target-not-counterparty`) or none; an id read before a later `accesses.update` or scope update of
+  the grant fails with `stale-access-id`, nothing changed.
 - **`delegations.detach`**: `keepAccessIds` takes the ids as `accesses.get` returns them (a grant updated since
-  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed). A serial must be the grant's
-  current one: otherwise the call is refused with that same id, `data: { accessId, currentSerial }`, nothing changed
-  (read the grants again, or keep none). Without a serial the grant is kept as it is. A grant named by its serial and
-  updated while the call runs is not kept.
+  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed). **Behaviour change:** the id must
+  be the grant's current one, as for `accesses.update`: with its serial once updated, bare only when never updated.
+  Otherwise the call is refused with that same id, `data: { accessId, currentSerial }`, nothing changed (read the
+  grants again, or keep none): a delegate could widen a grant after the owner reviewed it. A grant updated while the
+  call runs is not kept. Detaching with an empty list is never refused for this.
 - **Access references**: a serial is read in plain decimal digits only (`<base>:1e0`, `<base>:0x1`, `<base>: 1` were
   taken for serial 1 by every method that takes an access id).
+
+### CMC scope updates version the access
+
+- **Behaviour change: a scope update raises the grant's serial, as `accesses.update` does.** A `consent/scope-update-cmc`
+  that changes the grant's permissions (self-initiated, or accepting a scope request), and the repair of a relationship
+  access whose permissions differ, wrote in place: the id did not change and the version before was lost. The id now
+  becomes `<base>:<serial + 1>`, the version before is in the access's history, `modified` / `modifiedBy` name the
+  access that wrote the trigger, and `accessesChanged` / `accessUpdated` are sent. A client that keeps the grant's id
+  across a scope update gets `409 stale-resource` from `accesses.update` / `accesses.delete`: read the access again
+  (the trigger's `accessId` stays the base id, and a `consent/revoke-cmc` takes any serial). Tokens are unchanged. The
+  plugin's own marks on an access do not raise its serial. Versions before this release are not recreated.
+- **Two scope updates decided on the same version** (naming one serial): one applies, the other fails with
+  `stale-access-id`; both applied.
+- **The webhooks made with the grant** are re-scoped by a scope update, as by `accesses.update`.
+- **A scope update delivered again by the retry loop** no longer writes the permissions again: it undid a change made
+  to the grant between the two attempts.
+
+### Consent offers and links
+
+- **Behaviour change: an offer's `requesterMeta` is bounded when written** (`consent/request-cmc`): `displayName`, `appId`
+  and `username` 200 characters, `appUrl` 2048, `host` 253, any other string 1000, 8 KB of JSON in all; larger is
+  refused with `cmc-invalid-event-content`. Offers already written, and those of another core, are read as before.
+- **`consent/invalidate-link-cmc`** is validated when written, as the other consent events: `capabilityId` a non-empty
+  string, `reason` (optional) a localized text. Otherwise `400 cmc-invalid-event-content`.
+- **OAuth: `GET /oauth2/authorize` reads a consent offer through the guarded client** used for every counterparty (no
+  private, loopback or reserved destination, https only unless `cluster.allowInsecurePeerUrl`, no redirect, name
+  pinned). **Behaviour change:** an offer published on a private network needs its host in `cmc.allowedPrivateHosts`;
+  otherwise `invalid_scope`.
 
 ### Username in the host, urlencoded `_json`
 
