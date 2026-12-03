@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 34 (2026-12-02), covering releases 2.0.0-rc.40 to 2.0.0-rc.97.
+**Report revision:** 35 (2026-12-03), covering releases 2.0.0-rc.40 to 2.0.0-rc.98.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -65,7 +65,9 @@ delegate token renewal, made in December 2026, added the one fixed in 2.0.0-rc.9
 investigation of the cross-account messaging revoke path, a review of the storage engines' SQL
 building and a review of the OAuth review routes, made in December 2026, added the three fixed in
 2.0.0-rc.96, and a dependency advisory published on 2026-12-01 and a review of the consent check on
-access requests, made in December 2026, added the two fixed in 2.0.0-rc.97; they were
+access requests, made in December 2026, added the two fixed in 2.0.0-rc.97, and a review of account
+delegation (chains of delegates and the credentials delegation keeps), made in December 2026, added
+the four fixed in 2.0.0-rc.98; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -77,7 +79,7 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 80 findings, each rated and described individually in
+The review and its follow-ups recorded 84 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
@@ -85,9 +87,9 @@ items reported through the public issue tracker or privately, are described but 
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
 | High | 26 | 0 | 0 |
-| Medium | 41 | 0 | 0 |
-| Low | 7 | 0 | 0 |
-| **Total** | **80** | **0** | **0** |
+| Medium | 42 | 0 | 0 |
+| Low | 10 | 0 | 0 |
+| **Total** | **84** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -160,6 +162,7 @@ its applicability is stated with it.
 | 2.0.0-rc.95 | 2026-12-01 | 1 High (a delegate token was accepted as the account's own sign-in by the administrator routes); lower-severity fixes (a renewed delegate token was unusable, rated Medium and not counted, availability only; a role could be granted to an id that is no account, rated Low and not counted); new rule: an account that has a delegate is not used for administration, and an account holding an administrator role takes no delegate; operator action: an administrator account that has a delegate detaches it, or cancels the pending request, before its next administrator session; revoke any role grant listed as not an account of this core that no core holds (`node bin/admin.js roles list`); on a multi-core platform, use the platform portal 0.3.1 (the default entry of this release) or send role grants to the account's home core (see that release below), pull the new image, or `npm install` on a native install | yes (2026-12-01) |
 | 2.0.0-rc.96 | 2026-12-01 | 1 Medium (a refused relationship revoke was carried out by the retry loop), 2 Low (PostgreSQL restore: item keys of a backup file reached the SQL text; an administrator could review its own account's OAuth applications); hardening (delegation failure answers without their internal detail, account erasure by an administrator with strict guards, platform trail reads recorded, no `username` in administration error logs, hosted-site `forwardQuery`); operator action: check past revokes in the retry records (see that release below), check a PostgreSQL core where an untrusted backup was restored, on a multi-core platform use the platform portal 0.4.0 (the default entry of this release), add `forwardQuery: false` to the portal's hosted site by hand, pull the new image, or `npm install` on a native install | yes (2026-12-01) |
 | 2.0.0-rc.97 | 2026-12-02 | 1 High (dependency `ws`: unbounded automatic pong replies could exhaust the server's memory, reachable without credential through the socket.io endpoint), 1 Low (the consent check on an access request read a cached copy of the access); hardening (`node-forge` 1.4.4, not reachable; managed user storage, off by default; auto-deletion sweep strict guards; legacy invitation cap; step-up refusals recorded); operator action: pull the new image, or `npm install` on a native install | yes (2026-12-02) |
+| 2.0.0-rc.98 | 2026-12-03 | 1 Medium (a delegate of a delegate obtained an owner-equivalent token of the first account), 3 Low (a delegate could read the credential that removes its own record of a delegation; the controlled account could obtain its delegate's token by signing in with the delegate's app id; with delegation off, a client could write a delegation marker on its own accesses); new administration surface, reviewed before release (the DNS zone in the platform store, permission `dns:zone` with a recent second factor, lockdown `permissions.refused`, DNS tool writes recorded in the platform trail); hardening (embedded DNS EDNS(0) with every UDP answer above 512 octets rate limited, team members and their delegates kept out of the OAuth review of their group's applications, managed store root listing); dependency update, not an audit finding: `fast-xml-parser` removed from the tree (GHSA-7cfw-w2rf-f3jc, moderate); operator action: before upgrading a core that runs the embedded DNS without `dns.records.root.ns`, check the NS names the registrar delegates to; on a multi-core platform the delegation rule holds once every core runs this release; end any token obtained through a chain of delegates (see that release below); a release earlier than this one refuses to start with `admin.lockdown.permissions`; pull the new image, or `npm install` on a native install | yes (2026-12-03) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -242,7 +245,8 @@ A summary of what the inventory covered. The full tables are internal working do
 ### 3.1 Callers (trust model)
 
 Anonymous callers; personal accesses (a login session); MFA-pending sessions; app accesses; shared
-accesses; delegated accesses acting for another account; consent and cross-account messaging
+accesses; delegated accesses acting for another account (since 2.0.0-rc.98 a delegate token does not
+act as a delegate of a further account); consent and cross-account messaging
 accesses; capability URLs and bearer keys that are not accesses (access-request poll keys,
 attachment read tokens, shared-secret keys, e-mail and password-reset links); OAuth2 clients and
 tokens; the admin key holder; administrators holding an administrator session, and the holder of a
@@ -257,14 +261,14 @@ attribution.
 |---|---|
 | API server: REST routes per account (events, streams, accesses, account, profile, MFA, webhooks, shared secrets, delegations, consent), batch calls, socket.io | public, access token |
 | Registration and access requests (`/reg/*`, `/users`, `/access/*`) | public, partly unauthenticated |
-| Administration (`/system/*`, `/reg/admin/*`, `/reg/records`, account deletion with the admin key) | admin key; on `/system/*`, since 2.0.0-rc.91, also an administrator session holding the route's permission, and a call carrying a foreign `Origin` without the admin key is refused; since 2.0.0-rc.92 a core's `admin.lockdown` can make writes read-only for every caller |
+| Administration (`/system/*`, `/reg/admin/*`, `/reg/records`, account deletion with the admin key) | admin key; on `/system/*`, since 2.0.0-rc.91, also an administrator session holding the route's permission, and a call carrying a foreign `Origin` without the admin key is refused; since 2.0.0-rc.92 a core's `admin.lockdown` can make writes read-only for every caller, and since 2.0.0-rc.98 refuse the acts of a listed permission (`admin.lockdown.permissions.refused`, today `dns:zone`) |
 | Platform setup (`/system/setup/*`, the built-in setup page `GET /system/setup/`, since 2.0.0-rc.91) | public; the setup steps need the one-time setup code while setup is pending, and the page answers `404` once setup is done |
 | Administration portal settings (`GET /system/portal/settings`, since 2.0.0-rc.92) | public, nothing secret; a call with an `Origin` follows the `/system` origin rule |
 | OAuth2 authorization server and third-party sign-in callbacks | public; the current validation of the apps an account granted (`POST /oauth2/clients/validation`, since 2.0.0-rc.92) needs the account's personal token |
 | HF series server (series reads and writes, batch) | public, access token |
 | Previews server and attachment downloads | public, access token or read token |
 | Hosted sites and proxy sites | public |
-| Embedded DNS (UDP and TCP) | public when enabled |
+| Embedded DNS (UDP and TCP; EDNS(0) since 2.0.0-rc.98): since 2.0.0-rc.98 the bare domain's records (A, AAAA, TXT, MX, CAA, NS, SOA) and MX and CAA of other names can be held in the platform store, the bare domain written only with `dns:zone` | public when enabled |
 | ACME HTTP-01 responder | public when Let's Encrypt is enabled (since 2.0.0-rc.92, port 80 is bound only when the challenge is http-01) |
 | rqlite platform database: HTTP API (loopback) and Raft (peer cores, mutual TLS) | local / peer cores |
 | Adapter routes (`/adapter/<name>/` on every host, since 2.0.0-rc.73, off unless configured): forwarded to a sidecar on the same host; on a per-user host (`<username>.<dns.domain>`, since 2.0.0-rc.75) the core names the addressed account to the sidecar (`X-Adapter-Name`, `X-Adapter-Base`, set by the core only, client-sent copies dropped) and answers `421` for an account of another core | public, authenticated by the sidecar, not by the core (the two headers are an address, not an identity) |
@@ -289,7 +293,9 @@ OAuth2 clients, observability, breach scope, integrity checks and index reconcil
 2.0.0-rc.91 platform administration (`bin/admin.js`: setup code, claim codes, roles, administrator
 sessions, on the platform database directly; since 2.0.0-rc.92 also role grants and the platform
 trail), and since 2.0.0-rc.92 platform-wide configuration (`bin/platform-config.js`) and the stored
-form of access tokens (`bin/access-tokens.js`: status, re-key, rollback). The configuration loader, the boot validation, and config-driven code loading were part of the review.
+form of access tokens (`bin/access-tokens.js`: status, re-key, rollback); since 2.0.0-rc.98
+`bin/dns-records.js` records each write and removal in the platform trail and refuses a write it
+cannot record. The configuration loader, the boot validation, and config-driven code loading were part of the review.
 The Docker image and its entrypoint (user, capabilities, owned directories) were reviewed as well.
 
 ### 3.4 File paths built from input
@@ -2646,7 +2652,10 @@ erasure ledger) appear in the release table only.
   truncated so that a real resolver retries over TCP), UDP lookups of unknown names to 100 a second
   for the whole server (`missesPerSecond`), and an HTTP client whose lookups found no account more
   than 60 times in a minute gets `429` for names not already cached
-  (`limits.routing.unknownNamesPerClientPerMinute`).
+  (`limits.routing.unknownNamesPerClientPerMinute`). Since 2.0.0-rc.98, which answers EDNS(0) queries
+  with UDP answers of up to 1232 octets, every UDP answer sent whole above 512 octets also counts
+  against `dns.responseRateLimit.perSecond`, whatever the name; answers of 512 octets or less on names
+  that need no platform lookup stay unlimited, and TCP is not limited.
 - **Residual:** an account moved to another core can still be routed to its former core for up to
   30 s, and a name just registered can be unknown for up to 5 s; during a flood of unknown names,
   an account the DNS has not resolved in the last 30 s gets the truncated answer and is resolved
@@ -3511,7 +3520,9 @@ review routes, all made in December 2026.
   and the refusal is recorded in the platform trail. For an administrator session they are served by the owner's
   home core only (`421 not-home-core` elsewhere; `503 review-conflict-unavailable` when the check cannot be made,
   nothing done). `suspend` stays open; the admin key holds no account and is not concerned. Team members of a
-  group account and chains of delegates are outside this rule.
+  group account, their delegates and chains of delegates were outside this rule until 2.0.0-rc.98, which
+  refuses team members of the owner's account and their delegates, and no longer lets a delegate token act as
+  a delegate (see that release).
 - **Operator action:** on a multi-core platform, use the platform portal 0.4.0 (the default entry of this release),
   which sends these acts to the owner's home core.
 
@@ -3605,6 +3616,124 @@ also ships the managed user storage (off by default) and hardening of the admini
   - The record of a platform trail read no longer holds a time range. A failed record no longer silences that reader
     for the hour.
   - Delegation log lines carry the error's name and code only, never its message, which could quote a request body.
+
+### Fixed in 2.0.0-rc.98 (deployed)
+
+2.0.0-rc.98 fixes four counted findings (one Medium, three Low), all in account delegation. They were found by a
+review of account delegation (chains of delegates and the credentials delegation keeps), made in December 2026; two
+of the Low were found while the fix of the other two was reviewed. The release also ships the DNS zone in the
+platform store (new administration surface, reviewed before release), EDNS(0) in the embedded DNS server, and
+hardening of the OAuth review and of the managed store's listing.
+
+#### A delegate of a delegate obtained an owner-equivalent token of the first account
+
+- **Severity:** Medium (counted). Authorization: an account the owner never chose acted with an owner-equivalent
+  token on its account, and no record on the owner's side named it. Precondition: account delegation on, an account
+  with an accepted delegate, and that delegate with an accepted delegate of its own.
+- **What could happen:** a delegate token is the personal-class token an accepted delegate holds on the account it
+  manages. Used on that account, it could ask a delegate token for the accounts that account itself manages
+  (`POST /{username}/delegations/controlled/{account}/token`), accept a delegation invite for it, or create a
+  controlled account for it. So the delegate of a delegate obtained the middle account's delegate token on the first
+  account: a token equal to that account's own sign-in for every method that takes a personal token, held by an
+  account its owner never chose.
+- **Affected:** releases up to 2.0.0-rc.97 with account delegation on.
+- **What changed:** these three calls answer `403 delegation-chain-not-allowed` to a delegate token, also inside a
+  batch call; they need a sign-in of the account itself. Listing, refusing an invite, dismissing a stale row and
+  inviting another delegate for the account are unchanged. Every client-facing delegation method is classified when
+  the server starts, and one in neither class stops the start. The check runs on the core of the account the token
+  acts as: on a multi-core platform it holds once every core runs this release.
+- **Residual:** a delegate has owner-equivalent control of the account it manages, so an act that gives it a sign-in
+  of that account (setting its password, or another change of that account's credentials open to a delegate token)
+  lets it sign in as that account and then act as its delegate. The fix removes the silent path, not that one; MFA
+  changes are refused to a delegate token.
+- **Operator action:** a token obtained through such a chain before the upgrade is the delegate token of the account
+  in the middle on the first account, shared by all of that delegate's clients; its ordinary use keeps the session
+  alive, so it does not expire on its own. To end it, the first account's owner detaches that delegate and invites it
+  again, or the delegate signs out with its delegate token and asks a new one.
+
+#### A delegate could read the credential that removes its own record of a delegation
+
+- **Severity:** Low (counted). Integrity of delegation records; no account data read.
+- **What could happen:** the accesses the platform keeps for a delegation (the control and notify channels, a pending
+  invite's capability, the delegate's token) were returned with `token` and `apiEndpoint` by `accesses.get` and
+  `accesses.getOne`. A delegate could read the notify credential in its own access list and use it to remove its own
+  record of the delegation, while its delegate token kept working and the controlled account still listed the
+  relationship as active: anything reading the delegate's side (a view of who acts for whom) was misled. A sign-in of
+  the controlled account could likewise read its delegate's token and the control credential.
+- **Affected:** releases up to 2.0.0-rc.97 with account delegation on.
+- **What changed:** these accesses are listed without `token` and `apiEndpoint` for every caller but the access
+  itself (history included); `clientData.delegation` still identifies them. Accesses a delegate granted (apps,
+  shares, consents) are unchanged.
+- **Operator action:** none.
+
+#### The controlled account could obtain its delegate's token by signing in with the delegate's app id
+
+- **Severity:** Low (counted). Attribution: acts recorded under the delegate's name.
+- **What could happen:** a delegate token is the session of the app id `delegation:<delegate>@<host>` on the account
+  it manages. A sign-in of that account naming the same app id, from a trusted origin, was answered the delegate's
+  live token, which the account could then use under the delegate's name.
+- **Affected:** releases up to 2.0.0-rc.97 with account delegation on.
+- **What changed:** sign-in, third-party sign-in and registration refuse an app id starting with `delegation:` (in any
+  case) with `400 invalid-operation`, before the password is checked, whatever the delegation setting.
+- **Operator action:** none.
+
+#### With delegation off, a client could write a delegation marker on its own accesses
+
+- **Severity:** Low (counted). Latent: no effect while delegation stays off.
+- **What could happen:** with `delegation.active: false`, `accesses.create` and `accesses.update` accepted a
+  client-written `clientData.delegation`, the marker by which delegation recognises its own accesses. Once delegation
+  was turned on, such an access would have been treated as one the platform created for a delegation.
+- **Affected:** releases up to 2.0.0-rc.97 run with account delegation off.
+- **What changed:** a client-written `clientData.delegation` is refused (`400 invalid-operation`,
+  `data.id: delegation-clientdata-forbidden`) whatever the setting, as it already was with delegation on.
+- **Operator action:** none.
+
+#### Hardening and changes in this release (not counted)
+
+- **DNS zone in the platform store** (new administration surface, reviewed twice before release): the bare domain's
+  records (A, AAAA, TXT, MX, CAA, NS, SOA, the reserved row `@`) and MX and CAA records of other names can be held in
+  the platform store and are served by every core. Writing or deleting `@`, and moving a name a core's files reserve
+  (`dns.staticEntries`) to the store, need the new permission `dns:zone` (owner role only, scope platform, a recent
+  second factor). Guards refuse a write while a core of an earlier release runs (it would drop rows it cannot read), a
+  CAA change that would stop the platform's own certificate renewal unless acknowledged, and an NS set that no
+  longer delegates to the platform's DNS cores unless acknowledged. The platform trail records the bare domain's
+  values before and after (public DNS data) and, for other names, the record kinds; `bin/dns-records.js` records each
+  write and removal there too, and refuses a write it cannot record. A core whose `dns.domain` differs from the
+  platform's logs an error at boot and reports it. Fixed on the way: an MX of priority 0 in the files was served as
+  10, and CAA flags were not checked.
+- **Lockdown by permission:** `admin.lockdown.permissions.refused` refuses every act only a listed permission
+  allows, to administrator sessions and the admin key alike (`403 admin-lockdown-permission`), `/reg/records`
+  included; `dns:zone` is the one this release knows, and the `gitops` profile lists it, so no store row replaces
+  the files' zone there. Under `gitops`, `/reg/records` also refuses a new row under a name the platform answers
+  itself. A release earlier than this one refuses to start with the setting. Rows already in the store when the
+  setting is applied are kept: remove `@` with `bin/dns-records.js delete @` from a core's shell.
+- **Embedded DNS: EDNS(0)** (RFC 6891). A query with an OPT record gets an OPT in every reply; UDP answers to it may
+  reach the size the client offers, at most 1232 octets. Every UDP answer sent whole above 512 octets counts against
+  the per-network response rate limit (`dns.responseRateLimit.perSecond`), whatever the name, so the larger answers
+  cannot be drawn unmetered with a forged source address. A malformed OPT is answered FORMERR without an OPT; an
+  EDNS version above 0 is answered BADVERS.
+- **OAuth review, separation of duties:** an administrator session whose account holds an active membership of the
+  account that owns the client, or of the publisher (a team member of a group account), is refused the review acts
+  and publisher decisions (`403 review-conflict-of-interest`, reason `member-of-owner`). A membership now records its
+  member's account id, stamped by the member's core; a value written by the client is removed. A membership recorded
+  without that id whose member the owner's core cannot tell apart from the reviewer is refused too
+  (`membership-unverified`). The rule also refuses an administrator whose account is an active delegate of an active
+  member of the owner's account (`delegate-of-member`; `member-delegation-unverified` when it cannot be decided), for
+  members on the owner's core; a member on another core is not covered. Remaining limit: the account-id match is a
+  guarantee only for membership offers minted by a platform core.
+- **Delegation, documented limit:** detaching a delegate does not revoke the relationship credentials (cross-account
+  messaging endpoints, a membership's endpoint included) it already read from the account's `:_cmc:inbox`; the
+  account rotates them by ending the relationship and creating it again.
+- **Managed store listing:** `streams.get` with `parentId: ':_managed:'` lists the part of the store the access may
+  see, without the streams withheld inside it, where it answered `403` when the user policy had no entry for the
+  store root; an access that may see nothing there is still refused. No read or write right changes. `bin/admin.js
+  managed-storage root create` derives the API endpoint as the server does and prints the token (on some cores it
+  created the root and printed no token); without any API endpoint it refuses before creating anything.
+- **Administration:** the account list (`GET /system/admin/users`, `users:read`) carries the account fields marked
+  shown, never the hidden ones nor the password.
+- **Dependency `fast-xml-parser`** (GHSA-7cfw-w2rf-f3jc, moderate: regular-expression denial of service in its XML
+  validator), pulled by the S3 client, is out of the tree (`@aws-sdk/xml-builder` 3.972.43). `npm audit --omit=dev`
+  reports 0.
 
 ---
 
@@ -3741,3 +3870,4 @@ This report is updated with every release that carries a security fix:
 | 32 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.95 | Adds 2.0.0-rc.95, a security hotfix of 2.0.0-rc.94: one counted finding (High: the administrator routes accepted a delegate token as the account's own sign-in), counts 75 (25 High); two lower-severity fixes not counted (a renewed delegate token was unusable; a role could be granted to an id that is no account); new rule keeping accounts with a delegate away from administration. Deployed on the maintainers' platforms (2026-12-01). |
 | 33 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.96 | Adds 2.0.0-rc.96: three counted findings (Medium: a refused relationship revoke was carried out by the retry loop; Low: PostgreSQL restore item keys reached the SQL text; Low: an administrator could review its own account's OAuth applications), counts 78 (41 Medium, 6 Low); hardening of the administration routes and delegation answers, not counted. Deployed on the maintainers' platforms (2026-12-01). |
 | 34 | 2026-12-02 | 2.0.0-rc.40 to 2.0.0-rc.97 | Adds 2.0.0-rc.97: two counted findings (High: dependency `ws` memory exhaustion through the socket.io endpoint; Low: the consent check on an access request read a cached access), counts 80 (26 High, 7 Low); managed user storage reviewed before release with no counted finding; administration and cross-account messaging hardening, not counted. Deployed on the maintainers' platforms (2026-12-02). |
+| 35 | 2026-12-03 | 2.0.0-rc.40 to 2.0.0-rc.98 | Adds 2.0.0-rc.98: four counted findings in account delegation (Medium: a delegate of a delegate obtained an owner-equivalent token of the first account; Low: a delegate could read the credential that removes its own record of a delegation; Low: the controlled account could obtain its delegate's token by signing in with the delegate's app id; Low: with delegation off, a client could write a delegation marker), counts 84 (42 Medium, 10 Low); the DNS zone in the platform store reviewed before release with no counted finding; EDNS(0) in the embedded DNS with UDP answers above 512 octets rate limited (the 2.0.0-rc.90 DNS item updated); team members and their delegates refused by the OAuth review (the 2.0.0-rc.96 item aligned); sections 3.1, 3.2 and 3.3 updated. Deployed on the maintainers' platforms (2026-12-03). |
