@@ -47,16 +47,26 @@
 // Every write passes `skipVersioning`, so the scrub does not archive the very
 // content it is removing.
 //
-// Version rows: REPORTED, NOT REWRITTEN. On a core running with
+// Version rows: rewritten too. On a core running with
 // `versioning.forceKeepHistory`, a history row holds the content as it was
 // before an update, so a record written before the fix can still have a
 // credential in its history, reachable through
 // `events.getOne?includeHistory=true`. The mall presents a version under its
-// HEAD's id (see getHistory in the engines), so an update through it would
-// rewrite the head instead. Rather than appear to clean them, this run counts
-// them and names the events, leaving the operator to decide. (The
-// `--legacy-collector` run below rewrites the version rows of its own
-// records.) A core with history off, which is the default, has none.
+// HEAD's id, so these rows are written through the local events store, by their
+// own id, as the `--legacy-collector` run below does: only the content and the
+// integrity change (the integrity is computed again when the stored one
+// verifies; any other value is kept as stored and listed, for
+// bin/integrity-check.js to report), on the row as stored at that moment.
+//   - The version rows of the records above, and those in the same streams whose
+//     record was deleted or changed to another type since. The versions of a
+//     record still mid-flight wait for it: that record is counted as skipped.
+//   - A version row of another type holding a credential is not one of these
+//     records: left as it is and reported (NOT CLEANED).
+// A core with history off, which is the default, has none. `modified` does not
+// change, so an incremental backup does not carry the rewritten rows.
+//
+// NOT reached: the current row of a DELETED record whose content the deletion
+// mode kept.
 //
 // Safe to re-run: an event with nothing left to remove is counted as clean and
 // not rewritten.
@@ -75,7 +85,7 @@
 //     ones that still hold a credential are counted by name.
 //   - Records are found by type, whatever their streams and their state
 //     (trashed, and deleted ones whose content the deletion mode kept).
-//   - Version rows ARE rewritten here (those of a record deleted or changed to
+//   - Version rows are rewritten (those of a record deleted or changed to
 //     another type included). The integrity of a rewritten row is computed
 //     again when the stored one verifies; any other value is kept as stored
 //     and counted, for bin/integrity-check.js to report. `modified` and
@@ -200,7 +210,7 @@ const TARGET_TYPES = [
 // snapshot in the internal retries stream, not off this row.
 const SETTLED = new Set(['completed', 'failed']);
 
-// Rows read per query by the `--legacy-collector` run.
+// Rows read per query.
 const PAGE_SIZE = 1000;
 
 // Set before the first stored row is read: see `crash`.
@@ -224,6 +234,7 @@ let readingRows = false;
     // path cannot drift apart on what counts as a credential.
     const cmc = require('cmc');
     const { hasCredential, scrubCredentials } = cmc;
+    const inScope = (streamIds) => inCmcScope(cmc, streamIds);
 
     const mall = await getMall();
     const usersIndex = await getUsersLocalIndex();
@@ -250,11 +261,14 @@ let readingRows = false;
       clean: 0,
       skippedUnsettled: 0,
       noStatus: 0,
+      versionRows: 0,
     };
-    // Events whose HISTORY still holds a credential (see the note at the top:
-    // reported, not rewritten). Kept as `username/eventId` so the operator can
+    // Events whose HISTORY still holds a credential this run does not remove
+    // (see the note at the top). Kept as `username/eventId` so the operator can
     // act on them.
     const dirtyHistory = [];
+    // Events with a version row whose stored integrity does not verify.
+    const unverified = [];
 
     for (const username of usernames) {
       const userId = byUsername[username];
@@ -266,6 +280,8 @@ let readingRows = false;
         state: 'all',
         limit: 1_000_000,
       });
+      // Per record: whether its versions wait for it, and how many hold a credential.
+      const heads = new Map();
       for (const event of (events || [])) {
         if (event == null || event.id == null) continue;
         // In scope: the app scopes (`:_cmc:apps:*`, where accept and refuse
@@ -274,11 +290,15 @@ let readingRows = false;
         // requester's own invite keeps its capabilityUrl and is a different
         // type anyway, and an event in the internal subtree is unreachable by
         // any API read path.
-        const streamIds = Array.isArray(event.streamIds) ? event.streamIds : [];
-        const inScope = streamIds.some((id) => typeof id === 'string' &&
-          (id.startsWith(cmc.NS_APPS + ':') || id === cmc.NS_INBOX));
-        if (!inScope) continue;
+        if (!inScope(event.streamIds)) continue;
         counts.seen++;
+
+        // History is checked whatever the head looks like: an already-clean
+        // head can still have a dirty version behind it.
+        const versions = mall.events.getHistory != null
+          ? await mall.events.getHistory(userId, event.id)
+          : [];
+        const dirtyVersions = (versions || []).filter((v) => hasCredential(v?.content)).length;
 
         // A record with NO status at all was never stamped: either its
         // dispatch could not write (the loop logs and moves on) or nothing
@@ -290,20 +310,12 @@ let readingRows = false;
           if (hasCredential(event.content)) counts.noStatus++;
         } else if (!SETTLED.has(status)) {
           // Still mid-flight: a live dispatch may be working on it.
-          if (hasCredential(event.content)) counts.skippedUnsettled++;
+          if (hasCredential(event.content) || dirtyVersions > 0) counts.skippedUnsettled++;
           else counts.clean++;
+          heads.set(event.id, { unsettled: true, dirtyVersions: 0 });
           continue;
         }
-
-        // History is checked whatever the head looks like: an already-clean
-        // head can still have a dirty version behind it.
-        const versions = mall.events.getHistory != null
-          ? await mall.events.getHistory(userId, event.id)
-          : [];
-        const dirtyVersions = (versions || []).filter((v) => hasCredential(v?.content)).length;
-        if (dirtyVersions > 0) {
-          dirtyHistory.push(username + '/' + event.id + ' (' + dirtyVersions + ' version row(s))');
-        }
+        heads.set(event.id, { unsettled: false, dirtyVersions });
 
         const cleaned = scrubCredentials(event.content);
         if (cleaned == null) { counts.clean++; continue; }
@@ -312,6 +324,10 @@ let readingRows = false;
 
         await mall.events.update(userId, { ...event, content: cleaned }, null, { skipVersioning: true });
       }
+      const versions = await scrubVersionRows({ mall, cmc, inScope, userId, heads, dryRun: args.dryRun });
+      counts.versionRows += versions.scrubbed;
+      for (const [eventId, n] of versions.left) dirtyHistory.push(username + '/' + eventId + ' (' + n + ' version row(s))');
+      for (const eventId of versions.unverified) unverified.push(username + '/' + eventId);
     }
 
     console.log('cmc-scrub-credentials: ' + (args.dryRun ? 'DRY-RUN (no writes)' : 'rewrite'));
@@ -324,6 +340,14 @@ let readingRows = false;
       console.log('  scrubbed (no status) ' + counts.noStatus +
         '  (never stamped by any dispatch; nothing was coming back for them)');
     }
+    if (counts.versionRows > 0) {
+      console.log('  version rows scrubbed ' + counts.versionRows);
+    }
+    if (unverified.length > 0) {
+      console.log('');
+      console.log('  ' + unverified.length + ' version row(s) whose integrity does not verify: kept as stored.');
+      for (const entry of unverified) console.log('    ' + entry);
+    }
     if (counts.skippedUnsettled > 0) {
       console.log('');
       console.log('  ' + counts.skippedUnsettled + ' record(s) still carry a credential and are still');
@@ -333,7 +357,7 @@ let readingRows = false;
     if (dirtyHistory.length > 0) {
       console.log('');
       console.log('  NOT CLEANED: ' + dirtyHistory.length + ' record(s) keep a credential in their');
-      console.log('  VERSION HISTORY, which this run does not rewrite. They are reachable through');
+      console.log('  VERSION HISTORY, in row(s) this run cannot rewrite. They are reachable through');
       console.log('  events.getOne?includeHistory=true by an access holding read on the stream.');
       console.log('  Revoke the relationship to invalidate the token, or delete the record.');
       for (const entry of dirtyHistory) console.log('    ' + entry);
@@ -343,6 +367,61 @@ let readingRows = false;
     crash(err);
   }
 })();
+
+/** The app scopes and the inbox (see the note in the loop). */
+function inCmcScope (cmc, streamIds) {
+  return Array.isArray(streamIds) && streamIds.some((id) => typeof id === 'string' &&
+    (id.startsWith(cmc.NS_APPS + ':') || id === cmc.NS_INBOX));
+}
+
+/**
+ * The version rows of one account that hold a credential: rewritten (with
+ * `dryRun`, counted), except those of a record still mid-flight and those that
+ * are not of a target type.
+ * @param heads the account's records: id => { unsettled, dirtyVersions }
+ * @returns {{ scrubbed: number, left: Map<string, number>, unverified: string[] }}
+ *   by event id, `left`: the rows that keep a credential
+ */
+async function scrubVersionRows ({ mall, cmc, inScope, userId, heads, dryRun }) {
+  const { storeDataUtils } = require('mall');
+  const { integrity } = require('business');
+  const { hasCredential, scrubCredentials } = cmc;
+  const { integrityFor } = cmc.legacyCollectorRun;
+  const hashing = { hashEvent: (event) => integrity.events.hash(event) };
+  const result = { scrubbed: 0, left: new Map(), unverified: [] };
+  for (const [eventId, head] of heads) if (head.dirtyVersions > 0) result.left.set(eventId, head.dirtyVersions);
+  const done = (eventId) => {
+    const n = (result.left.get(eventId) ?? 0) - 1;
+    if (n > 0) result.left.set(eventId, n); else result.left.delete(eventId);
+  };
+
+  const store = mall.events.eventsStores.get(storeDataUtils.LocalStoreId);
+  if (typeof store?._getRowsOfTypesPage !== 'function' || typeof store?._rewriteRowContent !== 'function') return result;
+  let afterId = null;
+  for (;;) {
+    const page = await store._getRowsOfTypesPage(userId, TARGET_TYPES, afterId, PAGE_SIZE);
+    for (const row of page) {
+      if (row.headId == null) continue;
+      const head = heads.get(row.headId);
+      if (head != null ? head.unsettled : !inScope(row.streamIds)) continue;
+      const cleaned = scrubCredentials(row.content);
+      if (cleaned == null) continue;
+      if (hasCredential(cleaned)) {
+        if (head == null) result.left.set(row.headId, (result.left.get(row.headId) ?? 0) + 1);
+        continue;
+      }
+      if (!integrityFor(hashing, row, cleaned).verified) result.unverified.push(row.headId);
+      const written = dryRun || await store._rewriteRowContent(userId, row.id, (stored) => {
+        const content = scrubCredentials(stored.content);
+        return content == null ? null : { content, integrity: integrityFor(hashing, stored, content).value };
+      });
+      if (written) result.scrubbed++;
+      if (head != null) done(row.headId);
+    }
+    if (page.length < PAGE_SIZE) return result;
+    afterId = page[page.length - 1].id;
+  }
+}
 
 /**
  * Once rows are read, never a message or a stack: it may quote a stored row.
@@ -490,7 +569,8 @@ function printUsage (stream) {
     '  node bin/cmc-scrub-credentials.js --user <username>  # one account only',
     '',
     'Covers consent/accept-cmc and consent/refuse-cmc in the user\'s own',
-    ':_cmc:apps:* scopes, and consent/back-channel-cmc delivered to :_cmc:inbox.',
+    ':_cmc:apps:* scopes, and consent/back-channel-cmc delivered to :_cmc:inbox,',
+    'their version rows included.',
     '',
     'Legacy collector records of an old client library (response/collector-v1,',
     'invite/collector-v1, request/collector-client-v1), instead of the CMC ones:',

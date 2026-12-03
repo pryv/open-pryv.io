@@ -66,7 +66,33 @@
   row added): the first write path that addresses a version row. SQLite: `UserDatabase.getRowsOfTypesPage` /
   `rewriteRowContent`.
 - Tests: cmc `[LGU1]`..`[LGUD]`, `[LGR1]`..`[LGRD]`, api-server `[LGC1]`..`[LGC9]`, `[LGCD]`, `[LGCE]`, mall `[LGE1]`..`[LGE4]` (the store methods).
-- The scrub and backfill tools no longer say that no write path addresses a version row: they do not rewrite them.
+- The scrub and backfill tools no longer say that no write path addresses a version row: `hfs-author-scrub.js` and
+  `events-stamp-backfill.js` do not rewrite them.
+
+### CMC records: version rows rewritten by the plain scrub run
+
+- `bin/cmc-scrub-credentials.js` `scrubVersionRows`: the version rows of the target types, through
+  `_getRowsOfTypesPage` / `_rewriteRowContent` (`legacyCollectorRun.integrityFor`, now exported, decides the
+  integrity). Scope: the records the run visits, plus the rows in `:_cmc:apps:*` / `:_cmc:inbox` whose record was
+  deleted or changed type; not those of a record still mid-flight (which is counted as skipped when only its history
+  holds a credential; it was counted as clean). `getHistory` still finds what is left to report.
+  Tests api-server `[CSV1]`..`[CSV5]`.
+
+### Account emails: the primary lock
+
+- `business/src/emails/operations.ts` `withPrimaryLock` (the `email-promote/<userId>` platform-store lock, now waited
+  for: 50 ms retries, 10 s, then `too-many-requests`; released only before its 30 s end; a failed release is logged):
+  taken by `promoteToPrimaryIfNone` (which gave up when it was held), `setPrimary`, `removeEmails`, the container
+  seeding (`ensureSeeded`, checked again under it) and `account.update { email }`, whose three steps (platform rows,
+  account, container sync) are now one (`writeAccountFields` in `methods/account.ts`). Tests `[DCEW1-7]`.
+
+### Failed account insert: the invitation stays the claimer's to give back
+
+- `usersRepository.compensateFailedInsert` deletes the platform rows of the name without `platform.deleteUser`, which
+  also reassigned the consumed invitation to a deleted account: the release that followed (registration,
+  `provisionAccount`) matched nothing. Tests `[LG59]`, `[DCEP17]`, `[DCEP18]` (an address taken between the check and
+  the write of a controlled-account creation, with and without a proof).
+
 ### Streams cache: no fill while a write is in progress
 
 - `cache.streamsWriteStarted(userId)` (called by the streams writes of both engines, ended after their

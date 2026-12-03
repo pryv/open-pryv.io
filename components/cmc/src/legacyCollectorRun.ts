@@ -363,7 +363,7 @@ async function * allRows (deps: Deps, userId: string, pageSize: number): AsyncGe
  * verifies on the row (a version row is hashed under its head's id), any
  * other value as stored.
  */
-function integrityFor (deps: Deps, row: Row, content: unknown): { value: string | null, verified: boolean } {
+function integrityFor (deps: Pick<Deps, 'hashEvent'>, row: Row, content: unknown): { value: string | null, verified: boolean } {
   if (row.integrity == null) return { value: null, verified: true };
   const hashed = { ...row, id: row.headId ?? row.id };
   if (deps.hashEvent(hashed) !== row.integrity) return { value: row.integrity, verified: false };
@@ -487,5 +487,5 @@ function printTotals (print: (line: string) => void, params: Params, totals: Tot
   }
 }
 
-export { runLegacyCollectorScrub, describeError };
+export { runLegacyCollectorScrub, integrityFor, describeError };
 export type { Deps as LegacyCollectorDeps };

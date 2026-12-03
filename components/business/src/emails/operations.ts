@@ -22,6 +22,7 @@ import * as storages from 'storages';
 
 import { getPlatform } from 'platform';
 import { getLogger } from '@pryv/boiler';
+import { factory as errorsFactory } from 'errors';
 import timestamp from 'unix-timestamp';
 import { mintToken, hashToken, hashEquals } from './tokens.ts';
 import { storeKeyHash } from '../auth/storeKeyHash.ts';
@@ -84,6 +85,50 @@ async function releaseSendSlot (userId: string, email: string): Promise<void> {
   await db.deleteAccessState(sendSlotKey(userId, email));
 }
 
+/** A lock not given back (a process that ended) is free again after this. */
+const PRIMARY_LOCK_TTL_MS = 30_000;
+/** How long a change waits for the one in progress before it is refused. */
+const PRIMARY_LOCK_WAIT_MS = 10_000;
+const PRIMARY_LOCK_RETRY_MS = 50;
+
+/**
+ * Run `work` while no other change of which address is primary is in progress
+ * on the account (platform-store lock, across the workers): the promotion of a
+ * proved address, `setPrimary`, `account.update { email }`, the seeding of the
+ * container, and `remove` (which refuses the primary). Each reads the state it
+ * decides on inside `work`. Not reentrant. A change that waited too long is
+ * refused (429). Without a platform store it runs unlocked (as the send
+ * throttle fails open).
+ */
+async function withPrimaryLock<T> (userId: string, work: () => Promise<T>): Promise<T> {
+  const db = getPlatformDB();
+  if (db == null) return await work();
+  const lockKey = 'email-promote/' + userId;
+  const giveUpAt = Date.now() + PRIMARY_LOCK_WAIT_MS;
+  let heldUntil = Date.now() + PRIMARY_LOCK_TTL_MS;
+  while (!(await db.setAccessStateIfAbsent(lockKey, 1, heldUntil))) {
+    if (Date.now() >= giveUpAt) {
+      throw errorsFactory.tooManyRequests('Another change of the emails of this account is in progress, please try again.', 5);
+    }
+    await new Promise((resolve) => setTimeout(resolve, PRIMARY_LOCK_RETRY_MS));
+    heldUntil = Date.now() + PRIMARY_LOCK_TTL_MS;
+  }
+  try {
+    return await work();
+  } finally {
+    // Past its end the lock may be another change's. A failed release must
+    // not hide what the work did: the lock ends by itself.
+    if (Date.now() < heldUntil) {
+      try {
+        await db.deleteAccessState(lockKey);
+      } catch (err) {
+        getLogger('business:emails:operations').warn(
+          'failed to release the email lock of account ' + userId, err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+}
+
 type ErrorsFactory = {
   invalidOperation (msg?: string, data?: unknown): Error;
   itemAlreadyExists (resource: string, data?: unknown): Error;
@@ -109,6 +154,13 @@ async function mintCodeOrNone (userId: string, value: string, maxAgeMs: number):
 
 /** Seed the container from the legacy primary on first use (existing users). */
 async function ensureSeeded (userId: string, legacyEmail: string | null): Promise<void> {
+  await container.ensureContainerStream(userId);
+  if (legacyEmail == null || (await container.getRawEvents(userId)).length > 0) return;
+  await withPrimaryLock(userId, async () => await seedIfEmpty(userId, legacyEmail));
+}
+
+/** {@link ensureSeeded}, under the primary lock. */
+async function seedIfEmpty (userId: string, legacyEmail: string | null): Promise<void> {
   await container.ensureContainerStream(userId);
   const events = await container.getRawEvents(userId);
   if (events.length === 0 && legacyEmail != null) {
@@ -202,8 +254,12 @@ async function addEmails (deps: Deps, ctx: UserContext, values: string[]): Promi
 
 /** remove: refuse the primary; release the row + delete the event per value. */
 async function removeEmails (deps: Deps, ctx: UserContext, values: string[]): Promise<void> {
+  await withPrimaryLock(ctx.userId, async () => await removeUnderLock(deps, ctx, values));
+}
+
+async function removeUnderLock (deps: Deps, ctx: UserContext, values: string[]): Promise<void> {
   const errors = deps.errors;
-  await ensureSeeded(ctx.userId, ctx.legacyEmail);
+  await seedIfEmpty(ctx.userId, ctx.legacyEmail);
   for (const value of values) {
     const ev = await container.findRawByValue(ctx.userId, value);
     if (ev == null) {
@@ -225,8 +281,12 @@ async function removeEmails (deps: Deps, ctx: UserContext, values: string[]): Pr
  * released it). Returns true when the legacy email actually changed.
  */
 async function setPrimary (deps: Deps, ctx: UserContext, value: string): Promise<boolean> {
+  return await withPrimaryLock(ctx.userId, async () => await setPrimaryUnderLock(deps, ctx, value));
+}
+
+async function setPrimaryUnderLock (deps: Deps, ctx: UserContext, value: string): Promise<boolean> {
   const errors = deps.errors;
-  await ensureSeeded(ctx.userId, ctx.legacyEmail);
+  await seedIfEmpty(ctx.userId, ctx.legacyEmail);
   const events = await container.getRawEvents(ctx.userId);
   const target = events.find((e) => e.content.value === value);
   if (target == null) {
@@ -338,16 +398,13 @@ type PromoteDeps = Deps & {
  * address's platform row is already held by the account (claimed when it was
  * proved), so only the legacy field and the entry change.
  *
- * One promotion at a time per account (a platform-store lock, with the state
- * read again under it): of two addresses proved at once, one becomes primary,
- * the other stays verified. Without a platform store the promotion runs
- * unlocked (as the send throttle fails open).
+ * One change of the primary at a time per account ({@link withPrimaryLock},
+ * with the state read under it): of two addresses proved at once, one becomes
+ * primary, the other stays verified; an address set as primary at the same
+ * moment is kept.
  */
 async function promoteToPrimaryIfNone (deps: PromoteDeps, ctx: UserContext, value: string): Promise<boolean> {
-  const db = getPlatformDB();
-  const lockKey = 'email-promote/' + ctx.userId;
-  if (db != null && !(await db.setAccessStateIfAbsent(lockKey, 1, Date.now() + 30_000))) return false;
-  try {
+  return await withPrimaryLock(ctx.userId, async () => {
     const legacy = await deps.usersRepository.getOnePropertyValue(ctx.userId, 'email');
     if (typeof legacy === 'string' && legacy.trim() !== '') return false;
     const events = await container.getRawEvents(ctx.userId);
@@ -357,9 +414,7 @@ async function promoteToPrimaryIfNone (deps: PromoteDeps, ctx: UserContext, valu
     await legacyEmailSwap(deps, { ...ctx, legacyEmail: null }, null, value);
     await container.setContent(ctx.userId, target, { primary: true }, ctx.accessId);
     return true;
-  } finally {
-    if (db != null) await db.deleteAccessState(lockKey);
-  }
+  });
 }
 
 /**
@@ -412,7 +467,8 @@ async function resendVerification (deps: Deps, ctx: UserContext, value: string):
  * swapped the singular field and its row; here we mirror the change into the
  * container: promote or create the new value as primary+verified, keep the old
  * primary as a verified non-primary (re-reserving its row), and drop the oldest
- * non-primary if that would exceed the cap.
+ * non-primary if that would exceed the cap. Called under the primary lock,
+ * together with the swap it mirrors ({@link withPrimaryLock}).
  */
 async function reconcileLegacyPrimaryChange (deps: Deps, ctx: UserContext, oldValue: string | null, newValue: string): Promise<void> {
   if (newValue == null || newValue === oldValue) return;
@@ -512,6 +568,7 @@ export {
   reserveSendSlot,
   releaseSendSlot,
   reconcileLegacyPrimaryChange,
+  withPrimaryLock,
   ensureSeeded
 };
 export type { Deps, UserContext, MintedVerification };

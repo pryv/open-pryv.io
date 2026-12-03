@@ -356,6 +356,58 @@ describe('[DCEP] controlled-account creation and the email proof policy', functi
     assert.strictEqual(ok.status, 201, 'the token was given back: ' + JSON.stringify(ok.body));
   });
 
+  // Between the check of the address and the write of the account, another account takes the address.
+  async function takenMeanwhile (parent, emailProof) {
+    const email = newEmail();
+    const holder = await makeActor('dcep');
+    const holderProof = await prove(email);
+    const holderName = newName();
+    const [token, holderToken] = (await platform.generateInvitationTokens(2, 'dcep', TOKEN_DESCRIPTION)).map((t) => t.id);
+    const username = newName();
+    let holderStatus = null;
+    // The check is done, the row is not held yet: the invitation token is claimed next.
+    const original = platform.claimInvitationToken;
+    platform.claimInvitationToken = async function (...args) {
+      if (args[1] === username && holderStatus == null) {
+        holderStatus = (await create(holder, { username: holderName, email, emailProof: holderProof, invitationToken: holderToken })).status;
+      }
+      return await original.apply(this, args);
+    };
+    const res = await withInjectedConfig({ ...GATE_ON, delegation: { accountCreation: { maxPerDay: 2 } } }, async () => {
+      try {
+        return await create(parent, { username, email, invitationToken: token, ...(emailProof ? { emailProof: holderProof } : {}) });
+      } finally {
+        platform.claimInvitationToken = original;
+      }
+    });
+    assert.strictEqual(holderStatus, 201, 'the other account took the address');
+    assert.strictEqual(res.status, 409, JSON.stringify(res.body));
+    assert.strictEqual(res.body.error.id, 'item-already-exists');
+    assert.deepStrictEqual(res.body.error.data, { email });
+    assert.ok(await nameIsFree(username), 'no account left');
+    assert.strictEqual(captured.length, 0, 'no mail');
+    assert.deepStrictEqual(await notifyAccessesOf(parent), [], 'no notify access left on the delegate');
+    // The address is its holder's.
+    assert.strictEqual(await legacyEmailOf(holderName), email);
+    assert.strictEqual(await container.isRowFreeFor(holderName, email), true);
+    assert.ok(await rowIsHeld(email));
+    // The token was given back (another name can use it); the refusal counts
+    // against the daily limit (2), as an address held from the start does.
+    await withInjectedConfig({ ...GATE_ON, delegation: { accountCreation: { maxPerDay: 2 } } }, async () => {
+      const ok = await create(parent, { username: newName(), invitationToken: token });
+      assert.strictEqual(ok.status, 201, JSON.stringify(ok.body));
+      assert.strictEqual((await create(parent, { username: newName() })).status, 429);
+    });
+  }
+
+  it('[DCEP17] an address taken by another account after the check: refused, the account and the invitation token rolled back', async function () {
+    await takenMeanwhile(await makeActor('dcep'), false);
+  });
+
+  it('[DCEP18] the same with a proof of the address', async function () {
+    await takenMeanwhile(await makeActor('dcep'), true);
+  });
+
   it('[DCEP11] the core-to-core route applies the rule of the core that creates the account', async function () {
     const parent = await makeActor('dcep');
     const post = (body) => coreRequest.post('/system/delegation/create-account').set('Authorization', adminKey)

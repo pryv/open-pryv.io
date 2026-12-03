@@ -936,7 +936,10 @@ class UsersRepository {
       ['platform', async () => {
         const winnerId = await this.usersIndex.getUserId(user.username);
         if (winnerId != null) return await this.releaseAttemptUniqueValues(user, winnerId);
-        await this.platform.deleteUser(user.username, user);
+        // The rows only: the invitation token this attempt claimed is given
+        // back by its claimer, whose name must still be on it (a deleted
+        // account's tokens stay consumed, without its name).
+        await this.platform.deleteUserRowsByPreHashedUsername(this.platform.hashFor('username', user.username));
       }],
       // Free the name→core claim validateRegistration made for this name, but
       // ONLY if no local user now owns it (B3): a concurrent same-name winner
