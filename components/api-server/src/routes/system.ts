@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import type { PryvRequest } from './_types.ts';
 import type { Application, Response, NextFunction } from 'express';
+import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { isInProcessSmtpMissing } from 'business/src/emails/mailCapability.ts';
 // `context` is attached by setMinimalMethodContext earlier in the chain.
 const require = createRequire(import.meta.url);
@@ -20,6 +21,9 @@ const { routeMatcher } = require('./system-permissions.ts');
 const { redactUrl } = require('utils/src/redactUrl.ts');
 const { coreIdProblem } = require('platform/src/coreIdentity.ts');
 const { validateMailTemplate } = require('mail/src/templateValidator.ts');
+const { effectiveTemplates } = require('mail/src/templateSet.ts');
+const { mailTemplateRules, sensitiveMailTypes } = require('business/src/emails/sensitiveTemplates.ts');
+const { holdsPlatformPermission, isStepUpMissing, STEP_UP_MESSAGE } = require('../methods/helpers/ownerGate.ts');
 const { USERNAME_REGEXP_STR, USERNAME_MIN_LENGTH, USERNAME_MAX_LENGTH } = require('../schema/helpers.ts');
 const USERNAME_RE = new RegExp(USERNAME_REGEXP_STR);
 const { adminRoute, digestOf, setAuditDetails, recordAdminAct } = require('../methods/helpers/adminAudit.ts');
@@ -53,9 +57,14 @@ function setAdminAct (res: Response, act: { target?: Record<string, string | und
   if (res.locals.adminContext != null) setAuditDetails(res.locals.adminContext, { target: next.target as Record<string, string> | undefined, diff: next.diff as Record<string, unknown> | undefined });
 }
 
+/** The subject the /system gate resolved. */
+function adminSubjectOf (req: PryvRequest): AdminSubject | undefined {
+  return (req as PryvRequest & { adminSubject?: AdminSubject }).adminSubject;
+}
+
 /** Whether the /system gate authenticated an administrator session (not the admin key, not a setup session). */
 function isAdminSession (req: PryvRequest): boolean {
-  return (req as PryvRequest & { adminSubject?: { kind?: string } }).adminSubject?.kind === 'session';
+  return adminSubjectOf(req)?.kind === 'session';
 }
 
 /** The account an act changed, when it is on this core: the act is also recorded in its own trail. */
@@ -296,6 +305,36 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   // the serving worker cannot reload, the request answers 503 (the row is
   // stored; repeating the request retries the reload). A template outside
   // the allowed Pug subset (see mail/src/templateValidator.ts) is refused.
+  //
+  // A template that carries a one-time secret is written or removed with
+  // `config:security` (owner, at scope platform) and a recent second factor
+  // besides `mail:write`: one of a mail given a secret, under its configured
+  // or default name, and any other whose source, or a stored row of the same
+  // type, names a secret variable (checked here: a refusal is recorded with
+  // its target). `validateOnly: true` (PUT body) makes the checks and stores
+  // nothing: no second factor asked, not recorded (`system.mailTemplates.validate`).
+  type MailTemplateCheck = { ok: boolean; problems: string[]; secretLocals: string[]; hosts: string[]; warnings: string[] };
+  type MailTemplateRow = { type: string; lang: string; part: string; pug: string };
+  /** The types that carry a secret: by their name, or by a stored row of theirs that names one. */
+  function secretMailTypes (rows: MailTemplateRow[]): Set<string> {
+    const types: Set<string> = sensitiveMailTypes(config);
+    for (const row of rows) if (!types.has(row.type) && validateMailTemplate(row).secretLocals.length > 0) types.add(row.type);
+    return types;
+  }
+  async function storedMailTemplates (): Promise<MailTemplateRow[]> {
+    const platformDB = require('storages').platformDB;
+    return typeof platformDB.getAllMailTemplates === 'function' ? await platformDB.getAllMailTemplates() : [];
+  }
+  const pugOf = (rows: MailTemplateRow[], { type, lang, part }: Record<string, unknown>): string | null =>
+    rows.find((r) => r.type === type && r.lang === lang && r.part === part)?.pug ?? null;
+  function secretTemplateRefusal (req: PryvRequest, opts: { stepUp: boolean }): Error | null {
+    const subject = adminSubjectOf(req);
+    const permission = 'config:security';
+    if (!holdsPlatformPermission(subject, permission)) {
+      return errors.forbidden(`Writing a mail template that carries a one-time secret also needs the permission "${permission}" from a role granted at scope platform.`, { permission });
+    }
+    return opts.stepUp && isStepUpMissing(subject, config) ? errors.forbidden(STEP_UP_MESSAGE, { stepUp: true }) : null;
+  }
   async function refreshMailTemplates (): Promise<Error | null> {
     let failure: Error | null = null;
     try {
@@ -313,13 +352,21 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   }
   expressApp.get(Paths.System + '/admin/mail/templates', setMethodId('system.mailTemplates.list'), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
-      const platformDB = require('storages').platformDB;
-      const rows: Array<{ type: string; lang: string; part: string; pug: string }> =
-        typeof platformDB.getAllMailTemplates === 'function'
-          ? await platformDB.getAllMailTemplates()
-          : [];
+      const rows = await storedMailTemplates();
+      const secretTypes = secretMailTypes(rows);
+      const { status } = await effectiveTemplates(rows, mailTemplateRules(config)) as { status: Array<MailTemplateCheck & { row: MailTemplateRow; inUse: boolean }> };
       res.status(200).json({
-        templates: rows.map((r) => ({ type: r.type, lang: r.lang, part: r.part, length: r.pug.length }))
+        templates: status.map((s) => ({
+          type: s.row.type,
+          lang: s.row.lang,
+          part: s.row.part,
+          ...digestOf(s.row.pug),
+          sensitive: secretTypes.has(s.row.type),
+          secretLocals: s.secretLocals,
+          inUse: s.inUse,
+          problems: s.problems,
+          warnings: s.warnings
+        }))
       });
     } catch (err) {
       logger.error('admin/mail/templates list failed: ' + errMessage(err));
@@ -340,16 +387,32 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       next(err);
     }
   });
-  expressApp.put(Paths.System + '/admin/mail/templates/:type/:lang/:part', contentType.json, setMethodId('system.mailTemplates.set'), adminRoute(), async (req: PryvRequest, res: Response, next: NextFunction) => {
+  // Any `validateOnly` but false is a dry run (a malformed one is refused).
+  const isMailDryRun = (req: PryvRequest): boolean => req.body?.validateOnly !== undefined && req.body.validateOnly !== false;
+  const recordMailSet = adminRoute();
+  expressApp.put(Paths.System + '/admin/mail/templates/:type/:lang/:part', contentType.json, (req: PryvRequest, res: Response, next: NextFunction) => {
+    setMethodId(isMailDryRun(req) ? 'system.mailTemplates.validate' : 'system.mailTemplates.set')(req, res, next);
+  }, (req: PryvRequest, res: Response, next: NextFunction) => {
+    if (isMailDryRun(req)) next(); else recordMailSet(req as never, res, next);
+  }, async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
       const { type, lang, part } = req.params;
       setAdminAct(res, { target: { type: shortText(type), lang: shortText(lang), part: shortText(part) } });
       const pug = req.body && typeof req.body.pug === 'string' ? req.body.pug : null;
       if (pug == null) return next(errors.invalidRequestStructure('body must be { pug: string }'));
-      // The template is recorded by size and digest, never as text.
-      setAdminAct(res, { diff: { pug: digestOf(pug) } });
+      const dryRun = isMailDryRun(req);
+      if (dryRun && req.body.validateOnly !== true) return next(errors.invalidRequestStructure('`validateOnly` must be true or false'));
       // Templates compile to code: only the allowed subset is stored.
-      const { ok, problems } = validateMailTemplate({ type, lang, part, pug });
+      const check: MailTemplateCheck = validateMailTemplate({ type, lang, part, pug }, mailTemplateRules(config));
+      const { ok, problems, secretLocals, hosts, warnings } = check;
+      const rows = await storedMailTemplates();
+      const previous = pugOf(rows, req.params);
+      const sensitive = secretLocals.length > 0 || secretMailTypes(rows).has(String(type));
+      // The template is recorded by size and digest, never as text.
+      setAdminAct(res, { diff: { pug: digestOf(pug), previous: previous != null ? digestOf(previous) : null, sensitive, secretLocals, hosts: hosts.slice(0, 50), warnings: warnings.slice(0, 50) } });
+      const refusal = sensitive ? secretTemplateRefusal(req, { stepUp: !dryRun }) : null;
+      if (refusal != null) return next(refusal);
+      if (dryRun) return res.status(200).json({ valid: ok, problems, warnings, sensitive, secretLocals, hosts, stepUp: sensitive });
       if (!ok) return next(errors.invalidParametersFormat('mail template is not allowed', { problems }));
       const platformDB = require('storages').platformDB;
       await platformDB.setMailTemplate(type, lang, part, pug);
@@ -365,8 +428,13 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     try {
       const { type, lang, part } = req.params;
       setAdminAct(res, { target: { type: shortText(type), lang: shortText(lang), part: shortText(part) } });
-      const platformDB = require('storages').platformDB;
-      await platformDB.deleteMailTemplate(type, lang, part);
+      const rows = await storedMailTemplates();
+      const previous = pugOf(rows, req.params);
+      const sensitive = secretMailTypes(rows).has(String(type));
+      setAdminAct(res, { diff: { previous: previous != null ? digestOf(previous) : null, sensitive } });
+      const refusal = sensitive ? secretTemplateRefusal(req, { stepUp: true }) : null;
+      if (refusal != null) return next(refusal);
+      await require('storages').platformDB.deleteMailTemplate(type, lang, part);
       const reloadFailure = await refreshMailTemplates();
       if (reloadFailure != null) return next(reloadFailure);
       res.status(204).end();
@@ -403,7 +471,8 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
           getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
           smtp: emailCfg.smtp,
           from: emailCfg.from,
-          defaultLang: emailCfg.defaultLang || 'en'
+          defaultLang: emailCfg.defaultLang || 'en',
+          rules: () => mailTemplateRules(config)
         });
       }
       const result = await mail.send({ type, lang, recipient: recipientObj, substitutions: { username: recipientObj.name || 'send-test', email: recipientObj.email } });

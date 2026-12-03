@@ -35,6 +35,8 @@ export const all: readonly string[] = Object.freeze([
   'system.mailTemplates.get',
   'system.mailTemplates.set',
   'system.mailTemplates.delete',
+  // the dry run of a set (`validateOnly: true`): nothing written, not recorded
+  'system.mailTemplates.validate',
   'system.mail.sendTest',
   'system.users.validate',
   'system.users.update',
@@ -66,7 +68,8 @@ export const notAudited: readonly string[] = Object.freeze([
   'system.audit.get',
   'system.certs.list',
   'system.mailTemplates.list',
-  'system.mailTemplates.get'
+  'system.mailTemplates.get',
+  'system.mailTemplates.validate'
 ]);
 export const withoutUser: readonly string[] = Object.freeze([
   'system.audit.read',
