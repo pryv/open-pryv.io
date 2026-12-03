@@ -306,11 +306,13 @@ node bin/platform-config.js seed
   `platform.configPollSeconds`, default 15; `service.eventTypes` at the next start). `unset` gives each core its
   own value back. Nothing is written at upgrade: until a key is set, the files and the environment are read as
   before.
-- `seed` copies this core's current values where the store has none. `export` prints the rows as JSON, `import
+- `seed` copies this core's current values where the store has none (not the defaults of the release: as a row, one
+  would replace what another core's files set; write it if you want it). `export` prints the rows as JSON, `import
   <file>` sets them (every key checked first, then written one by one; a failure part way lists what was written).
   `POST /system/admin/platform-config/seed` with `{ "keys": [...] }` does the same through the API (the portal's
-  "Take over from the files"), for the keys named, with the checks of a write of each and always a recent second
-  factor. What the core seeded reads does not change; the other cores then read its values.
+  "Take over from the files"), for the keys named, under the lockdown, permission, owner and pin refusals of a write
+  of each and always a recent second factor. What the core seeded reads does not change; the other cores then read
+  its values, and neither the checks across keys nor the guard below look at them: compare the cores' values first.
 - Keep the `service.*` values in the configuration file anyway (and `auth.passwordResetPageURL`,
   `auth.emailVerificationPageURL` while their mails are on): a core checks them at boot, before it reads the store.
 - A row never makes a core's configuration invalid: one this core cannot apply (a `portal.site` it does not list in
@@ -322,7 +324,9 @@ node bin/platform-config.js seed
   `would-lock-out`. First add that origin to `portal.cors.allowedOrigins`, or open the portal from an address that
   stays accepted. To move the portal: add the new origin, open the portal there, then change the address. The guard
   speaks for the core asked (another core accepts by its own files and the same rows), and does not bind the admin
-  key nor `bin/platform-config.js` (`unset <key>` from a core's shell gives the files back).
+  key nor `bin/platform-config.js` (`unset <key>` from a core's shell gives the files back). To know before a change,
+  send the same request with `validateOnly: true` to every core. A core with `platform.configStore.ignore: true`
+  judges by its files only (guard and checks across keys): use it to remove values, not to write them.
 - `bin/platform-config.js` talks to the store directly: lockdown (below) does not apply to it.
 - A core can refuse the store with `platform.configStore`: `ignore: true` (escape hatch for a harmful value) or
   `localOnly: [keys or key prefixes]`, e.g. `oauth.clientRegistration` for a core under a stricter regulation.
@@ -372,8 +376,10 @@ node bin/platform-config.js seed
   of its area refuse is refused at write (400 `platform-config-cross-check`, with the problems), also by `node
   bin/platform-config.js set`, `import` and `revert` unless `--force`.
 - Keys marked `ownerOnly` (in the list) also need the permission `config:security` (owner only, at scope platform):
-  the pages the mails link to (`auth.*`) and the allow-lists (`access.trustedAuthUrls`, `returnOrigins`, `logoHosts`,
-  `oauth.logoHosts`, `portal.cors.allowedOrigins`). A core that keeps its own value pins the key (`localOnly`).
+  where users sign in, grant or follow a mailed link (`service.account`, `auth.*`, `access.defaultAuthUrl`,
+  `oauth.consentUrl`), the allow-lists (`access.trustedAuthUrls`, `returnOrigins`, `logoHosts`, `oauth.logoHosts`) and
+  the portal's address and origins (`portal.site`, `portal.url`, `portal.cors.allowedOrigins`). A core that keeps its
+  own value pins the key (`localOnly`).
 - Slimming a core's files: `node bin/platform-config.js files-report` lists every key set in this core's files,
   environment or command line, with `removable` (its value is the default, or the store value this core applies:
   remove the line), `movable` (the store can hold it: `seed` or the portal, then remove the line) or `floor` (it

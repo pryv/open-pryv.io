@@ -13,10 +13,10 @@ written: the files are read as before.
   `access.trustedAuthUrls`, `access.returnOrigins`, `access.logoHosts`, `oauth.consentUrl`,
   `oauth.logoHosts`, `portal.site`, `portal.url`, `portal.cors.allowedOrigins`,
   `portal.customCapabilities`. The empty string is "none" for `oauth.consentUrl`, `portal.site`,
-  `portal.url` and `access.returnOrigins`. All but `portal.customCapabilities` need a recent second
-  factor; `auth.*`, `access.trustedAuthUrls`, `access.returnOrigins`, `access.logoHosts`,
-  `oauth.logoHosts` and `portal.cors.allowedOrigins` are `ownerOnly` (`config:security`); the two
-  `oauth.*` ones need `oauthClients:write`.
+  `portal.url` and `access.returnOrigins`. All but `portal.customCapabilities` are `ownerOnly`
+  (`config:security`) and need a recent second factor; the two `oauth.*` ones also need
+  `oauthClients:write`. An address no browser opens (a port out of range, a control character,
+  credentials) is refused; `oauth.consentUrl` must be ASCII (percent-encoded).
 - **Lockout guard:** a `PUT` (also with `validateOnly`) or `DELETE` of `portal.site`, `portal.url` or
   `portal.cors.allowedOrigins` after which the core would no longer accept the request's own `Origin`
   is refused: 409 `would-lock-out`, `data: { key, origin }`. Not for the admin key, a request without
@@ -27,10 +27,13 @@ written: the files are read as before.
   checks of the key's area refuse. A row never makes a core's configuration invalid.
 - **`POST /system/admin/platform-config/seed`** (`config:write`, always a recent second factor), body
   `{ keys: [...] }`: copies this core's local values of these keys into the store where no row exists
-  (`bin/platform-config.js seed`, through the API), with every refusal of a write of each key (nothing
-  is written when one is refused). Answers `{ written, skipped: [{ key, reason }], entries, rev }`;
-  recorded as `system.platformConfig.seed` with the values. A key whose local value is null or empty is
-  skipped (also by the command).
+  (`bin/platform-config.js seed`, through the API), under the lockdown, permission, owner and pin
+  refusals of a write of each key (nothing is written when one is refused). The checks of the values
+  across keys and the lockout guard are not run: what this core reads does not change, but what the
+  other cores read can. Answers `{ written, skipped: [{ key, reason }], entries, rev }`; recorded as
+  `system.platformConfig.seed` with the values. Skipped, also by the command: a key whose local value
+  is null or empty, or is the default the release ships (as a row it would replace what another core's
+  files set), or does not match the schema.
 - **`access.defaultAuthUrl`, `access.trustedAuthUrls` and `access.logoHosts` are now classified
   platform-wide** in the effective configuration (`access.returnOrigins` was): its `platform` digest
   changes once, and cores whose files differ on them now show as different.
@@ -80,8 +83,8 @@ Operators: the groundwork for configuring the platform without editing each core
   refuse it too, unless `--force`.
 - **New permission `config:security`** (owner only, platform-only): needed besides `config:write` to
   write or delete a key marked `ownerOnly` (shown in the list and get answers), and to delete the row of
-  a key this release does not know (a later release may mark it owner-only). No key of this release is
-  marked; the sign-in policy and allow-lists of later releases will be.
+  a key this release does not know (a later release may mark it owner-only). The keys marked are in the
+  section above.
 - **Secret drift without values:** each core's platform row carries `secretFingerprints` (8 hex
   characters of `HMAC-SHA-256(secret, "pryv-secret-fingerprint:" + key)` for the platform-wide secrets
   of its files), only for a secret the production rule accepts (16 characters at least, not a

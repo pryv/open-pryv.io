@@ -292,11 +292,13 @@ runs on; give the user id for an account of another core.
 | `admin.session.stepUpMinutes` | platform-wide | `5` | how recent the second factor must be for a sensitive act |
 | `admin.session.requireMfa` | platform-wide | `true` | administrators need MFA whenever `services.mfa` is on |
 
-`bin/check-config.js` and the boot check these keys (`portal.site` must name a configured hosted site, and is not
-set together with `portal.url`). The `portal.*` keys can also be held in the platform store (INSTALL.md, Platform-wide
-settings held in the platform store): a stored value a core cannot apply leaves that core's own one, and a change
-that would shut out the origin of the administrator making it is refused (`would-lock-out`). Service info (`/service/info`, `/reg/service/info`) carries
-`portal: { contract, url }` when either gives the portal an address.
+`bin/check-config.js` and the boot check these keys (`portal.site` must name a configured hosted site, and is not set
+together with `portal.url`). The `portal.*` keys can also be held in the platform store (INSTALL.md, Platform-wide
+settings held in the platform store); `portal.site`, `portal.url` and `portal.cors.allowedOrigins` are then the
+owner's to write (`config:security`, with a recent second factor), the others `config:write`. A stored value a core
+cannot apply leaves that core's own one, and a change that would shut out the origin of the administrator making it is
+refused (`would-lock-out`). Service info (`/service/info`, `/reg/service/info`) carries `portal: { contract, url }`
+when either gives the portal an address.
 
 `admin.lockdown` (per core, see INSTALL.md, Lockdown) refuses writes for sessions and the admin key alike: 403
 `admin-lockdown-capability` (`data.capability`) for a capability that is not editable, 403 `admin-lockdown-key`

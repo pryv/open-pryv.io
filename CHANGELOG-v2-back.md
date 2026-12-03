@@ -6,7 +6,7 @@
 
 - `business/src/platformConfig/schema.ts`: the sign-in pages, allow-lists, consent and portal keys (all
   read at use: no reader captures one in a module constant or a constructor), `KeyDef.portalOrigin`,
-  cross-checks `placeholderCheck`, `consentUrlProblems`, `returnOriginsProblems`
+  cross-checks `pageCheck`, `consentUrlProblems`, `returnOriginsProblems`
   (`describeReturnOrigins`, also used by config-validation), `describeAdminConfig` for the portal keys.
   `BOOT_REQUIRED_KEYS` gains the two `auth.*` pages (REQUIRED_WHEN).
 - `business/src/platformConfig/index.ts`: `applyRows` runs the keys' `crossCheck` at each load on this
@@ -15,6 +15,8 @@
   lockout guard, `bin/oauth-client.js`).
 - `middleware/src/adminAuth.ts`: `AdminSubject.portalOrigin`, the `Origin` of a session request accepted by
   the portal's configuration.
+- `seed` skips a value of the scopes a release ships (`SHIPPED_SCOPES`; boiler `getScopeAndValue(key,
+  skipScope)`). The URL patterns refuse control characters, the service keys' ones included.
 - `bin/master.js`: the `oauth.consentUrl` boot warning moved after the load of the platform store's values.
 - Tests: `[PCB]` (business unit), `[PCX]` (api-server), `[PLCSA]`. Invariants rewritten: `[PLCS7]` (an `auth.*` /
   `admin.*` key is owner-only, step-up and listed as replace-and-pin, instead of none), `[PLCS10]` (the
