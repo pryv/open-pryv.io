@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import type { Readable as ReadableType } from 'node:stream';
 import type { DatabasePG } from './DatabasePG.ts';
 
-import type { AuditEvent, SummarizeParams, SummaryGroup } from '../../../interfaces/auditStorage/UserAuditDatabase.ts';
+import type { AuditEvent, SummarizeParams, SummaryGroup, PruneBoundary, PruneRange } from '../../../interfaces/auditStorage/UserAuditDatabase.ts';
 const require = createRequire(import.meta.url);
 
 const { Readable } = require('stream');
@@ -364,6 +364,35 @@ class UserAuditDatabasePG {
   }
 
   /**
+   * The oldest prefix of `time < beforeTime` (at most `maxCount` rows, order
+   * `time, eventid`): ranges of `idx_audit_time_id`, on the write pool (each
+   * statement returns at once).
+   */
+  async pruneRange (beforeTime: number, maxCount: number): Promise<PruneRange> {
+    const prefix = 'SELECT time, eventid FROM audit_events WHERE user_id = $1 AND time < $2 ORDER BY time ASC, eventid ASC LIMIT $3';
+    const values = [this.userId, beforeTime, maxCount];
+    const count = Number((await this.db.query(`SELECT count(*)::int AS count FROM (${prefix}) p`, values)).rows[0].count);
+    if (count === 0) return { count: 0, first: null, last: null };
+    const first = (await this.db.query(prefix, [this.userId, beforeTime, 1])).rows[0];
+    const last = (await this.db.query(`SELECT time, eventid FROM (${prefix}) p ORDER BY time DESC, eventid DESC LIMIT 1`, values)).rows[0];
+    return { count, first: boundaryOf(first), last: boundaryOf(last) };
+  }
+
+  /**
+   * Removes the oldest rows through `boundary` (order `time, eventid`), at
+   * most `limit`, in one statement on the write pool. The trigger on
+   * `audit_events` removes their rows of `audit_event_streams`.
+   */
+  async pruneThrough (boundary: PruneBoundary, limit: number): Promise<{ removed: number }> {
+    const res = await this.db.query(
+      'DELETE FROM audit_events WHERE user_id = $1 AND eventid IN (' +
+      'SELECT eventid FROM audit_events WHERE user_id = $1 AND (time, eventid) <= ($2::float8, $3::text) ORDER BY time ASC, eventid ASC LIMIT $4)',
+      [this.userId, boundary.time, boundary.id, limit]
+    );
+    return { removed: res.rowCount as number };
+  }
+
+  /**
    * Import raw rows into THIS account's trail, whatever `user_id` a row
    * carries: an exported row keeps the id of the account it was read from,
    * and a crafted backup could name another account or the platform trail.
@@ -444,6 +473,10 @@ function fromDB (row: AuditRow): AuditEvent {
   if (row.modified != null) event.modified = row.modified as number;
   if (row.modified_by != null) event.modifiedBy = row.modified_by as string;
   return event;
+}
+
+function boundaryOf (row: Record<string, unknown>): PruneBoundary {
+  return { time: Number(row.time), id: String(row.eventid) };
 }
 
 function fromDBHistory (row: AuditRow): AuditEvent {

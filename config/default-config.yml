@@ -1515,12 +1515,23 @@ audit:
   # 'auth.register'], or include: ['all'] for every call without an account.
   # A stored record never holds a username or an error message in clear, but
   # an opted-in public record keeps the caller's IP address.
-  # No retention yet: the trail grows with what it keeps.
   platformTrail:
     filter:
       methods:
         include: ['admin-acts']
         exclude: []
+    # Retention of this core's platform trail, in days. null (default): kept
+    # until the operator removes it. Else a whole number from 30 to 36500
+    # (0 and anything else refused at boot): once a day the pass that follows
+    # the account auto-deletion sweep removes the records older than that,
+    # oldest first, after writing the record of the removal in the trail
+    # itself (`admin.platformTrail.pruned`; no record, no removal). The removed
+    # records go nowhere: export them first if they must be kept elsewhere
+    # (`node bin/admin.js audit export`). Per core, in the configuration files
+    # only (never through /system/admin/platform-config). Choose it with your
+    # obligations: 2190 (six years) for HIPAA or when unsure, 1095 otherwise;
+    # under 365 the boot warns.
+    retentionDays: null
 
   syslog:
     # Opt-in: containerized deploys typically have no syslog daemon listening

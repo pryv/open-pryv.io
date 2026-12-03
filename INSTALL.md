@@ -538,6 +538,60 @@ With the job off, the figures stay as last computed; run
 `node components/api-server/bin/nightly` yourself (for example from cron, or
 `docker exec <container> node components/api-server/bin/nightly`) to recompute them once.
 
+### Platform trail: retention and export
+
+Each core keeps a platform trail: the records of the administration acts without an account
+of the core (`GET /system/admin/audit`, `node bin/admin.js audit tail`). It is kept until you
+set a retention, per core, in the configuration files (never through
+`/system/admin/platform-config`, so that an administration session cannot shorten the record
+of its own acts):
+
+```yaml
+audit:
+  platformTrail:
+    retentionDays: null   # default: kept. Else a whole number of days from 30 to 36500
+```
+
+The boot and `bin/check-config.js` refuse any other value (`0` included: `null` is the only way
+to say "keep"), and warn under 365 days, and when the retention can never apply (audit off, or
+audit filters that do not keep `admin.platformTrail.pruned`). Choose the period with your
+obligations: **2190** (six years) for a HIPAA-regulated core or when unsure, **1095** otherwise;
+below 365, write down why. With a retention, the pass that follows each account auto-deletion
+sweep removes, at most once a day per core, the records older than that, oldest first (up to
+50,000 per pass; a larger backlog goes over the next sweeps, every
+`account.autoDeletion.sweepIntervalMs`, 6 hours by default: about 200,000 records a day, so a
+trail that grows faster than that, with public calls opted in, needs a shorter interval or
+fewer calls kept). Before removing anything it writes the record of the removal in the trail
+(`admin.platformTrail.pruned`: the cut-off, how many, the first and last record removed, and in
+`exportRef` the latest recorded export whose range covers them, or `null`), reads it back, and
+sends it through syslog when `audit.syslog.active` is on; when that record cannot be written or
+read back, nothing is removed and the log says why. Accounts' own audit trails are not affected.
+
+The removed records go nowhere. Export what must be kept before the retention reaches it:
+
+```
+node bin/admin.js audit export --out /backups/trail-2026-11.jsonl --since 2026-11-01T00:00:00Z --until 2026-12-01T00:00:00Z
+```
+
+The file holds one record per line, oldest first; `<file>.manifest.json` beside it holds the
+range, the count and the SHA-256 of the file, which the command also prints and records in the
+trail (`admin.cli.trail.exported`). `--since` is included and `--until` excluded, so monthly
+exports from a cron job tile without overlap; run them at a shorter period than the retention.
+`--until` must be at least 60 seconds ago, and defaults to 60 seconds ago: a record takes its time
+before its write commits, so the last minute is left to the next export, which starts at the
+previous `--until`. Both files are mode 0600 and never overwritten, even by an export of the same
+name running at the same time; temporary files a stopped export left beside them are removed by the
+next one. The command exits with status 1 when the files are complete but the record of the export
+could not be written; when the audit filters do not keep `admin.cli.trail.exported`, it says the
+export is not recorded. In a container, run the command as the
+server's user (`docker exec --user node <container> node bin/admin.js audit export ...`): with
+SQLite audit storage, a trail file of another OS user is refused. To make the archive tamper-evident,
+sign the manifest with your own tool (minisign, gpg, cosign) and keep both on write-once storage.
+The archive is personal data too (account ids, keyed name hashes, IP addresses of opted-in public
+calls): keep it under the same retention policy as the trail. With SQLite audit storage the trail's
+file does not shrink after a removal (its free pages are reused); run `VACUUM` on it with the core
+stopped if the space matters.
+
 
 ## Running — standalone with HTTPS
 

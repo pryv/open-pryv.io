@@ -262,6 +262,8 @@ describe('[AUG] accesses usage for the owner', function () {
       // retained data of erased accounts: a lookup by an administrator, a purge by the retention pass,
       // an adoption by the orphan pass
       'system.managedStorage.lookupRetained', 'admin.managedStorage.retentionExpired', 'admin.managedStorage.orphanAdopted',
+      // the platform trail's retention pass and its export by the shell tool
+      'admin.platformTrail.pruned', 'admin.cli.trail.exported',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission'];

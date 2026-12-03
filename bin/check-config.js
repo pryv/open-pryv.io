@@ -623,6 +623,17 @@ try {
   warnings.push(`audit.platformTrail.filter could not be checked here (${err.message}); boot still checks it.`);
 }
 
+// audit.platformTrail.retentionDays: the range boot refuses, and the advisories
+// (under a year; public calls kept with no retention).
+try {
+  const { describePlatformTrailRetention } = require('../components/audit/src/platformTrailRetention.ts');
+  const report = describePlatformTrailRetention(configReader);
+  for (const p of report.problems) problems.push(p.message);
+  for (const w of report.warnings) warnings.push(w);
+} catch (err) {
+  warnings.push(`audit.platformTrail.retentionDays could not be checked here (${err.message}); boot still checks it.`);
+}
+
 // adapterRoutes: shape only (the `adapter` account check needs the database;
 // master.js runs it at boot).
 try {

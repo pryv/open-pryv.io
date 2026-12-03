@@ -53,6 +53,42 @@
   prints the reverted and not reverted keys when it stops. `letsEncrypt:atRestKey` in `SECRET_PATHS`
   (`[CVWS2B]`).
 
+### Platform trail retention: prefix removal on the audit engines, the pass, the export
+
+- `UserAuditDatabase` gains two optional methods (feature-detected, not in `REQUIRED_METHODS`, no interface
+  version change), implemented by both audit engines: `pruneRange(beforeTime, maxCount)` reads the oldest prefix
+  (count, first, last in the order `time, id`) and `pruneThrough(boundary, limit)` removes the oldest rows up to and
+  including that boundary, at most `limit`, in one statement. PostgreSQL: ranges of `idx_audit_time_id`, the
+  delete by row comparison `(time, eventid) <= (...)` on the write pool, `audit_event_streams` kept by its delete
+  trigger. SQLite: the `time` index, one `concurrentSafeWrite` transaction per call, the full-text index kept by its
+  trigger and the terms table refilled when rows went. Conformance cases `[ATRP1]` to `[ATRP6]`.
+- `audit/src/platformTrailRetention.ts`: the key's reader and boot check (`describePlatformTrailRetention`, used by
+  `config-validation.js` and `bin/check-config.js`), `platformTrailKeeps` (the audit filters keep a method's record)
+  and the pass `prunePlatformTrail` (injected trail, expiring state, record writer and clock): window key
+  `trail-prune/<coreId>` for 23 h in the platform store, released on a failure or at the cap (1000 per statement,
+  50 statements); range read, record, then removal of at most the recorded count. Wired by
+  `api-server/src/methods/helpers/platformTrailPrune.ts` (record through `recordAdminAct`, subject `system`) in
+  `startAccountAutoDeletionSweep` after `purgeExpiredManagedData`. Tests `[PTRT1]` to `[PTRT9]`, `[PTRC1]` to
+  `[PTRC5]`.
+- `audit/src/platformTrailExport.ts`: canonical line (`exportLine`: fixed top-level key order, nested keys sorted),
+  `writeTrailExport` (ties on `time` ordered by id, temporary file renamed, manifest last, 0600). `bin/admin.js`:
+  `audit export`, `--out` and `--until`; `recordAct` / `storeAct` take an optional `result`. Tests `[PTRE1]` to
+  `[PTRE8]`.
+- Classification row `audit.platformTrail.retentionDays` (public, core); method ids in
+  `audit/src/apiMethods/adminAudit.ts` (`all`, `withoutUser`).
+- Hardening: the pass reads its record back from the trail (`getEvents` on the trail handle, part of
+  `PrunableTrail`) before the first removal, and fills `exportRef` from the newest `admin.cli.trail.exported`
+  record covering the removed range (`coveringExport`); `platformTrailKeeps` reads an absent key as its default
+  (check-config reads a file without the defaults) and backs the new "retention can never apply" warning; a WARN
+  when the platform store has no expiring state. The export publishes with `linkSync` (exclusive copy where hard
+  links fail), removes its data file when the manifest cannot be published, fsyncs the manifest and the directory,
+  clears `.partial-<pid>` files of dead processes (`removeStalePartials`), keeps `toTime` at least
+  `EXPORT_SETTLE_MS` (60 s) in the past; `recordAct` / `storeAct` resolve whether the record was written. Measured
+  on a generated SQLite trail of 1 million rows (90 % due): `pruneRange` with a cap of 50,000 in about 90 ms, a
+  capped pass (50 statements of 1000, terms refilled each) in about 1.3 s, 35 ms at worst per statement; the plan
+  walks `events_time` with a partial sort of ties only (`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`), so no new
+  index. Tests `[ATRP7]`, `[PTRC6]`, `[PTRT10]` to `[PTRT14]`, `[PTRE9]` to `[PTRE11]`.
+
 ### CMC: counterparty writes limited to its own channel messages
 
 - `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by
@@ -161,6 +197,34 @@
   `[DCAL11-12]`, `[DLIM1]`; integration (both engines) `[ICAP1-3]` (an account holding more than 1000 pending
   invites), `[DRDS6]`, `[DRDS8-9]`, `[DEXP7]`, `[DCAP8-9]`, `[DCAP13]`, `[DCAL1-10]`, `[DCAL13]`.
 
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+
+## 2.0.0-rc.98 - 2026-12-03
+
 ### Accesses: `none` entries in checkApp and stream provisioning
 
 - `methods/accesses.ts`: `checkPermissions` resolves a `none` entry before the `defaultName`
@@ -236,31 +300,16 @@
   writes accounts, a stream and an event, an app and a shared access, an administrator role, a platform setting and
   an erasure, then boots this checkout on the same store with the same configuration and reads each back.
 
-### Password reset and notices: auto-deletion notices, transfer claim mails
+### Tests: the per-file platform integrity hook gets 180 s
 
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+- `test-helpers` `helpers-base.ts`: the per-file integrity check hook timeout goes from 60 s to 180 s. On SQLite
+  the check reads the files of every user directory the users index does not list (deleted test accounts keep
+  theirs, about a thousand by the end of an api-server run); under load a check took over 60 s and stopped the run.
 
-### Account transfer: the sweep, the record, the links
+### Portal default version 0.5.0
 
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.5.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ## 2.0.0-rc.97 - 2026-12-02
 

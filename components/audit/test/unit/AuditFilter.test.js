@@ -66,6 +66,12 @@ describe('[AFLT] AuditFilter', () => {
       }
       for (const m of ['auth.register', 'mfa.recover', 'sso.refused']) assert.ok(!ADMIN_ACT_METHODS.includes(m), m);
     });
+    it('[PTRC5] the records of the trail retention (a removal, an export) are administration acts: kept by default, done calls of an id without a user', () => {
+      const f = make(undefined);
+      for (const m of ['admin.platformTrail.pruned', 'admin.cli.trail.exported']) {
+        assert.deepStrictEqual(f.isAudited(m), { syslog: true, platformTrail: true }, m);
+      }
+    });
   });
   describe('[AF01] validation', () => {
     it('[3QJJ] must accept an existing method', () => {

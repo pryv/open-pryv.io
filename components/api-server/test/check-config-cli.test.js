@@ -216,6 +216,23 @@ account:
     assert.match(noMail.stdout, /defaultDays' is set but mail is not configured/);
   });
 
+  it('[PTRC4] audit.platformTrail.retentionDays gets the boot check: 0 is a problem, under a year a warning', () => {
+    const zero = runCheck(BASE + `
+audit:
+  platformTrail:
+    retentionDays: 0
+`);
+    assert.strictEqual(zero.status, 1, zero.stdout + zero.stderr);
+    assert.match(zero.stderr, /audit\.platformTrail\.retentionDays must be null \(the trail is kept\) or a whole number of days from 30 to 36500/);
+    const short = runCheck(BASE + `
+audit:
+  platformTrail:
+    retentionDays: 90
+`);
+    assert.strictEqual(short.status, 0, short.stdout + short.stderr);
+    assert.match(short.stdout, /retentionDays is 90: shorter than a year/);
+  });
+
   it('[CKCF7] a plain services.email.enabled: true inherits sendVerifyEmail: a missing page URL is a warning, as at boot', () => {
     const res = runCheck(BASE + `
 services:
