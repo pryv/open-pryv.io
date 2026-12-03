@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## 2.0.0-rc.99 - 2026-12-03
+## 2.0.0-rc.99 - 2026-12-04
 
 ### Platform configuration foundations
 
