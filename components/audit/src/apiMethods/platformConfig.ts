@@ -17,6 +17,8 @@ export const all: readonly string[] = Object.freeze([
   'system.platformConfig.get',
   'system.platformConfig.history',
   'system.platformConfig.set',
+  // the dry run of a set (`?validateOnly=true`): nothing written, not recorded
+  'system.platformConfig.validate',
   'system.platformConfig.delete',
   // the restart of this core's workers (applies the keys read at boot)
   'system.coreWorkers.get',
@@ -26,6 +28,7 @@ export const notAudited: readonly string[] = Object.freeze([
   'system.platformConfig.list',
   'system.platformConfig.get',
   'system.platformConfig.history',
+  'system.platformConfig.validate',
   'system.coreWorkers.get'
 ]);
 export const withoutUser: readonly string[] = Object.freeze([

@@ -229,6 +229,8 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       assert.equal((await put('auth.passwordComplexityMinLength', { value: 31 })).status, 200);
       assert.equal((await coreRequest.delete(BASE + '/auth.passwordComplexityMinLength').set('authorization', adminKey)).status, 200);
       assert.equal((await coreRequest.get(BASE).set('authorization', adminKey)).status, 200);
+      // A dry run (the portal's live form check): not recorded.
+      assert.equal((await coreRequest.put(BASE + '/service.name?validateOnly=true').set('authorization', adminKey).send({ value: 'Checked only' })).status, 200);
       for (let i = 0; i < 20 && records.length < 4; i++) await new Promise((resolve) => setTimeout(resolve, 50));
     } finally {
       audit.validApiCall = original;
@@ -510,6 +512,8 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(await platformConfig.getEntry(db, 'service.eventTypes'), null, 'nothing written');
     assert.equal((await putQ('service.eventTypes', '?validateOnly=true', { value: 'http://types.example.com/index.json' })).status, 400, 'the schema');
     assert.equal((await putQ('service.name', '?validateOnly=maybe', { value: 'x' })).status, 400);
+    assert.equal((await put('service.name', { value: 'x', validateOnly: true })).status, 400, 'in the body: refused, never a write');
+    assert.equal(await platformConfig.getEntry(db, 'service.name'), null);
     const area = await putQ('test-only.checked', '?validateOnly=true', { value: 'refused-by-area' });
     assert.equal(area.status, 400, JSON.stringify(area.body));
     assert.equal(area.body.error.id, 'platform-config-cross-check');
@@ -536,7 +540,14 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     const del = await coreRequest.delete(BASE + '/test-only.ownerKey').set('authorization', operator);
     assert.equal(del.status, 403, JSON.stringify(del.body));
     assert.equal((await platformConfig.getEntry(db, 'test-only.ownerKey')).value, 'stored', 'kept');
+    // A row of a key this release does not know (a later release may mark it owner-only): owner only too.
+    await db.setPlatformKv(platformConfig.ROW_PREFIX + 'later.ownerKey', JSON.stringify({ value: 'x', updatedAt: 1, updatedBy: { kind: 'cli', coreId } }));
+    const unknownDel = await coreRequest.delete(BASE + '/later.ownerKey').set('authorization', operator);
+    assert.equal(unknownDel.status, 403, JSON.stringify(unknownDel.body));
+    assert.equal(unknownDel.body.error.data.permission, 'config:security');
+    assert.notEqual(await db.getPlatformKv(platformConfig.ROW_PREFIX + 'later.ownerKey'), null, 'kept');
     const owner = 'AdminSession ' + await ownerSession(Date.now());
+    assert.equal((await coreRequest.delete(BASE + '/later.ownerKey').set('authorization', owner)).status, 200, 'the owner removes it');
     assert.equal((await put('test-only.ownerKey', { value: 'by owner' }, owner)).status, 200);
     assert.equal((await put('test-only.ownerKey', { value: 'by key' })).status, 200, 'the admin key');
     const entry = (await coreRequest.get(BASE + '/test-only.ownerKey').set('authorization', adminKey)).body.entry;
@@ -571,6 +582,15 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(config.get('service:name'), 'H2');
     // A route of its own, not the key `history`.
     assert.equal((await put('history', { value: 'x' })).status, 404);
+    // The removal of a row of a key this release does not know: its value is
+    // kept as a sensitive one's (a later release may mark it sensitive).
+    await db.setPlatformKv(platformConfig.ROW_PREFIX + 'later.secretKey', JSON.stringify({ value: 'clear-value-9137', updatedAt: 1, updatedBy: { kind: 'cli', coreId } }));
+    assert.equal((await coreRequest.delete(BASE + '/later.secretKey').set('authorization', adminKey)).status, 200);
+    const latest = (await coreRequest.get(BASE + '/history').set('authorization', adminKey)).body.entries[0];
+    assert.equal(latest.changes[0].key, 'later.secretKey');
+    assert.equal(latest.changes[0].before.set, true);
+    assert.ok(!JSON.stringify(latest).includes('clear-value-9137'), 'no clear value in the history');
+    assert.equal(latest.changes[0].revertible, false);
   });
 
   it('[SYPC23] a change of a key read at boot lists the cores to restart (`restartPending`) until each records a restart of its workers', async () => {
@@ -792,6 +812,14 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       assert.equal(back.status, 0, back.stderr);
       assert.match(back.stdout, /reverted service\.name to "From the shell"/);
       assert.equal((await platformConfig.getEntry(db, 'service.name')).value, 'From the shell');
+      // `--force` (write although the boot checks of the key's area refuse it) goes with set, import, revert only.
+      assert.equal(run(['list', '--force']).status, 2);
+      const forced = run(['set', 'service.name', 'Forced', '--force']);
+      assert.equal(forced.status, 0, forced.stderr);
+      // Writing the value the row holds already changes nothing (no revision).
+      const revBefore = await platformConfig.currentRev(db);
+      assert.equal(run(['set', 'service.name', 'Forced']).status, 0);
+      assert.equal(await platformConfig.currentRev(db), revBefore);
       const report = run(['files-report']);
       assert.equal(report.status, 0, report.stderr);
       assert.match(report.stdout, /key\(s\) set in this core's files, environment or command line: \d+ removable, \d+ movable to the platform store, \d+ staying\./);

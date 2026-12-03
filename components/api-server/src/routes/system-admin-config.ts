@@ -48,8 +48,16 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
   expressApp.get(base + '/:key', setMethodId('system.platformConfig.get'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, { key: req.params.key });
   });
-  expressApp.put(base + '/:key', contentType.json, setMethodId('system.platformConfig.set'), (req: PryvRequest, res: Response, next: NextFunction) => {
-    const validateOnly = (req.query as Record<string, unknown> | undefined)?.validateOnly;
+  // `?validateOnly=true` (any value but `false`, a malformed one is refused
+  // by the method): a dry run, under a method id of its own (not audited).
+  const validateOnlyOf = (req: PryvRequest): unknown => (req.query as Record<string, unknown> | undefined)?.validateOnly;
+  const setId = setMethodId('system.platformConfig.set');
+  const validateId = setMethodId('system.platformConfig.validate');
+  expressApp.put(base + '/:key', contentType.json, (req: PryvRequest, res: Response, next: NextFunction) => {
+    const validateOnly = validateOnlyOf(req);
+    (validateOnly !== undefined && validateOnly !== 'false' ? validateId : setId)(req, res, next);
+  }, (req: PryvRequest, res: Response, next: NextFunction) => {
+    const validateOnly = validateOnlyOf(req);
     call(req, res, next, Object.assign({}, body(req), { key: req.params.key }, validateOnly === undefined ? {} : { validateOnly }));
   });
   expressApp.delete(base + '/:key', setMethodId('system.platformConfig.delete'), (req: PryvRequest, res: Response, next: NextFunction) => {

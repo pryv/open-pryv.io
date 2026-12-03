@@ -345,7 +345,12 @@ async function afterChange (platform: Pick<DnsPlatform, 'refreshPlatformNames'>,
   } catch (err) {
     logger.warn('could not re-read the platform names after a DNS record change: ' + (err instanceof Error ? err.message : String(err)));
   }
-  if (typeof process.send === 'function') {
-    process.send({ type: 'dns:updateRecords', data: { subdomain } });
+  // Not on a closed channel (a worker finishing its requests after a rolling
+  // restart disconnected it): the send would fail past any try, ending the
+  // worker. The master's periodic refresh picks the record up then.
+  if (typeof process.send === 'function' && process.connected) {
+    try {
+      process.send({ type: 'dns:updateRecords', data: { subdomain } }, undefined, undefined, () => { /* not delivered: the periodic refresh */ });
+    } catch { /* master not attached */ }
   }
 }

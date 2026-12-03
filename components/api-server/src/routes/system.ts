@@ -304,8 +304,10 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       logger.warn('mail template refresh failed: ' + errMessage(err));
       failure = errors.apiUnavailable('mail template stored, but this worker could not reload the templates: repeat the request');
     }
-    if (typeof process.send === 'function') {
-      try { process.send({ type: 'mail:template-invalidate' }); } catch (e) { /* master not attached */ }
+    // Not on a closed channel (a worker finishing its requests after a rolling
+    // restart disconnected it): the send would fail past this try.
+    if (typeof process.send === 'function' && process.connected) {
+      try { process.send({ type: 'mail:template-invalidate' }, undefined, undefined, () => { /* not delivered */ }); } catch (e) { /* master not attached */ }
     }
     return failure;
   }

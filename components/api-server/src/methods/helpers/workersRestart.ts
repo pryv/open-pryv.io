@@ -61,17 +61,22 @@ export function hasMaster (): boolean {
   return isWorker && typeof processHandle.send === 'function';
 }
 
-export async function askMaster ({ op, timeoutMs = DEFAULT_TIMEOUT_MS }: AskOptions): Promise<MasterAnswer | null> {
-  if (!hasMaster()) return null;
+/**
+ * The master's answer; `no-master` when this process has none (a
+ * single-process server), `no-answer` when the master did not answer in time
+ * (or the message did not reach it): it may still act on it.
+ */
+export async function askMaster ({ op, timeoutMs = DEFAULT_TIMEOUT_MS }: AskOptions): Promise<MasterAnswer | 'no-master' | 'no-answer'> {
+  if (!hasMaster()) return 'no-master';
   const { processHandle } = link();
   const pending = pendingOf(processHandle);
   const requestId = randomUUID();
-  return await new Promise<MasterAnswer | null>((resolve) => {
-    const settle = (answer: MasterAnswer | null) => {
+  const answer = await new Promise<MasterAnswer | null>((resolve) => {
+    const settle = (reply: MasterAnswer | null) => {
       if (!pending.has(requestId)) return;
       pending.delete(requestId);
       clearTimeout(timer);
-      resolve(answer);
+      resolve(reply);
     };
     pending.set(requestId, settle);
     const timer = setTimeout(() => settle(null), timeoutMs);
@@ -81,4 +86,5 @@ export async function askMaster ({ op, timeoutMs = DEFAULT_TIMEOUT_MS }: AskOpti
       settle(null);
     }
   });
+  return answer ?? 'no-answer';
 }

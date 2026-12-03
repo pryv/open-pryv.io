@@ -24,7 +24,9 @@
 //   node bin/platform-config.js files-report          # what each line of this core's files does now
 //
 // A key with no row reads the configuration files and the environment, as
-// before; a row replaces that value on every core.
+// before; a row replaces that value on every core. `set`, `import` and
+// `revert` refuse a value the boot checks of its area refuse on this core
+// (as the API does), unless `--force`.
 
 const path = require('path');
 const fs = require('fs');
@@ -79,13 +81,13 @@ require('@pryv/boiler').init({
     switch (args.command) {
       case 'list': status = await listCommand(ctx); break;
       case 'get': status = await getCommand(ctx, args.key); break;
-      case 'set': status = await setCommand(ctx, args.key, args.value); break;
+      case 'set': status = await setCommand(ctx, args.key, args.value, args.force); break;
       case 'unset': status = await unsetCommand(ctx, args.key); break;
       case 'seed': status = await seedCommand(ctx, args.keys); break;
       case 'export': status = await exportCommand(ctx); break;
-      case 'import': status = await importCommand(ctx, args.file); break;
+      case 'import': status = await importCommand(ctx, args.file, args.force); break;
       case 'history': status = await historyCommand(ctx); break;
-      case 'revert': status = await revertCommand(ctx, args.rev); break;
+      case 'revert': status = await revertCommand(ctx, args.rev, args.force); break;
       case 'files-report': status = await filesReportCommand(ctx); break;
       default: throw new Error('unknown command');
     }
@@ -185,8 +187,31 @@ async function getCommand (ctx, key) {
   return 0;
 }
 
-async function setCommand ({ config, db, pc }, key, raw) {
+/**
+ * The problems the boot checks of the key's area find with `value` applied
+ * on this core (as the API refuses them), for a key of the schema and a
+ * value it accepts; [] otherwise (the write itself refuses those).
+ */
+async function crossCheck (config, pc, key, value) {
+  if (!pc.isValidKeyName(key) || pc.keyDef(key) == null || pc.valueErrors(key, value) != null) return [];
+  return await pc.crossCheckProblems(config, key, value);
+}
+
+/** Refuses (1) when the boot checks find problems, unless --force; prints them either way. */
+function crossCheckRefused (problems, force) {
+  if (problems.length === 0) return false;
+  if (force) {
+    console.log('Written although the boot checks of this core refuse it (--force):\n  ' + problems.join('\n  '));
+    return false;
+  }
+  console.error('platform-config: refused, the boot checks of this core\'s configuration would fail with it:\n  ' + problems.join('\n  ') +
+    '\n(--force writes it anyway)');
+  return true;
+}
+
+async function setCommand ({ config, db, pc }, key, raw, force) {
   const value = parseValue(raw);
+  if (crossCheckRefused((await crossCheck(config, pc, key, value)).map((p) => key + ': ' + p), force)) return 1;
   try {
     const { rev } = await pc.setEntry(db, key, value, by(config), writeOptions(config));
     log(config, 'set ' + key);
@@ -239,18 +264,24 @@ async function exportCommand ({ db, pc }) {
  * written one by one: if the store fails part way, the keys already written
  * stay, and both lists are printed.
  */
-async function importCommand ({ config, db, pc }, file) {
+async function importCommand ({ config, db, pc }, file, force) {
   const doc = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), file), 'utf8'));
   const entries = doc != null && typeof doc.entries === 'object' && doc.entries != null ? doc.entries : doc;
   if (entries == null || typeof entries !== 'object' || Array.isArray(entries)) throw new Error('the file must hold { "entries": { key: value } } or { key: value }');
   if (doc.otherKeys != null) console.log('Not imported (keys this release does not know): ' + Object.keys(doc.otherKeys).join(', '));
   const problems = [];
+  const checks = [];
   for (const [key, value] of Object.entries(entries)) {
     if (!pc.isValidKeyName(key) || pc.keyDef(key) == null) { problems.push(key + ': not a key of this release (a row of an older or newer release)'); continue; }
-    if (pc.valueErrors(key, value) != null) problems.push(key + ': value refused by the schema');
+    if (pc.valueErrors(key, value) != null) { problems.push(key + ': value refused by the schema'); continue; }
+    for (const p of await crossCheck(config, pc, key, value)) checks.push(key + ': ' + p);
   }
   if (problems.length > 0) {
     console.error('platform-config: nothing imported:\n  ' + problems.join('\n  '));
+    return 1;
+  }
+  if (crossCheckRefused(checks, force)) {
+    console.error('platform-config: nothing imported.');
     return 1;
   }
   const keys = Object.keys(entries);
@@ -293,30 +324,50 @@ async function historyCommand ({ db, pc }) {
  * Writes back the values the change of revision `rev` replaced (removes the
  * row where there was none), once every change of it is checked: none is
  * reverted when one cannot be (a sensitive value, a key of another release,
- * a row changed since).
+ * a row changed since, a value the boot checks of its area refuse unless
+ * --force). Each write is made only while the revision is the one the check
+ * (or the previous write) saw: a change landing meanwhile stops the revert,
+ * and the keys reverted so far and those not are printed.
  */
-async function revertCommand ({ config, db, pc }, rawRev) {
+async function revertCommand ({ config, db, pc }, rawRev, force) {
   const rev = Number(rawRev);
   const entry = /^\d{1,15}$/.test(String(rawRev)) ? await pc.getHistory(db, rev) : null;
   if (entry == null) {
     console.error('platform-config: no change recorded under revision ' + rawRev + ' (see `history`)');
     return 1;
   }
+  let last = await pc.currentRev(db);
   const problems = [];
+  const checks = [];
   for (const c of entry.changes) {
     const why = pc.revertProblem(c, await pc.getEntry(db, c.key));
-    if (why != null) problems.push(c.key + ': ' + why);
+    if (why != null) { problems.push(c.key + ': ' + why); continue; }
+    if (c.before != null) for (const p of await crossCheck(config, pc, c.key, c.before.value)) checks.push(c.key + ': ' + p);
   }
   if (problems.length > 0) {
     console.error('platform-config: nothing reverted:\n  ' + problems.join('\n  '));
     return 1;
   }
-  let last = await pc.currentRev(db);
-  for (const c of entry.changes) {
-    last = c.before == null
-      ? (await pc.unsetEntry(db, c.key, by(config), writeOptions(config))).rev
-      : (await pc.setEntry(db, c.key, c.before.value, by(config), writeOptions(config))).rev;
-    console.log('reverted ' + c.key + ' to ' + shownHistoryValue(c.before) + whenApplied(pc, c.key));
+  if (crossCheckRefused(checks, force)) {
+    console.error('platform-config: nothing reverted.');
+    return 1;
+  }
+  const reverted = [];
+  try {
+    for (const c of entry.changes) {
+      const opts = { ...writeOptions(config), ifRev: last };
+      last = c.before == null
+        ? (await pc.unsetEntry(db, c.key, by(config), opts)).rev
+        : (await pc.setEntry(db, c.key, c.before.value, by(config), opts)).rev;
+      reverted.push(c.key);
+      console.log('reverted ' + c.key + ' to ' + shownHistoryValue(c.before) + whenApplied(pc, c.key));
+    }
+  } catch (err) {
+    if (reverted.length > 0) log(config, 'revert (partial) ' + rev + ' ' + reverted.join(','));
+    console.error('platform-config: the revert stopped: ' + (err instanceof pc.RevisionMovedError ? 'the platform configuration changed meanwhile (now revision ' + err.rev + ')' : err.message));
+    console.error('  reverted:     ' + (reverted.length > 0 ? reverted.join(', ') : 'none'));
+    console.error('  not reverted: ' + entry.changes.map((c) => c.key).filter((k) => !reverted.includes(k)).join(', '));
+    return 1;
   }
   log(config, 'revert ' + rev + ' ' + entry.changes.map((c) => c.key).join(','));
   console.log('revision ' + rev + ' reverted (now revision ' + last + ').');
@@ -362,7 +413,7 @@ function log (config, act) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, key: null, value: null, file: null, keys: null, config: null, rev: null };
+  const out = { command: null, key: null, value: null, file: null, keys: null, config: null, rev: null, force: false };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -373,6 +424,7 @@ function parseArgs (list) {
     };
     if (a === '--keys') out.keys = value().split(',').map((s) => s.trim()).filter((s) => s !== '');
     else if (a === '--config') out.config = value();
+    else if (a === '--force') out.force = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -388,6 +440,7 @@ function parseArgs (list) {
     default: throw new Error('unknown command ' + JSON.stringify(out.command));
   }
   if (out.keys != null && out.command !== 'seed') throw new Error('--keys goes with seed');
+  if (out.force && !['set', 'import', 'revert'].includes(out.command)) throw new Error('--force goes with set, import or revert');
   return out;
 }
 
@@ -418,6 +471,8 @@ function printUsage (stream) {
     '',
     'Options:',
     '  --config <file>   a host-config file layered on top (multi-core joiner), as for bin/master.js',
+    '  --force           set, import, revert: write a value although the boot checks of its area on this',
+    '                    core refuse it (as the API does, they refuse it without this option)',
     ''
   ].join('\n'));
 }

@@ -52,9 +52,10 @@ import { platform } from 'platform';
  * listed behind may still not apply a key (its own list route tells).
  *
  * A row of a key this release does not know (a stale row, or a key of a
- * newer release during an upgrade) is removed under `config:write` with a
- * recent second factor: its capability cannot be known here, and refusing
- * would leave a stale row no one can remove through this release.
+ * newer release during an upgrade) is removed under `config:write` and
+ * `config:security` (the owner) with a recent second factor: its capability
+ * and whether a newer release marks it owner-only cannot be known here, and
+ * refusing would leave a stale row no one can remove through this release.
  *
  * Audit: each write is recorded without a user, with the key and the values
  * before and after (fingerprints for a sensitive key). Reads are not audited.
@@ -63,9 +64,10 @@ import { platform } from 'platform';
  * grant at scope platform). A write is refused when the key's `crossCheck`
  * (the boot checks of its area) finds a problem with the value applied that
  * it does not find without it (400 `platform-config-cross-check`).
- * `validateOnly` (PUT query): every check of a write, nothing written, no
- * second factor asked (`stepUp` in the answer says whether the write needs
- * one).
+ * `validateOnly` (PUT query, method `system.platformConfig.validate`, not
+ * recorded by the audit): every check of a write, nothing written, no second
+ * factor asked (`stepUp` in the answer says whether the write needs one). In
+ * the body it is refused: a client that put it there must not get a write.
  *
  * `restartPending` / `hostRestartPending` (list): the cores to restart for a
  * change of a key read at boot, by their workers (`POST
@@ -88,8 +90,13 @@ type Context = {
   auditIntegrityPayload?: unknown;
 };
 
-/** How a key this release does not know is handled (step-up, audit): as a sensitive one of capability `config`. */
-const UNKNOWN_KEY_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'restart', sensitive: true, capability: 'config' });
+/**
+ * How a key this release does not know is handled (step-up, audit, history):
+ * as a sensitive, owner-only one of capability `config`. Owner-only: during
+ * an upgrade, a later release may mark the key so; removing its row through a
+ * core of this release must not need less.
+ */
+const UNKNOWN_KEY_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'restart', sensitive: true, ownerOnly: true, capability: 'config' });
 
 const STEP_UP_MESSAGE = 'This act needs a recent second factor: renew it with POST /system/admin/session/step-up, then repeat the request.';
 
@@ -302,65 +309,72 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.entry = entryView(key, def, await getEntry(db(), key));
     }));
 
-  systemAPI.register('system.platformConfig.set',
-    auditAs('subject'),
-    wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['key', 'value', 'ifRev', 'validateOnly']);
-      if (extra != null) return extra;
-      const key = keyParam(params);
-      const def = key == null ? null : keyDef(key);
-      if (key == null || def == null) return unknownKey(params.key);
-      if (!Object.prototype.hasOwnProperty.call(params, 'value')) {
-        return errors.invalidParametersFormat('The body must be `{ "value": ... }`.', { key });
+  /**
+   * PUT of a key: `system.platformConfig.set`, or with `?validateOnly=true`
+   * `system.platformConfig.validate` (the route picks the id from the query):
+   * a dry run has a method id of its own, which the audit does not record (a
+   * live form check would fill the trail with records named like writes).
+   */
+  const putKey = (dryRun: boolean) => wrap(async (context: Context, params, result: ResultBag) => {
+    const extra = extraParams(params, ['key', 'value', 'ifRev', 'validateOnly']);
+    if (extra != null) return extra;
+    const key = keyParam(params);
+    const def = key == null ? null : keyDef(key);
+    if (key == null || def == null) return unknownKey(params.key);
+    if (!Object.prototype.hasOwnProperty.call(params, 'value')) {
+      return errors.invalidParametersFormat('The body must be `{ "value": ... }`.', { key });
+    }
+    const rev = ifRevParam(params);
+    if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
+    const validateOnly = validateOnlyParam(params);
+    if (validateOnly == null) return errors.invalidParametersFormat('`validateOnly` must be `true` or `false`.', { key });
+    if (validateOnly !== dryRun) return errors.invalidParametersFormat('`validateOnly` goes in the query string (`?validateOnly=true`).', { key });
+    // The key's own capability (the lockdown step checked `config` and the read-only keys).
+    const locked = lockdownRefusal(config, def.capability);
+    if (locked != null) return locked;
+    const notHeld = capabilityRefusal(key, def, context.adminSubject);
+    if (notHeld != null) return notHeld;
+    const pinned = pinnedRefusal(key);
+    if (pinned != null) return pinned;
+    const schemaErrors = valueErrors(key, params.value);
+    if (schemaErrors != null) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: schemaErrors });
+    const problems = await crossCheckProblems(config, key, params.value);
+    if (problems.length > 0) {
+      return new APIError('platform-config-cross-check',
+        `The value of "${key}" would make this core's configuration invalid: ${problems.join('; ')}`,
+        { httpStatus: 400, data: { key, problems } });
+    }
+    if (dryRun) {
+      if (rev.ifRev != null) {
+        const now = await currentRev(db());
+        if (now !== rev.ifRev) return revMoved(new RevisionMovedError(now));
       }
-      const rev = ifRevParam(params);
-      if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
-      const validateOnly = validateOnlyParam(params);
-      if (validateOnly == null) return errors.invalidParametersFormat('`validateOnly` must be `true` or `false`.', { key });
-      // The key's own capability (the lockdown step checked `config` and the read-only keys).
-      const locked = lockdownRefusal(config, def.capability);
-      if (locked != null) return locked;
-      const notHeld = capabilityRefusal(key, def, context.adminSubject);
-      if (notHeld != null) return notHeld;
-      const pinned = pinnedRefusal(key);
-      if (pinned != null) return pinned;
-      const schemaErrors = valueErrors(key, params.value);
-      if (schemaErrors != null) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: schemaErrors });
-      const problems = await crossCheckProblems(config, key, params.value);
-      if (problems.length > 0) {
-        return new APIError('platform-config-cross-check',
-          `The value of "${key}" would make this core's configuration invalid: ${problems.join('; ')}`,
-          { httpStatus: 400, data: { key, problems } });
-      }
-      if (validateOnly) {
-        if (rev.ifRev != null) {
-          const now = await currentRev(db());
-          if (now !== rev.ifRev) return revMoved(new RevisionMovedError(now));
-        }
-        context.auditIntegrityPayload = { ...(context.auditIntegrityPayload as Record<string, unknown> ?? {}), key, validateOnly: true };
-        result.valid = true;
-        result.key = key;
-        result.appliesAt = def.appliesAt;
-        result.stepUp = def.sensitive || def.stepUp === true;
-        return;
-      }
-      if (stepUpMissing(def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
-      let written;
-      try {
-        written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), writeOptions(rev.ifRev));
-      } catch (err) {
-        if (err instanceof InvalidValueError) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: err.errors });
-        if (err instanceof UnknownKeyError) return unknownKey(key);
-        if (err instanceof RevisionMovedError) return revMoved(err);
-        throw err;
-      }
-      // The row landed: record it first, nothing after this fails the call.
-      recordAct(context, key, def, written.before, written.after);
-      await reloadQuietly();
-      result.entry = entryView(key, def, written.after);
+      result.valid = true;
+      result.key = key;
       result.appliesAt = def.appliesAt;
-      result.rev = written.rev;
-    }));
+      result.stepUp = def.sensitive || def.stepUp === true;
+      return;
+    }
+    if (stepUpMissing(def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
+    let written;
+    try {
+      written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), writeOptions(rev.ifRev));
+    } catch (err) {
+      if (err instanceof InvalidValueError) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: err.errors });
+      if (err instanceof UnknownKeyError) return unknownKey(key);
+      if (err instanceof RevisionMovedError) return revMoved(err);
+      throw err;
+    }
+    // The row landed: record it first, nothing after this fails the call.
+    recordAct(context, key, def, written.before, written.after);
+    await reloadQuietly();
+    result.entry = entryView(key, def, written.after);
+    result.appliesAt = def.appliesAt;
+    result.rev = written.rev;
+  });
+
+  systemAPI.register('system.platformConfig.set', auditAs('subject'), putKey(false));
+  systemAPI.register('system.platformConfig.validate', auditAs('subject'), putKey(true));
 
   systemAPI.register('system.platformConfig.delete',
     auditAs('subject'),
@@ -421,7 +435,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (extra != null) return extra;
       const answer = await askMaster({ op: 'status' });
       result.coreId = coreIdOf(config);
-      result.restart = answer == null ? { state: 'unavailable' } : answer.state;
+      result.restart = typeof answer === 'string' ? { state: 'unavailable' } : answer.state;
     }));
 
   systemAPI.register('system.coreWorkers.restart',
@@ -435,10 +449,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }
       const coreId = coreIdOf(config);
       const answer = await askMaster({ op: 'start' });
-      if (answer == null) {
+      if (answer === 'no-master') {
         return new APIError('core-restart-unavailable',
-          'This core\'s process cannot restart its workers (it runs without a master, or the master did not answer): restart the service on its host.',
+          'This core\'s process cannot restart its workers (it runs without a master): restart the service on its host.',
           { httpStatus: 503, data: { coreId } });
+      }
+      if (answer === 'no-answer') {
+        // The master may still start the run when it reads the message.
+        return new APIError('core-restart-unavailable',
+          'This core\'s master did not answer in time: read the state (GET /system/admin/core/restart-workers) before asking again.',
+          { httpStatus: 503, data: { coreId, noAnswer: true } });
       }
       if (!answer.started) {
         return new APIError('core-restart-running', 'A restart of this core\'s workers is already running: wait for it to end.',

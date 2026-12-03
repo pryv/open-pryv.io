@@ -255,7 +255,7 @@ describe('[AUG] accesses usage for the owner', function () {
     // access usage counts them): `other`, the shared rules unchanged.
     const ON_PURPOSE = ['account.restored', 'admin.role.granted', 'admin.role.revoked', 'admin.act', 'account.readByAdmin',
       'system.certs.renew', 'system.mail.sendTest', 'system.users.validate', 'system.delegation.invite', 'system.cores.ack', 'system.audit.read',
-      'system.dnsZone.refresh', 'system.platformConfig.history', 'system.coreWorkers.restart',
+      'system.dnsZone.refresh', 'system.platformConfig.history', 'system.platformConfig.validate', 'system.coreWorkers.restart',
       // acts of the shell tool and admin-key writes under /reg (platform trail only)
       'admin.cli.setup.finished', 'admin.cli.role.granted', 'admin.cli.sessions.revoked', 'system.reg.servers.rename',
       'admin.cli.managedStorage.rootCreated', 'admin.cli.managedStorage.rootDeleted',
