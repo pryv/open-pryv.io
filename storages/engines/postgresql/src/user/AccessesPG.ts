@@ -68,6 +68,16 @@ function assertIntegritySet (access: AccessItem): void {
   );
 }
 
+/** The history row of a live access: the row as it stands, under its own id. */
+function historyRowOf (head: AccessItem, baseId: string): AccessItem {
+  const row: AccessItem = Object.assign({}, head);
+  row.id = generateId();
+  row.headId = baseId;
+  delete row.integrity;
+  delete row.apiEndpoint;
+  return row;
+}
+
 /** The stored peer endpoints are one sealed value: no query reads into it. */
 function refusePeerEndpointsCondition (query: Record<string, unknown>): void {
   const clauses = [query, ...(Array.isArray(query.$or) ? query.$or as Array<Record<string, unknown>> : [])];
@@ -565,23 +575,57 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     // set integrity) run inside ONE transaction, both on the tx client, so a
     // concurrent integrity scan on another connection never observes the row
     // while its hash is transiently absent.
-    (this.db as PgDbWithTx).withTransaction(async (client: PgDbLike) => {
-      const accessData = await new Promise<AccessItem | null>((resolve, reject) => {
-        this._findOneAndUpdateOn(client, userOrUserId, query, update,
+    (this.db as PgDbWithTx).withTransaction((client: PgDbLike) => this._updateWithIntegrityOn(client, userOrUserId, query, update)).then(
+      (payload) => callback(null, payload),
+      (err: Error) => callback(err)
+    );
+  }
+
+  /** The two statements of `updateOne`, on a transaction's client. */
+  async _updateWithIntegrityOn (client: PgDbLike, userOrUserId: UserOrId, query: Query, update: Update): Promise<AccessItem | null> {
+    const accessData = await new Promise<AccessItem | null>((resolve, reject) => {
+      this._findOneAndUpdateOn(client, userOrUserId, query, update,
+        (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
+    });
+    if (accessData?.id == null) return accessData ?? null;
+
+    const integrityCheck = accessData.integrity;
+    this.integrityAccesses.set(accessData, true);
+    if (integrityCheck !== accessData.integrity) {
+      return await new Promise<AccessItem | null>((resolve, reject) => {
+        this._findOneAndUpdateOn(client, userOrUserId, { id: accessData.id },
+          { integrity: accessData.integrity },
           (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
       });
-      if (accessData?.id == null) return accessData ?? null;
+    }
+    return accessData;
+  }
 
-      const integrityCheck = accessData.integrity;
-      this.integrityAccesses.set(accessData, true);
-      if (integrityCheck !== accessData.integrity) {
-        return await new Promise<AccessItem | null>((resolve, reject) => {
-          this._findOneAndUpdateOn(client, userOrUserId, { id: accessData.id },
-            { integrity: accessData.integrity },
-            (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
-        });
-      }
-      return accessData;
+  /**
+   * The versioned update of a live access: the row as it stands is copied to
+   * a history row and updated (`update` carries the new `serial` and the
+   * modification stamps), both or none, only while it is at `serial` (null:
+   * never updated). Answers the updated row, or null with nothing written:
+   * the access is gone, or at another serial.
+   */
+  updateVersioned (userOrUserId: UserOrId, target: { id: string, serial: number | null }, update: Update, callback: Callback<AccessItem | null>): void {
+    const userId = this.getUserIdFromUserOrUserId(userOrUserId);
+    (this.db as PgDbWithTx).withTransaction(async (client: PgDbLike) => {
+      // Locked first: the copy below is the row the update replaces.
+      await client.query('SELECT id FROM accesses WHERE user_id = $1 AND id = $2 FOR UPDATE', [userId, target.id]);
+      const head = await new Promise<AccessItem | null>((resolve, reject) => {
+        this._findOneOn(client, userOrUserId, { id: target.id, serial: target.serial }, null,
+          (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
+      });
+      if (head == null) return null;
+      await new Promise<void>((resolve, reject) => {
+        this._insertOneOn(client, userOrUserId, historyRowOf(head, target.id), (err: Error | null) => err ? reject(err) : resolve());
+      });
+      const query: Query = { id: target.id, deleted: null };
+      if (this.integrityAccesses.isActive) return await this._updateWithIntegrityOn(client, userOrUserId, query, update);
+      return await new Promise<AccessItem | null>((resolve, reject) => {
+        this._findOneAndUpdateOn(client, userOrUserId, query, update, (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
+      });
     }).then(
       (payload) => callback(null, payload),
       (err: Error) => callback(err)
@@ -612,20 +656,15 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
    * path. This keeps integrity consistent on the
    * history row.
    *
-   * Caller is expected to mutate the head row immediately after this
-   * call to bump `serial` (and update tracking + integrity).
+   * The server's own updates use `updateVersioned` (copy and update in one
+   * transaction); this is the copy alone.
    */
   snapshotHead (userOrUserId: UserOrId, baseId: string, callback: Callback<void>): void {
     const that = this;
     this.findOne(userOrUserId, { id: baseId }, null, function (err: Error | null, head?: AccessItem | null) {
       if (err) return callback(err);
       if (head == null) return callback(new Error('snapshotHead: no live head row for access id ' + JSON.stringify(baseId)));
-      const snapshot: AccessItem = Object.assign({}, head);
-      snapshot.id = generateId();
-      snapshot.headId = baseId;
-      delete snapshot.integrity;
-      delete snapshot.apiEndpoint;
-      that.insertOne(userOrUserId, snapshot, function (err2: Error | null) {
+      that.insertOne(userOrUserId, historyRowOf(head, baseId), function (err2: Error | null) {
         callback(err2 || null);
       });
     });

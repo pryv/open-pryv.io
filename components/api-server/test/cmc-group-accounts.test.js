@@ -794,6 +794,30 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: res.body.memberAccess.accessId, result: 'deleted' }]);
     });
 
+    it('[CSERG6] the patient narrows its consent by a scope update: the member access made through it is narrowed too, deleted when nothing is left', async function () {
+      const m = await joinGroup('team-ser-scope');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const child = await liveChild(m, p);
+      const reads = async (streamId) => (await coreRequest.get(patient.eventsPath).set('Authorization', child.token).query({ streams: [streamId] })).status === 200;
+      assert.ok(await reads('vitals') && await reads('notes'), 'premise');
+      const collector = p.grant.permissions.find((x) => /:collectors:/.test(x.streamId)).streamId;
+      const narrow = async (streamId) => {
+        const res = await coreRequest.post(patient.eventsPath).set('Authorization', patient.token).send({
+          streamIds: [collector], type: 'consent/scope-update-cmc', content: { accessId: p.grant.id, newPermissions: [{ streamId, level: 'read' }] },
+        });
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        await pollUntil('scope update ' + streamId, async () => (await coreRequest.get(patient.eventsPath + '/' + res.body.event.id).set('Authorization', patient.token)).body.event.content.status === 'completed');
+      };
+      await narrow('notes');
+      assert.ok(await reads('notes'), 'what the consent still covers');
+      assert.ok(!(await reads('vitals')), 'what it no longer covers');
+      const listed = (await accessesOf(patient)).accesses.find((a) => a.id.split(':')[0] === child.accessId);
+      assert.strictEqual(listed.id, child.accessId + ':1', 'as a new version');
+      await ensureStream(patient.streamsPath, patient.token, { id: 'elsewhere', name: 'elsewhere' });
+      await narrow('elsewhere');
+      assert.strictEqual(await tokenLivesOn(patient, child.token), null, 'no reach left: deleted');
+    });
+
     it('[CSERG3] a member access the patient updated on its own core: the offboarding still deletes it, and the ask that finds it records its base id', async function () {
       const m = await joinGroup('team-ser-child');
       const p = await invitePatient(m.teamStream, m.membershipToken);

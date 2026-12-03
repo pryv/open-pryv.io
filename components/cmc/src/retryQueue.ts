@@ -900,6 +900,15 @@ async function processRetryEvent (params: {
     deps: dispatchDeps,
   });
 
+  // A scope update this attempt applied, whatever came after: the next one
+  // only delivers (the handler wrote the outcome on the dispatched copy).
+  const outcome = syntheticTrigger.content as Record<string, unknown> | null | undefined;
+  if (c.originalType === C.ET_SYSTEM_SCOPE_UPDATE && outcome?.applied === true) {
+    const original: Record<string, unknown> = { ...((c.originalContent as Record<string, unknown> | null | undefined) ?? {}) };
+    for (const field of C.SCOPE_UPDATE_OUTCOME_FIELDS) if (outcome[field] !== undefined) original[field] = outcome[field];
+    c.originalContent = original;
+  }
+
   // Success path: dispatch returned status='completed' (handler ok).
   if (dispatched.status === 'completed' || dispatched.status === 'delivered') {
     await writeRecord(userId, retryEvent, { ...c, status: 'succeeded' }, deps);

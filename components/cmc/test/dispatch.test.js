@@ -1283,6 +1283,70 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.equal(retried.outcome, 'succeeded');
     });
 
+    it('[RQSU1] a scope update a retry applied is not applied again by the next one: its delivery failed, the grant changed since, only the delivery is made again', async () => {
+      const { processRetryEvent } = require('../src/retryQueue.ts');
+      const COLLECTOR = ':_cmc:apps:my-app:collectors:provider-a--example-com';
+      const channel = [{ streamId: COLLECTOR, level: 'contribute' }];
+      const grant = {
+        id: 'acc-grant',
+        type: 'shared',
+        permissions: [{ streamId: 'fertility', level: 'read' }, ...channel],
+        clientData: {
+          cmc: {
+            role: 'counterparty',
+            appCode: 'my-app',
+            scopeStreamId: ':_cmc:apps:my-app',
+            counterparty: { username: 'provider-a', host: 'example.com', apiEndpoint: 'https://peer-tok@example.com/', remoteCollectorStreamId: ':_cmc:apps:my-app:collectors:alice--example-com' },
+          },
+        },
+      };
+      const mall = fakeMall();
+      mall.accesses.get = async () => [structuredClone(grant), { id: 'acc-personal', type: 'personal', name: 'p' }];
+      let storageDown = true;
+      const applied = [];
+      mall.accesses.update = async (userId, params) => {
+        if (storageDown) throw new Error('storage down');
+        applied.push(params.update.permissions);
+        grant.permissions = params.update.permissions;
+        grant.serial = (grant.serial ?? 0) + 1;
+        return structuredClone(grant);
+      };
+      const created = [];
+      mall.events.create = async (userId, params) => { const ev = { id: 'retry-' + created.length, ...params }; created.push(ev); return ev; };
+      const { fetch, calls } = fakeFetch([{ status: 503, body: {} }, { status: 201, body: { event: { id: 'r' } } }]);
+      const deps = makeDeps({ mall, fetch });
+      const first = await dispatch({
+        userId: 'u1',
+        event: { id: 'evt-su', type: 'consent/scope-update-cmc', streamIds: [COLLECTOR], content: { accessId: 'acc-grant', newPermissions: [{ streamId: 'steps', level: 'read' }] }, createdBy: 'acc-personal' },
+        deps,
+      });
+      assert.equal(first.reason, 'cmc-scope-update-local-apply-failed');
+      let record = created.find((e) => e.type === 'cmc-internal/retry-cmc');
+      assert.ok(record != null, 'a retry is queued');
+      const retry = async () => {
+        const out = await processRetryEvent({
+          userId: 'u1',
+          retryEvent: { ...record, content: { ...record.content, nextAttemptAfter: 0 } },
+          deps: { mall, dispatch: dispatchMod.dispatch, dispatchDeps: { ...deps, enqueueRetries: false }, now: () => Date.now() },
+        });
+        record = mall.calls.eventsUpdated.filter((u) => u.id === record.id).at(-1);
+        return out;
+      };
+      storageDown = false;
+      assert.equal((await retry()).outcome, 'rescheduled');
+      assert.equal(applied.length, 1, 'applied by the retry');
+      assert.equal(calls.length, 1, 'its delivery failed');
+      // The owner narrows the grant meanwhile.
+      const owned = [{ streamId: 'sleep', level: 'read' }, ...channel];
+      grant.permissions = owned;
+      grant.serial = 2;
+      assert.equal((await retry()).outcome, 'succeeded');
+      assert.deepEqual(grant.permissions, owned, 'the owner\'s change stands');
+      assert.equal(applied.length, 1, 'not applied again');
+      const sent = JSON.parse(calls[1].init.body).content;
+      assert.deepEqual([sent.applied, sent.accessId, sent.accessRef, sent.newPermissions], [true, 'acc-grant', 'acc-grant:1', [{ streamId: 'steps', level: 'read' }]]);
+    });
+
     it('[RQRF1] a revoke the writer may not carry out is not retryable: no retry is queued, nothing deleted', async () => {
       const { isRetryableReason } = require('../src/retryQueue.ts');
       assert.equal(isRetryableReason('cmc-revoke-forbidden'), false);

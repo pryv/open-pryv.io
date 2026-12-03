@@ -1292,17 +1292,22 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     let headWriteAttempted = false;
     let failure: unknown = null;
     try {
-      // 1. Snapshot current head into history row (frozen state pre-bump).
-      await fromCallback((cb: NodeCallback) => accessesRepository.snapshotHead(context.user, baseId, cb));
-      // 2. Apply head update (integrity-aware updateOne handles the hash).
+      // 1. The current head becomes a history row and is updated, together,
+      // only while it is at the serial this call was checked against.
       headWriteAttempted = true;
-      await fromCallback((cb: NodeCallback) =>
-        accessesRepository.updateOne(context.user, { id: baseId }, update, cb));
-      // 3. Re-read the new head.
+      const written = await fromCallback((cb: NodeCallback) =>
+        accessesRepository.updateVersioned(context.user, { id: baseId, serial: target.serial ?? null }, update, cb));
+      // 2. Re-read the new head.
       const newHead = await fromCallback((cb: NodeCallback) =>
         accessesRepository.findOne(context.user, { id: baseId }, dbFindOptions, cb));
+      if (written == null) {
+        // Updated (or deleted) by another call since: as if it had been then.
+        return next(newHead == null
+          ? errors.unknownResource('access', params.id)
+          : errors.staleResource('access', { provided: params.id, currentSerial: newHead.serial ?? null }));
+      }
       if (newHead == null) throw new Error('head row missing after update');
-      // 4. Compose wire-form access (composite id + createdBy/modifiedBy
+      // 3. Compose wire-form access (composite id + createdBy/modifiedBy
       // refs, internal serial fields stripped).
       const wire = composeWireAccess(newHead);
       wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
@@ -1316,7 +1321,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       failure = err;
     }
 
-    // 5. Cache invalidation, unconditional like delete once the head write
+    // 4. Cache invalidation, unconditional like delete once the head write
     // was attempted, even when a later step failed (the write may have
     // committed): a concurrent request may re-cache the pre-update row during
     // the write (the expiry chain reads a managing access's `expires` from

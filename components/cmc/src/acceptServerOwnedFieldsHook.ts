@@ -33,6 +33,8 @@ import * as C from './constants.ts';
  *     on the row as stored then, so a stamp written meanwhile is kept. The
  *     dispatch status fields (`CMC_SERVER_OWNED_FIELDS`: `status`, `failure`)
  *     get the same treatment on every CMC event type.
+ * The outcome of a scope update (`SCOPE_UPDATE_SERVER_OWNED_FIELDS`) follows
+ * the same rule, but what a counterparty's core delivers.
  * Server writers (the dispatch status stamps, the incoming accept, the
  * delegation detach) go through the mall and never reach these hooks.
  *
@@ -91,6 +93,15 @@ function approvedByFor (lineageOf: LineageOf, access: unknown): ApprovedBy | nul
 function createAcceptStampingHook (deps: { lineageOf: LineageOf }): Middleware {
   return function cmcAcceptStampingHook (context, _params, _result, next) {
     const event = context?.newEvent;
+    // A scope update's outcome, on the account's own write (a counterparty
+    // delivers the outcome its core wrote).
+    if (event?.type === C.ET_SYSTEM_SCOPE_UPDATE && isPlainObject(event.content)) {
+      const role = (context.access as { clientData?: { cmc?: { role?: unknown } } } | null | undefined)?.clientData?.cmc?.role;
+      if (!C.RELATIONSHIP_ROLES.includes(role as string)) {
+        for (const field of C.SCOPE_UPDATE_SERVER_OWNED_FIELDS) delete event.content[field];
+      }
+      return next();
+    }
     if (event?.type !== C.ET_ACCEPT || !isPlainObject(event.content)) return next();
     for (const field of C.ACCEPT_SERVER_OWNED_FIELDS) delete event.content[field];
     const approvedBy = approvedByFor(deps.lineageOf, context.access);
@@ -121,7 +132,9 @@ function preserveServerOwnedContent (storedEvent: EventLike | null | undefined, 
       ? [...C.CMC_SERVER_OWNED_FIELDS, ...C.MEMBER_ACCESS_SERVER_OWNED_FIELDS]
       : event.type === C.ET_CHAT
         ? [...C.CMC_SERVER_OWNED_FIELDS, ...C.CHAT_SERVER_OWNED_FIELDS]
-        : C.CMC_SERVER_OWNED_FIELDS;
+        : event.type === C.ET_SYSTEM_SCOPE_UPDATE
+          ? [...C.CMC_SERVER_OWNED_FIELDS, ...C.SCOPE_UPDATE_SERVER_OWNED_FIELDS]
+          : C.CMC_SERVER_OWNED_FIELDS;
   // Copy: the merged event may share the content object with the update.
   const content: Record<string, unknown> = { ...event.content };
   for (const field of fields) {

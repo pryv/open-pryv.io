@@ -105,15 +105,19 @@ describe('[MAAD] cmc mall-accesses adapter cache invalidation', () => {
       writes = [];
       steal = [];
       const storage = fakeStorageAccesses(rows);
-      storage.snapshotHead = (user, id, cb) => { history.push(structuredClone(rows[id])); cb(null); };
-      storage.updateOne = (user, query, update, cb) => {
+      storage.updateVersioned = (user, target, update, cb) => {
         const other = steal.shift();
         if (other != null) other();
-        const row = rows[query.id];
-        if ('serial' in query && (row.serial ?? null) !== query.serial) return cb(null, null);
-        writes.push(structuredClone({ query, update }));
+        const row = rows[target.id];
+        if (row == null || (row.serial ?? null) !== target.serial) return cb(null, null);
+        history.push(structuredClone(row));
         Object.assign(row, update);
         cb(null, row);
+      };
+      storage.updateOne = (user, query, update, cb) => {
+        writes.push(structuredClone({ query, update }));
+        Object.assign(rows[query.id], update);
+        cb(null, rows[query.id]);
       };
       return createMallAccessesAdapter({ storageAccesses: storage, apiEndpointBuild: (username, token) => `https://${token}@${username}.test/`, resolveUsername: async () => 'u1' });
     }
@@ -156,6 +160,19 @@ describe('[MAAD] cmc mall-accesses adapter cache invalidation', () => {
       await assert.rejects(a.update('user-1', { id: 'acc-1', update: { permissions: READ_B }, expectedSerial: null }),
         (e) => e.id === 'stale-resource' && e.currentSerial === 3);
       assert.deepEqual(rows['acc-1'].permissions, READ_A);
+    });
+
+    it('[MAAV6] an access that is gone: refused, nothing written, by name or not; another update never reaches a deletion record', async () => {
+      const a = versionedAdapter();
+      delete rows['acc-1'];
+      for (const expectedSerial of [undefined, null, 3]) {
+        await assert.rejects(a.update('user-1', { id: 'acc-1', update: { permissions: READ_A }, expectedSerial }), (e) => e.id === 'unknown-resource');
+      }
+      assert.deepEqual([writes, history], [[], []]);
+      rows['acc-1'] = { id: 'acc-1', token: 't', permissions: READ_A };
+      await a.update('user-1', { id: 'acc-1', update: { clientData: {} } });
+      await a.update('user-1', { id: 'acc-1', update: { permissions: READ_A } });
+      assert.deepEqual(writes.map((w) => w.query), [{ id: 'acc-1', deleted: null }, { id: 'acc-1', deleted: null }]);
     });
 
     it('[MAAV4] two at once in one process: two versions, two history rows', async () => {

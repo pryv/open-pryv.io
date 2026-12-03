@@ -696,7 +696,7 @@ Jane's plugin:
 1. Reads the `consent/scope-request-cmc` named by `scopeRequestEventId` and binds it: it must have been written by the collector's grant on this account, the grant serving that same collectors stream. The permission set and the grant to change both come from that request, never from the answer.
 2. Checks the permission chain, here and not on the collector's core: the access writing the answer must be allowed to update the grant and to grant the proposed permissions (`cmc-insufficient-permissions` otherwise; an answer is written with the personal token, which holds both), and the account-stream rules of `accesses.update` must hold (`cmc-offer-invalid-permissions` otherwise).
 3. Updates the data-grant with the request's `newPermissions` (the plugin-owned `:_cmc:*` permissions are kept), and records on the request `status: 'accepted'` and `responseEventId`.
-4. Stamps the trigger with `accessId`, `newPermissions` (the set now in force) and `applied: true`, then delivers `consent/scope-update-cmc` with that content to the provider's collectors stream.
+4. Stamps the trigger with `accessId`, `accessRef` (the grant's current id), `newPermissions` (the set now in force) and `applied: true`, then delivers `consent/scope-update-cmc` with that content to the provider's collectors stream.
 5. Updates the trigger with `status: 'completed'`. **`completed` means the grant changed.** If delivery fails after the change, the trigger reads `status: 'failed'` with `applied: true`; a transient delivery failure is retried, and a retry re-applies the same set, so the grant ends in the same state.
 
 The answer fails (trigger `status: 'failed'`, nothing changed) with one of: `cmc-scope-request-not-found` (no such request on this account, typically a collector-side id), `cmc-scope-request-not-from-peer`, `cmc-scope-request-stream-mismatch`, `cmc-scope-request-expired`, `cmc-scope-request-already-answered`, `cmc-scope-request-invalid`, `cmc-scope-update-nothing-to-apply` (e.g. `accept` missing), `cmc-insufficient-permissions`, `cmc-offer-invalid-permissions` (step 2). The provider learns of such a failure only from the absence of an answer: nothing is delivered back.
@@ -1129,7 +1129,7 @@ The user-side scope change. Triggered three ways: (1) user writes a `consent/sco
 }
 ```
 
-A scope update that changes the grant versions it as `accesses.update` does: the grant's id becomes `<base>:<serial + 1>`, the version before is kept in its history (`accesses.getOne` with `includeHistory`), `modifiedBy` is the access that wrote the trigger. Read the grant again before the next `accesses.update` or scope update naming a serial. The trigger's `accessId` stays the base id.
+A scope update that changes the grant versions it as `accesses.update` does: the grant's id becomes `<base>:<serial + 1>`, the version before is kept in its history (`accesses.getOne` with `includeHistory`), `modifiedBy` is the access that wrote the trigger. Read the grant again before the next `accesses.update` or scope update naming a serial. The trigger's `accessId` stays the base id; `accessRef` is the grant's current id, usable in `accesses.update`. The accesses the counterparty made through the grant are narrowed with it.
 
 `source` tells the collector's app whether the change came from accepting their proposal, from a user-initiated CMC trigger, or from a raw `accesses.update` call (post-hook).
 

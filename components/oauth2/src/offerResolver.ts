@@ -152,6 +152,11 @@ export async function resolveOffer (params: {
       logServerWarning(`offer "${offerName}" cannot be resolved: ${err.message}`);
       throw new OfferResolveError(`offer "${offerName}" cannot be resolved: its URL may not be called`, err.id);
     }
+    // So does a failure without an id of its own (the network's, the host's answer).
+    if (err.id == null) {
+      logServerWarning(`offer "${offerName}" cannot be resolved: ${err.message}`);
+      throw new OfferResolveError(`offer "${offerName}" cannot be resolved: it could not be read`);
+    }
     throw new OfferResolveError(
       `offer "${offerName}" cannot be resolved: ${err.message}`, err.id);
   }

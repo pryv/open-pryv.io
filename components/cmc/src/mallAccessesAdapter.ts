@@ -53,8 +53,8 @@ type StorageLayerAccesses = {
   findOne?: (user: UserRef, query: AccessQuery, opts: AccessOptions, cb: Cb<AccessRow | null>) => void;
   find?: (user: UserRef, query: AccessQuery, opts: AccessOptions, cb: Cb<AccessRow[]>) => void;
   updateOne?: (user: UserRef, query: AccessQuery, update: AccessUpdate, cb: Cb<unknown>) => void;
-  // Copies the live row into a history row (both engines have it).
-  snapshotHead?: (user: UserRef, baseId: string, cb: Cb<unknown>) => void;
+  // The versioned update (history row and head, together, while at `serial`); null: not written.
+  updateVersioned?: (user: UserRef, target: { id: string; serial: number | null }, update: AccessUpdate, cb: Cb<unknown>) => void;
   removeOne?: (user: UserRef, query: AccessQuery, cb: Cb<unknown>) => void;
 };
 
@@ -92,6 +92,7 @@ type AdapterDeps = {
 
 const { fromCallback } = require('utils');
 const { managedAccessesOf } = require('business/src/accesses/refs.ts');
+const { sameEntries } = require('business/src/accesses/permissionSet.ts');
 
 /**
  * Fields an update through this adapter never writes: the plugin never
@@ -115,14 +116,13 @@ class StaleAccessError extends Error {
   }
 }
 
-/** Whether two permission lists hold the same entries, whatever their order. */
-function samePermissions (a: unknown, b: unknown): boolean {
-  const keys = (list: unknown): string[] => (Array.isArray(list) ? list : [])
-    .map((p) => JSON.stringify(Object.entries((p ?? {}) as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))))
-    .sort();
-  const ka = keys(a);
-  const kb = keys(b);
-  return ka.length === kb.length && ka.every((k, i) => k === kb[i]);
+/** The access of an update is gone (deleted since the caller read it): nothing is written. */
+class AccessGoneError extends Error {
+  id = 'unknown-resource' as const;
+  constructor (accessId: string) {
+    super('cmc-mall-accesses-adapter: no access ' + accessId + ' to update');
+    this.name = 'AccessGoneError';
+  }
 }
 
 /**
@@ -179,10 +179,10 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
    * An update that sets `permissions`. When it changes them, what
    * `accesses.update` does: the row as it stands is kept as a history row, the
    * serial is raised and the modification stamped (`modifiedBy`, `system`
-   * unless the caller says who asked). The write is a compare-and-set on the
-   * serial read: overtaken by another writer (an `accesses.update`, another
-   * worker), it is made again on the row as it is then, or refused when the
-   * caller named a serial. When it changes nothing (a delivery made again),
+   * unless the caller says who asked), together and only at the serial read:
+   * overtaken by another writer (an `accesses.update`, another worker), it is
+   * made again on the row as it is then, or refused when the caller named a
+   * serial. When it changes nothing (a delivery made again),
    * or on a personal access, the rest of the update is written in place.
    */
   async function updatePermissions (userId: string, id: string, update: AccessUpdate, expectedSerial: number | null | undefined, modifiedBySerial: number | null): Promise<void> {
@@ -192,15 +192,14 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
       const head = await fromCallback((cb: Cb<AccessRow | null>) =>
         storageAccesses.findOne!(user, { id }, { projection: { calls: 0, deleted: 0 } }, cb)) as AccessRow | null;
       const serial = head?.serial ?? null;
-      if (expectedSerial !== undefined && serial !== expectedSerial) throw new StaleAccessError(id, serial);
-      if (head == null || head.type === 'personal' || samePermissions(head.permissions, fields.permissions)) {
-        await fromCallback((cb: Cb<unknown>) => storageAccesses.updateOne!(user, { id }, fields, cb));
+      if (head != null && expectedSerial !== undefined && serial !== expectedSerial) throw new StaleAccessError(id, serial);
+      if (head == null) throw new AccessGoneError(id);
+      if (head.type === 'personal' || sameEntries(head.permissions, fields.permissions)) {
+        await fromCallback((cb: Cb<unknown>) => storageAccesses.updateOne!(user, { id, deleted: null }, fields, cb));
         return;
       }
-      await fromCallback((cb: Cb<unknown>) => storageAccesses.snapshotHead!(user, id, cb));
-      // A copy: the storage completes the object it is given.
       const written = await fromCallback((cb: Cb<unknown>) =>
-        storageAccesses.updateOne!(user, { id, serial, deleted: null }, {
+        storageAccesses.updateVersioned!(user, { id, serial }, {
           ...fields, modifiedBy: modifiedBy ?? 'system', modifiedBySerial, serial: (serial ?? 0) + 1,
         }, cb));
       if (written != null) return;
@@ -287,7 +286,8 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
      * row, serial raised, `update.modifiedBy` / `modifiedBySerial` stamped);
      * anything else (the plugin's own marks) is written in place. With
      * `expectedSerial`, refused (`StaleAccessError`, id `stale-resource`)
-     * when the access is at another one.
+     * when the access is at another one; a change of permissions on an access
+     * that is gone is refused (`AccessGoneError`, id `unknown-resource`).
      */
     async update (userId: string, params: { id: string; update: AccessUpdate; expectedSerial?: number | null; modifiedBySerial?: number | null }): Promise<AccessRow> {
       if (storageAccesses.updateOne == null) {
@@ -301,11 +301,11 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
         });
       }
       const update: AccessUpdate = { ...allowed.update, modified: Date.now() / 1000 };
-      if (Array.isArray(update.permissions) && storageAccesses.findOne != null && storageAccesses.snapshotHead != null) {
+      if (Array.isArray(update.permissions) && storageAccesses.findOne != null && storageAccesses.updateVersioned != null) {
         await oneAtATime(userId + ' ' + params.id, () => updatePermissions(userId, params.id, update, params.expectedSerial, params.modifiedBySerial ?? null));
       } else {
         await fromCallback((cb: Cb<unknown>) =>
-          storageAccesses.updateOne!({ id: userId }, { id: params.id }, update, cb));
+          storageAccesses.updateOne!({ id: userId }, { id: params.id, deleted: null }, update, cb));
       }
       // Re-read the updated access for the caller (also provides the
       // token for cross-worker cache invalidation below). A failed re-read

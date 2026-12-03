@@ -517,6 +517,16 @@ function permissionKey (p: Permission): string {
   return 'f|' + (p as FeaturePermission).feature + '|' + (p as FeaturePermission).setting;
 }
 
+/** Whether two permission lists hold the same entries, every field compared, whatever their order. */
+function sameEntries (a: unknown, b: unknown): boolean {
+  const keys = (list: unknown): string[] => (Array.isArray(list) ? list : [])
+    .map((p) => JSON.stringify(Object.entries((p ?? {}) as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))))
+    .sort();
+  const ka = keys(a);
+  const kb = keys(b);
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i]);
+}
+
 /**
  * Exact-entry subset check: every granted entry must exist identically
  * in the offered set (consent downgrade = dropping entries, never
@@ -600,6 +610,7 @@ export {
   normalizePermissions,
   stripConsentAnnotations,
   permissionKey,
+  sameEntries,
   isPermissionSubset,
   checkConsentGrant,
   capabilitiesForLevel,

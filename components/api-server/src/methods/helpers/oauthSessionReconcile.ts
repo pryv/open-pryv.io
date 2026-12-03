@@ -36,6 +36,10 @@
  * deleted, not purged, with the grant): a purge of expired accesses must stamp
  * them first.
  *
+ * With `managed`, the accesses the grant itself created (a counterparty's,
+ * with the consent grant's own token; a group member's access among them) are
+ * narrowed the same way, as a new version of each.
+ *
  * Every rewritten row (session or created access) also has the scopes of its
  * webhooks resolved again, as `accesses.update` does. A row that fails is
  * logged and skipped; the others are still brought within the grant.
@@ -58,9 +62,10 @@ import WebhooksRepository from 'business/src/webhooks/repository.ts';
 import { rescopeWebhooksOfAccess } from './webhookScopes.ts';
 import AccessLogic from 'business/src/accesses/AccessLogic.ts';
 import { mergeStreamPermissions, INHERITED_RESTRICTION_FEATURES } from 'business/src/accesses/permissionSet.ts';
-import { parseAccessRef, managingAccessBase } from 'business/src/accesses/refs.ts';
+import { parseAccessRef, managingAccessBase, managedAccessesOf } from 'business/src/accesses/refs.ts';
 import { notifyScopedAccessChange } from './accessDeletion.ts';
 import { deleteAccessChainRecorded, recordAccessWrite } from './accessWriteAudit.ts';
+import type { AccessWrite } from './accessWriteAudit.ts';
 import { withSessionSelfRevoke, samePermissionKeys } from '../../routes/oauth2/types.ts';
 import { reindexAccessNonFatal } from 'platform/src/accessIndex.ts';
 import { canonicalStreamId } from 'mall/src/helpers/storeDataUtils.ts';
@@ -72,6 +77,7 @@ type AccessRow = {
   type?: string;
   token?: string;
   createdBy?: string;
+  serial?: number | null;
   expires?: number | null;
   permissions?: PermissionEntry[];
   clientData?: { oauth?: { dataGrantId?: unknown; chain?: unknown } } | null;
@@ -187,7 +193,7 @@ function isLiveSessionOf (access: AccessRow, grantBaseId: string, now: number): 
  * Bring every live session of the grant `grantId` to what the grant covers
  * now. Resolves to the counts of sessions rewritten and deleted.
  */
-export async function reconcileSessionsOfGrant (user: SessionUser, grantId: string): Promise<{ updated: number; deleted: number }> {
+export async function reconcileSessionsOfGrant (user: SessionUser, grantId: string, opts: { managed?: boolean } = {}): Promise<{ updated: number; deleted: number }> {
   const storageLayer = await getStorageLayer();
   const accessesRepository = storageLayer.accesses;
   const base = parseAccessRef(grantId).base;
@@ -204,7 +210,7 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
   const webhooksRepository = new WebhooksRepository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses);
   // A rewritten row: cache bust, scoped notification, index, and the scopes
   // of its webhooks resolved again against the narrower permissions.
-  async function afterRewrite (row: AccessRow, permissions: PermissionEntry[], modified: number): Promise<void> {
+  async function afterRewrite (row: AccessRow, permissions: PermissionEntry[], modified: number, write: AccessWrite = GRANT_CHANGED): Promise<void> {
     if (typeof row.token === 'string') cache.unsetAccessLogic(user.id, { id: row.id, token: row.token });
     notifyScopedAccessChange(user.username, { id: row.id, type: row.type, permissions: permissions as Array<{ streamId?: string }> }, 'update');
     await reindexAccessNonFatal(user.username, { id: row.id, type: row.type, expires: row.expires, modified });
@@ -213,7 +219,7 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
     } catch (err) {
       logger.error(`webhooks of access ${row.id} not re-scoped after the change of its grant ${base}: ${(err as Error).message}`);
     }
-    await recordAccessWrite(user.id, 'accesses.changed', { ...GRANT_CHANGED, access: row, changed: ['permissions'] });
+    await recordAccessWrite(user.id, 'accesses.changed', { ...write, access: row, changed: ['permissions'] });
   }
   let sessionDeleted = false;
   for (const session of sessions) {
@@ -249,7 +255,10 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
     ? await fromCallback((cb: NodeCallback) => accessesRepository.find(user, {}, dbFindOptions, cb)) as AccessRow[]
     : all;
   const children = childrenOfGrant(remaining ?? [], base, timestamp.now());
-  const grantLogic = children.length > 0 ? await loadGrantLogic(user.id, grant as AccessRow & Record<string, unknown>) : undefined;
+  const managed = opts.managed === true
+    ? managedAccessesOf((remaining ?? []) as Array<AccessRow & { createdBy?: unknown }>, base, timestamp.now()).filter((a) => a.type === 'shared' && !children.some((c) => c.id === a.id))
+    : [];
+  const grantLogic = children.length + managed.length > 0 ? await loadGrantLogic(user.id, grant as AccessRow & Record<string, unknown>) : undefined;
   for (const child of children) {
     try {
       const current = child.permissions ?? [];
@@ -271,6 +280,42 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       logger.error(`access ${child.id} created by an OAuth session not narrowed after the change of its grant ${base}: ${(err as Error).message}`);
     }
   }
+  for (const access of managed) {
+    try {
+      const outcome = await narrowManaged(access);
+      if (outcome === 'deleted') deleted++;
+      if (outcome === 'updated') updated++;
+    } catch (err) {
+      logger.error(`access ${access.id} created by the grant ${base} not narrowed after its change: ${(err as Error).message}`);
+    }
+  }
   if (updated > 0) pubsub.notifications.emit(user.username, USERNAME_BASED_ACCESSES_CHANGED);
   return { updated, deleted };
+
+  /** One access the grant created, brought within it; its own update meanwhile is taken into account. */
+  async function narrowManaged (listed: AccessRow): Promise<'same' | 'updated' | 'deleted'> {
+    const write = { source: 'cmc', cause: 'grant-changed', grantId: base } as const;
+    let access: AccessRow | null = listed;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (access == null) return 'same';
+      const current = access.permissions ?? [];
+      const eff = await effectiveChildPermissions(user.id, grant as AccessRow & Record<string, unknown>, current, grantLogic);
+      if (!eff.hasReach) {
+        await deleteAccessChainRecorded(user, { id: access.id }, write);
+        return 'deleted';
+      }
+      if (samePermissionKeys(current, eff.permissions)) return 'same';
+      const modified = timestamp.now();
+      const serial = access.serial ?? null;
+      const written = await fromCallback((cb: NodeCallback) => accessesRepository.updateVersioned(user, { id: listed.id, serial }, {
+        permissions: eff.permissions, modified, modifiedBy: 'system', modifiedBySerial: null, serial: (serial ?? 0) + 1
+      }, cb)) as AccessRow | null;
+      if (written != null) {
+        await afterRewrite(access, eff.permissions, modified, write);
+        return 'updated';
+      }
+      access = await fromCallback((cb: NodeCallback) => accessesRepository.findOne(user, { id: listed.id }, dbFindOptions, cb)) as AccessRow | null;
+    }
+    throw new Error('updated by others at the same time');
+  }
 }

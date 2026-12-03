@@ -106,7 +106,7 @@ describe('[ACBU] access writes bust the cache when a later step fails', function
 
   it('[ACBU1] accesses.update busts the updated access when the re-read after the write fails', async function () {
     const busts = recordCacheBusts();
-    failReadsAfterWrite('updateOne', (cb) => cb(new Error('re-read failed')));
+    failReadsAfterWrite('updateVersioned', (cb) => cb(new Error('re-read failed')));
     const res = await coreRequest
       .put(basePath + '/' + sharedId)
       .set('Authorization', personalToken)
@@ -125,6 +125,45 @@ describe('[ACBU] access writes bust the cache when a later step fails', function
     await mall.accesses.update(userId, { id: sharedId, update: { name: 'renamed ' + cuid() } });
     assert.ok(busts.some((b) => b.kind === 'user' && b.userId === userId),
       'without a token the bust is keyed by user id: ' + JSON.stringify(busts));
+  });
+
+  it('[ACVR1] an accesses.update overtaken between its check and its write is refused as stale, and nothing of it is written', async function () {
+    const { fromCallback } = require('utils');
+    const before = (await coreRequest.get(basePath + '/' + sharedId).set('Authorization', personalToken)).body.access;
+    let overtaken = false;
+    replace(accessStorage, 'updateVersioned', (original) => function (u, target, update, cb) {
+      if (overtaken || target.id !== sharedId) return original.call(this, u, target, update, cb);
+      overtaken = true;
+      original.call(this, u, target, { name: 'the other', modified: Date.now() / 1000, modifiedBy: 'system', modifiedBySerial: null, serial: (target.serial ?? 0) + 1 }, (err) => {
+        if (err != null) return cb(err);
+        original.call(this, u, target, update, cb);
+      });
+    });
+    const res = await coreRequest.put(basePath + '/' + before.id).set('Authorization', personalToken).send({ name: 'mine ' + cuid() });
+    assert.strictEqual(res.status, 409, JSON.stringify(res.body));
+    assert.strictEqual(res.body.error.id, 'stale-resource');
+    const serial = Number(before.id.split(':')[1] ?? 0) + 1;
+    assert.deepStrictEqual(res.body.error.data, { provided: before.id, currentSerial: serial });
+    const { access, history } = (await coreRequest.get(basePath + '/' + sharedId + ':' + serial).set('Authorization', personalToken).query({ includeHistory: true })).body;
+    assert.strictEqual(access.name, 'the other');
+    const ids = history.map((r) => r.id);
+    assert.strictEqual(new Set(ids).size, ids.length, JSON.stringify(ids));
+    assert.strictEqual(ids.length, serial);
+    // Read again, it goes through.
+    const again = await coreRequest.put(basePath + '/' + access.id).set('Authorization', personalToken).send({ name: 'mine ' + cuid() });
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    assert.strictEqual(again.body.access.id, sharedId + ':' + (serial + 1));
+    // Two at once, the same id: one of them.
+    const both = await Promise.all(['a', 'b'].map((n) => coreRequest.put(basePath + '/' + again.body.access.id).set('Authorization', personalToken).send({ name: n + ' ' + cuid() })));
+    assert.deepStrictEqual(both.map((r) => r.status).sort(), [200, 409], JSON.stringify(both.map((r) => r.body)));
+    // Deleted meanwhile: gone.
+    const current = both.find((r) => r.status === 200).body.access;
+    replace(accessStorage, 'updateVersioned', (original) => function (u, target, update, cb) {
+      fromCallback((done) => accessStorage.delete(u, { id: target.id }, done)).then(() => original.call(this, u, target, update, cb), cb);
+    });
+    const gone = await coreRequest.put(basePath + '/' + current.id).set('Authorization', personalToken).send({ name: 'late ' + cuid() });
+    assert.strictEqual(gone.status, 404, JSON.stringify(gone.body));
+    assert.strictEqual(gone.body.error.id, 'unknown-resource');
   });
 
   it('[ACBU3] a CMC / delegation access delete whose pre-read fails deletes nothing and reports the failure', async function () {

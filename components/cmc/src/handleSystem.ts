@@ -7,7 +7,8 @@
 import { createRequire } from 'node:module';
 import type { CmcLogger, OutboundDeps, CmcAccessLike as AccessLike, MallAccessesLike, RetryContext, MallEventsLike } from './_types.ts';
 import type { DeliverResult } from './outbound.ts';
-import { parseAccessRef } from 'business/src/accesses/refs.ts';
+import { parseAccessRef, serializeAccessRef } from 'business/src/accesses/refs.ts';
+import { sameEntries } from 'business/src/accesses/permissionSet.ts';
 import type { AccessRef } from 'business/src/accesses/refs.ts';
 
 const require = createRequire(import.meta.url);
@@ -358,11 +359,8 @@ const isCmcMachinery = (p: Record<string, unknown>): boolean =>
 
 /** Whether the grant's permissions, the plugin's own aside, are the ones asked. */
 function holdsUserFacing (grant: AccessLike, asked: PermissionList): boolean {
-  const keys = (list: PermissionList): string[] => list.filter((p) => !isCmcMachinery(p))
-    .map((p) => JSON.stringify(Object.entries(p ?? {}).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)))).sort();
-  const held = keys((grant.permissions ?? []) as PermissionList);
-  const wanted = keys(asked);
-  return held.length === wanted.length && held.every((k, i) => k === wanted[i]);
+  const userFacing = (list: PermissionList): PermissionList => list.filter((p) => !isCmcMachinery(p));
+  return sameEntries(userFacing((grant.permissions ?? []) as PermissionList), userFacing(asked));
 }
 
 /** The reference an id names, or null when it is none. */
@@ -595,7 +593,7 @@ async function stampScopeRequest (
  * on the trigger as stored at write time: the in-memory copy is the hydrated
  * one (it may carry a credential) and may be older than the row.
  */
-const TRIGGER_OUTCOME_KEYS = ['applied', 'accessId', 'newPermissions'];
+const TRIGGER_OUTCOME_KEYS = C.SCOPE_UPDATE_OUTCOME_FIELDS;
 
 async function persistTriggerOutcome (
   userId: string,
@@ -652,7 +650,7 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   triggerEvent.content = content;
   // The outcome is this handler's to write. Only a retry's record, made from
   // the content below, may say the change is applied already.
-  if (deps.retryContext == null) delete content.applied;
+  if (deps.retryContext == null) for (const field of C.SCOPE_UPDATE_SERVER_OWNED_FIELDS) delete content[field];
 
   const triggerStream = firstCollectorStream(triggerEvent.streamIds);
   if (triggerStream == null) {
@@ -758,10 +756,11 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // The update is wrapped in runWithSuppression so the accesses.update
   // post-hook does NOT also notify the peer: this handler is the
   // authoritative notifier for the change.
+  let updated: AccessLike | null | undefined;
   try {
     await accessesUpdateHookMod.runWithSuppression(async () => {
       const writer = writerOf(triggerEvent.createdBy, accessList);
-      await deps.mall.accesses.update(userId, {
+      updated = await deps.mall.accesses.update(userId, {
         id: accessId,
         update: { permissions: mergedPerms, ...(writer != null ? { modifiedBy: writer.ref } : {}) },
         ...(writer?.serial != null ? { modifiedBySerial: writer.serial } : {}),
@@ -777,6 +776,10 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
         detail: { accessId: content.accessId, currentSerial: (err as { currentSerial?: number | null }).currentSerial ?? null },
       };
     }
+    // Deleted since the list was read.
+    if ((err as { id?: unknown })?.id === 'unknown-resource') {
+      return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_TARGET_NOT_COUNTERPARTY, detail: { accessId: content.accessId ?? accessId } };
+    }
     return {
       ok: false,
       reason: CmcErrorIds.SCOPE_UPDATE_LOCAL_APPLY_FAILED,
@@ -789,6 +792,8 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // receives. A delivery failure after this point leaves a truthful
   // `applied: true` on a failed trigger; a retry only delivers again.
   content.accessId = accessId;
+  // The grant's current id, as accesses.get returns it.
+  content.accessRef = serializeAccessRef({ base: accessId, serial: updated?.serial ?? acc?.serial ?? null });
   content.newPermissions = userFacing;
   content.applied = true;
   if (target.requestEvent != null) {

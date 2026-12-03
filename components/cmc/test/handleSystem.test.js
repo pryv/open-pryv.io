@@ -1049,6 +1049,21 @@ describe('[CMCHS] cmc/handleSystem', () => {
       assert.equal(calls.length, 0);
     });
 
+    it('[HSVR5] a grant deleted between the check and the write is no target; the outcome names the version written', async () => {
+      const mall = mallWith([VERSIONED_A], []);
+      const update = mall.accesses.update;
+      mall.accesses.update = async () => { throw Object.assign(new Error('gone'), { id: 'unknown-resource' }); };
+      const gone = await run(answer({ accessId: 'acc-grant-a:2', newPermissions: STEPS }), mall);
+      assert.equal(gone.r.reason, 'cmc-scope-update-target-not-counterparty');
+      assert.equal(gone.calls.length, 0);
+      mall.accesses.update = async (...args) => { await update(...args); return { ...VERSIONED_A, serial: 3 }; };
+      const trigger = answer({ accessId: 'acc-grant-a:2', newPermissions: STEPS, accessRef: 'forged:9' });
+      const { r, calls } = await run(trigger, mall);
+      assert.equal(r.ok, true);
+      assert.deepEqual([trigger.content.accessId, trigger.content.accessRef], ['acc-grant-a', 'acc-grant-a:3']);
+      assert.equal(JSON.parse(calls[0].init.body).content.accessRef, 'acc-grant-a:3');
+    });
+
     it('[HSVR3] a retry of an applied trigger only delivers again: a change made to the grant since stands', async () => {
       const mall = mallWith([VERSIONED_A], []);
       const trigger = answer({ accessId: 'acc-grant-a:2', newPermissions: STEPS });

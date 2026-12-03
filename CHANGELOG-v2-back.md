@@ -96,9 +96,13 @@
 - `cmc/src/peerAccessDelete.ts` (`deletePeerAccess`): base id first, then the serial a `409 stale-resource` names (at most
   three times). The sweep's read-back compares base ids. `[CSER*]`, `[CSERG*]`, `[CSERD1]`, `[CSERP*]`.
 
-- `mallAccessesAdapter.update`: versioned when `permissions` change (`snapshotHead`, compare-and-set on the serial,
-  `StaleAccessError`; `expectedSerial`, `modifiedBySerial`); `cmcMall` does the route's after-write steps. `[MAAV*]`,
-  `[HSVR*]`, `[CSER6]` to `[CSER9]`.
+- Storage (both engines): `accesses.updateVersioned(user, { id, serial }, update)`, history row and head in one
+  transaction, null when the access is not at `serial`. Used by `accesses.update` and `mallAccessesAdapter.update`
+  (versioned when `permissions` change; `StaleAccessError`, `AccessGoneError`, `expectedSerial`, `modifiedBySerial`);
+  `cmcMall` does the route's after-write steps. `permissionSet.sameEntries`. `[MAAV*]`, `[HSVR*]`, `[CSER6]` to `[CSER12]`,
+  `[ACVR1]`.
+- Retry loop: the outcome of a scope update a retry applied is kept on its record (`[RQSU1]`).
+- `reconcileSessionsOfGrant(user, grantId, { managed: true })`: the accesses a grant created are narrowed with it (`[CSERG6]`).
 - Test helpers: a migration that fails in `dependencies.init` fails the run (it was ignored, `[THFX3]`); a parallel
   worker ended by a signal exits 128 + its number, not 0 (`[THFX4]`).
 

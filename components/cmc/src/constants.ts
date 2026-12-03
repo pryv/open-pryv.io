@@ -240,6 +240,12 @@ const ACCEPT_UPDATE_PRESERVED_FIELDS: readonly string[] = ['features'];
 // status stamps (`delivered` / `completed` / `failed` + its `failure`), the
 // mint's `pending`, a scope request's outcome. Kept from storage on update.
 const CMC_SERVER_OWNED_FIELDS: readonly string[] = ['status', 'failure'];
+// Content fields of a `consent/scope-update-cmc` trigger that report its
+// outcome; of these, the ones only the server writes: a value the account's
+// own client sends is dropped at create (a peer's delivery carries its own
+// core's), and the stored one kept on update.
+const SCOPE_UPDATE_SERVER_OWNED_FIELDS: readonly string[] = ['applied', 'accessRef'];
+const SCOPE_UPDATE_OUTCOME_FIELDS: readonly string[] = [...SCOPE_UPDATE_SERVER_OWNED_FIELDS, 'accessId', 'newPermissions'];
 // Content fields of a `consent/revoke-cmc` arrival only the RECEIVING server
 // writes: its own handles for the relationship, the ids it tore down, and the
 // marker of a notice it dropped as stale. They describe the receiving account,
@@ -450,6 +456,8 @@ export {
   ACCEPT_SERVER_OWNED_FIELDS,
   ACCEPT_UPDATE_PRESERVED_FIELDS,
   CMC_SERVER_OWNED_FIELDS,
+  SCOPE_UPDATE_SERVER_OWNED_FIELDS,
+  SCOPE_UPDATE_OUTCOME_FIELDS,
   REVOKE_RECEIVER_OWNED_FIELDS,
   ET_BACK_CHANNEL,
   ET_INVALIDATE_LINK,

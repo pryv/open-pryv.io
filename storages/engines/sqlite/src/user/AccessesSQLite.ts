@@ -920,15 +920,39 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     // set integrity) run inside ONE better-sqlite3 transaction so a concurrent
     // integrity scan never observes the row while its hash is transiently
     // absent. The tx body must be synchronous.
+    this._userDbAndWrite(userOrUserId, callback, (udb) => udb.db.transaction(() => this._updateWithIntegritySync(udb, query, update)).immediate());
+  }
+
+  /** The two statements of `updateOne`, inside a transaction. */
+  protected _updateWithIntegritySync (udb: Parameters<AccessesSQLite['_findOneAndUpdateSync']>[0], query: Record<string, unknown>, update: AccessUpdate): AccessItem | null {
+    const accessData = this._findOneAndUpdateSync(udb, query, update);
+    if (accessData?.id == null) return accessData ?? null;
+    const before = accessData.integrity;
+    this.integrityAccesses.set(accessData, true);
+    if (before !== accessData.integrity) {
+      return this._findOneAndUpdateSync(udb, { id: accessData.id }, { integrity: accessData.integrity });
+    }
+    return accessData;
+  }
+
+  /**
+   * The versioned update of a live access: the row as it stands is copied to
+   * a history row and updated (`update` carries the new `serial` and the
+   * modification stamps), both or none, only while it is at `serial` (null:
+   * never updated). Answers the updated row, or null with nothing written:
+   * the access is gone, or at another serial. One BEGIN IMMEDIATE
+   * transaction: the write lock is held from the read on.
+   */
+  updateVersioned (userOrUserId: UserOrId, target: { id: string, serial: number | null }, update: AccessUpdate, callback: Callback<AccessItem | null>): void {
     this._userDbAndWrite(userOrUserId, callback, (udb) => udb.db.transaction(() => {
-      const accessData = this._findOneAndUpdateSync(udb, query, update);
-      if (accessData?.id == null) return accessData ?? null;
-      const before = accessData.integrity;
-      this.integrityAccesses.set(accessData, true);
-      if (before !== accessData.integrity) {
-        return this._findOneAndUpdateSync(udb, { id: accessData.id }, { integrity: accessData.integrity });
-      }
-      return accessData;
+      const { sql: where, params } = this.buildWhere({ id: target.id, serial: target.serial, deleted: null, headId: null }, udb.userId);
+      const row = udb.db.prepare<DbRow>(`SELECT * FROM ${this.tableName} ${where}`.trim()).get(...params);
+      const head = row == null ? null : this.rowToItem(row, udb.userId);
+      if (head == null) return null;
+      this._insertOneSync(udb, historyRowOf(head, target.id));
+      return this.integrityAccesses.isActive
+        ? this._updateWithIntegritySync(udb, { id: target.id }, update)
+        : this._findOneAndUpdateSync(udb, { id: target.id }, update);
     }).immediate());
   }
 
@@ -947,12 +971,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     this.findOne(userOrUserId, { id: baseId }, null, (err: Error | null, head?: AccessItem | null) => {
       if (err) return callback(err);
       if (head == null) return callback(new Error('snapshotHead: no live head row for access id ' + JSON.stringify(baseId)));
-      const snapshot = Object.assign({}, head);
-      snapshot.id = generateId();
-      snapshot.headId = baseId;
-      delete snapshot.integrity;
-      delete snapshot.apiEndpoint;
-      this.insertOne(userOrUserId, snapshot, (err2: Error | null) => callback(err2 || null));
+      this.insertOne(userOrUserId, historyRowOf(head, baseId), (err2: Error | null) => callback(err2 || null));
     });
   }
 
@@ -1096,6 +1115,16 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
       return this._insertOneSync(udb, prepared);
     }).immediate());
   }
+}
+
+/** The history row of a live access: the row as it stands, under its own id. */
+function historyRowOf (head: AccessItem, baseId: string): AccessItem {
+  const row: AccessItem = Object.assign({}, head);
+  row.id = generateId();
+  row.headId = baseId;
+  delete row.integrity;
+  delete row.apiEndpoint;
+  return row;
 }
 
 /**

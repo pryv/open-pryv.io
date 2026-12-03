@@ -189,13 +189,35 @@ that id with the stored base id and did not find the access:
   becomes `<base>:<serial + 1>`, the version before is in the access's history, `modified` / `modifiedBy` name the
   access that wrote the trigger, and `accessesChanged` / `accessUpdated` are sent. A client that keeps the grant's id
   across a scope update gets `409 stale-resource` from `accesses.update` / `accesses.delete`: read the access again
-  (the trigger's `accessId` stays the base id, and a `consent/revoke-cmc` takes any serial). Tokens are unchanged. The
-  plugin's own marks on an access do not raise its serial. Versions before this release are not recreated.
+  (the trigger's `accessId` stays the base id, the new `accessRef` is the current id, and a `consent/revoke-cmc` takes any
+  serial). Tokens are unchanged. The plugin's own marks on an access do not raise its serial. Versions before this
+  release are not recreated.
+- **For implementers, before upgrading the platform.** Only an owner's `accesses.update` changed the id of a consent
+  grant so far; a scope update, the common path, now does. An app is concerned when it (1) keeps the id of a relationship
+  access and later compares it, with `===`, with what `accesses.get`, `access-info` or a revocation lists: compare the part
+  before `:`; (2) passes the `accessId` of a scope-update trigger, or lib-js `newDataGrantAccessId`, to
+  `accesses.update` / `accesses.delete`: use `accessRef`, or read the access again; (3) uses `@pryv/cmc` up to 3.26.0:
+  `revocationMatches` and `listSweeps({ membershipAccessId })` do not match the id of an updated access, upgrade it
+  first. Revoking, events, tokens and everything a counterparty's core holds are not concerned.
 - **Two scope updates decided on the same version** (naming one serial): one applies, the other fails with
-  `stale-access-id`; both applied.
+  `stale-access-id` (before: both applied, the last one won).
+- **The accesses made through the grant** by the counterparty (a group member's access among them) are narrowed with
+  it by a scope update, each as a new version, and deleted when nothing is left. **Security:** they kept the reach the
+  person had withdrawn, until their own expiry or the end of the relationship.
+- **The outcome fields of a scope update** (`applied`, `accessRef`) are the server's: a value the client writes is dropped,
+  at create and at update.
 - **The webhooks made with the grant** are re-scoped by a scope update, as by `accesses.update`.
-- **A scope update delivered again by the retry loop** no longer writes the permissions again: it undid a change made
-  to the grant between the two attempts.
+- **A scope update delivered again by the retry loop** no longer writes the permissions again once an attempt has:
+  it undid a change made to the grant between the two attempts.
+- **A scope update of a grant deleted meanwhile** fails (`cmc-scope-update-target-not-counterparty`); it rewrote the
+  deletion record and told the counterparty it was applied.
+
+### `accesses.update`: two updates of one version
+
+- Two `accesses.update` of the same access at the same time, or one overlapping a scope update, could both be written
+  under one serial. The second is now refused as if it had come after: `409 stale-resource`, `data: { provided,
+  currentSerial }`, nothing written (`404 unknown-resource` when the access was deleted meanwhile). The history row and
+  the new version are written together, so an update that fails leaves no history row.
 
 ### Consent offers and links
 
@@ -206,7 +228,7 @@ that id with the stored base id and did not find the access:
   string, `reason` (optional) a localized text. Otherwise `400 cmc-invalid-event-content`.
 - **OAuth: `GET /oauth2/authorize` reads a consent offer through the guarded client** used for every counterparty (no
   private, loopback or reserved destination, https only unless `cluster.allowInsecurePeerUrl`, no redirect, name
-  pinned). **Behaviour change:** an offer published on a private network needs its host in `cmc.allowedPrivateHosts`;
+  pinned; the platform's own host names always allowed). **Behaviour change:** an offer published on a private network needs its host in `cmc.allowedPrivateHosts`;
   otherwise `invalid_scope`.
 
 ### Username in the host, urlencoded `_json`

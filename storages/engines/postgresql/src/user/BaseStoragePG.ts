@@ -422,6 +422,12 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
   }
 
   insertOne (userOrUserId: UserOrId, item: Partial<T>, callback: Callback<T | null>): void {
+    this._insertOneOn(this.db, userOrUserId, item, callback);
+  }
+
+  /** Transaction-aware variant: runs the INSERT via the supplied `queryable`.
+   *  See the class note on the `_<method>On` variants. */
+  _insertOneOn (queryable: PgDbLike, userOrUserId: UserOrId, item: Partial<T>, callback: Callback<T | null>): void {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
     item = this.toStorageItem(userId, this.applyDefaults(item));
 
@@ -443,7 +449,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     }
 
     const sql = `INSERT INTO ${this.tableName} (${cols.join(', ')}) VALUES (${placeholders.join(', ')}) RETURNING *`;
-    this.db.query(sql, vals)
+    queryable.query(sql, vals)
       .then((res: PGResult) => callback(null, this.rowToItem(res.rows[0])))
       .catch((err: Error) => {
         DatabasePG.handleDuplicateError(err);

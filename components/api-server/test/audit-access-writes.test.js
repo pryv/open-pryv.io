@@ -311,7 +311,7 @@ describe('[ASDW] audit records of the accesses the server writes', function () {
     // above; oauthSessionReconcile: recorded; sessions.ts, oauthSessionRemoval
     // and revoke.ts: the `oauth.*` events and records of their callers; usage
     // statistics, sign-in and password reset: personal accesses or counters.
-    assert.deepStrictEqual(count(/\b(?:accessesRepository|storageLayer\.accesses|accesses)\.(?:insertOne|updateOne|delete|removeOne|findOneAndUpdate|updateMany)\(/g), STORAGE_WRITES);
+    assert.deepStrictEqual(count(/\b(?:accessesRepository|storageLayer\.accesses|accesses)\.(?:insertOne|updateOne|updateVersioned|delete|removeOne|findOneAndUpdate|updateMany)\(/g), STORAGE_WRITES);
   });
 
   const STORAGE_WRITES = {
@@ -320,7 +320,7 @@ describe('[ASDW] audit records of the accesses the server writes', function () {
     // the root access of a managed store, minted by system.managedStorage.createRoot
     // or the shell tool: recorded in the platform trail
     'methods/helpers/managedStorageAccounts.ts': 1,
-    'methods/helpers/oauthSessionReconcile.ts': 2,
+    'methods/helpers/oauthSessionReconcile.ts': 3,
     'methods/helpers/oauthSessionRemoval.ts': 1,
     'routes/oauth2/revoke.ts': 1,
     'routes/oauth2/sessions.ts': 5

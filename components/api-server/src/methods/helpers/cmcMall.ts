@@ -117,7 +117,9 @@ async function buildMallForCmc (): Promise<MallLike> {
 
   // A CMC data-grant narrowed by the plugin (a consent scope update) re-cuts
   // its live OAuth sessions at once, as `accesses.update` does for the
-  // owner's own edits. Non-fatal: the update stands; a session not re-cut
+  // owner's own edits, and narrows the accesses made through it (the
+  // counterparty's; `accesses.update` refuses to leave one wider than its
+  // managing access, a consent withdrawn must not depend on them). Non-fatal: the update stands; a session not re-cut
   // here is at its next refresh.
   // Every access a plugin creates, and every change of the permissions or the
   // expiry of one, leaves its audit record (a change of `clientData` alone,
@@ -144,12 +146,16 @@ async function buildMallForCmc (): Promise<MallLike> {
       let username: string | undefined;
       try {
         username = (await usersRepository.getUserById(userId))?.username;
-        if (username != null) await reconcileSessionsOfGrant({ id: userId, username }, params.id);
+        if (username != null) await reconcileSessionsOfGrant({ id: userId, username }, params.id, { managed: true });
       } catch (err: unknown) {
         getLogger('cmc:mall-accesses-adapter').warn(`OAuth sessions of access ${params.id} not re-cut after its update: ${(err as Error)?.message ?? err}`);
       }
       if (username != null && before != null && (updated.serial ?? null) !== (before.serial ?? null)) {
-        await afterVersionedUpdate({ id: userId, username }, updated);
+        try {
+          await afterVersionedUpdate({ id: userId, username }, updated);
+        } catch (err: unknown) {
+          getLogger('cmc:mall-accesses-adapter').warn(`access ${params.id}: not everything that follows its update was done: ${(err as Error)?.message ?? err}`);
+        }
       }
     }
     // A plugin may write back the permissions an access already has.

@@ -364,6 +364,19 @@ describe('[CMCVAL] cmc/validators', () => {
     expectValid('consent/request-cmc', offer(many));
   });
 
+  it('[RQMB2] the write hook bounds the account\'s own offer, not one a counterparty delivers (the inbox, or with its relationship access)', () => {
+    const { createCmcContentValidationHook } = require('../src/hooks.ts');
+    const hook = createCmcContentValidationHook({ errors: { invalidOperation: (message, data) => Object.assign(new Error(message), { data }) } });
+    const run = (streamId, access) => {
+      let outcome = 'none';
+      hook({ newEvent: { type: 'consent/request-cmc', streamIds: [streamId], content: { ...VALID_REQUEST, requesterMeta: { displayName: 'x'.repeat(5000) } } }, access }, {}, {}, (err) => { outcome = err?.data?.id ?? 'stored'; });
+      return outcome;
+    };
+    assert.equal(run(':_cmc:apps:my-app', { type: 'personal' }), 'cmc-invalid-event-content');
+    assert.equal(run(':_cmc:inbox', { type: 'shared', clientData: { cmc: { role: 'counterparty' } } }), 'stored');
+    assert.equal(run(':_cmc:inbox', { type: 'shared' }), 'stored');
+  });
+
   it('[FPN6] an offer naming an unknown feature permission is refused with `knownFeaturesOnly`, read as is without it', () => {
     const offer = {
       ...VALID_REQUEST,

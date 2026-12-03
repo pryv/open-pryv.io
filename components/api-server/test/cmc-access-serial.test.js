@@ -251,6 +251,7 @@ describe('[CSER] cmc relationship access named by its versioned id', function ()
     stop();
     assert.strictEqual(done.status, 'completed', JSON.stringify(done));
     assert.strictEqual(done.accessId, h.grant.id, 'the outcome names the grant by its base id');
+    assert.strictEqual(done.accessRef, h.grant.id + ':1', 'and by its current one');
     const grant = await grantOf(h);
     assert.strictEqual(grant.id, h.grant.id + ':1');
     const me = (await coreRequest.get('/' + bob.username + '/access-info').set('Authorization', bob.token)).body;
@@ -349,12 +350,64 @@ describe('[CSER] cmc relationship access named by its versioned id', function ()
     const all = await Promise.all(['vitals', 'notes', 'extra'].map((s) => worker().update(userId, { id: h.grant.id, update: { permissions: set(s) } })));
     assert.strictEqual(all.length, 3);
     const grant = await grantOf(h);
+    const serial = Number(grant.id.split(':')[1]);
     // Two at least of the three differ from what was there.
-    assert.ok(['2', '3', '4'].includes(grant.id.split(':')[1]), grant.id);
+    assert.ok([2, 3, 4].includes(serial), grant.id);
+    // One history row per version, none for a lost race.
+    const versions = [h.grant.id].concat(Array.from({ length: serial - 1 }, (_, i) => h.grant.id + ':' + (i + 1)));
     const { history } = await withHistory(grant.id);
-    for (let serial = 1; serial < Number(grant.id.split(':')[1]); serial++) {
-      assert.ok(history.some((r) => r.id === h.grant.id + ':' + serial), 'version ' + serial + ' is kept: ' + JSON.stringify(history.map((r) => r.id)));
+    assert.deepStrictEqual(history.map((r) => r.id).sort(), versions.sort());
+  });
+
+  it('[CSER11] a versioned update is whole or not at all: another serial, a deleted access or a refused write leave no history row', async function () {
+    const h = await relate('cser11');
+    const storage = await require('storage').getStorageLayer();
+    const user = { id: await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(bob.username) };
+    const versioned = (serial, update) => new Promise((resolve, reject) => storage.accesses.updateVersioned(user, { id: h.grant.id, serial }, update, (err, row) => (err != null ? reject(err) : resolve(row))));
+    const count = async () => (await storage.accesses.findHistory(user, h.grant.id)).length;
+    const change = (extra) => ({ modified: Date.now() / 1000, modifiedBy: 'system', modifiedBySerial: null, serial: 1, ...extra });
+    assert.strictEqual(await versioned(1, change({ name: 'lost' })), null);
+    assert.strictEqual(await count(), 0);
+    // The head's own write fails, once the history row is in.
+    const before = await grantOf(h);
+    const integrity = storage.accesses.integrityAccesses;
+    const set = integrity.set;
+    integrity.set = function (item, ...rest) {
+      if (item.id === h.grant.id) throw new Error('head write failed');
+      return set.call(this, item, ...rest);
+    };
+    try {
+      await assert.rejects(versioned(null, change({ name: 'refused' })), /head write failed/);
+    } finally {
+      integrity.set = set;
     }
+    assert.strictEqual(await count(), 0, 'the history row went with the refused write');
+    assert.deepStrictEqual(await grantOf(h), before);
+    const written = await versioned(null, change({ name: 'won ' + cuid() }));
+    assert.strictEqual(written.serial, 1);
+    assert.strictEqual(await count(), 1);
+    assert.strictEqual((await coreRequest.delete(bob.accessesPath + '/' + h.grant.id + ':1').set('Authorization', bob.token)).status, 200);
+    assert.strictEqual(await versioned(1, change({ serial: 2 })), null);
+    assert.strictEqual(await count(), 1);
+  });
+
+  it('[CSER12] the outcome of a scope update is the server\'s: what the client writes of it is dropped, at create and at update', async function () {
+    const h = await relate('cser12');
+    const forged = { applied: true, accessRef: h.grant.id + ':9' };
+    const trigger = await post(bob, h.collector, 'consent/scope-update-cmc', { accessId: 'nosuchaccess', newPermissions: [{ streamId: 'notes', level: 'read' }], ...forged });
+    let content = await settled(bob, trigger.id);
+    assert.strictEqual(content.status, 'failed', JSON.stringify(content));
+    assert.deepStrictEqual([content.applied, content.accessRef], [undefined, undefined], JSON.stringify(content));
+    const upd = await coreRequest.put(bob.eventsPath + '/' + trigger.id).set('Authorization', bob.token).send({ content: { ...content, ...forged } });
+    assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+    content = await settled(bob, trigger.id);
+    assert.deepStrictEqual([content.applied, content.accessRef], [undefined, undefined], JSON.stringify(content));
+    // What the peer's core delivers is kept.
+    const done = await scopeUpdate(h, h.grant.id, ['notes']);
+    const onAlice = h.backChannel.permissions.find((p) => /:collectors:/.test(p.streamId)).streamId;
+    const notice = await pollUntil('the notice', async () => (await coreRequest.get(alice.eventsPath).set('Authorization', alice.token)
+      .query({ streams: [onAlice], types: ['consent/scope-update-cmc'], limit: 20 })).body.events.find((e) => e.content.applied === true));
+    assert.strictEqual(notice.content.accessRef, done.accessRef);
   });
 
   it('[CSER5] an id that is no access reference, or names no relationship access, is answered as before', async function () {
