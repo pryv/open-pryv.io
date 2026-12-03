@@ -265,6 +265,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'system.managedStorage.lookupRetained', 'admin.managedStorage.retentionExpired', 'admin.managedStorage.orphanAdopted',
       // the platform trail's retention pass and its export by the shell tool
       'admin.platformTrail.pruned', 'admin.cli.trail.exported',
+      // the consent relationships checked by the shell tool
+      'admin.cli.cmc.peersAudited',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission'];

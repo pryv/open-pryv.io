@@ -327,6 +327,76 @@ describe('[ADMC] bin/admin.js', function () {
     assert.match(tail.stdout, /admin\.cli\.role\.granted {2}done {2}by cli/);
   });
 
+  describe('[CMAPC] cmc audit-peers', () => {
+    async function trailRecords (since) {
+      const config = await require('@pryv/boiler').getConfig();
+      const storage = require('storages').auditStorage;
+      if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return null;
+      const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+      const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+      return (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.cmc.peersAudited'] }]] }] })).filter((e) => e.time >= since);
+    }
+
+    async function seededAccount (prefix, counterparty) {
+      const fixtures = globalThis.getNewFixture();
+      cleanUps.push(() => fixtures.clean());
+      const name = (prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)).slice(0, 23);
+      const id = (await fixtures.user(name)).attrs.id;
+      if (counterparty != null) {
+        const mall = await require('api-server/src/methods/helpers/cmcMall.ts').buildMallForCmc();
+        await mall.accesses.create(id, {
+          type: 'shared', name: 'cmapc', permissions: [{ streamId: ':_cmc:inbox', level: 'create-only' }], clientData: { cmc: { role: 'counterparty', appCode: 'a', scopeStreamId: ':_cmc:apps:a:b', counterparty } },
+        });
+      }
+      return { name, id };
+    }
+
+    it('[CMAP7] an account without a finding: exit 0; one platform-trail record with counts only; an unknown account is refused', async () => {
+      const since = Date.now() / 1000 - 1;
+      const { name, id } = await seededAccount('cmapclean', null);
+      const res = runCli(['cmc', 'audit-peers', '--username', name, '--offline']);
+      assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+      assert.match(res.stdout, /accounts 1, relationships 0/);
+      assert.match(res.stdout, /cmc\.allowedPeerHosts {2}off/);
+      const records = await trailRecords(since);
+      if (records != null) {
+        assert.strictEqual(records.length, 1);
+        const record = records[0].content.record;
+        assert.strictEqual(record.subject.via, 'cli');
+        assert.deepStrictEqual(record.target, { userId: id });
+        assert.deepStrictEqual(record.diff, { offline: 'true' });
+        assert.deepStrictEqual(record.result, { accounts: 1, accountsFailed: 0, relationships: 0, notAllowed: 0, unverified: 0, unreachable: 0, notChecked: 0, hostsLookedUp: 0 });
+        // The account is named by its id only (the fixture's id is its name).
+        assert.strictEqual(JSON.stringify({ ...records[0], content: { ...records[0].content, record: { ...record, target: null } } }).includes(name), false, 'no user name');
+      }
+      assert.strictEqual(runCli(['cmc', 'audit-peers', '--username', 'nobody-at-all']).status, 1);
+    });
+
+    it('[CMAP8] findings: exit 3, --json lines that parse, no token, the trail holds no name nor host; bad usage exits 2', async () => {
+      const since = Date.now() / 1000 - 1;
+      const host = 'cmapc bad host';
+      const { name } = await seededAccount('cmapfind', { username: 'cmapcvictim', host, apiEndpoint: 'https://cmapctoken@cmapc-evil.example.com/v/' });
+      const text = runCli(['cmc', 'audit-peers', '--username', name, '--offline']);
+      assert.strictEqual(text.status, 3, text.stdout + text.stderr);
+      assert.match(text.stdout, /cmapcvictim@cmapc\?bad\?host {2}https:\/\/cmapc-evil\.example\.com\/v {2}\S+ {2}before-check {2}unverified \(invalid-claim\)/);
+      const json = runCli(['cmc', 'audit-peers', '--username', name, '--offline', '--json', '--max-hosts', '5']);
+      assert.strictEqual(json.status, 3, json.stdout + json.stderr);
+      const lines = json.stdout.trim().split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+      assert.strictEqual(lines[0].counterparty.username, 'cmapcvictim');
+      assert.strictEqual(lines[0].endpoint, 'https://cmapc-evil.example.com/v');
+      assert.strictEqual(lines[lines.length - 1].summary.relationships, 1);
+      assert.strictEqual((text.stdout + json.stdout + text.stderr + json.stderr).includes('cmapctoken'), false, 'no token');
+      for (const r of (await trailRecords(since)) ?? []) {
+        for (const secret of ['cmapcvictim', 'cmapc-evil', 'bad host', 'cmapctoken']) assert.strictEqual(JSON.stringify(r).includes(secret), false, secret + ' in the trail');
+      }
+      for (const bad of [['--max-hosts', '0'], ['--max-hosts', '1001'], ['--max-hosts', 'x'], ['extra']]) {
+        assert.strictEqual(runCli(['cmc', 'audit-peers', ...bad]).status, 2, bad.join(' '));
+      }
+      assert.strictEqual(runCli(['cmc']).status, 2);
+      assert.strictEqual(runCli(['roles', 'list', '--json']).status, 2);
+    });
+  });
+
   it('[ADMCW1] an act whose platform-trail record this process cannot write is refused before it is done', async function () {
     const config = await require('@pryv/boiler').getConfig();
     const storage = require('storages').auditStorage;

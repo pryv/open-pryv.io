@@ -21,10 +21,14 @@
  * (run from a core's shell), one record per row, written by the tool itself
  * in the platform trail with `subject: { via: 'cli', osUser }`, recorded as
  * the routes record them, plus `force` on a write done with --force.
+ * `admin.cli.cmc.peersAudited`: a run of `bin/admin.js cmc audit-peers` (which
+ * reads every account's counterparties and may contact their platforms):
+ * counts only, never a name or a host.
  */
 export const CLI_ACTS: readonly string[] = Object.freeze([
   'admin.cli.dnsRecords.set',
-  'admin.cli.dnsRecords.delete'
+  'admin.cli.dnsRecords.delete',
+  'admin.cli.cmc.peersAudited'
 ]);
 export const all: readonly string[] = Object.freeze([
   'system.invitations.list',

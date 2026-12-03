@@ -23,6 +23,7 @@
 //   node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since 1h] [--limit 50]
 //   node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 //   node bin/admin.js audit prune --before <when> --dry-run | --yes
+//   node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]
 //   node bin/admin.js managed-storage status <username>
 //   node bin/admin.js managed-storage root create <username>   # the root access (its token printed)
 //   node bin/admin.js managed-storage root delete <username>   # the root and its children; the data stays
@@ -66,6 +67,9 @@ if (args.config != null && !fs.existsSync(path.resolve(process.cwd(), args.confi
   process.exit(2);
 }
 
+// `service.api`, read by these commands as the api-server has it.
+const readsServiceApi = args.command === 'managed-storage' || args.command === 'cmc';
+
 require('@pryv/boiler').init({
   appName: 'admin',
   baseFilesDir: path.resolve(__dirname, '../'),
@@ -80,13 +84,13 @@ require('@pryv/boiler').init({
     file: path.resolve(__dirname, '../config/plugins/default-path.js')
   }, {
     plugin: require('../config/plugins/core-identity')
-  }, ...(args.command === 'managed-storage'
-    // `service.api` (the apiEndpoint of a root access), as the api-server
-    // gets it: from `serviceInfoUrl`, else derived (below)
+  }, ...(readsServiceApi
+    // `service.api` (the apiEndpoint of a root access, this platform's
+    // identity host), as the api-server gets it: from `serviceInfoUrl`, else derived (below)
     ? [{ scope: 'serviceInfo', key: 'service', urlFromKey: 'serviceInfoUrl' }]
     : []), ...(args.config != null
     ? [{ scope: 'host-config', file: path.resolve(process.cwd(), args.config) }]
-    : []), ...(args.command === 'managed-storage'
+    : []), ...(readsServiceApi
     // `service.api` derived from `dnsLess.publicUrl` (or `core.url` and
     // `dns.domain`), as the api-server does; last, so that it reads the
     // `--config` file too
@@ -110,6 +114,7 @@ require('@pryv/boiler').init({
       case 'roles': status = await rolesCommand(ctx, args); break;
       case 'sessions': status = await sessionsCommand(ctx, args); break;
       case 'audit': status = args.sub === 'export' ? await auditExportCommand(ctx, args) : args.sub === 'prune' ? await auditPruneCommand(ctx, args) : await auditTailCommand(ctx, args); break;
+      case 'cmc': status = await auditPeersCommand(ctx, args); break;
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
       case 'limits': status = await limitsReportCommand(ctx, args); break;
       default: throw new Error('unknown command');
@@ -755,6 +760,64 @@ async function limitsReportCommand ({ config }, a) {
   return report.failed.length > 0 ? 1 : 0;
 }
 
+/**
+ * The consent relationships of this core's accounts whose counterparty does
+ * not verify against the host it names, or is outside cmc.allowedPeerHosts
+ * (methods/helpers/cmcPeersAudit.ts). Read-only; the run is recorded in the
+ * platform trail, counts only.
+ */
+async function auditPeersCommand ({ config }, a) {
+  const { auditPeers, storedAccounts, isFinding, rowLine, trailResultOf, exitCodeOf } = require('../components/api-server/src/methods/helpers/cmcPeersAudit.ts');
+  const { cmcCounterpartyVerifier, cmcPeerPolicy, cmcVerifierSettings } = require('../components/api-server/src/methods/helpers/cmcCounterpartyVerifier.ts');
+  const { getUsersLocalIndex, getStorageLayer } = require('storage');
+  let users = await (await getUsersLocalIndex()).getAllByUsername(); // { username: userId }
+  if (a.username != null) {
+    const name = a.username.toLowerCase();
+    if (users[name] == null) {
+      console.error('admin: not an account of this core: ' + a.username + ' (run this on the account\'s core).');
+      return 1;
+    }
+    users = { [name]: users[name] };
+  }
+  if (refusedUnrecorded(config, 'cmc.peers-audited')) return 1;
+  const policy = cmcPeerPolicy();
+  const settings = cmcVerifierSettings();
+  const { rows, failures, summary } = await auditPeers({
+    accounts: storedAccounts((await getStorageLayer()).accesses, users),
+    verify: cmcCounterpartyVerifier(),
+    policy,
+    settings,
+    offline: a.offline,
+    maxHosts: a.maxHosts
+  });
+  if (a.json) {
+    for (const row of rows) console.log(JSON.stringify(row));
+    console.log(JSON.stringify({ summary }));
+  } else {
+    const list = config.get('cmc:allowedPeerHosts');
+    console.log('core                  ' + String(config.get('core:id') ?? 'single'));
+    console.log('identity host         ' + settings.localHost);
+    console.log('cmc.allowedPeerHosts  ' + (policy.active ? (Array.isArray(list) ? list.length : 0) + ' host(s), and this platform' : 'off'));
+    console.log('');
+    const findings = rows.filter(isFinding);
+    for (const row of findings) console.log(rowLine(row));
+    if (findings.length > 0) console.log('');
+    console.log('peer hosts:');
+    for (const h of summary.hosts) console.log('  ' + h.host + '  ' + h.relationships + '  ' + Object.entries(h.verdicts).map(([v, n]) => v + ' ' + n).join(', '));
+    console.log('');
+    console.log('accounts ' + summary.accounts + ', relationships ' + summary.relationships + ': verified ' + summary.verified + ', unpaired ' + summary.unpaired +
+      ', not allowed ' + summary.notAllowed + ', unverified ' + summary.unverified + ', unreachable ' + summary.unreachable + ', not checked ' + summary.notChecked +
+      '; hosts looked up ' + summary.hostsLookedUp);
+    if (summary.unreachable > 0 || summary.notChecked > 0) console.log('Incomplete: some hosts were not checked; run it again' + (a.offline ? ' without --offline' : '') + '.');
+  }
+  for (const f of failures) console.error('admin: the accesses of ' + f.username + ' could not be read: ' + f.error);
+  const recorded = await recordAct(config, 'cmc.peers-audited', {
+    target: a.username != null ? Object.values(users)[0] : null,
+    offline: a.offline ? 'true' : null
+  }, trailResultOf(summary));
+  return recorded ? exitCodeOf(summary) : 1;
+}
+
 // ------------------------------------------------------------ helpers
 
 /** A user id given as is, or the id of a username of this core. */
@@ -855,6 +918,7 @@ const ACT_METHOD_IDS = Object.freeze({
   'managed-storage.root.created': 'admin.cli.managedStorage.rootCreated',
   'managed-storage.root.deleted': 'admin.cli.managedStorage.rootDeleted',
   'trail.exported': 'admin.cli.trail.exported',
+  'cmc.peers-audited': 'admin.cli.cmc.peersAudited',
   // The same id as the daily pass's removals (`trigger: 'cli'` in its result).
   'trail.pruned': 'admin.platformTrail.pruned'
 });
@@ -967,7 +1031,7 @@ async function storeAct (config, act, fields, result) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, config: null, json: false, assume: [] };
+  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, offline: false, json: false, maxHosts: null, config: null, assume: [] };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -993,14 +1057,18 @@ function parseArgs (list) {
     else if (a === '--limit') out.limit = value();
     else if (a === '--username') out.username = value();
     else if (a === '--account') out.account = value();
-    else if (a === '--config') out.config = value();
+    else if (a === '--offline') out.offline = true;
     else if (a === '--json') out.json = true;
+    else if (a === '--max-hosts') out.maxHosts = maxHostsOf(value());
+    else if (a === '--config') out.config = value();
     else if (a === '--assume') out.assume.push(value());
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
   out.command = rest.shift() ?? null;
-  if (out.command !== 'limits' && (out.json || out.assume.length > 0)) throw new Error('--json and --assume are options of limits report');
+  if (out.command !== 'limits' && out.assume.length > 0) throw new Error('--assume is an option of limits report');
+  if (out.command !== 'cmc' && (out.offline || out.maxHosts != null)) throw new Error('--offline and --max-hosts are options of cmc audit-peers');
+  if (out.json && out.command !== 'limits' && out.command !== 'cmc') throw new Error('--json is an option of limits report and cmc audit-peers');
   switch (out.command) {
     case 'limits':
       out.sub = rest.shift() ?? null;
@@ -1038,6 +1106,10 @@ function parseArgs (list) {
         out.method == null && out.limit == null && out.username == null && out.account == null) break;
       if (out.sub === 'prune' && out.dryRun === out.yes) throw new Error('audit prune removes records for good: give --dry-run (see what would go) or --yes (remove them), one of the two');
       throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>] | audit export --out <file> [--since <when>] [--until <when>] | audit prune --before <when> --dry-run | --yes');
+    case 'cmc':
+      out.sub = rest.shift() ?? null;
+      if (out.sub === 'audit-peers' && rest.length === 0) break;
+      throw new Error('cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]');
     case 'managed-storage':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'status' && rest.length === 1) { out.target = rest[0]; break; }
@@ -1050,6 +1122,11 @@ function parseArgs (list) {
       throw new Error('unknown command ' + JSON.stringify(out.command));
   }
   return out;
+}
+
+function maxHostsOf (raw) {
+  if (!/^[1-9][0-9]{0,3}$/.test(raw) || Number(raw) > 1000) throw new Error('--max-hosts is a number from 1 to 1000');
+  return Number(raw);
 }
 
 function printUsage (stream) {
@@ -1103,6 +1180,18 @@ function printUsage (stream) {
     '                                                ago at the latest), nor, with audit.platformTrail.',
     '                                                pruneOnlyExported, past what recorded exports cover;',
     '                                                --dry-run shows what would go, --yes removes it',
+    '  node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]',
+    '                                                the consent relationships of this core\'s accounts whose',
+    '                                                counterparty does not verify against the host it names',
+    '                                                (those recorded before that check was made), or is outside',
+    '                                                cmc.allowedPeerHosts; changes nothing, reads no token; the',
+    '                                                service information of the peers\' platforms is read (at',
+    '                                                most --max-hosts of them, default 100, 8 s each; none that',
+    '                                                the list excludes; --offline: none); --json: every row as',
+    '                                                JSON Lines, then the summary. The output names accounts and',
+    '                                                whom they relate to: keep it out of shared logs. Exit 0:',
+    '                                                nothing found, 3: findings (not-allowed, unverified), 4: no',
+    '                                                finding but incomplete (unreachable, not-checked), 1: failed',
     '  node bin/admin.js managed-storage status <username>',
     '                                                the account\'s managed store: enabled (root access), counts',
     '  node bin/admin.js managed-storage root create <username>',
