@@ -170,14 +170,16 @@ async function migrate (source, target, { dryRun, force, linkHosts = [], log = c
   if (!dryRun) for (const { key, value } of observability) await target.setObservabilityValue(key, value);
   report('observability values', observability.length);
 
-  // Templates that are not allowed are not copied (they are never used for
-  // sending either).
-  const { validateMailTemplate, describe } = require('../components/mail/src/templateValidator.ts');
+  // Templates that are not allowed are copied and reported: the target core
+  // sends the shipped ones in their place, as the source core does. A row
+  // whose name is not valid is never read: it is left behind.
+  const { validateMailTemplate, segmentProblem, describe } = require('../components/mail/src/templateValidator.ts');
   const mailTemplates = [];
   for (const row of await source.getAllMailTemplates()) {
     const { ok, problems } = validateMailTemplate(row, { linkHosts });
-    if (ok) mailTemplates.push(row);
-    else log(`skipping mail template ${describe(row)}: ${problems.join('; ')}`);
+    const named = ['type', 'lang', 'part'].every((key) => segmentProblem(key, row[key]) == null);
+    if (named) mailTemplates.push(row);
+    if (!ok) log(`${named ? 'copying, not used for sending:' : 'skipping'} mail template ${describe(row)}: ${problems.join('; ')}`);
   }
   if (!dryRun) for (const { type, lang, part, pug } of mailTemplates) await target.setMailTemplate(type, lang, part, pug);
   report('mail templates', mailTemplates.length);
