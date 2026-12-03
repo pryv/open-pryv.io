@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Emails: the short verification code
+
+- `business/src/emails/verificationCode.ts`: one row per (account, address) in the platform TTL store
+  (`email-verify-code/<userId>/<keyed hash of the address>`, `{ codeHash, attempts, createdAt }`, expiry = the
+  link's), `codeHash` an HMAC under the store-key secret; never on the container event. Attempts exact under
+  concurrency (consume, then reinstall with `setAccessStateIfAbsent`); daily failures per (account, address) in
+  `email-verify-code-fails/...` (read-modify-write, a soft cap). No platform store: no code.
+- `MintedVerification` gains `code`; `addEmails` / `resendVerification` / `foundingVerifyLink` mint it,
+  `verifyToken` / `removeEmails` / a failed delivery discard it; new `operations.verifyCode`.
+  `challenge.generateCode(length)`. Tests `[VECD1-F]`, `[WVLC1-2]`, `[WEL08]`, `[VCU01]`.
+
 ### Emails: controlled-account creation and the email proof
 
 - Verification mail sending moved to `api-server/src/methods/helpers/verificationMail.ts`

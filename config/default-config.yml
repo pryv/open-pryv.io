@@ -724,6 +724,16 @@ account:
   emailVerification:
     tokenMaxAgeMs: 86400000
     resendCooldownMs: 300000
+    # The short code (XXXX-XXXX) printed in verification mails next to the
+    # link, accepted by POST /<username>/account/verify-email; it expires with
+    # the link. `codeMaxAttempts`: wrong tries one code takes before it is dead
+    # (1 to 20). `codeFailuresPerDay`: wrong tries per account and address in a
+    # rolling day, after which codes are refused without comparison and new
+    # mails carry the link only. The endpoint takes no access token, so anyone
+    # who knows a username can spend an address's code budget for the day (the
+    # mailed link still works): rate-limit /account/verify-email at the edge.
+    codeMaxAttempts: 5
+    codeFailuresPerDay: 10
     # Registration gate. When true, creating an account requires proving the
     # email address first: the client requests a one-time code
     # (POST {register}/email-challenge), the holder pastes it back

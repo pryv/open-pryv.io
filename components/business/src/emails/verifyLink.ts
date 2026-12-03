@@ -17,6 +17,7 @@ import * as C from './constants.ts';
 import * as container from './container.ts';
 import { describeVerificationMail } from './mailCapability.ts';
 import { mintToken, hashToken } from './tokens.ts';
+import { mintCode, formatVerifyCode } from './verificationCode.ts';
 
 /**
  * The link to the operator's verification page. It carries the username as
@@ -41,7 +42,7 @@ export function buildVerifyLink (pageURL: string, token: string, username: strin
  * holder whose mail client breaks the link. Null otherwise. Stamping the token
  * also starts the resend cooldown, as a verification mail would.
  */
-export async function foundingVerifyLink (userId: string, username: string, email: string): Promise<{ VERIFY_LINK: string, VERIFY_URL: string, VERIFY_TOKEN: string } | null> {
+export async function foundingVerifyLink (userId: string, username: string, email: string): Promise<{ VERIFY_LINK: string, VERIFY_URL: string, VERIFY_TOKEN: string, VERIFY_CODE?: string } | null> {
   const config = await getConfig();
   if (!describeVerificationMail(config).enabled) return null;
   const ev = await container.findRawByValue(userId, email);
@@ -51,5 +52,13 @@ export async function foundingVerifyLink (userId: string, username: string, emai
   const now = timestamp.now();
   await container.stampVerification(userId, ev, hashToken(token), timestamp.now(maxAgeMs / 1000), now);
   const pageURL = config.get('auth:emailVerificationPageURL') as string;
-  return { VERIFY_LINK: buildVerifyLink(pageURL, token, username), VERIFY_URL: pageURL, VERIFY_TOKEN: token };
+  // The short code of the same mail; absent (the template prints the link
+  // only) when none could be minted.
+  const code = await mintCode(userId, email, Date.now() + maxAgeMs);
+  return {
+    VERIFY_LINK: buildVerifyLink(pageURL, token, username),
+    VERIFY_URL: pageURL,
+    VERIFY_TOKEN: token,
+    ...(code != null ? { VERIFY_CODE: formatVerifyCode(code) } : {})
+  };
 }

@@ -181,6 +181,40 @@ describe('[WELC] welcome mail verification link', function () {
     assert.match(mergeVar(mails[0], 'VERIFY_LINK') || '', /verifyToken=/);
   });
 
+  it('[WVLC1] the welcome mail carries the short code too, and it proves the founding address', async function () {
+    const body = registerBody();
+    const res = await request.post('/users').send(body);
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    const mails = await welcomeMails();
+    assert.strictEqual(mails.length, 1);
+    const code = mergeVar(mails[0], 'VERIFY_CODE');
+    assert.match(code || '', /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
+    const verify = await request.post('/' + body.username + '/account/verify-email')
+      .set('Origin', 'http://test.pryv.local').send({ appId: TRUSTED_APP, code });
+    assert.strictEqual(verify.status, 200, JSON.stringify(verify.body));
+    const { ev } = await containerEvent(body.username, body.email);
+    assert.strictEqual(ev.content.verificationMethod, 'email-code');
+  });
+
+  it('[WVLC2] no code in the welcome mail of a registration proved by code', async function () {
+    const restore = injectTestConfigSnapshot({ account: { emailVerification: { requireAtRegistration: true } } });
+    try {
+      const email = 'welc-' + cuid.slug().toLowerCase() + '@test.com';
+      const challengeRes = await request.post('/reg/email-challenge').send({ email });
+      assert.strictEqual(challengeRes.status, 200, JSON.stringify(challengeRes.body));
+      const code = mergeVar(captured[captured.length - 1], 'CODE');
+      const verifyRes = await request.post('/reg/email-challenge/verify').send({ email, code });
+      assert.strictEqual(verifyRes.status, 200, JSON.stringify(verifyRes.body));
+      const res = await request.post('/users').send(registerBody({ email, emailProof: verifyRes.body.emailProof }));
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const mails = await welcomeMails();
+      assert.strictEqual(mails.length, 1);
+      assert.strictEqual(mergeVar(mails[0], 'VERIFY_CODE'), undefined);
+    } finally {
+      restore();
+    }
+  });
+
   it('[WEL07] services.email.enabled: false sends no welcome mail', async function () {
     const restore = injectTestConfigSnapshot({ services: { email: { enabled: false } } });
     try {

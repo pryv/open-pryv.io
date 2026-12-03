@@ -181,9 +181,14 @@ const __ex_verifyEmail = {
   params: helpers.object({
     appId: helpers.string(),
     origin: helpers.string(),
-    token: helpers.string()
+    // The link token, or (16 characters or less) the code of the mail.
+    token: helpers.string(),
+    // The code printed in the mail; exactly one of token / code (checked by the method).
+    code: helpers.string({ maxLength: 32 }),
+    // With `code`: the address to verify (else every address awaiting proof is tried).
+    email: helpers.email
   }, {
-    required: ['appId', 'token']
+    required: ['appId']
   }),
   result: helpers.object({
     email: helpers.email,

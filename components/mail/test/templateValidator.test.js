@@ -163,6 +163,31 @@ describe('[MTVA] mail template validator', () => {
     }
   });
 
+  it('[WEL08] the welcome and verify-email mails print the short code only when VERIFY_CODE is set, else the long token (en, fr)', () => {
+    const pug = require('pug');
+    const base = {
+      USERNAME: 'ada',
+      EMAIL: 'ada@example.com',
+      VERIFY_LINK: 'https://app.example.com/verify-email?verifyToken=t0k&username=ada',
+      VERIFY_URL: 'https://app.example.com/verify-email',
+      VERIFY_TOKEN: 't0k'
+    };
+    for (const type of ['welcome-email', 'verify-email']) {
+      for (const lang of ['en', 'fr']) {
+        const file = path.join(BUNDLED, type, lang, 'html.pug');
+        const { ok, problems } = validateMailTemplate({ type, lang, part: 'html', pug: fs.readFileSync(file, 'utf8') });
+        assert.ok(ok, `${type}/${lang}: ${problems.join('; ')}`);
+        const render = pug.compileFile(file);
+        const withCode = render({ ...base, VERIFY_CODE: 'K7QM-2XRD' });
+        assert.ok(withCode.includes('K7QM-2XRD'), `${type}/${lang}: ${withCode}`);
+        assert.ok(!withCode.includes('<code>t0k</code>'), `${type}/${lang}: the long token is not printed beside the code`);
+        const withoutCode = render(base);
+        assert.ok(!withoutCode.includes('K7QM'), `${type}/${lang}`);
+        assert.ok(withoutCode.includes('<code>t0k</code>'), `${type}/${lang}: the long token is printed without a code`);
+      }
+    }
+  });
+
   it('[ADCLN] the auto-deletion confirmation names the support and its reason when an administrator made the change (en, fr)', () => {
     const pug = require('pug');
     const base = { USERNAME: 'ada', SCHEDULED: 'true', TRIGGER_INACTIVITY: 'true', INACTIVITY_DAYS: '365', DEADLINE: 'some day', DAYS_LEFT: '365', BY_OPERATOR: '', OPERATOR_REASON: '' };
