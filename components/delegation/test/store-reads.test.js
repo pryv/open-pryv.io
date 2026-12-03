@@ -145,6 +145,18 @@ describe('[DRDS] delegation store reads', function () {
     assert.equal(mall.gets(), 3);
   });
 
+  it('[DRDS7] a walk of every record visits each one, also when the visits delete records of the account', async function () {
+    const mall = makeQueryMall();
+    floodInvites(mall, 2500, 1, 200);
+    const visited = new Set();
+    const { readError } = await store.eachStoredRecord('mirror', mall, USER, async (event) => {
+      visited.add(event.id);
+      await mall.events.delete(USER, { id: event.id });
+    });
+    assert.equal(readError, null);
+    assert.equal(visited.size, 2500, 'no record skipped');
+  });
+
   it('[DRDS5] a lookup by name opens the one record it returns, a list opens none', async function () {
     let opened = 0;
     recordSeal.configureRecordSeal({

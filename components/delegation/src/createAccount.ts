@@ -73,6 +73,7 @@ type ProvisionParams = {
 /** Ids of the target core's refusals answered to the delegate as they are (registration ids). */
 const INVITATION_TOKEN_INVALID = 'invitationToken-invalid';
 const ITEM_ALREADY_EXISTS = 'item-already-exists';
+const FORBIDDEN = 'forbidden';
 
 type CreateAccountDeps = {
   mall: MallLike;
@@ -251,12 +252,17 @@ function mapCreateFailure (peer: PeerResult): DelegationError {
   if (bodyId === INVITATION_TOKEN_INVALID) {
     return delegationError(INVITATION_TOKEN_INVALID, 'Invalid invitation token', 400);
   }
+  // Registration closed on the creating core (its setup is pending).
+  if (bodyId === FORBIDDEN && peer.status === 403) {
+    return delegationError(FORBIDDEN, 'Registration opens once the platform setup is finished.', 403);
+  }
   // A unique account value (the email) held by another account: the field
   // names come back, as a registration answers them.
   if (bodyId === ITEM_ALREADY_EXISTS) {
-    const data = body?.error?.data ?? body?.data;
-    return delegationError(ITEM_ALREADY_EXISTS, 'An account with this value already exists', 409,
-      data != null && typeof data === 'object' ? data as Record<string, unknown> : undefined);
+    const raw = body?.error?.data ?? body?.data;
+    const data = raw != null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+    const fields = data != null && Object.keys(data).length > 0 ? Object.keys(data).join(', ') : 'value';
+    return delegationError(ITEM_ALREADY_EXISTS, 'An account with this ' + fields + ' already exists', 409, data);
   }
   if (peer.status === 409 || bodyId === DelegationErrorIds.USERNAME_TAKEN) {
     return delegationError(DelegationErrorIds.USERNAME_TAKEN,

@@ -47,7 +47,7 @@ const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const { selfIdentityHost } = require('./helpers/selfIdentityHost.ts');
 const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed } = require('./helpers/delegationAccounts.ts');
-const { buildSystemInviteDeps, delegationLimits } = require('./helpers/delegationInvites.ts');
+const { buildSystemInviteDeps, delegationLimits, describeDelegationLimits } = require('./helpers/delegationInvites.ts');
 const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
 const { setTransferDelegation, TRANSFER_INVITE_PURPOSE } = require('./helpers/transferDelegation.ts');
@@ -67,6 +67,8 @@ type MethodContext = BaseMethodContext & {
 
 const DEFAULT_INVITE_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** createAccount refusals that keep their count against the daily limit. */
+const COUNTED_REFUSALS: ReadonlySet<string> = new Set(['invitationToken-invalid', 'item-already-exists']);
 
 /**
  * The client-facing acts by which an account acts AS A DELEGATE of another
@@ -139,6 +141,10 @@ export default async function produceDelegationsApiMethods (api: { register (...
     logger.info('delegation:active is false — delegations.* methods are not registered');
     return;
   }
+
+  // A malformed limit refuses the start rather than silently becoming its default.
+  const limitProblems = describeDelegationLimits(config).problems;
+  if (limitProblems.length > 0) throw new Error('Invalid delegation configuration: ' + limitProblems.join('; '));
 
   const mall = await buildMallForCmc();
   const usersRepository = await getUsersRepository();
@@ -845,8 +851,12 @@ export default async function produceDelegationsApiMethods (api: { register (...
         next();
       } catch (err) {
         // A failed creation gives its count back, except a wrong invitation
-        // token: that costs one, which bounds token guessing through here.
-        if (counted && !(isDelegationErr(err) && err.id === 'invitationToken-invalid')) {
+        // token or a unique value (the email) held by another account: those
+        // cost one, which bounds token guessing and "has this address an
+        // account" probing through here. A creation whose answer was lost
+        // between cores also gives it back (the account may exist): an
+        // under-count of at most the calls in flight.
+        if (counted && !(isDelegationErr(err) && COUNTED_REFUSALS.has(err.id))) {
           await platformDB.releaseWindowedCounter(counterKey).catch(() => {});
         }
         next(toApiError(err));
@@ -1192,35 +1202,30 @@ export default async function produceDelegationsApiMethods (api: { register (...
   }
 
   /**
-   * Every record of `kind` of the deleted account, page by page to the end
-   * (no ceiling), each opened and handed to `visit`. The steps never delete
-   * the account's own records (it is erased next), so the pages do not
-   * shift. A page that cannot be read stops the walk, logged; the deletion
-   * goes on.
+   * Every record of `kind` of the deleted account (no ceiling), each opened
+   * and handed to `visit`. The steps can delete the account's own records
+   * while the walk runs (a release sent to another core has that core's
+   * detach notice come back and delete the mirror here), so every page is
+   * read before the first visit (`eachStoredRecord`): no page shifts, no
+   * record is skipped. A page that cannot be read is logged, the records read
+   * before it are still visited; the deletion goes on.
    */
   async function eachRecordOfDeletedAccount (kind: 'mirror' | 'anchor', account: { id: string }, visit: (content: Record<string, unknown>) => Promise<void>): Promise<void> {
-    const list = kind === 'mirror' ? delegation.store.listMirrorsStored : delegation.store.listAnchorsStored;
-    for (let skip = 0; ; skip += delegation.constants.READ_PAGE) {
-      let page;
+    const now = nowSeconds();
+    const { readError } = await delegation.store.eachStoredRecord(kind, mall, account.id, async (stored: { content?: Record<string, unknown> }) => {
+      // An expired invite: nothing left to refuse or cancel on the other side.
+      if (delegation.store.isExpiredInvite(stored, now)) return;
+      let record;
       try {
-        page = await list(mall, account.id, { skip });
+        record = await delegation.store.openRecord(mall, account.id, stored);
       } catch (err) {
-        logger.warn('account deletion: delegation records not readable (deletion continues)', { kind, error: String((err as Error)?.message ?? err) });
+        logger.warn('account deletion: a delegation record not readable (deletion continues)', { kind, error: String((err as Error)?.message ?? err) });
         return;
       }
-      for (const stored of page) {
-        // An expired invite: nothing left to refuse or cancel on the other side.
-        if (delegation.store.isExpiredInvite(stored, nowSeconds())) continue;
-        let record;
-        try {
-          record = await delegation.store.openRecord(mall, account.id, stored);
-        } catch (err) {
-          logger.warn('account deletion: a delegation record not readable (deletion continues)', { kind, error: String((err as Error)?.message ?? err) });
-          continue;
-        }
-        await visit(record.content);
-      }
-      if (page.length < delegation.constants.READ_PAGE) return;
+      await visit(record.content);
+    });
+    if (readError != null) {
+      logger.warn('account deletion: delegation records not readable (deletion continues)', { kind, error: String((readError as Error)?.message ?? readError) });
     }
   }
 

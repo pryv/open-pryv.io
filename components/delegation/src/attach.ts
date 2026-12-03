@@ -331,7 +331,10 @@ async function handleSystemInvite (deps: SystemInviteDeps, payload: InvitePayloa
   // (its count is unknown). Counted then written, without a lock: invites
   // arriving at the same moment may each pass, so the limit can be passed by
   // those in flight, and the next one is refused. An invite sent for an
-  // account transfer is outside it.
+  // account transfer is outside it (the full-read refusal included): the
+  // payload's `purpose` is trusted because only this server's own transfer
+  // flow sets it and the payload arrives from this core or over the
+  // core-to-core credential; no client value reaches it.
   if (payload.purpose !== C.PURPOSE_ACCOUNT_TRANSFER) {
     const cap = deps.maxPendingInvitesReceived ?? C.DEFAULT_MAX_PENDING_INVITES_RECEIVED;
     const live = pending.filter((m) => !store.isExpiredInvite(m, at)).length;

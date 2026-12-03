@@ -233,6 +233,38 @@ async function readAllStored (kind: RecordKind, mall: MallLike, userId: string, 
 }
 
 /**
+ * Visit every record of `kind`, as stored, with no ceiling: every page is read
+ * first, then each record is visited. A visit may delete records of the same
+ * account (a release whose notice comes back to this account deletes its
+ * record): read first, no page shifts under the walk and no record is
+ * skipped. `readError`: a page could not be read; the records read before it
+ * are still visited.
+ */
+async function eachStoredRecord (kind: RecordKind, mall: MallLike, userId: string, visit: (event: EventLike) => Promise<void>): Promise<{ readError: unknown }> {
+  const seen = new Set<string>();
+  const all: EventLike[] = [];
+  let readError: unknown = null;
+  for (let skip = 0; ; skip += C.READ_PAGE) {
+    let page: { events: EventLike[]; raw: number };
+    try {
+      page = await readPage(kind, mall, userId, { skip });
+    } catch (err) {
+      readError = err;
+      break;
+    }
+    for (const e of page.events) {
+      const key = String(e.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      all.push(e);
+    }
+    if (page.raw < C.READ_PAGE) break;
+  }
+  for (const e of all) await visit(e);
+  return { readError };
+}
+
+/**
  * The anchor events of a user as stored (credentials not opened), one page:
  * with `status` / `relId` the anchors matching it only (the condition is part
  * of the query, so the page counts those anchors only).
@@ -695,6 +727,7 @@ export type { MallLike, EventLike, AccessRow, RecordKind, ListOpts };
 export {
   ensureParents,
   readAllStored,
+  eachStoredRecord,
   openRecord,
   inviteExpiresAt,
   isExpiredInvite,

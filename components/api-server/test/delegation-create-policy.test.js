@@ -208,6 +208,14 @@ describe('[DCAL] controlled-account creation follows the registration policy and
       const refused = await create(parent, { username: newName() });
       assert.strictEqual(refused.status, 403, JSON.stringify(refused.body));
       assert.strictEqual(refused.body.error?.id, 'forbidden');
+      // The core that creates the account applies it too, whoever asks.
+      const username = newName();
+      const direct = await coreRequest.post('/system/delegation/create-account').set('Authorization', adminKey).send({
+        relId: cuid(), username, delegate: { username: parent.username, hostSlug: 'core-example-com' },
+      });
+      assert.strictEqual(direct.status, 403, JSON.stringify(direct.body));
+      assert.strictEqual(direct.body.error?.id, 'forbidden');
+      assert.ok(await nameIsFree(username));
       const created = await withInjectedConfig({ delegation: { accountCreation: { followRegistrationPolicy: false } } },
         async () => await create(parent, { username: newName() }));
       assert.strictEqual(created.status, 201, JSON.stringify(created.body));
@@ -215,6 +223,20 @@ describe('[DCAL] controlled-account creation follows the registration policy and
       await platformDB.deletePlatformKv(KEYS.setupState);
       if (saved != null) await platformDB.setPlatformKv(KEYS.setupState, saved);
     }
+  });
+
+  it('[DCAL13] an email held by another account counts against the daily limit', async function () {
+    const parent = await makeActor('dcal');
+    const email = 'dcal-' + cuid().slice(-8) + '@example.com';
+    await withInjectedConfig({ delegation: { accountCreation: { maxPerDay: 3 } } }, async () => {
+      assert.strictEqual((await create(parent, { username: newName(), email })).status, 201);
+      for (let i = 0; i < 2; i++) {
+        const conflict = await create(parent, { username: newName(), email });
+        assert.strictEqual(conflict.status, 409, JSON.stringify(conflict.body));
+      }
+      const refused = await create(parent, { username: newName() });
+      assert.strictEqual(refused.status, 429, JSON.stringify(refused.body));
+    });
   });
 
   it('[DCAL10] an email held by another account is answered as such, not as a taken username', async function () {

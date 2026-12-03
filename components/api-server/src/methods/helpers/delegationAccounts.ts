@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { recordAccountCreated } from './accountCreationAudit.ts';
 import { logErrorSummary } from './errorSummary.ts';
 import { delegationLimits } from './delegationInvites.ts';
+import { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } from 'business/src/admin/registrationGate.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -54,6 +55,7 @@ type ItemLike = { id?: string; data?: { id?: string }; message?: string };
 /** Ids answered as a registration answers them. */
 const INVITATION_TOKEN_INVALID = 'invitationToken-invalid';
 const ITEM_ALREADY_EXISTS = 'item-already-exists';
+const FORBIDDEN = 'forbidden';
 
 /** The conflicting fields an "already exists" error names (`data`), else null. */
 function conflictingFields (err: unknown): Record<string, unknown> | null {
@@ -138,6 +140,11 @@ export async function buildSystemCreateAccountDeps (): Promise<{
     let tokenClaimed = false;
     const token = String(params.invitationToken ?? '');
     if (delegationLimits(config).followRegistrationPolicy) {
+      // Closed while the platform setup is pending, as registration is:
+      // checked here too, whatever core or release asked for the account.
+      if (await registrationClosedBySetup(config, require('storages').platformDB)) {
+        throw delegationError(FORBIDDEN, REGISTRATION_CLOSED_BY_SETUP, 403);
+      }
       const claim = await platform.claimInvitationToken(token, username);
       if (claim === 'invalid') throw delegationError(INVITATION_TOKEN_INVALID, 'Invalid invitation token', 400);
       tokenClaimed = claim === 'claimed';

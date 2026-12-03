@@ -216,6 +216,51 @@ describe('[ICAP] delegation records of one account, read by status and bounded (
     });
   });
 
+  describe('[ICAP-T] more records of one status than a read carries', function () {
+    // The store answers every page full for one account: the reads are cut.
+    async function withFullPages (userId, types, fn) {
+      const mall = await require('mall').getMall();
+      const original = mall.events.get;
+      mall.events.get = async function (uid, params, ...rest) {
+        if (uid === userId && Array.isArray(params?.types) && params.types.some((t) => types.includes(t))) {
+          const status = (params.content || []).find((c) => c.path?.[0] === 'status')?.value ?? 'invite';
+          const skip = params.skip ?? 0;
+          return Array.from({ length: params.limit ?? 1000 }, (_, i) => ({
+            id: 'full-' + skip + '-' + i,
+            streamIds: [],
+            type: params.types[0],
+            time: 1,
+            content: { relId: 'full-' + skip + '-' + i, status, controlled: { username: 'full-x', hostSlug: 'h' }, delegate: { username: 'full-x', hostSlug: 'h' }, requestedAt: Math.floor(Date.now() / 1000) },
+          }));
+        }
+        return original.call(this, uid, params, ...rest);
+      };
+      try { return await fn(); } finally { mall.events.get = original; }
+    }
+
+    it('[DRDS8] the lists answer truncated: true', async function () {
+      const actor = await makeActor('full');
+      const id = await userIdOf(actor.username);
+      await withFullPages(id, ['delegation/controlled', 'delegation/delegate'], async () => {
+        assert.strictEqual((await listControlled(actor)).truncated, true);
+        assert.strictEqual((await listDelegates(actor)).truncated, true);
+      });
+      assert.strictEqual((await listControlled(actor)).truncated, undefined, 'absent when nothing is cut');
+    });
+
+    it('[DRDS9] the deletion guard holds the deletion when it cannot read every active relationship', async function () {
+      const actor = await makeActor('full');
+      const id = await userIdOf(actor.username);
+      const { withInjectedConfig } = require('test-helpers');
+      const res = await withFullPages(id, ['delegation/controlled'], async () =>
+        await withInjectedConfig({ 'user-account': { delete: ['personalToken', 'adminToken'] } }, async () =>
+          await coreRequest.delete('/users/' + actor.username).set('Authorization', actor.token)));
+      assert.notStrictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.data?.unavailable, true, JSON.stringify(res.body));
+      assert.ok(await userIdOf(actor.username) != null, 'the account is still there');
+    });
+  });
+
   describe('[ICAP-R] a delegate refuses pending invites only', function () {
     it('[DRDS6] refusing an active relationship answers 404 and leaves it active on both accounts', async function () {
       const bob = await makeActor('bob'); // controlled

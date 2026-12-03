@@ -259,6 +259,34 @@ describe('[DEXP] pending delegation invites expire', function () {
     assert.ok((await attach.listDelegates(mall, USER_B, now())).delegates.some((d) => d.relId === transfer.relId));
   });
 
+  it('[DEXP8] a request written by an earlier release (no expiry of its own) expires with its capability, else 30 days after it', async function () {
+    const mall = makeMall();
+    const now = T0 + 40 * DAY;
+    const list = [];
+    mall._events.set(USER_B, list);
+    const anchor = (rel, requestedAt) => {
+      list.push({ id: 'a-' + rel, streamIds: [C.delegatesStreamId()], type: C.ET_ANCHOR, time: requestedAt, content: { relId: rel, delegate: { username: 'd-' + rel, hostSlug: HOST_SLUG }, status: C.STATUS.INVITE, requestedAt } });
+    };
+    const capability = (rel, expires) => store.mintMarkerAccess(mall, USER_B, { name: 'cap-' + rel, clientDataDelegation: { kind: C.CLIENTDATA_KIND.INVITE_CAPABILITY, relId: rel }, expires });
+    anchor('cap-expired', now - DAY); await capability('cap-expired', now - 1);
+    anchor('cap-live-old', now - 35 * DAY); await capability('cap-live-old', now + DAY);
+    anchor('no-cap-recent', now - DAY);
+    anchor('no-cap-old', now - 31 * DAY);
+    anchor('cap-no-expiry-old', now - 31 * DAY); await capability('cap-no-expiry-old', null);
+    anchor('cap-undeletable', now - DAY); const kept = await capability('cap-undeletable', now - 1);
+    const realDelete = mall.accesses.delete;
+    mall.accesses.delete = async (userId, params) => {
+      if (params.id === kept.id) throw new Error('injected delete failure');
+      return realDelete(userId, params);
+    };
+    const rows = await store.listAnchorsStored(mall, USER_B, { status: C.STATUS.INVITE, sortAscending: true });
+    const deleted = await store.sweepExpiredInvites('anchor', mall, USER_B, rows, now);
+    assert.deepEqual([...deleted].sort(), ['a-cap-expired', 'a-cap-no-expiry-old', 'a-no-cap-old']);
+    assert.deepEqual(anchorsOf(mall, USER_B).map((a) => a.content.relId).sort(), ['cap-live-old', 'cap-undeletable', 'no-cap-recent'],
+      'a live capability keeps an old request; a recent one without capability stays; an undeletable capability keeps its request');
+    assert.deepEqual(markers(mall, USER_B, C.CLIENTDATA_KIND.INVITE_CAPABILITY).map((a) => a.clientData.delegation.relId).sort(), ['cap-live-old', 'cap-undeletable']);
+  });
+
   it('[DEXP6] an expired invite can still be refused', async function () {
     const mall = makeMall();
     const now = clock();

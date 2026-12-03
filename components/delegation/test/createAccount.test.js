@@ -365,6 +365,7 @@ describe('delegation create-from-delegate', function () {
       [delegationError('invitationToken-invalid', 'Invalid invitation token', 400), 'invitationToken-invalid', 400, undefined],
       [delegationError('item-already-exists', 'taken', 409, { email: 'a@example.com' }), 'item-already-exists', 409, { email: 'a@example.com' }],
       [delegationError(errorIds.USERNAME_TAKEN, 'taken', 409, { username: NAME_B }), errorIds.USERNAME_TAKEN, 409, undefined],
+      [delegationError('forbidden', 'closed', 403), 'forbidden', 403, undefined],
     ];
     for (const [refusal, id, status, data] of cases) {
       const mall = makeFakeMall();
