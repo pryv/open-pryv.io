@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
+import { accessBaseId } from 'business/src/accesses/refs.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -1180,9 +1181,7 @@ function isChannelEvent (event: { type?: unknown; streamIds?: unknown } | null |
 
 /** The base id of an access reference or a `createdBy` (`<id>[:<serial>][ <callerId>]`). */
 function accessBaseOf (ref: unknown): string | null {
-  if (typeof ref !== 'string' || ref.length === 0) return null;
-  const base = ref.split(' ')[0].split(':')[0];
-  return base.length > 0 ? base : null;
+  return typeof ref === 'string' ? accessBaseId(ref.split(' ')[0]) : null;
 }
 
 /**

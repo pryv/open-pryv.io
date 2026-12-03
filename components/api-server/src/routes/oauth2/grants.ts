@@ -29,7 +29,7 @@ import { sessionChainOf, REQUEST_NO_REACH } from 'oauth2/src/consentComposition.
 // The teardown accesses.delete uses (webhooks, aliases, index, scrub, cache).
 import { deleteAccessChainRecorded } from '../../methods/helpers/accessWriteAudit.ts';
 // Wire ids carry a version serial; storage reads by the base id.
-import { parseAccessRef } from 'business/src/accesses/refs.ts';
+import { accessBaseId, parseAccessRef } from 'business/src/accesses/refs.ts';
 // Outcome-driven CMC consent poll: keys on the trigger's terminal status so a
 // transient data-grant about to be rolled back on a peer refusal is never
 // observed as a success. See consentPoll.ts.
@@ -169,7 +169,7 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
           // Prefer the id the dispatch stamped; fall back to the acceptEventId
           // match for robustness if the stamp is somehow absent.
           if (typeof trigger.dataGrantAccessId === 'string') {
-            const byId = list.find((a) => a?.id === trigger.dataGrantAccessId);
+            const byId = list.find((a) => accessBaseId(a?.id) === trigger.dataGrantAccessId);
             if (byId != null) return byId;
           }
           return list.find((a) =>

@@ -984,7 +984,8 @@ Everything else (permissions on the data-grant, the back-channel apiEndpoint sto
 ```ts
 // App writes
 {
-  accessId: string,                           // id of the local access (data-grant for recipient; back-channel for requester)
+  accessId: string,                           // id of the local access (data-grant for recipient; back-channel for requester),
+                                              // as accesses.get returns it, or without its serial
   reason?:  LocalizableText
 }
 
@@ -2010,7 +2011,7 @@ What CMC does NOT solve here: if the bridge needs to read patient data streams (
 | `cmc-event-type-not-allowed` | inbox delivery | Counterparty tried to write a type its role doesn't permit. | Check the role-vs-type table. |
 | `cmc-capability-consumed` | trigger status `failed` | Capability was single-use and someone accepted it first. | Capability is dead; ask for a re-issue. |
 | `cmc-capability-invalid` | trigger status `failed` | The capability URL no longer authenticates: its `request.expiresAt` has passed, or the token never existed. Not applicable to open-link invites issued without expiry (unless the URL is wrong). | Ask requester to re-issue. |
-| `stale-access-id` | trigger status `failed` | Composite `accessId` isn't current head. | Re-read via `accesses.get`; retry. |
+| `stale-access-id` | `consent/scope-update-cmc` trigger status `failed` | The `accessId` names the grant with a serial (`<base>:<serial>`) that isn't its current one; nothing changed. Without a serial no version is named. A `consent/revoke-cmc` is never refused this way: any serial designates the access. | Re-read via `accesses.get`; retry. |
 | `cmc-insufficient-permissions` | `consent/scope-update-cmc` trigger status `failed` (user side) | The access writing the answer cannot update the grant or grant the proposed permissions; nothing applied. | Answer with the personal token. |
 | `recipient-not-found` | trigger status `failed` | `to:` username doesn't exist locally. | Use capability URL hand-off. |
 | `system-messaging-not-permitted` | trigger status `failed` | Counterparty's data-grant lacks `features.systemMessaging`. | Re-issue request with the feature. |

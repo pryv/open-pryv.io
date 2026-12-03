@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import type { OutboundDeps, RetryContext, CmcAccessLike as AccessLike, MallAccessesLike, MallEventsLike } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
 
+import { accessBaseId } from 'business/src/accesses/refs.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -730,11 +731,15 @@ function findPairedDataGrant (
  * The relationship access a revoke names by `content.accessId`, or null when
  * the id resolves to no access or to one that is not a CMC relationship
  * access (a membership access counts: the group offboards a member this way).
+ * The API returns an updated access's id as `<base>:<serial>`: the base names
+ * the access, whatever the serial (unlike accesses.delete, a stale one is not
+ * refused: it must never stand between a person and the withdrawal).
  * Shared by handleRevoke and the events.create revoke gate, so both select
  * the same target.
  */
 function relationshipAccessById (accesses: AccessLike[], accessId: string): AccessLike | null {
-  const byId = accesses.find((a) => a.id === accessId) ?? null;
+  const base = accessBaseId(accessId);
+  const byId = base == null ? null : accesses.find((a) => a.id === base) ?? null;
   if (byId != null && C.RELATIONSHIP_ROLES.includes(byId.clientData?.cmc?.role)) return byId;
   return null;
 }

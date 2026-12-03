@@ -51,6 +51,19 @@ export function parseAccessRef (ref: string): AccessRef {
 }
 
 /**
+ * The base id a reference names, whatever its serial, or null for a value that
+ * is no access reference. For a reference received from a client or a peer
+ * where the access itself is meant, not one of its versions.
+ */
+export function accessBaseId (ref: unknown): string | null {
+  try {
+    return parseAccessRef(ref as string).base;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Base id of the access that created (manages) another one, from its
  * `createdBy`: an app access authenticated with a caller id
  * (`Authorization: <token> <callerId>`) is recorded as `<id> <callerId>`.
