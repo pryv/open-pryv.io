@@ -623,8 +623,9 @@ try {
   warnings.push(`audit.platformTrail.filter could not be checked here (${err.message}); boot still checks it.`);
 }
 
-// audit.platformTrail.retentionDays: the range boot refuses, and the advisories
-// (under a year; public calls kept with no retention).
+// audit.platformTrail.retentionDays and pruneOnlyExported: the values boot
+// refuses, and the advisories (under a year; public calls kept with no
+// retention; a retention or an export watermark that cannot apply).
 try {
   const { describePlatformTrailRetention } = require('../components/audit/src/platformTrailRetention.ts');
   const report = describePlatformTrailRetention(configReader);

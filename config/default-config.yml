@@ -1554,6 +1554,15 @@ audit:
     # obligations: 2190 (six years) for HIPAA or when unsure, 1095 otherwise;
     # under 365 the boot warns.
     retentionDays: null
+    # Opt-in: true removes nothing that a recorded export does not hold. The
+    # daily pass (and `node bin/admin.js audit prune`) then cut no further than
+    # the range the exports recorded in the trail (`admin.cli.trail.exported`,
+    # `node bin/admin.js audit export`) cover without a gap from the oldest
+    # record, and never past the retention; with no such export nothing is
+    # removed and a warning is logged. It proves an export was made, not that
+    # it is still kept. Per core, in the configuration files only, like
+    # retentionDays.
+    pruneOnlyExported: false
 
   syslog:
     # Opt-in: containerized deploys typically have no syslog daemon listening

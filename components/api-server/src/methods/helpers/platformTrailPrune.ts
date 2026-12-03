@@ -8,7 +8,7 @@ import { getLogger } from '@pryv/boiler';
 import type { ConfigLike } from '@pryv/boiler';
 import * as storages from 'storages';
 import { PLATFORM_TRAIL_USER_ID } from 'storages/interfaces/auditStorage/AuditStorage.ts';
-import { platformTrailRetentionDays, platformTrailKeeps, prunePlatformTrail, PRUNED_METHOD_ID } from 'audit/src/platformTrailRetention.ts';
+import { platformTrailRetentionDays, platformTrailPruneOnlyExported, platformTrailKeeps, prunePlatformTrail, PRUNED_METHOD_ID } from 'audit/src/platformTrailRetention.ts';
 import type { PrunableTrail, ExpiringState, PrunedRecord, PruneOutcome } from 'audit/src/platformTrailRetention.ts';
 import { recordAdminAct } from './adminAudit.ts';
 import type { AdminAuditContext } from './adminAudit.ts';
@@ -20,7 +20,9 @@ import type { AdminAuditContext } from './adminAudit.ts';
  * at most once a day per core (logic: audit/src/platformTrailRetention.ts).
  * Off when the retention is null, audit is off, or the audit storage does not
  * keep the trail. The record of each removal is written through the audit
- * (platform trail and syslog), subject `system`, before the removal.
+ * (platform trail and syslog), subject `system`, `trigger: 'pass'`, before
+ * the removal. With `audit.platformTrail.pruneOnlyExported` it stops where
+ * the recorded exports stop.
  */
 
 const NO_TRACING = Object.freeze({ startSpan () {}, finishSpan () {}, logForSpan () {} });
@@ -65,6 +67,8 @@ export async function prunePlatformTrailPass (config: ConfigLike, options: { now
   if (state == null) logger.warn('the platform store keeps no expiring state: the platform trail retention pass runs at every sweep, with no window of a day');
   return await prunePlatformTrail({
     retentionDays,
+    pruneOnlyExported: platformTrailPruneOnlyExported(config),
+    trigger: 'pass',
     trail,
     state,
     coreId: String(config.get('core:id') || 'single'),

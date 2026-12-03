@@ -18,7 +18,15 @@ import AuditFilter, { ADMIN_ACTS } from './AuditFilter.ts';
  * record of a removal that the next pass does (a second record): a record
  * that overstates a removal is harmless, a removal without one is what this
  * order prevents. The removed records go nowhere: an operator who must keep
- * them exports them first (`bin/admin.js audit export`).
+ * them exports them first (`bin/admin.js audit export`), and with
+ * `audit.platformTrail.pruneOnlyExported` no removal goes past what the
+ * recorded exports cover.
+ *
+ * The same removal is run by hand with `bin/admin.js audit prune --before`
+ * (`trigger: 'cli'`), never past what the retention allows (or, with no
+ * retention, the floor of RETENTION_MIN_DAYS), and never at the same time as
+ * the daily pass of the core (a window of the run in the platform's expiring
+ * state, taken by both).
  */
 
 /** The record of a removal, written by the pass before it. */
@@ -38,10 +46,19 @@ export const PRUNE_MAX_BATCHES = 50;
 /** One pass per core in this window (the platform's expiring state), released when a pass fails or stops at its cap. */
 export const PRUNE_WINDOW_MS = 23 * 60 * 60 * 1000;
 export const PRUNE_STATE_PREFIX = 'trail-prune/';
+/**
+ * The window of a removal running on a core (the daily pass or
+ * `bin/admin.js audit prune`): taken by both, released when the run ends, so
+ * that the two never run at once. It expires on its own after a run that died.
+ */
+export const PRUNE_RUN_WINDOW_MS = 60 * 60 * 1000;
+export const PRUNE_RUN_STATE_PREFIX = 'trail-prune-run/';
 
 const DAY_SECONDS = 86400;
 const PATH = ['audit', 'platformTrail', 'retentionDays'];
 const KEY = PATH.join(':');
+const WATERMARK_PATH = ['audit', 'platformTrail', 'pruneOnlyExported'];
+const WATERMARK_KEY = WATERMARK_PATH.join(':');
 
 type ConfigReader = { get: (key: string) => unknown };
 type FilterParam = { methods: { include: string[]; exclude: string[] } };
@@ -64,11 +81,38 @@ export function platformTrailRetentionDays (config: ConfigReader): number | null
 }
 
 /**
+ * `audit.platformTrail.pruneOnlyExported`: whether a removal stops where the
+ * recorded exports stop. Absent, null and false read as off; any other value
+ * (the boot refuses anything but a boolean) reads as on: never a removal on a
+ * doubt.
+ */
+export function platformTrailPruneOnlyExported (config: ConfigReader): boolean {
+  let value: unknown;
+  try {
+    value = config.get(WATERMARK_KEY);
+  } catch {
+    return true;
+  }
+  return value != null && value !== false;
+}
+
+/**
+ * The latest cut a removal may use (seconds since the epoch: records strictly
+ * older go): the retention's, or with no retention (`bin/admin.js audit
+ * prune` only) the floor of RETENTION_MIN_DAYS.
+ */
+export function latestCutAllowed (retentionDays: number | null, nowMs: number): number {
+  return nowMs / 1000 - (retentionDays ?? RETENTION_MIN_DAYS) * DAY_SECONDS;
+}
+
+/**
  * Boot-time check (also run by bin/check-config.js):
- *  - `problems`: the boot is refused (anything but null or a whole number
- *    from RETENTION_MIN_DAYS to RETENTION_MAX_DAYS; 0 too, which other
- *    retention keys read as "off": here null is the only spelling of "keep");
- *  - `warnings`: a retention under a year; public calls kept with no retention.
+ *  - `problems`: the boot is refused (`retentionDays` anything but null or a
+ *    whole number from RETENTION_MIN_DAYS to RETENTION_MAX_DAYS, 0 too, which
+ *    other retention keys read as "off": here null is the only spelling of
+ *    "keep"; `pruneOnlyExported` anything but a boolean);
+ *  - `warnings`: a retention under a year; public calls kept with no
+ *    retention; a retention, or the export watermark, that cannot apply.
  */
 export function describePlatformTrailRetention (config: ConfigReader): { problems: Problem[]; warnings: string[] } {
   const problems: Problem[] = [];
@@ -79,12 +123,41 @@ export function describePlatformTrailRetention (config: ConfigReader): { problem
   } catch {
     value = undefined;
   }
+  let watermark: unknown;
+  try {
+    watermark = config.get(WATERMARK_KEY);
+  } catch {
+    watermark = undefined;
+  }
+  if (watermark != null && typeof watermark !== 'boolean') {
+    problems.push({
+      message: `audit.platformTrail.pruneOnlyExported must be true or false. Got: ${JSON.stringify(watermark)}.`,
+      path: WATERMARK_PATH
+    });
+  }
   if (value != null && !isRetentionDays(value)) {
     problems.push({
       message: `audit.platformTrail.retentionDays must be null (the trail is kept) or a whole number of days from ${RETENTION_MIN_DAYS} to ${RETENTION_MAX_DAYS}. Got: ${JSON.stringify(value)}.`,
       path: PATH
     });
-    return { problems, warnings };
+  }
+  if (problems.length > 0) return { problems, warnings };
+  if (watermark === true) {
+    if (value == null) {
+      warnings.push('audit.platformTrail.pruneOnlyExported is true and audit.platformTrail.retentionDays is null: the daily pass removes nothing; ' +
+        'the setting applies to bin/admin.js audit prune only.');
+    }
+    let recorded = true;
+    try {
+      recorded = platformTrailKeeps(config, EXPORTED_METHOD_ID);
+    } catch {
+      recorded = true; // an invalid filter is a problem of its own check
+    }
+    if (!recorded) {
+      warnings.push('audit.platformTrail.pruneOnlyExported is true but nothing will be removed: audit is off, or the audit filters ' +
+        `(audit.storage.filter, audit.platformTrail.filter) do not keep ${EXPORTED_METHOD_ID}, the record of an export that a removal looks for. ` +
+        'Keep that record in the trail, or set pruneOnlyExported to false.');
+    }
   }
   if (value != null && (value as number) < RETENTION_ADVISORY_DAYS) {
     warnings.push(`audit.platformTrail.retentionDays is ${value as number}: shorter than a year. Check the retention your security policy and ` +
@@ -187,26 +260,67 @@ const sameBoundary = (a: unknown, b: TrailBoundary | null): boolean =>
  * done act only. Null when none does.
  */
 export async function coveringExport (trail: PrunableTrail, first: TrailBoundary, last: TrailBoundary): Promise<ExportRef | null> {
-  for (const e of await newestOf(trail, EXPORTED_METHOD_ID, EXPORT_LOOKUP_LIMIT)) {
+  for (const ref of await recordedExports(trail, EXPORT_LOOKUP_LIMIT)) {
+    if ((ref.fromTime == null || ref.fromTime <= first.time) && last.time < ref.toTime) return ref;
+  }
+  return null;
+}
+
+/** The exports recorded in the trail (done acts, a well-formed result), newest first. */
+async function recordedExports (trail: PrunableTrail, limit: number): Promise<ExportRef[]> {
+  const refs: ExportRef[] = [];
+  for (const e of await newestOf(trail, EXPORTED_METHOD_ID, limit)) {
     if (String(e.type ?? '').includes('error')) continue;
     const r = e.content?.record?.result;
     if (r == null || typeof r.sha256 !== 'string' || typeof r.toTime !== 'number' || typeof r.count !== 'number') continue;
     const fromTime = typeof r.fromTime === 'number' ? r.fromTime : null;
-    if ((fromTime == null || fromTime <= first.time) && last.time < r.toTime) {
-      return { recordId: String(e.id), sha256: r.sha256, fromTime, toTime: r.toTime, count: r.count };
+    refs.push({ recordId: String(e.id), sha256: r.sha256, fromTime, toTime: r.toTime, count: r.count });
+  }
+  return refs;
+}
+
+/** Export records read at most for the watermark (one per export run: years of daily exports). */
+const EXPORT_COVERAGE_LIMIT = 10000;
+
+/**
+ * `audit.platformTrail.pruneOnlyExported`: the end (seconds, excluded) of
+ * the range that the recorded exports cover without a gap from `fromTime`
+ * (the oldest record of the trail); null when no recorded export covers it.
+ * An export holds `[fromTime, toTime)` (no `fromTime`: from the start), so
+ * consecutive exports join; a missing one is a gap the removal stops at.
+ */
+export async function exportedUntil (trail: PrunableTrail, fromTime: number): Promise<number | null> {
+  const ranges = (await recordedExports(trail, EXPORT_COVERAGE_LIMIT))
+    .sort((a, b) => (a.fromTime ?? -Infinity) - (b.fromTime ?? -Infinity));
+  let reach = fromTime;
+  let covered = false;
+  for (const r of ranges) {
+    if (r.fromTime != null && r.fromTime > reach) break;
+    if (r.toTime > reach) {
+      reach = r.toTime;
+      covered = true;
     }
   }
-  return null;
+  return covered ? reach : null;
 }
+
 export type ExpiringState = {
   setAccessStateIfAbsent: (key: string, value: unknown, expiresAt: number) => Promise<boolean>;
   deleteAccessState: (key: string) => Promise<void>;
 };
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string, err?: unknown) => void };
+/** What started a removal: the daily pass of the core, or `bin/admin.js audit prune`. */
+export type PruneTrigger = 'pass' | 'cli';
+type PruneRangeResult = { count: number; first: TrailBoundary | null; last: TrailBoundary | null };
+
 /** What the record of a removal holds (`content.record`, besides its subject). */
 export type PrunedRecord = {
   target: { trail: string };
-  diff: { retentionDays: number };
+  /**
+   * What the cut came from: the retention (null: none, a removal by hand),
+   * the cut asked by hand (`before`, seconds), `pruneOnlyExported` when on.
+   */
+  diff: { retentionDays: number | null; before?: number; pruneOnlyExported?: true };
   result: {
     cutoffTime: number;
     removed: number;
@@ -215,13 +329,74 @@ export type PrunedRecord = {
     capped: boolean;
     /** The newest recorded export whose range covers the removed records, null when none does (they went nowhere the trail knows of). */
     exportRef: ExportRef | null;
+    /** `pruneOnlyExported` on: where the recorded exports stop without a gap (the cut is never later). */
+    exportedUntil?: number | null;
+    trigger: PruneTrigger;
     /** Reserved for a hash chain of the trail: the signed anchor at the cut. */
     anchor: null;
   };
 };
 
+/** What a removal would take (`planPrune`), nothing written. */
+export type PrunePlan = {
+  /** The cut: the records strictly older go (seconds since the epoch). */
+  cutoffTime: number;
+  /** The cut the retention (or the one asked by hand) allows, the watermark aside. */
+  allowedCutoff: number;
+  /** `pruneOnlyExported` on: where the recorded exports stop (null: none covers the oldest record). Absent when off. */
+  exportedUntil?: number | null;
+  range: PruneRangeResult;
+  /** More records than the cap are due: the next run goes on. */
+  capped: boolean;
+  /** Records older than `allowedCutoff` that no recorded export covers (counted up to the cap). */
+  heldBack: number;
+};
+
+/**
+ * What a removal would take, nothing written: the oldest prefix older than
+ * `allowedCutoff`, at most `cap` records, and with `pruneOnlyExported` no
+ * further than the recorded exports cover from the oldest record. A failed
+ * read of the exports throws: the watermark never reads as covered on a doubt.
+ */
+export async function planPrune (trail: PrunableTrail, options: { allowedCutoff: number; pruneOnlyExported: boolean; cap: number }): Promise<PrunePlan> {
+  const { allowedCutoff, cap } = options;
+  const allowed = await trail.pruneRange(allowedCutoff, cap);
+  let cutoffTime = allowedCutoff;
+  let range: PruneRangeResult = allowed;
+  let covered: number | null = null;
+  if (options.pruneOnlyExported && allowed.count > 0 && allowed.first != null) {
+    covered = await exportedUntil(trail, allowed.first.time);
+    if (covered == null) {
+      range = { count: 0, first: null, last: null };
+    } else if (covered < allowedCutoff) {
+      cutoffTime = covered;
+      range = await trail.pruneRange(cutoffTime, cap);
+    }
+  }
+  const capped = range.count > 0 && range.count >= cap && (await trail.pruneRange(cutoffTime, cap + 1)).count > cap;
+  return {
+    cutoffTime,
+    allowedCutoff,
+    ...(options.pruneOnlyExported ? { exportedUntil: covered } : {}),
+    range,
+    capped,
+    heldBack: allowed.count - range.count
+  };
+}
+
 export type PruneDeps = {
-  retentionDays: number;
+  /** The retention in days; null (no retention) only for a removal by hand, with `before`. */
+  retentionDays: number | null;
+  /**
+   * A removal by hand (`bin/admin.js audit prune --before`): the cut asked,
+   * seconds since the epoch. Refused when later than `latestCutAllowed`.
+   * Absent: the retention's cut.
+   */
+  before?: number;
+  /** `audit.platformTrail.pruneOnlyExported`: never past what the recorded exports cover. */
+  pruneOnlyExported?: boolean;
+  /** Default `pass`: the daily pass, which also holds the core's window of a day. */
+  trigger?: PruneTrigger;
   trail: PrunableTrail;
   /** The platform's expiring state; null: no window across processes (one process only). */
   state: ExpiringState | null;
@@ -236,42 +411,80 @@ export type PruneDeps = {
 };
 
 export type PruneOutcome = {
-  /** `busy`: another pass of this core holds the window; `unrecorded`: the record could not be written, nothing removed. */
-  status: 'busy' | 'nothing' | 'pruned' | 'unrecorded' | 'failed';
+  /**
+   * `busy`: another removal on this core holds the window; `unrecorded`: the
+   * record could not be written, nothing removed; `unexported`: records are
+   * due but no recorded export covers them (`pruneOnlyExported`), nothing
+   * removed; `refused`: a cut later than the retention allows, nothing done.
+   */
+  status: 'busy' | 'nothing' | 'pruned' | 'unrecorded' | 'unexported' | 'refused' | 'failed';
   removed: number;
   capped: boolean;
+  /** `pruneOnlyExported` on: the records left because no recorded export covers them (counted up to the cap). */
+  heldBack?: number;
 };
 
+const isoOf = (seconds: number): string => new Date(seconds * 1000).toISOString();
+
 /**
- * One pass: at most `batchSize * maxBatches` of the records older than
- * `retentionDays`, oldest first, after the record of the removal is written.
- * Never removes more records than the record states. Never throws.
+ * One removal: at most `batchSize * maxBatches` of the records older than the
+ * cut (the retention's, or `before`), oldest first, after the record of the
+ * removal is written. Never removes more records than the record states,
+ * never past `latestCutAllowed`, nor, with `pruneOnlyExported`, past what the
+ * recorded exports cover. Never throws.
  */
 export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome> {
   const now = (deps.now ?? Date.now)();
   const batch = deps.batchSize ?? PRUNE_BATCH;
   const cap = batch * (deps.maxBatches ?? PRUNE_MAX_BATCHES);
   const logger = deps.logger;
-  const key = PRUNE_STATE_PREFIX + deps.coreId;
-  let reserved = false;
+  const trigger: PruneTrigger = deps.trigger ?? 'pass';
+  const watermark = deps.pruneOnlyExported === true;
+  const dayKey = PRUNE_STATE_PREFIX + deps.coreId;
+  const runKey = PRUNE_RUN_STATE_PREFIX + deps.coreId;
+  let heldDay = false;
+  let heldRun = false;
   let removed = 0;
-  const release = async (): Promise<void> => {
-    if (!reserved || deps.state == null) return;
+  const free = async (key: string): Promise<void> => {
     try {
-      await deps.state.deleteAccessState(key);
+      await deps.state?.deleteAccessState(key);
     } catch (err) {
-      logger.error('platform trail retention: the window of this core\'s pass was not released (the next pass waits for it to expire)', err);
+      logger.error(`platform trail retention: the window ${key} was not released (it expires on its own)`, err);
     }
   };
+  // The day's window, released when the run did not finish its work.
+  const release = async (): Promise<void> => {
+    if (!heldDay) return;
+    heldDay = false;
+    await free(dayKey);
+  };
+  const allowed = latestCutAllowed(deps.retentionDays, now);
+  const allowedCutoff = deps.before ?? allowed;
+  if (!Number.isFinite(allowedCutoff) || (deps.before == null && deps.retentionDays == null) || allowedCutoff > allowed) {
+    logger.error(`platform trail retention: a removal up to ${Number.isFinite(allowedCutoff) ? isoOf(allowedCutoff) : String(allowedCutoff)} refused: ` +
+      `the latest cut allowed is ${isoOf(allowed)} (${deps.retentionDays != null ? 'audit.platformTrail.retentionDays ' + deps.retentionDays : 'no retention: ' + RETENTION_MIN_DAYS + ' days'})`);
+    return { status: 'refused', removed: 0, capped: false };
+  }
   try {
     if (deps.state != null) {
-      reserved = await deps.state.setAccessStateIfAbsent(key, { at: now }, now + PRUNE_WINDOW_MS);
-      if (!reserved) return { status: 'busy', removed: 0, capped: false };
+      if (trigger === 'pass') {
+        heldDay = await deps.state.setAccessStateIfAbsent(dayKey, { at: now }, now + PRUNE_WINDOW_MS);
+        if (!heldDay) return { status: 'busy', removed: 0, capped: false };
+      }
+      heldRun = await deps.state.setAccessStateIfAbsent(runKey, { at: now, trigger }, now + PRUNE_RUN_WINDOW_MS);
+      if (!heldRun) {
+        await release();
+        return { status: 'busy', removed: 0, capped: false };
+      }
     }
-    const cutoffTime = now / 1000 - deps.retentionDays * DAY_SECONDS;
-    const range = await deps.trail.pruneRange(cutoffTime, cap);
-    if (range.count === 0 || range.last == null) return { status: 'nothing', removed: 0, capped: false };
-    const capped = range.count >= cap && (await deps.trail.pruneRange(cutoffTime, cap + 1)).count > cap;
+    const plan = await planPrune(deps.trail, { allowedCutoff, pruneOnlyExported: watermark, cap });
+    const { range, capped, cutoffTime } = plan;
+    const held = watermark ? { heldBack: plan.heldBack } : {};
+    if (plan.heldBack > 0) {
+      logger.warn(`platform trail retention: ${plan.heldBack} record(s) older than ${isoOf(allowedCutoff)} not removed: no recorded export covers them ` +
+        '(audit.platformTrail.pruneOnlyExported); export them first (bin/admin.js audit export)');
+    }
+    if (range.count === 0 || range.last == null) return { status: plan.heldBack > 0 ? 'unexported' : 'nothing', removed: 0, capped: false, ...held };
     let exportRef: ExportRef | null = null;
     try {
       if (range.first != null) exportRef = await coveringExport(deps.trail, range.first, range.last);
@@ -284,14 +497,28 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
     try {
       recorded = await deps.record({
         target: { trail: 'platform-trail' },
-        diff: { retentionDays: deps.retentionDays },
-        result: { cutoffTime, removed: range.count, first: range.first, last: range.last, capped, exportRef, anchor: null }
+        diff: {
+          retentionDays: deps.retentionDays,
+          ...(deps.before != null ? { before: deps.before } : {}),
+          ...(watermark ? { pruneOnlyExported: true as const } : {})
+        },
+        result: {
+          cutoffTime,
+          removed: range.count,
+          first: range.first,
+          last: range.last,
+          capped,
+          exportRef,
+          ...(watermark ? { exportedUntil: plan.exportedUntil ?? null } : {}),
+          trigger,
+          anchor: null
+        }
       });
       if (recorded) {
         const last = range.last;
         recorded = (await newestOf(deps.trail, PRUNED_METHOD_ID, READ_BACK_LIMIT)).some((e) => {
           const r = e.content?.record?.result;
-          return r != null && r.cutoffTime === cutoffTime && r.removed === range.count && sameBoundary(r.last, last);
+          return r != null && r.cutoffTime === cutoffTime && r.removed === range.count && r.trigger === trigger && sameBoundary(r.last, last);
         });
         if (!recorded) logger.error('platform trail retention: the record of the removal was reported written but is not in the trail');
       }
@@ -300,10 +527,10 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
       recorded = false;
     }
     if (!recorded) {
-      logger.error(`platform trail retention: ${range.count} record(s) older than ${deps.retentionDays} days NOT removed: ` +
+      logger.error(`platform trail retention: ${range.count} record(s) older than ${isoOf(cutoffTime)} NOT removed: ` +
         `the record of their removal (${PRUNED_METHOD_ID}) could not be written in the trail (audit storage, or audit filters that do not keep it)`);
       await release();
-      return { status: 'unrecorded', removed: 0, capped: false };
+      return { status: 'unrecorded', removed: 0, capped: false, ...held };
     }
     while (removed < range.count) {
       const n = (await deps.trail.pruneThrough(range.last, Math.min(batch, range.count - removed))).removed;
@@ -314,14 +541,16 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
     if (removed < range.count) {
       logger.warn(`platform trail retention: ${removed} of the ${range.count} record(s) recorded as removed went (the others were gone already)`);
     }
-    logger.info(`platform trail retention: ${removed} record(s) older than ${deps.retentionDays} days removed` +
-      (capped ? ' (more are due: the next pass goes on)' : ''));
+    logger.info(`platform trail retention (${trigger}): ${removed} record(s) older than ${isoOf(cutoffTime)} removed` +
+      (capped ? ' (more are due: the next run goes on)' : ''));
     // Stopped at its cap: the next sweep interval goes on instead of the next day.
     if (capped) await release();
-    return { status: 'pruned', removed, capped };
+    return { status: 'pruned', removed, capped, ...held };
   } catch (err) {
-    logger.error(`platform trail retention pass failed (${removed} record(s) removed before the failure)`, err);
+    logger.error(`platform trail retention (${trigger}) failed (${removed} record(s) removed before the failure)`, err);
     await release();
     return { status: 'failed', removed, capped: false };
+  } finally {
+    if (heldRun) await free(runKey);
   }
 }

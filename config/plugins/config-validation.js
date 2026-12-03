@@ -272,11 +272,12 @@ function checkPlatformTrailFilter (config, problems) {
  * `audit.platformTrail.retentionDays`: null (kept) or a whole number of days
  * from 30 to 36500. 0 is refused (null is the only spelling of "keep"), and
  * the floor stops a typo from emptying the trail at the next pass.
+ * `audit.platformTrail.pruneOnlyExported`: true or false.
  */
 function checkPlatformTrailRetention (config, problems) {
   const { describePlatformTrailRetention } = require('../../components/audit/src/platformTrailRetention.ts');
   for (const p of describePlatformTrailRetention(config).problems) {
-    problems.push({ message: p.message, path: p.path, payload: { value: config.get('audit:platformTrail:retentionDays') } });
+    problems.push({ message: p.message, path: p.path, payload: { value: config.get(p.path.join(':')) } });
   }
 }
 

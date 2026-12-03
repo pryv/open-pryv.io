@@ -233,6 +233,23 @@ audit:
     assert.match(short.stdout, /retentionDays is 90: shorter than a year/);
   });
 
+  it('[PTRC9] audit.platformTrail.pruneOnlyExported gets the boot check: not a boolean is a problem, on with no retention a warning', () => {
+    const text = runCheck(BASE + `
+audit:
+  platformTrail:
+    pruneOnlyExported: 'yes'
+`);
+    assert.strictEqual(text.status, 1, text.stdout + text.stderr);
+    assert.match(text.stderr, /audit\.platformTrail\.pruneOnlyExported must be true or false/);
+    const noRetention = runCheck(BASE + `
+audit:
+  platformTrail:
+    pruneOnlyExported: true
+`);
+    assert.strictEqual(noRetention.status, 0, noRetention.stdout + noRetention.stderr);
+    assert.match(noRetention.stdout, /pruneOnlyExported is true and audit\.platformTrail\.retentionDays is null: the daily pass removes nothing/);
+  });
+
   it('[CKCF7] a plain services.email.enabled: true inherits sendVerifyEmail: a missing page URL is a warning, as at boot', () => {
     const res = runCheck(BASE + `
 services:

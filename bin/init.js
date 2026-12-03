@@ -1416,7 +1416,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # 36500 removes, once a day, its records older than that, after recording
 # # the removal in the trail (export first: node bin/admin.js audit export).
 # # Per core, in this file only. 2190 (six years) for HIPAA or when unsure,
-# # 1095 otherwise; under 365 the boot warns.
+# # 1095 otherwise; under 365 the boot warns. pruneOnlyExported: true removes
+# # nothing a recorded export (node bin/admin.js audit export) does not cover;
+# # with no export, nothing is removed. node bin/admin.js audit prune --before
+# # removes by hand, under the same rules.
 # # audit:
 # #   platformTrail:
 # #     filter:
@@ -1424,6 +1427,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #         include: ['admin-acts']
 # #         exclude: []
 # #     retentionDays: null
+# #     pruneOnlyExported: false
 
 # # caching.accessMaxAgeSeconds — max age of cached accesses, streams and
 # # username lookups (default 60). Bounds how long a worker that missed an
