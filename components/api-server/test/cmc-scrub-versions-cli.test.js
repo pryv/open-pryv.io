@@ -29,7 +29,7 @@ const INTERNAL = ':_cmc:_internal:responses:csv';
 /**
  * [CSVR] bin/cmc-scrub-credentials.js (the CMC records): version rows.
  */
-describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records', function () {
+describe('[CSVR] bin/cmc-scrub-credentials.js: version rows and deleted CMC records', function () {
   this.timeout(120000);
   let fixtures, mall, username;
   const token = 'csv-token-' + cuid();
@@ -38,6 +38,7 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
   const ids = {};
   // The version rows rewritten by a run, and what it must leave as they are.
   const REWRITTEN = ['settledV1', 'settledV2', 'cleanHeadV', 'inboxV', 'retypedV', 'deletedV'];
+  const DELETED = ['deletedDirty', 'deletedMidFlight'];
 
   function runCli (args = []) {
     const res = spawnSync('node', [CLI, '--user', username, ...args], {
@@ -91,6 +92,9 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
     await version('retypedV', 'retyped', { content: { status: 'pending', capabilityUrl: dirtyUrl } });
     await head('deleted', { content: { status: 'completed', capabilityUrl: cleanUrl }, deleted: 1700000005 });
     await version('deletedV', 'deleted', { content: { status: 'pending', capabilityUrl: dirtyUrl } });
+    // Deleted with its content kept, whatever its status.
+    await head('deletedDirty', { content: { status: 'completed', capabilityUrl: dirtyUrl }, deleted: 1700000005 });
+    await head('deletedMidFlight', { content: { status: 'pending', capabilityUrl: dirtyUrl }, deleted: 1700000005 });
 
     // Left as they are: mid-flight, another type, out of scope.
     await head('midFlight', { content: { status: 'delivered', capabilityUrl: cleanUrl } });
@@ -98,6 +102,7 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
     await head('otherType', { content: { status: 'completed', capabilityUrl: cleanUrl } });
     await version('otherTypeV', 'otherType', { type: 'test/other', content: { capabilityUrl: dirtyUrl } });
     await head('internal', { streamIds: [INTERNAL], content: { status: 'completed', capabilityUrl: dirtyUrl } });
+    await head('internalDeleted', { streamIds: [INTERNAL], content: { status: 'completed', capabilityUrl: dirtyUrl }, deleted: 1700000005 });
     await version('internalV', 'internal', { streamIds: [INTERNAL], content: { status: 'pending', capabilityUrl: dirtyUrl } });
   });
 
@@ -105,7 +110,7 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
     await fixtures.clean();
   });
 
-  function assertReport (out, { scrubbed, clean, versionRows }) {
+  function assertReport (out, { scrubbed, clean, versionRows, deleted }) {
     const lines = out.split('\n').filter((l) => l !== '');
     assert.deepStrictEqual(lines.slice(1), [
       '  users scanned       1',
@@ -114,6 +119,7 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
       '  already clean       ' + clean,
       '  skipped (unsettled) 1',
       ...(versionRows > 0 ? ['  version rows scrubbed ' + versionRows] : []),
+      ...(deleted > 0 ? ['  deleted records scrubbed ' + deleted] : []),
       '  1 record(s) still carry a credential and are still',
       '  mid-flight (pending / delivered), so a live dispatch may be working on them.',
       '  Re-run once they report status completed or failed.',
@@ -129,7 +135,7 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
     const before = await allRows();
     const out = runCli(['--dry-run']);
     assert.match(out, /^cmc-scrub-credentials: DRY-RUN \(no writes\)\n/);
-    assertReport(out, { scrubbed: 1, clean: 3, versionRows: REWRITTEN.length });
+    assertReport(out, { scrubbed: 1, clean: 3, versionRows: REWRITTEN.length, deleted: DELETED.length });
     assert.deepStrictEqual(await allRows(), before);
   });
 
@@ -137,11 +143,11 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
     const before = await allRows();
     const out = runCli();
     assert.match(out, /^cmc-scrub-credentials: rewrite\n/);
-    assertReport(out, { scrubbed: 1, clean: 3, versionRows: REWRITTEN.length });
+    assertReport(out, { scrubbed: 1, clean: 3, versionRows: REWRITTEN.length, deleted: DELETED.length });
 
     const rows = await allRows();
     assert.deepStrictEqual([...rows.keys()].sort(), [...before.keys()].sort(), 'no row added or removed');
-    for (const key of REWRITTEN) {
+    for (const key of [...REWRITTEN, ...DELETED]) {
       const was = before.get(ids[key]);
       const row = rows.get(ids[key]);
       const content = structuredClone(was.content);
@@ -151,11 +157,11 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
       assert.deepStrictEqual({ ...row, integrity: null }, { ...was, integrity: null, content }, key);
       if (integrity.events.isActive) {
         assert.notStrictEqual(row.integrity, was.integrity, key);
-        assert.strictEqual(row.integrity, integrity.events.hash({ ...row, id: row.headId }), key + ': integrity matches the row');
+        assert.strictEqual(row.integrity, integrity.events.hash({ ...row, id: row.headId ?? row.id }), key + ': integrity matches the row');
       }
     }
     assert.deepStrictEqual(rows.get(ids.settled).content, { status: 'completed', capabilityUrl: cleanUrl, dataGrantAccessId: 'g1' });
-    for (const key of Object.keys(ids).filter((k) => k !== 'settled' && !REWRITTEN.includes(k))) {
+    for (const key of Object.keys(ids).filter((k) => k !== 'settled' && !REWRITTEN.includes(k) && !DELETED.includes(k))) {
       assert.deepStrictEqual(rows.get(ids[key]), before.get(ids[key]), key + ': untouched');
     }
     const history = await mall.events.getHistory(username, ids.settled);
@@ -165,7 +171,7 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
 
   it('[CSV3] a second run finds no version row to rewrite, and reports only what it cannot', async function () {
     const before = await allRows();
-    assertReport(runCli(), { scrubbed: 0, clean: 4, versionRows: 0 });
+    assertReport(runCli(), { scrubbed: 0, clean: 4, versionRows: 0, deleted: 0 });
     assert.deepStrictEqual(await allRows(), before);
   });
 
@@ -189,7 +195,7 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
       for (const args of [['--dry-run'], []]) {
         const out = runCli(args);
         assert.match(out, /version rows scrubbed 2\n/);
-        assert.ok(out.includes('  1 version row(s) whose integrity does not verify: kept as stored.\n    ' + username + '/' + ids.odd + '\n'), out);
+        assert.ok(out.includes('  1 record(s) with a rewritten version or deleted row whose integrity does\n  not verify: kept as stored.\n    ' + username + '/' + ids.odd + '\n'), out);
       }
       for (const key of Object.keys(stored)) {
         const row = (await allRows()).get(ids[key]);
@@ -202,5 +208,27 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows of the CMC records',
         await store._rewriteRowContent(username, ids[key], (row) => ({ content: row.content, integrity: integrity.events.hash({ ...row, id: row.headId }) }));
       }
     }
+  });
+
+  it('[CSV6] the version rows a core writes with forceKeepHistory are rewritten', async function () {
+    const store = mall.events.eventsStores.get('local');
+    await head('kept', { content: { status: 'pending', capabilityUrl: dirtyUrl } });
+    const { keepHistory } = store;
+    store.keepHistory = true;
+    try {
+      for (const status of ['delivered', 'completed']) {
+        await mall.events.update(username, { ...(await mall.events.getOne(username, ids.kept)), content: { status, capabilityUrl: dirtyUrl } });
+      }
+    } finally {
+      store.keepHistory = keepHistory;
+    }
+    assert.strictEqual((await mall.events.getHistory(username, ids.kept)).length, 2, 'two versions');
+    const out = runCli();
+    assert.match(out, /records scrubbed {4}1\n/);
+    assert.match(out, /version rows scrubbed 2\n/);
+    const history = await mall.events.getHistory(username, ids.kept);
+    assert.deepStrictEqual(history.map((v) => v.content).sort((a, b) => (a.status < b.status ? -1 : 1)),
+      [{ status: 'delivered', capabilityUrl: cleanUrl }, { status: 'pending', capabilityUrl: cleanUrl }]);
+    for (const v of history) assert.strictEqual(v.integrity, integrity.events.hash(v));
   });
 });

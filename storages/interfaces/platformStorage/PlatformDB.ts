@@ -287,6 +287,13 @@ export interface PlatformDB {
   getAccessState (key: string, read?: PlatformReadMode): Promise<AccessStateEntry | null>;
   deleteAccessState (key: string): Promise<void>;
   /**
+   * ATOMIC, for a lock whose entry holds its holder's id (a string `value`):
+   * delete the entry, or move its end, ONLY while it holds `value`. True when
+   * this call changed the entry; another holder's is never touched.
+   */
+  deleteAccessStateIfValue (key: string, value: string): Promise<boolean>;
+  extendAccessStateIfValue (key: string, value: string, expiresAt: number): Promise<boolean>;
+  /**
    * ATOMIC get-and-delete: return the entry AND delete it in one
    * linearized operation, or null if absent/expired. The single-use
    * primitive — concurrent consumers of the same key: exactly ONE gets
@@ -494,6 +501,10 @@ const PlatformDB: PlatformDB = {
   async getAccessState (key: string, read?: PlatformReadMode): Promise<AccessStateEntry | null> { throw new Error('Not implemented'); },
 
   async deleteAccessState (key: string): Promise<void> { throw new Error('Not implemented'); },
+
+  async deleteAccessStateIfValue (key: string, value: string): Promise<boolean> { throw new Error('Not implemented'); },
+
+  async extendAccessStateIfValue (key: string, value: string, expiresAt: number): Promise<boolean> { throw new Error('Not implemented'); },
 
   async consumeAccessState (key: string): Promise<AccessStateEntry | null> { throw new Error('Not implemented'); },
 

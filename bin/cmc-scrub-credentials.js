@@ -61,15 +61,18 @@
 //     record was deleted or changed to another type since. The versions of a
 //     record still mid-flight wait for it: that record is counted as skipped.
 //   - A version row of another type holding a credential is not one of these
-//     records: left as it is and reported (NOT CLEANED).
-// A core with history off, which is the default, has none. `modified` does not
-// change, so an incremental backup does not carry the rewritten rows.
+//     records: left as it is, and reported (NOT CLEANED) when it is a version of
+//     a live record above.
+// A core with history off, which is the default, has none.
 //
-// NOT reached: the current row of a DELETED record whose content the deletion
-// mode kept.
+// Deleted records: one whose content the deletion mode kept is rewritten the
+// same way, whatever its status, and counted.
+//
+// `modified` does not change, so an incremental backup does not carry the
+// rewritten rows.
 //
 // Safe to re-run: an event with nothing left to remove is counted as clean and
-// not rewritten.
+// not rewritten. The output comes at the end: after an error, run again.
 //
 // Legacy collector records (`--legacy-collector`, instead of the CMC records).
 // Before 2026-05-27 a client library kept its invitations in plain events
@@ -262,13 +265,14 @@ let readingRows = false;
       skippedUnsettled: 0,
       noStatus: 0,
       versionRows: 0,
+      deletedRecords: 0,
     };
     // Events whose HISTORY still holds a credential this run does not remove
     // (see the note at the top). Kept as `username/eventId` so the operator can
     // act on them.
     const dirtyHistory = [];
-    // Events with a version row whose stored integrity does not verify.
-    const unverified = [];
+    // Events with a row (version, or of a deleted record) whose stored integrity does not verify.
+    const unverified = new Set();
 
     for (const username of usernames) {
       const userId = byUsername[username];
@@ -280,7 +284,8 @@ let readingRows = false;
         state: 'all',
         limit: 1_000_000,
       });
-      // Per record: whether its versions wait for it, and how many hold a credential.
+      // Per record: whether its versions wait for it, and how many hold a
+      // credential (of a target type, of another one).
       const heads = new Map();
       for (const event of (events || [])) {
         if (event == null || event.id == null) continue;
@@ -298,7 +303,7 @@ let readingRows = false;
         const versions = mall.events.getHistory != null
           ? await mall.events.getHistory(userId, event.id)
           : [];
-        const dirtyVersions = (versions || []).filter((v) => hasCredential(v?.content)).length;
+        const dirtyVersions = (versions || []).filter((v) => hasCredential(v?.content));
 
         // A record with NO status at all was never stamped: either its
         // dispatch could not write (the loop logs and moves on) or nothing
@@ -310,12 +315,13 @@ let readingRows = false;
           if (hasCredential(event.content)) counts.noStatus++;
         } else if (!SETTLED.has(status)) {
           // Still mid-flight: a live dispatch may be working on it.
-          if (hasCredential(event.content) || dirtyVersions > 0) counts.skippedUnsettled++;
+          if (hasCredential(event.content) || dirtyVersions.length > 0) counts.skippedUnsettled++;
           else counts.clean++;
-          heads.set(event.id, { unsettled: true, dirtyVersions: 0 });
+          heads.set(event.id, { unsettled: true, ours: 0, others: 0 });
           continue;
         }
-        heads.set(event.id, { unsettled: false, dirtyVersions });
+        const ours = dirtyVersions.filter((v) => TARGET_TYPES.includes(v.type)).length;
+        heads.set(event.id, { unsettled: false, ours, others: dirtyVersions.length - ours });
 
         const cleaned = scrubCredentials(event.content);
         if (cleaned == null) { counts.clean++; continue; }
@@ -324,10 +330,11 @@ let readingRows = false;
 
         await mall.events.update(userId, { ...event, content: cleaned }, null, { skipVersioning: true });
       }
-      const versions = await scrubVersionRows({ mall, cmc, inScope, userId, heads, dryRun: args.dryRun });
-      counts.versionRows += versions.scrubbed;
-      for (const [eventId, n] of versions.left) dirtyHistory.push(username + '/' + eventId + ' (' + n + ' version row(s))');
-      for (const eventId of versions.unverified) unverified.push(username + '/' + eventId);
+      const rows = await scrubRows({ mall, cmc, inScope, userId, heads, dryRun: args.dryRun });
+      counts.versionRows += rows.versions;
+      counts.deletedRecords += rows.deleted;
+      for (const [eventId, n] of rows.left) dirtyHistory.push(username + '/' + eventId + ' (' + n + ' version row(s))');
+      for (const eventId of rows.unverified) unverified.add(username + '/' + eventId);
     }
 
     console.log('cmc-scrub-credentials: ' + (args.dryRun ? 'DRY-RUN (no writes)' : 'rewrite'));
@@ -343,9 +350,13 @@ let readingRows = false;
     if (counts.versionRows > 0) {
       console.log('  version rows scrubbed ' + counts.versionRows);
     }
-    if (unverified.length > 0) {
+    if (counts.deletedRecords > 0) {
+      console.log('  deleted records scrubbed ' + counts.deletedRecords);
+    }
+    if (unverified.size > 0) {
       console.log('');
-      console.log('  ' + unverified.length + ' version row(s) whose integrity does not verify: kept as stored.');
+      console.log('  ' + unverified.size + ' record(s) with a rewritten version or deleted row whose integrity does');
+      console.log('  not verify: kept as stored.');
       for (const entry of unverified) console.log('    ' + entry);
     }
     if (counts.skippedUnsettled > 0) {
@@ -375,48 +386,48 @@ function inCmcScope (cmc, streamIds) {
 }
 
 /**
- * The version rows of one account that hold a credential: rewritten (with
- * `dryRun`, counted), except those of a record still mid-flight and those that
- * are not of a target type.
- * @param heads the account's records: id => { unsettled, dirtyVersions }
- * @returns {{ scrubbed: number, left: Map<string, number>, unverified: string[] }}
- *   by event id, `left`: the rows that keep a credential
+ * The version rows, and the rows of deleted records, of one account that hold a
+ * credential: rewritten (with `dryRun`, counted), except the versions of a
+ * record still mid-flight and those that are not of a target type.
+ * @param heads the account's live records: id => { unsettled, ours, others }
+ * @returns {{ versions: number, deleted: number, left: Map<string, number>, unverified: Set<string> }}
+ *   by event id, `left`: the version rows that keep a credential
  */
-async function scrubVersionRows ({ mall, cmc, inScope, userId, heads, dryRun }) {
+async function scrubRows ({ mall, cmc, inScope, userId, heads, dryRun }) {
   const { storeDataUtils } = require('mall');
   const { integrity } = require('business');
   const { hasCredential, scrubCredentials } = cmc;
   const { integrityFor } = cmc.legacyCollectorRun;
   const hashing = { hashEvent: (event) => integrity.events.hash(event) };
-  const result = { scrubbed: 0, left: new Map(), unverified: [] };
-  for (const [eventId, head] of heads) if (head.dirtyVersions > 0) result.left.set(eventId, head.dirtyVersions);
-  const done = (eventId) => {
-    const n = (result.left.get(eventId) ?? 0) - 1;
-    if (n > 0) result.left.set(eventId, n); else result.left.delete(eventId);
-  };
+  const result = { versions: 0, deleted: 0, left: new Map(), unverified: new Set() };
+  const leave = (eventId, n) => { if (n > 0) result.left.set(eventId, (result.left.get(eventId) ?? 0) + n); };
 
   const store = mall.events.eventsStores.get(storeDataUtils.LocalStoreId);
-  if (typeof store?._getRowsOfTypesPage !== 'function' || typeof store?._rewriteRowContent !== 'function') return result;
+  const canRewrite = typeof store?._getRowsOfTypesPage === 'function' && typeof store?._rewriteRowContent === 'function';
+  for (const [eventId, head] of heads) leave(eventId, canRewrite ? head.others : head.others + head.ours);
+  if (!canRewrite) return result;
+
   let afterId = null;
   for (;;) {
     const page = await store._getRowsOfTypesPage(userId, TARGET_TYPES, afterId, PAGE_SIZE);
     for (const row of page) {
-      if (row.headId == null) continue;
-      const head = heads.get(row.headId);
+      const isVersion = row.headId != null;
+      if (!isVersion && row.deleted == null) continue; // a live record
+      const head = isVersion ? heads.get(row.headId) : null;
       if (head != null ? head.unsettled : !inScope(row.streamIds)) continue;
       const cleaned = scrubCredentials(row.content);
       if (cleaned == null) continue;
+      const eventId = row.headId ?? row.id;
       if (hasCredential(cleaned)) {
-        if (head == null) result.left.set(row.headId, (result.left.get(row.headId) ?? 0) + 1);
+        leave(eventId, 1);
         continue;
       }
-      if (!integrityFor(hashing, row, cleaned).verified) result.unverified.push(row.headId);
+      if (!integrityFor(hashing, row, cleaned).verified) result.unverified.add(eventId);
       const written = dryRun || await store._rewriteRowContent(userId, row.id, (stored) => {
         const content = scrubCredentials(stored.content);
         return content == null ? null : { content, integrity: integrityFor(hashing, stored, content).value };
       });
-      if (written) result.scrubbed++;
-      if (head != null) done(row.headId);
+      if (written) result[isVersion ? 'versions' : 'deleted']++;
     }
     if (page.length < PAGE_SIZE) return result;
     afterId = page[page.length - 1].id;
@@ -570,7 +581,7 @@ function printUsage (stream) {
     '',
     'Covers consent/accept-cmc and consent/refuse-cmc in the user\'s own',
     ':_cmc:apps:* scopes, and consent/back-channel-cmc delivered to :_cmc:inbox,',
-    'their version rows included.',
+    'their version rows and the deleted ones that kept their content included.',
     '',
     'Legacy collector records of an old client library (response/collector-v1,',
     'invite/collector-v1, request/collector-client-v1), instead of the CMC ones:',

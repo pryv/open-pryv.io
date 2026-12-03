@@ -519,8 +519,9 @@ class DBpostgresql {
     if (raw == null) return null;
     const parsed = JSON.parse(raw);
     if (typeof parsed.expiresAt === 'number' && Date.now() > parsed.expiresAt) {
-      // Lazy expire: drop the row so the next call doesn't pay this cost.
-      await this.#delete(storeKey);
+      // Lazy expire: drop the row so the next call doesn't pay this cost, as
+      // read (it may have been written again since).
+      await this.replacePlatformKvIfValue(storeKey, raw, null);
       return null;
     }
     return parsed;
@@ -528,6 +529,22 @@ class DBpostgresql {
 
   async deleteAccessState (key: string): Promise<void> {
     await this.#delete(getAccessStateKey(key));
+  }
+
+  async deleteAccessStateIfValue (key: string, value: string): Promise<boolean> {
+    const res = await this.db.query(
+      "DELETE FROM platform_kv WHERE key = $1 AND (value::jsonb ->> 'value') = $2",
+      [getAccessStateKey(key), value]
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async extendAccessStateIfValue (key: string, value: string, expiresAt: number): Promise<boolean> {
+    const res = await this.db.query(
+      "UPDATE platform_kv SET value = $3 WHERE key = $1 AND (value::jsonb ->> 'value') = $2",
+      [getAccessStateKey(key), value, JSON.stringify({ value, expiresAt })]
+    );
+    return (res.rowCount ?? 0) > 0;
   }
 
   /**
@@ -586,8 +603,8 @@ class DBpostgresql {
       try {
         const parsed = JSON.parse(row.value);
         if (typeof parsed.expiresAt === 'number' && now > parsed.expiresAt) {
-          await this.#delete(row.key);
-          removed++;
+          // As read: a row written again since is kept.
+          if (await this.replacePlatformKvIfValue(row.key, row.value, null)) removed++;
         }
       } catch (_) {
         // malformed payload — drop it; safer than leaving rot.

@@ -417,10 +417,14 @@ describe('[RQLR] node-local reads', () => {
     assert.match(urls[0], LOCAL);
     assert.match(urls[1], /\/db\/execute/);
     assert.deepEqual(JSON.parse(bodies[1]), [['DELETE FROM keyValue WHERE key = ? AND value = ?', 'access-state/oauth-at/x', expired]]);
-    // A default read keeps the plain delete.
+    // A default read too: the key may be taken again between the read and the delete.
     answer([row(expired), { results: [{ rows_affected: 1 }] }]);
     assert.equal(await db.getAccessState('oauth-at/x'), null);
-    assert.deepEqual(JSON.parse(bodies[1]), [['DELETE FROM keyValue WHERE key = ?', 'access-state/oauth-at/x']]);
+    assert.deepEqual(JSON.parse(bodies[1]), [['DELETE FROM keyValue WHERE key = ? AND value = ?', 'access-state/oauth-at/x', expired]]);
+    // So does the sweep, which counts what it removed.
+    answer([{ results: [{ columns: ['key', 'value'], values: [['access-state/oauth-at/x', expired]] }] }, { results: [{ rows_affected: 0 }] }]);
+    assert.deepEqual(await db.sweepExpiredAccessStates(), { removed: 0 });
+    assert.deepEqual(JSON.parse(bodies[1]), [['DELETE FROM keyValue WHERE key = ? AND value = ?', 'access-state/oauth-at/x', expired]]);
   });
 
   it('[RQLR6] no mode keeps the default level; 0 turns node-local reads off; the bound is checked', async () => {

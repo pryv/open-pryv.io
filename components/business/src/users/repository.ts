@@ -938,7 +938,8 @@ class UsersRepository {
         if (winnerId != null) return await this.releaseAttemptUniqueValues(user, winnerId);
         // The rows only: the invitation token this attempt claimed is given
         // back by its claimer, whose name must still be on it (a deleted
-        // account's tokens stay consumed, without its name).
+        // account's tokens stay consumed, without its name). A give-back that
+        // fails leaves the token consumed under a name with no account.
         await this.platform.deleteUserRowsByPreHashedUsername(this.platform.hashFor('username', user.username));
       }],
       // Free the name→core claim validateRegistration made for this name, but

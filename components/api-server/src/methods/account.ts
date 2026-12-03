@@ -625,8 +625,10 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   // the lock the other ones take.
   async function writeAccountFields (context: MethodContext, params: { update: Record<string, unknown> }, _result: ResultBag, next: Next) {
     if (Object.keys(params.update).length === 0) return next();
-    const write = async () => {
-      await updateDataOnPlatform(context, params);
+    const write = async (assertHeld: () => void) => {
+      const prepared = await platformOperations(context, params);
+      assertHeld();
+      await platform.updateUser(context.user.username, prepared);
       await updateAccount(context, params);
       await syncLegacyEmailToContainer(context, params);
     };
@@ -634,7 +636,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       if (Object.prototype.hasOwnProperty.call(params.update, 'email')) {
         await emailsOperations.withPrimaryLock(context.user.id as string, write);
       } else {
-        await write();
+        await write(() => {});
       }
     } catch (err) {
       return next(err);
@@ -642,7 +644,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     next();
   }
 
-  async function updateDataOnPlatform (context: MethodContext, params: { update: Record<string, unknown> }): Promise<void> {
+  async function platformOperations (context: MethodContext, params: { update: Record<string, unknown> }): Promise<Array<Record<string, unknown>>> {
     const accountMap = accountStreams.accountMap;
     const operations: Array<Record<string, unknown>> = [];
     for (const [key, value] of Object.entries(params.update)) {
@@ -659,7 +661,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         isActive: true
       });
     }
-    await platform.updateUser(context.user.username, operations);
+    return operations;
   }
 
   async function updateAccount (context: MethodContext, params: { update: Record<string, unknown> }): Promise<void> {

@@ -18,6 +18,7 @@ const require = createRequire(import.meta.url);
 const container = require('business/src/emails/container.ts');
 const operations = require('business/src/emails/operations.ts');
 const errors = require('errors').factory;
+const { withInjectedConfig } = require('test-helpers');
 
 // A trusted app with a wildcard origin in the test config.
 const TRUSTED_APP = 'pryv-test-no-cors';
@@ -67,6 +68,13 @@ describe('[DCEV] the first proved address of an account without a primary email'
     const minted = await operations.addEmails({ errors, usersRepository },
       { userId: u.userId, username: u.username, user: null, accessId: 'system', legacyEmail: u.legacyEmail }, [email]);
     return minted[0].token;
+  }
+
+  /** With the verification mail on, which the code of that mail needs (none is sent here). */
+  async function addPendingWithCode (u, email) {
+    return await withInjectedConfig({ services: { email: { sendVerifyEmail: true } } }, async () =>
+      (await operations.addEmails({ errors, usersRepository },
+        { userId: u.userId, username: u.username, user: null, accessId: 'system', legacyEmail: null }, [email]))[0]);
   }
 
   async function verify (u, token) {
@@ -146,7 +154,9 @@ describe('[DCEV] the first proved address of an account without a primary email'
       await addPending(u, u.proved);
       assert.strictEqual(await container.reserveRow(username, u.proved), true);
       await container.markVerified(userId, u.proved, 'email-link');
-      u.linkToken = await addPending(u, u.pending);
+      const minted = await addPendingWithCode(u, u.pending);
+      u.linkToken = minted.token;
+      u.code = minted.code;
       const login = await coreRequest.post('/' + username + '/auth/login').set('Origin', 'http://test.pryv.local')
         .send({ username, password, appId: TRUSTED_APP });
       assert.strictEqual(login.status, 200, JSON.stringify(login.body));
@@ -240,6 +250,48 @@ describe('[DCEV] the first proved address of an account without a primary email'
       await assertPrimary(u, u.pending, [u.proved, u.pending]);
     });
 
+    /** The address is proved while its removal is between the platform write and the deletion of its entry. */
+    async function provedWhileRemoved (u, prove) {
+      const platform = await require('platform').getPlatform();
+      const original = platform.releaseUserUniqueValue;
+      let reached, go;
+      const atRelease = new Promise((resolve) => { reached = resolve; });
+      const released = new Promise((resolve) => { go = resolve; });
+      platform.releaseUserUniqueValue = async function (username, field, value) {
+        const res = await original.call(this, username, field, value);
+        if (value === u.pending) {
+          reached();
+          await released;
+        }
+        return res;
+      };
+      try {
+        const removal = update(u, { emails: { remove: [u.pending] } });
+        await atRelease;
+        const proof = prove();
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        go();
+        return await Promise.all([removal, proof]);
+      } finally {
+        go();
+        platform.releaseUserUniqueValue = original;
+      }
+    }
+
+    for (const how of ['link', 'code']) {
+      it('[DCEW8' + how[0].toUpperCase() + '] an address removed while its ' + how + ' is used: refused as any invalid one, no row left held', async function () {
+        const u = await accountWithChoices();
+        const body = how === 'link' ? { token: u.linkToken } : { code: u.code, email: u.pending };
+        if (how === 'code') assert.ok(u.code != null, 'a code was minted');
+        const [removed, verified] = await provedWhileRemoved(u, async () =>
+          await coreRequest.post('/' + u.username + '/account/verify-email').set('Origin', 'http://test.pryv.local').send({ appId: TRUSTED_APP, ...body }));
+        assert.strictEqual(removed.status, 200, JSON.stringify(removed.body));
+        assert.strictEqual(await container.findRawByValue(u.userId, u.pending), null, 'removed');
+        assert.strictEqual(await container.isRowFreeFor('nobody-' + cuid().slice(-8), u.pending), true, 'the address is free: ' + JSON.stringify(verified.body));
+        assert.deepStrictEqual([verified.status, verified.body.error?.id], [401, 'invalid-access-token'], JSON.stringify(verified.body));
+      });
+    }
+
     it('[DCEW6] the container of an account is seeded once', async function () {
       const u = await accountWithEmail();
       const mall = await require('mall').getMall();
@@ -256,33 +308,202 @@ describe('[DCEV] the first proved address of an account without a primary email'
       assert.deepStrictEqual((await container.getRawEvents(u.userId)).map((e) => [e.content.value, e.content.primary]), [[u.legacyEmail, true]]);
     });
 
-    it('[DCEW7] a lock left behind delays the change until it ends; a change that waited too long is refused 429', async function () {
-      const platformDB = require('storages').platformDB;
-      const u = await accountWithChoices();
-      const lockKey = 'email-promote/' + u.userId;
-      assert.strictEqual(await platformDB.setAccessStateIfAbsent(lockKey, 1, Date.now() + 700), true);
-      const res = await verify(u, u.linkToken);
-      assert.deepStrictEqual([res.status, withoutMeta(res.body)], [200, { email: u.pending, primary: true }]);
-      assert.strictEqual(await platformDB.getAccessState(lockKey), null, 'given back');
+    describe('[DCEL] the lock', function () {
+      const { withPrimaryLock } = require('business/src/emails/primaryLock.ts');
+      let platformDB;
+      const restore = [];
+      before(function () { platformDB = require('storages').platformDB; });
+      afterEach(function () { while (restore.length > 0) restore.pop()(); });
 
-      const { setAccessStateIfAbsent } = platformDB;
-      const realNow = Date.now;
-      let ahead = 0;
-      platformDB.setAccessStateIfAbsent = async function (key, ...rest) {
-        if (key !== lockKey) return await setAccessStateIfAbsent.call(this, key, ...rest);
-        ahead += 11_000;
-        return false;
-      };
-      Date.now = () => realNow.call(Date) + ahead;
-      let refused;
-      try {
-        refused = await update(u, { emails: { setPrimary: u.proved } });
-      } finally {
-        Date.now = realNow;
-        platformDB.setAccessStateIfAbsent = setAccessStateIfAbsent;
+      function stub (method, fn) {
+        const own = Object.hasOwn(platformDB, method);
+        const original = platformDB[method];
+        platformDB[method] = fn;
+        restore.push(() => { if (own) platformDB[method] = original; else delete platformDB[method]; });
+        return original.bind(platformDB);
       }
-      assert.deepStrictEqual([refused.status, refused.body.error?.id], [429, 'too-many-requests'], JSON.stringify(refused.body));
-      await assertPrimary(u, u.pending, [u.proved, u.pending]);
+      /** A clock of the test, for the calls it makes meanwhile. */
+      function clock () {
+        const realNow = Date.now;
+        const c = { ahead: 0 };
+        Date.now = () => realNow.call(Date) + c.ahead;
+        restore.push(() => { Date.now = realNow; });
+        return c;
+      }
+      /** The renewal of the lock, run by hand. */
+      function holdRenewal () {
+        const real = global.setInterval;
+        const r = { run: null };
+        global.setInterval = (fn, ms, ...rest) => {
+          if (ms !== 5000 || r.run != null) return real(fn, ms, ...rest);
+          r.run = fn;
+          return real(() => {}, 1e6);
+        };
+        restore.push(() => { global.setInterval = real; });
+        return r;
+      }
+      const keyOf = (userId) => 'email-promote/' + userId;
+      const held = async (userId) => (await platformDB.getAccessState(keyOf(userId)))?.value;
+      const refused = { id: 'too-many-requests' };
+
+      it('[DCEW7] a lock left behind delays the change until it ends, and is then taken and given back', async function () {
+        const u = await accountWithChoices();
+        assert.strictEqual(await platformDB.setAccessStateIfAbsent(keyOf(u.userId), 1, Date.now() + 700), true);
+        const res = await verify(u, u.linkToken);
+        assert.deepStrictEqual([res.status, withoutMeta(res.body)], [200, { email: u.pending, primary: true }]);
+        assert.strictEqual(await held(u.userId), undefined, 'given back');
+      });
+
+      it('[DCEL1] a change that waited too long is refused 429 with Retry-After, having written nothing, after few attempts', async function () {
+        const u = await accountWithChoices();
+        const c = clock();
+        let attempts = 0;
+        const real = stub('setAccessStateIfAbsent', async (key, ...rest) => {
+          if (key !== keyOf(u.userId)) return await real(key, ...rest);
+          attempts++;
+          return false;
+        });
+        const platform = await require('platform').getPlatform();
+        const updateUser = platform.updateUser;
+        platform.updateUser = () => assert.fail('written');
+        restore.push(() => { platform.updateUser = updateUser; });
+        const realTimeout = global.setTimeout;
+        global.setTimeout = (fn, ms, ...rest) => {
+          if (ms > 500) return realTimeout(fn, ms, ...rest);
+          c.ahead += ms;
+          return realTimeout(fn, 0, ...rest);
+        };
+        restore.push(() => { global.setTimeout = realTimeout; });
+        const res = await update(u, { emails: { setPrimary: u.proved } });
+        assert.deepStrictEqual([res.status, res.body.error?.id], [429, 'too-many-requests'], JSON.stringify(res.body));
+        assert.strictEqual(res.headers['retry-after'], '5');
+        assert.ok(attempts >= 5 && attempts < 60, 'attempts: ' + attempts);
+      });
+
+      it('[DCEL2] a verification that waited too long answers its uniform 401, and the link still works', async function () {
+        const u = await accountWithChoices();
+        const c = clock();
+        const real = stub('setAccessStateIfAbsent', async (key, ...rest) => {
+          if (key !== keyOf(u.userId)) return await real(key, ...rest);
+          c.ahead += 11_000;
+          return false;
+        });
+        const res = await verify(u, u.linkToken);
+        while (restore.length > 0) restore.pop()();
+        assert.deepStrictEqual([res.status, res.body.error?.id], [401, 'invalid-access-token'], JSON.stringify(res.body));
+        assert.strictEqual(await container.isRowFreeFor('nobody-' + cuid().slice(-8), u.pending), true, 'nothing written');
+        const again = await verify(u, u.linkToken);
+        assert.deepStrictEqual([again.status, withoutMeta(again.body)], [200, { email: u.pending, primary: true }]);
+      });
+
+      it('[DCEL3] each holder has its own value; the release leaves the lock of the next holder', async function () {
+        const userId = cuid();
+        const owners = [];
+        for (let i = 0; i < 2; i++) await withPrimaryLock(userId, async () => { owners.push(await held(userId)); });
+        assert.ok(owners.every((o) => typeof o === 'string' && o.length >= 16) && owners[0] !== owners[1], JSON.stringify(owners));
+        assert.strictEqual(await held(userId), undefined);
+        // Its entry ended and was taken over while it worked.
+        await withPrimaryLock(userId, async () => {
+          await platformDB.setAccessState(keyOf(userId), 'next-holder', Date.now() + 20_000);
+        });
+        assert.strictEqual(await held(userId), 'next-holder');
+        await platformDB.deleteAccessState(keyOf(userId));
+      });
+
+      it('[DCEL4] a lock whose renewal fails holds until its margin, then no write starts', async function () {
+        const userId = cuid();
+        const renewal = holdRenewal();
+        const c = clock();
+        stub('extendAccessStateIfValue', async () => { throw new Error('injected'); });
+        let at;
+        await assert.rejects(withPrimaryLock(userId, async (assertHeld) => {
+          assertHeld();
+          for (at of [5_000, 10_000, 15_000, 19_000]) {
+            c.ahead = at;
+            await renewal.run();
+            assertHeld();
+          }
+          at = c.ahead = 20_500;
+          assertHeld();
+        }), refused);
+        assert.strictEqual(at, 20_500);
+        assert.strictEqual(await held(userId), undefined, 'given back');
+      });
+
+      it('[DCEL5] a renewed lock holds past its first end, and nobody else takes it', async function () {
+        const userId = cuid();
+        const renewal = holdRenewal();
+        const c = clock();
+        await withPrimaryLock(userId, async (assertHeld) => {
+          for (const at of [15_000, 30_000, 45_000, 60_000]) {
+            c.ahead = at;
+            await renewal.run();
+            assertHeld();
+            assert.strictEqual(await platformDB.setAccessStateIfAbsent(keyOf(userId), 'other', Date.now() + 1000), false);
+          }
+        });
+        assert.strictEqual(await held(userId), undefined);
+      });
+
+      it('[DCEL6] a lock taken over is lost: no write starts, and the next holder keeps it', async function () {
+        const userId = cuid();
+        const renewal = holdRenewal();
+        await assert.rejects(withPrimaryLock(userId, async (assertHeld) => {
+          await platformDB.setAccessState(keyOf(userId), 'next-holder', Date.now() + 20_000);
+          await renewal.run();
+          assertHeld();
+        }), refused);
+        assert.strictEqual(await held(userId), 'next-holder');
+        await platformDB.deleteAccessState(keyOf(userId));
+      });
+
+      it('[DCEL7] a change past the margin writes nothing (setPrimary, remove, account.update { email })', async function () {
+        const u = await accountWithChoices();
+        const c = clock();
+        const real = stub('setAccessStateIfAbsent', async (key, value, expiresAt) => {
+          const res = await real(key, value, expiresAt);
+          if (key === keyOf(u.userId) && res) c.ahead += 25_000; // stalled once it has the lock
+          return res;
+        });
+        const bodies = [{ emails: { setPrimary: u.proved } }, { emails: { remove: [u.proved] } }, { email: newEmail() }];
+        for (const body of bodies) {
+          const res = await update(u, body);
+          assert.deepStrictEqual([res.status, res.body.error?.id], [429, 'too-many-requests'], JSON.stringify(body) + JSON.stringify(res.body));
+        }
+        const verified = await verify(u, u.linkToken);
+        assert.deepStrictEqual([verified.status, verified.body.error?.id], [401, 'invalid-access-token'], JSON.stringify(verified.body));
+        while (restore.length > 0) restore.pop()();
+        assert.deepStrictEqual((await container.getRawEvents(u.userId)).map((e) => [e.content.value, e.content.primary, e.content.status]).sort(),
+          [[u.proved, false, 'verified'], [u.pending, false, 'pending']].sort());
+        assert.ok(!await usersRepository.getOnePropertyValue(u.userId, 'email'));
+        assert.strictEqual(await container.isRowFreeFor('nobody-' + cuid().slice(-8), bodies[2].email), true);
+      });
+
+      it('[DCEL9] a promotion past the margin: the address is proved, not primary', async function () {
+        const u = await accountWithChoices();
+        const c = clock();
+        let taken = 0;
+        const real = stub('setAccessStateIfAbsent', async (key, value, expiresAt) => {
+          const res = await real(key, value, expiresAt);
+          if (key === keyOf(u.userId) && res && ++taken === 2) c.ahead += 25_000;
+          return res;
+        });
+        const res = await verify(u, u.linkToken);
+        while (restore.length > 0) restore.pop()();
+        assert.deepStrictEqual([res.status, withoutMeta(res.body)], [200, { email: u.pending }]);
+        assert.strictEqual(taken, 2);
+        assert.ok(!await usersRepository.getOnePropertyValue(u.userId, 'email'));
+      });
+
+      it('[DCEL8] a failed release does not change the result; without a platform store the work runs', async function () {
+        const userId = cuid();
+        stub('deleteAccessStateIfValue', async () => { throw new Error('injected'); });
+        assert.strictEqual(await withPrimaryLock(userId, async () => 'done'), 'done');
+        while (restore.length > 0) restore.pop()();
+        await platformDB.deleteAccessState(keyOf(userId));
+        stub('setAccessStateIfAbsent', undefined);
+        assert.strictEqual(await withPrimaryLock(userId, async (assertHeld) => { assertHeld(); return 'done'; }), 'done');
+      });
     });
   });
 });

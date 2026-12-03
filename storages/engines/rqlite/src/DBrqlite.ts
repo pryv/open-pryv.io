@@ -976,12 +976,11 @@ class DBrqlite {
     const parsed = JSON.parse(rows[0].value);
     if (typeof parsed.expiresAt === 'number' && Date.now() > parsed.expiresAt) {
       // Lazy expire: drop the row so the next call doesn't pay this cost. A
-      // row that cannot be dropped now stays expired. A row read from this
-      // node's copy is dropped only if the leader still holds that value (it
-      // may have been written again since, with a later expiry).
+      // row that cannot be dropped now stays expired. Dropped only if the
+      // leader still holds that value (it may have been written again since,
+      // with a later expiry; a row read from this node's copy may be old).
       try {
-        if (read == null) await this.execute('DELETE FROM keyValue WHERE key = ?', [storeKey]);
-        else await this.execute('DELETE FROM keyValue WHERE key = ? AND value = ?', [storeKey, rows[0].value]);
+        await this.execute('DELETE FROM keyValue WHERE key = ? AND value = ?', [storeKey, rows[0].value]);
       } catch (err) {
         if (!(err instanceof RqliteNoAnswerError)) throw err;
       }
@@ -993,6 +992,22 @@ class DBrqlite {
   async deleteAccessState (key: string) {
     const storeKey = getAccessStateKey(key);
     await this.execute('DELETE FROM keyValue WHERE key = ?', [storeKey]);
+  }
+
+  async deleteAccessStateIfValue (key: string, value: string): Promise<boolean> {
+    const result = await this.execute(
+      "DELETE FROM keyValue WHERE key = ? AND json_extract(value, '$.value') = ?",
+      [getAccessStateKey(key), value]
+    );
+    return (result?.rows_affected ?? 0) > 0;
+  }
+
+  async extendAccessStateIfValue (key: string, value: string, expiresAt: number): Promise<boolean> {
+    const result = await this.execute(
+      "UPDATE keyValue SET value = ? WHERE key = ? AND json_extract(value, '$.value') = ?",
+      [JSON.stringify({ value, expiresAt }), getAccessStateKey(key), value]
+    );
+    return (result?.rows_affected ?? 0) > 0;
   }
 
   /**
@@ -1065,8 +1080,8 @@ class DBrqlite {
       try {
         const parsed = JSON.parse(row.value);
         if (typeof parsed.expiresAt === 'number' && now > parsed.expiresAt) {
-          await this.execute('DELETE FROM keyValue WHERE key = ?', [row.key]);
-          removed++;
+          // As read: a row written again since is kept.
+          if (await this.replacePlatformKvIfValue(row.key, row.value, null)) removed++;
         }
       } catch (_) {
         // malformed payload — drop it; safer than leaving rot.
