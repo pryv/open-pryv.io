@@ -49,6 +49,7 @@ describe('[ADAN] account names in administration records', function () {
       ...Object.keys(ACCOUNT_NAME_KEYS), ...ACCOUNT_NAME_PART_KEYS,
       'hostname', // a certificate's hostname
       'namespace', // an external-id namespace
+      'secretLocals', // the names of the secret variables a mail template prints, never their values
       'usernameHash' // a keyed hash already (the managed store's retention record), never a name
     ]);
     const CALLS = /\b(setAuditDetails|setRouteAct|setAdminAct|recordAdminAct|auditTarget)\(/g;

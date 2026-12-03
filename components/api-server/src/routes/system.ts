@@ -390,10 +390,10 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   // Any `validateOnly` but false is a dry run (a malformed one is refused).
   const isMailDryRun = (req: PryvRequest): boolean => req.body?.validateOnly !== undefined && req.body.validateOnly !== false;
   const recordMailSet = adminRoute();
-  expressApp.put(Paths.System + '/admin/mail/templates/:type/:lang/:part', contentType.json, (req: PryvRequest, res: Response, next: NextFunction) => {
-    setMethodId(isMailDryRun(req) ? 'system.mailTemplates.validate' : 'system.mailTemplates.set')(req, res, next);
-  }, (req: PryvRequest, res: Response, next: NextFunction) => {
-    if (isMailDryRun(req)) next(); else recordMailSet(req as never, res, next);
+  expressApp.put(Paths.System + '/admin/mail/templates/:type/:lang/:part', contentType.json, setMethodId('system.mailTemplates.set'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    if (!isMailDryRun(req)) return recordMailSet(req as never, res, next);
+    Object.assign(req.context ?? {}, { methodId: 'system.mailTemplates.validate' });
+    next();
   }, async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
       const { type, lang, part } = req.params;
