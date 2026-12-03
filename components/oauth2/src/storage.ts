@@ -49,7 +49,7 @@
  */
 
 import crypto from 'node:crypto';
-import type { PlatformDB } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';
+import type { PlatformDB, PlatformReadMode } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { PublicJwkSet } from './jwks.ts';
 
 /** A granular Pryv permission entry, as in `accesses.create`. */
@@ -503,9 +503,13 @@ export async function setClient (platform: PlatformDB, client: OAuthClient): Pro
   // and a concurrent revoke-vs-re-register can't lose the revoke.
 }
 
-export async function getClient (platform: PlatformDB, clientId: string): Promise<OAuthClient | null> {
+/**
+ * @param [read] for answers that are not written back (introspection), see
+ *   `PlatformReadMode`.
+ */
+export async function getClient (platform: PlatformDB, clientId: string, read?: PlatformReadMode): Promise<OAuthClient | null> {
   if (typeof clientId !== 'string' || clientId.length === 0) return null;
-  const raw = await platform.getPlatformKv(PREFIX_CLIENT + clientId);
+  const raw = await platform.getPlatformKv(PREFIX_CLIENT + clientId, read);
   return raw == null ? null : JSON.parse(raw) as OAuthClient;
 }
 
@@ -628,10 +632,14 @@ export async function listClients (platform: PlatformDB): Promise<OAuthClient[]>
 // resource-server validation path consults these (per-core cached) to reject a
 // revoked client's oauth-session accesses minted before the epoch.
 
-/** The revoke epoch (ms) for a clientId, or null if it carries no tombstone. */
-export async function getRevokedAt (platform: PlatformDB, clientId: string): Promise<number | null> {
+/**
+ * The revoke epoch (ms) for a clientId, or null if it carries no tombstone.
+ * @param [read] for answers that are not written back (introspection), see
+ *   `PlatformReadMode`.
+ */
+export async function getRevokedAt (platform: PlatformDB, clientId: string, read?: PlatformReadMode): Promise<number | null> {
   if (typeof clientId !== 'string' || clientId.length === 0) return null;
-  const raw = await platform.getPlatformKv(PREFIX_CLIENT_REVOKED + clientId);
+  const raw = await platform.getPlatformKv(PREFIX_CLIENT_REVOKED + clientId, read);
   if (raw == null) return null;
   try { const at = Number(JSON.parse(raw).revokedAt); return Number.isFinite(at) ? at : 0; } catch { return 0; }
 }
@@ -777,8 +785,12 @@ export async function setSessionIndex (
   await platform.setAccessState(PREFIX_SESSION + hashSecret(accessToken), payload, payload.expiresAt);
 }
 
-export async function getSessionIndex (platform: PlatformDB, accessToken: string): Promise<OAuthSessionIndex | null> {
-  const entry = await platform.getAccessState(PREFIX_SESSION + hashSecret(accessToken));
+/**
+ * @param [read] for answers that are not written back (introspection), see
+ *   `PlatformReadMode`.
+ */
+export async function getSessionIndex (platform: PlatformDB, accessToken: string, read?: PlatformReadMode): Promise<OAuthSessionIndex | null> {
+  const entry = await platform.getAccessState(PREFIX_SESSION + hashSecret(accessToken), read);
   return entry == null ? null : (entry.value as OAuthSessionIndex);
 }
 
