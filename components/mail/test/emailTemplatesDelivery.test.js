@@ -302,6 +302,24 @@ describe('[MAILADAPT] emailTemplatesDelivery', () => {
     }
   });
 
+  it('[MADP14] a template that fails to render fails its send, with no unhandled rejection (it would end the worker)', async () => {
+    delivery = await createEmailTemplatesDelivery({ getAllMailTemplates: async () => STUB_TEMPLATES, smtp: SMTP, from: FROM });
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    const savedListeners = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection');
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      // A symbol cannot be printed: the render throws.
+      await assert.rejects(() => delivery.send({ message: { to: 'madp14@example.com' }, template: 'welcome-email/en', locals: { username: Symbol('x') } }), /Symbol/);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepStrictEqual(unhandled, []);
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+      for (const l of savedListeners) process.on('unhandledRejection', l);
+    }
+  });
+
   it('[MADP5] rejects missing getAllMailTemplates / smtp arguments', async () => {
     await assert.rejects(
       () => createEmailTemplatesDelivery({ smtp: SMTP }),

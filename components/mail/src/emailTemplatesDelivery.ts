@@ -16,8 +16,11 @@ interface EmailTemplatesInstance {
   send (...args: unknown[]): Promise<unknown>;
   templateExists (...args: unknown[]): boolean | Promise<boolean>;
   renderAll (...args: unknown[]): Promise<RenderedMessage>;
+  getTemplatePath (view: string): Promise<{ filePath: string }>;
+  juiceResources (html: string): Promise<string>;
 }
 const EmailTemplates: new (config: Record<string, unknown>) => EmailTemplatesInstance = require('email-templates');
+const pug: { renderFile: (file: string, locals: Record<string, unknown>) => string } = require('pug');
 const { describe } = require('./templateValidator.ts');
 const { effectiveTemplates } = require('./templateSet.ts');
 
@@ -51,12 +54,20 @@ function plainTextSubject (rendered: string): string {
   return decoded.replace(SUBJECT_BREAKS_RE, ' ').trim();
 }
 
-/** `email-templates` whose rendered subject is plain text (see `plainTextSubject`). */
+/** `email-templates` whose rendered subject is plain text (see `plainTextSubject`) and whose failed render only fails its send. */
 class PlainSubjectEmailTemplates extends EmailTemplates {
   async renderAll (...args: unknown[]): Promise<RenderedMessage> {
     const message = await super.renderAll(...args);
     if (typeof message?.subject === 'string') message.subject = plainTextSubject(message.subject);
     return message;
+  }
+
+  // The inherited one calls the engine twice and drops the first promise: a
+  // template that fails to render is then an unhandled rejection too, which
+  // ends the worker.
+  async render (view: string, locals: Record<string, unknown> = {}): Promise<string> {
+    const { filePath } = await this.getTemplatePath(view);
+    return await this.juiceResources(pug.renderFile(filePath, locals));
   }
 }
 
@@ -147,6 +158,9 @@ async function createEmailTemplatesDelivery (opts: DeliveryOpts): Promise<Delive
         // templateSecrets.ts relies on for the text alternative.
         views: { root: dir, locals: { cache: false, pretty: true } },
         transport: withTimeouts(smtp),
+        // Images are left out of the text alternative (the default too):
+        // templateSecrets.ts relies on it.
+        htmlToText: { selectors: [{ selector: 'img', format: 'skip' }] },
         preview: false,
         send: true,
         // CSS inlining only: never fetch or read a stylesheet, script or image a
