@@ -89,6 +89,13 @@
   walks `events_time` with a partial sort of ties only (`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`), so no new
   index. Tests `[ATRP7]`, `[PTRC6]`, `[PTRT10]` to `[PTRT14]`, `[PTRE9]` to `[PTRE11]`.
 
+### CMC retry loop handed over without overlap at a rolling restart
+
+- The master gives the replacement of the worker that runs the loop the pid of that worker
+  (`PRYV_CMC_LOOP_AFTER_PID`); `cmc/src/bootRetryLoop.ts` `predecessorGone` starts the retry loop, the member
+  ledger pass and the deletion outbox pass once it ended (polled every 500 ms, at most 180 s), so a pending record is
+  not sent by two workers. Test `[BRL11]`.
+
 ### CMC: one counterparty per slug
 
 - New `cmc/src/counterpartyConflict.ts` `checkCounterpartyConflict`, called by `handleAccept` (after the

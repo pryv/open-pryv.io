@@ -21,8 +21,8 @@ Operators: the groundwork for configuring the platform without editing each core
   with the reason; once a run started the state is never `idle` again on that master, and every state
   carries `masterStartedAt`: `idle` with a `masterStartedAt` later than the start means the service
   restarted since). A planned replacement is not counted as a crash by the restart back-off. Each old
-  worker gets 10 seconds to finish its requests; during that window a webhook or a resent CMC message
-  can go out twice (see INSTALL.md). A service stop during a run ends every worker, the ones finishing
+  worker gets 10 seconds to finish its requests; during that window a webhook can go out twice (see
+  INSTALL.md). A service stop during a run ends every worker, the ones finishing
   their requests included. A master that does not answer within 3 s: 503 `core-restart-unavailable`
   with "did not answer: read the state" (the run may still start).
 - **History and revert:** `GET /system/admin/platform-config/history` (`config:read`) lists the last

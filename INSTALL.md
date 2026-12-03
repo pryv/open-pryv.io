@@ -340,9 +340,9 @@ node bin/platform-config.js seed
   unless the service restarted, which `masterStartedAt` tells). Each old worker stops taking connections once its
   replacement listens, gets 10 seconds to finish its requests, then is ended (a request still running then is
   cut; live socket connections drop and reconnect). The worker running the webhooks service and the CMC retry loop
-  hands them to its replacement: both run them for at most about 10 seconds, so in that window a webhook can be
-  called twice, and a CMC message the retry loop resends can be sent twice (the loop does not claim a pending record
-  before sending it). A planned replacement is not counted as a crash by the restart back-off. A replacement that
+  hands them to its replacement: both run the webhooks service for at most about 10 seconds, so in that window a
+  webhook can be called twice; the replacement starts the CMC retry loop once the old worker ended, so no CMC message
+  is resent twice. A planned replacement is not counted as a crash by the restart back-off. A replacement that
   fails gives the roles back to the worker it replaced. A service stop during a run ends the run and every worker,
   the ones still finishing their requests included.
 - History: the last 100 changes (`GET /system/admin/platform-config/history`, `node bin/platform-config.js
