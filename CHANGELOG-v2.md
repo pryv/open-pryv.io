@@ -193,7 +193,15 @@
     (`services.email.sendVerifyEmail`, `auth.emailVerificationPageURL`). Until its holder opens the link, no password
     reset mail can be sent for the account.
 - The answer gains `emailStatus` (`proved`, `asserted` when the platform asks no proof, `pending`; absent when no
-  `email` was given) and, with `pending`, `emailVerificationSent`.
+  `email` was given) and, with `pending`, `emailVerificationSent`. `false` when the verification mail is off or
+  not configured on the core that created the account, a budget is used, or a creation mailed the same address
+  within `account.emailVerification.resendCooldownMs`: send it later with
+  `account.update { emails: { resend: [address] } }` and a token of the account.
+- The proof is consumed and the mail sent only once the creation is complete: a creation that fails mails
+  nobody and leaves the proof usable for a retry.
+- `email`, `emailProof` and `language` are refused with `400 invalid-parameters-format` unless they are strings
+  within the bounds registration applies (`email` 300 characters, `language` 1 to 5, and a language tag such as
+  `en` or `pt-BR`); also on the core-to-core route.
 - Platforms that do not require a proved address at registration are unchanged (`emailStatus: "asserted"`).
 - Multi-core: the rule is applied by the core that creates the account; during an upgrade, a core of an earlier
   release still stores the address as before.
@@ -215,7 +223,9 @@
   passed. Every refusal answers `401 invalid-access-token` (`The verification code is invalid or expired.`), with no
   detail. A verification by code or by link ends both. An address verified by code reads
   `verificationMethod: "email-code"`. Without `email`, a wrong value costs one try on every address of the account
-  awaiting proof: clients that know the address should send it.
+  awaiting proof: clients that know the address should send it. A code exists only in a mail that went out: none
+  is minted when the verification mail is off, and one whose mail is not sent (throttled, budget, failure) dies.
+  A code presented while a wrong try on it is being counted is refused once: retry.
 - **Operators:** stored mail templates are not changed by an upgrade. To print the code, set the bundled
   `verify-email` and `welcome-email` templates again (`node bin/mail.js templates set <type> <lang> html --file
   components/mail/templates/<type>/<lang>/html.pug`, for `en` and `fr`), or add an `if VERIFY_CODE` block to your
@@ -223,6 +233,14 @@
   `mandrill` delivery, add `VERIFY_CODE` to the templates held there. The endpoint takes no access token: anyone
   who knows a username can spend an address's code budget for the day (the link is not affected); rate-limit
   `/account/verify-email` at the edge.
+
+### Security: the language of a mail cannot change the mail-service URL
+
+- With `services.email.method: microservice`, the account's language is a path segment of the URL the mail is
+  posted to (`<url>/<template>/<language>`), and the language of an account created by a delegate was not
+  validated: a crafted value could post the mail (service key, recipient, link or reset token) to another path of
+  the mail service. A language that is not a language tag (`en`, `pt-BR`) is now replaced by
+  `services.email.defaultLang` (else `en`) for every mail and delivery method.
 
 ### Behaviour change: the first proved address of an account without email becomes its email
 

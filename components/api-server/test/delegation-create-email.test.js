@@ -244,6 +244,13 @@ describe('[DCEP] controlled-account creation and the email proof policy', functi
     const reset = await requestReset(kid);
     assert.strictEqual(reset.status, 200, JSON.stringify(reset.body));
     assert.deepStrictEqual(captured.map((b) => b.message.to[0].email), [email]);
+    // An account whose address is still pending answers the same (no mail).
+    const unproved = newName();
+    assert.strictEqual((await withInjectedConfig(GATE_ON, async () => await create(parent, { username: unproved, email: newEmail() }))).status, 201);
+    captured.length = 0;
+    const silent = await requestReset(unproved);
+    assert.deepStrictEqual([silent.status, withoutMeta(silent.body)], [reset.status, withoutMeta(reset.body)]);
+    assert.strictEqual(captured.length, 0);
   });
 
   it('[DCEP6] with a valid proof, the address is the account\'s email, proved by code', async function () {
@@ -261,6 +268,8 @@ describe('[DCEP] controlled-account creation and the email proof policy', functi
     assert.strictEqual(entry.content.verificationMethod, 'email-code');
     assert.strictEqual(await challenge.checkProof(email, proof), false, 'the proof is consumed');
     assert.strictEqual(captured.length, 0, 'no verification mail');
+    const again = await withInjectedConfig(GATE_ON, async () => await create(parent, { username: newName(), email, emailProof: proof }));
+    assert.strictEqual(again.status, 403, 'a proof works once: ' + JSON.stringify(again.body));
   });
 
   it('[DCEP7] a proof that is not valid for the address is refused, and nothing is created or spent', async function () {
@@ -370,5 +379,77 @@ describe('[DCEP] controlled-account creation and the email proof policy', functi
       async () => await create(parent, { username: newName(), email: newEmail() }));
     assert.strictEqual(res.status, 201, JSON.stringify(res.body));
     assert.strictEqual(res.body.emailStatus, 'pending');
+  });
+
+  it('[DCEP14] an email, proof or language that is not a string within bounds is refused 400, on both entries', async function () {
+    const parent = await makeActor('dcep');
+    const email = newEmail();
+    const post = (body) => coreRequest.post('/system/delegation/create-account').set('Authorization', adminKey)
+      .send({ relId: cuid(), delegate: { username: parent.username, hostSlug: 'core-example-com' }, ...body });
+    await withInjectedConfig(GATE_ON, async () => {
+      const bodies = [
+        { email: [email] }, { email: { a: 1 } }, { email: 'x'.repeat(290) + '@example.com' },
+        { email, emailProof: ['p'] }, { email, language: '../x' }, { email, language: 7 }
+      ];
+      for (const body of bodies) {
+        for (const send of [(b) => create(parent, b), post]) {
+          const username = newName();
+          const res = await send({ username, ...body });
+          assert.strictEqual(res.status, 400, JSON.stringify(body) + ' ' + JSON.stringify(res.body));
+          assert.strictEqual(res.body.error.id, 'invalid-parameters-format');
+          assert.ok(await nameIsFree(username));
+        }
+      }
+    });
+    assert.strictEqual(await rowIsHeld(email), false, 'no row reserved');
+    assert.strictEqual(captured.length, 0, 'no mail');
+  });
+
+  it('[DCEP15] a creation rolled back after the account was written mails nobody and keeps the proof', async function () {
+    const parent = await makeActor('dcep');
+    const mall = await require('mall').getMall();
+    const original = mall.events.create;
+    mall.events.create = async function (userId, event, ...rest) {
+      if (event?.type === 'delegation/delegate') throw new Error('injected anchor failure');
+      return original.call(this, userId, event, ...rest);
+    };
+    const pendingEmail = newEmail();
+    const provedEmail = newEmail();
+    const proof = await prove(provedEmail);
+    const names = [newName(), newName()];
+    let results;
+    try {
+      results = await withInjectedConfig(GATE_ON, async () => [
+        await create(parent, { username: names[0], email: pendingEmail }),
+        await create(parent, { username: names[1], email: provedEmail, emailProof: proof })
+      ]);
+    } finally {
+      mall.events.create = original;
+    }
+    for (const res of results) assert.ok(res.status >= 500, JSON.stringify(res.body));
+    for (const name of names) assert.ok(await nameIsFree(name));
+    assert.strictEqual(captured.length, 0, 'no mail');
+    assert.strictEqual(await challenge.checkProof(provedEmail, proof), true, 'the proof is not consumed');
+    // A retry mails once.
+    const retry = await withInjectedConfig(GATE_ON, async () => await create(parent, { username: newName(), email: pendingEmail }));
+    assert.strictEqual(retry.status, 201, JSON.stringify(retry.body));
+    assert.strictEqual(retry.body.emailVerificationSent, true);
+    assert.strictEqual(mailsTo(pendingEmail).length, 1);
+  });
+
+  it('[DCEP16] creations giving the same address mail it once per resend cooldown', async function () {
+    const parent = await makeActor('dcep');
+    const other = await makeActor('dcep');
+    const email = newEmail();
+    await withInjectedConfig(GATE_ON, async () => {
+      const first = await create(parent, { username: newName(), email });
+      assert.strictEqual(first.body.emailVerificationSent, true, JSON.stringify(first.body));
+      for (const actor of [parent, other]) {
+        const again = await create(actor, { username: newName(), email });
+        assert.strictEqual(again.status, 201, JSON.stringify(again.body));
+        assert.deepStrictEqual([again.body.emailStatus, again.body.emailVerificationSent], ['pending', false]);
+      }
+    });
+    assert.strictEqual(mailsTo(email).length, 1);
   });
 });
