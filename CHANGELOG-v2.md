@@ -205,6 +205,9 @@
 - `POST /<username>/account/verify-email`: when the account has no primary email, the address the link proves becomes
   it (no `emails.setPrimary` call needed); the answer then carries `primary: true`. Accounts that have a primary email
   are unchanged.
+- Account deletion: a controlled account whose only address is still pending verification counts as having no email
+  (`controlledAccountsWithoutEmail`), since no password reset can be sent to it; `hasEmail` of
+  `delegations/controlled-side/status` follows the same rule.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

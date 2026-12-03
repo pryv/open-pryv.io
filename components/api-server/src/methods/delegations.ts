@@ -35,7 +35,6 @@ const errors = require('errors').factory;
 const commonFns = require('./helpers/commonFunctions.ts');
 const { getLogger, ready } = require('@pryv/boiler');
 const { getUsersRepository } = require('business/src/users/index.ts');
-const emailsContainer = require('business/src/emails/container.ts');
 const { getPlatform } = require('platform');
 const { peerUrlProblem, insecurePeerUrlAllowed, peerFetchOptions } = require('platform/src/coreIdentity.ts');
 const { peerCallAuthorization, peerRefusalHint } = require('business/src/auth/peerSignature.ts');
@@ -1035,7 +1034,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
     });
 
   // controlledStatus — A's core → B's core (bearer = control access): whether
-  // B has an email, i.e. a way back in (a password reset) if its delegate goes.
+  // B has a primary email, i.e. a way back in (a password reset) if its
+  // delegate goes.
   api.register('delegations.controlledStatus',
     requireMarker('control'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
@@ -1045,17 +1045,16 @@ export default async function produceDelegationsApiMethods (api: { register (...
       } catch (err) { next(toApiError(err)); }
     });
 
-  // Any email of the account counts, proved or not (the primary one, or one
-  // added and still pending verification).
+  // An address the account can receive its password reset on: the primary
+  // one. An address added and never proved gets no such mail.
   async function accountHasEmail (userId: string): Promise<boolean> {
     const primary = await usersRepository.getOnePropertyValue(userId, 'email');
-    const legacy = typeof primary === 'string' && primary.trim().length > 0 ? primary : null;
-    return (await emailsContainer.listViews(userId, legacy)).length > 0;
+    return typeof primary === 'string' && primary.trim().length > 0;
   }
 
   // ======================================================= account deletion
 
-  // An account this one controls as delegate, with no email, would be left
+  // An account this one controls as delegate, with no (primary) email, would be left
   // without any way in once its delegate is deleted (an account created by
   // its delegate has no usable password until its owner sets one): the
   // deletion is held until an email is set on it. On another core the
