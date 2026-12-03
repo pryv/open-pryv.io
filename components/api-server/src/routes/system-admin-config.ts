@@ -20,6 +20,7 @@ import { contentType, setMethodId } from 'middleware';
  *   GET    /system/admin/platform-config/:key     config:read
  *   PUT    /system/admin/platform-config/:key     config:write, body { value, ifRev?, validateOnly? } (or ?validateOnly=true)
  *   DELETE /system/admin/platform-config/:key     config:write, query ?ifRev=
+ *   POST   /system/admin/platform-config/seed     config:write (step-up), body { keys }: copy this core's local values where no row exists
  *   GET    /system/admin/core/restart-workers     cores:read, the state of this core's last workers restart
  *   POST   /system/admin/core/restart-workers     cores:write (step-up): replace this core's workers one at a time
  *
@@ -69,6 +70,9 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
   expressApp.delete(base + '/:key', setMethodId('system.platformConfig.delete'), (req: PryvRequest, res: Response, next: NextFunction) => {
     const ifRev = (req.query as Record<string, unknown> | undefined)?.ifRev;
     call(req, res, next, ifRev === undefined ? { key: req.params.key } : { key: req.params.key, ifRev });
+  });
+  expressApp.post(base + '/seed', contentType.json, setMethodId('system.platformConfig.seed'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, Object.assign({}, body(req)));
   });
 
   const restart = Paths.System + '/admin/core/restart-workers';

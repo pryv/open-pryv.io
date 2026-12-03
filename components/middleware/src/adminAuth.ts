@@ -71,6 +71,12 @@ export type AdminSubject = {
   peerFrom?: string;
   /** The bearer of a session (to end or renew it). Never logged. */
   token?: string;
+  /**
+   * Session or setup session: the `Origin` of the request (lower case) when it
+   * is not one of this core's own, i.e. accepted because the portal's
+   * configuration accepts it.
+   */
+  portalOrigin?: string;
 };
 
 /**
@@ -303,6 +309,8 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
       if (!isPortalOriginAllowed(config, req)) return refuse('origin not allowed');
       if (req.headers.origin != null) setPortalCors(req, res);
       if (rule.auth !== 'admin') return next();
+      const origin = req.headers.origin;
+      const fromPortal = typeof origin === 'string' && !isOwnOrigin(config, req, origin) ? { portalOrigin: origin.toLowerCase() } : {};
 
       const store = opts.store();
       if (credential.kind === 'session') {
@@ -321,7 +329,8 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
           session: resolved.session,
           role: resolved.role,
           sessionId: hashToken(credential.token),
-          token: credential.token
+          token: credential.token,
+          ...fromPortal
         };
         if (rule.permission != null) {
           if (!resolved.permissions.has(rule.permission)) return refuse('permission not held');
@@ -343,7 +352,7 @@ export default function adminAuth (opts: AdminAuthOptions): RequestHandler {
         const setupSession = await readSetupSession(store, credential.token);
         if (setupSession == null) return refuse('unknown or ended setup session');
         // The setup code is the operator's proof: while pending, its session acts as the admin key does.
-        return admit({ kind: 'setup', permissions: ALL_PERMISSIONS, denied: [], setupSession, sessionId: hashToken(credential.token), token: credential.token });
+        return admit({ kind: 'setup', permissions: ALL_PERMISSIONS, denied: [], setupSession, sessionId: hashToken(credential.token), token: credential.token, ...fromPortal });
       }
       return refuse('no valid credential');
     } catch (err) {

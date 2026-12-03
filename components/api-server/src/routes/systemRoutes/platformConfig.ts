@@ -19,6 +19,7 @@ export const PLATFORM_CONFIG_ROUTES: readonly SystemRouteEntry[] = Object.freeze
   { method: 'GET', path: '/system/admin/platform-config/:key', methodId: 'system.platformConfig.get', rule: { auth: 'admin', permission: 'config:read' } },
   { method: 'GET', path: '/system/admin/core/restart-workers', methodId: 'system.coreWorkers.get', rule: { auth: 'admin', permission: 'cores:read' } },
   { method: 'POST', path: '/system/admin/core/restart-workers', methodId: 'system.coreWorkers.restart', rule: { auth: 'admin', permission: 'cores:write' } },
+  { method: 'POST', path: '/system/admin/platform-config/seed', methodId: 'system.platformConfig.seed', rule: { auth: 'admin', permission: 'config:write' } },
   { method: 'PUT', path: '/system/admin/platform-config/:key', methodId: 'system.platformConfig.set', rule: { auth: 'admin', permission: 'config:write' } },
   { method: 'DELETE', path: '/system/admin/platform-config/:key', methodId: 'system.platformConfig.delete', rule: { auth: 'admin', permission: 'config:write' } }
 ] as SystemRouteEntry[]);

@@ -6,21 +6,22 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import type { ResultBag } from './_types.ts';
+import { allowedPortalOrigins } from 'middleware/src/adminAuth.ts';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
-  rowNotApplied, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
-  restartPending, listHistory, revertProblem, crossCheckProblems
+  notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
+  restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed
 } from 'business/src/platformConfig/index.ts';
-import type { ScopedConfig, Entry, KeyDef, KvStore, UpdatedBy, WriteOptions } from 'business/src/platformConfig/index.ts';
+import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { readAdminConfig } from 'business/src/admin/config.ts';
 import { isStepUpFresh } from 'business/src/admin/sessions.ts';
 import { permissionsOf } from 'business/src/admin/roles.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
-import { lockdownView, lockdownRefusal } from 'business/src/admin/lockdown.ts';
+import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/admin/lockdown.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
 import { factory as errors, APIError } from 'errors';
 import { ready, getLogger } from '@pryv/boiler';
@@ -71,6 +72,18 @@ import { platform } from 'platform';
  * core that does not know the parameter refuses it there, where it would
  * ignore it in the query and write.
  *
+ * Lockout guard: a write of a key marked `portalOrigin` (`portal.site`,
+ * `portal.url`, `portal.cors.allowedOrigins`), or the removal of its row, is
+ * refused (409 `would-lock-out`) when this core would then no longer accept
+ * the origin the request itself comes from. Not for the admin key (bound to
+ * no origin) nor a page of this core's own origin (always accepted). It
+ * speaks for this core: another core accepts by its own files and rows.
+ *
+ * Seed (`system.platformConfig.seed`, body `{ keys }`): copies this core's
+ * local values of the keys into the store where no row exists, with the same
+ * refusals as a write of each key and always a recent second factor; nothing
+ * is written when one key is refused. What this core reads does not change.
+ *
  * `restartPending` / `hostRestartPending` (list): the cores to restart for a
  * change of a key read at boot, by their workers (`POST
  * /system/admin/core/restart-workers` on each) or on their host.
@@ -100,6 +113,9 @@ type Context = {
  */
 const UNKNOWN_KEY_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'restart', sensitive: true, ownerOnly: true, capability: 'config' });
 
+/** A seed always asks a recent second factor, whatever its keys. */
+const SEED_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config' });
+
 const STEP_UP_MESSAGE = 'This act needs a recent second factor: renew it with POST /system/admin/session/step-up, then repeat the request.';
 
 export default async function (systemAPI: { register: (...args: unknown[]) => void }): Promise<void> {
@@ -116,14 +132,15 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   /**
    * One key as this core sees it. A row the schema accepts but this core
-   * does not apply (ignored, pinned, or refused by the key's local check)
-   * shows its `value` with `source: local` and `notApplied` (why).
+   * does not apply (ignored, pinned, or refused by the key's checks here,
+   * `rowsNotApplied`) shows its `value` with `source: local` and
+   * `notApplied` (why).
    */
-  function entryView (key: string, def: KeyDef, entry: Entry | null): Record<string, unknown> {
+  function entryView (key: string, def: KeyDef, entry: Entry | null, rowsNotApplied: ReadonlyMap<string, NotApplied>): Record<string, unknown> {
     const path = configPath(key);
     const loadable = entry != null && entryLoadable(key, entry);
     const settings = configStoreSettings(config);
-    const notApplied = entry != null && loadable ? rowNotApplied(config, entry, settings) : null;
+    const notApplied = entry != null && loadable ? rowsNotApplied.get(key) ?? null : null;
     const applied = loadable && notApplied == null;
     const out: Record<string, unknown> = {
       key,
@@ -196,6 +213,21 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       { httpStatus: 403, data: { key } });
   }
 
+  /**
+   * The lockout guard: `changes` to the rows (undefined: the row removed)
+   * after which this core would refuse the origin of this very request.
+   */
+  async function lockoutRefusal (subject: AdminSubject | undefined, changes: ReadonlyMap<string, unknown>) {
+    const origin = subject?.portalOrigin;
+    const keys = [...changes.keys()].filter((key) => keyDef(key)?.portalOrigin === true);
+    if (origin == null || keys.length === 0) return null;
+    if (allowedPortalOrigins(await readerWith(config, db(), changes)).has(origin)) return null;
+    return new APIError('would-lock-out',
+      `This request comes from ${origin}, which the portal's settings would no longer accept with this change of "${keys.join('", "')}": ` +
+      'first add it to portal.cors.allowedOrigins, or open the portal from an address that stays accepted, then repeat the request.',
+      { httpStatus: 409, data: { key: keys[0], origin } });
+  }
+
   /** `ifRev` of the request: absent, or a revision (a non-negative integer, also as text from a query string). */
   function ifRevParam (params: Record<string, unknown>): { ok: true; ifRev?: number } | { ok: false } {
     const raw = params.ifRev;
@@ -262,6 +294,16 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }
   }
 
+  /** The rows this core does not apply, for the answer of a write: once the row landed, a store that fails is logged, never answered. */
+  async function notAppliedQuietly (): Promise<ReadonlyMap<string, NotApplied>> {
+    try {
+      return await notAppliedRows(config, db());
+    } catch (err) {
+      logger.error('[platform-config] rows not read back after a write: ' + (err as Error).message);
+      return new Map();
+    }
+  }
+
   async function coreIds (): Promise<string[]> {
     const infos = await platform.getAllCoreInfos() as Array<{ id?: string } | null>;
     const ids = new Set<string>([coreIdOf(config)]);
@@ -288,8 +330,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const extra = extraParams(params, []);
       if (extra != null) return extra;
       const rows = new Map((await listEntries(db())).map((e) => [e.key, e]));
+      const notApplied = await notAppliedRows(config, db());
       const entries = [];
-      for (const key of Object.keys(schema()).sort()) entries.push(entryView(key, schema()[key], rows.get(key) ?? null));
+      for (const key of Object.keys(schema()).sort()) entries.push(entryView(key, schema()[key], rows.get(key) ?? null, notApplied));
       result.rev = await currentRev(db());
       result.entries = entries;
       const ids = await coreIds();
@@ -308,7 +351,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       const key = keyParam(params);
       const def = key == null ? null : keyDef(key);
       if (key == null || def == null) return unknownKey(params.key);
-      result.entry = entryView(key, def, await getEntry(db(), key));
+      result.entry = entryView(key, def, await getEntry(db(), key), await notAppliedRows(config, db()));
     }));
 
   /**
@@ -348,6 +391,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         `The value of "${key}" would make this core's configuration invalid: ${problems.join('; ')}`,
         { httpStatus: 400, data: { key, problems } });
     }
+    const lockedOut = await lockoutRefusal(context.adminSubject, new Map([[key, params.value]]));
+    if (lockedOut != null) return lockedOut;
     if (dryRun) {
       if (rev.ifRev != null) {
         const now = await currentRev(db());
@@ -372,7 +417,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     // The row landed: record it first, nothing after this fails the call.
     recordAct(context, key, def, written.before, written.after);
     await reloadQuietly();
-    result.entry = entryView(key, def, written.after);
+    result.entry = entryView(key, def, written.after, await notAppliedQuietly());
     result.appliesAt = def.appliesAt;
     result.rev = written.rev;
   });
@@ -398,6 +443,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (locked != null) return locked;
       const notHeld = capabilityRefusal(key, def ?? UNKNOWN_KEY_DEF, context.adminSubject);
       if (notHeld != null) return notHeld;
+      const lockedOut = await lockoutRefusal(context.adminSubject, new Map([[key, undefined]]));
+      if (lockedOut != null) return lockedOut;
       if (stepUpMissing(def ?? UNKNOWN_KEY_DEF, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let removed;
       try {
@@ -413,8 +460,48 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }
       result.key = key;
       result.deleted = removed.before != null;
-      if (def != null) result.entry = entryView(key, def, null);
+      if (def != null) result.entry = entryView(key, def, null, new Map());
       result.rev = removed.rev;
+    }));
+
+  systemAPI.register('system.platformConfig.seed',
+    auditAs('subject'),
+    wrap(async (context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, ['keys']);
+      if (extra != null) return extra;
+      const keys = params.keys;
+      if (!Array.isArray(keys) || keys.length === 0 || keys.length > Object.keys(schema()).length || new Set(keys).size !== keys.length) {
+        return errors.invalidParametersFormat('The body must be `{ "keys": [...] }`: a list of distinct platform configuration keys.');
+      }
+      for (const key of keys) {
+        const def = isValidKeyName(key) ? keyDef(key) : null;
+        if (def == null) return unknownKey(key);
+        // The lockdown step reads the key of a path: here the keys are in the body.
+        const refusal = lockdownKeyRefusal(config, key) ?? lockdownRefusal(config, def.capability) ??
+          capabilityRefusal(key, def, context.adminSubject) ?? pinnedRefusal(key);
+        if (refusal != null) return refusal;
+      }
+      if (stepUpMissing(SEED_DEF, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
+      const done = await seed(config, db(), updatedByOf(context.adminSubject), keys, writeOptions());
+      // The rows landed: record them first, nothing after this fails the call.
+      if (done.entries.length > 0) {
+        const base = (context.auditIntegrityPayload ?? {}) as Record<string, unknown>;
+        context.auditIntegrityPayload = {
+          ...base,
+          changes: done.entries.map((e) => ({ key: e.key, before: null, after: auditValue(e.key, schema()[e.key], e) }))
+        };
+        await reloadQuietly();
+      }
+      const notApplied = await notAppliedQuietly();
+      const rows = new Map(done.entries.map((e) => [e.key, e]));
+      for (const { key, reason } of done.skipped) {
+        const entry = reason === 'already in the store' ? await getEntry(db(), key).catch(() => null) : null;
+        if (entry != null) rows.set(key, entry);
+      }
+      result.written = done.written;
+      result.skipped = done.skipped;
+      result.entries = [...keys].sort().map((key) => entryView(key, schema()[key], rows.get(key) ?? null, notApplied));
+      result.rev = done.rev;
     }));
 
   systemAPI.register('system.platformConfig.history',

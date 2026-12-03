@@ -624,10 +624,12 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           // What each line of this core's own configuration does now (the files
           // report of bin/platform-config.js), by key, beside `keys` (so the
           // entries, and the digests computed on them, are unchanged).
-          const { listEntries } = require('business/src/platformConfig/index.ts');
+          const { listEntries, notAppliedRows } = require('business/src/platformConfig/index.ts');
           let rows = new Map();
+          let notApplied;
           try {
             rows = new Map((await listEntries(storages.platformDB)).map((e: { key: string }) => [e.key, e]));
+            notApplied = await notAppliedRows(config, storages.platformDB);
           } catch (err) {
             logger.warn('[config-effective-read] platform store rows not read for the files report: ' + (err instanceof Error ? err.message : String(err)));
           }
@@ -635,7 +637,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           // A diagnostic beside the keys: its failure is logged, the keys are still answered (no `files`).
           try {
             const files: Record<string, unknown> = {};
-            for (const line of filesReport({ scopes, rows, config })) files[line.key] = { status: line.status, reason: line.reason, layers: line.layers };
+            for (const line of filesReport({ scopes, rows, config, notApplied })) files[line.key] = { status: line.status, reason: line.reason, layers: line.layers };
             result.files = files;
           } catch (err) {
             logger.warn('[config-effective-read] the files report failed: ' + (err instanceof Error ? err.message : String(err)));
