@@ -6,8 +6,9 @@
  */
 import type { Request, Response, NextFunction } from 'express';
 
-// Middleware that verifies the presence of an authorization token
-//
+// Middleware that puts the request's credential in `req.headers.authorization`:
+// the header itself (user name of a Basic one, bare token of a Bearer one), else
+// the `auth` query parameter, else null. It never refuses the request.
 export default (req: Request, res: Response, next: NextFunction) => {
   (req.headers as { authorization?: string | null }).authorization = getAuth(req);
   next();

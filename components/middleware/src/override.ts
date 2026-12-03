@@ -23,7 +23,8 @@ const OVERRIDE_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE']);
  *
  * Each field yields what the real thing could carry, or the request is
  * refused: `_method` one of the API verbs, `_auth` one string, `_json` an
- * object or an array (what the JSON body parser accepts).
+ * object or an array (what the JSON body parser accepts). An empty `_auth` and
+ * a `_json` that is not a single string (e.g. the field sent twice) are ignored.
  */
 function normalizeRequest (req: PryvRequest, res: Response, next: NextFunction) {
   if (!req.is('application/x-www-form-urlencoded')) {

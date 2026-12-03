@@ -33,19 +33,23 @@ function unknownNamesPerMinute (): number {
 }
 
 /**
- * Wrong-core middleware (DNSless multi-core).
+ * Wrong-core middleware (multi-core platforms).
  *
- * Mounted on `/:username/*`. Looks up `req.params.username` in PlatformDB and
- * if the user is mapped to a different core than this one, responds with
- * HTTP 421 Misdirected Request and a `wrong-core` error body containing the
- * URL of the correct core. Clients (SDKs) follow the URL directly — there is
- * NO redirect, because cross-origin redirects strip the Authorization header.
+ * Mounted on `/:username/*`. Looks up the core of `req.params.username`
+ * (cached per process, else read from the platform database) and if the user
+ * is mapped to a different core than this one, responds with HTTP 421
+ * Misdirected Request and a `wrong-core` error body containing the URL of the
+ * correct core. Clients (SDKs) follow the URL directly: there is NO redirect,
+ * because cross-origin redirects strip the Authorization header.
  *
- * The middleware is a no-op when:
+ * The request passes through when:
  *   - the deployment is single-core (`platform.isSingleCore`), OR
- *   - the username has no core mapping in PlatformDB (the existing 401/404
- *     paths handle unknown users), OR
+ *   - the username has no core mapping (the existing 401/404 paths handle
+ *     unknown users), OR
  *   - the user's core matches `platform.coreId`.
+ *
+ * A client whose lookups keep finding no account is refused further uncached
+ * lookups for a while (429, see routingMissBudget.ts).
  *
  * Why HTTP 421 (and not 308/302):
  *   1. 421 is the only status that semantically means "this server cannot
@@ -94,9 +98,6 @@ function _setPlatformForTests (platform: PlatformLike) {
   missBudget.clear();
 }
 
-/**
- * Express middleware. Mount once on `/:username/*`.
- */
 async function checkUserCore (req: Request, res: Response, next: NextFunction) {
   try {
     const username = req.params && (req.params.username as string);

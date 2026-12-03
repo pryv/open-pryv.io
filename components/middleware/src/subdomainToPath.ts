@@ -13,10 +13,9 @@ const { USERNAME_REGEXP_STR } = require('api-server/src/schema/helpers.ts');
 /**
  * Middleware to translate the subdomain (i.e. username) in requests (if any) into the URL path,
  * e.g. path "/streams" on host ignace.pryv.io becomes "/ignace/streams".
- * Accepts a list of paths to ignore (e.g. /register, /socket.io), and does not add the
- * username again if it is already present as the path root.
+ * Does not add the username again when the path already starts with it.
  *
- * @param ignoredPaths Paths for which no translation is needed
+ * @param ignoredPaths Prefixes of the paths left as they are (e.g. `/reg`)
  * @param ignoredSubdomains Host first labels that are never usernames: a fixed
  *   list, or a predicate called with the lowercased label on each request (for
  *   names that change at runtime, e.g. DNS records added after boot)

@@ -6,15 +6,15 @@
  */
 
 /**
- * In-memory event matching — the canonical predicates an event must satisfy
+ * In-memory event matching: the canonical predicates an event must satisfy
  * to be returned by an `events.get` query, evaluated against an event object
  * already held in memory (no DB round-trip).
  *
  * This module owns the `content` / `clientData` JSON-condition matcher, the
  * JSON-path primitives, and the `NormalizedCondition` contract (strict JSON
  * types: `true` never equals `1` nor `"true"`). It is the single source of
- * truth those semantics, shared by the account store, conformance tests, and
- * scope-matching. `storages/shared/contentQueryConditions` builds on these for
+ * truth of those semantics, shared by the account store, the notification
+ * scopes and the conformance tests. `storages/shared/contentQueryConditions` builds on these for
  * API-param validation + per-engine SQL translation; storage engines reproduce
  * the same semantics in SQL.
  */

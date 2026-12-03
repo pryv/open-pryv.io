@@ -9,7 +9,8 @@ import { getConfigSync } from '@pryv/boiler';
 
 let defaultApiFormat: string | undefined;
 /**
- * @param [apiFormat] - (default the one of config "service:api") https://{username}.domain/ or https://hostname/{username}/
+ * @param apiFormat `https://{username}.domain/` or `https://hostname/{username}/`
+ *   (default: the `service:api` setting, read once)
  */
 function build (username: string, token: string | undefined, apiFormat?: string) {
   if (!defaultApiFormat) { defaultApiFormat = getConfigSync().get('service:api') as string; }

@@ -29,8 +29,8 @@ class Extension {
   }
 }
 
-// Loads extensions from a `defaultFolder` or from the path indicated in
-// the configuration file.
+// Loads extensions from a `defaultFolder` (`load`) or from an explicit path
+// (`loadFrom`), as the caller reads it from the configuration.
 //
 
 class ExtensionLoader {
@@ -40,8 +40,8 @@ class ExtensionLoader {
     this.defaultFolder = defaultFolder;
   }
 
-  // Tries loading the extension identified by name. This will try to load from
-  // below `defaultFolder` first, by appending '.js' to `name`.
+  // Loads the extension `<defaultFolder>/<name>.js`; null when there is no such
+  // file. Throws when the file exists and cannot be loaded.
   //
   load (name: string): Extension | null {
     // not explicitly specified —> try to load from default folder

@@ -12,10 +12,13 @@ const require = createRequire(import.meta.url);
  * JSON-schema validator façade. Backed by `ajv` (v8, draft-04 build) under the
  * hood; emulates the slice of the legacy `z-schema` API that callers rely on:
  *
- *   - validate(data, schema, callback?) — async with `cb(errArrayOrNull)`,
- *     OR sync (no callback) returning a boolean. Errors retrievable via
- *     `getLastErrors()` / `getLastError()` / `lastReport`.
- *   - validateSchema(schema) — compile-test the schema; returns boolean.
+ *   - validate(data, schema, callback?): with a callback, calls it
+ *     synchronously with the errors array or null; without, returns a boolean.
+ *     Errors retrievable via `getLastErrors()` / `getLastError()` /
+ *     `lastReport` (all three the same array, null when valid).
+ *   - validateSchema(schema): compile-test the schema; returns a boolean.
+ *
+ * plus `schemaShapeError` (not of z-schema, see below).
  *
  * Errors are reshaped to z-schema's wire shape so existing consumers
  * (`commonFunctions._addCustomMessage`, schema files'

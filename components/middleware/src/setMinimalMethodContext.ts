@@ -52,8 +52,8 @@ class MinimalMethodContext {
   }
 }
 /**
- * Helper for express to set a Minimal Context, for methods that does use the standard MethodContext.
- * Note: will have no effect is a context already exists.
+ * Middleware that sets a minimal context, for routes that do not use the
+ * standard MethodContext. Fails when the request already has a context.
  */
 function setMinimalMethodContext (req: MinimalContextRequest, res: Response, next: NextFunction): void {
   if (req.context) {

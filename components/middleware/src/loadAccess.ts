@@ -28,12 +28,8 @@ export default function loadAccess (storageLayer: unknown): RequestHandler {
   } as RequestHandler;
 }
 /**
- * Adds the id of the access (if any was used during API call)
- * within the `Pryv-Access-Id` header of the given result.
- * It is extracted from the request context.
- *
- * @param req  Current express request.
- * @param res  Current express response. MODIFIED IN PLACE.
+ * Sets the `Pryv-Access-Id` header of the response to the id of the request's
+ * access, or of the refused one; no header when there is neither.
  */
 function setAccessIdHeader (req: PryvRequest, res: Response): Response {
   if (req != null) {

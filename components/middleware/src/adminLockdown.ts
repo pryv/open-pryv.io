@@ -14,10 +14,10 @@ import { lockdownRefusal, lockdownKeyRefusal, NEVER_LOCKED_CAPABILITIES } from '
  * (`adminAuth.ts`): for a request the gate admitted, refuses the writes this
  * core's `admin.lockdown` marks as managed elsewhere
  * (`business/src/admin/lockdown.ts`), whoever the subject is (administrator
- * session, setup session, admin key).
+ * session, setup session, admin key, signed core-to-core call).
  *
- * On a route of the admin table whose method is not GET / HEAD and whose
- * permission is not a read (`<capability>:read`):
+ * On a route of the admin table whose method is not GET / HEAD / OPTIONS and
+ * whose permission is not a read (`<capability>:read`):
  * - the permission's capability `readonly` or `hidden`: 403
  *   `admin-lockdown-capability`;
  * - a PUT or DELETE of a platform configuration key listed in
