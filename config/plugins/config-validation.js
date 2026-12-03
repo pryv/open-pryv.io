@@ -224,20 +224,10 @@ function checkTrustedApps (config, problems) {
 // may return to. Optional, but a malformed entry would silently leave an app
 // unbound: refuse the boot instead.
 function checkReturnOrigins (config, problems) {
-  const { parseTrustedApps } = require('../../components/business/src/auth/trustedApps.ts');
-  const value = config.get('access:returnOrigins');
-  if (value == null) return;
-  if (typeof value !== 'string') {
+  const { describeReturnOrigins } = require('../../components/business/src/auth/returnOrigins.ts');
+  for (const message of describeReturnOrigins(config.get('access:returnOrigins')).problems) {
     problems.push({
-      message: "'access:returnOrigins' must be a string of comma-separated <appId>@<origin> entries.",
-      path: ['access', 'returnOrigins'],
-      payload: { path: 'access:returnOrigins' }
-    });
-    return;
-  }
-  for (const error of parseTrustedApps(value).errors) {
-    problems.push({
-      message: `'access:returnOrigins' entry is invalid: ${error}`,
+      message,
       path: ['access', 'returnOrigins'],
       payload: { path: 'access:returnOrigins' }
     });

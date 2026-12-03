@@ -86,6 +86,7 @@ describe('[PLCS] platform configuration schema', function () {
       assert.equal(typeof def.sensitive, 'boolean', 'sensitive of ' + key);
       assert.ok(def.stepUp === undefined || typeof def.stepUp === 'boolean', 'stepUp of ' + key);
       assert.ok(def.ownerOnly === undefined || typeof def.ownerOnly === 'boolean', 'ownerOnly of ' + key);
+      assert.ok(def.portalOrigin === undefined || typeof def.portalOrigin === 'boolean', 'portalOrigin of ' + key);
       assert.ok(def.crossCheck === undefined || typeof def.crossCheck === 'function', 'crossCheck of ' + key);
       assert.ok(capabilities.has(def.capability), 'capability of ' + key);
       assert.equal(validator.validateSchema(def.schema), true, 'schema of ' + key);
@@ -103,8 +104,27 @@ describe('[PLCS] platform configuration schema', function () {
     }
   });
 
-  it('[PLCS7] no schema key is an administration or authentication setting (admin.*, auth.*): the store scope outranks the files', () => {
-    for (const key of Object.keys(SCHEMA)) assert.ok(!/^(admin|auth)\./.test(key), key);
+  it('[PLCS7] an administration or authentication setting (admin.*, auth.*) in the schema is owner-only and step-up, and listed here as a replace-and-pin key (the store scope outranks the files)', () => {
+    // A row replaces the files' value; a core that keeps its own pins the key.
+    // Neither decides who may sign in: the pages the mails link to. A key that
+    // does (trusted applications, password and session policy) needs a floor
+    // order or a lockout guard before it is listed.
+    const REPLACE_AND_PIN = ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL'];
+    const keys = Object.keys(SCHEMA).filter((key) => /^(admin|auth)\./.test(key));
+    assert.deepEqual(keys.sort(), REPLACE_AND_PIN);
+    for (const key of keys) {
+      assert.equal(SCHEMA[key].ownerOnly, true, key + ' is owner-only');
+      assert.equal(SCHEMA[key].stepUp, true, key + ' needs a recent second factor');
+    }
+  });
+
+  it('[PLCSA] an allow-list is owner-only and step-up; a key that decides which origins may administer carries the lockout guard', () => {
+    const lists = Object.keys(SCHEMA).filter((key) => /(^|\.)(allowedPrivateHosts|logoHosts|returnOrigins|trustedAuthUrls|allowedOrigins)$/.test(key));
+    assert.deepEqual(lists.sort(), ['access.logoHosts', 'access.returnOrigins', 'access.trustedAuthUrls', 'oauth.logoHosts', 'portal.cors.allowedOrigins']);
+    for (const key of lists) assert.ok(SCHEMA[key].ownerOnly === true && SCHEMA[key].stepUp === true, key);
+    const guarded = Object.keys(SCHEMA).filter((key) => SCHEMA[key].portalOrigin === true).sort();
+    assert.deepEqual(guarded, ['portal.cors.allowedOrigins', 'portal.site', 'portal.url'], 'what allowedPortalOrigins reads');
+    for (const key of guarded) assert.ok(SCHEMA[key].stepUp === true && typeof SCHEMA[key].crossCheck === 'function', key);
   });
 
   it('[PLCS8] a key of another capability than `config` names one whose `<capability>:write` permission exists (the write checks it)', () => {
@@ -123,7 +143,7 @@ describe('[PLCS] platform configuration schema', function () {
     const { CLIENT_REGISTRATION_LEVELS, MAX_GRANTS_LIMIT } = require('business/src/platformConfig/schema.ts');
     assert.deepEqual([...CLIENT_REGISTRATION_LEVELS], [...cv.VALIDATION_LEVELS]);
     assert.equal(MAX_GRANTS_LIMIT, cv.MAX_GRANTS_LIMIT);
-    const keys = Object.keys(SCHEMA).filter((k) => k.startsWith('oauth.'));
+    const keys = Object.keys(SCHEMA).filter((k) => k.startsWith('oauth.clientRegistration.'));
     const expected = ['oauth.clientRegistration.mode', 'oauth.clientRegistration.whoMayRegister'];
     for (const level of cv.VALIDATION_LEVELS) for (const s of ['consent', 'scopeTemplate', 'maxGrants']) expected.push(`oauth.clientRegistration.levels.${level}.${s}`);
     assert.deepEqual(keys.sort(), expected.sort());
@@ -367,7 +387,11 @@ describe('[PLCS] platform configuration schema', function () {
     const text = fs.readFileSync(path.join(root, 'config/plugins/config-validation.js'), 'utf8');
     const fields = JSON.parse(/REQUIRED_SERVICE_FIELDS = (\[[^\]]*\])/.exec(text)[1].replace(/'/g, '"'));
     const required = fields.map((f) => 'service.' + f).filter((k) => Object.prototype.hasOwnProperty.call(SCHEMA, k)).sort();
-    assert.deepEqual([...BOOT_REQUIRED_KEYS].sort(), required);
+    // And the feature-gated ones (REQUIRED_WHEN).
+    const gated = [...text.slice(text.indexOf('const REQUIRED_WHEN = ['), text.indexOf('function isNonEmptyString')).matchAll(/path: '([^']+)'/g)].map((m) => m[1].split(':').join('.'));
+    assert.ok(gated.includes('auth.adminAccessKey'), 'the table is found');
+    required.push(...gated.filter((k) => Object.prototype.hasOwnProperty.call(SCHEMA, k)));
+    assert.deepEqual([...BOOT_REQUIRED_KEYS].sort(), required.sort());
   });
 
   it('[PLCS4] key names: dots, letters, digits and dashes only', () => {

@@ -34,6 +34,13 @@ const REFUSED_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'blob:']);
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const WITH_AUTHORITY_RE = /^\s*https?:[\\/]{2}/i;
 
+/** The problems of an `access.returnOrigins` value (the boot refuses them): a malformed entry would leave its app unbound. */
+export function describeReturnOrigins (value: unknown): { problems: string[] } {
+  if (value == null) return { problems: [] };
+  if (typeof value !== 'string') return { problems: ["'access:returnOrigins' must be a string of comma-separated <appId>@<origin> entries."] };
+  return { problems: parseTrustedApps(value).errors.map((error) => `'access:returnOrigins' entry is invalid: ${error}`) };
+}
+
 /**
  * `null` when `returnURL` is acceptable for `appId`, else the refusal message
  * (it never echoes the value nor lists the registered origins).

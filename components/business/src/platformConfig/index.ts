@@ -45,8 +45,8 @@ export type { ConfigStoreSettings } from './localSwitch.ts';
  *
  * A row is not loaded on a core that ignores the store or pins the key to
  * its files (`platform.configStore`, see `localSwitch.ts`), nor where the
- * key's `localCheck` says the value cannot apply: that core keeps its local
- * value, the others load the row.
+ * key's `localCheck` says the value cannot apply or its `crossCheck` finds a
+ * problem: that core keeps its local value, the others load the row.
  *
  * `core-config-rev/<coreId>` is the last record any process of the core
  * wrote: it says which cores did not load the current revision, not that
@@ -226,7 +226,11 @@ export async function listEntries (db: KvStore): Promise<Entry[]> {
     const entry = parseRow(name, value);
     if (entry != null) out.push(entry);
   }
-  return out.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  return out.sort(byKey);
+}
+
+function byKey (a: Entry, b: Entry): number {
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
 export async function getEntry (db: KvStore, key: string): Promise<Entry | null> {
@@ -600,31 +604,41 @@ export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts:
 /**
  * Copies this core's current values of `keys` (default: every schema key)
  * into the store, only where no row exists (insert-if-absent). A key without
- * a local value, or whose local value the schema refuses, is skipped.
+ * a local value (the empty text included: not set), or whose local value the
+ * schema refuses, is skipped. A store that fails once a row was written stops
+ * the seed: the keys left are skipped and what was written is recorded.
  */
-export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, keys?: string[], opts: WriteOptions = {}): Promise<{ written: string[]; skipped: Array<{ key: string; reason: string }>; rev: number }> {
+export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, keys?: string[], opts: WriteOptions = {}): Promise<{ written: string[]; entries: Entry[]; skipped: Array<{ key: string; reason: string }>; rev: number }> {
   const checkedBy = checkUpdatedBy(by);
   const names = keys ?? Object.keys(activeSchema).sort();
   const written: string[] = [];
   const entries: Entry[] = [];
   const skipped: Array<{ key: string; reason: string }> = [];
+  let failure: string | null = null;
   for (const key of names) {
     if (!isValidKeyName(key) || keyDef(key) == null) throw new UnknownKeyError(key);
+    if (failure != null) { skipped.push({ key, reason: failure }); continue; }
     const value = config.getLocal(configPath(key));
-    if (value === undefined) { skipped.push({ key, reason: 'no local value' }); continue; }
+    if (value == null || value === '') { skipped.push({ key, reason: 'no local value' }); continue; }
     if (valueErrors(key, value) != null) { skipped.push({ key, reason: 'the local value does not match the schema' }); continue; }
     const entry: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkedBy };
-    if (await db.setPlatformKvIfAbsent(ROW_PREFIX + key, serialize(entry))) {
-      written.push(key);
-      entries.push(entry);
-    } else {
-      skipped.push({ key, reason: 'already in the store' });
+    try {
+      if (await db.setPlatformKvIfAbsent(ROW_PREFIX + key, serialize(entry))) {
+        written.push(key);
+        entries.push(entry);
+      } else {
+        skipped.push({ key, reason: 'already in the store' });
+      }
+    } catch (err) {
+      if (written.length === 0) throw err;
+      failure = 'not written: the store failed (' + (err as Error).message + ')';
+      skipped.push({ key, reason: failure });
     }
   }
-  if (written.length === 0) return { written, skipped, rev: await currentRev(db) };
+  if (written.length === 0) return { written, entries, skipped, rev: await currentRev(db) };
   const bumped = await bumpRevAfterWrite(db, 'seed of ' + written.join(', '));
   await afterChange(db, bumped, checkedBy, entries.map((after) => ({ key: after.key, before: null, after })), opts);
-  return { written, skipped, rev: bumped.rev };
+  return { written, entries, skipped, rev: bumped.rev };
 }
 
 // ---------------------------------------------------------------- scope
@@ -655,7 +669,8 @@ export type NotApplied = { reason: 'ignored' | 'pinned' | 'not-applicable'; deta
 /**
  * Why a row the schema accepts is not loaded on this core, or null: the core
  * ignores the store, pins the key to its files, or the key's `localCheck`
- * refuses the value here.
+ * refuses the value here. The key's `crossCheck`, which also depends on the
+ * other rows, is the second step (`applyRows`, `notAppliedRows`).
  */
 export function rowNotApplied (config: Pick<ScopedConfig, 'get' | 'getLocal'>, entry: Pick<Entry, 'key' | 'value'>,
   settings: ConfigStoreSettings = configStoreSettings(config)): NotApplied | null {
@@ -677,24 +692,88 @@ const NOT_APPLIED_TAG: Record<NotApplied['reason'], string> = {
   'not-applicable': 'platform-config-not-applicable'
 };
 
+type ConfigReader = { get: (key: string) => unknown };
+
+/** The problems a row adds to what `reader` gives (its key's `crossCheck`), or null. */
+async function rowCrossProblem (reader: ConfigReader, entry: Entry): Promise<string | null> {
+  try {
+    const problems = await crossCheckProblems(reader, entry.key, entry.value);
+    return problems.length > 0 ? problems.join('; ') : null;
+  } catch (err) {
+    return 'the check of this core failed (' + (err as Error).message + ')';
+  }
+}
+
+/**
+ * Which of `entries` (loadable rows) this core applies, the others with why
+ * (`rowNotApplied`, then the key's `crossCheck`), and a reader of the
+ * configuration that gives. The cross-checks run on this core's own values
+ * with the rows applied before, in key order, and again on the rows refused
+ * as long as one more applies (a value that needs another row's value). So
+ * the configuration a core loads has no problem its files do not have.
+ */
+async function applyRows (config: Pick<ScopedConfig, 'get' | 'getLocal'>, entries: Entry[]): Promise<{ applied: Entry[]; notApplied: Map<string, NotApplied>; reader: ConfigReader }> {
+  const settings = configStoreSettings(config);
+  const applied: Entry[] = [];
+  const notApplied = new Map<string, NotApplied>();
+  let reader: ConfigReader = { get: (path) => config.getLocal(path) };
+  let left: Entry[] = [];
+  for (const entry of entries) {
+    const why = rowNotApplied(config, entry, settings);
+    if (why != null) notApplied.set(entry.key, why);
+    else left.push(entry);
+  }
+  for (let progress = true; progress && left.length > 0;) {
+    const refused: Entry[] = [];
+    for (const entry of left) {
+      const why = await rowCrossProblem(reader, entry);
+      if (why != null) {
+        refused.push(entry);
+        notApplied.set(entry.key, { reason: 'not-applicable', detail: why });
+        continue;
+      }
+      notApplied.delete(entry.key);
+      applied.push(entry);
+      reader = withCandidate(reader, entry.key, entry.value);
+    }
+    progress = refused.length < left.length;
+    left = refused;
+  }
+  return { applied: applied.sort(byKey), notApplied, reader };
+}
+
+/** The loadable rows this core does not apply, with why. */
+export async function notAppliedRows (config: Pick<ScopedConfig, 'get' | 'getLocal'>, db: KvStore): Promise<Map<string, NotApplied>> {
+  return (await applyRows(config, await loadableEntries(db, false))).notApplied;
+}
+
+/**
+ * What this core would read with `changes` made to the rows of the store (a
+ * value of the schema, or undefined: the row removed); without changes, what
+ * a process that did not load the scope should read (the command-line tools).
+ */
+export async function readerWith (config: Pick<ScopedConfig, 'get' | 'getLocal'>, db: KvStore, changes: ReadonlyMap<string, unknown> = new Map()): Promise<ConfigReader> {
+  const entries = (await loadableEntries(db, false)).filter((e) => !changes.has(e.key));
+  for (const [key, value] of changes) {
+    if (value !== undefined) entries.push({ key, value, updatedAt: 0, updatedBy: { ...UNKNOWN_WRITER } });
+  }
+  return (await applyRows(config, entries.sort(byKey))).reader;
+}
+
 /** The loadable rows this core applies (ignored, pinned and not-applicable rows left out, warned once each). */
 async function appliedEntries (config: Pick<ScopedConfig, 'get' | 'getLocal'>, db: KvStore, warn: boolean): Promise<Entry[]> {
-  const settings = configStoreSettings(config);
-  if (settings.ignore) return [];
-  const out: Entry[] = [];
-  for (const entry of await loadableEntries(db, warn)) {
-    const notApplied = rowNotApplied(config, entry, settings);
-    if (notApplied != null) {
-      const seen = entry.key + '|' + notApplied.reason + '|' + JSON.stringify(entry.value);
-      if (warn && !reportedRows.has(seen)) {
-        reportedRows.add(seen);
-        logger.warn(`[${NOT_APPLIED_TAG[notApplied.reason]}] row "${entry.key}" not applied on this core (${notApplied.detail}): the local value stays`);
-      }
-      continue;
-    }
-    out.push(entry);
+  if (configStoreSettings(config).ignore) return [];
+  const entries = await loadableEntries(db, warn);
+  const { applied, notApplied } = await applyRows(config, entries);
+  for (const entry of warn ? entries : []) {
+    const why = notApplied.get(entry.key);
+    if (why == null) continue;
+    const seen = entry.key + '|' + why.reason + '|' + JSON.stringify(entry.value);
+    if (reportedRows.has(seen)) continue;
+    reportedRows.add(seen);
+    logger.warn(`[${NOT_APPLIED_TAG[why.reason]}] row "${entry.key}" not applied on this core (${why.detail}): the local value stays`);
   }
-  return out;
+  return applied;
 }
 
 /** The rows of the schema keys whose value the schema accepts. */

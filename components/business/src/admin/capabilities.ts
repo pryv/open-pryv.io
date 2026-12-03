@@ -70,8 +70,8 @@ export const MAX_CUSTOM_CAPABILITIES = 50;
 const KEY = 'portal.customCapabilities';
 
 /**
- * The capability names of `portal.customCapabilities` (per platform, YAML
- * only), offered to the platform's own portal modules: the valid names, in
+ * The capability names of `portal.customCapabilities` (per platform, read at
+ * use: the files, or the platform store), offered to the platform's own portal modules: the valid names, in
  * the listed order, each once. They gate portal modules only; no server
  * route reads them.
  */

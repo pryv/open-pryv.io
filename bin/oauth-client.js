@@ -1985,12 +1985,14 @@ function printUsage (stream) {
   );
 }
 
-// The logo allow-list (`oauth.logoHosts`) and the regions of this platform
+// The logo allow-list (`oauth.logoHosts`, the platform store's value where it
+// holds one, as the running core reads it) and the regions of this platform
 // (`hostings`; `default` when it declares none), from the config.
 async function configLogoHosts () {
   const { getConfig } = require('@pryv/boiler');
   const { logoHostsFromConfig } = require('oauth2/src/clientRegistry.ts');
-  return logoHostsFromConfig(await getConfig());
+  const { readerWith } = require('business/src/platformConfig/index.ts');
+  return logoHostsFromConfig(await readerWith(await getConfig(), require('storages').platformDB));
 }
 
 async function configRegions () {

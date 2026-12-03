@@ -34,6 +34,12 @@ admin:
       bootstrap: hidden
     platformConfig:
       readonly:
+        - access.defaultAuthUrl
+        - access.logoHosts
+        - access.returnOrigins
+        - access.trustedAuthUrls
+        - auth.emailVerificationPageURL
+        - auth.passwordResetPageURL
         - managedStorage.userAccess.permissions
         - oauth.clientRegistration.levels.appValidated.consent
         - oauth.clientRegistration.levels.appValidated.maxGrants
@@ -46,9 +52,16 @@ admin:
         - oauth.clientRegistration.levels.publisherValidated.scopeTemplate
         - oauth.clientRegistration.mode
         - oauth.clientRegistration.whoMayRegister
+        - oauth.consentUrl
+        - oauth.logoHosts
+        - portal.cors.allowedOrigins
+        - portal.customCapabilities
         - portal.modules.disabled
         - portal.modules.order
+        - portal.site
         - portal.spaces
+        - portal.url
+        - service.account
         - service.assets.definitions
         - service.eventTypes
         - service.home

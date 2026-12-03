@@ -57,7 +57,7 @@ const METHODS: readonly string[] = ['in-process', 'microservice', 'mandrill'];
  * sentinel, or a template placeholder such as `OVERRIDE ME` (the shared
  * predicate in secretValues.ts).
  */
-function isMissingOrSentinel (value: unknown): boolean {
+export function isMissingOrSentinel (value: unknown): boolean {
   if (value == null) return true;
   if (typeof value !== 'string') return false;
   if (value === '') return true;

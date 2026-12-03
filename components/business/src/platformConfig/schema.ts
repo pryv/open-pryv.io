@@ -64,15 +64,54 @@ export type KeyDef = {
    * (`config.get` of the candidate: this core's values with the value written
    * applied). A write is refused when the candidate has a problem the current
    * configuration has not (`crossCheckProblems` in index.ts), so a value the
-   * boot would refuse never reaches the store through the API.
+   * boot would refuse never reaches the store through the API. Checked again
+   * at each load, on this core's own values: a row with a problem here is not
+   * loaded on this core (`applyRows` in index.ts), so a row (written through a
+   * core with other files, or straight into the store) never makes a core's
+   * configuration invalid.
    */
   crossCheck?: (config: { get: (key: string) => unknown }) => Promise<string[]>;
+  /**
+   * The value decides which origins may call `/system` with an administrator
+   * session: a write, or the removal of the row, after which this core would
+   * no longer accept the origin of the request itself is refused
+   * (`would-lock-out`).
+   */
+  portalOrigin?: boolean;
 };
 
 /** The problems of the administration configuration (portal keys), its module loaded at use (no import cycle). */
 async function adminConfigProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
   const { describeAdminConfig } = await import('../admin/config.ts');
   return describeAdminConfig(config).problems.map((p) => p.message);
+}
+
+/** The problem of the pages of `keys` that hold a placeholder (`REPLACE`, `${VAR}`): the boot reads one as missing. */
+function placeholderCheck (key: string): KeyDef['crossCheck'] {
+  return async (config) => {
+    const value = config.get(key.split('.').join(':'));
+    if (value == null || value === '') return [];
+    const { isMissingOrSentinel } = await import('../emails/mailCapability.ts');
+    return isMissingOrSentinel(value) ? [key + ' holds a placeholder, read as a missing value'] : [];
+  };
+}
+
+/** A consent page needs this core's `oauth.stateKey` (the boot refuses the page without it). */
+async function consentUrlProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const url = config.get('oauth:consentUrl');
+  if (typeof url !== 'string' || url === '') return [];
+  const { isMissingOrSentinel } = await import('../emails/mailCapability.ts');
+  if (isMissingOrSentinel(url)) return ['oauth.consentUrl holds a placeholder, read as a missing value'];
+  const stateKey = config.get('oauth:stateKey');
+  return typeof stateKey !== 'string' || isMissingOrSentinel(stateKey)
+    ? ['oauth.consentUrl needs oauth.stateKey, which is not set in the files of this core']
+    : [];
+}
+
+/** The problems of `access.returnOrigins`, its module loaded at use. */
+async function returnOriginsProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeReturnOrigins } = await import('../auth/returnOrigins.ts');
+  return describeReturnOrigins(config.get('access:returnOrigins')).problems;
 }
 
 export type SchemaMap = Readonly<Record<string, KeyDef>>;
@@ -82,6 +121,17 @@ export type SchemaMap = Readonly<Record<string, KeyDef>>;
 const URL_TAIL = '[^\\s"\'<>\\\\@/]+(/[^\\s"\'<>\\\\]*)?$';
 const URL_VALUE = Object.freeze({ type: 'string', maxLength: 2048, pattern: '^https?://' + URL_TAIL });
 const HTTPS_URL_VALUE = Object.freeze({ type: 'string', maxLength: 2048, pattern: '^https://' + URL_TAIL });
+/** The same, or the empty string: none (a value, which replaces the files' one). */
+const URL_OR_NONE_VALUE = Object.freeze({ type: 'string', maxLength: 2048, pattern: '^$|^https?://' + URL_TAIL });
+
+// Hosts a logo may come from: `host`, or `host:port` for another port than
+// 443, as a URL parser writes it (no scheme, path, trailing dot).
+const LOGO_HOSTS_VALUE = Object.freeze({
+  type: 'array',
+  maxItems: 100,
+  uniqueItems: true,
+  items: { type: 'string', maxLength: 260, pattern: '^(?!.*:443$)[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(:[0-9]{1,5})?$' }
+});
 
 /**
  * The keys of the current batch: the service information (`/service/info`).
@@ -105,7 +155,33 @@ const SERVICE_KEYS: Record<string, KeyDef> = {
   // Read when the API methods are registered (api-server) and at boot (hfs-server):
   // /service/info shows a new value at once, the cores validate with it after a restart.
   'service.eventTypes': { schema: HTTPS_URL_VALUE, appliesAt: 'restart', sensitive: false, stepUp: true, capability: 'config' },
-  'service.assets.definitions': { schema: HTTPS_URL_VALUE, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config' }
+  'service.assets.definitions': { schema: HTTPS_URL_VALUE, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config' },
+  // The account app, where users sign in and manage their account: linked by
+  // the portal, the apps and the auto-deletion mails.
+  'service.account': { schema: URL_VALUE, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config', crossCheck: placeholderCheck('service.account') }
+};
+
+/**
+ * The sign-in pages and the addresses access requests may name, read at use
+ * (a change applies at once). Where users type their password, or what
+ * receives a one-time token in its address: a write needs a recent second
+ * factor; the password pages (`auth.*`) and the allow-lists are owner-only.
+ * A row replaces the files' value; a core that keeps its own pins the key
+ * (`platform.configStore.localOnly`).
+ */
+const PAGE = (key: string, extra: Partial<KeyDef> = {}): Record<string, KeyDef> =>
+  ({ [key]: { schema: URL_VALUE, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config', crossCheck: placeholderCheck(key), ...extra } });
+const ACCESS_LIST = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'config', ...extra });
+
+const SIGN_IN_KEYS: Record<string, KeyDef> = {
+  ...PAGE('auth.passwordResetPageURL', { ownerOnly: true }),
+  ...PAGE('auth.emailVerificationPageURL', { ownerOnly: true }),
+  ...PAGE('access.defaultAuthUrl'),
+  'access.trustedAuthUrls': ACCESS_LIST({ type: 'array', maxItems: 100, uniqueItems: true, items: URL_VALUE }),
+  // No control character; the empty string binds no app.
+  'access.returnOrigins': ACCESS_LIST({ type: 'string', maxLength: 20000, pattern: '^[^\\u0000-\\u001f\\u007f]*$' }, { crossCheck: returnOriginsProblems }),
+  'access.logoHosts': ACCESS_LIST(LOGO_HOSTS_VALUE)
 };
 
 /**
@@ -168,15 +244,26 @@ const OAUTH_KEYS: Record<string, KeyDef> = {
     ['oauth.clientRegistration.levels.' + level + '.consent', OAUTH({ enum: ['allow', 'testers', 'refuse'] })],
     ['oauth.clientRegistration.levels.' + level + '.scopeTemplate', OAUTH(SCOPE_TEMPLATE_VALUE, { localCheck: scopeTemplateCheck(level) })],
     ['oauth.clientRegistration.levels.' + level + '.maxGrants', OAUTH({ type: 'integer', minimum: 1, maximum: MAX_GRANTS_LIMIT })]
-  ]))
+  ])),
+  // The consent page (the empty string turns the authorization flow off) and
+  // the hosts a client's logo may come from: read at use, at each request.
+  'oauth.consentUrl': OAUTH(URL_OR_NONE_VALUE, { crossCheck: consentUrlProblems }),
+  'oauth.logoHosts': OAUTH(LOGO_HOSTS_VALUE, { ownerOnly: true })
 };
 
 /**
  * What the portal shows (`GET /system/portal/settings`, read at each call:
  * a change applies at once). Presentation only: every route still checks its
  * permission. Values are the ones `describeAdminConfig` accepts.
+ *
+ * Where the portal is (`portal.site`, `portal.url`, the empty string: none)
+ * and the extra origins it may call from: read at each call of `/system`
+ * (middleware/src/adminAuth.ts), never before the store is. They decide who
+ * may still administer from a browser: a recent second factor, the lockout
+ * guard (`portalOrigin`), and for the list of origins the owner.
  */
-// admin/portalDefaults.ts PORTAL_SPACES, admin/config.ts MODULE_ID_RE (checked by a unit test).
+// admin/portalDefaults.ts PORTAL_SPACES, admin/config.ts MODULE_ID_RE, admin/capabilities.ts
+// CUSTOM_CAPABILITY_RE and MAX_CUSTOM_CAPABILITIES (checked by a unit test).
 const PORTAL_SPACE_NAMES: readonly string[] = Object.freeze(['admin', 'developer']);
 const MODULE_IDS_VALUE = Object.freeze({
   type: 'array',
@@ -184,6 +271,8 @@ const MODULE_IDS_VALUE = Object.freeze({
   uniqueItems: true,
   items: { type: 'string', maxLength: 100, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$' }
 });
+const PORTAL_ORIGIN = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, portalOrigin: true, capability: 'config', crossCheck: adminConfigProblems, ...extra });
 const PORTAL_KEYS: Record<string, KeyDef> = {
   'portal.spaces': {
     schema: { type: 'array', minItems: 1, maxItems: PORTAL_SPACE_NAMES.length, uniqueItems: true, items: { enum: [...PORTAL_SPACE_NAMES] } },
@@ -193,7 +282,25 @@ const PORTAL_KEYS: Record<string, KeyDef> = {
     crossCheck: adminConfigProblems
   },
   'portal.modules.disabled': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config', crossCheck: adminConfigProblems },
-  'portal.modules.order': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config', crossCheck: adminConfigProblems }
+  'portal.modules.order': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config', crossCheck: adminConfigProblems },
+  'portal.site': PORTAL_ORIGIN({ type: 'string', maxLength: 63, pattern: '^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?$' }),
+  // No credentials, query nor fragment.
+  'portal.url': PORTAL_ORIGIN({ type: 'string', maxLength: 2048, pattern: '^$|^https?://[^\\s"\'<>\\\\@/?#]+(/[^\\s"\'<>\\\\?#]*)?$' }),
+  // An origin as a browser sends it: lower case, no path.
+  'portal.cors.allowedOrigins': PORTAL_ORIGIN({
+    type: 'array',
+    maxItems: 50,
+    uniqueItems: true,
+    items: { type: 'string', maxLength: 260, pattern: '^https?://[a-z0-9]([a-z0-9._-]*[a-z0-9])?(:[0-9]{1,5})?$' }
+  }, { ownerOnly: true }),
+  // Presentation only (no route reads them).
+  'portal.customCapabilities': {
+    schema: { type: 'array', maxItems: 50, uniqueItems: true, items: { type: 'string', maxLength: 42, pattern: '^x-[a-z0-9-]{1,40}$' } },
+    appliesAt: 'live',
+    sensitive: false,
+    capability: 'config',
+    crossCheck: adminConfigProblems
+  }
 };
 
 /**
@@ -229,16 +336,18 @@ const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
   }
 };
 
-export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS, ...MANAGED_STORAGE_KEYS });
+export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...SIGN_IN_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS, ...MANAGED_STORAGE_KEYS });
 
 /**
  * The keys a boot check of this release requires a local value for
- * (config/plugins/config-validation.js, the service fields): a store row does
- * not lift the requirement, so their line stays in the files even when it
- * equals the row (see filesReport.ts).
+ * (config/plugins/config-validation.js: the service fields, and the pages the
+ * mails link to, required while those mails are on): a store row does not
+ * lift the requirement, so their line stays in the files even when it equals
+ * the row (see filesReport.ts).
  */
 export const BOOT_REQUIRED_KEYS: readonly string[] = Object.freeze([
-  'service.name', 'service.home', 'service.support', 'service.terms', 'service.eventTypes'
+  'service.name', 'service.home', 'service.support', 'service.terms', 'service.eventTypes',
+  'auth.passwordResetPageURL', 'auth.emailVerificationPageURL'
 ]);
 
 /**
@@ -302,7 +411,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [BATCH_4, ['dns.domain', 'dns.staticEntries.**']],
   [BATCH_5, ['custom.systemStreams.**']],
   [HOSTINGS, ['hostings.**']],
-  [YAML_TOPOLOGY, ['dnsLess.**', 'portal.site', 'portal.url', 'portal.cors.allowedOrigins']],
+  [YAML_TOPOLOGY, ['dnsLess.**']],
   [YAML_PII, ['platform.piiMode', 'platform.piiAlgorithm']],
   [YAML_OWN_ROWS, [
     'observability.enabled', 'observability.provider', 'observability.appName', 'observability.logLevel',
@@ -321,15 +430,14 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [DEVELOPER, ['oauth.developerTerms.**', 'oauth.clientRegistration.limits.**', 'oauth.clientRegistration.audiences']],
   [UNSCHEDULED, [
     'reporting.**', 'storages.contentIndexes.**',
-    'auth.usernameChangeLimit', 'auth.trustedApps', 'auth.passwordResetPageURL', 'auth.passwordResetRequestMaxAge',
-    'auth.emailVerificationPageURL',
+    'auth.usernameChangeLimit', 'auth.trustedApps', 'auth.passwordResetRequestMaxAge',
     'services.mfa.active', 'services.mfa.defaultMethod', 'services.mfa.methods.totp.active', 'services.mfa.methods.totp.issuer',
     'services.mfa.methods.totp.digits', 'services.mfa.methods.totp.periodSeconds', 'services.mfa.methods.totp.driftSteps',
     'services.mfa.methods.sms.active', 'services.mfa.methods.sms.mode', 'services.mfa.methods.sms.contentKeys',
     'services.mfa.methods.sms.codeLength', 'services.mfa.methods.sms.codeTtlSeconds', 'services.mfa.methods.sms.sendLimits.**',
     'services.mfa.sessions.**', 'services.mfa.attempts.**', 'services.mfa.allowLoginWhenMethodInactive',
-    'account.**', 'accountErasure.ledger.enabled', 'accountErasure.ledger.retentionDays', 'access.returnOrigins',
-    'setup.codeTtlHours', 'setup.registrationWhilePending', 'portal.customCapabilities',
+    'account.**', 'accountErasure.ledger.enabled', 'accountErasure.ledger.retentionDays',
+    'setup.codeTtlHours', 'setup.registrationWhilePending',
     'admin.session.ttlMinutes', 'admin.session.stepUpMinutes', 'admin.session.requireMfa',
     'audit.onUserDelete', 'managedStorage.onUserDelete', 'managedStorage.retentionDays',
     'oauth.**', 'sharedSecrets.**', 'delegation.**', 'cmc.**'

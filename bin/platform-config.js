@@ -124,14 +124,14 @@ function whenApplied (pc, key) {
 
 /**
  * What this core reads for a key: the row's value when the schema accepts it
- * and this core applies it (platform.configStore, the key's local check),
- * else the local value.
+ * and this core applies it (platform.configStore, the key's checks on this
+ * core: `rowsNotApplied`), else the local value.
  */
-function describe ({ config, pc }, key, entry) {
+function describe ({ config, pc }, key, entry, rowsNotApplied) {
   const def = pc.keyDef(key);
   const local = config.getLocal(pc.configPath(key));
   const valid = entry != null && def != null && pc.valueErrors(key, entry.value) == null;
-  const notApplied = valid ? pc.rowNotApplied(config, entry) : null;
+  const notApplied = valid ? rowsNotApplied.get(key) ?? null : null;
   const loadable = valid && notApplied == null;
   return { def, local, loadable, notApplied, effective: loadable ? entry.value : local };
 }
@@ -139,12 +139,13 @@ function describe ({ config, pc }, key, entry) {
 async function listCommand (ctx) {
   const { config, db, pc } = ctx;
   const rows = new Map((await pc.listEntries(db)).map((e) => [e.key, e]));
+  const rowsNotApplied = await pc.notAppliedRows(config, db);
   const keys = Object.keys(pc.schema()).sort();
   console.log('revision ' + await pc.currentRev(db));
   if (keys.length === 0) console.log('No key of this release can be held in the platform store.');
   for (const key of keys) {
     const entry = rows.get(key) ?? null;
-    const d = describe(ctx, key, entry);
+    const d = describe(ctx, key, entry, rowsNotApplied);
     const flags = [d.def.appliesAt, d.def.sensitive ? 'sensitive' : null, pc.isPinnedLocal(pc.configStoreSettings(config), key) ? 'pinned to this core\'s files' : null]
       .filter(Boolean).join(', ');
     if (d.notApplied != null) {
@@ -169,11 +170,11 @@ async function listCommand (ctx) {
 }
 
 async function getCommand (ctx, key) {
-  const { db, pc } = ctx;
+  const { config, db, pc } = ctx;
   if (!pc.isValidKeyName(key)) throw new pc.UnknownKeyError(key);
   const entry = await pc.getEntry(db, key);
   if (pc.keyDef(key) == null && entry == null) throw new pc.UnknownKeyError(key);
-  const d = describe(ctx, key, entry);
+  const d = describe(ctx, key, entry, await pc.notAppliedRows(config, db));
   console.log(JSON.stringify({
     key,
     source: d.loadable ? 'platform-db' : 'local',
@@ -379,7 +380,7 @@ async function filesReportCommand ({ config, db, pc }) {
   const { filesReport } = require('../components/business/src/platformConfig/filesReport.ts');
   const { scopesFromStores } = require('../components/business/src/effectiveConfig/snapshot.ts');
   const rows = new Map((await pc.listEntries(db)).map((e) => [e.key, e]));
-  const lines = filesReport({ scopes: scopesFromStores(config.store.stores), rows, config });
+  const lines = filesReport({ scopes: scopesFromStores(config.store.stores), rows, config, notApplied: await pc.notAppliedRows(config, db) });
   const count = { floor: 0, movable: 0, removable: 0 };
   for (const line of lines) {
     count[line.status]++;

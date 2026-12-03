@@ -6,7 +6,7 @@
  */
 import { isDeepStrictEqual } from 'node:util';
 import { keyDef, valueErrors, rowNotApplied, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS } from './index.ts';
-import type { Entry, ScopedConfig } from './index.ts';
+import type { Entry, NotApplied, ScopedConfig } from './index.ts';
 import { EXTRA_TOP_LEVEL_KEYS, findRule, matchScore } from '../effectiveConfig/classification.ts';
 import { encodePath } from '../effectiveConfig/snapshot.ts';
 import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
@@ -89,9 +89,11 @@ export type FilesReportInput = {
   rows: ReadonlyMap<string, Entry>;
   /** This core's configuration (its `platform.configStore`, the keys' local checks). */
   config: Pick<ScopedConfig, 'get' | 'getLocal'>;
+  /** The rows this core does not apply (`notAppliedRows`; without it, the keys' cross-checks are not run). */
+  notApplied?: ReadonlyMap<string, NotApplied>;
 };
 
-export function filesReport ({ scopes, rows, config }: FilesReportInput): FilesReportLine[] {
+export function filesReport ({ scopes, rows, config, notApplied: rowsNotApplied }: FilesReportInput): FilesReportLine[] {
   const defaultTree = scopes.find((s) => s.name === 'default-file')?.tree ?? {};
   const knownTop = new Set<string>([...Object.keys(defaultTree), ...EXTRA_TOP_LEVEL_KEYS]);
   const operator = scopes.filter((s) => Object.prototype.hasOwnProperty.call(OPERATOR_SCOPES, s.name));
@@ -133,7 +135,7 @@ export function filesReport ({ scopes, rows, config }: FilesReportInput): FilesR
     const bootRequired = BOOT_REQUIRED_KEYS.includes(name);
     const row = rows.get(name);
     if (row != null && valueErrors(name, row.value) == null) {
-      const notApplied = rowNotApplied(config, row, settings);
+      const notApplied = rowsNotApplied != null ? rowsNotApplied.get(name) ?? null : rowNotApplied(config, row, settings);
       if (notApplied != null) return { status: 'floor', reason: 'the platform store row is not applied on this core (' + notApplied.detail + ')' };
       if (isDeepStrictEqual(row.value, value)) {
         return bootRequired

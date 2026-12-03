@@ -132,14 +132,9 @@ if (cluster.isPrimary) {
         '(security fixes of 2026-11-10): upgrade Node and run `npm rebuild`, see INSTALL.md "Node major bumps".');
     }
 
-    // oauth.consentUrl: not a boot-time required key (OAuth has no enable
-    // flag), but the authorization flow answers 500 without it. Never blocks.
     {
-      const { consentUrlWarning } = require('../components/oauth2/src/consentUrlCheck.ts');
-      const message = consentUrlWarning(config);
-      if (message != null) warn(`[oauth] ${message}`);
       // oauth.issuer host vs dns.domain and the TLS this core terminates
-      // (bin/check-config.js runs the same check). Never blocks either.
+      // (bin/check-config.js runs the same check). Never blocks.
       const { issuerHostWarnings } = require('../components/oauth2/src/issuerHostCheck.ts');
       for (const issuerMessage of issuerHostWarnings(config)) warn(`[oauth] ${issuerMessage}`);
     }
@@ -235,6 +230,15 @@ if (cluster.isPrimary) {
     const masterPlatformConfig = await require('../components/business/src/platformConfig/master.ts').startMasterPlatformConfig({
       config, db: require('../storages/index.ts').platformDB, logger: getLogger('platform-config')
     });
+
+    // oauth.consentUrl (the files, or the platform store): not a boot-time
+    // required key (OAuth has no enable flag), but the authorization flow
+    // answers 500 without it. Never blocks.
+    {
+      const { consentUrlWarning } = require('../components/oauth2/src/consentUrlCheck.ts');
+      const message = consentUrlWarning(config);
+      if (message != null) warn(`[oauth] ${message}`);
+    }
 
     // Platform DB integrity, this core's copy, read-only: a corrupted
     // primary-key index raises no error by itself (upserts duplicate keys,
