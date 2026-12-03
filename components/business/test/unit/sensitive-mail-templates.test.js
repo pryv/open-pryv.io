@@ -13,6 +13,8 @@ const path = require('node:path');
 
 const { sensitiveMailTypes, templateLinkHosts, mailTemplateRules } = require('../../src/emails/sensitiveTemplates.ts');
 
+const { SCHEMA, configPath } = require('../../src/platformConfig/index.ts');
+
 const configOf = (values) => ({ get: (key) => values[key] });
 
 describe('[MTRU] what the configuration says about mail templates', () => {
@@ -62,5 +64,32 @@ describe('[MTRU] what the configuration says about mail templates', () => {
     assert.ok(keys.length >= 16, String(keys.length));
     const { shippedTypes } = mailTemplateRules(configOf(Object.fromEntries(keys.map(([key]) => ['services:email:' + key, 'x-' + key.toLowerCase()]))));
     for (const [key, name] of keys) assert.strictEqual(shippedTypes['x-' + key.toLowerCase()], name, key);
+  });
+
+  it('[MTRE] every platform store key the rules read is owner-only with a second factor, and no other key changes them', () => {
+    // Which keys the rules read: the template names, the language, the hosts.
+    const read = new Set();
+    const recorder = { get: (key) => { read.add(key); return undefined; } };
+    mailTemplateRules(recorder);
+    sensitiveMailTypes(recorder);
+    assert.ok(read.size > 20, [...read].join(' '));
+    const related = (a, b) => a === b || a.startsWith(b + ':') || b.startsWith(a + ':');
+    const stored = Object.keys(SCHEMA).filter((key) => [...read].some((path) => related(configPath(key), path)));
+    // The language in the store, if ever, is not such a decision.
+    assert.deepStrictEqual(stored.sort(), ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'portal.url', 'service.account']);
+    for (const key of stored) assert.ok(SCHEMA[key].ownerOnly === true && SCHEMA[key].stepUp === true, key);
+    // A value in every other key of the store, whatever its form, adds no host.
+    for (const value of ['https://evil.example/', 'evil.example', ['evil.example'], ['https://evil.example/']]) {
+      const others = Object.keys(SCHEMA).filter((key) => !stored.includes(key));
+      assert.ok(['service.home', 'service.support', 'service.terms'].every((key) => others.includes(key)));
+      assert.deepStrictEqual(templateLinkHosts(configOf(Object.fromEntries(others.map((key) => [configPath(key), value])))), []);
+    }
+  });
+
+  it('[MTRF] a mail setting the platform store would hold, which decides where a secret is sent, is owner-only with a second factor', () => {
+    const decides = /^services\.email\.(method|url|key|templatesRootDir|templateLinkHosts|[A-Za-z]+Template|(smtp|from)(\..+)?)$/;
+    for (const [key, def] of Object.entries(SCHEMA)) {
+      if (decides.test(key)) assert.ok(def.ownerOnly === true && def.stepUp === true, key);
+    }
   });
 });

@@ -464,4 +464,55 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
     assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
     assert.equal((await seed({ keys: ['service.name'] }, { auth: operator })).status, 200, 'an operator seeds the keys it may write');
   });
+
+  // --- mail templates that carry a one-time secret
+
+  it('[PCXG] the hosts such a template may link to: from the owner-only rows, never from a row an operator writes', async () => {
+    const { templateLinkHosts } = require('business/src/emails/sensitiveTemplates.ts');
+    const operator = await session('operator');
+    const allowed = async (host) => {
+      const pug = `p #{RESET_LINK}\na(href="https://${host}/") x`;
+      const res = await call('put', '/system/admin/mail/templates/reset-password/en/html', { body: { pug, validateOnly: true } });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      return res.body.valid;
+    };
+    const before = templateLinkHosts(config);
+    assert.equal(await allowed('evil.example'), false);
+
+    // Every key of the store, with each form of the host its schema takes.
+    const forms = ['https://evil.example/', 'https://evil.example', 'evil.example', 'evil', ['evil.example'], ['https://evil.example/'], ['https://evil.example'],
+      'pcx-app@https://evil.example'];
+    const written = new Set();
+    const refused = new Set();
+    for (const [key, def] of Object.entries(platformConfig.schema())) {
+      for (const value of forms.filter((v) => platformConfig.valueErrors(key, v) == null)) {
+        const res = await put(key, value, { auth: operator });
+        if (res.status === 200) {
+          written.add(key);
+          assert.notEqual(def.ownerOnly, true, key);
+        } else if (def.ownerOnly === true) {
+          assert.equal(res.status, 403, key + ': ' + JSON.stringify(res.body));
+          assert.deepEqual(res.body.error.data, { permission: 'config:security' }, key);
+          refused.add(key);
+        }
+      }
+    }
+    for (const key of ['service.home', 'service.support', 'service.terms']) assert.ok(written.has(key), key + ' is written by an operator');
+    const HOST_KEYS = ['service.account', 'auth.passwordResetPageURL', 'auth.emailVerificationPageURL', 'portal.url'];
+    for (const key of HOST_KEYS) assert.ok(refused.has(key), key);
+    assert.equal(config.get('service:home'), 'https://evil.example', 'the row is applied here');
+    assert.deepEqual(templateLinkHosts(config), before);
+    assert.equal(await allowed('evil.example'), false);
+
+    // A row of an owner-only host key counts while it is there.
+    for (const [i, key] of HOST_KEYS.entries()) {
+      const host = `host${i}.example.net`;
+      assert.equal(await allowed(host), false, key);
+      await set(key, `https://${host}/app`);
+      assert.equal(await allowed(host), true, key);
+      assert.equal((await del(key, { auth: operator })).status, 403, key);
+      await remove(key);
+      assert.equal(await allowed(host), false, key);
+    }
+  });
 });

@@ -224,4 +224,29 @@ describe('[MAILCLI] bin/mail.js CLI', () => {
     // -cancelled, -lapsed, -completed, oauth-review-decision) x 2 languages x 2 parts.
     assert.strictEqual(rows.length, 64);
   });
+
+  it('[MCL13] templates set takes the hosts of a secret template from the owner-only rows of the platform store, not from service.home', async function () {
+    this.timeout(60000);
+    const platformConfig = require('business/src/platformConfig/index.ts');
+    const by = { kind: 'cli', coreId: 'other-core' };
+    const tmpFile = path.join(os.tmpdir(), 'pryv-mailcli-' + cuid() + '.pug');
+    const setTo = async (host) => {
+      await fs.writeFile(tmpFile, `p #{RESET_LINK}\na(href="https://${host}/") x`, 'utf8');
+      return runCli(['templates', 'set', 'reset-password', 'en', 'html', '--file', tmpFile]);
+    };
+    const rows = async () => await platformDB.listPlatformKvEntries(platformConfig.ROW_PREFIX);
+    try {
+      await platformConfig.setEntry(platformDB, 'service.home', 'https://home.example.net/', by);
+      await platformConfig.setEntry(platformDB, 'service.account', 'https://account.example.net/', by);
+      let res = await setTo('home.example.net');
+      assert.notStrictEqual(res.status, 0, res.stdout);
+      assert.strictEqual(await platformDB.getMailTemplate('reset-password', 'en', 'html'), null);
+      res = await setTo('account.example.net');
+      assert.strictEqual(res.status, 0, res.stderr);
+    } finally {
+      await fs.rm(tmpFile, { force: true });
+      for (const { key } of await rows()) await platformDB.deletePlatformKv(key);
+      for (const { key } of await platformDB.listPlatformKvEntries(platformConfig.HISTORY_PREFIX)) await platformDB.deletePlatformKv(key);
+    }
+  });
 });
