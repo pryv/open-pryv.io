@@ -20,8 +20,10 @@ import { createHash } from 'node:crypto';
  *   exports, each starting at the previous one's `toTime`, tile the trail.
  * - Files: mode 0600 (the records name accounts and administrators, and keep
  *   IP addresses of opted-in public calls); the data file is written under a
- *   temporary name and renamed once complete, the manifest last: a manifest
- *   on disk means a complete export. An existing file is never overwritten.
+ *   temporary name and published once complete, the manifest last: a manifest
+ *   on disk means a complete export. Publishing is exclusive (a hard link, or
+ *   an exclusive copy), so an existing file is never overwritten, even by an
+ *   export of the same name running at the same time.
  * - Manifest: format, core, server version, range, count, first and last
  *   record, the SHA-256 of the data file, the ids of the keys that made the
  *   account-name hashes in it; `signature`, `keyId` and `chain` are reserved
@@ -29,6 +31,13 @@ import { createHash } from 'node:crypto';
  */
 
 export const EXPORT_FORMAT = 'pryv-platform-trail-export/1';
+/**
+ * The newest end of an export (`toTime`): this long before the export starts.
+ * A record takes its time when it is built and is committed afterwards, by
+ * any process of the core; one dated just before `toTime` and committed after
+ * the read would be in no export, the next one starting at `toTime`.
+ */
+export const EXPORT_SETTLE_MS = 60 * 1000;
 export const MANIFEST_SUFFIX = '.manifest.json';
 
 /** Top-level keys of a line, in this order; any other key follows, sorted. */
@@ -143,11 +152,7 @@ export async function writeTrailExport (records: AsyncIterable<TrailRecord>, opt
     throw err;
   }
   nodeFs.closeSync(fd);
-  if (nodeFs.existsSync(out)) {
-    nodeFs.rmSync(partial, { force: true });
-    throw new Error(`${out} appeared during the export: not overwritten`);
-  }
-  nodeFs.renameSync(partial, out);
+  publishExclusive(partial, out);
   const manifest: ExportManifest = {
     format: EXPORT_FORMAT,
     coreId: opts.coreId,
@@ -166,7 +171,90 @@ export async function writeTrailExport (records: AsyncIterable<TrailRecord>, opt
   };
   const manifestPath = out + MANIFEST_SUFFIX;
   const manifestPartial = manifestPath + '.partial-' + process.pid;
-  nodeFs.writeFileSync(manifestPartial, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-  nodeFs.renameSync(manifestPartial, manifestPath);
+  try {
+    const mfd = nodeFs.openSync(manifestPartial, 'wx', 0o600);
+    try {
+      nodeFs.writeSync(mfd, JSON.stringify(manifest, null, 2) + '\n');
+      nodeFs.fsyncSync(mfd);
+    } finally {
+      nodeFs.closeSync(mfd);
+    }
+    publishExclusive(manifestPartial, manifestPath);
+  } catch (err) {
+    // A data file without its manifest is an incomplete export: this run's own data file goes.
+    nodeFs.rmSync(manifestPartial, { force: true });
+    nodeFs.rmSync(out, { force: true });
+    throw new Error(`the manifest ${manifestPath} could not be written (${(err as Error).message}): the export is removed`);
+  }
+  fsyncDirectory(nodePath.dirname(out));
   return manifest;
+}
+
+/**
+ * Moves the complete `partial` to `target` only when `target` does not exist,
+ * atomically (a hard link fails with EEXIST; a rename would replace a file
+ * another export published meanwhile), then removes `partial`. Where hard
+ * links are not available, an exclusive copy.
+ */
+function publishExclusive (partial: string, target: string): void {
+  try {
+    try {
+      nodeFs.linkSync(partial, target);
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === 'EEXIST') throw new Error(`${target} exists: an export never overwrites a file`);
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS' && code !== 'EXDEV' && code !== 'EOPNOTSUPP') throw err;
+      try {
+        nodeFs.copyFileSync(partial, target, nodeFs.constants.COPYFILE_EXCL);
+      } catch (copyErr) {
+        if ((copyErr as { code?: string }).code === 'EEXIST') throw new Error(`${target} exists: an export never overwrites a file`);
+        throw copyErr;
+      }
+      nodeFs.chmodSync(target, 0o600);
+    }
+  } finally {
+    nodeFs.rmSync(partial, { force: true });
+  }
+}
+
+/** Best effort: the directory entries of the published files reach the disk. */
+function fsyncDirectory (dir: string): void {
+  try {
+    const dfd = nodeFs.openSync(dir, 'r');
+    try { nodeFs.fsyncSync(dfd); } finally { nodeFs.closeSync(dfd); }
+  } catch { /* not supported on every platform */ }
+}
+
+/**
+ * Removes the temporary files a killed export left beside `out`
+ * (`<out>.partial-<pid>`, `<out>.manifest.json.partial-<pid>`) whose process is
+ * gone: they hold personal data. Returns the files removed.
+ */
+export function removeStalePartials (out: string): string[] {
+  const target = nodePath.resolve(out);
+  const dir = nodePath.dirname(target);
+  const removed: string[] = [];
+  let names: string[];
+  try {
+    names = nodeFs.readdirSync(dir);
+  } catch {
+    return removed;
+  }
+  for (const base of [nodePath.basename(target), nodePath.basename(target) + MANIFEST_SUFFIX]) {
+    for (const name of names) {
+      const m = name.startsWith(base + '.partial-') ? /^(\d+)$/.exec(name.slice(base.length + '.partial-'.length)) : null;
+      if (m == null) continue;
+      const pid = Number(m[1]);
+      let alive = pid === process.pid;
+      if (!alive) {
+        try { process.kill(pid, 0); alive = true; } catch (err) { alive = (err as { code?: string }).code === 'EPERM'; }
+      }
+      if (alive) continue;
+      try {
+        nodeFs.rmSync(nodePath.join(dir, name), { force: true });
+        removed.push(name);
+      } catch { /* left: reported by its absence from the list */ }
+    }
+  }
+  return removed;
 }

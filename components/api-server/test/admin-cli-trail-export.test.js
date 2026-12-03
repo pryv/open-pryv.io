@@ -100,8 +100,11 @@ describe('[PTRE] bin/admin.js audit export', function () {
       const stored = await trail.getOneEvent(JSON.parse(line).id);
       assert.strictEqual(line, exportLine(stored));
     }
-    assert.match(lines[0], /^\{"id":"ptre-0","time":1000000000,"endTime":1000000000,"type":"audit-log\/pryv-api","streamIds":\[/);
-    assert.ok(lines[0].includes('"content":{"action":"ptre.record","record":{"subject":{"via":"admin-key"},"target":{"hashKeyId":"k1","userId":"u-ptre-0","usernameHash":"h"}}}'), lines[0]);
+    // The whole line, as one literal: each audit engine's run is held to these exact bytes.
+    assert.strictEqual(lines[0], '{"id":"ptre-0","time":1000000000,"endTime":1000000000,"type":"audit-log/pryv-api",' +
+      '"streamIds":["access-ptre","action-ptre.record"],' +
+      '"content":{"action":"ptre.record","record":{"subject":{"via":"admin-key"},"target":{"hashKeyId":"k1","userId":"u-ptre-0","usernameHash":"h"}}},' +
+      '"created":1000000000,"createdBy":"system","modified":1000000000,"modifiedBy":"system"}');
   });
 
   it('[PTRE2] the manifest: format, core, range, count, first and last, the SHA-256 of the file, the name-hash keys; signature fields reserved', () => {
@@ -174,6 +177,21 @@ describe('[PTRE] bin/admin.js audit export', function () {
     assert.strictEqual(exportLine(a), '{"id":"x","time":1,"endTime":1,"type":"t","streamIds":["s"],"content":{"a":{"c":null,"d":[{"y":2,"z":1}]},"b":1}}');
   });
 
+  it('[PTRE9] --until is at least a minute ago (records still being written are left to the next export); by default, a minute ago', () => {
+    const recent = runCli(['audit', 'export', '--out', path.join(dir, 'recent.jsonl'), '--since', at(T), '--until', new Date(Date.now() - 10000).toISOString()]);
+    assert.strictEqual(recent.status, 1, recent.stdout);
+    assert.match(recent.stderr, /--until must be at least 60 s ago/);
+    assert.ok(!fs.existsSync(path.join(dir, 'recent.jsonl')));
+    const out = path.join(dir, 'default-until.jsonl');
+    const started = Date.now() / 1000;
+    // (Recent ranges only: an export covering old records would show as the exportRef of the retention tests.)
+    const res = runCli(['audit', 'export', '--out', out, '--since', '5m']);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    const manifest = JSON.parse(fs.readFileSync(out + MANIFEST_SUFFIX, 'utf8'));
+    assert.ok(manifest.toTime <= Date.now() / 1000 - 60 && manifest.toTime >= started - 61, String(manifest.toTime));
+    assert.strictEqual(runCli(['audit', 'export', '--out', path.join(dir, 'm2.jsonl'), '--since', '5m', '--until', '2m']).status, 0, 'two minutes ago is fine');
+  });
+
   it('[PTRE8] an export whose record this process cannot write is refused before anything is written', async function () {
     if (typeof storage.existingPathForUser !== 'function' || process.getuid?.() === 0) return this.skip(); // a file per account, not run as root
     const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
@@ -189,5 +207,46 @@ describe('[PTRE] bin/admin.js audit export', function () {
     } finally {
       fs.chmodSync(file, mode);
     }
+  });
+});
+
+/** [PTRE] the file side of an export, without a core: publishing never replaces a file, stale temporary files. */
+describe('[PTRE] platform trail export files', function () {
+  const { writeTrailExport, removeStalePartials } = require('audit/src/platformTrailExport.ts');
+  let dir;
+  before(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptre-files-')); });
+  after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const opts = (out) => ({ out, fromTime: null, toTime: 100, coreId: 'c', serverVersion: null, createdAt: 1 });
+  /** Records whose reading, half way, runs `meanwhile` (another export publishing the same name). */
+  async function * recordsWhile (meanwhile) {
+    yield { id: 'a', time: 1 };
+    meanwhile();
+    yield { id: 'b', time: 2 };
+  }
+  const partialsIn = () => fs.readdirSync(dir).filter((n) => n.includes('.partial-'));
+
+  it('[PTRE10] a data file or a manifest published by another export meanwhile is never replaced; this run leaves nothing', async () => {
+    const out = path.join(dir, 'race.jsonl');
+    await assert.rejects(writeTrailExport(recordsWhile(() => fs.writeFileSync(out, 'other export\n')), opts(out)), /exists: an export never overwrites a file/);
+    assert.strictEqual(fs.readFileSync(out, 'utf8'), 'other export\n');
+    assert.deepStrictEqual(partialsIn(), []);
+    const out2 = path.join(dir, 'race2.jsonl');
+    await assert.rejects(writeTrailExport(recordsWhile(() => fs.writeFileSync(out2 + '.manifest.json', '{"other":true}\n')), opts(out2)), /manifest .* could not be written/);
+    assert.strictEqual(fs.readFileSync(out2 + '.manifest.json', 'utf8'), '{"other":true}\n');
+    assert.ok(!fs.existsSync(out2), 'a data file without its manifest is removed');
+    assert.deepStrictEqual(partialsIn(), []);
+  });
+
+  it('[PTRE11] the temporary files of a stopped export are removed by the next one; those of a running one are kept', () => {
+    const out = path.join(dir, 'stale.jsonl');
+    const deadPid = 2147483646;
+    fs.writeFileSync(out + '.partial-' + deadPid, 'x', { mode: 0o600 });
+    fs.writeFileSync(out + '.manifest.json.partial-' + deadPid, 'x', { mode: 0o600 });
+    fs.writeFileSync(out + '.partial-' + process.pid, 'x', { mode: 0o600 });
+    fs.writeFileSync(out + '.partial-notapid', 'x', { mode: 0o600 });
+    assert.deepStrictEqual(removeStalePartials(out).sort(), ['stale.jsonl.manifest.json.partial-' + deadPid, 'stale.jsonl.partial-' + deadPid].sort());
+    assert.ok(fs.existsSync(out + '.partial-' + process.pid), 'a live process\'s file stays');
+    assert.ok(fs.existsSync(out + '.partial-notapid'), 'not one of ours');
   });
 });

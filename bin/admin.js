@@ -374,18 +374,31 @@ function trailLine (e) {
  * platform trail as JSON Lines, oldest first, read from the audit storage
  * (the whole trail, with none of the route's paging limits), with a manifest
  * holding its SHA-256 (`<file>.manifest.json`); both files mode 0600, never
- * overwritten. `--since` inclusive, `--until` exclusive (default: now), so
- * that consecutive exports tile. The export is recorded in the trail
+ * overwritten. `--since` inclusive, `--until` exclusive (default: a minute
+ * ago: a record takes its time before its write commits, so the last minute
+ * is left to the next export, and a later `--until` is refused), so that
+ * consecutive exports tile. The export is recorded in the trail
  * (`admin.cli.trail.exported`: range, count, digest, never the path); one
- * whose record this process cannot write is refused before it starts.
+ * whose record this process cannot write is refused before it starts, and
+ * one whose record fails once the files are written exits with status 1.
  */
 async function auditExportCommand ({ config, storages }, a) {
   const trail = require('../components/api-server/src/methods/systemAdminAudit.ts');
-  const { writeTrailExport, exportTargetProblem, MANIFEST_SUFFIX } = require('../components/audit/src/platformTrailExport.ts');
+  const { writeTrailExport, exportTargetProblem, removeStalePartials, MANIFEST_SUFFIX, EXPORT_SETTLE_MS } = require('../components/audit/src/platformTrailExport.ts');
   const now = Date.now();
+  const settled = now - EXPORT_SETTLE_MS;
   const fromTime = a.since != null ? parseSince(a.since, now, '--since') / 1000 : null;
-  const toTime = a.until != null ? parseSince(a.until, now, '--until') / 1000 : now / 1000;
+  let toTime = settled / 1000;
+  if (a.until != null) {
+    const until = parseSince(a.until, now, '--until');
+    if (until > settled) {
+      throw new Error('--until must be at least ' + (EXPORT_SETTLE_MS / 1000) + ' s ago (' + iso(settled) + '): a record of the last ' +
+        (EXPORT_SETTLE_MS / 1000) + ' s may not be written yet, and the next export, starting at --until, would never hold it');
+    }
+    toTime = until / 1000;
+  }
   if (fromTime != null && fromTime >= toTime) throw new Error('--since must be before --until');
+  for (const name of removeStalePartials(a.out)) console.log('Removed ' + name + ', left by an export that was stopped.');
   const targetProblem = exportTargetProblem(a.out);
   if (targetProblem != null) {
     console.error('admin: ' + targetProblem + '.');
@@ -407,6 +420,7 @@ async function auditExportCommand ({ config, storages }, a) {
     return 1;
   }
   if (refusedUnrecorded(config, 'trail.exported')) return 1;
+  const recorded = trailRecordPlan(config, 'trail.exported') != null;
   const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
   const store = await storages.auditStorage.forUser(PLATFORM_TRAIL_USER_ID);
   const query = [{ type: 'lowerOrEqual', content: { field: 'time', value: toTime } }];
@@ -421,7 +435,7 @@ async function auditExportCommand ({ config, storages }, a) {
     serverVersion,
     createdAt: now / 1000
   });
-  await recordAct(config, 'trail.exported', {}, {
+  const stored = await recordAct(config, 'trail.exported', {}, {
     fromTime: manifest.fromTime, toTime: manifest.toTime, count: manifest.count, first: manifest.first, last: manifest.last, sha256: manifest.sha256
   });
   console.log('Exported ' + manifest.count + ' record(s) of the platform trail of this core' +
@@ -430,6 +444,14 @@ async function auditExportCommand ({ config, storages }, a) {
   console.log('  manifest   ' + path.resolve(a.out) + MANIFEST_SUFFIX);
   console.log('  sha256     ' + manifest.sha256);
   console.log('The export holds personal data (account ids, keyed name hashes, IP addresses of opted-in public calls): keep it under the same retention policy as the trail.');
+  if (!recorded) {
+    console.log('Not recorded in the trail: the audit filters (audit.storage.filter, audit.platformTrail.filter) do not keep admin.cli.trail.exported.');
+    return 0;
+  }
+  if (!stored) {
+    console.error('admin: the files are complete, but the record of this export in the trail was not written (see above).');
+    return 1;
+  }
   return 0;
 }
 
@@ -645,10 +667,11 @@ const ACT_METHOD_IDS = Object.freeze({
  * `audit.syslog.active`, through the audit syslog channel (notice level); and
  * one record in this core's platform trail (`storeAct`), so a later
  * investigation finds the acts done from a shell. `result`: what the act
- * produced, kept as is in the record (never a secret).
+ * produced, kept as is in the record (never a secret). Resolves false when
+ * the record should be in the trail and was not written.
  */
 async function recordAct (config, act, fields, result) {
-  await storeAct(config, act, fields, result);
+  const stored = await storeAct(config, act, fields, result);
   let osUser = 'unknown';
   try { osUser = require('os').userInfo().username; } catch (_e) { /* no passwd entry in some containers */ }
   const parts = ['admin-cli', act];
@@ -657,7 +680,7 @@ async function recordAct (config, act, fields, result) {
   parts.push('osUser:' + osUser, 'core:' + String(config.get('core:id') ?? 'single'));
   const line = parts.join(' ');
   require('@pryv/boiler').getLogger('admin-cli').info(line);
-  if (config.get('audit:syslog:active') !== true) return;
+  if (config.get('audit:syslog:active') !== true) return stored;
   try {
     const winston = require('winston');
     require('winston-syslog');
@@ -673,6 +696,7 @@ async function recordAct (config, act, fields, result) {
   } catch (err) {
     console.error('admin: the syslog line was not sent: ' + err.message);
   }
+  return stored;
 }
 
 /**
@@ -711,16 +735,17 @@ function refusedUnrecorded (config, act) {
  * The record of an act of this tool in the platform trail (`trailRecordPlan`):
  * `{ subject: { via: 'cli', osUser }, target?: { userId }, diff?, result? }`,
  * never a code. The act was refused beforehand when the record could not be
- * written (`refusedUnrecorded`); a record that still fails is reported.
+ * written (`refusedUnrecorded`); a record that still fails is reported, and
+ * resolves false (true when written, or when none is kept).
  */
 async function storeAct (config, act, fields, result) {
   try {
     const plan = trailRecordPlan(config, act);
-    if (plan == null) return;
+    if (plan == null) return true;
     if (plan.problem != null) {
       console.error('admin: the platform-trail record of this act was not written: ' + plan.problem +
         ' (run this tool as the server\'s user); the act is in the log line.');
-      return;
+      return false;
     }
     const record = {};
     const diff = {};
@@ -732,8 +757,10 @@ async function storeAct (config, act, fields, result) {
     if (Object.keys(diff).length > 0) record.diff = diff;
     if (result != null) record.result = result;
     await require('../components/api-server/src/methods/helpers/shellActTrail.ts').writeShellRecord(plan, 'admin-cli', record);
+    return true;
   } catch (err) {
     console.error('admin: the platform-trail record of this act was not written: ' + ((err && err.message) || err));
+    return false;
   }
 }
 
@@ -841,7 +868,9 @@ function printUsage (stream) {
     '  node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]',
     '                                                this core\'s platform trail as JSON Lines, oldest first,',
     '                                                with <file>.manifest.json (its SHA-256); --since included,',
-    '                                                --until excluded (default: now); files mode 0600, never',
+    '                                                --until excluded, at least 60 s ago (default: 60 s ago:',
+    '                                                records still being written are left to the next export',
+    '                                                starting there, so exports tile); files mode 0600, never',
     '                                                overwritten; the export is recorded in the trail. Export',
     '                                                before audit.platformTrail.retentionDays removes records',
     '                                                you must keep',
