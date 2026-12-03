@@ -26,6 +26,9 @@
 - To relate to the refused counterparty, end every relationship with the other one; for `anchor-stream` /
   `relationship-record`, also delete the per-peer streams of that scope (`streams.delete`, allowed once no
   relationship uses them).
+- Accepter side: when a per-peer stream of a new relationship cannot be created or read back, the accept now
+  fails with the retried `cmc-counterparty-conflict-check-failed` and no grant is minted (before, the failure was
+  logged and the grant minted anyway).
 
 ### Security: a counterparty changes only the messages it wrote (behaviour change)
 
