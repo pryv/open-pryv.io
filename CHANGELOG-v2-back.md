@@ -83,6 +83,11 @@
   the check reads the files of every user directory the users index does not list (deleted test accounts keep
   theirs, about a thousand by the end of an api-server run); under load a check took over 60 s and stopped the run.
 
+### Portal default version 0.5.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.5.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ## 2.0.0-rc.97 - 2026-12-02
 
 ### Dependencies: `ws` 8.23.1 and `node-forge` 1.4.4 (security advisories)

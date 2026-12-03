@@ -36,6 +36,7 @@ Each point is detailed in its section below (or in CHANGELOG-v2-back for the dep
   2.0.0-rc.97 tool created without printing it (run it again).
 - **Dependencies:** `fast-xml-parser` is out of the tree (GHSA-7cfw-w2rf-f3jc, moderate, via the S3 client). Pull
   the new image.
+- **Portal:** the default portal entry serves the published platform portal 0.5.0.
 
 ### Delegation: no chains, and internal credentials no longer listed
 
@@ -364,6 +365,15 @@ account holds is still reported.
   The chain rules are enforced on the user's core when the user accepts
   (`consent/scope-update-cmc`: `cmc-insufficient-permissions` or `cmc-offer-invalid-permissions`,
   nothing applied, nothing delivered back). No behaviour change.
+
+### Portal: platform portal 0.5.0
+
+- The default portal entry serves the published platform portal 0.5.0
+  (https://pryv.github.io/app-web-platform-portal/0.5.0/): its DNS page shows and edits the platform's whole zone (the
+  bare domain, MX and CAA records, the configuration files' entries, where each core stands) and respects a core's
+  lockdown of `dns:zone`; it links the account app's second-factor page when administrators must sign in with one;
+  the account list picks the cores to search, the page size and its columns (the account fields the platform shows);
+  the effective configuration is a tree with key descriptions; the OAuth review words the team-member refusals.
 
 ## 2.0.0-rc.97 - 2026-12-02
 
