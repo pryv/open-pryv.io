@@ -89,6 +89,22 @@ export function summaryInterruptedError (): Error & { code: string } {
   return err;
 }
 
+/** A position in the order `(time ASC, id ASC)` of a trail: the bound of a prune. */
+export interface PruneBoundary {
+  time: number;
+  id: string;
+}
+
+/** What {@link UserAuditDatabase.pruneRange} finds before anything is removed. */
+export interface PruneRange {
+  /** Records of the prefix, at most the `maxCount` asked for. */
+  count: number;
+  /** The oldest record of the prefix, null when it is empty. */
+  first: PruneBoundary | null;
+  /** The newest record of the prefix (the boundary to hand to `pruneThrough`), null when it is empty. */
+  last: PruneBoundary | null;
+}
+
 /** Row type counted as an error by `summarize`. */
 export const SUMMARY_ERROR_TYPE = 'audit-log/pryv-api-error';
 
@@ -160,6 +176,32 @@ export interface UserAuditDatabase {
   exportAllEventsStreamed? (): AsyncIterable<AuditExportRow>;
   /** Rows whose id is already stored are skipped (the stored row is kept); the others are inserted. */
   importAllEvents (events: AuditExportRow[]): Promise<void>;
+
+  // Retention: removal of an oldest prefix. Optional (feature-detected, not in
+  // REQUIRED_METHODS); an engine implements both or neither.
+  //
+  // ⚑ The only way records of a trail are removed by age. The order is
+  // `(time ASC, id ASC)` over every row of the trail (history and deleted rows
+  // included; rows without a time are never part of a prefix), and what goes
+  // is always a contiguous oldest prefix of it, up to a boundary the caller
+  // read beforehand with `pruneRange`: never a selection. A hash chain of the
+  // records stays verifiable after such a cut from an anchor at the boundary;
+  // a selective delete would break it. Never add a selective delete for a
+  // retention.
+
+  /**
+   * The oldest records with `time < beforeTime`, at most `maxCount` of them,
+   * in the order `(time ASC, id ASC)`: how many, the first and the last. Reads
+   * only.
+   */
+  pruneRange? (beforeTime: number, maxCount: number): Promise<PruneRange>;
+  /**
+   * Removes the oldest records up to and including `boundary` in the order
+   * `(time ASC, id ASC)`, at most `limit` of them (the oldest first), in one
+   * statement. The indexes kept beside the records (access and action ids)
+   * no longer list a removed record. Returns how many went.
+   */
+  pruneThrough? (boundary: PruneBoundary, limit: number): Promise<{ removed: number }>;
 }
 
 const REQUIRED_METHODS: string[] = [

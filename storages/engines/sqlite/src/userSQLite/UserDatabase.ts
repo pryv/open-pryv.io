@@ -755,6 +755,40 @@ UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance
   return res;
 };
 
+// -- Retention: removal of an oldest prefix (audit trails) --
+
+const PRUNE_PREFIX = 'SELECT rowid, time, eventid FROM events WHERE time < @before ORDER BY time ASC, eventid ASC LIMIT @limit';
+
+/**
+ * The oldest prefix of `time < beforeTime` (at most `maxCount` rows, order
+ * `time, eventid`; `eventid` compared as bytes): the `time` index, read only.
+ */
+AuditUserDatabase.prototype.pruneRange = async function (this: UserDatabaseInstance, beforeTime: number, maxCount: number): Promise<{ count: number, first: { time: number, id: string } | null, last: { time: number, id: string } | null }> {
+  const binds = { before: beforeTime, limit: maxCount };
+  const count = Number((this.db.prepare(`SELECT count(*) AS n FROM (${PRUNE_PREFIX})`).get(binds) as { n: number }).n);
+  if (count === 0) return { count: 0, first: null, last: null };
+  const first = this.db.prepare(PRUNE_PREFIX).get({ before: beforeTime, limit: 1 }) as { time: number, eventid: string };
+  const last = this.db.prepare(`SELECT time, eventid FROM (${PRUNE_PREFIX}) ORDER BY time DESC, eventid DESC LIMIT 1`).get(binds) as { time: number, eventid: string };
+  return { count, first: { time: first.time, id: first.eventid }, last: { time: last.time, id: last.eventid } };
+};
+
+/**
+ * Removes the oldest rows through `boundary` (order `time, eventid`), at most
+ * `limit`, in one write transaction (safe against the other processes writing
+ * this file). The full-text index follows by its trigger; the access / action
+ * terms table is refilled when rows went (about one row read per distinct
+ * term, see `fillTerms`).
+ */
+AuditUserDatabase.prototype.pruneThrough = async function (this: UserDatabaseInstance, boundary: { time: number, id: string }, limit: number): Promise<{ removed: number }> {
+  let removed = 0;
+  await concurrentSafeWrite.execute(() => {
+    removed = this.db.prepare('DELETE FROM events WHERE rowid IN (SELECT rowid FROM events WHERE time <= @time AND (time < @time OR eventid <= @id) ' +
+      'ORDER BY time ASC, eventid ASC LIMIT @limit)').run({ time: boundary.time, id: boundary.id, limit }).changes;
+  });
+  if (removed > 0) await rebuildTerms(this);
+  return { removed };
+};
+
 // -- Audit summary --
 
 // At most this many rows of the range are aggregated per synchronous window by `summarize`.

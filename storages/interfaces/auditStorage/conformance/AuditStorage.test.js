@@ -554,6 +554,100 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn, engi
         });
       });
 
+      // Retention: the oldest prefix of a trail, up to a boundary read first.
+      describe('pruneRange() / pruneThrough() (when present)', () => {
+        let pruneUserId, otherUserId, pruneDb, otherDb;
+        // Times with ties: ids order the records sharing a time.
+        const RECORDS = [
+          ['p-a', 100], ['p-b', 200], ['p-c', 200], ['p-d', 200], ['p-e', 300], ['p-f', 400], ['p-g', 500]
+        ];
+        const record = (id, time, n) => ({
+          id,
+          streamIds: ['access-prune-' + (n % 2), 'action-prune.' + id],
+          type: 'audit-log/pryv-api',
+          time,
+          created: time,
+          createdBy: 'test',
+          modified: time,
+          modifiedBy: 'test'
+        });
+
+        before(async function () {
+          pruneUserId = getUserId() + '-prune';
+          pruneDb = await storage.forUser(pruneUserId);
+          if (typeof pruneDb.pruneRange !== 'function' && typeof pruneDb.pruneThrough !== 'function') return this.skip();
+          otherUserId = getUserId() + '-prune-other';
+          otherDb = await storage.forUser(otherUserId);
+        });
+
+        beforeEach(async function () {
+          if (pruneDb == null || typeof pruneDb.pruneRange !== 'function') return;
+          for (const db of [pruneDb, otherDb]) {
+            await db.deleteEvents({ query: [] });
+            // Inserted out of order: the order is the records', not the insertion's.
+            for (const [n, [id, time]] of [...RECORDS.entries()].reverse()) await db.createEvent(record(id, time, n));
+          }
+        });
+
+        after(async () => {
+          if (cleanupFn && pruneUserId != null) await cleanupFn(pruneUserId);
+          if (cleanupFn && otherUserId != null) await cleanupFn(otherUserId);
+        });
+
+        const ids = async (db) => (await db.getEvents({ query: [], options: { sort: { time: 1 } } })).map((e) => e.id).sort();
+
+        it('[ATRP1] an engine implements both or neither', () => {
+          assert.strictEqual(typeof pruneDb.pruneRange, 'function');
+          assert.strictEqual(typeof pruneDb.pruneThrough, 'function');
+        });
+
+        it('[ATRP2] pruneRange() reads the oldest prefix before a time: count, first and last in the order (time, id), capped, nothing removed', async () => {
+          assert.deepStrictEqual(await pruneDb.pruneRange(300, 100), { count: 4, first: { time: 100, id: 'p-a' }, last: { time: 200, id: 'p-d' } });
+          assert.deepStrictEqual(await pruneDb.pruneRange(300, 2), { count: 2, first: { time: 100, id: 'p-a' }, last: { time: 200, id: 'p-b' } });
+          assert.deepStrictEqual(await pruneDb.pruneRange(100, 100), { count: 0, first: null, last: null }, 'the bound is exclusive');
+          assert.strictEqual((await ids(pruneDb)).length, RECORDS.length, 'a read only');
+        });
+
+        it('[ATRP3] pruneThrough() removes the prefix through the boundary only: a record sharing its time but ordered after it stays', async () => {
+          assert.deepStrictEqual(await pruneDb.pruneThrough({ time: 200, id: 'p-c' }, 1000), { removed: 3 });
+          assert.deepStrictEqual(await ids(pruneDb), ['p-d', 'p-e', 'p-f', 'p-g']);
+          assert.deepStrictEqual(await pruneDb.pruneRange(1000, 100), { count: 4, first: { time: 200, id: 'p-d' }, last: { time: 500, id: 'p-g' } });
+        });
+
+        it('[ATRP4] pruneThrough() honours its limit, the oldest first; repeated calls drain the prefix, then remove nothing', async () => {
+          const boundary = (await pruneDb.pruneRange(400, 100)).last;
+          assert.deepStrictEqual(boundary, { time: 300, id: 'p-e' });
+          assert.deepStrictEqual(await pruneDb.pruneThrough(boundary, 2), { removed: 2 });
+          assert.deepStrictEqual(await ids(pruneDb), ['p-c', 'p-d', 'p-e', 'p-f', 'p-g']);
+          assert.deepStrictEqual(await pruneDb.pruneThrough(boundary, 2), { removed: 2 });
+          assert.deepStrictEqual(await pruneDb.pruneThrough(boundary, 2), { removed: 1 });
+          assert.deepStrictEqual(await pruneDb.pruneThrough(boundary, 2), { removed: 0 });
+          assert.deepStrictEqual(await ids(pruneDb), ['p-f', 'p-g']);
+        });
+
+        it('[ATRP5] another trail is untouched', async () => {
+          await pruneDb.pruneThrough({ time: 1000, id: 'z' }, 1000);
+          assert.deepStrictEqual(await ids(pruneDb), []);
+          assert.deepStrictEqual(await ids(otherDb), RECORDS.map(([id]) => id).sort());
+        });
+
+        it('[ATRP6] a removed record is no longer listed by its access or action stream', async () => {
+          await pruneDb.pruneThrough({ time: 200, id: 'p-d' }, 1000);
+          const byAction = await pruneDb.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-prune.p-b'] }]] }] });
+          assert.deepStrictEqual(byAction, []);
+          const byAccess = await pruneDb.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['access-prune-0'] }]] }], options: { sort: { time: 1 } } });
+          assert.deepStrictEqual(byAccess.map((e) => e.id), ['p-e', 'p-g']);
+          const actions = (await pruneDb.getAllActions()).map((r) => r.term).sort();
+          assert.deepStrictEqual(actions, ['action-prune.p-e', 'action-prune.p-f', 'action-prune.p-g']);
+          const accesses = (await pruneDb.getAllAccesses()).map((r) => r.term).sort();
+          assert.deepStrictEqual(accesses, ['access-prune-0', 'access-prune-1']);
+          // p-g alone left: access-prune-1 (p-f's) drops out.
+          await pruneDb.pruneThrough({ time: 400, id: 'p-f' }, 1000);
+          assert.deepStrictEqual((await pruneDb.getAllAccesses()).map((r) => r.term), ['access-prune-0']);
+          assert.deepStrictEqual((await pruneDb.getAllActions()).map((r) => r.term), ['action-prune.p-g']);
+        });
+      });
+
       // The default audit read of an app token: its own access among the
       // records of many. Ids follow the insertion order, so the tie order of
       // both engines (time then eventid, time then insertion) is the same.
