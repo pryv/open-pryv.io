@@ -28,6 +28,8 @@ const RESPONSE = 'response/collector-v1';
 const INVITE = 'invite/collector-v1';
 const REQUEST = 'request/collector-client-v1';
 const T0 = 1700000000;
+// A signal a process sends itself is caught by any of its threads: time for it to arrive.
+const WAIT = 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);';
 
 /**
  * [LGCC] bin/cmc-scrub-credentials.js: the legacy collector records
@@ -54,7 +56,7 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     return res.stdout;
   }
   function spawnCli (username, args, env = {}) {
-    const res = spawnSync('node', [CLI, '--user', username, ...args], {
+    const res = spawnSync('node', [CLI, ...(username != null ? ['--user', username] : []), ...args], {
       cwd: path.resolve(__dirname, '../../../'),
       // `service.api` as an operator's file gives it (the CLI does not fetch the service information).
       env: { ...process.env, ...childStorageEngineEnv(), service__api: ApiEndpoint.build('{username}'), ...env },
@@ -312,7 +314,7 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     // The child signals itself when it prints the account, before its first write.
     const preload = path.join(tmpDir, 'signal.cjs');
     fs.writeFileSync(preload, `const log = console.log;
-      console.log = (line, ...rest) => { log(line, ...rest); if (String(line).includes('LIVE access')) process.kill(process.pid, process.env.LGC_SIGNAL); };`);
+      console.log = (line, ...rest) => { log(line, ...rest); if (String(line).includes('LIVE access')) { process.kill(process.pid, process.env.LGC_SIGNAL); ${WAIT} } };`);
     for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
       const file = path.join(tmpDir, signal + '.jsonl');
       const res = spawnCli(doctor, ['--legacy-collector', '--report', file],
@@ -345,6 +347,42 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     assert.ok(!(res.stdout + res.stderr).includes('disk full'), 'the message is not printed');
     assert.strictEqual((await rowOf(doctor, id)).content.apiEndpoint, ApiEndpoint.build(patient, tokens.live), 'not rewritten');
     await mall.events.delete(doctor, await mall.events.getOne(doctor, id));
+  });
+
+  it('[LGCE] a whole-core run stopped by an error or a signal in its second account: the first is reported and rewritten, the second is neither written nor lost', async function () {
+    for (const how of ['error', 'SIGTERM']) {
+      const rows = { [doctor]: cuid(), [patient]: cuid() };
+      const endpoint = { [doctor]: ApiEndpoint.build(patient, tokens.live), [patient]: ApiEndpoint.build(doctor, tokens.doctor) };
+      const streams = { [doctor]: 'col-active', [patient]: 'app-client-dr-form' };
+      for (const username of [doctor, patient]) {
+        await mall.events.create(username, { id: rows[username], type: INVITE, streamIds: [streams[username]], time: T0, content: { name: 'W', apiEndpoint: endpoint[username] } });
+      }
+      const preload = path.join(tmpDir, 'second-' + how + '.cjs');
+      fs.writeFileSync(preload, `const fs = require('fs'); const write = fs.writeFileSync; let n = 0;
+        fs.writeFileSync = (fd, data, ...rest) => {
+          if (String(data).includes('"kind":"record"') && ++n === 2) {
+            if ('${how}' === 'error') throw new Error('disk full');
+            process.kill(process.pid, '${how}');
+            ${WAIT} // delivered before the next turn
+          }
+          return write(fd, data, ...rest);
+        };`);
+      const file = path.join(tmpDir, 'second-' + how + '.jsonl');
+      const res = spawnCli(null, ['--legacy-collector', '--report', file], { NODE_OPTIONS: ((process.env.NODE_OPTIONS ?? '') + ' --require ' + preload).trim() });
+      assert.strictEqual(res.status, how === 'error' ? 1 : 143, res.stdout + res.stderr);
+      const stoppedIn = res.stdout.match(/STOPPED in account (\S+) /)?.[1];
+      assert.ok([doctor, patient].includes(stoppedIn), res.stdout);
+      const first = stoppedIn === doctor ? patient : doctor;
+      const named = first === doctor ? patient + '/' + accessIds.live : doctor + '/' + accessIds.doctor;
+      assert.ok(res.stdout.includes('LIVE access ' + named), res.stdout);
+      assert.match(res.stdout, /records rewritten\s+1\n/);
+      assert.ok(!(await rowOf(first, rows[first])).content.apiEndpoint.includes('@'), 'the first account is rewritten');
+      assert.strictEqual((await rowOf(stoppedIn, rows[stoppedIn])).content.apiEndpoint, endpoint[stoppedIn], 'the second is not');
+      const report = readReport(file);
+      assert.ok(report.some((e) => e.kind === 'record' && e.account.username === first && e.eventId === rows[first]));
+      assert.deepStrictEqual([report.at(-1).kind, report.at(-1).complete, report.at(-1).accountReached], ['end', false, stoppedIn]);
+      for (const username of [doctor, patient]) await mall.events.delete(username, await mall.events.getOne(username, rows[username]));
+    }
   });
 
   it('[LGCD] an error that quotes the stored row: the token, and its first characters, appear in no output', async function () {

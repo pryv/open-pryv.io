@@ -89,7 +89,8 @@
 //     they name, so keep the output, or the `--report` file.
 //   - An error or a signal (SIGINT, SIGTERM, SIGHUP) stops the run between two
 //     rows: the totals and the account reached are printed, and the exit code
-//     is not 0. Run again to continue. Of an error only its name, its code, the
+//     is not 0. Run again to continue. A row that changed since it was reported
+//     is left for the next run. Of an error only its name, its code, the
 //     account and the row id are printed: its message or stack may quote the
 //     stored row.
 //   - A running core may write while the run goes on (a new version row, a
@@ -122,10 +123,13 @@
 //     stands for a token no access of the account holds; `accessId` is null
 //     unless the record gives it) or `{ state: 'elsewhere', host, account }`;
 //     `clientDataCopy`: whether the clientData of the named access holds a copy
-//     of a request record (null when that access is not known here)
+//     of a request record (null when that access is not known here, or its row
+//     could not be read); the `account` of an access `elsewhere` is given for
+//     the record's own endpoint only, else null
 //   - the same with `kind: 'notCleaned'` (a field left as it is that holds a
-//     credential) or `kind: 'notUnderstood'` (an endpoint to check by hand),
-//     and `namedAccess: null`
+//     credential), `kind: 'notUnderstood'` (an endpoint to check by hand) or
+//     `kind: 'refused'` (a row left as it is: the tokens found do not account
+//     for what the rewrite would change), and `namedAccess: null`
 //   - `{ kind: 'clientData', account, accessId, row, versionRows, holdsToken,
 //     access: { type, state }, ... }`, one per access holding a copy
 //   - last line `{ kind: 'end', complete, accountReached, totals }`; a file
@@ -202,6 +206,10 @@ const PAGE_SIZE = 1000;
 (async () => {
   try {
     const args = parseArgs(process.argv.slice(2));
+    if (args.legacyCollector) {
+      process.on('uncaughtException', crash);
+      process.on('unhandledRejection', crash);
+    }
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
 
@@ -328,10 +336,23 @@ const PAGE_SIZE = 1000;
     }
     process.exit(0);
   } catch (err) {
-    console.error('cmc-scrub-credentials: ' + ((err && err.stack) || err));
-    process.exit(1);
+    crash(err);
   }
 })();
+
+/** Never a message or a stack: it may quote a stored row. */
+function crash (err) {
+  console.error('cmc-scrub-credentials: ' + describe(err));
+  process.exit(1);
+}
+
+function describe (err) {
+  try {
+    return require('cmc').legacyCollectorRun.describeError(err);
+  } catch {
+    return 'Error';
+  }
+}
 
 /**
  * The `--legacy-collector` run (see `legacyCollectorRun` in the cmc component).
@@ -346,7 +367,8 @@ async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, by
 
   const localEvents = mall.events.eventsStores.get(storeDataUtils.LocalStoreId);
   if (typeof localEvents?._getRowsOfTypesPage !== 'function' || typeof localEvents?._rewriteRowContent !== 'function') {
-    throw new Error('the local events store of this core cannot rewrite event rows');
+    console.error('cmc-scrub-credentials: the local events store of this core cannot rewrite event rows');
+    return 1;
   }
   const { accesses } = await getStorageLayer();
 
@@ -359,13 +381,6 @@ async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, by
   process.on('SIGINT', () => requestStop(130));
   process.on('SIGTERM', () => requestStop(143));
   process.on('SIGHUP', () => requestStop(129));
-  // Never a message or a stack from here on: it may quote a stored row.
-  const crash = (err) => {
-    console.error('cmc-scrub-credentials: ' + legacyCollectorRun.describeError(err));
-    process.exit(1);
-  };
-  process.on('uncaughtException', crash);
-  process.on('unhandledRejection', crash);
   process.stdout.on('error', () => { stopCode ??= 1; }); // the reader is gone
 
   const report = args.report != null ? openReport(args.report) : null;
@@ -402,7 +417,7 @@ async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, by
     pageSize: PAGE_SIZE
   });
   if (complete) return 0;
-  if (error != null) console.error('cmc-scrub-credentials: ' + legacyCollectorRun.describeError(error));
+  if (error != null) console.error('cmc-scrub-credentials: ' + describe(error));
   return stopCode ?? 1;
 }
 
@@ -417,6 +432,11 @@ function openReport (file) {
     console.error('--report: cannot create ' + file + ': ' + (err.code === 'EEXIST' ? 'it exists already' : err.message));
     process.exit(1);
   }
+  // The name of the new file too, where a directory can be synced.
+  try {
+    const dir = fs.openSync(path.dirname(path.resolve(file)), 'r');
+    try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+  } catch { /* not supported here */ }
   return (entries) => {
     fs.writeFileSync(fd, entries.map((e) => JSON.stringify(e) + '\n').join(''));
     fs.fsyncSync(fd);

@@ -52,6 +52,24 @@ export const MAX_DEPTH = 32;
  * without a URL user part is returned unchanged.
  */
 export function withoutUrlUserinfo (value: string): string {
+  return strippedOfUserinfo(value, null);
+}
+
+/**
+ * A user part taken out of a string, and the URL it was in without it (decoded
+ * when it was percent-encoded, cut after 512 characters of what follows the
+ * user part; null when it cannot be told). `whole`: the string is that URL.
+ */
+export type TakenUserinfo = { userinfo: string; url: string | null; whole: boolean };
+
+/** `withoutUrlUserinfo`, with every user part it removes: nothing is removed that is not listed. */
+export function takeUrlUserinfo (value: string): { value: string; taken: TakenUserinfo[] } {
+  const taken: TakenUserinfo[] = [];
+  return { value: strippedOfUserinfo(value, taken), taken };
+}
+
+/** The one place that removes user parts; each is added to `taken` when there is one to fill. */
+function strippedOfUserinfo (value: string, taken: TakenUserinfo[] | null): string {
   if (!value.includes('@') && !/%40/i.test(value)) return value;
   let out = value;
   // With whitespace it is a text, not one URL (the parser would percent-encode it).
@@ -59,15 +77,41 @@ export function withoutUrlUserinfo (value: string): string {
     try {
       const url = new URL(value);
       if (url.username !== '' || url.password !== '') {
+        const userinfo = url.password === '' ? url.username : url.username + ':' + url.password;
         url.username = '';
         url.password = '';
         out = url.toString();
+        taken?.push({ userinfo: decoded(userinfo) ?? userinfo, url: out, whole: true });
       }
     } catch {
       // Not a URL as a whole: only the URLs inside it.
     }
   }
-  return out.replace(EMBEDDED_USERINFO, '$1').replace(ENCODED_USERINFO, '$1');
+  // The same patterns with and without a list to fill; without one, nothing
+  // but the replacement (it runs on API answers).
+  if (taken == null) return out.replace(EMBEDDED_USERINFO, '$1').replace(ENCODED_USERINFO, '$1');
+  out = out.replace(EMBEDDED_USERINFO, (match: string, scheme: string, offset: number, text: string) => {
+    const userinfo = match.slice(scheme.length, -1);
+    const rest = /^[^\s"'<>]*/.exec(text.slice(offset + match.length, offset + match.length + MAX_REST))?.[0] ?? '';
+    taken.push({ userinfo: decoded(userinfo) ?? userinfo, url: scheme + rest, whole: false });
+    return scheme;
+  });
+  return out.replace(ENCODED_USERINFO, (match: string, scheme: string, offset: number, text: string) => {
+    const userinfo = match.slice(scheme.length, -'%40'.length);
+    const rest = /^[^\s&"'<>]*/.exec(text.slice(offset + match.length, offset + match.length + MAX_REST))?.[0] ?? '';
+    taken.push({ userinfo: decoded(userinfo) ?? userinfo, url: decoded(scheme + rest) ?? decoded(scheme + (/^[a-z0-9.-]*/i.exec(rest)?.[0] ?? '')), whole: false });
+    return scheme;
+  });
+}
+
+const MAX_REST = 512;
+
+function decoded (text: string): string | null {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return null;
+  }
 }
 
 /** Whether a string carries a URL user part (a credential). */

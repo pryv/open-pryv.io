@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import {
-  hasClearCredential, sealStrings, withoutUrlUserinfo, MAX_DEPTH
+  hasClearCredential, sealStrings, takeUrlUserinfo, MAX_DEPTH
 } from 'storages/interfaces/_shared/credentialStrings.ts';
 
 /**
@@ -63,11 +63,20 @@ const KNOWN_FIELDS = new Set([
 const STATUS_WORD = /^[A-Za-z][A-Za-z-]{0,19}$/;
 
 /**
- * A token found in a record (never printed, like its URL), the field holding
- * it, the URL that says where it belongs, and the username and access id the
- * record gives for it.
+ * A token found in a record (never printed), the field holding it, the URL
+ * that says where it belongs (without the token; null when it cannot be told)
+ * and, when the URL is the record's endpoint (`isEndpoint`), the username and
+ * the access id the record gives for it.
  */
-type FoundCredential = { token: string; endpoint: string | null; field: string; username?: string; accessId?: string };
+type FoundCredential = { token: string; endpoint: string | null; field: string; isEndpoint: boolean; username?: string; accessId?: string };
+
+/**
+ * `cleaned`: the content without its tokens, null when there is nothing to
+ * remove. `found`: the tokens removed. `changed`: the strings that differ or
+ * are gone, counted on the result, independently of `found`: `consistent` is
+ * false when some of them has no token found, and the row must be left.
+ */
+type Taken = { cleaned: Bag | null; found: FoundCredential[]; changed: number; consistent: boolean };
 
 function isBag (value: unknown): value is Bag {
   return value != null && typeof value === 'object' && !Array.isArray(value);
@@ -78,28 +87,85 @@ function urlFields (type: string): string[] {
   return type === REQUEST ? ['apiEndpoint', 'accessInfo', 'deactivatedDetail'] : ['apiEndpoint'];
 }
 
-/** `value` with the user part of every URL in it removed (nothing else changes, at any depth it reaches). */
-function withoutUrlCredentials (value: unknown): unknown {
-  return sealStrings(value, withoutUrlUserinfo);
+/**
+ * The content without its tokens, and the tokens, in one pass: what is
+ * reported and what is removed come from the same finder. A new object; the
+ * input is not mutated.
+ */
+function takeLegacyCollector (type: unknown, content: Content): Taken {
+  const none: Taken = { cleaned: null, found: [], changed: 0, consistent: true };
+  if (typeof type !== 'string' || !LEGACY_COLLECTOR_TYPES.includes(type) || !isBag(content)) return none;
+  const found: FoundCredential[] = [];
+  const said = saidOfEndpoint(type, content);
+  const next: Bag = { ...content };
+  for (const key of urlFields(type)) {
+    if (!Object.hasOwn(content, key)) continue;
+    // Called on the strings with a URL user part, at any depth it reaches; nothing else changes.
+    next[key] = sealStrings(content[key], (text) => {
+      const { value, taken } = takeUrlUserinfo(text);
+      for (const { userinfo, url, whole } of taken) {
+        const isEndpoint = whole && key === 'apiEndpoint' && text === content.apiEndpoint;
+        found.push({ token: tokenOf(userinfo), endpoint: url, field: key, isEndpoint, ...(isEndpoint ? said : {}) });
+      }
+      return value;
+    });
+  }
+  if (type === REQUEST && holdsToken(content.accessInfo)) {
+    const accessInfo = { ...next.accessInfo as Bag };
+    delete accessInfo.token;
+    next.accessInfo = accessInfo;
+    found.push({
+      token: content.accessInfo.token,
+      endpoint: typeof next.apiEndpoint === 'string' ? next.apiEndpoint : null,
+      field: 'accessInfo.token',
+      isEndpoint: true,
+      ...said,
+    });
+  }
+  const changed = changedStrings(content, next);
+  if (changed === 0) return found.length === 0 ? none : { ...none, found, consistent: false };
+  return { cleaned: next, found, changed, consistent: found.length >= changed };
+}
+
+/** What a request record says of the access its endpoint names. */
+function saidOfEndpoint (type: string, content: Bag): { username?: string; accessId?: string } {
+  const info = type === REQUEST && isBag(content.accessInfo) ? content.accessInfo : null;
+  const user = info?.user;
+  return {
+    ...(isBag(user) && typeof user.username === 'string' ? { username: user.username } : {}),
+    ...(typeof info?.id === 'string' ? { accessId: info.id } : {}),
+  };
 }
 
 /**
- * The content without its tokens, or `null` when there is nothing to remove.
- * A new object; the input is not mutated.
+ * A Pryv endpoint carries its token as the URL's username, alone. With a
+ * username and a password (no shape the server ever made) both are removed,
+ * and only the username is looked up.
  */
+function tokenOf (userinfo: string): string {
+  const i = userinfo.indexOf(':');
+  if (i < 0) return userinfo;
+  return i === 0 ? userinfo.slice(1) : userinfo.slice(0, i);
+}
+
+/** The strings of `before` that are not the same, or not there, in `after`. */
+function changedStrings (before: unknown, after: unknown, depth: number = 0): number {
+  if (typeof before === 'string') return before === after ? 0 : 1;
+  if (before == null || typeof before !== 'object' || depth >= MAX_DEPTH) return 0;
+  const other = (after != null && typeof after === 'object' ? after : {}) as Bag;
+  let n = 0;
+  for (const [key, value] of Object.entries(before)) n += changedStrings(value, Object.hasOwn(other, key) ? other[key] : undefined, depth + 1);
+  return n;
+}
+
+/** The content without its tokens, or `null` when there is nothing to remove. */
 function scrubLegacyCollector (type: unknown, content: Content): Bag | null {
-  if (typeof type !== 'string' || !LEGACY_COLLECTOR_TYPES.includes(type) || !isBag(content)) return null;
-  let cleaned: Bag | null = null;
-  const set = (key: string, value: unknown): void => { cleaned = { ...(cleaned ?? content), [key]: value }; };
-  for (const key of urlFields(type)) {
-    if (Object.hasOwn(content, key) && hasClearCredential(content[key])) set(key, withoutUrlCredentials(content[key]));
-  }
-  if (type === REQUEST && holdsToken(content.accessInfo)) {
-    const accessInfo = { ...((cleaned ?? content) as Bag).accessInfo as Bag };
-    delete accessInfo.token;
-    set('accessInfo', accessInfo);
-  }
-  return cleaned;
+  return takeLegacyCollector(type, content).cleaned;
+}
+
+/** The tokens `scrubLegacyCollector` removes from this content. */
+function legacyCollectorCredentials (type: unknown, content: Content): FoundCredential[] {
+  return takeLegacyCollector(type, content).found;
 }
 
 /** Whether an `access-info` answer still holds the access's token. */
@@ -107,83 +173,11 @@ function holdsToken (accessInfo: unknown): accessInfo is Bag & { token: string }
   return isBag(accessInfo) && typeof accessInfo.token === 'string' && accessInfo.token !== '';
 }
 
-/** The tokens `scrubLegacyCollector` would remove from this content. */
-function legacyCollectorCredentials (type: unknown, content: Content): FoundCredential[] {
-  if (typeof type !== 'string' || !LEGACY_COLLECTOR_TYPES.includes(type) || !isBag(content)) return [];
-  const found: FoundCredential[] = [];
-  const info = type === REQUEST && isBag(content.accessInfo) ? content.accessInfo : null;
-  const user = info?.user;
-  // What the record says of the access its endpoint names.
-  const said: { username?: string; accessId?: string } = {
-    ...(isBag(user) && typeof user.username === 'string' ? { username: user.username } : {}),
-    ...(typeof info?.id === 'string' ? { accessId: info.id } : {}),
-  };
-  for (const key of urlFields(type)) {
-    eachString(content[key], (s) => {
-      for (const c of credentialsInString(s)) found.push({ ...c, field: key, ...(key === 'apiEndpoint' ? said : {}) });
-    });
-  }
-  if (type === REQUEST && holdsToken(content.accessInfo)) {
-    found.push({
-      token: content.accessInfo.token,
-      endpoint: typeof content.apiEndpoint === 'string' ? content.apiEndpoint : null,
-      field: 'accessInfo.token',
-      ...said,
-    });
-  }
-  return found;
-}
-
 /** Calls `visit` on every string in `value`. */
 function eachString (value: unknown, visit: (s: string) => void, depth: number = 0): void {
   if (typeof value === 'string') return visit(value);
   if (value == null || typeof value !== 'object' || depth >= MAX_DEPTH) return;
   for (const item of Object.values(value)) eachString(item, visit, depth + 1);
-}
-
-/** The credentials of the URLs in a string (the URL itself, or URLs in a text, percent-encoded or not). */
-function credentialsInString (text: string): UrlCredential[] {
-  const whole = /\s/.test(text) ? null : credentialOfUrl(text);
-  if (whole != null) {
-    const url = new URL(text);
-    url.username = '';
-    url.password = '';
-    return [whole, ...embeddedCredentials(url.toString())]; // another one in its query or fragment
-  }
-  return embeddedCredentials(text);
-}
-
-function embeddedCredentials (text: string): UrlCredential[] {
-  const texts = [text];
-  if (/%40/i.test(text)) {
-    try { texts.push(decodeURIComponent(text)); } catch { /* not percent-encoded as a whole */ }
-  }
-  for (const t of texts) {
-    const found = (t.match(/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/?#@"'<>]{1,512}@[^\s"'<>]{1,512}/gi) ?? [])
-      .map(credentialOfUrl).filter((c): c is UrlCredential => c != null);
-    if (found.length > 0) return found;
-  }
-  return [];
-}
-
-type UrlCredential = { token: string; endpoint: string };
-
-/**
- * A Pryv endpoint carries its token as the URL's username, alone. With a
- * username and a password (no shape the server ever made) both are removed,
- * and only the username is looked up.
- */
-function credentialOfUrl (text: string): UrlCredential | null {
-  try {
-    const url = new URL(text);
-    const raw = url.username !== '' ? url.username : url.password;
-    if (raw === '') return null;
-    let token = raw;
-    try { token = decodeURIComponent(raw); } catch { /* as it is */ }
-    return { token, endpoint: text };
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -312,6 +306,7 @@ function hostOf (url: unknown): string | null {
 
 export {
   LEGACY_COLLECTOR_TYPES,
+  takeLegacyCollector,
   scrubLegacyCollector,
   legacyCollectorCredentials,
   endpointNotUnderstood,
@@ -322,4 +317,4 @@ export {
   isOwnEndpoint,
   endpointAccount,
 };
-export type { FoundCredential, EndpointConfig };
+export type { FoundCredential, EndpointConfig, Taken };

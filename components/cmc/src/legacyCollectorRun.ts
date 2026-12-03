@@ -5,10 +5,10 @@
  * Refer to LICENSE file
  */
 import {
-  LEGACY_COLLECTOR_TYPES, scrubLegacyCollector, legacyCollectorCredentials, endpointNotUnderstood, leftoverFields,
+  LEGACY_COLLECTOR_TYPES, takeLegacyCollector, endpointNotUnderstood, leftoverFields,
   legacyCollectorState, collectorRecordInClientData, endpointUsernames, isOwnEndpoint, endpointAccount
 } from './legacyCollectorScrub.ts';
-import type { FoundCredential, EndpointConfig } from './legacyCollectorScrub.ts';
+import type { FoundCredential, EndpointConfig, Taken } from './legacyCollectorScrub.ts';
 
 /**
  * The run of `bin/cmc-scrub-credentials.js --legacy-collector` over the
@@ -18,8 +18,10 @@ import type { FoundCredential, EndpointConfig } from './legacyCollectorScrub.ts'
  * the tokens name; write the report entries and print the account's lines;
  * then, unless it is a dry run, rewrite the rows found. Once a token is
  * removed nothing tells any more which access it names, so a row is rewritten
- * only while each of its tokens is one this account already reported: a row
- * that took another one meanwhile is left for the next run.
+ * only while its tokens are ones this account already reported, as many as
+ * were reported for that row: a row that changed meanwhile is left for the
+ * next run. A row where the rewrite would change a string in which no token
+ * was found is refused.
  */
 
 type Row = {
@@ -42,7 +44,7 @@ type Deps = {
   };
   /** The live or expired access of an account holding `token` (an access whose token does not open included), or null. */
   findAccessByToken: (owner: { id: string, username: string }, token: string) => Promise<AccessRow | null>;
-  /** Every access row of an account (deleted ones and version rows too); `onUnreadable` for each one that cannot be read. */
+  /** Every access row of an account (deleted ones and version rows too); `onUnreadable` for each one that cannot be read (left out). */
   allAccesses: (owner: { id: string, username: string }, onUnreadable: () => void) => Promise<Array<AccessRow | null>>;
   resolveName: (name: string) => Promise<{ userId: string } | undefined>;
   getUsername: (userId: string) => Promise<string | undefined>;
@@ -54,6 +56,8 @@ type Deps = {
   report?: (entries: Array<Record<string, unknown>>) => void;
   /** True once the run must stop (a signal): checked before each account and each write. */
   shouldStop?: () => boolean;
+  /** Test hook: the finder. */
+  take?: (type: unknown, content: unknown) => Taken;
 };
 
 type Params = { users: Array<{ userId: string, username: string }>; dryRun: boolean; pageSize: number };
@@ -64,6 +68,7 @@ type NamedAccess =
 const RANK: Record<NamedAccess['state'], number> = { alive: 3, expired: 2, deleted: 1, elsewhere: 0 };
 
 type Copy = { id: string; type: string | null; state: string; inHead: boolean; holds: boolean; versions: number };
+type Copies = { copies: Copy[]; unreadable: number; /** The accesses whose row was read. */ readIds: Set<string> };
 type Totals = {
   seen: number;
   rewritten: number;
@@ -71,6 +76,7 @@ type Totals = {
   clean: number;
   left: number;
   changed: number;
+  refused: number;
   notUnderstood: number;
   unverified: number;
   unreadable: number;
@@ -104,7 +110,7 @@ const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,59}$/i;
  *   The totals and the account reached are printed in both cases.
  */
 async function runLegacyCollectorScrub (deps: Deps, params: Params): Promise<{ complete: boolean, totals: Totals, error?: Error }> {
-  const totals: Totals = { seen: 0, rewritten: 0, versions: 0, clean: 0, left: 0, changed: 0, notUnderstood: 0, unverified: 0, unreadable: 0, usersDone: 0 };
+  const totals: Totals = { seen: 0, rewritten: 0, versions: 0, clean: 0, left: 0, changed: 0, refused: 0, notUnderstood: 0, unverified: 0, unreadable: 0, usersDone: 0 };
   const place: Place = { userId: null, username: null, rowId: null };
   let error: Error | undefined;
   let stopped = false;
@@ -119,7 +125,7 @@ async function runLegacyCollectorScrub (deps: Deps, params: Params): Promise<{ c
   } catch (err) {
     if (err instanceof Stopped) stopped = true; else error = err as Error;
   }
-  const complete = !stopped && error == null;
+  let complete = !stopped && error == null;
   printTotals(deps.print, params, totals);
   if (!complete) {
     deps.print('');
@@ -131,14 +137,23 @@ async function runLegacyCollectorScrub (deps: Deps, params: Params): Promise<{ c
     deps.print('  Run the dry run again, until it finds 0 to rewrite (the core may have written meanwhile),');
     deps.print('  then start a new full backup: an incremental one does not carry the rewritten rows.');
   }
-  deps.report?.([{ kind: 'end', complete, accountReached: place.username, totals }]);
+  try {
+    deps.report?.([{ kind: 'end', complete, accountReached: place.username, totals }]);
+  } catch (err) {
+    // The report is not complete, which a run stopped before keeps saying its own way.
+    deps.print('');
+    deps.print('  The end of the report was not written: ' + describeError(err));
+    if (complete) error = err as Error;
+    complete = false;
+  }
   return { complete, totals, ...(error != null ? { error } : {}) };
 }
 
 async function checkStop (deps: Deps): Promise<void> {
-  // A signal is delivered between two turns of the event loop, and a
-  // synchronous engine would not leave one between two rows.
-  await new Promise((resolve) => setImmediate(resolve));
+  // A signal is seen in the poll phase of the event loop, and a synchronous
+  // engine would never leave one between two rows. One immediate may run before
+  // the next poll (when this was called from it); the second runs after it.
+  await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
   if (deps.shouldStop?.() === true) throw new Stopped('interrupted');
 }
 
@@ -149,7 +164,9 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   const leftovers = new Map<string, number>();
   const notUnderstood: string[] = [];
   const unverified: string[] = [];
-  const dirty: Array<{ id: string, isVersion: boolean }> = [];
+  const refused: string[] = [];
+  const take = deps.take ?? takeLegacyCollector;
+  const dirty: Array<{ id: string, label: string, isVersion: boolean, credentials: number }> = [];
   const found: Array<{ entry: Record<string, unknown>, token: string | null }> = [];
   const account = { seen: 0, trashed: 0, deleted: 0, clean: 0, left: 0, heads: 0, versions: 0 };
 
@@ -173,7 +190,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
     const entry = (kind: string, field: string): Record<string, unknown> =>
       ({ kind, account: { userId, username }, type, eventId, row: isVersion ? 'version' : 'current', eventState, recordState: state, field });
 
-    const credentials = legacyCollectorCredentials(type, row.content);
+    const { cleaned, found: credentials, consistent } = take(type, row.content);
     for (const credential of credentials) {
       bucket.tokens.add(credential.token);
       const n = named.get(credential.token) ?? { hints: [], eventIds: new Set<string>() };
@@ -182,7 +199,6 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
       named.set(credential.token, n);
       found.push({ entry: entry('record', credential.field), token: credential.token });
     }
-    const cleaned = scrubLegacyCollector(type, row.content);
     const fields = leftoverFields(cleaned ?? row.content, credentials.map((c) => c.token));
     for (const field of fields) {
       leftovers.set(field, (leftovers.get(field) ?? 0) + 1);
@@ -193,12 +209,18 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
       notUnderstood.push(label);
       found.push({ entry: entry('notUnderstood', 'apiEndpoint'), token: null });
     }
+    if (!consistent) {
+      refused.push(label);
+      found.push({ entry: entry('refused', 'content'), token: null });
+      if (!isVersion) account.left++;
+      continue;
+    }
     if (cleaned == null) {
       if (!isVersion) account[odd || fields.length > 0 ? 'left' : 'clean']++;
       continue;
     }
     if (!integrityFor(deps, row, cleaned).verified) unverified.push(label);
-    dirty.push({ id: row.id, isVersion });
+    dirty.push({ id: row.id, label, isVersion, credentials: credentials.length });
     if (isVersion) {
       account.versions++;
       bucket.versions++;
@@ -230,7 +252,8 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
     let clientDataCopy: boolean | null = null;
     if (target.state !== 'elsewhere' && target.accessId != null) {
       const owner = await copiesOf({ id: target.ownerUserId, username: target.ownerUsername ?? '' });
-      clientDataCopy = owner.copies.some((c) => c.id === target.accessId);
+      // Unknown when the row of that access could not be read.
+      clientDataCopy = owner.readIds.has(target.accessId) ? owner.copies.some((c) => c.id === target.accessId) : null;
     }
     entries.push({ ...entry, namedAccess: target, clientDataCopy });
   }
@@ -271,6 +294,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   }
   for (const [field, n] of sorted(leftovers)) lines.push('  NOT CLEANED: ' + n + ' row(s) hold a credential in field: ' + field);
   for (const id of notUnderstood) lines.push('  NOT UNDERSTOOD: apiEndpoint of event ' + id + ' may still hold a token, check it by hand');
+  for (const id of refused) lines.push('  REFUSED: event ' + id + ': the tokens found do not account for what the rewrite would change; left as it is');
   for (const id of unverified) lines.push('  integrity of event ' + id + ' does not verify: kept as stored');
   if (copies.length > 0) {
     lines.push('  accesses whose clientData holds a copy of a request record (not rewritten): ' + copies.length);
@@ -290,6 +314,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   totals.left += account.left;
   totals.notUnderstood += notUnderstood.length;
   totals.unverified += unverified.length;
+  totals.refused += refused.length;
   totals.unreadable += unreadable;
   if (params.dryRun) {
     totals.rewritten += account.heads;
@@ -298,22 +323,25 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   }
 
   // -- 4. Rewrite.
-  for (const { id, isVersion } of dirty) {
+  for (const { id, label, isVersion, credentials } of dirty) {
     await checkStop(deps);
     place.rowId = id;
-    let unreported = false;
+    let left = false;
     const written = await deps.events._rewriteRowContent(userId, id, (stored) => {
-      unreported = false; // the callback may run again (a retried transaction)
-      const cleaned = scrubLegacyCollector(stored.type, stored.content);
-      if (cleaned == null) return null;
-      if (legacyCollectorCredentials(stored.type, stored.content).some((c) => !named.has(c.token))) {
-        unreported = true;
+      left = false; // the callback may run again (a retried transaction)
+      const { cleaned, found: now, consistent } = take(stored.type, stored.content);
+      if (cleaned == null && consistent) return null;
+      if (cleaned == null || !consistent || now.length !== credentials || now.some((c) => !named.has(c.token))) {
+        left = true;
         return null;
       }
       return { content: cleaned, integrity: integrityFor(deps, stored, cleaned).value };
     });
     if (written) totals[isVersion ? 'versions' : 'rewritten']++;
-    else if (unreported) totals.changed++;
+    else if (left) {
+      totals.changed++;
+      deps.print('      LEFT: event ' + label + ' changed since it was reported');
+    }
   }
 }
 
@@ -356,7 +384,8 @@ async function accessNamedBy (deps: Deps, token: string, hints: FoundCredential[
   let best: NamedAccess | null = null;
   const consider = (candidate: NamedAccess): void => {
     if (best == null || RANK[candidate.state] > RANK[best.state] ||
-        (best.state === 'deleted' && candidate.state === 'deleted' && best.accessId == null)) best = candidate;
+        (best.state === 'deleted' && candidate.state === 'deleted' && best.accessId == null) ||
+        (best.state === 'elsewhere' && candidate.state === 'elsewhere' && (best.host == null || (best.account == null && candidate.account != null)))) best = candidate;
   };
   const now = Date.now() / 1000;
   for (const hint of hints) {
@@ -387,10 +416,14 @@ async function accessNamedBy (deps: Deps, token: string, hints: FoundCredential[
   return best ?? { state: 'elsewhere', host: null, account: null };
 }
 
-/** Host and account only, never the endpoint; an account that is one of the tokens is not given. */
+/**
+ * Host and account only, never the endpoint. The account is given for the
+ * record's own endpoint only (the path of any other URL may be a secret), and
+ * not when it is one of the tokens.
+ */
 function elsewhere (hint: FoundCredential, known: Map<string, unknown>): NamedAccess {
   const { host, account } = endpointAccount(hint.endpoint);
-  const name = hint.username ?? account;
+  const name = hint.isEndpoint ? (hint.username ?? account) : null;
   const isToken = name != null && [...known.keys()].some((t) => t.toLowerCase().includes(name.toLowerCase()) || name.toLowerCase().includes(t.toLowerCase()));
   return { state: 'elsewhere', host, account: name == null || isToken || !ACCOUNT_NAME.test(name) ? null : name };
 }
@@ -399,8 +432,8 @@ function elsewhere (hint: FoundCredential, known: Map<string, unknown>): NamedAc
  * The accesses of an account (live, expired, deleted, and their version rows)
  * whose clientData holds a copy of a request record; read once per account.
  */
-function copiesReader (deps: Deps): (owner: { id: string, username: string }) => Promise<{ copies: Copy[], unreadable: number }> {
-  const read = new Map<string, { copies: Copy[], unreadable: number }>();
+function copiesReader (deps: Deps): (owner: { id: string, username: string }) => Promise<Copies> {
+  const read = new Map<string, Copies>();
   return async (owner) => {
     const before = read.get(owner.id);
     if (before != null) return before;
@@ -420,7 +453,7 @@ function copiesReader (deps: Deps): (owner: { id: string, username: string }) =>
       if (copy.holdsCredential) entry.holds = true;
       byHead.set(id, entry);
     }
-    const result = { copies: [...byHead.values()], unreadable };
+    const result = { copies: [...byHead.values()], unreadable, readIds: new Set(heads.keys()) };
     read.set(owner.id, result);
     return result;
   };
@@ -440,6 +473,7 @@ function printTotals (print: (line: string) => void, params: Params, totals: Tot
   print('  already clean          ' + totals.clean);
   print('  nothing to rewrite, not clean (listed above)   ' + totals.left);
   if (!params.dryRun) print('  changed meanwhile, left for the next run       ' + totals.changed);
+  print('  refused, tokens do not account for the change  ' + totals.refused);
   print('  apiEndpoint not understood (left as is)        ' + totals.notUnderstood);
   print('  integrity not verifying (kept as stored)       ' + totals.unverified);
   print('  access rows not checked (token does not open)  ' + totals.unreadable);

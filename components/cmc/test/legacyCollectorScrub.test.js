@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const {
-  LEGACY_COLLECTOR_TYPES, scrubLegacyCollector, legacyCollectorCredentials, endpointNotUnderstood,
+  LEGACY_COLLECTOR_TYPES, takeLegacyCollector, scrubLegacyCollector, legacyCollectorCredentials, endpointNotUnderstood,
   leftoverFields, legacyCollectorState, collectorRecordInClientData, endpointUsernames, isOwnEndpoint, endpointAccount,
 } = require('../src/legacyCollectorScrub.ts');
 
@@ -105,16 +105,43 @@ describe('[LGCU] cmc/legacyCollectorScrub', () => {
 
   it('[LGU5] legacyCollectorCredentials gives each token with the endpoint and the username it names', () => {
     assert.deepEqual(legacyCollectorCredentials(INVITE, { apiEndpoint: WITH_TOKEN, accessInfo: { id: 'a', token: 'x' } }),
-      [{ token: TOKEN, endpoint: WITH_TOKEN, field: 'apiEndpoint' }]);
+      [{ token: TOKEN, endpoint: NO_TOKEN, field: 'apiEndpoint', isEndpoint: true }]);
     assert.deepEqual(legacyCollectorCredentials(REQUEST, { apiEndpoint: NO_TOKEN, accessInfo: { token: 'tp', user: { username: 'bob' } } }),
-      [{ token: 'tp', endpoint: NO_TOKEN, field: 'accessInfo.token', username: 'bob' }]);
+      [{ token: 'tp', endpoint: NO_TOKEN, field: 'accessInfo.token', isEndpoint: true, username: 'bob' }]);
     const detail = 'https://td@d.example.com/';
     assert.deepEqual(legacyCollectorCredentials(REQUEST, { apiEndpoint: WITH_TOKEN, accessInfo: { id: 'a1', user: { username: 'bob' } }, deactivatedDetail: detail }), [
-      { token: TOKEN, endpoint: WITH_TOKEN, field: 'apiEndpoint', username: 'bob', accessId: 'a1' },
-      { token: 'td', endpoint: detail, field: 'deactivatedDetail' },
+      { token: TOKEN, endpoint: NO_TOKEN, field: 'apiEndpoint', isEndpoint: true, username: 'bob', accessId: 'a1' },
+      { token: 'td', endpoint: 'https://d.example.com/', field: 'deactivatedDetail', isEndpoint: false },
     ]);
     // Every token that the rewrite removes is found: a second one in the query too.
     assert.deepEqual(legacyCollectorCredentials(INVITE, { apiEndpoint: WITH_TOKEN + '?next=https%3A%2F%2Ftok2%40o.example.com%2F' }).map((c) => c.token), [TOKEN, 'tok2']);
+  });
+
+  it('[LGUD] every token removed is found, whatever the spelling around it', () => {
+    const a = 'tok-aaaa-0001';
+    const b = 'tok-bbbb-0002';
+    for (const [text, tokens, host] of [
+      ['100% https%3A%2F%2F' + a + '%40h.example%2F', [a], 'h.example'],
+      ['https://' + a + '@ given', [a], null],
+      ['https://' + a + '@h.example:99999/x', [a], null],
+      ['see https://' + a + '@h.example/?u=https://' + b + '@k.example/', [a, b], 'h.example'],
+      ['https://' + a + '@h.example/ and https%3A%2F%2F' + b + '%40k.example%2F', [a, b], 'h.example'],
+      ['https://h.example/?next=https%3A%2F%2F' + b + '%40k.example%2F%zz', [b], null],
+      ['https://' + a + '@h.example/?next=https%3A%2F%2F' + b + '%40k.example%2F%zz', [a, b], 'h.example'],
+      ['https://' + a + '@h.example/#https://' + b + '@k.example/', [a, b], 'h.example'],
+      ['https://:' + a + '@h.example/', [a], 'h.example'],
+      ['https:/' + a + '@h.example/', [a], 'h.example']
+    ]) {
+      for (const [type, content] of [[INVITE, { apiEndpoint: text }], [REQUEST, { deactivatedDetail: { deep: [text] } }], [REQUEST, { accessInfo: { x: text } }]]) {
+        const taken = takeLegacyCollector(type, content);
+        assert.deepEqual(taken.found.map((c) => c.token), tokens, text);
+        assert.equal(taken.consistent, true, text);
+        assert.ok(tokens.every((t) => !JSON.stringify(taken.cleaned).includes(t)), text);
+        assert.ok(taken.found.every((c) => c.endpoint == null || !tokens.some((t) => c.endpoint.includes(t) && t === c.token)), text + ': no token in its own endpoint');
+        if (host != null) assert.equal(endpointAccount(taken.found[0].endpoint).host, host, text);
+        assert.equal(takeLegacyCollector(type, taken.cleaned).found.length, 0, text + ': nothing left');
+      }
+    }
   });
 
   it('[LGU6] endpointNotUnderstood flags what may still hold a token', () => {

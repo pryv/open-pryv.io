@@ -48,7 +48,7 @@ describe('[LGCR] cmc/legacyCollectorRun', () => {
       findAccessByToken: async (owner, token) => (accountOf(owner.id).accesses ?? []).find((a) => a.token === token && a.deleted == null && a.headId == null) ?? null,
       allAccesses: async (owner, onUnreadable) => {
         for (let i = 0; i < (accountOf(owner.id).unreadable ?? 0); i++) onUnreadable();
-        return accountOf(owner.id).accesses ?? [];
+        return (accountOf(owner.id).accesses ?? []).filter((a) => a.unreadable !== true);
       },
       resolveName: async (name) => (usernames.includes(name) ? { userId: 'id-' + name } : undefined),
       getUsername: async (userId) => userId.replace(/^id-/, ''),
@@ -237,6 +237,82 @@ describe('[LGCR] cmc/legacyCollectorRun', () => {
     await run();
     assert.match(out(log), /STOPPED in account doc \(0 of 2 account\(s\) done\): SyntaxError \(user id id-doc, writing row e1\)\. Run again/);
     assert.ok(!JSON.stringify(log).includes('tok-pat'));
+  });
+
+  it('[LGRA] a row whose tokens changed in number is left, and one the finder does not account for is refused', async () => {
+    const { takeLegacyCollector } = require('../src/legacyCollectorScrub.ts');
+    const rows = [invite('e1', own('pat', 'tok-pat-0001')), invite('e2', own('pat', 'tok-pat-0001'))];
+    const { log, run } = setup({ doc: { rows }, pat: patient() }, {
+      overrides: {
+        // A finder that misses the token of e2.
+        take: (type, content) => {
+          const taken = takeLegacyCollector(type, content);
+          return content.name === 'missed' ? { ...taken, found: [], consistent: taken.changed === 0 } : taken;
+        }
+      }
+    });
+    rows[1].content.name = 'missed';
+    const push = log.push.bind(log);
+    let changed = false;
+    log.push = (l) => {
+      if (!changed && l.report?.some((e) => e.kind === 'record')) {
+        changed = true; // the same token, once more
+        rows[0].content = { ...rows[0].content, apiEndpoint: own('pat', 'tok-pat-0001') + '?again=' + own('pat', 'tok-pat-0001') };
+      }
+      return push(l);
+    };
+    const { totals } = await run();
+    assert.ok(!log.some((l) => l.write != null), 'nothing written');
+    assert.deepEqual([totals.rewritten, totals.changed, totals.refused, totals.left], [0, 1, 1, 1]);
+    assert.match(out(log), /LEFT: event e1 changed since it was reported/);
+    assert.match(out(log), /REFUSED: event e2: the tokens found/);
+    assert.match(out(log), /refused, tokens do not account for the change +1\n/);
+    assert.ok(entries(log).some((e) => e.kind === 'refused' && e.eventId === 'e2'));
+    assert.ok(!JSON.stringify(log).includes('tok-pat'));
+  });
+
+  it('[LGRB] an access elsewhere is named by its account for the record\'s own endpoint only', async () => {
+    const detail = 'POST https://tok-hook-01@hooks.example.org/s3cretpath0001/x failed';
+    const rows = [
+      { id: 'r1', type: REQUEST, streamIds: ['s'], content: { deactivatedDetail: detail, accessInfo: { clientData: { u: 'https://tok-info-02@info.example.org/s3cretpath0002/' } } } },
+      invite('e1', 'see https://tok-text-03@text.example.org/s3cretpath0003/'),
+      invite('e2', 'https://tok-away-04@away.example.org/eve/?next=https://tok-next-05@next.example.org/s3cretpath0005/')
+    ];
+    const { log, run } = setup({ doc: { rows } }, { dryRun: true });
+    await run();
+    const named = entries(log).filter((e) => e.kind === 'record').map((e) => [e.field, e.namedAccess.host, e.namedAccess.account]);
+    assert.deepEqual(named.sort(), [
+      ['accessInfo', 'info.example.org', null],
+      ['apiEndpoint', 'away.example.org', 'eve'],
+      ['apiEndpoint', 'next.example.org', null],
+      ['apiEndpoint', 'text.example.org', null],
+      ['deactivatedDetail', 'hooks.example.org', null]
+    ]);
+    assert.ok(!JSON.stringify(log).includes('s3cretpath'));
+  });
+
+  it('[LGRC] a report that fails at its end keeps what stopped the run, and is an error of a complete one', async () => {
+    for (const stopped of [true, false]) {
+      const { log, deps, run } = setup({ doc: { rows: [invite('e1', own('pat', 'tok-pat-0001'))] }, pat: patient() }, { overrides: { shouldStop: () => stopped } });
+      const report = deps.report;
+      deps.report = (list) => {
+        if (list[0].kind === 'end') throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+        report(list);
+      };
+      const { complete, error } = await run();
+      assert.equal(complete, false);
+      assert.equal(error?.code, stopped ? undefined : 'ENOSPC');
+      assert.match(out(log), /The end of the report was not written: Error \[ENOSPC\]/);
+      assert.equal(/STOPPED in account doc .*interrupted/.test(out(log)), stopped);
+    }
+  });
+
+  it('[LGRD] clientDataCopy is null when the row of the named access cannot be read', async () => {
+    const world = { doc: { rows: [invite('e1', own('pat', 'tok-pat-0001'))] }, pat: { rows: [], accesses: [{ id: 'acc-p', type: 'shared', token: 'tok-pat-0001', unreadable: true }], unreadable: 1 } };
+    const { log, run } = setup(world, { dryRun: true });
+    await run();
+    const [entry] = entries(log).filter((e) => e.kind === 'record');
+    assert.deepEqual([entry.namedAccess.state, entry.namedAccess.accessId, entry.clientDataCopy], ['alive', 'acc-p', null]);
   });
 
   it('[LGR8] what is left and what cannot be checked is counted apart from what is clean', async () => {

@@ -6,14 +6,16 @@
 
 - `bin/cmc-scrub-credentials.js --legacy-collector` (`--report <file>`), `components/cmc/src/legacyCollectorScrub.ts`
   (pure part: shapes, rewrite, tokens found, state, copies in `clientData`) and `legacyCollectorRun.ts` (the run:
-  read, resolve, report, then write, per account; a row holding a token not reported yet is left for the next
-  run); not used by the running core.
+  read, resolve, report, then write, per account; a row whose tokens are not those reported is left for the next
+  run, one the tokens found do not account for is refused); not used by the running core.
+- `storages/interfaces/_shared/credentialStrings.ts`: `takeUrlUserinfo` gives the user parts it removes;
+  `withoutUrlUserinfo` is its value (same result).
 - New local-store methods on PostgreSQL and SQLite: `_getRowsOfTypesPage` (keyset on the row id; heads in
   any state and version rows, each with its own id and `headId`) and `_rewriteRowContent` (content and
   integrity of one row by its own id, read-modify-write under a row lock / immediate transaction, no version
   row added): the first write path that addresses a version row. SQLite: `UserDatabase.getRowsOfTypesPage` /
   `rewriteRowContent`.
-- Tests: cmc `[LGU1]`..`[LGUC]`, `[LGR1]`..`[LGR9]`, api-server `[LGC1]`..`[LGC9]`, `[LGCD]`, mall `[LGE1]`..`[LGE4]` (the store methods).
+- Tests: cmc `[LGU1]`..`[LGUD]`, `[LGR1]`..`[LGRD]`, api-server `[LGC1]`..`[LGC9]`, `[LGCD]`, `[LGCE]`, mall `[LGE1]`..`[LGE4]` (the store methods).
 - The scrub and backfill tools no longer say that no write path addresses a version row: they do not rewrite them.
 
 ### Platform trail retention: prefix removal on the audit engines, the pass, the export
