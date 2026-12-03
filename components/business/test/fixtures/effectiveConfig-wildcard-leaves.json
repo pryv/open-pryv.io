@@ -1,5 +1,4 @@
 [
-  "access.logoHosts",
   "access.maxLiveRequestsPerIp",
   "access.openedOnlyByAuthPage",
   "access.requesterDisplay",
