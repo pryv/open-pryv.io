@@ -38,6 +38,18 @@
   walks `events_time` with a partial sort of ties only (`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`), so no new
   index. Tests `[ATRP7]`, `[PTRC6]`, `[PTRT10]` to `[PTRT14]`, `[PTRE9]` to `[PTRE11]`.
 
+### Platform backup: runtime DNS rows
+
+- New `components/platform/src/dnsRecordRows.ts`: `exportDnsRecordRows` (the `dns-record/` rows as stored,
+  `{ key, value }`, without the ACME challenge rows), `isDnsRecordEntry`, `importDnsRecordRows` (writes an absent
+  row; a present one is kept, compared without the bare domain's `updatedAt`; a row `validateDnsRecord` refuses after
+  `normalizeStoredRecord`, or a name an account holds, is skipped; `@` is written with the time of the restore).
+  `BackupOrchestrator._backupPlatform` appends the rows to the platform data; `RestoreOrchestrator._readPlatform`
+  sets them apart (`PlatformRead.dnsRecords`, emptied for an account restore) and `_writePlatform` writes them after
+  the account rows (`_writeDnsRecords`), returned as `dnsRecords` and in the `restoreAllUsers` report. An older
+  release reading such a backup counts the rows as unsupported keys and skips them. Tests `[DNSB]`, `[DNSBK1]` (both
+  platform engines), `[BKDN1]`.
+
 ### CMC: counterparty writes limited to its own channel messages
 
 - `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by

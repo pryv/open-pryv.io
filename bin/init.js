@@ -2747,8 +2747,9 @@ async function main () {
 
   yamlBody += section(yaml, 'PlatformDB PII hashing',
     ['piiMode hashed (default since 2.0.0-rc.3) stores PlatformDB rows (user-core,',
-      'user-unique, user-indexed, dns-record) as HMAC-SHA-256 tokens derived from',
-      'piiHmacKey. Multi-region clusters: replicated rows carry opaque tokens.',
+      'user-unique, user-indexed) as HMAC-SHA-256 tokens derived from piiHmacKey',
+      '(dns-record rows, operator names, stay in clear). Multi-region clusters:',
+      'replicated account rows carry opaque tokens.',
       'piiHmacKey MUST be IDENTICAL across every core (sync via bootstrap bundle v3+,',
       'or paste the same value into each override-config.yml). Losing the pepper',
       'strands every routing-index row.'],

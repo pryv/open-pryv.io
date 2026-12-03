@@ -30,12 +30,9 @@
 //   4. After every core has finished, restart the cluster so the
 //      api-server picks up the new pepper as its primary.
 //
-// DNS records: this tool does NOT rotate dns-record/* rows. The
-// cleartext subdomain is not recoverable from PlatformDB alone and is
-// not in user-account storage. Operators must delete + recreate any
-// runtime DNS records (e.g. ACME challenges) after rotation. Config-
-// static DNS entries are unaffected — they re-hash automatically on
-// next boot from their plaintext config keys.
+// DNS records: dns-record/* rows are keyed by their name in clear (operator
+// infrastructure names, not account data), in hashed mode too: the pepper
+// plays no part in them, so a rotation leaves them as they are.
 //
 // Usage:
 //   node bin/platform-pii-rotate.js status --old-pepper <BASE64>
@@ -126,7 +123,7 @@ const USERNAME_FIELD = 'username';
       const ext = await refreshExtIds(true);
       console.log('platform-pii-rotate: would refresh ' + ext.refreshed + ' external id(s) of this core (' +
         ext.fresh + ' already on the new pepper, ' + ext.namespaceMissing + ' matching no namespace).');
-      console.log('platform-pii-rotate: dns-record/* rows are NOT rotated — re-add runtime DNS entries after the cluster restart.');
+      console.log('platform-pii-rotate: dns-record/* rows are stored in clear, not under the pepper: nothing to rotate.');
       process.exit(0);
     }
     if (args.command !== 'up') {
@@ -198,7 +195,7 @@ const USERNAME_FIELD = 'username';
       console.log('  ! external ids: ' + ext.namespaceMissing + ' matching no namespace, ' + ext.lostToOtherCore +
         ' held by another core, ' + ext.corrupt + ' corrupt; run `node bin/reconcile-user-cores.js --ext-ids` and read its report');
     }
-    console.log('  dns-record rows: untouched (re-add runtime DNS entries manually).');
+    console.log('  dns-record rows: stored in clear, unchanged (nothing to do).');
     process.exit(0);
   } catch (err) {
     console.error('platform-pii-rotate: ' + ((err && err.stack) || err));
