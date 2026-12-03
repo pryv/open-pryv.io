@@ -1261,7 +1261,7 @@ function createEventUpdateGuardHook (deps: Deps): Middleware {
     if (oldEvent == null || newEvent == null) return next();
     // Nothing is moved into or out of the plugin-internal subtree, whatever
     // the token (see createInternalWriteGuardHook): a record the server wrote
-    // elsewhere and moved into the retry queue would read as the plugin's.
+    // elsewhere and moved into the retry queue names the plugin as its author.
     const touchesInternal = [oldEvent.streamIds, newEvent.streamIds].some((ids) =>
       (Array.isArray(ids) ? ids : []).some((s: unknown) => typeof s === 'string' && C.isCmcInternalStreamId(s)));
     if (touchesInternal) {

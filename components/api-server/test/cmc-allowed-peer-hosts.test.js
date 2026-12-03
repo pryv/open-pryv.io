@@ -504,7 +504,7 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
     assert.strictEqual(removed.status, 200, JSON.stringify(removed.body));
   });
 
-  it('[CAPHV] no token puts a record in the retry queue, where a queued revoke would be sent past the list: neither created nor moved there', async function () {
+  it('[CAPHV] no token puts a record in the retry queue, whose queued revokes are sent past the list: neither created nor moved there', async function () {
     const { mall } = await requesterSide('caphnina', APP_ROOT + ':caphv');
     setAllowed([]);
     const C = require('cmc/src/constants.ts');
@@ -520,18 +520,23 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
     const app = await coreRequest.post(bob.accessesPath).set('Authorization', bob.token).send({ type: 'app', name: 'caphv-' + cuid().slice(-6), permissions: [{ streamId: '*', level: 'manage' }] });
     assert.strictEqual(app.status, 201, JSON.stringify(app.body));
     const tokens = [['personal', bob.token], ['app', app.body.access.token]];
+    // An event the server wrote (its author is `system`, as a queue record's):
+    // the copy of a received accept on the owner's inbox.
+    const req = await invite(APP_ROOT + ':caphv2');
+    assert.strictEqual((await patientAcceptsUrl(req.content.capabilityUrl)).content.status, 'completed');
+    const mirror = await pollUntil('the accept copy', async () => (await eventsIn(bob, ':_cmc:inbox', 'consent/accept-cmc'))
+      .find((e) => e.createdBy === C.SYSTEM_ACCESS_ID && e.content?.from?.username === patient.username));
+    const put = async (token, id, update) => (await coreRequest.put(bob.eventsPath + '/' + id).set('Authorization', token).send(update)).status;
     const answers = {};
+    const queued = record();
+    answers['personal rewrites'] = await put(bob.token, mirror.id, { type: 'caphv/any', streamIds: ['vitals'], content: queued });
     for (const [label, token] of tokens) {
       answers[label + ' creates'] = (await write(bob, token, C.NS_INTERNAL_RETRIES, C.ET_RETRY, record())).status;
-      // An event the server wrote (its records and mirrors name `system` as their author, as a queue record does).
-      const mirror = await mall.events.create(bob.id, { streamIds: ['vitals'], type: 'note/txt', content: 'x' });
-      assert.strictEqual(mirror.createdBy, C.SYSTEM_ACCESS_ID);
-      answers[label + ' moves'] = (await coreRequest.put(bob.eventsPath + '/' + mirror.id).set('Authorization', token)
-        .send({ streamIds: [C.NS_INTERNAL_RETRIES], type: C.ET_RETRY, content: record() })).status;
+      answers[label + ' moves'] = await put(token, mirror.id, { streamIds: [C.NS_INTERNAL_RETRIES], type: C.ET_RETRY, content: queued });
     }
     await retryQueue.runRetryLoop({ userId: bob.id, deps: { mall, dispatch: async () => ({ handled: true, status: 'completed' }), dispatchDeps: { fetch: (url, init) => peerFetch(url, init) } } });
     assert.deepStrictEqual({ ...answers, sent: deliveries.map((d) => d.path) }, {
-      'personal creates': 403, 'personal moves': 403, 'app creates': 403, 'app moves': 403, sent: [],
+      'personal rewrites': 200, 'personal creates': 403, 'personal moves': 403, 'app creates': 403, 'app moves': 403, sent: [],
     });
   });
 });

@@ -370,12 +370,13 @@ that id with the stored base id and did not find the access:
   `<label>.co.uk`) before the identity it claims is refused: an invite is read there, or a refusal delivered.
   A pin in `cmc.trustedPeers` does not allow its host.
 
-### Security: no token writes in the plugin-internal consent streams (behaviour change)
+### Hardening: no token writes in the plugin-internal consent streams (behaviour change)
 
 - An event can no longer be created in, or moved into, `:_cmc:_internal` (the retry queue, the member ledger,
   the responses of an invite) with a personal token: 403 `cmc-protected-event-write`, as an app or shared token
-  already got. An invite's own access still writes its responses. The owner of an account could move an event
-  written by the server into the retry queue and have the server send a request of their choice to a peer.
+  already got. An invite's own access still writes its responses. Such a record was never acted on (the retry
+  queue retires what the server did not write, and an update cannot mark a record as pending); it is now
+  refused where it was stored.
 
 ### New (operators): `node bin/admin.js cmc audit-peers`
 

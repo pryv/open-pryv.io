@@ -1414,7 +1414,10 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(byId.status, 404, JSON.stringify(byId.body));
       const write = await coreRequest.post(group.eventsPath).set('Authorization', group.token)
         .send({ id: 'cmcpk_v1', streamIds: [':_cmc:_internal:members'], type: 'cmc-internal/pseudonym-key-cmc', content: { key: 'x' } });
-      assert.strictEqual(write.status, 403, JSON.stringify(write.body));
+      assert.ok([400, 409].includes(write.status), JSON.stringify(write.body));
+      const unnamed = await coreRequest.post(group.eventsPath).set('Authorization', group.token)
+        .send({ streamIds: [':_cmc:_internal:members'], type: 'cmc-internal/pseudonym-key-cmc', content: { key: 'x' } });
+      assert.strictEqual(unnamed.status, 403, JSON.stringify(unnamed.body));
       const again2 = await memberReply('Third pseudonymous reply.');
       assert.strictEqual(again2.content.sentBy.pseudonym, sentBy.pseudonym, 'the key is unchanged');
     });
