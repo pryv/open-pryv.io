@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Platform configuration: sign-in pages, allow-lists and the portal's address in the platform store
+
+Operators: these settings can be changed once for the whole platform, from the portal or
+`bin/platform-config.js`, and apply at once on every core (no restart). Nothing changes until a value is
+written: the files are read as before.
+
+- **New keys of `/system/admin/platform-config`** (all `appliesAt: live`): `service.account`,
+  `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `access.defaultAuthUrl`,
+  `access.trustedAuthUrls`, `access.returnOrigins`, `access.logoHosts`, `oauth.consentUrl`,
+  `oauth.logoHosts`, `portal.site`, `portal.url`, `portal.cors.allowedOrigins`,
+  `portal.customCapabilities`. The empty string is "none" for `oauth.consentUrl`, `portal.site`,
+  `portal.url` and `access.returnOrigins`. All but `portal.customCapabilities` need a recent second
+  factor; `auth.*`, `access.trustedAuthUrls`, `access.returnOrigins`, `access.logoHosts`,
+  `oauth.logoHosts` and `portal.cors.allowedOrigins` are `ownerOnly` (`config:security`); the two
+  `oauth.*` ones need `oauthClients:write`.
+- **Lockout guard:** a `PUT` (also with `validateOnly`) or `DELETE` of `portal.site`, `portal.url` or
+  `portal.cors.allowedOrigins` after which the core would no longer accept the request's own `Origin`
+  is refused: 409 `would-lock-out`, `data: { key, origin }`. Not for the admin key, a request without
+  `Origin`, nor a page of the core's own origin. It speaks for the core that answers.
+- **A stored value a core cannot apply is not loaded on it** (it keeps its own and its list says why,
+  `notApplied`): a `portal.site` that core does not list in `hostedSites`, `portal.site` and
+  `portal.url` both set, `oauth.consentUrl` without that core's `oauth.stateKey`, and any value the boot
+  checks of the key's area refuse. A row never makes a core's configuration invalid.
+- **`POST /system/admin/platform-config/seed`** (`config:write`, always a recent second factor), body
+  `{ keys: [...] }`: copies this core's local values of these keys into the store where no row exists
+  (`bin/platform-config.js seed`, through the API), with every refusal of a write of each key (nothing
+  is written when one is refused). Answers `{ written, skipped: [{ key, reason }], entries, rev }`;
+  recorded as `system.platformConfig.seed` with the values. A key whose local value is null or empty is
+  skipped (also by the command).
+- **`access.defaultAuthUrl`, `access.trustedAuthUrls` and `access.logoHosts` are now classified
+  platform-wide** in the effective configuration (`access.returnOrigins` was): its `platform` digest
+  changes once, and cores whose files differ on them now show as different.
+- `bin/oauth-client.js` reads `oauth.logoHosts` as the running core does (the platform store's value
+  where there is one).
+- **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that
+  use it (on a rollback to an earlier release, remove them: it does not know them). A core of an earlier
+  release ignores the new rows.
+
 ### Platform configuration: restarts from the API, history, validation, files report
 
 Operators: the groundwork for configuring the platform without editing each core's files.

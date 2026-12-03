@@ -289,9 +289,11 @@ the same on every core); when it is empty, it is derived from `auth.adminAccessK
 
 ### Platform-wide settings held in the platform store
 
-`service.name`, `service.home`, `service.support`, `service.terms`, `service.eventTypes` and
-`service.assets.definitions` can be set once for the whole platform, through the API (`/system/admin/platform-config`,
-the portal) or from a core's shell:
+The service information (`service.name`, `home`, `support`, `terms`, `eventTypes`, `assets.definitions`, `account`),
+the sign-in pages and the lists of access requests (`auth.passwordResetPageURL`, `auth.emailVerificationPageURL`,
+`access.defaultAuthUrl`, `trustedAuthUrls`, `returnOrigins`, `logoHosts`), `oauth.consentUrl` and `oauth.logoHosts`,
+the portal (`portal.*`) and the registration policy below can be set once for the whole platform, through the API
+(`/system/admin/platform-config`, the portal) or from a core's shell:
 
 ```
 node bin/platform-config.js list
@@ -306,8 +308,21 @@ node bin/platform-config.js seed
   before.
 - `seed` copies this core's current values where the store has none. `export` prints the rows as JSON, `import
   <file>` sets them (every key checked first, then written one by one; a failure part way lists what was written).
-- Keep the `service.*` values in the configuration file anyway: a core checks them at boot, before it reads the
-  store.
+  `POST /system/admin/platform-config/seed` with `{ "keys": [...] }` does the same through the API (the portal's
+  "Take over from the files"), for the keys named, with the checks of a write of each and always a recent second
+  factor. What the core seeded reads does not change; the other cores then read its values.
+- Keep the `service.*` values in the configuration file anyway (and `auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL` while their mails are on): a core checks them at boot, before it reads the store.
+- A row never makes a core's configuration invalid: one this core cannot apply (a `portal.site` it does not list in
+  `hostedSites`, `portal.site` and `portal.url` both set, `oauth.consentUrl` without its `oauth.stateKey`, a value the
+  boot checks of the area refuse) is not loaded there, the core keeps its own value, and its list route says why
+  (`notApplied`).
+- The portal's address and origins (`portal.site`, `portal.url`, `portal.cors.allowedOrigins`): a write, or the
+  removal of a value, after which the core would refuse the origin the request comes from answers 409
+  `would-lock-out`. First add that origin to `portal.cors.allowedOrigins`, or open the portal from an address that
+  stays accepted. To move the portal: add the new origin, open the portal there, then change the address. The guard
+  speaks for the core asked (another core accepts by its own files and the same rows), and does not bind the admin
+  key nor `bin/platform-config.js` (`unset <key>` from a core's shell gives the files back).
 - `bin/platform-config.js` talks to the store directly: lockdown (below) does not apply to it.
 - A core can refuse the store with `platform.configStore`: `ignore: true` (escape hatch for a harmful value) or
   `localOnly: [keys or key prefixes]`, e.g. `oauth.clientRegistration` for a core under a stricter regulation.
@@ -356,8 +371,9 @@ node bin/platform-config.js seed
   refuses the unknown body parameter, where it would ignore the query parameter and write. A value the boot checks
   of its area refuse is refused at write (400 `platform-config-cross-check`, with the problems), also by `node
   bin/platform-config.js set`, `import` and `revert` unless `--force`.
-- Keys marked `ownerOnly` (in the list) also need the permission `config:security` (owner only, at scope platform).
-  None in this release; the sign-in policy and allow-lists will be.
+- Keys marked `ownerOnly` (in the list) also need the permission `config:security` (owner only, at scope platform):
+  the pages the mails link to (`auth.*`) and the allow-lists (`access.trustedAuthUrls`, `returnOrigins`, `logoHosts`,
+  `oauth.logoHosts`, `portal.cors.allowedOrigins`). A core that keeps its own value pins the key (`localOnly`).
 - Slimming a core's files: `node bin/platform-config.js files-report` lists every key set in this core's files,
   environment or command line, with `removable` (its value is the default, or the store value this core applies:
   remove the line), `movable` (the store can hold it: `seed` or the portal, then remove the line) or `floor` (it

@@ -282,6 +282,7 @@ runs on; give the user id for an account of another core.
 | `portal.spaces` | platform-wide | `[admin, developer]` | the portal spaces offered |
 | `portal.modules.disabled` | platform-wide | `[]` | portal module ids switched off |
 | `portal.modules.order` | platform-wide | `[]` | portal module ids listed first, in this order |
+| `portal.customCapabilities` | platform-wide | `[]` | the platform's own capability names (`x-<name>`) |
 | `setup.codeTtlHours` | platform-wide | `24` | lifetime of a setup code |
 | `setup.codeHash` | bootstrap | `null` | SHA-256 of a setup code chosen by the deployer |
 | `setup.printCode` | per-core | `true` | print the setup code block at boot |
@@ -292,7 +293,9 @@ runs on; give the user id for an account of another core.
 | `admin.session.requireMfa` | platform-wide | `true` | administrators need MFA whenever `services.mfa` is on |
 
 `bin/check-config.js` and the boot check these keys (`portal.site` must name a configured hosted site, and is not
-set together with `portal.url`). Service info (`/service/info`, `/reg/service/info`) carries
+set together with `portal.url`). The `portal.*` keys can also be held in the platform store (INSTALL.md, Platform-wide
+settings held in the platform store): a stored value a core cannot apply leaves that core's own one, and a change
+that would shut out the origin of the administrator making it is refused (`would-lock-out`). Service info (`/service/info`, `/reg/service/info`) carries
 `portal: { contract, url }` when either gives the portal an address.
 
 `admin.lockdown` (per core, see INSTALL.md, Lockdown) refuses writes for sessions and the admin key alike: 403

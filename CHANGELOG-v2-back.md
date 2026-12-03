@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Platform configuration: URLs and identity keys
+
+- `business/src/platformConfig/schema.ts`: the sign-in pages, allow-lists, consent and portal keys (all
+  read at use: no reader captures one in a module constant or a constructor), `KeyDef.portalOrigin`,
+  cross-checks `placeholderCheck`, `consentUrlProblems`, `returnOriginsProblems`
+  (`describeReturnOrigins`, also used by config-validation), `describeAdminConfig` for the portal keys.
+  `BOOT_REQUIRED_KEYS` gains the two `auth.*` pages (REQUIRED_WHEN).
+- `business/src/platformConfig/index.ts`: `applyRows` runs the keys' `crossCheck` at each load on this
+  core's own values with the rows applied before (repeated while one more row applies), `notAppliedRows`
+  (list, get, files report, CLI) and `readerWith` (what the core would read after a change of the rows:
+  lockout guard, `bin/oauth-client.js`).
+- `middleware/src/adminAuth.ts`: `AdminSubject.portalOrigin`, the `Origin` of a session request accepted by
+  the portal's configuration.
+- `bin/master.js`: the `oauth.consentUrl` boot warning moved after the load of the platform store's values.
+- Tests: `[PCB]` (business unit), `[PCX]` (api-server), `[PLCSA]`. Invariants rewritten: `[PLCS7]` (an `auth.*` /
+  `admin.*` key is owner-only, step-up and listed as replace-and-pin, instead of none), `[PLCS10]` (the
+  registration policy keys only, the other `oauth.*` keys have their own test), `[PLCS16]` (the feature-gated
+  boot requirements too).
+
 ### Platform configuration foundations
 
 - `bin/master.js` runs `runPlatformConfigBoot({ poll: true })` right after `storages.init`, reloads its

@@ -229,6 +229,9 @@ invitationTokens: null  # null = allow all, [] = block all, ['token1'] = check l
 #   routes (an unlisted /system path is refused too); outside /system the key no longer deletes
 #   accounts (DELETE /users/:username) nor reaches /reg/records and /reg/admin/*. The previews
 #   cache clean-up keeps the key. The rest needs an administrator session.
+# - `passwordResetPageURL`, `emailVerificationPageURL` (not set here; the pages of your auth UI
+#   the mails link to): PLATFORM-WIDE. A value written to the platform store replaces this one
+#   on every core at once; the boot still requires a local value while the mail is on.
 auth:
   adminAccessKeyScope: full
   filesReadTokenSecret: 'REPLACE ME'
@@ -1007,7 +1010,10 @@ socketIO:
   # Notification scopes one socket may subscribe to.
   maxScopesPerConnection: 100
 
-# === PER-CORE: access requests (POST /reg/access) ===
+# === MIXED: access requests (POST /reg/access) ===
+# PLATFORM-WIDE (an access request may land on any core): defaultAuthUrl,
+# trustedAuthUrls, returnOrigins, logoHosts. A value written to the platform
+# store replaces this one on every core at once. The rest is PER-CORE.
 # Other keys (defaultAuthUrl, trustedAuthUrls, returnOrigins,
 # terminalRetentionMs, handoffTtl, maxLiveRequests, maxRequestBytes) keep
 # their defaults when absent; see the bin/init.js appendix.
@@ -1207,9 +1213,10 @@ hostedSites: {}
 # so the portal can sign in). Service info publishes `portal: { contract, url }` when either
 # gives an address.
 # `spaces`, `modules`: what the portal shows on this platform, published without
-# authentication at GET /system/portal/settings (no rebuild of the portal needed). A value
-# written to the platform store (portal.spaces, portal.modules.disabled, portal.modules.order)
-# replaces this one on every core at once.
+# authentication at GET /system/portal/settings (no rebuild of the portal needed).
+# A value of any `portal.*` key written to the platform store replaces this one on every core
+# at once (the empty string for `site` or `url`: none), except on a core it cannot apply to (a
+# `site` that core does not list in hostedSites, `site` and `url` both set): it keeps its own.
 portal:
   site: null
   # url: null                       # e.g. https://portal.example.com/
@@ -1597,7 +1604,9 @@ oauth:
   # approve the client. With app-web-user-account it is its /oauth2-authorize
   # route, e.g. https://account.example.com/oauth2-authorize. Required for the
   # OAuth authorization flow: while it is empty, /oauth2/authorize answers 500
-  # (server_error); the rest of the API is unaffected.
+  # (server_error); the rest of the API is unaffected. Platform-wide: a value
+  # written to the platform store replaces this one on every core that has its
+  # stateKey.
   consentUrl: ''
   accessTokenTTL: 3600             # seconds (1 hour default)
   refreshTokenTTL: 2592000         # seconds (30 days sliding)
@@ -1681,7 +1690,8 @@ oauth:
   # Hosts the consent screen may load a client's logo from (`logo_uri`, https
   # only; `host` or `host:port`). Registration refuses a logo elsewhere and the
   # consent offer leaves out a stored one that is not (any more) listed. Empty:
-  # no logo is shown. Platform-wide, like the client registry.
+  # no logo is shown. Platform-wide, like the client registry (a value written
+  # to the platform store replaces this one).
   logoHosts: []
   # Secret the consent-flow state (the signed parameter carried from
   # /oauth2/authorize to the consent page and back) is keyed on; used for
