@@ -43,6 +43,7 @@
 // `--restore` applies them in order.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 const fs = require('fs');
 
 // The usage of this tool, before boiler init: boiler parses the command line
@@ -76,12 +77,12 @@ require('@pryv/boiler').init({
 
     if (args.help) {
       printUsage();
-      process.exit(0);
+      await exitOnceWritten(0);
     }
 
     // Inspect a backup directory: reads files only, no storage.
     if (args.inspect) {
-      process.exit(runInspect(args));
+      await exitOnceWritten(runInspect(args));
     }
 
     // Refuse an unexpected plaintext backup before touching any storage.
@@ -102,14 +103,14 @@ require('@pryv/boiler').init({
     } else {
       console.error('Error: --output or --restore is required');
       printUsage();
-      process.exit(1);
+      await exitOnceWritten(1);
     }
 
-    process.exit(exitCode);
+    await exitOnceWritten(exitCode);
   } catch (err) {
     console.error('Error:', err.message);
     if (process.env.DEBUG) console.error(err.stack);
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

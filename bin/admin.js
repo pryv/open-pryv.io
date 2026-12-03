@@ -38,6 +38,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 const argv = process.argv.slice(2);
 
@@ -119,22 +120,6 @@ require('@pryv/boiler').init({
     await exitOnceWritten(1);
   }
 })();
-
-/**
- * Exits with `status` once everything printed was handed to the system: writes
- * to a pipe are asynchronous, and `process.exit` drops what is still queued (a
- * long output redirected through a pipe would be cut at 64 KB or so). The
- * process cannot just be left to end: the storages keep it alive.
- */
-async function exitOnceWritten (status) {
-  const written = (stream) => new Promise((resolve) => {
-    // a reader that went away (`| head`): nothing more to write
-    stream.on('error', resolve);
-    stream.write('', resolve);
-  });
-  await Promise.all([written(process.stdout), written(process.stderr)]);
-  process.exit(status);
-}
 
 // ------------------------------------------------------------ commands
 

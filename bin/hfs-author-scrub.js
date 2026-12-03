@@ -49,6 +49,7 @@
 // Run once per core. Safe to re-run.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -148,7 +149,7 @@ require('@pryv/boiler').init({
     if (args.user != null) {
       if (byUsername[args.user] == null) {
         console.error('hfs-author-scrub: no such user on this core: ' + args.user);
-        process.exit(1);
+        await exitOnceWritten(1);
       }
       usernames = [args.user];
     }
@@ -230,12 +231,12 @@ require('@pryv/boiler').init({
       console.log('');
       console.log('  FAILED: ' + failures.length + ' revoked access(es) not marked deleted in the access index:');
       for (const f of failures) console.log('    ' + f);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('hfs-author-scrub: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

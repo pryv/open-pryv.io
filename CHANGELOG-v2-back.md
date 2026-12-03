@@ -27,9 +27,13 @@
   `permissionCounts` on both engines.
 - Storage interface: `baseStorage` version 3 (`fieldSizes` in `UserStorage`, `countHeld` / `permissionCounts` in the
   new `AccessesStorage`; validators, pins, conformance `[US15]`, `[ASCF]`); `dataStore` stays 1 (optional
-  `getLocalUsage`, `countLocalEvents`, `getLocalSizes`; `unenforceableQuotas` refuses the start, `[QTAUF]`).
-- `bin/admin.js` exits once its output was written: `process.exit` cut an output above 64 KB in a pipe
-  (`limits report --json`, `audit tail --limit 1000`), `[LRPT5]`.
+  `getLocalUsage`, `countLocalEvents`, `getLocalSizes`; `quotaStoreProblem` stops the master, where a worker
+  refusing to start was only restarted, `[QTAUF]`).
+- `utils/src/exitOnceWritten.ts`: the command-line tools that print lists exit once their output was written
+  (`process.exit` cut an output above 64 KB in a pipe): `bin/admin.js`, `access-scope-audit`, `access-tokens`,
+  `backfill-access-index`, `backup`, `dns-records`, `emails-unproved-report`, `erasures`, `events-stamp-backfill`, `gather-former-series`,
+  `hfs-author-scrub`, `hfs-duration-repair`, `integrity-check`, `mail`, `oauth-client`, `platform-backloop-cleanup`,
+  `platform-config`, `platform-pii-migrate`, `platform-pii-rotate`, `reconcile-user-cores`. `[LRPT5]`, `[EXOW]`.
 - `bin/init.js` appendix: the `limits` paragraph; `eventFiles.attachmentSizeMaxKB` is gone (nothing read it, the
   size of an attached file is bounded by `uploads.maxSizeMb`).
 - Error id `quota-exceeded` (`errors.quotaExceeded`). Tests `[FSZU]`, `[FSZE]`, `[FSZS]`, `[LUSG]`, `[QTAU]`,

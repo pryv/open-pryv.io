@@ -45,6 +45,7 @@
 // Run once per core. Writes nothing; safe to re-run.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -109,7 +110,7 @@ require('@pryv/boiler').init({
     if (args.user != null) {
       if (byUsername[args.user] == null) {
         console.error('access-scope-audit: no such user on this core: ' + args.user);
-        process.exit(1);
+        await exitOnceWritten(1);
       }
       usernames = [args.user];
     }
@@ -169,10 +170,10 @@ require('@pryv/boiler').init({
       console.log('  open what they name. Review them with the account owner and delete the ones');
       console.log('  that should not survive (accesses.delete with a personal token); this tool changes nothing.');
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('access-scope-audit: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 
