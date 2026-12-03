@@ -85,11 +85,33 @@ Operators: the groundwork for configuring the platform without editing each core
   the path) when the audit filters keep that id; it is refused when this process cannot write that
   record, and exits with status 1 when the record fails once the files are written. Export before the
   retention removes records you must keep elsewhere.
+- **Export watermark (opt-in)**: new per-core key **`audit.platformTrail.pruneOnlyExported`** (`false`
+  by default; `true` or `false`, anything else refused at boot and by `bin/check-config.js`). When
+  `true`, a removal goes no further than the range the exports recorded in the trail
+  (`admin.cli.trail.exported`) cover without a gap from the oldest record (an export holds
+  `[--since, --until)`, one without `--since` holds everything before its `--until`; consecutive exports
+  join), and never past the retention. With no such export nothing is removed and a warning is logged
+  with the number of records left. The removal record then carries `diff.pruneOnlyExported: true` and
+  `result.exportedUntil`. YAML only, per core, like `retentionDays`; the boot and check-config warn when
+  it is on with no retention (the daily pass then removes nothing) or when the filters drop the export
+  record. It proves that an export was made, not that it is still kept.
+- **`node bin/admin.js audit prune --before <when> --dry-run | --yes`**: removes by hand the records of
+  this core's platform trail older than `<when>` (a duration such as `400d`, or an ISO 8601 date-time),
+  under the rules of the daily pass: oldest first, at most 50,000 per run (run it again for more), the
+  record of the removal (`admin.platformTrail.pruned`, subject `cli` with the OS user, `diff.before`)
+  written and read back before anything goes, the export watermark honoured. Refused when `<when>` is
+  later than the retention allows (with no retention: 30 days ago at the latest), when its record cannot
+  be written or would not be kept, and while another removal of the core runs (the daily pass and the
+  command share a window in the platform store). `--dry-run` prints the cut, the count, the first and
+  last record and what the watermark holds back, and writes nothing.
+- The removal record now says what started it: `result.trigger` is `pass` (the daily pass) or `cli`
+  (`audit prune`).
 - New audit method ids `admin.platformTrail.pruned` and `admin.cli.trail.exported`, in the
   `admin-acts` group (kept in the platform trail by default).
-- **Operator action:** none unless you set the key. Choose the period with your retention obligations
+- **Operator action:** none unless you set the keys. Choose the period with your retention obligations
   in mind: 2190 days (six years) for HIPAA or when unsure, 1095 otherwise (INSTALL.md, Platform trail:
-  retention and export).
+  retention and export). To keep an archive of everything removed, export on a schedule and set
+  `pruneOnlyExported: true`.
 
 ### Security: one counterparty per relationship slug (behaviour change)
 

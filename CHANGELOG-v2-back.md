@@ -88,6 +88,18 @@
   capped pass (50 statements of 1000, terms refilled each) in about 1.3 s, 35 ms at worst per statement; the plan
   walks `events_time` with a partial sort of ties only (`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`), so no new
   index. Tests `[ATRP7]`, `[PTRC6]`, `[PTRT10]` to `[PTRT14]`, `[PTRE9]` to `[PTRE11]`.
+- Export watermark and removal by hand: `planPrune` (the cut, the range, what the watermark holds back; nothing
+  written) and `exportedUntil` (the end of the gapless union of the recorded export ranges from the oldest record,
+  newest 10,000 export records read; a failed read fails the run) in `platformTrailRetention.ts`;
+  `prunePlatformTrail` takes `before`, `pruneOnlyExported` and `trigger`, refuses a cut later than
+  `latestCutAllowed` (the retention, else 30 days), and records `trigger` (checked on read-back) and, with the
+  watermark, `exportedUntil`. A second expiring key `trail-prune-run/<coreId>` (1 h, released at the end of the
+  run) is taken by the pass (after its day key, which it gives back when the run key is held) and by
+  `bin/admin.js audit prune` (run key only), so the two never run at once and a removal by hand never takes the
+  pass's day. `bin/admin.js`: `audit prune`, `--before`, `--dry-run`, `--yes`; `announceAct` split out of
+  `recordAct` for a record written by the removal itself. Classification row
+  `audit.platformTrail.pruneOnlyExported` (public, core). Tests `[PTRC7]` to `[PTRC9]`, `[PTRT15]`, `[PTRW1]` to
+  `[PTRW5]`, `[PTRP1]` to `[PTRP7]`.
 
 ### CMC retry loop handed over without overlap at a rolling restart
 
