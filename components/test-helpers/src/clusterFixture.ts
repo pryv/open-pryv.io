@@ -11,22 +11,22 @@ const require = createRequire(import.meta.url);
  * Multi-worker test fixture.
  *
  * Spawns N child processes via `child_process.fork`, each running a worker
- * harness that initialises storages and exposes a JSON-RPC over IPC. The
+ * harness that exposes request/reply operations over IPC. The
  * fixture exists so cluster-mode bugs (per-worker state vs. cluster-wide
  * state) can be exercised in unit-tier tests instead of waiting for them to
  * surface in production.
  *
  * Worker harnesses are responsible for:
- *   - calling `storages.init(...)` in their `process.on('message')` setup;
- *   - registering the operations the test will dispatch.
+ *   - initialising what they need (config, storages);
+ *   - handling the operations the test will dispatch, `__ready` (reply when
+ *     able to serve) and `__shutdown` (exit; killed after 2 s otherwise).
  *
  * IPC protocol:
  *   parent → child : { requestId, op, args }
  *   child → parent : { requestId, ok, result?, error? }
  *
- * The fixture sends a `{op:'__ready'}` ping on spawn and waits for the
- * matching reply before resolving — so tests don't race against worker
- * boot.
+ * The fixture sends each child a `__ready` op on spawn and waits for the
+ * matching reply before resolving, so tests don't race against worker boot.
  */
 
 const childProcess = require('node:child_process');
@@ -36,9 +36,10 @@ const DEFAULT_BOOT_TIMEOUT_MS = 30_000;
 const DEFAULT_CALL_TIMEOUT_MS = 15_000;
 
 /**
- * @param opts.count - number of child workers to spawn
+ * @param [opts.count] - number of child workers to spawn (default: 2)
  * @param opts.workerScript - absolute path to the worker harness module
- * @param [opts.env] - extra env vars passed to children
+ * @param [opts.env] - extra env vars passed to children (which also get
+ *   `WORKER_INDEX`)
  * @param [opts.bootTimeoutMs]
  * @param [opts.callTimeoutMs]
  * @param [opts.kvMaster] - run the `cluster_kv` master handler in this

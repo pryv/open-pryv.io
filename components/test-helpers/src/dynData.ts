@@ -32,7 +32,10 @@ const { removeTestUserDirectory } = require('./removeTestUserDirectory.ts');
 
 /**
  * Creates a new dynamic data instance with unique IDs.
- * @param [options.prefix] - Prefix for generated IDs (default: cuid())
+ * @param [options.prefix] - Suffix of the stream, access and user ids, part of
+ *   the event ids (first 5 characters). Give one: the default is the start of a
+ *   cuid, i.e. of its timestamp, the same for instances created within
+ *   milliseconds (and minutes, for the 5 characters of the event ids).
  */
 function createDynData (options: any = {}) {
   const prefix = options.prefix || cuid().slice(0, 8);
@@ -41,7 +44,7 @@ function createDynData (options: any = {}) {
   const idMap = new Map();
 
   /**
-   * Generate a dynamic ID from a static ID
+   * The dynamic ID of a static ID (`<staticId>_<prefix>`)
    */
   function dynId (staticId: any) {
     if (!staticId) return staticId;
@@ -224,7 +227,7 @@ function createDynData (options: any = {}) {
     return allEventsCorrected;
   }
 
-  // ========== Reset Functions (No dropCollection!) ==========
+  // ========== Reset Functions (only touch this instance's users) ==========
 
   let dependencies: any = null;
   let mall: any = null;
@@ -240,7 +243,8 @@ function createDynData (options: any = {}) {
   }
 
   /**
-   * Reset users - delete and recreate
+   * Delete and recreate the users (their accesses, profile and webhooks are
+   * left as they are)
    */
   async function resetUsers () {
     await ensureDependencies();
@@ -281,7 +285,8 @@ function createDynData (options: any = {}) {
   }
 
   /**
-   * Reset accesses - delete by ID and recreate
+   * Delete by ID and recreate the accesses. Rejects on a failed insert
+   * (`done` is only called on success).
    */
   async function resetAccesses (done: any, user: any, personalAccessToken: any, addToId: any) {
     await ensureDependencies();
@@ -317,7 +322,8 @@ function createDynData (options: any = {}) {
   }
 
   /**
-   * Reset profile - delete and recreate
+   * Delete all profile sets of the user and recreate the test ones. Rejects on
+   * a failed insert (`done` is only called on success).
    */
   async function resetProfile (done: any, user: any) {
     await ensureDependencies();
@@ -341,8 +347,8 @@ function createDynData (options: any = {}) {
   }
 
   /**
-   * Reset streams - delete all and recreate using mall
-   * Supports both callback and Promise patterns
+   * Delete all local streams of the user and recreate the test ones.
+   * Calls `done` if given, else returns a promise.
    */
   function resetStreams (done: any, user: any) {
     const u = user || defaultUser;
@@ -374,8 +380,8 @@ function createDynData (options: any = {}) {
   }
 
   /**
-   * Reset events - delete and recreate using mall
-   * Supports both callback and Promise patterns
+   * Delete all non-account events of the user and recreate the test ones.
+   * Calls `done` if given, else returns a promise.
    */
   function resetEvents (done: any, user: any) {
     const u = user || defaultUser;
@@ -423,7 +429,7 @@ function createDynData (options: any = {}) {
   }
 
   /**
-   * Cleanup all data created by this instance
+   * Delete the users of this instance, with their data
    */
   async function cleanup () {
     await ensureDependencies();

@@ -30,9 +30,6 @@ function removeSystemEvents (events: any) {
   );
 }
 
-/**
- * Separate events into normal events and system stream events.
- */
 function separateSystemEvents (events: any) {
   const normal: any[] = [];
   const system: any[] = [];
@@ -47,8 +44,8 @@ function separateSystemEvents (events: any) {
 }
 
 /**
- * Remove system streams (root-level) from a streams array.
- * Filters out any stream whose id starts with a system prefix.
+ * Remove system streams from a streams array (root level only, `children` are
+ * not looked into).
  */
 function removeSystemStreams (streams: any) {
   return streams.filter((s: any) => !isSystemStreamId(s.id));

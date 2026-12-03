@@ -153,7 +153,7 @@ const streams = [
   },
   {
     id: 's_6',
-    deleted: timestamp.now('-2y') // to be cleaned up by Mongo TTL
+    deleted: timestamp.now('-2y')
   },
   // auditing
   {

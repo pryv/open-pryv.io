@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url);
  *       await ctx.init();
  *       // ctx.user - test user
  *       // ctx.token - personal access token
- *       // ctx.request - supertest instance for API calls
+ *       // ctx.request - to call the in-process API (the global `coreRequest`, set by initCore())
  *       // ctx.fixtures - databaseFixture for creating more data
  *     });
  *
@@ -63,9 +63,10 @@ function createTestContext (options: any = {}) {
     serverUrl: null,
 
     /**
-     * Initialize the test context
-     * For Pattern C tests (in-process), just creates fixtures
-     * For Pattern A tests, also starts a server
+     * Creates the user and its personal token.
+     * Pattern C tests (in-process): `ctx.request` is the global `coreRequest`.
+     * Pattern A tests (`serverOptions.serverFilePath` given): also starts a
+     * server, and `ctx.request` calls it (superagent, paths relative to it).
      */
     async init (serverOptions: any) {
       // Get StorageLayer (engine-agnostic)
@@ -127,7 +128,7 @@ function createTestContext (options: any = {}) {
     },
 
     /**
-     * Create an event for the test user
+     * Create an event for the test user, in a stream created for it with the given id
      */
     async createEvent (streamId: any, eventData: any = {}) {
       const stream = await ctx.createStream({ id: streamId });
@@ -139,7 +140,7 @@ function createTestContext (options: any = {}) {
     },
 
     /**
-     * Create an additional access token
+     * Create an additional access (default: app type, read on all streams); resolves with its token
      */
     async createAccess (accessData: any = {}) {
       const token = accessData.token || cuid();
@@ -153,15 +154,12 @@ function createTestContext (options: any = {}) {
       return token;
     },
 
-    /**
-     * Get the base path for API requests
-     */
     basePath (suffix = '') {
       return `/${ctx.username}${suffix}`;
     },
 
     /**
-     * Cleanup test data and stop server
+     * Cleanup test data and stop the server if any (its exit is not awaited)
      */
     async cleanup () {
       if (ctx.fixtures) {

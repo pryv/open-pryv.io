@@ -92,7 +92,8 @@ let options: any = {};
 const _global: any = global as any;
 
 /**
- * Initialize basic test infrastructure
+ * Once per process: load the config into `global.config`, then run the
+ * `beforeInitTests` option
  */
 async function initTests () {
   if (initTestsDone) return;
@@ -116,7 +117,9 @@ async function initTests () {
 }
 
 /**
- * Initialize core API server with specified methods
+ * Once per process, after `initTests`: start the in-process API server with the
+ * `testConfig` and `methods` options, and set the globals the tests use (`app`,
+ * `coreRequest`, `getNewFixture`, `notifications`, ...)
  */
 async function initCore () {
   if (initCoreDone) return;
@@ -239,7 +242,9 @@ async function initCore () {
 }
 
 /**
- * Initialize the base helpers with options
+ * Set the options (`testConfig`, `methods`, the `beforeInitTests`,
+ * `beforeInitCore` and `afterInitCore` hooks) and the base globals, plus those
+ * of `opts.globals`
  */
 function init (opts: any = {}) {
   options = opts;
@@ -285,7 +290,9 @@ const ORPHAN_DIRECTORY_MIN_AGE_MS = 10000;
 const INTEGRITY_CHECK_EACH_TEST = process.env.INTEGRITY_CHECK_EACH_TEST === '1';
 
 /**
- * Get mocha hooks for integrity checks
+ * Get the mocha root hooks: parallel worker setup / teardown, removal of the
+ * users a run leaves, platform and users index integrity checks (none of the
+ * latter with `isParallelMode` or `MOCHA_PARALLEL=1`)
  */
 function getMochaHooks (isParallelMode = false) {
   const fs = require('fs');
@@ -427,8 +434,7 @@ function getMochaHooks (isParallelMode = false) {
   return {
     async beforeAll (this: any) {
       // Spawning worker-private rqlited can take 5-10s on slower boxes
-      // (worst case with `-raft-election-timeout=200ms`
-      // it's ~300ms, but PG/SQLite init pile on top). The default mocha
+      // (with PG/SQLite init on top). The default mocha
       // hook timeout doubles in parallel mode (2s → 4s in `.mocharc.js`)
       // but that's still too tight for the OS-level fork + readyz wait.
       // api-server overrides `timeout: 10000` so it inherits 20s and
@@ -451,7 +457,7 @@ function getMochaHooks (isParallelMode = false) {
         fs.mkdirSync(previewsDirPath, { recursive: true });
       }
       // Static event fixtures (test-helpers/data/events.ts) defer their
-      // integrity attachment until post-init (8a-ii). Trigger that here,
+      // integrity attachment until post-init. Trigger that here,
       // after `await getConfig()`, so any test consumer that reads
       // `testData.events` directly (rather than going through
       // `resetEvents`) still sees integrity-ready events.
@@ -463,7 +469,7 @@ function getMochaHooks (isParallelMode = false) {
       // SQLite index keep state from earlier components — api-server's
       // `versioning.test.js [VE07]` registers users via POST /users
       // with no explicit cleanup and the leftover users produce a
-      // 1-vs-N drift in the per-test `checkIndexAndPlatformIntegrity`
+      // 1-vs-N drift in the `checkIndexAndPlatformIntegrity`
       // hook of the next matrix component (mall, …).
       //
       // Under PG the cleanup paths already keep things in sync via
@@ -514,12 +520,12 @@ function getMochaHooks (isParallelMode = false) {
         await teardownParallelWorker();
       }
     },
-    // Per-test platform/usersIndex integrity hooks. Two skip gates apply
-    // before the hook body even runs:
+    // Platform/usersIndex integrity hooks (see INTEGRITY_CHECK_EACH_TEST).
+    // Two skip gates apply before the hook body even runs:
     //   - isParallelMode arg: caller explicitly opts out (e.g. components
     //     without platform/usersIndex storage like business / webhooks).
     //   - process.env.MOCHA_PARALLEL === '1': parallel mode globally
-    //     skips the per-test platform check pending a fix for a 1-user
+    //     skips the platform check pending a fix for a 1-user
     //     drift between platform DB and users repository per test under
     //     parallel-worker setup. The clean()-time integrityFinalCheck on
     //     events + accesses still runs in both modes.

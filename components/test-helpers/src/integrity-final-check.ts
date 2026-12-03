@@ -8,8 +8,8 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 /**
- * Load all events and check if the "integrity" is OK.
- * Engine-agnostic: works with both MongoDB and PostgreSQL via async iterators.
+ * Checks the "integrity" of all stored events and accesses, whatever the
+ * storage engine.
  */
 const { getStorageLayer } = require('storage');
 const { integrity } = require('business');

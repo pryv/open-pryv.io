@@ -209,7 +209,7 @@ const events = [
   },
   {
     id: getTestEventId(15),
-    deleted: timestamp.now('-2y') // to be cleaned up by Mongo TTL
+    deleted: timestamp.now('-2y')
   },
 
   // auditing
@@ -380,18 +380,13 @@ const events = [
   return event;
 });
 
+let _integrityAttached = false;
 /**
  * Idempotently attaches the integrity hash to every static fixture
  * event. Must be called after boiler init resolves (e.g. from
- * helpers-base.ts beforeAll, or from resetEvents at first test use).
- *
- * Used to live as a module-top `Array.map` running
- * `integrity.events.set(e, false)` directly — that snapshot ran at
- * data/events.ts module-load time, BEFORE the boiler config was fully
- * loaded. Decoupling unblocks the integrity.ts module-top capture
- * removal that PLAN3 Path B 8a wants.
+ * helpers-base.ts beforeAll, or from resetEvents at first test use),
+ * hence not at module load.
  */
-let _integrityAttached = false;
 function ensureIntegrity () {
   if (_integrityAttached) return;
   _integrityAttached = true;
@@ -414,7 +409,7 @@ export default events;
 export { events, ensureIntegrity };
 
 /**
- * Creates a cuid-like id (required event id format).
+ * Creates a cuid-like event id (25 characters starting with `c`).
  */
 function getTestEventId (n: any) {
   n = n + '';

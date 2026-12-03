@@ -13,10 +13,8 @@ const { getConfigUnsafe } = require('@pryv/boiler');
 const config = getConfigUnsafe(true);
 
 /**
- * Engine-agnostic placeholder for the lazyProxy initial target. Any property
- * read before init() runs returns a function that throws — surfaces the
- * mis-ordering instead of silently no-oping (`undefined()` TypeError) or
- * lying about the result.
+ * Initial target of a `lazyProxy`. Any property read before init() runs returns
+ * a function that throws, naming the mis-ordering.
  */
 function makePreInitPlaceholder (label: string): any {
   return new Proxy({}, {
@@ -38,12 +36,10 @@ function makePreInitPlaceholder (label: string): any {
  * Rationale: a few test files capture
  * `require('test-helpers').dependencies.storage.user.<X>` at module-
  * load time and pass the captured reference into a Repository
- * constructor (e.g. `Webhook.test.js`). Without the proxy, the captured
- * value is the MongoDB placeholder and the Repository hangs the test
- * suite when Mongo isn't running (e.g. `just test-pg`). With the proxy
- * the captured value is stable; init() replaces the underlying engine
- * (StorageLayer-resolved) once and every subsequent method call from
- * the captured reference reaches the right engine.
+ * constructor (e.g. `Webhook.test.js`), before the storage layer exists.
+ * With the proxy the captured value is stable; init() replaces the
+ * underlying target with the StorageLayer's one, and every later method
+ * call from the captured reference reaches it.
  */
 function lazyProxy (initial: any): { proxy: any, setTarget: (t: any) => void } {
   let target = initial;
@@ -72,7 +68,8 @@ const passwordResetRequestsProxy = lazyProxy(makePreInitPlaceholder('passwordRes
  * `storage.user.*` + `storage.sessions` + `storage.passwordResetRequests`
  * are exposed as proxies (see `lazyProxy`) so consumers that capture
  * them at module-load time still reach the post-init StorageLayer
- * target. The shape is otherwise unchanged.
+ * target. `settings` is a copy of the configuration as of module load (the
+ * api-server test helpers replace it with a live getter).
  */
 const dependencies = {
   settings: config.get(),
@@ -86,10 +83,10 @@ const dependencies = {
     }
   },
   /**
-   * Called by global.test.js to initialize async components, and by
-   * helpers-c.ts's beforeAll wrapper (in case the latter runs first).
-   * Idempotent — re-entrant calls return the same in-flight promise so
-   * the migration runner only fires once per process / per worker.
+   * Points the storage proxies to the storage layer and runs the migrations.
+   * Called by the `global.test.js` of components and by helpers-c.ts's
+   * beforeAll wrapper, whichever runs first. Every call returns the same
+   * promise, so it runs once per process.
    */
   init: (function () {
     let inFlight: Promise<void> | null = null;
@@ -113,7 +110,8 @@ const dependencies = {
           await runner.runAll();
         } catch (_err) {
           // Some test contexts use engines that don't register the
-          // migrations capability — proceed without crashing.
+          // migrations capability: proceed (a migration that fails is
+          // ignored here as well).
         }
       })();
       return inFlight;
