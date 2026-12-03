@@ -118,13 +118,14 @@ describe('[PLCS] platform configuration schema', function () {
     }
   });
 
-  it('[PLCSA] an allow-list is owner-only and step-up; a key that decides which origins may administer carries the lockout guard', () => {
+  it('[PLCSA] an allow-list and a page where users sign in or grant is owner-only and step-up; so is a key that decides which origins may administer, with the lockout guard', () => {
     const lists = Object.keys(SCHEMA).filter((key) => /(^|\.)(allowedPrivateHosts|logoHosts|returnOrigins|trustedAuthUrls|allowedOrigins)$/.test(key));
     assert.deepEqual(lists.sort(), ['access.logoHosts', 'access.returnOrigins', 'access.trustedAuthUrls', 'oauth.logoHosts', 'portal.cors.allowedOrigins']);
-    for (const key of lists) assert.ok(SCHEMA[key].ownerOnly === true && SCHEMA[key].stepUp === true, key);
+    const pages = ['access.defaultAuthUrl', 'auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'oauth.consentUrl', 'service.account'];
+    for (const key of [...lists, ...pages]) assert.ok(SCHEMA[key].ownerOnly === true && SCHEMA[key].stepUp === true, key);
     const guarded = Object.keys(SCHEMA).filter((key) => SCHEMA[key].portalOrigin === true).sort();
     assert.deepEqual(guarded, ['portal.cors.allowedOrigins', 'portal.site', 'portal.url'], 'what allowedPortalOrigins reads');
-    for (const key of guarded) assert.ok(SCHEMA[key].stepUp === true && typeof SCHEMA[key].crossCheck === 'function', key);
+    for (const key of guarded) assert.ok(SCHEMA[key].ownerOnly === true && SCHEMA[key].stepUp === true && typeof SCHEMA[key].crossCheck === 'function', key);
   });
 
   it('[PLCS8] a key of another capability than `config` names one whose `<capability>:write` permission exists (the write checks it)', () => {

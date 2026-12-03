@@ -67,7 +67,7 @@ describe('[PCB] sign-in pages, allow-lists and portal addresses in the platform 
     for (const key of pages) {
       for (const good of ['https://account.example.com/page', 'http://localhost:3000/page']) assert.ok(ok(key, good), key + ' ' + good);
       for (const bad of ['javascript:alert(1)', 'ftp://x.example.com', 'https://user:pw@x.example.com/', 'https://x.example.com/a b', 'https://x.example.com/"',
-        'https://x.example.com/\n', 'x.example.com', null, 3, ['https://x.example.com'], 'https://x.example.com/' + 'a'.repeat(2048)]) assert.ok(!ok(key, bad), key + ' ' + JSON.stringify(bad));
+        'https://x.example.com/\n', 'https://x.example.com/\u0001', 'https://x\u007f.example.com/', 'x.example.com', null, 3, ['https://x.example.com'], 'https://x.example.com/' + 'a'.repeat(2048)]) assert.ok(!ok(key, bad), key + ' ' + JSON.stringify(bad));
     }
     for (const key of ['service.account', 'auth.passwordResetPageURL', 'auth.emailVerificationPageURL', 'access.defaultAuthUrl']) assert.ok(!ok(key, ''), key + ': no empty page');
     for (const key of ['oauth.consentUrl', 'portal.url', 'portal.site', 'access.returnOrigins']) assert.ok(ok(key, ''), key + ': the empty string is "none"');
@@ -99,17 +99,17 @@ describe('[PCB] sign-in pages, allow-lists and portal addresses in the platform 
   it('[PCB2] who may write them: second factor, owner, lockout guard; all applied live', () => {
     const { CUSTOM_CAPABILITY_RE, MAX_CUSTOM_CAPABILITIES } = require('business/src/admin/capabilities.ts');
     const flags = {
-      'service.account': ['stepUp'],
+      'service.account': ['stepUp', 'ownerOnly'],
       'auth.passwordResetPageURL': ['stepUp', 'ownerOnly'],
       'auth.emailVerificationPageURL': ['stepUp', 'ownerOnly'],
-      'access.defaultAuthUrl': ['stepUp'],
+      'access.defaultAuthUrl': ['stepUp', 'ownerOnly'],
       'access.trustedAuthUrls': ['stepUp', 'ownerOnly'],
       'access.returnOrigins': ['stepUp', 'ownerOnly'],
       'access.logoHosts': ['stepUp', 'ownerOnly'],
-      'oauth.consentUrl': ['stepUp'],
+      'oauth.consentUrl': ['stepUp', 'ownerOnly'],
       'oauth.logoHosts': ['stepUp', 'ownerOnly'],
-      'portal.site': ['stepUp', 'portalOrigin'],
-      'portal.url': ['stepUp', 'portalOrigin'],
+      'portal.site': ['stepUp', 'ownerOnly', 'portalOrigin'],
+      'portal.url': ['stepUp', 'ownerOnly', 'portalOrigin'],
       'portal.cors.allowedOrigins': ['stepUp', 'ownerOnly', 'portalOrigin'],
       'portal.customCapabilities': []
     };
@@ -192,6 +192,21 @@ describe('[PCB] sign-in pages, allow-lists and portal addresses in the platform 
     }
   });
 
+  it('[PCB9] an address no browser opens passes the schema, not the checks of its key: refused at a write, not loaded', async () => {
+    const oauth = { stateKey: 'a-random-value-of-32-characters--' };
+    for (const key of ['service.account', 'auth.passwordResetPageURL', 'auth.emailVerificationPageURL', 'access.defaultAuthUrl', 'oauth.consentUrl', 'portal.url']) {
+      for (const value of ['https://a:99999/x', 'https://[x/', 'https://%zz/']) {
+        assert.equal(pc.valueErrors(key, value), null, key + ' ' + value + ' passes the schema');
+        assert.equal((await pc.crossCheckProblems(fakeConfig({ oauth }), key, value)).length, 1, key + ' ' + value);
+        assert.deepEqual((await load({ oauth }, { [key]: value })).keys, [], key + ' ' + value);
+      }
+    }
+    // The consent page goes in a header as it is written.
+    const page = 'https://account.example.com/';
+    assert.match((await load({ oauth }, { 'oauth.consentUrl': page + '\u65e5' })).notApplied.get('oauth.consentUrl').detail, /ASCII/);
+    assert.deepEqual((await load({ oauth }, { 'oauth.consentUrl': page + '%E6%97%A5' })).keys, ['oauth.consentUrl']);
+  });
+
   it('[PCB6] readerWith: what this core would read after a change of the rows, nothing written', async () => {
     const { config, db } = await load({ ...SITES, portal: { site: 'admin' } }, { 'portal.cors.allowedOrigins': ['https://p.example.com'] });
     assert.deepEqual((await pc.readerWith(config, db)).get('portal:cors:allowedOrigins'), ['https://p.example.com']);
@@ -201,6 +216,10 @@ describe('[PCB] sign-in pages, allow-lists and portal addresses in the platform 
     assert.equal(portalUrl(moved), null);
     assert.equal(portalUrl(config), 'https://admin.example.com/', 'the configuration is not changed');
     assert.deepEqual((await pc.listEntries(db)).map((e) => e.key), ['portal.cors.allowedOrigins']);
+    // The removal of a row can take another one out: the files' site back, the address no longer applies.
+    const both = await load({ ...SITES, portal: { site: 'admin' } }, { 'portal.site': '', 'portal.url': 'https://portal.example.com/' });
+    assert.equal(portalUrl(both.config), 'https://portal.example.com/');
+    assert.equal(portalUrl(await pc.readerWith(both.config, both.db, new Map([['portal.site', undefined]]))), 'https://admin.example.com/');
   });
 
   it('[PCB7] the seed copies what is set: an empty text of the files is no value', async () => {

@@ -29,9 +29,9 @@ const BASE = '/system/admin/platform-config';
 const CLI = { kind: 'cli', coreId: 'other-core' };
 // A trusted app with a wildcard origin in the test config.
 const TRUSTED_APP = 'pryv-test-no-cors';
-const OWNER_KEYS = ['auth.passwordResetPageURL', 'auth.emailVerificationPageURL', 'access.trustedAuthUrls', 'access.returnOrigins', 'access.logoHosts',
-  'oauth.logoHosts', 'portal.cors.allowedOrigins'];
-const STEP_UP_KEYS = [...OWNER_KEYS, 'service.account', 'access.defaultAuthUrl', 'oauth.consentUrl', 'portal.site', 'portal.url'];
+// Each also needs a recent second factor.
+const OWNER_KEYS = ['service.account', 'auth.passwordResetPageURL', 'auth.emailVerificationPageURL', 'access.defaultAuthUrl', 'access.trustedAuthUrls',
+  'access.returnOrigins', 'access.logoHosts', 'oauth.consentUrl', 'oauth.logoHosts', 'portal.site', 'portal.url', 'portal.cors.allowedOrigins'];
 const VALID = {
   'service.account': 'https://account.example.com/',
   'auth.passwordResetPageURL': 'https://account.example.com/reset-password',
@@ -276,22 +276,20 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
       assert.equal((await del(key, { auth: operator })).status, 403, key + ' removal');
     }
     await withInjectedConfig({ hostedSites: { admin: { proxy: 'https://portal.example.net/' } }, portal: { site: null, url: null }, oauth: { stateKey: 'pcx-state-key-0123456789-abcdefghij' } }, async () => {
-      for (const key of STEP_UP_KEYS) {
+      for (const key of OWNER_KEYS) {
         const refused = await put(key, VALID[key], { auth: stale });
         assert.equal(refused.status, 403, key + ': ' + JSON.stringify(refused.body));
         assert.equal(refused.body.error.data.stepUp, true, key);
       }
       assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
       const owner = await session('owner');
-      for (const key of STEP_UP_KEYS.filter((k) => k !== 'portal.site')) {
+      for (const key of OWNER_KEYS.filter((k) => k !== 'portal.site')) {
         const ok = await put(key, VALID[key], { auth: owner });
         assert.equal(ok.status, 200, key + ': ' + JSON.stringify(ok.body));
       }
       // Not owner-only: the operator (config:write), except a key of the OAuth clients.
-      for (const key of ['service.account', 'access.defaultAuthUrl', 'portal.customCapabilities']) {
-        assert.equal((await put(key, VALID[key], { auth: operator })).status, 200, key);
-      }
-      assert.equal((await put('oauth.consentUrl', VALID['oauth.consentUrl'], { auth: operator })).body.error.data.permission, 'oauthClients:write');
+      assert.equal((await put('portal.customCapabilities', VALID['portal.customCapabilities'], { auth: operator })).status, 200);
+      assert.equal((await put('oauth.clientRegistration.mode', 'curated', { auth: operator })).body.error.data.permission, 'oauthClients:write');
     });
   });
 
@@ -328,6 +326,27 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
     assert.equal((await put(KEY, [], { auth: owner, origin: 'http://' + host })).status, 200, 'own origin');
     assert.equal((await put(KEY, [ORIGIN], { auth: owner })).status, 200, 'no origin');
     assert.equal((await put(KEY, [], { origin: ORIGIN })).status, 200, 'the admin key is bound to no origin');
+  });
+
+  it('[PCXF] the guard on portal.site: the empty value, and the removal of the empty row that lets portal.url apply', async () => {
+    const owner = await session('owner');
+    const SITE = 'https://admin.pcx.example.com';
+    const ORIGIN = 'https://portal.example.com';
+    const SITES = { hostedSites: { admin: { proxy: 'https://portal.example.net/' } }, dns: { domain: 'pcx.example.com' }, dnsLess: { isActive: false } };
+    const locked = (res, origin) => {
+      assert.equal(res.status, 409, JSON.stringify(res.body));
+      assert.deepEqual([res.body.error.id, res.body.error.data], ['would-lock-out', { key: 'portal.site', origin }]);
+    };
+    await withInjectedConfig({ ...SITES, portal: { site: 'admin', url: null } }, async () => {
+      locked(await put('portal.site', '', { auth: owner, origin: SITE }), SITE);
+      await set('portal.cors.allowedOrigins', [SITE]);
+      assert.equal((await put('portal.site', '', { auth: owner, origin: SITE })).status, 200, 'in the list: accepted');
+      await set('portal.url', ORIGIN + '/app/');
+      // Without the empty row, the files' site is back and portal.url no longer applies.
+      locked(await del('portal.site', { auth: owner, origin: ORIGIN }), ORIGIN);
+      assert.equal((await del('portal.site', { auth: owner, origin: SITE })).status, 200);
+      assert.equal((await info()).portal.url, SITE + '/');
+    });
   });
 
   it('[PCXB] the guard follows the files too: the removal of a row that hides a laxer or a stricter file value', async () => {
