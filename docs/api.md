@@ -98,7 +98,7 @@ The new event's data: see [Event](http://pryv.github.io/reference/#data-structur
 | 400    | `"invalid-operation"` | The referenced stream is in the trash, and we prevent the recording of new events into trashed streams. |
 | 400    | `"periods-overlap"`   | Only in `singleActivity` streams: the new event overlaps existing period events. The overlapped events' ids are listed as an array in the error's `data.overlappedIds`. |
 | 400    | `"invalid-request-structure"` | A multipart request carries more than one non-file part or more than `uploads.maxFiles` files. |
-| 403    | `"quota-exceeded"` | The account reached one of its quotas: nothing can be added until something is deleted. Not a missing permission. `data.quota` is `events`, `attachmentBytes` or `accesses`, `data.limit` the quota. |
+| 403    | `"quota-exceeded"` | The account reached one of its quotas: nothing can be added until something is deleted. Not a missing permission. Also answered by `accesses.create`, and by `events.update` for a request carrying files. `data.quota` is `events`, `attachmentBytes` or `accesses`, `data.limit` the quota. |
 | 413    | `"payload-too-large"` | An uploaded attachment (or the multipart JSON part) exceeds the configured maximum size (`uploads.maxSizeMb`). The limit in megabytes is returned in the error's `data.limitMb`. |
 
 ## High Frequency Series

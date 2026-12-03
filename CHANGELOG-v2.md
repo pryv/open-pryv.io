@@ -26,7 +26,7 @@ only an update that makes the field larger is refused.
   after the upgrade. Read-only, usernames and counts only.
 - **Boot check:** every `limits.*` key (the ones that existed before included) must be an integer >= 0,
   or the start is refused; `bin/check-config.js` says it beforehand. Until now an invalid value silently
-  became the default.
+  became the default. A key under `limits` that is no setting is a warning.
 - The client-side restore of `@pryv/account-backup` goes through the API: it meets these limits and
   quotas. An owner restoring larger items asks the operator to raise the limit meanwhile. Restores with
   `bin/backup.js` are not concerned.
@@ -34,15 +34,29 @@ only an update that makes the field larger is refused.
 **New, off by default: account quotas.** `limits.account.maxEvents`, `maxAttachmentBytes`, `maxAccesses`
 (0 = none). Past one, creating an event, attaching a file or creating an access answers 403
 `quota-exceeded` (`data.quota`: `events`, `attachmentBytes` or `accesses`; `data.limit`). Not a missing
-permission: something must be deleted, or the operator asked. Everything else keeps working: reads,
-updates, trash, deletions, account settings, logins, revoking a relationship or refusing an offer, and
-what a counterparty delivers to the inbox. What counts: live events (trashed included), the files
-attached to them, app and shared accesses (expired ones included, and those made for relationships and
-OAuth grants; not the platform's own accesses). Counts are approximate (an account can end slightly
-above; room freed by a deletion shows within seconds). `account.get` returns `quotas`
-(`{ events: { limit, used }, ... }`, `used` counted up to one above the limit for events and accesses)
-when one is set. An OAuth consent on a full account answers 403 `access_denied` with `reason:
-"quota-exceeded"`. Set the same values on every core.
+permission: something must be deleted, or the operator asked. Set the same values on every core.
+
+- **What keeps working:** reads, updates, trash, deletions, account settings, logins.
+- **Ending a relationship is never refused for the quota.** On a full account these still pass, small (16 KiB)
+  and in bounded number: a `consent/revoke-cmc` naming a relationship the account holds and a
+  `consent/invalidate-link-cmc` naming a link still open (20 stored per relationship or link), a
+  `consent/refuse-cmc` (1000 stored). What a counterparty delivers passes too: each type up to 100 stored
+  deliveries of 256 KiB at most per relationship (or per link, for a refusal). An update turning such an
+  event into another one (another type, other streams, another content, a larger size) is judged like a
+  creation while the account is above its quota: 403 `quota-exceeded`.
+- **What counts:** live events (trashed included), the files attached to them, app and shared accesses
+  (expired ones included, and those made for relationships and OAuth consent grants). Not counted: sign-in
+  and OAuth sessions, the platform's own accesses, account fields, events of other stores (managed, custom).
+- **Approximate:** an account can end above by the calls processed at once, and by what the other API workers
+  accept within 5 seconds (1 second for files). Room freed by a deletion shows within 5 seconds.
+- **Not a bound on storage:** updates always pass, history versions (`versioning.forceKeepHistory`) and
+  deletion records do not count.
+- `account.get` returns `quotas` (`{ events: { limit, used }, ... }`, `used` counted up to one above the limit
+  for events and accesses) when one is set; left out when a figure cannot be counted.
+- **OAuth consent on a full account:** refused before anything is written or withdrawn, 403 `access_denied`
+  with `reason: "quota-exceeded"` (an app-account consent needs room for one event, a registry client's first
+  consent for one access; a consent reusing or replacing the client's grant needs none more). A consent the
+  publisher's account has no room to receive leaves no relationship.
 
 ### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded
 

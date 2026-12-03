@@ -73,6 +73,22 @@ function isCount (value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
+/**
+ * The keys under `limits` that are no setting: a typo in a group or key name
+ * would otherwise leave the limit it meant at its default without a word.
+ */
+function unknownLimitKeys (limits: unknown): string[] {
+  const known = new Set([...Object.values(ACCOUNT_LIMIT_KEYS), ...OTHER_LIMIT_KEYS]);
+  const groups = new Set([...known].map((key) => key.split('.')[1]));
+  const unknown: string[] = [];
+  const isBlock = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+  for (const [group, leaves] of isBlock(limits) ? Object.entries(limits) : []) {
+    if (!groups.has(group) || (leaves != null && !isBlock(leaves))) unknown.push('limits.' + group);
+    else for (const name of Object.keys(leaves ?? {})) if (!known.has(`limits.${group}.${name}`)) unknown.push(`limits.${group}.${name}`);
+  }
+  return unknown;
+}
+
 /** The limits to apply (the default when a key is absent or invalid, 0 = off). */
 function readAccountLimits (get: (key: string) => unknown): AccountLimits {
   const limits = { ...ACCOUNT_LIMIT_DEFAULTS };
@@ -108,6 +124,7 @@ function describeLimits (get: (key: string) => unknown): LimitsReport {
   if (get('limits:batch:maxTotalItems') === 0) {
     warnings.push('limits.batch.maxTotalItems is 0: this limit cannot be turned off, its default applies.');
   }
+  for (const key of unknownLimitKeys(get('limits'))) warnings.push(`${key} is not a setting: it has no effect.`);
   const limits = readAccountLimits(get);
   const maxSizeMb = positiveOr(get('uploads:maxSizeMb'), UPLOAD_DEFAULTS.maxSizeMb);
   if (limits.maxContentBytes > maxSizeMb * 1024 * 1024) {

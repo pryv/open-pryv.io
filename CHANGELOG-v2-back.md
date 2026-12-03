@@ -14,16 +14,21 @@
   limit (`jsonBytesOver`), `capRefusal` (over the limit and larger than what is stored), one step per method
   chain (`events.create` / `update`, `streams.create` / `update`, `accesses.create` / `update` / `checkApp`,
   `profile.update` / `updateApp`). Storage-direct and mall-direct writers never pass there.
-- `api-server/src/methods/helpers/accountQuotas.ts`: `UsageCache` (per worker, 5000 accounts, a figure trusted
-  60 s, 5 s near the quota), `quotaRefusal` (fails closed), `passesEventQuota` (inbox deliveries, small ending
-  events on consent streams). Engine functions: `getLocalUsage` (`mall.localUsage`) and the accesses storage's
-  `countHeld`, bounded counts on both engines.
+- `api-server/src/methods/helpers/accountQuotas.ts`: `UsageCache` (per worker, 5000 accounts; a figure trusted
+  60 s, 10 s for bytes, 5 s / 1 s near the quota, and counted again once the worker added a tenth of the room),
+  `quotaRefusal` (fails closed: the count's own error, 503 for a cancelled statement, 500 otherwise),
+  `passesFullAccount` (what a full account may still write or be sent, bounded by `mall.countLocalEvents`),
+  `leavesFullAccountClass` (updates of those events). Engine functions: `getLocalUsage` (`mall.localUsage`),
+  `countLocalEvents` and the accesses storage's `countHeld`, bounded counts on both engines. `countHeld` leaves out
+  the platform's accesses and the OAuth sessions (`app`, created by `system`, named `oauth:`, no `clientData.cmc`).
+- `routes/oauth2/grants.ts`: `requireRoom` before the first write of a consent; a grant withdrawn to be replaced
+  gives its room back to the figure.
 - `bin/admin.js limits report`: `helpers/limitsReport.ts`, `getLocalSizes` (`mall.localSizes`), `fieldSizes` and
   `permissionCounts` on both engines.
 - `bin/init.js` appendix: the `limits` paragraph; `eventFiles.attachmentSizeMaxKB` is gone (nothing read it, the
   size of an attached file is bounded by `uploads.maxSizeMb`).
 - Error id `quota-exceeded` (`errors.quotaExceeded`). Tests `[FSZU]`, `[FSZE]`, `[FSZS]`, `[LUSG]`, `[QTAU]`,
-  `[QTAE]`, `[QTAX]`, `[LRPT]`, `[CKLM]`, `[CFCL]`, `[INWZL]`, `[OEQT]`.
+  `[QTAE]`, `[QTAX]`, `[LRPT]`, `[CKLM]`, `[CFCL]`, `[INWZL]`, `[OEQT]`, `[OEQU]`, `[OPSQ]`, `[MGQT]`.
 
 ### CMC: versioned access ids
 

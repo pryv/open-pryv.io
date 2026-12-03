@@ -1221,6 +1221,10 @@ describe('[CKLM] bin/check-config.js limits', function () {
     assert.match(res.stdout, /limits\.events\.maxContentBytes \(62914560\) is above uploads\.maxSizeMb \(50 MB\)/);
     assert.match(res.stdout, /limits\.events\.maxAttachments \(5\) is below uploads\.maxFiles \(10\)/);
     assert.match(res.stdout, /limits\.batch\.maxTotalItems is 0/);
+    const typo = runCheck(BASE + '\nlimits:\n  acount:\n    maxEvents: 5\n  events:\n    maxContentByte: 5\n');
+    assert.strictEqual(typo.status, 0, typo.stdout + typo.stderr);
+    assert.match(typo.stdout, /limits\.acount is not a setting/);
+    assert.match(typo.stdout, /limits\.events\.maxContentByte is not a setting/);
     const quiet = runCheck(yamlOf({ 'limits.events.maxContentBytes': 0, 'limits.events.maxAttachments': 0 }));
     assert.doesNotMatch(quiet.stdout, /limits\./);
   });

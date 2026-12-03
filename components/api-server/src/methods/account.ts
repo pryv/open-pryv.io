@@ -125,8 +125,13 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         // legacy field for users whose container has not been seeded yet.
         account.emails = await emailsContainer.listViews(
           context.user.id, account.email as string | null);
-        const quotas = await accountQuotasView(context.user.id!, readAccountLimits((key: string) => config.get(key)));
-        if (quotas != null) account.quotas = quotas;
+        try {
+          const quotas = await accountQuotasView(context.user.id!, readAccountLimits((key: string) => config.get(key)));
+          if (quotas != null) account.quotas = quotas;
+        } catch (err) {
+          // a figure that cannot be counted now: the account is answered without it
+          logger.warn('account.get: the quotas could not be counted: ' + (err as Error).message);
+        }
         result.account = account;
         next();
       } catch (err) {

@@ -1006,15 +1006,21 @@ limits:
     # Quotas of one account, 0 = none (the default). Past one, creating an
     # event, attaching a file or creating an access answers 403 quota-exceeded;
     # everything else keeps working (reads, updates, trash, deletions, account
-    # settings, sign-ins, ending a relationship). Counts are approximate: calls
-    # running at once can leave an account slightly above.
+    # settings, sign-ins, ending a relationship). Approximate: an account can
+    # end above by the calls processed at once, and by what the other API
+    # workers accept within 5 seconds (1 second for files). Ending a
+    # relationship, closing a link, refusing an offer and what a counterparty
+    # delivers pass above it too, in a bounded number of small events. Not a
+    # bound on storage: updates always pass, versions and deletion records do
+    # not count, nor do other stores than the account's own.
     # Events held: trashed ones count; history versions, deletion records,
     # account fields and high-frequency points do not.
     maxEvents: 0
     # Total size of the files attached to those events, in bytes.
     maxAttachmentBytes: 0
-    # App and shared accesses held: expired ones count; sign-in sessions and
-    # the platform's own accesses do not.
+    # App and shared accesses held: expired ones count; sign-in sessions, OAuth
+    # sessions (their consent grant counts) and the platform's own accesses do
+    # not.
     maxAccesses: 0
   # Size limits of stored fields: past one, the write answers 400. New writes
   # only: a larger item already stored stays readable, and an update of it is

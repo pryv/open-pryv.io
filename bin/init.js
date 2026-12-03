@@ -1172,7 +1172,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     ignore: false         # true: load no value from the platform store (escape hatch, one warning at boot)
 # #     localOnly: []         # keys, or key prefixes such as oauth.clientRegistration, always taken from this core's files
 
-# # eventFiles — previews (the size of an attached file is bounded by
+# # eventFiles: previews (the size of an attached file is bounded by
 # # uploads.maxSizeMb).
 # # previewsMaxInputPixels: an image declaring more pixels is not decoded
 # # (its preview answers 413); previewsRenderConcurrency: previews rendered
@@ -1182,12 +1182,14 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   previewsMaxInputPixels: 100000000
 # #   previewsRenderConcurrency: 2
 
-# # limits.* — stored sizes and account quotas (files only, restart to apply;
+# # limits.*: stored sizes and account quotas (files only, restart to apply;
 # # set the same values on every core). 0 turns one off.
 # # limits.account: quotas of one account (0 = none, the default): events held,
 # # bytes of attached files, app and shared accesses. Past one, creating an
 # # event, attaching a file or creating an access answers 403 quota-exceeded;
-# # reads, updates, deletions, account settings and sign-ins keep working.
+# # reads, updates, deletions, account settings and sign-ins keep working. They
+# # are approximate, and no bound on storage (updates always pass, versions and
+# # deletion records do not count).
 # # limits.fields / accesses / events: size limits of new writes (UTF-8 bytes of
 # # the JSON): clientData, description and content, permission entries of one
 # # access, files attached to one event. Larger items already stored stay

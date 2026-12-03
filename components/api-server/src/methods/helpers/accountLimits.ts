@@ -130,7 +130,8 @@ function fieldRefusal (limits: AccountLimits, field: SizedField, result: unknown
   const limit = FIELD_LIMIT[field];
   const cap = limits[limit];
   if (cap <= 0 || result == null || !fieldOver(field, result, cap)) return null;
-  if (stored != null && !capRefusal(cap, fieldBytes(field, stored), fieldBytes(field, result))) return null;
+  // over the cap: larger than what is stored? (measured no further than that)
+  if (stored != null && !fieldOver(field, result, Math.max(cap, fieldBytes(field, stored)))) return null;
   return errors.invalidParametersFormat(
     `Invalid parameters: "${name}" is larger than the ${cap} bytes allowed (${ACCOUNT_LIMIT_KEYS[limit]}).`,
     { field: name, maxBytes: cap });
@@ -155,13 +156,17 @@ function attachmentsRefusal (limits: AccountLimits, stored: number, added: numbe
     { maxAttachments: cap });
 }
 
+function isMap (value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
  * What a one-level merge of `update` into `stored` gives (the storage's update
  * of a JSON map): a null entry removes the key, a null update clears the map.
  */
 function mergedMap (stored: unknown, update: unknown): unknown {
-  if (update == null || typeof update !== 'object') return update;
-  const merged: Record<string, unknown> = Object.assign(Object.create(null), stored);
+  if (!isMap(update)) return update;
+  const merged: Record<string, unknown> = Object.assign(Object.create(null), isMap(stored) ? stored : null);
   for (const [key, value] of Object.entries(update)) {
     if (value === null) delete merged[key];
     else merged[key] = value;

@@ -124,6 +124,7 @@ describe('[FSZU] field size limits: measuring and rules', function () {
     assert.deepStrictEqual({ ...mergedMap({ a: 1 }, { a: null }) }, {});
     assert.strictEqual(mergedMap({ a: 1 }, null), null);
     assert.deepStrictEqual({ ...mergedMap(null, { a: 1 }) }, { a: 1 });
+    assert.deepStrictEqual({ ...mergedMap(['x'], { a: 1 }) }, { a: 1 }, 'a stored value that is no map');
     const odd = mergedMap(JSON.parse('{"__proto__":{"a":1}}'), JSON.parse('{"__proto__":{"b":22}}'));
     assert.strictEqual(jsonBytes(odd), Buffer.byteLength('{"__proto__":{"b":22}}'));
   });
