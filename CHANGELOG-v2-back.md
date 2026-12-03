@@ -6,9 +6,14 @@
 
 - `mail/src/templateSecrets.ts` (new): `isSecretName` (the naming convention of the senders, pinned by
   `[MSVC]`), `inspectTemplate` (placement rule on the Pug AST: raw HTML, tags, attributes, hosts, a secret
-  standing alone in the HTML and in the text alternative), `rawText`. `templateValidator.ts` keeps the code
+  standing alone in the HTML and in the text alternative, which prints the `href` of an `a` at its end),
+  `rawText`. `templateValidator.ts` keeps the code
   rule, applies the tag rule to raw HTML (names cut by a variable or a branch included) and returns
-  `secretLocals`, `hosts`, `warnings`; `ValidationOptions.linkHosts`.
+  `secretLocals`, `hosts`, `warnings`; `ValidationOptions.linkHosts`. Also refused there: dotted variables and
+  void tags with content (both failed at render only), a source above `MAX_SOURCE_LENGTH` (before lexing).
+- `emailTemplatesDelivery.ts` renders through its own `render`: the inherited one calls the engine twice and
+  drops the first promise, an unhandled rejection when the template fails (`[MADP14]`). The `htmlToText` option
+  is explicit (images left out: the placement rule relies on it).
 - `mail/src/templateSet.ts` (new): `effectiveTemplates` (stored rows, refused ones replaced by the shipped
   (type, language) pair, a type never left without a template in the default language because of a refused
   row), `readShipped`, `readTemplatesDir`; used by the delivery, the seeder, the master's boot warning, the
@@ -20,8 +25,9 @@
   `systemPlatformConfig.ts`; `routes/system.ts` checks the sensitive writes; method id
   `system.mailTemplates.validate` (not audited, `other` in the access usage).
 - Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
-- `bin/mail.js` loads the platform store's configuration; `bin/migrate-platform.js` passes the link hosts.
-- Tests: `[MTPP]`, `[MTST]`, `[MTRU]`, `[MSVC]`, `[MAST]`, `[MSD7]`, `[MCL11]`, `[MCL12]`.
+- `bin/mail.js` loads the platform store's configuration; `bin/migrate-platform.js` passes the link hosts,
+  and copies refused rows (the load replaces them).
+- Tests: `[MTPP]`, `[MTST]`, `[MTRU]`, `[MSVC]`, `[MAST]`, `[MSD7]`, `[MCL11]`, `[MCL12]`, `[MPK6]`.
 
 ### Platform configuration foundations
 

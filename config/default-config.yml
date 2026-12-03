@@ -580,7 +580,7 @@ services:
     # accountTransferClaimTemplate), under these names and their default ones,
     # are written through the admin API with `config:security` (owner) and a
     # recent second factor, as is any template that prints a secret variable
-    # (`*_TOKEN`, `*_CODE`, `*_LINK`, `CODE`). See INSTALL.md.
+    # (`*_TOKEN`, `*_CODE`, `*_LINK`, `*_SECRET`, `*_KEY`, `CODE`). See INSTALL.md.
     welcomeTemplate: welcome-email
     resetPasswordTemplate: reset-password
     # Sent when an email is added to an account (or resent on request). The
