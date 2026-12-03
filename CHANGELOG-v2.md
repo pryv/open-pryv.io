@@ -59,6 +59,33 @@
 - Accepter side: when a per-peer stream of a new relationship cannot be created or read back, the accept now
   fails with the retried `cmc-counterparty-conflict-check-failed` and no grant is minted (before, the failure was
   logged and the grant minted anyway).
+### Multi-core: token introspection no longer waits on the platform leader
+
+- On a core whose platform database node is not the leader (a non-voter, or a voter in another region),
+  `POST /oauth2/introspect` read the caller's client record, the token index, the client revocation and the
+  token's client record from the leader: one network round trip each, on every call. These reads are now
+  answered by the core's own copy of the platform database once that copy was seen in sync with the
+  leader, and while it hears from the leader within `storages.engines.rqlite.localReadFreshnessMs` (1000 ms by
+  default); by the leader otherwise. An active token then costs no leader round trip for a `client_secret`
+  caller; a token the core does not find locally is still confirmed by the leader (one round trip).
+- What a resource server sees: a token revoked at `/oauth2/revoke`, a deleted or expired session and a
+  withdrawn consent read `active: false` at once, as before (the token's core checks its own data). An
+  operator's `revoke` or `suspend` of a client, made on another core, is seen after the replication delay
+  (milliseconds in normal operation) instead of immediately. A copy that lost contact with the leader for
+  longer than `localReadFreshnessMs` is not used, and after a read or write of a core process got no answer,
+  or after 5 s without any answered platform exchange, that process uses the copy again only once it was seen
+  in sync (it applied what it missed). What remains: a platform node down and back within those few
+  seconds, between two exchanges of a process, without that process noticing, can answer it from its older
+  copy until it has replayed those seconds of writes. `localReadFreshnessMs: 0` restores the previous
+  behaviour.
+- With an external `rqlited` (`storages.engines.rqlite.external`): its user also needs the `status` permission for
+  these local reads (otherwise they go to the leader, with one warning in the log); behind a load balancer over
+  several nodes, set `localReadFreshnessMs: 0`.
+- With `oauth.perUserIssuer`, the lookup that tells whether an account's host is served by this core (on every
+  OAuth endpoint) uses the routing cache (`cluster.userCoreCache`), like the routing of API requests, instead
+  of a platform read per request; a name the cache does not find is still confirmed by a platform read, so a
+  just-registered account gets its issuer at once. An account moved to another core keeps its issuer on its
+  former core for up to `positiveTtlMs` (30 s by default), where no consent or token can be issued for it.
 
 ### Security: a counterparty changes only the messages it wrote (behaviour change)
 

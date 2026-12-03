@@ -23,9 +23,14 @@ let _getLogger: GetLoggerFn | null = null;
 /**
  * Initialize the rqlite engine.
  */
-function init (config: { url?: string, readWaitMs?: number, auth?: unknown }, getLogger?: GetLoggerFn): void {
+function init (config: { url?: string, readWaitMs?: number, localReadFreshnessMs?: number, auth?: unknown }, getLogger?: GetLoggerFn): void {
   // Credentials of `storages.engines.rqlite.auth` (none when no password is set).
-  platformDB = new DBrqlite(config.url, { readWaitMs: config.readWaitMs, auth: readAuthConfig(config.auth) });
+  platformDB = new DBrqlite(config.url, {
+    readWaitMs: config.readWaitMs,
+    localReadFreshnessMs: config.localReadFreshnessMs,
+    auth: readAuthConfig(config.auth),
+    logger: getLogger != null ? getLogger('platform:rqlite') : null
+  });
   if (getLogger) _getLogger = getLogger;
 }
 
