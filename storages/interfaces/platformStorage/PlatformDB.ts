@@ -74,6 +74,12 @@ export interface CoreInfo {
   dns?: boolean;
   /** True when the core's `dns.domain` differs from the platform's domain recorded by its first core. */
   domainMismatch?: boolean;
+  /**
+   * The fingerprints of the platform-wide secrets of the core's files, by key
+   * (business/src/platformConfig/secretFingerprints.ts): equal on two cores
+   * holding the same secret, the value never leaves the core.
+   */
+  secretFingerprints?: Record<string, string>;
   [key: string]: unknown;
 }
 

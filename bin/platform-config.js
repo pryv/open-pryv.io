@@ -19,6 +19,9 @@
 //   node bin/platform-config.js seed [--keys a,b]     # copy this core's values where no row exists
 //   node bin/platform-config.js export                # JSON of the rows
 //   node bin/platform-config.js import <file>         # set every key of an export (or { key: value })
+//   node bin/platform-config.js history               # the last changes, newest first
+//   node bin/platform-config.js revert <rev>          # write back the values a change replaced
+//   node bin/platform-config.js files-report          # what each line of this core's files does now
 //
 // A key with no row reads the configuration files and the environment, as
 // before; a row replaces that value on every core.
@@ -81,6 +84,9 @@ require('@pryv/boiler').init({
       case 'seed': status = await seedCommand(ctx, args.keys); break;
       case 'export': status = await exportCommand(ctx); break;
       case 'import': status = await importCommand(ctx, args.file); break;
+      case 'history': status = await historyCommand(ctx); break;
+      case 'revert': status = await revertCommand(ctx, args.rev); break;
+      case 'files-report': status = await filesReportCommand(ctx); break;
       default: throw new Error('unknown command');
     }
     process.exit(status);
@@ -94,6 +100,24 @@ require('@pryv/boiler').init({
 
 function by (config) {
   return { kind: 'cli', coreId: String(config.get('core:id') || 'single') };
+}
+
+/** What a write records in the history for a sensitive key (its keyed fingerprint, as the API does). */
+function writeOptions (config) {
+  const { fingerprint, fingerprintKey } = require('../components/business/src/effectiveConfig/redact.ts');
+  return {
+    fingerprint: (key, value) => {
+      const fpKey = fingerprintKey(config.get('auth:filesReadTokenSecret'));
+      return fpKey != null ? fingerprint(fpKey, key, value) : null;
+    }
+  };
+}
+
+function whenApplied (pc, key) {
+  const appliesAt = pc.keyDef(key)?.appliesAt;
+  if (appliesAt === 'restart') return '; read at boot by the workers: restart them on each core (the portal, or POST /system/admin/core/restart-workers).';
+  if (appliesAt === 'host-restart') return '; read at boot by the master process: restart the service on each host.';
+  return '.';
 }
 
 /**
@@ -164,10 +188,10 @@ async function getCommand (ctx, key) {
 async function setCommand ({ config, db, pc }, key, raw) {
   const value = parseValue(raw);
   try {
-    const { rev } = await pc.setEntry(db, key, value, by(config));
+    const { rev } = await pc.setEntry(db, key, value, by(config), writeOptions(config));
     log(config, 'set ' + key);
     console.log(key + ' = ' + JSON.stringify(value) + ' in the platform store (revision ' + rev + '). Running cores read it within platform.configPollSeconds' +
-      (pc.keyDef(key).appliesAt === 'restart' ? '; read at boot: restart the cores.' : '.'));
+      whenApplied(pc, key));
     return 0;
   } catch (err) {
     if (err instanceof pc.InvalidValueError) {
@@ -179,7 +203,7 @@ async function setCommand ({ config, db, pc }, key, raw) {
 }
 
 async function unsetCommand ({ config, db, pc }, key) {
-  const { before, rev } = await pc.unsetEntry(db, key, by(config));
+  const { before, rev } = await pc.unsetEntry(db, key, by(config), writeOptions(config));
   if (before == null) {
     console.log(key + ' has no row in the platform store: nothing to do.');
     return 0;
@@ -190,7 +214,7 @@ async function unsetCommand ({ config, db, pc }, key) {
 }
 
 async function seedCommand ({ config, db, pc }, keys) {
-  const out = await pc.seed(config, db, by(config), keys ?? undefined);
+  const out = await pc.seed(config, db, by(config), keys ?? undefined, writeOptions(config));
   for (const key of out.written) console.log('written  ' + key);
   for (const s of out.skipped) console.log('skipped  ' + s.key + ' (' + s.reason + ')');
   if (out.written.length > 0) log(config, 'seed ' + out.written.join(','));
@@ -234,7 +258,7 @@ async function importCommand ({ config, db, pc }, file) {
   let rev = await pc.currentRev(db);
   try {
     for (const key of keys) {
-      rev = (await pc.setEntry(db, key, entries[key], by(config))).rev;
+      rev = (await pc.setEntry(db, key, entries[key], by(config), writeOptions(config))).rev;
       written.push(key);
     }
   } catch (err) {
@@ -246,6 +270,72 @@ async function importCommand ({ config, db, pc }, file) {
   }
   log(config, 'import ' + keys.join(','));
   console.log(keys.length + ' key(s) imported (revision ' + rev + ').');
+  return 0;
+}
+
+function shownHistoryValue (v) {
+  if (v == null) return '(no row)';
+  if ('value' in v) return JSON.stringify(v.value);
+  return '(sensitive' + (v.fingerprint != null ? ', fingerprint ' + v.fingerprint : '') + ')';
+}
+
+async function historyCommand ({ db, pc }) {
+  const entries = await pc.listHistory(db);
+  if (entries.length === 0) console.log('No change recorded.');
+  for (const h of entries) {
+    console.log('revision ' + h.rev + ' at ' + iso(h.at) + ' by ' + h.updatedBy.kind + (h.updatedBy.userId != null ? ' ' + h.updatedBy.userId : '') + ' on ' + h.updatedBy.coreId);
+    for (const c of h.changes) console.log('  ' + c.key + ': ' + shownHistoryValue(c.before) + ' -> ' + shownHistoryValue(c.after));
+  }
+  return 0;
+}
+
+/**
+ * Writes back the values the change of revision `rev` replaced (removes the
+ * row where there was none), once every change of it is checked: none is
+ * reverted when one cannot be (a sensitive value, a key of another release,
+ * a row changed since).
+ */
+async function revertCommand ({ config, db, pc }, rawRev) {
+  const rev = Number(rawRev);
+  const entry = /^\d{1,15}$/.test(String(rawRev)) ? await pc.getHistory(db, rev) : null;
+  if (entry == null) {
+    console.error('platform-config: no change recorded under revision ' + rawRev + ' (see `history`)');
+    return 1;
+  }
+  const problems = [];
+  for (const c of entry.changes) {
+    const why = pc.revertProblem(c, await pc.getEntry(db, c.key));
+    if (why != null) problems.push(c.key + ': ' + why);
+  }
+  if (problems.length > 0) {
+    console.error('platform-config: nothing reverted:\n  ' + problems.join('\n  '));
+    return 1;
+  }
+  let last = await pc.currentRev(db);
+  for (const c of entry.changes) {
+    last = c.before == null
+      ? (await pc.unsetEntry(db, c.key, by(config), writeOptions(config))).rev
+      : (await pc.setEntry(db, c.key, c.before.value, by(config), writeOptions(config))).rev;
+    console.log('reverted ' + c.key + ' to ' + shownHistoryValue(c.before) + whenApplied(pc, c.key));
+  }
+  log(config, 'revert ' + rev + ' ' + entry.changes.map((c) => c.key).join(','));
+  console.log('revision ' + rev + ' reverted (now revision ' + last + ').');
+  return 0;
+}
+
+/** What each line of this core's own configuration (files, environment, command line) does now; no value printed. */
+async function filesReportCommand ({ config, db, pc }) {
+  const { filesReport } = require('../components/business/src/platformConfig/filesReport.ts');
+  const { scopesFromStores } = require('../components/business/src/effectiveConfig/snapshot.ts');
+  const rows = new Map((await pc.listEntries(db)).map((e) => [e.key, e]));
+  const lines = filesReport({ scopes: scopesFromStores(config.store.stores), rows, config });
+  const count = { floor: 0, movable: 0, removable: 0 };
+  for (const line of lines) {
+    count[line.status]++;
+    console.log(line.status.padEnd(10) + line.key + '  [' + line.layers.join(', ') + ']  ' + line.reason);
+  }
+  console.log(lines.length + ' key(s) set in this core\'s files, environment or command line: ' +
+    count.removable + ' removable, ' + count.movable + ' movable to the platform store, ' + count.floor + ' staying.');
   return 0;
 }
 
@@ -272,7 +362,7 @@ function log (config, act) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, key: null, value: null, file: null, keys: null, config: null };
+  const out = { command: null, key: null, value: null, file: null, keys: null, config: null, rev: null };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -289,7 +379,8 @@ function parseArgs (list) {
   out.command = rest.shift() ?? null;
   const exactly = (n, usage) => { if (rest.length !== n) throw new Error(usage); };
   switch (out.command) {
-    case 'list': case 'export': exactly(0, out.command + ' takes no argument'); break;
+    case 'list': case 'export': case 'history': case 'files-report': exactly(0, out.command + ' takes no argument'); break;
+    case 'revert': exactly(1, 'revert <rev>'); out.rev = rest[0]; break;
     case 'get': case 'unset': exactly(1, out.command + ' <key>'); out.key = rest[0]; break;
     case 'set': exactly(2, 'set <key> <value>'); out.key = rest[0]; out.value = rest[1]; break;
     case 'import': exactly(1, 'import <file>'); out.file = rest[0]; break;
@@ -317,6 +408,13 @@ function printUsage (stream) {
     '                                                all are checked first, then written one by one: a store',
     '                                                failure part way leaves the keys written so far (both',
     '                                                lists are printed)',
+    '  node bin/platform-config.js history             the last changes (100 kept), newest first',
+    '  node bin/platform-config.js revert <rev>        write back the values the change of <rev> replaced (refused',
+    '                                                when a row changed since, or for a sensitive value)',
+    '  node bin/platform-config.js files-report        each key set in this core\'s files, environment or command',
+    '                                                line: removable (equal to the default or to the store row',
+    '                                                applied here), movable (the store can hold it), or floor',
+    '                                                (stays, with the reason); no value printed',
     '',
     'Options:',
     '  --config <file>   a host-config file layered on top (multi-core joiner), as for bin/master.js',

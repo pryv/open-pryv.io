@@ -1019,6 +1019,11 @@ class Platform {
     if (this.#config.get('dns:active') === true) info.dns = true;
     const mismatch = await this.#checkPlatformDomain();
     if (mismatch != null) info.domainMismatch = mismatch;
+    // The fingerprints of the platform-wide secrets of this core's files: the
+    // portal tells whether every core holds the same, no value leaves the core.
+    const { secretFingerprints } = require('business/src/platformConfig/secretFingerprints.ts');
+    const fingerprints = secretFingerprints(this.#config);
+    if (Object.keys(fingerprints).length > 0) info.secretFingerprints = fingerprints;
     await this.#db.setCoreInfo(this.coreId, info);
     // Refresh the in-memory coreId→URL cache so this core's own entry is
     // visible immediately. Changes made by OTHER cores are picked up by the

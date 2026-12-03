@@ -1107,7 +1107,8 @@ describe('[RGMC] register: multi-core', function () {
     before(async function () {
       // auth:adminAccessKey is 'some_key_yo' in test-config.yml
       await setupMultiCore(CORE_A);
-      await seedCore(CORE_B, { hosting: 'us-east-1' });
+      // A row of another core: fingerprints of the expected shape are listed, anything else is left out.
+      await seedCore(CORE_B, { hosting: 'us-east-1', release: '9.9.9', secretFingerprints: { 'auth.adminAccessKey': 'abcd1234', 'cluster.peerKey': 'NOT HEX!', 'other.key': '12345678' } });
       await platform.setUserCore('mc07alice', CORE_A);
       await platform.setUserCore('mc07bob', CORE_A);
       await platform.setUserCore('mc07carol', CORE_B);
@@ -1138,6 +1139,21 @@ describe('[RGMC] register: multi-core', function () {
       assert.ok(coreBInfo.userCount >= 1, 'core-b should have >= 1 user');
       assert.strictEqual(coreAInfo.url, buildCoreUrl(CORE_A));
       assert.strictEqual(coreBInfo.url, buildCoreUrl(CORE_B));
+    });
+
+    it('[MC07B] lists the fingerprints of each core\'s secrets (keyed by the secret itself, never a value) and its release', async function () {
+      const { secretFingerprint } = require('business/src/platformConfig/secretFingerprints.ts');
+      const res = await request.get('/system/admin/cores').set('Authorization', 'some_key_yo');
+      assert.strictEqual(res.status, 200);
+      const coreAInfo = res.body.cores.find(c => c.id === CORE_A);
+      const coreBInfo = res.body.cores.find(c => c.id === CORE_B);
+      // This core registered itself: its own secrets.
+      assert.strictEqual(coreAInfo.secretFingerprints['auth.adminAccessKey'], secretFingerprint('some_key_yo', 'auth.adminAccessKey'));
+      assert.strictEqual(coreAInfo.secretFingerprints['auth.filesReadTokenSecret'], secretFingerprint(config.get('auth:filesReadTokenSecret'), 'auth.filesReadTokenSecret'));
+      assert.strictEqual(typeof coreAInfo.release, 'string');
+      assert.ok(!JSON.stringify(res.body).includes('some_key_yo'), 'no secret value');
+      assert.deepStrictEqual(coreBInfo.secretFingerprints, { 'auth.adminAccessKey': 'abcd1234' });
+      assert.strictEqual(coreBInfo.release, '9.9.9');
     });
   });
 

@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Platform configuration: restarts from the API, history, validation, files report
+
+Operators: the groundwork for configuring the platform without editing each core's files.
+
+- **The master process loads the platform store's values** right after it reaches the store (before,
+  only the workers did). What it reads before that (how to reach the store, the core's identity) stays
+  in the files. A key it reads itself will be marked `appliesAt: host-restart` (none in this release).
+- **`restartPending` and `hostRestartPending`** in `GET /system/admin/platform-config`: the cores to
+  restart after a change of a key read at boot, by their workers (`appliesAt: restart`, today
+  `service.eventTypes`) or on their host. A core records the revision its workers started on;
+  `coresBehind` keeps its meaning (cores that did not load the current revision).
+- **`POST /system/admin/core/restart-workers`** (`cores:write` at scope platform, a recent second
+  factor, refused by the lockdown of `cores`): the core's master replaces its API and HFS workers one at
+  a time, each once its replacement listens; the core keeps answering. Answered at once (409
+  `core-restart-running` while a run goes on, 503 `core-restart-unavailable` without a master);
+  `GET /system/admin/core/restart-workers` (`cores:read`) gives the state (`running`, `done`, `failed`
+  with the reason). A planned replacement is not counted as a crash by the restart back-off.
+- **History and revert:** `GET /system/admin/platform-config/history` (`config:read`) lists the last
+  100 changes, newest first: `{ rev, at, updatedBy, changes: [{ key, before, after, revertible,
+  notRevertible? }] }`, values as `{ value }`, a sensitive one as `{ set: true, fingerprint? }`, `null`
+  for no row. A revert is the `before` value written back through `PUT` (or `DELETE` for `null`).
+  `bin/platform-config.js history` and `revert <rev>` do the same from a core's shell.
+- **`PUT /system/admin/platform-config/<key>?validateOnly=true`**: every check of the write, nothing
+  written, no second factor asked; answers `{ valid: true, key, appliesAt, stepUp }`. A value the boot
+  checks of its area refuse is now refused at write: 400 `platform-config-cross-check`, `data.problems`.
+- **New permission `config:security`** (owner only, platform-only): needed besides `config:write` to
+  write or delete a key marked `ownerOnly` (shown in the list and get answers). No key of this release
+  is marked; the sign-in policy and allow-lists of later releases will be.
+- **Secret drift without values:** each core's platform row carries `secretFingerprints` (8 hex
+  characters of `HMAC-SHA-256(secret, "pryv-secret-fingerprint:" + key)` for the platform-wide secrets
+  of its files). `GET /system/admin/cores` lists them per core, with the core's `release`.
+- **Files report:** `node bin/platform-config.js files-report` says, for every key set in this core's
+  files, environment or command line, whether the line is `removable` (equal to the default or to the
+  store value this core applies), `movable` (the store can hold it) or `floor` (it stays, with the
+  reason); no value printed. `GET /system/admin/config/effective` gives the same per key as
+  `files: { status, reason, layers }`, left out of the digests.
+
 ### DNS: the zone in the platform store (bare domain, MX, CAA, generated NS and SOA)
 
 Operators: the DNS records of the platform's domain can now be managed without editing each core's

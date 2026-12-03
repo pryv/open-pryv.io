@@ -1,0 +1,150 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+import { isDeepStrictEqual } from 'node:util';
+import { keyDef, valueErrors, rowNotApplied, configStoreSettings, isPinnedLocal, NOT_IN_STORE, BOOT_REQUIRED_KEYS } from './index.ts';
+import type { Entry, ScopedConfig } from './index.ts';
+import { EXTRA_TOP_LEVEL_KEYS, findRule, matchScore } from '../effectiveConfig/classification.ts';
+import { encodePath } from '../effectiveConfig/snapshot.ts';
+import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
+
+/**
+ * What each line of this core's own configuration (its files, its
+ * environment, its command line) does now that the platform store can hold
+ * values: for every key set there, one of
+ *
+ * - `removable`: the line changes nothing, it can be removed: its value is
+ *   the default (what the core reads without it), or the platform store
+ *   row this core applies;
+ * - `movable`: a key the platform store can hold, set here with its own
+ *   value: move it (`bin/platform-config.js seed`, the portal), then remove
+ *   the line;
+ * - `floor`: it stays in this core's files: not a key the store holds in
+ *   this release (with the reason), required before the store answers, or
+ *   pinned / ignored by this core's `platform.configStore`.
+ *
+ * No value is reported (secrets live in these layers). Only the sections the
+ * configuration knows are read (the environment holds every variable of the
+ * process).
+ */
+
+export type FilesReportStatus = 'floor' | 'movable' | 'removable';
+export type FilesReportLine = { key: string; layers: string[]; status: FilesReportStatus; reason: string };
+
+/** The layers an operator writes, by their scope name, with the label the report gives them. */
+const OPERATOR_SCOPES: Readonly<Record<string, string>> = Object.freeze({
+  'override-file': 'override-file',
+  'bootstrap-file': 'bootstrap-file',
+  'host-config': 'host-config',
+  argv: 'argv',
+  env: 'env',
+  base: 'base-file'
+});
+/** Scopes that are neither the operator's nor a fallback (above the files, or tests). */
+const NOT_FALLBACK = new Set(['memory', 'platform-store', 'test']);
+const MAX_DEPTH = 12;
+
+function isPlainObject (v: unknown): v is Record<string, unknown> {
+  return v != null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function getOwn (tree: unknown, segments: readonly string[]): { found: boolean; value?: unknown } {
+  let cur: unknown = tree;
+  for (const seg of segments) {
+    if (!isPlainObject(cur) || !Object.prototype.hasOwnProperty.call(cur, seg)) return { found: false };
+    cur = cur[seg];
+  }
+  return { found: cur !== undefined, value: cur };
+}
+
+function leaves (node: unknown, segments: string[], depth: number, out: string[][]): void {
+  if (isPlainObject(node) && depth < MAX_DEPTH) {
+    for (const k of Object.keys(node)) leaves(node[k], [...segments, k], depth + 1, out);
+    return;
+  }
+  if (node !== undefined) out.push(segments);
+}
+
+export type FilesReportInput = {
+  /** The configuration layers, highest priority first (effectiveConfig `scopesFromStores`). */
+  scopes: ConfigScope[];
+  /** The platform store's rows, by key. */
+  rows: ReadonlyMap<string, Entry>;
+  /** This core's configuration (its `platform.configStore`, the keys' local checks). */
+  config: Pick<ScopedConfig, 'get' | 'getLocal'>;
+};
+
+export function filesReport ({ scopes, rows, config }: FilesReportInput): FilesReportLine[] {
+  const defaultTree = scopes.find((s) => s.name === 'default-file')?.tree ?? {};
+  const knownTop = new Set<string>([...Object.keys(defaultTree), ...EXTRA_TOP_LEVEL_KEYS]);
+  const operator = scopes.filter((s) => Object.prototype.hasOwnProperty.call(OPERATOR_SCOPES, s.name));
+  const lastOperator = scopes.reduce((at, s, i) => Object.prototype.hasOwnProperty.call(OPERATOR_SCOPES, s.name) ? i : at, -1);
+  const fallback = scopes.slice(lastOperator + 1).filter((s) => !NOT_FALLBACK.has(s.name));
+  const settings = configStoreSettings(config);
+
+  const byKey = new Map<string, { segments: string[]; layers: string[]; value: unknown }>();
+  for (const scope of operator) {
+    const found: string[][] = [];
+    for (const top of Object.keys(scope.tree)) if (knownTop.has(top)) leaves(scope.tree[top], [top], 1, found);
+    for (const segments of found) {
+      const key = encodePath(segments);
+      const line = byKey.get(key);
+      if (line != null) line.layers.push(OPERATOR_SCOPES[scope.name]);
+      // Highest layer first: its value is the one in force among the operator's.
+      else byKey.set(key, { segments, layers: [OPERATOR_SCOPES[scope.name]], value: getOwn(scope.tree, segments).value });
+    }
+  }
+
+  const out: FilesReportLine[] = [];
+  for (const [key, { segments, layers, value }] of [...byKey].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    const { status, reason } = classify(segments, value);
+    out.push({ key, layers, status, reason });
+  }
+  return out;
+
+  function classify (segments: string[], value: unknown): { status: FilesReportStatus; reason: string } {
+    for (const scope of fallback) {
+      const def = getOwn(scope.tree, segments);
+      if (!def.found) continue;
+      if (isDeepStrictEqual(def.value, value)) return { status: 'removable', reason: 'equal to the default: the core reads the same value without this line' };
+      break;
+    }
+    const name = segments.join('.');
+    if (keyDef(name) == null) return { status: 'floor', reason: floorReason(segments) };
+    if (settings.ignore) return { status: 'floor', reason: 'this core loads no value from the platform store (platform.configStore.ignore)' };
+    if (isPinnedLocal(settings, name)) return { status: 'floor', reason: 'this core takes the key from its own files (platform.configStore.localOnly)' };
+    const bootRequired = BOOT_REQUIRED_KEYS.includes(name);
+    const row = rows.get(name);
+    if (row != null && valueErrors(name, row.value) == null) {
+      const notApplied = rowNotApplied(config, row, settings);
+      if (notApplied != null) return { status: 'floor', reason: 'the platform store row is not applied on this core (' + notApplied.detail + ')' };
+      if (isDeepStrictEqual(row.value, value)) {
+        return bootRequired
+          ? { status: 'floor', reason: 'equal to the platform store row, but the boot checks of this release require a local value' }
+          : { status: 'removable', reason: 'equal to the platform store row, which this core applies' };
+      }
+      return { status: 'movable', reason: 'the platform store row (another value) applies: this line is used only if the row is removed' };
+    }
+    return {
+      status: 'movable',
+      reason: 'the platform store can hold it (bin/platform-config.js seed, or the portal)' +
+        (bootRequired ? '; the line stays: the boot checks of this release require a local value' : '')
+    };
+  }
+}
+
+/** Why a key the store does not hold stays in the files. */
+function floorReason (segments: string[]): string {
+  let best: { score: number; reason: string } | null = null;
+  for (const [pattern, reason] of Object.entries(NOT_IN_STORE)) {
+    const score = matchScore(pattern.split('.'), segments);
+    if (score >= 0 && (best == null || score > best.score)) best = { score, reason };
+  }
+  if (best != null) return best.reason;
+  const rule = findRule(segments);
+  if (rule?.scope === 'core') return 'set per core: stays in this core\'s files';
+  return 'not a key the platform store holds in this release';
+}

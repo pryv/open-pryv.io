@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Platform configuration foundations
+
+- `bin/master.js` runs `runPlatformConfigBoot({ poll: true })` right after `storages.init`, reloads its
+  own scope on the relayed `platform-config:invalidate`, and records `hostBootRev` / `bootRev` (merged
+  into `core-config-rev/<coreId>` by compare-and-set; `loadScope` keeps those fields when it records the
+  revision a process loaded). `[PLCS13]` now checks that nothing read before the load is a schema key,
+  and that a schema key read after it is not `appliesAt: restart`.
+- `business/src/platformConfig/index.ts`: `AppliesAt` gains `host-restart`; `KeyDef.ownerOnly`,
+  `KeyDef.crossCheck` (async, `crossCheckProblems` keeps only the problems a value adds,
+  `withCandidate` reader); `afterChange` records `platform-config-history/<rev>` (the last
+  `HISTORY_MAX` = 100) and `platform-config-restart-rev` `{ rev, hostRev }`; `restartPending`,
+  `recordBoot`, `listHistory`, `getHistory`, `revertProblem`. `setEntry` / `unsetEntry` / `seed` take
+  `WriteOptions` (`ifRev`, `fingerprint` for a sensitive value). `BOOT_REQUIRED_KEYS` (the service
+  fields config-validation requires, `[PLCS16]`). Portal keys cross-check with `describeAdminConfig`.
+- `business/src/workerRollingRestart.ts`: `createRollingRestart` (fork, wait for `listening`, disconnect,
+  SIGTERM after the drain, SIGKILL after that; a failed replacement stops the run), `isPlannedExit` read
+  by the master's `exit` handler before the back-off; the replacement of the worker holding the
+  webhooks / CMC loop roles takes them at fork. `restartRequestHandler` (IPC `core:restart-workers`).
+  Tested on a real cluster `[WRRS]`.
+- `business/src/platformConfig/secretFingerprints.ts` (`Platform.registerSelf` publishes them),
+  `business/src/platformConfig/filesReport.ts` (`[PLCF]`); `effectiveConfig/snapshot.ts`
+  `computeDigests` leaves out `files`.
+- api-server: `system.platformConfig.history`, `system.coreWorkers.get`, `system.coreWorkers.restart`
+  (route table, audit lists), `helpers/workersRestart.ts`; `[SYPC20]` to `[SYPC27]`; conformance
+  `[PLATCFG15]` to `[PLATCFG17]` on both platform engines.
+
 ### CMC: counterparty writes limited to its own channel messages
 
 - `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by

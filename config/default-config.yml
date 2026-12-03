@@ -1397,8 +1397,13 @@ platform:
   # the migration is all-at-once — which is why no per-token scheme tag is
   # needed.
   piiAlgorithm: hmac-sha256                       # cluster-wide; only hmac-sha256 today
-  # PER-CORE: how often (seconds) each process checks the platform store for a change of
-  # the platform-wide configuration held there.
+  # PER-CORE: how often (seconds) each process (the master included) checks the platform
+  # store for a change of the platform-wide configuration held there. A value read at boot
+  # applies after a restart of the core's workers (POST /system/admin/core/restart-workers,
+  # one worker at a time) or, for one read by the master, of the service on the host; the
+  # list route's `restartPending` / `hostRestartPending` name the cores to restart.
+  # `node bin/platform-config.js files-report` says which lines of this core's files the
+  # store makes removable.
   configPollSeconds: 15
   # PER-CORE: how this core uses the platform-wide configuration held in the platform store
   # (read from this core's files only, never from the store).

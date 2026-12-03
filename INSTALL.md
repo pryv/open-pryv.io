@@ -320,10 +320,46 @@ node bin/platform-config.js seed
 - In mode `delegated`, set `oauth.clientRegistration.audiences` to the resource URLs developers may ask tokens for
   (absolute https URLs, or the per-account `https://{username}.<host>/...` form). While it is empty no developer can
   register an application, and the boot warns about it.
-- `coresBehind` says which cores to restart for a key read at boot (`service.eventTypes`), from the last record any
-  process of each core wrote; not proof that every process reloaded. A core with `ignore` or `localOnly` is not
-  listed behind although it does not apply those keys: read that core's own list route (`configStore`,
-  `pinnedLocal`, `notApplied`).
+- `coresBehind` says which cores did not load the current revision yet, from the last record any process of each
+  core wrote; not proof that every process reloaded. A core with `ignore` or `localOnly` is not listed behind
+  although it does not apply those keys: read that core's own list route (`configStore`, `pinnedLocal`,
+  `notApplied`).
+- Keys read at boot: `restartPending` (in the list) names the cores whose workers started before the last change of
+  a key read by the workers at boot (`appliesAt: restart`, e.g. `service.eventTypes`); `hostRestartPending` the
+  cores whose master process started before the last change of a key it reads itself (`appliesAt: host-restart`,
+  none yet): restart the service on that host (systemd, Docker, Dokku). The master process loads the store's
+  values too, right after it reaches the store (what it reads before, how to reach the store and the core's
+  identity, stays in the files).
+- Restart a core's workers without stopping it: `POST /system/admin/core/restart-workers` on that core (permission
+  `cores:write` at scope platform, a recent second factor; the lockdown of `cores` refuses it; the portal's "Apply
+  on all cores"). The master replaces its API and HFS workers one at a time, each once its replacement listens, so
+  the core keeps answering (two API workers or more: no request is refused; with one, the port is shared by the
+  old and the new worker during the swap). The answer comes at once; `GET /system/admin/core/restart-workers`
+  gives the state (`running`, `done`, or `failed` with the reason: a replacement that dies or does not listen
+  within 2 minutes stops the run, the old worker keeps serving). The worker running the webhooks service and the
+  CMC retry loop hands them to its replacement: both run them for at most about 10 seconds. A planned replacement
+  is not counted as a crash by the restart back-off.
+- History: the last 100 changes (`GET /system/admin/platform-config/history`, `node bin/platform-config.js
+  history`), each with the values before and after (a sensitive value as a fingerprint). A change is reverted by
+  writing its `before` value back (the portal's "Revert", through the normal write and its checks; or `node
+  bin/platform-config.js revert <rev>`, refused when the row changed since or for a sensitive value).
+- `PUT /system/admin/platform-config/<key>?validateOnly=true` runs every check of a write (schema, permissions,
+  lockdown, pin, the boot checks of the key's area with the value applied) and writes nothing; it asks no second
+  factor (`stepUp` in the answer says whether the write will). A value the boot checks of its area refuse is
+  refused at write (400 `platform-config-cross-check`, with the problems).
+- Keys marked `ownerOnly` (in the list) also need the permission `config:security` (owner only, at scope platform).
+  None in this release; the sign-in policy and allow-lists will be.
+- Slimming a core's files: `node bin/platform-config.js files-report` lists every key set in this core's files,
+  environment or command line, with `removable` (its value is the default, or the store value this core applies:
+  remove the line), `movable` (the store can hold it: `seed` or the portal, then remove the line) or `floor` (it
+  stays, with the reason: how to reach the store, this core's secrets, its listening sockets, a key the store does
+  not hold yet, a value the boot checks require locally). No value is printed. `GET /system/admin/config/effective`
+  gives the same per key as `files: { status, reason, layers }` (left out of the digests).
+- Secrets drift: each core publishes on its platform row the fingerprints of the secrets of its files that every
+  core must share (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, `letsEncrypt.atRestKey`,
+  `cluster.peerKey`, `accountErasure.ledger.hmacKey`, the rqlite password): 8 hex characters of an HMAC keyed by
+  the secret itself, equal on two cores holding the same secret, no value leaves the core.
+  `GET /system/admin/cores` lists them per core (`secretFingerprints`), with the core's `release`.
 - Observability settings (enabled, endpoint, reporting interval, application name, log level) can also be changed
   from the administration portal (platform scope, recent second factor); the OTLP headers only from
   `bin/observability.js set-header`. A new endpoint is used by every core at its next restart with the headers that

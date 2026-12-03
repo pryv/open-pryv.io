@@ -10,6 +10,8 @@ import type { MethodContext as BaseMethodContext } from 'business/src/MethodCont
 import type { Platform } from 'platform/src/Platform.ts';
 import { ledgerKey, listErasureRecords, lookupErasureRecords, otherKeyRecordCount, parseCursor, DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from 'business/src/erasureLedger/index.ts';
 import { buildEffectiveConfig, scopesFromStores } from 'business/src/effectiveConfig/index.ts';
+import { SECRET_FINGERPRINT_KEYS } from 'business/src/platformConfig/secretFingerprints.ts';
+import { filesReport } from 'business/src/platformConfig/filesReport.ts';
 
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
@@ -305,6 +307,17 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   );
 
   // --------------------------------------------------------------- listCores
+  /** A core row's secret fingerprints, shape-checked (the row may be another release's): `{}` when none. */
+  function fingerprintsOf (raw: unknown): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (raw == null || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const key of SECRET_FINGERPRINT_KEYS) {
+      const fp = (raw as Record<string, unknown>)[key];
+      if (typeof fp === 'string' && /^[0-9a-f]{8}$/.test(fp)) out[key] = fp;
+    }
+    return out;
+  }
+
   systemAPI.register('system.listCores',
     auditAs('subject'),
     async function listCores (_context: MethodContext, _params: unknown, result: ResultBag, next: Next) {
@@ -321,12 +334,15 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
             counts[mapping.coreId]++;
           }
         }
-        result.cores = allCores.map((core: { id: string; hosting?: string; available?: boolean }) => ({
+        result.cores = allCores.map((core: { id: string; hosting?: string; available?: boolean; release?: unknown; secretFingerprints?: unknown }) => ({
           id: core.id,
           url: platform.coreIdToUrl(core.id),
           hosting: core.hosting || null,
           available: core.available !== false,
-          userCount: counts[core.id] || 0
+          userCount: counts[core.id] || 0,
+          release: typeof core.release === 'string' ? core.release : null,
+          // Of the secrets of each core's files (never a value): a core that differs holds another secret.
+          secretFingerprints: fingerprintsOf(core.secretFingerprints)
         }));
         next();
       } catch (err) {
@@ -572,8 +588,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         return next(errors.apiUnavailable('The platform storage is unreachable: the effective configuration cannot be resolved now.'));
       }
       try {
+        const scopes = scopesFromStores(config.store.stores);
         const doc = buildEffectiveConfig({
-          scopes: scopesFromStores(config.store.stores),
+          scopes,
           merged: (key: string) => config.get(key),
           observability,
           coreId: String(config.get('core:id')),
@@ -581,7 +598,23 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         });
         logger.info('[config-effective-read] mode=' + (digestOnly ? 'digest' : 'full'));
         result.configMeta = doc.configMeta;
-        if (!digestOnly) result.keys = doc.keys;
+        if (!digestOnly) {
+          // What each line of this core's own configuration does now (the files
+          // report of bin/platform-config.js): `files` on the keys it sets.
+          const { listEntries } = require('business/src/platformConfig/index.ts');
+          let rows = new Map();
+          try {
+            rows = new Map((await listEntries(storages.platformDB)).map((e: { key: string }) => [e.key, e]));
+          } catch (err) {
+            logger.warn('[config-effective-read] platform store rows not read for the files report: ' + (err instanceof Error ? err.message : String(err)));
+          }
+          for (const line of filesReport({ scopes, rows, config })) {
+            const files = { status: line.status, reason: line.reason, layers: line.layers };
+            const under = line.key + '.';
+            for (const k of Object.keys(doc.keys)) if (k === line.key || k.startsWith(under)) (doc.keys[k] as Record<string, unknown>).files = files;
+          }
+          result.keys = doc.keys;
+        }
         next();
       } catch (err) {
         return next(errors.unexpectedError(err));
