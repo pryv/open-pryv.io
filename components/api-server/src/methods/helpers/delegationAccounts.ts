@@ -332,7 +332,7 @@ export async function buildSystemCreateAccountDeps (): Promise<{
       };
     }
     if (mode === 'pending' && email != null) {
-      let minted: Array<{ value: string; token: string }>;
+      let minted: Array<{ value: string; token: string; code?: string | null }>;
       try {
         minted = await emailsOperations.addEmails({ errors: errorsFactory, usersRepository },
           { userId, username, user: { id: userId, username }, accessId: 'system', legacyEmail: null }, [email]);
@@ -366,18 +366,24 @@ export async function buildSystemCreateAccountDeps (): Promise<{
    * mail its holder each time. Answers whether the mail went out.
    */
   async function sendCreationMail (userId: string, username: string, email: string, language: string | undefined,
-    minted: Array<{ value: string; token: string }>): Promise<boolean> {
-    if (!mailer.isLive()) return false;
+    minted: Array<{ value: string; token: string; code?: string | null }>): Promise<boolean> {
+    // The codes of a mail that is not sent die (the mailer does it for the mails it handles).
+    const dropCodes = async () => {
+      for (const m of minted) if (m.code != null) await emailsOperations.discardCodeQuietly(userId, m.value);
+    };
+    if (!mailer.isLive()) { await dropCodes(); return false; }
     let reserved: boolean;
     try {
       reserved = await emailsOperations.reserveSendSlot(CREATION_MAIL_SLOT, email);
     } catch (err) {
       logger.warn('verification mail of a controlled account "' + username + '" not sent: ' +
         (err instanceof Error ? err.message : String(err)));
+      await dropCodes();
       return false;
     }
     if (!reserved) {
       logger.info('verification mail of a controlled account "' + username + '" not sent: a creation mailed this address recently');
+      await dropCodes();
       return false;
     }
     let sent = 0;

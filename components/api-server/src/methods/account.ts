@@ -69,6 +69,7 @@ const { isStoredEmailHeldElsewhere } = require('business/src/emails/heldAddress.
 const emailsOperations = require('business/src/emails/operations.ts');
 const registrationPolicy = require('business/src/emails/registrationPolicy.ts');
 const { isAddressProved } = require('business/src/emails/status.ts');
+const { isCodeShaped } = require('business/src/emails/verificationCode.ts');
 const { reservePasswordReset } = require('business/src/auth/passwordResetThrottle.ts');
 const { normalizePasswordAttempts } = require('business/src/auth/passwordAttempts.ts');
 const { passwordIpRefusal, countPasswordIpFailure } = require('business/src/auth/passwordIpThrottle.ts');
@@ -532,16 +533,29 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     commonFns.getParamsValidation(methodsSchema.verifyEmail.params),
     requireTrustedAppFn,
     addUserBusinessToContext,
-    async function verifyEmailToken (context: MethodContext, params: { token: string }, result: ResultBag, next: Next) {
+    async function verifyEmailToken (context: MethodContext, params: { token?: string; code?: string; email?: string }, result: ResultBag, next: Next) {
+      const hasToken = typeof params.token === 'string';
+      const hasCode = typeof params.code === 'string';
+      if (hasToken === hasCode) {
+        return next(errors.invalidParametersFormat('Exactly one of "token" (from the link) or "code" (from the email) is expected.'));
+      }
       try {
         // Invariant: addUserBusinessToContext ran earlier — userBusiness.id is
-        // the path user's id. verifyToken is scoped to this user's own pending
-        // events, so a token minted for another account cannot match here.
-        const value = await emailsOperations.verifyToken(context.userBusiness!.id, params.token, context.userBusiness!.username);
+        // the path user's id. Both checks are scoped to this user's own
+        // not-yet-proved entries, so a token or code minted for another
+        // account cannot match here. A short value sent as `token` is the code
+        // (a link token has 43 characters): a client posting what the holder
+        // pasted works with either.
+        const presented = hasCode ? params.code! : (isCodeShaped(params.token) ? params.token! : null);
+        const value = presented != null
+          ? await emailsOperations.verifyCode(context.userBusiness!.id, presented, context.userBusiness!.username, params.email)
+          : await emailsOperations.verifyToken(context.userBusiness!.id, params.token!, context.userBusiness!.username);
         if (value == null) {
-          // One uniform failure for unknown / expired / already-verified — no
-          // oracle on which case occurred.
-          return next(errors.invalidAccessToken('The verification token is invalid or expired.'));
+          // One uniform failure for unknown / expired / already-verified /
+          // spent: no oracle on which case occurred.
+          return next(errors.invalidAccessToken(presented != null
+            ? 'The verification code is invalid or expired.'
+            : 'The verification token is invalid or expired.'));
         }
         // An account with no primary email takes its first proved address as
         // primary: what lets its password reset reach the holder, with nobody

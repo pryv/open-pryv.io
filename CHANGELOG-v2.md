@@ -266,6 +266,32 @@
 - `POST /<username>/account/request-password-reset` for an account with no email answers as when the mail is sent,
   and attempts no mail.
 
+### Email verification: a short code next to the link
+
+- The verification mail of an account address (the welcome mail of an unproved founding address, an added address,
+  a resend, an address given to `delegations.createAccount` that awaits proof) now also carries a short code,
+  `XXXX-XXXX` (8 characters, no `0/O/1/I`), in the new mail variable **`VERIFY_CODE`**.
+  `POST /<username>/account/verify-email` accepts it as `{ appId, code }`, optionally with `email` to name the
+  address; a value of 16 characters or less sent in `token` is read as a code, so a client that posts what the
+  person pasted keeps working. Case, spaces and dashes are ignored. The link and its token are unchanged. Exactly
+  one of `token` and `code`: neither or both answers `400 invalid-parameters-format`.
+- A code works once, expires with the link (`account.emailVerification.tokenMaxAgeMs`), and dies after
+  `account.emailVerification.codeMaxAttempts` wrong tries (5). After `codeFailuresPerDay` wrong tries (10) on one
+  address of an account within a day, codes for it are refused and new mails carry the link only until the day has
+  passed. Every refusal answers `401 invalid-access-token` (`The verification code is invalid or expired.`), with no
+  detail. A verification by code or by link ends both. An address verified by code reads
+  `verificationMethod: "email-code"`. Without `email`, a wrong value costs one try on every address of the account
+  awaiting proof: clients that know the address should send it. A code exists only in a mail that went out: none
+  is minted when the verification mail is off, and one whose mail is not sent (throttled, budget, failure) dies.
+  A code presented while a wrong try on it is being counted is refused once: retry.
+- **Operators:** stored mail templates are not changed by an upgrade. To print the code, set the bundled
+  `verify-email` and `welcome-email` templates again (`node bin/mail.js templates set <type> <lang> html --file
+  components/mail/templates/<type>/<lang>/html.pug`, for `en` and `fr`), or add an `if VERIFY_CODE` block to your
+  own. A template without it keeps printing the long token, which still verifies. With `microservice` or
+  `mandrill` delivery, add `VERIFY_CODE` to the templates held there. The endpoint takes no access token: anyone
+  who knows a username can spend an address's code budget for the day (the link is not affected); rate-limit
+  `/account/verify-email` at the edge.
+
 ### Security: the language of a mail cannot change the mail-service URL
 
 - With `services.email.method: microservice`, the account's language is a path segment of the URL the mail is
