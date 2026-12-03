@@ -71,8 +71,9 @@ async function deleteChildThroughGrant (grantApiEndpoint: string, childAccessId:
   try {
     r = await deletePeerAccess({ apiEndpoint: grantApiEndpoint, accessId: childAccessId, deps: () => deps });
   } catch (_e) {
-    // Only the endpoint parser can throw here (requestPeer catches its own
-    // errors); no message is recorded: `peerErrorId` names a peer's answer.
+    // Only a grant endpoint that does not parse, or a recorded id that is no
+    // access reference, throws here (requestPeer catches its own errors); no
+    // message is recorded: `peerErrorId` names a peer's answer.
     return { result: 'residual', reason: 'network' };
   }
   if (r.ok) return { result: 'deleted' };

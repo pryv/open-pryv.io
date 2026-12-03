@@ -25,7 +25,7 @@ export type AccessRef = { base: string, serial: number | null };
  * composite (`"abc123:3"` → `{ base: 'abc123', serial: 3 }`).
  *
  * Throws `Error` if the input is non-string or empty. Throws if the
- * serial part is present but not a non-negative integer (NaN guard).
+ * serial part is present but not a positive integer in plain decimal digits.
  * Bare-string IDs that happen to contain unrelated colons would be
  * detected here — but every Pryv access id is a cuid/cuid2 which is
  * `[a-z0-9]+`, no colons. The colon split is unambiguous in practice.
@@ -43,8 +43,10 @@ export function parseAccessRef (ref: string): AccessRef {
   if (base.length === 0) {
     throw new Error('parseAccessRef: empty base in ' + JSON.stringify(ref));
   }
-  const serial = Number(tail);
-  if (!Number.isInteger(serial) || serial < 1) {
+  // The form `serializeAccessRef` writes only: `Number` alone also reads ` 1`,
+  // `1e0`, `0x1`, `1.0`.
+  const serial = /^[1-9][0-9]*$/.test(tail) ? Number(tail) : NaN;
+  if (!Number.isSafeInteger(serial)) {
     throw new Error('parseAccessRef: serial must be a positive integer, got ' + JSON.stringify(tail));
   }
   return { base, serial };

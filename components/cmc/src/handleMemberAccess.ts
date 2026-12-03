@@ -785,12 +785,13 @@ async function handleMemberAccess (params: {
     // `residual` / `grant-replaced` (ledger.displace); a copy that cannot be
     // written leaves the new child untracked like a failed record write.
     // The child is recorded and named by its base id (the patient's core
-    // reports one the patient updated as `<base>:<serial>`).
+    // reports one the patient updated as `<base>:<serial>`). A record an
+    // earlier release wrote with a serial is written again, under the base.
     const child = { ...reported, id: accessBaseId(reported.id) ?? reported.id };
     let eventId: string | null = null;
     let writeError: unknown = null;
     const unchanged = mintOutcome === 'reused' && record != null && record.state === 'live' &&
-      accessBaseId(record.childAccessId) === child.id && record.expires === child.expires && record.grantKey === grantKey &&
+      record.childAccessId === child.id && record.expires === child.expires && record.grantKey === grantKey &&
       record.eventId === ledger.pairEventIdOf(t.membershipAccess.id, relationshipAccessId);
     if (unchanged) {
       eventId = record.eventId;

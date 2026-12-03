@@ -31,7 +31,7 @@
  * via injected deps, so the whole teardown is unit-testable with fakes.
  */
 
-import { accessBaseId } from 'business/src/accesses/refs.ts';
+import { parseAccessRef } from 'business/src/accesses/refs.ts';
 import * as C from './constants.ts';
 import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
@@ -150,7 +150,7 @@ async function detachDelegate (deps: DetachDeps, params: {
   if (delegateUsername.length === 0) {
     throw delegationError(DelegationErrorIds.UNKNOWN_USERNAME, 'A delegate username is required', 400);
   }
-  const keepIds = parseKeepList(params.keepAccessIds);
+  const keepList = parseKeepList(params.keepAccessIds);
 
   const anchor = await store.findAnchorByDelegate(mall, params.bUserId, delegateUsername);
   if (anchor == null) {
@@ -164,18 +164,23 @@ async function detachDelegate (deps: DetachDeps, params: {
   // refused review changes nothing. Validation only: the sweep (1b) re-reads
   // after the delegate token is gone.
   const grantsBefore = await store.findMarkerAccesses(mall, params.bUserId, relId, C.CLIENTDATA_KIND.DELEGATED_CHILD);
-  if (keepIds.size > 0) {
-    const grantIds = new Set(grantsBefore.filter(isConsentGrant).map((a) => a.id));
-    for (const id of keepIds) {
-      if (!grantIds.has(id)) {
-        throw delegationError(DelegationErrorIds.INVALID_KEEP_LIST,
-          'keepAccessIds may only name consent grants given through this delegation', 400, { accessId: id });
-      }
+  const keep: KeepList = new Map();
+  for (const named of keepList) {
+    const grant = grantsBefore.find((a) => a.id === named.base && isConsentGrant(a));
+    if (grant == null || named.base == null) {
+      throw delegationError(DelegationErrorIds.INVALID_KEEP_LIST,
+        'keepAccessIds may only name consent grants given through this delegation', 400, { accessId: named.given });
     }
+    if (named.serial != null && named.serial !== (grant.serial ?? null)) {
+      throw delegationError(DelegationErrorIds.INVALID_KEEP_LIST,
+        'keepAccessIds names a version of a consent grant that is not its current one', 400,
+        { accessId: named.given, currentSerial: grant.serial ?? null });
+    }
+    keep.set(named.base, named.serial ?? keep.get(named.base) ?? null);
   }
 
   return await teardownAnchor(deps, {
-    bUserId: params.bUserId, bUsername: params.bUsername, delegateUsername, anchor, keepIds,
+    bUserId: params.bUserId, bUsername: params.bUsername, delegateUsername, anchor, keep,
   });
 }
 
@@ -192,10 +197,10 @@ async function teardownAnchor (deps: DetachDeps, params: {
   bUsername: string;
   delegateUsername: string;
   anchor: store.EventLike;
-  keepIds: Set<string>;
+  keep: KeepList;
 }): Promise<TeardownOutcome> {
   const { mall, now, self } = deps;
-  const { anchor, keepIds, delegateUsername } = params;
+  const { anchor, keep, delegateUsername } = params;
   const content = anchor.content as AnchorContent;
   const relId = content.relId;
 
@@ -248,7 +253,7 @@ async function teardownAnchor (deps: DetachDeps, params: {
   const consentGrants: AccessRow[] = [];
   let kept = 0;
   for (const child of children) {
-    if (keepIds.has(child.id)) {
+    if (isKept(keep, child)) {
       // Only the marker: the object form merges one level and `null` removes
       // the key, so `clientData.cmc` is left as stored (a back-channel write
       // since the read above is not overwritten).
@@ -324,27 +329,46 @@ async function releaseRelationship (deps: DetachDeps, params: {
       'The delegate identity does not match this delegation relationship', 403);
   }
   const outcome = await teardownAnchor(deps, {
-    bUserId: params.bUserId, bUsername: params.bUsername, delegateUsername: delegate.username, anchor, keepIds: new Set(),
+    bUserId: params.bUserId, bUsername: params.bUsername, delegateUsername: delegate.username, anchor, keep: new Map(),
   });
   return { released: true, ...outcome };
 }
 
+/** The grants the owner keeps: base access id to the serial named, null when none was. */
+type KeepList = Map<string, number | null>;
+
 /**
- * The keep list as a set of base access ids: absent means keep nothing;
- * anything but an array of non-empty strings is refused before the
- * relationship is read. The API returns an updated grant's id as
- * `<base>:<serial>`; the base names the grant, whatever the serial (a grant
- * updated since the owner read it must not stop the delegate's removal). A
- * value that is no reference is kept as given: it names no grant and is
- * refused as such.
+ * Whether the owner keeps this grant, as it is now: one named by its serial
+ * and updated since the list was checked is not the grant reviewed, and goes.
  */
-function parseKeepList (raw: unknown): Set<string> {
-  if (raw == null) return new Set();
+function isKept (keep: KeepList, grant: AccessRow): boolean {
+  const serial = keep.get(grant.id);
+  return serial !== undefined && (serial === null || serial === (grant.serial ?? null));
+}
+
+/**
+ * The access ids of the keep list, parsed: absent means keep nothing; anything
+ * but an array of non-empty strings is refused before the relationship is
+ * read. The API returns an updated grant's id as `<base>:<serial>`: the base
+ * names the grant, and a serial must be its current one (keeping retains an
+ * access, so a grant changed since the owner read it is not kept unseen;
+ * removing never depends on it, the list may be empty). Without a serial no
+ * version is named. A value that is no reference names no grant and is refused
+ * as such.
+ */
+function parseKeepList (raw: unknown): Array<{ given: string; base: string | null; serial: number | null }> {
+  if (raw == null) return [];
   if (!Array.isArray(raw) || raw.some((id) => typeof id !== 'string' || id.length === 0)) {
     throw delegationError(DelegationErrorIds.INVALID_KEEP_LIST,
       'keepAccessIds must be an array of access ids', 400);
   }
-  return new Set((raw as string[]).map((id) => accessBaseId(id) ?? id));
+  return (raw as string[]).map((given) => {
+    try {
+      return { given, ...parseAccessRef(given) };
+    } catch {
+      return { given, base: null, serial: null };
+    }
+  });
 }
 
 /**

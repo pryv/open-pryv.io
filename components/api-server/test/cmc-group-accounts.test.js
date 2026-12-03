@@ -774,6 +774,26 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.ok((await tokenLivesOn(patient, keptChild.token)) != null, 'the child of the team still held lives');
     });
 
+    it('[CSERG5] a membership narrowed without a sweep (as on an earlier release): any later update of it, a rename, sweeps', async function () {
+      const m = await joinGroup('team-ser-late');
+      const p = await invitePatient(m.teamStream, group.token, { sub: 'dropped' });
+      const keptTeam = await invitePatient(m.teamStream, group.token, { sub: 'kept' });
+      const { res } = await mint(m.teamStream, m.membershipToken, { scopeStreamId: p.inviteStream });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const childToken = new URL(res.body.memberAccess.apiEndpoint).username;
+      const { fromCallback } = require('utils');
+      const userId = await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(group.username);
+      const permissions = m.membershipAccess.permissions.map((x) => x.streamId === m.teamStream ? { ...x, streamId: keptTeam.inviteStream } : x);
+      // Written below the API: no hook runs.
+      const storage = await require('storage').getStorageLayer();
+      await fromCallback((cb) => storage.accesses.updateOne({ id: userId }, { id: m.membershipAccess.id }, { permissions }, cb));
+      assert.ok((await tokenLivesOn(patient, childToken)) != null, 'premise: the child lives');
+      await updated(group, m.membershipAccess.id, { name: 'renamed ' + cuid() });
+      await pollTokenDead(patient, childToken, 'CSERG5 child');
+      const sweep = await sweepRecordFor(m.membershipAccess.id, 'narrowed');
+      assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: res.body.memberAccess.accessId, result: 'deleted' }]);
+    });
+
     it('[CSERG3] a member access the patient updated on its own core: the offboarding still deletes it, and the ask that finds it records its base id', async function () {
       const m = await joinGroup('team-ser-child');
       const p = await invitePatient(m.teamStream, m.membershipToken);

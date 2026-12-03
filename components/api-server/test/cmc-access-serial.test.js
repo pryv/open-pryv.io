@@ -152,6 +152,7 @@ describe('[CSER] cmc relationship access named by its versioned id', function ()
   ]) {
     it('[CSER1] the accepter withdraws an updated grant, named by ' + label, async function () {
       const h = await relate('cser1-' + cuid().slice(-6));
+      const sibling = await relate('cser1b-' + cuid().slice(-6)); // same two accounts, another scope
       const once = await update(bob, h.grant, widened(h.grant));
       const twice = await update(bob, once, { permissions: h.grant.permissions });
       const ids = [h.grant.id, once.id, twice.id];
@@ -168,6 +169,9 @@ describe('[CSER] cmc relationship access named by its versioned id', function ()
       assert.ok(notice != null, 'the notice arrived');
       const accept = (await coreRequest.get(bob.eventsPath + '/' + h.grant.clientData.cmc.acceptEventId).set('Authorization', bob.token)).body.event;
       assert.strictEqual(accept.content.withdrawal?.accessId, h.grant.id, JSON.stringify(accept.content));
+      // The other relationship of the same two accounts stands, on both sides.
+      assert.deepStrictEqual((await relationships(bob, alice, sibling.scope)).map((a) => a.id), [sibling.grant.id]);
+      assert.deepStrictEqual((await relationships(alice, bob, sibling.scope)).map((a) => a.id), [sibling.backChannel.id]);
     });
   }
 
@@ -227,7 +231,7 @@ describe('[CSER] cmc relationship access named by its versioned id', function ()
   it('[CSER5] an id that is no access reference, or names no relationship access, is answered as before', async function () {
     const h = await relate('cser5');
     const plain = (await accessesOf(bob)).find((a) => a.clientData?.cmc == null && a.type === 'personal');
-    for (const accessId of ['nosuchaccess', 'nosuchaccess:1', h.grant.id + ':x', h.grant.id + ':0', h.grant.id + ':1:2', ':1', plain.id]) {
+    for (const accessId of ['nosuchaccess', 'nosuchaccess:1', h.grant.id + ':x', h.grant.id + ':0', h.grant.id + ':1:2', h.grant.id + ': 1', h.grant.id + ':1e0', h.grant.id + ':01', ':1', plain.id]) {
       const content = await settled(bob, (await post(bob, h.collector, 'consent/revoke-cmc', { accessId, reason: { en: 'x' } })).id);
       assert.strictEqual(content.failure?.reason, 'cmc-revoke-counterparty-access-not-found', accessId + ': ' + JSON.stringify(content));
     }

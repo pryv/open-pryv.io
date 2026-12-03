@@ -15,16 +15,23 @@ that id with the stored base id and did not find the access:
   access: a writer that may not revoke it gets `403` `cmc-revoke-forbidden` at once (it was stored and failed).
 - **A membership narrowed by `accesses.update` swept nothing** (since 2.0.0-rc.53): the accesses minted for the
   member on patients' accounts, for the teams dropped, lived until their own expiry. They are deleted again and the
-  sweep is recorded (reason `narrowed`). Narrow a membership again, or revoke it, if one was narrowed meanwhile.
+  sweep is recorded (reason `narrowed`). For a membership narrowed on an earlier release: the member keeps those
+  accesses until each expires (at most `cmc.memberAccess.maxTtl` after it was made), the periodic pass does not end
+  them; any later `accesses.update` of the membership (a rename is enough), or revoking it, does.
 - **A member access the patient had updated on its own account was not deleted by an offboarding** (the patient's
   core answered `409 stale-resource`; residual until its expiry), and a sweep could take one it failed to delete for
   gone. It is deleted under its current id, and looked for by its base id. The member access ask records and answers
   the base id.
 - **`consent/scope-update-cmc`** takes `accessId` with its current serial (it was refused with
-  `cmc-scope-update-target-not-counterparty`) or none; an outdated serial fails with `stale-access-id`, nothing
-  changed, as `accesses.update` refuses one.
+  `cmc-scope-update-target-not-counterparty`) or none; an id read before a later `accesses.update` of the grant
+  fails with `stale-access-id`, nothing changed. (A scope update does not change the serial.)
 - **`delegations.detach`**: `keepAccessIds` takes the ids as `accesses.get` returns them (a grant updated since
-  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed); any serial names the grant.
+  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed). A serial must be the grant's
+  current one: otherwise the call is refused with that same id, `data: { accessId, currentSerial }`, nothing changed
+  (read the grants again, or keep none). Without a serial the grant is kept as it is. A grant named by its serial and
+  updated while the call runs is not kept.
+- **Access references**: a serial is read in plain decimal digits only (`<base>:1e0`, `<base>:0x1`, `<base>: 1` were
+  taken for serial 1 by every method that takes an access id).
 
 ### Username in the host, urlencoded `_json`
 

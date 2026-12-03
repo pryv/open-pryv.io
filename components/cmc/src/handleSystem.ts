@@ -483,8 +483,9 @@ async function resolveScopeUpdateTarget (params: {
   if (typeof content.accessId === 'string' && Array.isArray(content.newPermissions)) {
     // The base id names the grant (the API returns an updated access's id as
     // `<base>:<serial>`); a serial that is not its current one is refused, as
-    // by accesses.update, so a change decided on an older version of the
-    // grant never overwrites a newer one. Without a serial: no version named.
+    // by accesses.update: an id read before a later accesses.update of the
+    // grant. A scope update itself does not change the serial, so two of them
+    // naming the same one both apply. Without a serial: no version named.
     const named = accessRefOf(content.accessId);
     const target = named == null ? null : accessList.find((a) => a?.id === named.base) ?? null;
     if (target == null || target.clientData?.cmc?.role !== 'counterparty') {
