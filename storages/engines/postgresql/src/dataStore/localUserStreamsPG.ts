@@ -117,6 +117,7 @@ const USER_STREAMS_IMPL = {
 
   async createDeleted (this: Store, userId: string, streamData: StoredStream): Promise<void> {
     const db = this.userStreamsStorage.db;
+    const writeOver = _internals.cache.streamsWriteStarted(userId);
     try {
       const existing = await db.query(
         `SELECT id FROM ${this.table} WHERE user_id = $1 AND id = $2`,
@@ -138,6 +139,7 @@ const USER_STREAMS_IMPL = {
       // Bust after the write, like every other write of the streams table:
       // marking a live stream deleted removes it from the cached tree.
       _internals.cache.unsetUserData(userId);
+      writeOver();
     }
   },
 
@@ -163,9 +165,14 @@ const USER_STREAMS_IMPL = {
   },
 
   async deleteAll (this: Store, userId: string): Promise<void> {
-    await fromCallback((cb: NodeCallback) =>
-      this.userStreamsStorage.removeAll({ id: userId }, cb));
-    _internals.cache.unsetUserData(userId);
+    const writeOver = _internals.cache.streamsWriteStarted(userId);
+    try {
+      await fromCallback((cb: NodeCallback) =>
+        this.userStreamsStorage.removeAll({ id: userId }, cb));
+    } finally {
+      _internals.cache.unsetUserData(userId);
+      writeOver();
+    }
   },
 
   async _deleteUser (this: Store, userId: string): Promise<unknown> {

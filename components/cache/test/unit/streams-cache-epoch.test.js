@@ -90,4 +90,25 @@ describe('[SEP] Streams-cache unset epoch', function () {
     cache.setStreams(u, 'local', ['stale'], epochBeforeClear);
     assert.ok(cache.getStreams(u, 'local') == null, 'pre-clear epoch must invalidate the insert');
   });
+
+  it('[SEP7] no fill is kept while a streams write of the user is in progress', async function () {
+    const u = freshUserId();
+    const other = freshUserId();
+    await followed(u);
+    await followed(other);
+    const epoch = cache.getStreamsEpoch(u, 'local');
+    const first = cache.streamsWriteStarted(u);
+    const second = cache.streamsWriteStarted(u);
+    cache.setStreams(u, 'local', ['older'], epoch);
+    assert.ok(cache.getStreams(u, 'local') == null);
+    first();
+    first(); // more than once: no effect on the write still in progress
+    cache.setStreams(u, 'local', ['older'], epoch);
+    assert.ok(cache.getStreams(u, 'local') == null, 'one write left');
+    cache.setStreams(other, 'local', ['x'], cache.getStreamsEpoch(other, 'local'));
+    assert.deepStrictEqual(cache.getStreams(other, 'local'), ['x'], 'another user is not concerned');
+    second();
+    cache.setStreams(u, 'local', ['fresh'], epoch);
+    assert.deepStrictEqual(cache.getStreams(u, 'local'), ['fresh']);
+  });
 });

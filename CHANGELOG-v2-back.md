@@ -67,6 +67,14 @@
   `rewriteRowContent`.
 - Tests: cmc `[LGU1]`..`[LGUD]`, `[LGR1]`..`[LGRD]`, api-server `[LGC1]`..`[LGC9]`, `[LGCD]`, `[LGCE]`, mall `[LGE1]`..`[LGE4]` (the store methods).
 - The scrub and backfill tools no longer say that no write path addresses a version row: they do not rewrite them.
+### Streams cache: no fill while a write is in progress
+
+- `cache.streamsWriteStarted(userId)` (called by the streams writes of both engines, ended after their
+  invalidation): `setStreams` with an epoch keeps nothing meanwhile. Between a commit and its invalidation, a read
+  started before the commit could store its older tree over a newer one, so a concurrent create under a stream the
+  caller had just seen was refused `unknown-referenced-resource` (seen on the first delegation records of an
+  account created at the same time). Within a process; a write of another worker is covered by its invalidation
+  message, as before. Tests `[SEP7]`, `[SB07]`.
 
 ### Platform trail retention: prefix removal on the audit engines, the pass, the export
 

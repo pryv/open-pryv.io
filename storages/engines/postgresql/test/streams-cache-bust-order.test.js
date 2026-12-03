@@ -51,7 +51,8 @@ describe('[SBUS] StreamsPG busts the cache after the write', function () {
     savedCache = _internals.cache;
     _internals.set('cache', {
       unsetUserData: () => log.push('bust:unsetUserData'),
-      unsetStreams: () => log.push('bust:unsetStreams')
+      unsetStreams: () => log.push('bust:unsetStreams'),
+      streamsWriteStarted: () => { log.push('start'); return () => log.push('over'); }
     });
   });
   afterEach(function () {
@@ -98,5 +99,29 @@ describe('[SBUS] StreamsPG busts the cache after the write', function () {
     const busts = log.filter((e) => e === 'bust:unsetUserData');
     assert.strictEqual(busts.length, 1, `exactly one bust (ambiguous-failure safety): ${log}`);
     assert.ok(log.indexOf('bust:unsetUserData') > log.indexOf('write'), `bust follows the write attempt: ${log}`);
+  });
+
+  it('[SB07] every write is announced before it starts (no cache fill meanwhile) and over after its bust, also when it fails', async function () {
+    const { userStreams } = require('../src/dataStore/localUserStreamsPG.ts');
+    const writes = {
+      insertOne: (s, cb) => s.insertOne('u1', { id: 'a', name: 'n', path: 'a/' }, cb),
+      insertOneComputedPath: (s, cb) => s.insertOne('u1', { id: 'a', name: 'n', parentId: 'root' }, cb),
+      updateOneParent: (s, cb) => s.updateOne('u1', { id: 'a' }, { parentId: 'root' }, cb),
+      updateOne: (s, cb) => s.updateOne('u1', { id: 'a' }, { name: 'renamed' }, cb),
+      delete: (s, cb) => s.delete('u1', { id: 'a' }, cb),
+      createDeleted: (s, cb) => userStreams.createDeleted.call({ userStreamsStorage: s, table: 'streams' }, 'u1', { id: 'a', deleted: 1 }).then(() => cb(null), cb),
+      deleteAll: (s, cb) => userStreams.deleteAll.call({ userStreamsStorage: s }, 'u1').then(() => cb(null), cb)
+    };
+    for (const [name, write] of Object.entries(writes)) {
+      for (const failWrite of [false, true]) {
+        log.length = 0;
+        const { err } = await callAsync((cb) => write(new StreamsPG(makeFakeDb(log, { failWrite })), cb));
+        assert.strictEqual(err != null, failWrite, name);
+        const at = (what) => log.findIndex((e) => e.startsWith(what));
+        assert.strictEqual(log[0], 'start', `${name}: ${log}`);
+        assert.ok(at('write') > 0 && at('bust') > at('write') && at('over') > at('bust'), `${name}: ${log}`);
+        assert.strictEqual(log.filter((e) => e === 'over').length, 1, `${name}: ${log}`);
+      }
+    }
   });
 });

@@ -29,7 +29,7 @@ describe('[MGEP] PostgreSQL managed store', function () {
     if ((process.env.STORAGE_ENGINE || '') !== 'postgresql') return this.skip();
     for (const name of ['config', 'cache', 'databasePG']) saved[name] = _internals[name];
     if (_internals.config == null) _internals.set('config', helpers.state.config);
-    if (_internals.cache == null) _internals.set('cache', { unsetUserData () {}, unsetStreams () {} });
+    if (_internals.cache == null) _internals.set('cache', { unsetUserData () {}, unsetStreams () {}, streamsWriteStarted () { return () => {}; } });
     if (_internals.databasePG == null) {
       ownDb = new DatabasePG(helpers.state.config);
       await ownDb.ensureConnect();
