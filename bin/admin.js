@@ -21,6 +21,7 @@
 //   node bin/admin.js roles revoke <userId | username> [--role <r>] [--scope <s>] [--force]
 //   node bin/admin.js sessions revoke <userId | username>
 //   node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since 1h] [--limit 50]
+//   node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 //   node bin/admin.js managed-storage status <username>
 //   node bin/admin.js managed-storage root create <username>   # the root access (its token printed)
 //   node bin/admin.js managed-storage root delete <username>   # the root and its children; the data stays
@@ -104,7 +105,7 @@ require('@pryv/boiler').init({
       case 'claim-code': status = await claimCodeCommand(ctx, args); break;
       case 'roles': status = await rolesCommand(ctx, args); break;
       case 'sessions': status = await sessionsCommand(ctx, args); break;
-      case 'audit': status = await auditTailCommand(ctx, args); break;
+      case 'audit': status = args.sub === 'export' ? await auditExportCommand(ctx, args) : await auditTailCommand(ctx, args); break;
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
       default: throw new Error('unknown command');
     }
@@ -368,15 +369,79 @@ function trailLine (e) {
   return iso(Math.round(e.time * 1000)) + '  ' + methodId + '  ' + outcome + '  by ' + who + target;
 }
 
+/**
+ * `audit export --out <file> [--since <when>] [--until <when>]`: this core's
+ * platform trail as JSON Lines, oldest first, read from the audit storage
+ * (the whole trail, with none of the route's paging limits), with a manifest
+ * holding its SHA-256 (`<file>.manifest.json`); both files mode 0600, never
+ * overwritten. `--since` inclusive, `--until` exclusive (default: now), so
+ * that consecutive exports tile. The export is recorded in the trail
+ * (`admin.cli.trail.exported`: range, count, digest, never the path); one
+ * whose record this process cannot write is refused before it starts.
+ */
+async function auditExportCommand ({ config, storages }, a) {
+  const trail = require('../components/api-server/src/methods/systemAdminAudit.ts');
+  const { writeTrailExport, exportTargetProblem, MANIFEST_SUFFIX } = require('../components/audit/src/platformTrailExport.ts');
+  const now = Date.now();
+  const fromTime = a.since != null ? parseSince(a.since, now, '--since') / 1000 : null;
+  const toTime = a.until != null ? parseSince(a.until, now, '--until') / 1000 : now / 1000;
+  if (fromTime != null && fromTime >= toTime) throw new Error('--since must be before --until');
+  const targetProblem = exportTargetProblem(a.out);
+  if (targetProblem != null) {
+    console.error('admin: ' + targetProblem + '.');
+    return 1;
+  }
+  if (config.get('audit:active') !== true || !trail.keepsPlatformTrail(storages.auditStorage)) {
+    console.error('admin: this core keeps no platform trail: audit is off, or its audit storage does not keep the trail.');
+    return 1;
+  }
+  // Never create the trail's file (nor its journal) as another user than the server's.
+  const fileProblem = trail.trailFileProblem(storages.auditStorage);
+  if (fileProblem?.absent === true) {
+    console.log('No record in the platform trail of this core: nothing exported.');
+    return 0;
+  }
+  if (fileProblem?.otherOwner != null) {
+    console.error('admin: the platform trail ' + fileProblem.path + ' belongs to the OS user with uid ' + fileProblem.otherOwner +
+      ': run this command as that user (reading it as another one could leave files the server cannot write).');
+    return 1;
+  }
+  if (refusedUnrecorded(config, 'trail.exported')) return 1;
+  const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+  const store = await storages.auditStorage.forUser(PLATFORM_TRAIL_USER_ID);
+  const query = [{ type: 'lowerOrEqual', content: { field: 'time', value: toTime } }];
+  if (fromTime != null) query.push({ type: 'greaterOrEqual', content: { field: 'time', value: fromTime } });
+  let serverVersion = null;
+  try { serverVersion = String(await require('middleware/src/project_version.ts').getAPIVersion()); } catch (_e) { /* unknown */ }
+  const manifest = await writeTrailExport(store.getEventsStreamed({ query, options: { sort: { time: 1 } } }), {
+    out: a.out,
+    fromTime,
+    toTime,
+    coreId: String(config.get('core:id') ?? 'single'),
+    serverVersion,
+    createdAt: now / 1000
+  });
+  await recordAct(config, 'trail.exported', {}, {
+    fromTime: manifest.fromTime, toTime: manifest.toTime, count: manifest.count, first: manifest.first, last: manifest.last, sha256: manifest.sha256
+  });
+  console.log('Exported ' + manifest.count + ' record(s) of the platform trail of this core' +
+    (fromTime != null ? ' from ' + iso(fromTime * 1000) : '') + ' until ' + iso(toTime * 1000) + ' (excluded).');
+  console.log('  file       ' + path.resolve(a.out));
+  console.log('  manifest   ' + path.resolve(a.out) + MANIFEST_SUFFIX);
+  console.log('  sha256     ' + manifest.sha256);
+  console.log('The export holds personal data (account ids, keyed name hashes, IP addresses of opted-in public calls): keep it under the same retention policy as the trail.');
+  return 0;
+}
+
 /** `90m`, `12h`, `30d` ago, or an ISO 8601 date-time: milliseconds since the epoch, not in the future. */
-function parseSince (raw, now) {
+function parseSince (raw, now, option = '--since') {
   const s = String(raw).trim();
   const m = /^(\d+)\s*([mhd])$/i.exec(s);
   const at = m != null
     ? now - Number(m[1]) * { m: 60000, h: 3600000, d: 86400000 }[m[2].toLowerCase()]
     : (/^\d{4}-\d{2}-\d{2}/.test(s) ? Date.parse(s) : NaN);
-  if (!Number.isFinite(at)) throw new Error('--since must be a duration (90m, 12h, 30d) or an ISO 8601 date-time');
-  if (at > now) throw new Error('--since must not be in the future');
+  if (!Number.isFinite(at)) throw new Error(option + ' must be a duration (90m, 12h, 30d) or an ISO 8601 date-time');
+  if (at > now) throw new Error(option + ' must not be in the future');
   return at;
 }
 
@@ -562,7 +627,7 @@ function removeSetupCodeFile () {
   }
 }
 
-/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts and managedStorage.ts). */
+/** The audit method id of each act of this tool (declared in audit/src/apiMethods/adminRoles.ts, managedStorage.ts and adminAudit.ts). */
 const ACT_METHOD_IDS = Object.freeze({
   'setup-code.replaced': 'admin.cli.setupCode.replaced',
   'setup.finished': 'admin.cli.setup.finished',
@@ -571,21 +636,24 @@ const ACT_METHOD_IDS = Object.freeze({
   'role.deleted': 'admin.cli.role.deleted',
   'sessions.revoked': 'admin.cli.sessions.revoked',
   'managed-storage.root.created': 'admin.cli.managedStorage.rootCreated',
-  'managed-storage.root.deleted': 'admin.cli.managedStorage.rootDeleted'
+  'managed-storage.root.deleted': 'admin.cli.managedStorage.rootDeleted',
+  'trail.exported': 'admin.cli.trail.exported'
 });
 
 /**
  * One line per act of this tool (never a code): in the tool's log and, when
  * `audit.syslog.active`, through the audit syslog channel (notice level); and
  * one record in this core's platform trail (`storeAct`), so a later
- * investigation finds the acts done from a shell.
+ * investigation finds the acts done from a shell. `result`: what the act
+ * produced, kept as is in the record (never a secret).
  */
-async function recordAct (config, act, fields) {
-  await storeAct(config, act, fields);
+async function recordAct (config, act, fields, result) {
+  await storeAct(config, act, fields, result);
   let osUser = 'unknown';
   try { osUser = require('os').userInfo().username; } catch (_e) { /* no passwd entry in some containers */ }
   const parts = ['admin-cli', act];
   for (const [k, v] of Object.entries(fields)) if (v != null) parts.push(k + ':' + v);
+  for (const [k, v] of Object.entries(result ?? {})) if (v != null && typeof v !== 'object') parts.push(k + ':' + v);
   parts.push('osUser:' + osUser, 'core:' + String(config.get('core:id') ?? 'single'));
   const line = parts.join(' ');
   require('@pryv/boiler').getLogger('admin-cli').info(line);
@@ -641,11 +709,11 @@ function refusedUnrecorded (config, act) {
 
 /**
  * The record of an act of this tool in the platform trail (`trailRecordPlan`):
- * `{ subject: { via: 'cli', osUser }, target?: { userId }, diff? }`, never a
- * code. The act was refused beforehand when the record could not be written
- * (`refusedUnrecorded`); a record that still fails is reported.
+ * `{ subject: { via: 'cli', osUser }, target?: { userId }, diff?, result? }`,
+ * never a code. The act was refused beforehand when the record could not be
+ * written (`refusedUnrecorded`); a record that still fails is reported.
  */
-async function storeAct (config, act, fields) {
+async function storeAct (config, act, fields, result) {
   try {
     const plan = trailRecordPlan(config, act);
     if (plan == null) return;
@@ -662,6 +730,7 @@ async function storeAct (config, act, fields) {
       else diff[k] = v;
     }
     if (Object.keys(diff).length > 0) record.diff = diff;
+    if (result != null) record.result = result;
     await require('../components/api-server/src/methods/helpers/shellActTrail.ts').writeShellRecord(plan, 'admin-cli', record);
   } catch (err) {
     console.error('admin: the platform-trail record of this act was not written: ' + ((err && err.message) || err));
@@ -669,7 +738,7 @@ async function storeAct (config, act, fields) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, limit: null, username: null, account: null, config: null };
+  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, out: null, limit: null, username: null, account: null, config: null };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -687,6 +756,8 @@ function parseArgs (list) {
     else if (a === '--expires') out.expires = value();
     else if (a === '--method') out.method = value();
     else if (a === '--since') out.since = value();
+    else if (a === '--until') out.until = value();
+    else if (a === '--out') out.out = value();
     else if (a === '--limit') out.limit = value();
     else if (a === '--username') out.username = value();
     else if (a === '--account') out.account = value();
@@ -719,8 +790,9 @@ function parseArgs (list) {
       throw new Error('sessions revoke <userId | username>');
     case 'audit':
       out.sub = rest.shift() ?? null;
-      if (out.sub === 'tail' && rest.length === 0) break;
-      throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]');
+      if (out.sub === 'tail' && rest.length === 0 && out.out == null && out.until == null) break;
+      if (out.sub === 'export' && rest.length === 0 && out.out != null && out.method == null && out.limit == null && out.username == null && out.account == null) break;
+      throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>] | audit export --out <file> [--since <when>] [--until <when>]');
     case 'managed-storage':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'status' && rest.length === 1) { out.target = rest[0]; break; }
@@ -766,6 +838,13 @@ function printUsage (stream) {
     '                                                hash of its name: the trail never holds the name); a name',
     '                                                given here lands in your shell history: prefer --account,',
     '                                                or --username - to read the name from the standard input',
+    '  node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]',
+    '                                                this core\'s platform trail as JSON Lines, oldest first,',
+    '                                                with <file>.manifest.json (its SHA-256); --since included,',
+    '                                                --until excluded (default: now); files mode 0600, never',
+    '                                                overwritten; the export is recorded in the trail. Export',
+    '                                                before audit.platformTrail.retentionDays removes records',
+    '                                                you must keep',
     '  node bin/admin.js managed-storage status <username>',
     '                                                the account\'s managed store: enabled (root access), counts',
     '  node bin/admin.js managed-storage root create <username>',
