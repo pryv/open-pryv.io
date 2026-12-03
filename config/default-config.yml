@@ -1000,10 +1000,43 @@ limits:
     # maxReadWaitMs 0 refuses at once.
     maxConcurrentReadsPerAccess: 1
     maxReadWaitMs: 30000
+  # Set the account / fields / accesses / events values below (maxStreamIds
+  # excepted) the same on every core of a platform.
+  account:
+    # Quotas of one account, 0 = none (the default). Past one, creating an
+    # event, attaching a file or creating an access answers 403 quota-exceeded;
+    # everything else keeps working (reads, updates, trash, deletions, account
+    # settings, sign-ins, ending a relationship). Counts are approximate: calls
+    # running at once can leave an account slightly above.
+    # Events held: trashed ones count; history versions, deletion records,
+    # account fields and high-frequency points do not.
+    maxEvents: 0
+    # Total size of the files attached to those events, in bytes.
+    maxAttachmentBytes: 0
+    # App and shared accesses held: expired ones count; sign-in sessions and
+    # the platform's own accesses do not.
+    maxAccesses: 0
+  # Size limits of stored fields: past one, the write answers 400. New writes
+  # only: a larger item already stored stays readable, and an update of it is
+  # refused only when it makes the field larger. 0 turns one off.
+  fields:
+    # clientData of an event, a stream or an access, or one profile set (UTF-8
+    # bytes of its JSON, as stored after the update).
+    maxClientDataBytes: 65536
+    # description of an event (UTF-8 bytes).
+    maxDescriptionBytes: 65536
+  accesses:
+    # Permission entries of one access, as sent.
+    maxPermissions: 1000
   events:
     # Most distinct streamIds one event may carry; past it events.create /
     # events.update answer 400 invalid-parameters-format. 0 disables it.
     maxStreamIds: 100
+    # Files attached to one event. 0 turns it off.
+    maxAttachments: 100
+    # Content of one event (UTF-8 bytes of its JSON); uploads.maxSizeMb bounds
+    # the request body anyway. Files belong in attachments. 0 turns it off.
+    maxContentBytes: 10485760
   routing:
     # Multi-core: lookups of a /{username}/* name that found no account, per
     # client (IPv4 address or IPv6 /64) and minute, per API worker. Past it the

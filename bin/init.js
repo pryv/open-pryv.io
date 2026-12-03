@@ -1172,15 +1172,41 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     ignore: false         # true: load no value from the platform store (escape hatch, one warning at boot)
 # #     localOnly: []         # keys, or key prefixes such as oauth.clientRegistration, always taken from this core's files
 
-# # eventFiles — attachments + previews size limits.
+# # eventFiles — previews (the size of an attached file is bounded by
+# # uploads.maxSizeMb).
 # # previewsMaxInputPixels: an image declaring more pixels is not decoded
 # # (its preview answers 413); previewsRenderConcurrency: previews rendered
 # # at once by the previews worker, the others wait.
 # # eventFiles:
-# #   attachmentSizeMaxKB: 10240   # 10 MiB per attachment
 # #   previewsCacheMaxAgeMs: 86400000
 # #   previewsMaxInputPixels: 100000000
 # #   previewsRenderConcurrency: 2
+
+# # limits.* — stored sizes and account quotas (files only, restart to apply;
+# # set the same values on every core). 0 turns one off.
+# # limits.account: quotas of one account (0 = none, the default): events held,
+# # bytes of attached files, app and shared accesses. Past one, creating an
+# # event, attaching a file or creating an access answers 403 quota-exceeded;
+# # reads, updates, deletions, account settings and sign-ins keep working.
+# # limits.fields / accesses / events: size limits of new writes (UTF-8 bytes of
+# # the JSON): clientData, description and content, permission entries of one
+# # access, files attached to one event. Larger items already stored stay
+# # readable; \`node bin/admin.js limits report\` lists them per account. Raise
+# # maxContentBytes (up to uploads.maxSizeMb) when apps keep media in event
+# # content.
+# # limits:
+# #   account:
+# #     maxEvents: 0
+# #     maxAttachmentBytes: 0
+# #     maxAccesses: 0
+# #   fields:
+# #     maxClientDataBytes: 65536
+# #     maxDescriptionBytes: 65536
+# #   accesses:
+# #     maxPermissions: 1000
+# #   events:
+# #     maxAttachments: 100
+# #     maxContentBytes: 10485760
 
 # # webhooks — global delivery tuning. Calls to loopback, private, link-local
 # # and other reserved addresses are refused unless listed in

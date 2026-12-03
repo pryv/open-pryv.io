@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 
+import { ACCOUNT_LIMIT_DEFAULTS, ACCOUNT_LIMIT_KEYS } from 'business/src/limits/accountLimits.ts';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -303,6 +304,23 @@ describe('[INWZ] bin/init.js generated files', function () {
     const listed = [...text.matchAll(/^# {5}(send[A-Za-z]+):/gm)].map((m) => m[1]);
     assert.deepStrictEqual(listed.filter((k) => !switches.includes(k)), [], 'no switch default-config.yml does not have');
     assert.strictEqual(new Set(listed).size, listed.length, 'each switch listed once');
+  });
+
+  it('[INWZL] the appendix lists every account limit with its default, and no dead attachment setting', () => {
+    const res = runWizard(configDir);
+    assert.strictEqual(res.status, 0, res.output);
+    const defaults = yaml.load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8'));
+    const text = fs.readFileSync(path.join(configDir, 'pryv-config.yml'), 'utf8');
+    const block = /^# # limits:\n((?:# # {3}.*\n)+)/m.exec(text);
+    assert.ok(block != null, 'the limits block is listed');
+    const listed = yaml.load(block[1].replace(/^# # {3}/gm, ''));
+    for (const [name, key] of Object.entries(ACCOUNT_LIMIT_KEYS)) {
+      const read = (from, segments) => segments.reduce((o, k) => o?.[k], from);
+      const segments = key.split('.').slice(1);
+      assert.strictEqual(read(defaults.limits, segments), ACCOUNT_LIMIT_DEFAULTS[name], key + ' in default-config.yml');
+      assert.strictEqual(read(listed, segments), ACCOUNT_LIMIT_DEFAULTS[name], key + ' in the appendix');
+    }
+    assert.doesNotMatch(text, /attachmentSizeMaxKB/);
   });
 
   it('[INWZ7] dns-active: the default trustedApps include the register and access hosts', () => {

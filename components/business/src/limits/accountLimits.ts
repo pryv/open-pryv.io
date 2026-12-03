@@ -1,0 +1,126 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+/**
+ * The `limits` config block: the size limits of stored fields
+ * (`limits.fields`, `limits.accesses`, `limits.events`), the optional quotas
+ * of one account (`limits.account`), and the check of every `limits` key.
+ *
+ * One shared reading for the boot validation, `bin/check-config.js`, the
+ * operator report and the API methods that apply the limits, so they can
+ * never disagree.
+ */
+
+type AccountLimits = {
+  /** Quotas of one account, 0 = none. */
+  maxEvents: number;
+  maxAttachmentBytes: number;
+  maxAccesses: number;
+  /** Size limits of stored fields, 0 = none. */
+  maxClientDataBytes: number;
+  maxDescriptionBytes: number;
+  maxPermissions: number;
+  maxAttachments: number;
+  maxContentBytes: number;
+};
+
+const ACCOUNT_LIMIT_DEFAULTS: Readonly<AccountLimits> = Object.freeze({
+  maxEvents: 0,
+  maxAttachmentBytes: 0,
+  maxAccesses: 0,
+  maxClientDataBytes: 64 * 1024,
+  maxDescriptionBytes: 64 * 1024,
+  maxPermissions: 1000,
+  maxAttachments: 100,
+  maxContentBytes: 10 * 1024 * 1024
+});
+
+/** The config key of each limit. */
+const ACCOUNT_LIMIT_KEYS: Readonly<Record<keyof AccountLimits, string>> = Object.freeze({
+  maxEvents: 'limits.account.maxEvents',
+  maxAttachmentBytes: 'limits.account.maxAttachmentBytes',
+  maxAccesses: 'limits.account.maxAccesses',
+  maxClientDataBytes: 'limits.fields.maxClientDataBytes',
+  maxDescriptionBytes: 'limits.fields.maxDescriptionBytes',
+  maxPermissions: 'limits.accesses.maxPermissions',
+  maxAttachments: 'limits.events.maxAttachments',
+  maxContentBytes: 'limits.events.maxContentBytes'
+});
+
+/** The other keys of the `limits` block, checked the same way at boot. */
+const OTHER_LIMIT_KEYS: readonly string[] = Object.freeze([
+  'limits.batch.maxTotalItems',
+  'limits.requests.maxInflightPerUser',
+  'limits.requests.maxInflightPerAccess',
+  'limits.json.maxDepth',
+  'limits.json.maxObjectKeys',
+  'limits.streams.maxDepth',
+  'limits.streams.maxPerAccount',
+  'limits.audit.maxConcurrentReadsPerAccess',
+  'limits.audit.maxReadWaitMs',
+  'limits.events.maxStreamIds',
+  'limits.routing.unknownNamesPerClientPerMinute'
+]);
+
+/** Applied by the upload parser when the `uploads` settings are absent. */
+const UPLOAD_DEFAULTS = Object.freeze({ maxSizeMb: 50, maxFiles: 10 });
+
+function isCount (value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+/** The limits to apply (the default when a key is absent or invalid, 0 = off). */
+function readAccountLimits (get: (key: string) => unknown): AccountLimits {
+  const limits = { ...ACCOUNT_LIMIT_DEFAULTS };
+  for (const name of Object.keys(limits) as Array<keyof AccountLimits>) {
+    const value = get(ACCOUNT_LIMIT_KEYS[name].split('.').join(':'));
+    if (isCount(value)) limits[name] = value;
+  }
+  return limits;
+}
+
+type LimitsReport = { problems: Array<{ path: string[]; message: string }>; warnings: string[] };
+
+function positiveOr (value: unknown, fallback: number): number {
+  const n = Number(value);
+  return (value != null && Number.isFinite(n) && n > 0) ? n : fallback;
+}
+
+/**
+ * What is wrong with the `limits` block. A typo must not silently turn a limit
+ * off or back to its default: every key set is an integer >= 0.
+ *
+ * @param get Reads one config key (`a:b:c` form).
+ */
+function describeLimits (get: (key: string) => unknown): LimitsReport {
+  const problems: LimitsReport['problems'] = [];
+  const warnings: string[] = [];
+  const keys = [...Object.values(ACCOUNT_LIMIT_KEYS), ...OTHER_LIMIT_KEYS];
+  for (const key of keys) {
+    const value = get(key.split('.').join(':'));
+    if (value == null) continue;
+    if (!isCount(value)) problems.push({ path: key.split('.'), message: 'must be an integer >= 0 (0 turns the limit off)' });
+  }
+  if (get('limits:batch:maxTotalItems') === 0) {
+    warnings.push('limits.batch.maxTotalItems is 0: this limit cannot be turned off, its default applies.');
+  }
+  const limits = readAccountLimits(get);
+  const maxSizeMb = positiveOr(get('uploads:maxSizeMb'), UPLOAD_DEFAULTS.maxSizeMb);
+  if (limits.maxContentBytes > maxSizeMb * 1024 * 1024) {
+    warnings.push(`limits.events.maxContentBytes (${limits.maxContentBytes}) is above uploads.maxSizeMb (${maxSizeMb} MB): ` +
+      'a request body is refused before it can reach it.');
+  }
+  const maxFiles = positiveOr(get('uploads:maxFiles'), UPLOAD_DEFAULTS.maxFiles);
+  if (limits.maxAttachments > 0 && limits.maxAttachments < maxFiles) {
+    warnings.push(`limits.events.maxAttachments (${limits.maxAttachments}) is below uploads.maxFiles (${maxFiles}): ` +
+      'one request may carry more files than an event may hold.');
+  }
+  return { problems, warnings };
+}
+
+export { ACCOUNT_LIMIT_DEFAULTS, ACCOUNT_LIMIT_KEYS, OTHER_LIMIT_KEYS, readAccountLimits, describeLimits };
+export type { AccountLimits };

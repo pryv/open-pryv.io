@@ -1173,3 +1173,55 @@ describe('[CKPT] bin/check-config.js storages.engines.postgresql time limits', f
     }
   });
 });
+
+describe('[CKLM] bin/check-config.js limits', function () {
+  this.timeout(0);
+  const { ACCOUNT_LIMIT_KEYS, OTHER_LIMIT_KEYS } = require('business/src/limits/accountLimits.ts');
+  const keys = [...Object.values(ACCOUNT_LIMIT_KEYS), ...OTHER_LIMIT_KEYS];
+  const boot = require('../../../config/plugins/config-validation.js');
+  const asConfig = (values) => ({ get: (key) => values[key.split(':').join('.')] });
+  /** The same values as YAML. */
+  function yamlOf (values) {
+    const tree = {};
+    for (const [key, value] of Object.entries(values)) {
+      const [group, name] = key.split('.').slice(1);
+      (tree[group] ??= {})[name] = value;
+    }
+    return BASE + '\n' + require('js-yaml').dump({ limits: tree });
+  }
+
+  it('[CKLM1] every limits key is an integer >= 0: a negative, fractional or quoted value is a problem, at boot too', () => {
+    for (const ok of [0, 1]) {
+      const problems = [];
+      boot.checkAccountLimits(asConfig(Object.fromEntries(keys.map((k) => [k, ok]))), problems);
+      assert.deepStrictEqual(problems, []);
+    }
+    for (const bad of [-1, 1.5, '10']) {
+      const values = Object.fromEntries(keys.map((k) => [k, bad]));
+      const problems = [];
+      boot.checkAccountLimits(asConfig(values), problems);
+      assert.deepStrictEqual(problems.map((p) => p.path.join('.')).sort(), [...keys].sort(), String(bad));
+      const res = runCheck(yamlOf(values));
+      assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+      for (const key of keys) assert.ok(res.stderr.includes(key + ' must be an integer >= 0'), key + ' ' + bad);
+    }
+    const res = runCheck(yamlOf(Object.fromEntries(keys.map((k) => [k, 1000]))));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+  });
+
+  it('[CKLM2] every limits key of default-config.yml is checked', () => {
+    const defaults = require('js-yaml').load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8')).limits;
+    const shipped = Object.entries(defaults).flatMap(([group, leaves]) => Object.keys(leaves).map((k) => `limits.${group}.${k}`));
+    assert.deepStrictEqual(shipped.sort(), [...keys].sort());
+  });
+
+  it('[CKLM3] warns on a content limit above the request body, and on fewer attachments per event than per request', () => {
+    const res = runCheck(yamlOf({ 'limits.events.maxContentBytes': 60 * 1024 * 1024, 'limits.events.maxAttachments': 5, 'limits.batch.maxTotalItems': 0 }));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /limits\.events\.maxContentBytes \(62914560\) is above uploads\.maxSizeMb \(50 MB\)/);
+    assert.match(res.stdout, /limits\.events\.maxAttachments \(5\) is below uploads\.maxFiles \(10\)/);
+    assert.match(res.stdout, /limits\.batch\.maxTotalItems is 0/);
+    const quiet = runCheck(yamlOf({ 'limits.events.maxContentBytes': 0, 'limits.events.maxAttachments': 0 }));
+    assert.doesNotMatch(quiet.stdout, /limits\./);
+  });
+});

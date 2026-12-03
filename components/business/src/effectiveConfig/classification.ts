@@ -191,6 +191,12 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['logs.custom.settings', O, c],
   ['uploads.**', P, p],
   ['limits.**', P, c],
+  // An account meets the same limits on every core.
+  ['limits.account.**', P, p],
+  ['limits.fields.**', P, p],
+  ['limits.accesses.**', P, p],
+  ['limits.events.maxAttachments', P, p],
+  ['limits.events.maxContentBytes', P, p],
   ['socketIO.**', P, c],
   ['access.**', P, c],
   ['access.returnOrigins', P, p],
