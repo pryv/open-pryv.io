@@ -54,7 +54,10 @@ type ConflictCause = 'live-relationship' | 'anchor-stream' | 'relationship-recor
 // shares the slug and the scope).
 type StampMode = 'write' | 'keep';
 type ConflictVerdict =
-  | { ok: true; isNew: boolean; vouched: boolean; stamp: StampMode }
+  // `vouchedFor`: the spellings of this account (same slug) whose relationship
+  // was verified on the endpoint this identity was just verified on; a leaf
+  // stamped with one of them is this account's.
+  | { ok: true; isNew: boolean; vouchedFor: Identity[]; stamp: StampMode }
   | { ok: false; reason: string; detail: Record<string, unknown> };
 
 type ConflictMall = {
@@ -139,27 +142,32 @@ async function checkCounterpartyConflict (params: {
   }
   if (!Array.isArray(accesses)) return checkFailed('accesses-unreadable');
 
-  // The relationships of this identity (`mine`: exactly it, or the same
-  // account vouched by its endpoint) and those of another identity with the
-  // same slug (`foreign`).
+  // The relationships with this slug: this identity's (`mine`: exactly it, or
+  // the same account vouched by its endpoint) and another identity's
+  // (`foreign`). The slug is tested first: an exact identity under another
+  // slug (`h.` and `h`: the trailing dot is kept in the slug) shares no stream
+  // and no key with this one, so it never makes this relationship "not new".
   const mine: CmcAccessLike[] = [];
   const foreign: CmcAccessLike[] = [];
-  let vouched = false;
+  // The spellings that vouched for this identity (same slug, same endpoint).
+  const vouchedFor: Identity[] = [];
   for (const acc of accesses) {
     const cmc = acc?.clientData?.cmc;
     if (typeof cmc?.role !== 'string' || !C.RELATIONSHIP_ROLES.includes(cmc.role)) continue;
     const cp = cmc.counterparty;
     if (typeof cp?.username !== 'string' || typeof cp?.host !== 'string') continue;
-    if (sameIdentity(cp, counterparty)) { mine.push(acc); continue; }
     if (slugOfStored({ username: cp.username, host: cp.host }) !== slug) continue;
+    if (sameIdentity(cp, counterparty)) { mine.push(acc); continue; }
     const recorded = recordedEndpointIdentity(acc);
     if (verifiedEndpoint != null && recorded != null && recorded === verifiedEndpoint) {
       mine.push(acc);
-      vouched = true;
+      vouchedFor.push({ username: cp.username, host: cp.host });
       continue;
     }
     foreign.push(acc);
   }
+  // A stamp that names this identity, or a spelling that vouched for it.
+  const isOwnStamp = (stamp: Identity): boolean => sameIdentity(stamp, counterparty) || vouchedFor.some((v) => sameIdentity(stamp, v));
 
   const inScope = (a: CmcAccessLike): boolean => scopeStreamId != null && scopeOfAccess(a) === scopeStreamId;
   const isNew = scopeStreamId != null ? !mine.some(inScope) : mine.length === 0;
@@ -172,10 +180,13 @@ async function checkCounterpartyConflict (params: {
     }
     if (isNew) return refuse('live-relationship', { foreignAccessIds: foreign.map((a) => a.id) });
   }
-  if (!isNew) return { ok: true, isNew: false, vouched, stamp: foreign.some(inScope) ? 'keep' : 'write' };
+  if (!isNew) return { ok: true, isNew: false, vouchedFor, stamp: foreign.some(inScope) ? 'keep' : 'write' };
 
   // A new relationship: the per-peer streams of the scope, when they exist,
-  // must be this identity's.
+  // must be this identity's. (The stream and event readers are optional in
+  // the mall view only for unit fakes: a core's mall always has them. The
+  // per-peer leaves are checked again, against a fresh read, when they are
+  // provisioned.)
   if (scopeStreamId != null && typeof mall.streams?.getOneWithNoChildren === 'function') {
     let legacyJudged = false;
     for (const streamId of [C.collectorStreamUnder(scopeStreamId, slug), C.chatStreamUnder(scopeStreamId, slug)]) {
@@ -188,7 +199,7 @@ async function checkCounterpartyConflict (params: {
       if (stream == null || (stream as { deleted?: unknown }).deleted != null) continue;
       const stamp = streamStampOf(stream);
       if (stamp != null) {
-        if (!sameIdentity(stamp, counterparty) && !vouched) return refuse('anchor-stream');
+        if (!isOwnStamp(stamp)) return refuse('anchor-stream');
         continue;
       }
       // A leaf made before the stamp existed: the relationship records of the
@@ -203,7 +214,7 @@ async function checkCounterpartyConflict (params: {
       }
     }
   }
-  return { ok: true, isNew: true, vouched, stamp: 'write' };
+  return { ok: true, isNew: true, vouchedFor, stamp: 'write' };
 }
 
 /**

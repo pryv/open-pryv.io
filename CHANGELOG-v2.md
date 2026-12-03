@@ -14,15 +14,18 @@
   (`failure.detail.cause`: `live-relationship`, `anchor-stream`, `relationship-record`, `own-identity`);
   nothing is created, minted or delivered, and it is not retried. `cmc-counterparty-conflict-check-failed`
   (retried) is the same check when the account's accesses or streams could not be read.
-- Identities are compared exactly: user name (lower case) and host (lower case, port kept). The same account
-  reached on the same endpoint under another host spelling is not a conflict. Accepting again with the same
-  counterparty, after a revoke included, works as before.
+- Identities are compared exactly: user name (lower case) and host (lower case, one trailing dot removed, port
+  kept), and only among counterparties of the same slug: `bob@clinic.example.com.` (trailing dot) has another
+  slug than `bob@clinic.example.com`, hence other streams, and never counts as the same counterparty for
+  them. The same account reached on the same endpoint under another host spelling of the same slug is not a
+  conflict. Accepting again with the same counterparty, after a revoke included, works as before.
 - The per-peer streams `…:chats:<slug>` and `…:collectors:<slug>` now carry
   `clientData.cmc.counterparty: { username, host }`, written when they are created or next used. Stream
   ids are unchanged and nothing is migrated. Two counterparties that already shared a slug on an account
   before this release keep their relationships; the core logs a warning naming the accesses.
-- To relate to the refused counterparty, end the relationship with the other one and delete its two
-  per-peer streams (`streams.delete`, allowed once the relationship has ended).
+- To relate to the refused counterparty, end every relationship with the other one; for `anchor-stream` /
+  `relationship-record`, also delete the per-peer streams of that scope (`streams.delete`, allowed once no
+  relationship uses them).
 
 ### Security: a counterparty changes only the messages it wrote (behaviour change)
 

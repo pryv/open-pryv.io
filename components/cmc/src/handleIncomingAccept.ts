@@ -395,7 +395,7 @@ async function handleIncomingAccept (params: {
     peerSlug,
     mall,
     chat: negotiatedFeatures.chat,
-    owner: { counterparty, enforce: conflict.isNew, vouched: conflict.vouched, stamp: conflict.stamp },
+    owner: { counterparty, enforce: conflict.isNew, vouchedFor: conflict.vouchedFor, stamp: conflict.stamp },
     logger: deps.logger,
   });
   if (provisioned.conflict === true) {
@@ -405,6 +405,15 @@ async function handleIncomingAccept (params: {
       ok: false,
       reason: CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT,
       detail: { cause: 'anchor-stream', counterparty: { username: counterparty.username, host: counterparty.host }, scopeStreamId },
+    };
+  }
+  if (provisioned.unverified === true) {
+    // The per-peer leaf exists but could not be read back: whose it is was
+    // not established. Retried.
+    return {
+      ok: false,
+      reason: CmcErrorIds.COUNTERPARTY_CONFLICT_CHECK_FAILED,
+      detail: { cause: 'anchor-stream-unverified', streamId: provisioned.failedStreamId ?? null },
     };
   }
   if (!provisioned.ok) {

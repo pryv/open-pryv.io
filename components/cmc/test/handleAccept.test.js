@@ -959,6 +959,32 @@ describe('[CMCHA] cmc/handleAccept', () => {
       assert.equal(mall.calls.accessesCreated.length, 0);
       assert.equal(calls.length, 1);
     });
+
+    it('[SLGCT] a per-peer leaf that cannot be made or read for a new relationship: retried, no grant minted', async () => {
+      for (const failure of ['read-null', 'read-throws', 'create-fails']) {
+        const mall = fakeMall();
+        const baseCreate = mall.streams.create;
+        mall.streams.create = async (userId, params) => {
+          if (params.id.endsWith(':' + LEAF_SLUG)) {
+            if (failure === 'create-fails') throw new Error('storage down');
+            const e = new Error('exists'); e.id = 'item-already-exists'; throw e;
+          }
+          return baseCreate(userId, params);
+        };
+        let reads = 0;
+        mall.streams.getOneWithNoChildren = async () => {
+          // The check's own reads (two leaves) find nothing; provisioning's read fails.
+          if (++reads <= 2) return null;
+          if (failure === 'read-throws') throw new Error('storage down');
+          return null;
+        };
+        const { r, calls } = await acceptFrom(LOOKALIKE, mall);
+        assert.equal(r.ok, false, failure);
+        assert.equal(r.reason, 'cmc-counterparty-conflict-check-failed', failure);
+        assert.equal(mall.calls.accessesCreated.length, 0, failure + ': no grant');
+        assert.equal(calls.length, 1, failure + ': nothing delivered');
+      }
+    });
   });
 
   describe('[CMCHA-PS] pickScopeFromTrigger', () => {

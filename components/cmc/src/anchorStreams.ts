@@ -47,19 +47,28 @@ type ProvisionResult = {
   // identity stamp), and the relationship is a new one: nothing more was
   // touched.
   conflict?: boolean;
+  // The failure is on a per-peer leaf (its create, or the read of an
+  // existing one).
+  peerLeafFailed?: boolean;
+  // With an enforcing owner: the per-peer leaf exists but could not be read
+  // back, so whose it is was not established (retried, never a pass).
+  unverified?: boolean;
 };
+
+type Identity = { username: string; host: string };
 
 /**
  * The counterparty the per-peer leaves belong to, and what the conflict check
  * (counterpartyConflict.ts) decided: `enforce` (a new relationship: a leaf
- * stamped with another identity refuses it), `vouched` (the same account
- * under another spelling: the stamp is replaced), `stamp` (`write`: an
- * unstamped leaf is stamped; `keep`: left as it is).
+ * stamped with another identity refuses it), `vouchedFor` (spellings of the
+ * same account verified on the same endpoint: a leaf stamped with one of them
+ * is restamped), `stamp` (`write`: an unstamped leaf is stamped; `keep`: left
+ * as it is).
  */
 type AnchorOwner = {
-  counterparty: { username: string; host: string };
+  counterparty: Identity;
   enforce: boolean;
-  vouched: boolean;
+  vouchedFor: Identity[];
   stamp: 'write' | 'keep';
 };
 
@@ -108,25 +117,28 @@ async function provisionAnchorStreams (params: {
     }
   }
 
+  // The collectors leaf (always provisioned) comes before the chat leaf: it is
+  // the lock between two counterparties of one slug accepting at once, so the
+  // loser stops before creating (and stamping) a chat leaf of its own.
   const anchors = withChat
-    ? [chatsParent, collectorsParent, chatStream, collectorStream]
+    ? [chatsParent, collectorsParent, collectorStream, chatStream]
     : [chatsParent, collectorsParent, collectorStream];
   for (const sid of anchors) {
     const perPeer = sid === chatStream || sid === collectorStream;
     if (perPeer && owner != null) {
       const outcome = await ensurePeerLeaf(mall, userId, sid, parentOf(sid), owner, logger);
       if (outcome.conflict) {
-        return { ok: false, created, failedStreamId: sid, failureMessage: 'held by another counterparty', conflict: true };
+        return { ok: false, created, failedStreamId: sid, failureMessage: 'held by another counterparty', conflict: true, peerLeafFailed: true };
       }
       if (outcome.failure != null) {
-        return { ok: false, created, failedStreamId: sid, failureMessage: outcome.failure };
+        return { ok: false, created, failedStreamId: sid, failureMessage: outcome.failure, peerLeafFailed: true, ...(outcome.unverified ? { unverified: true } : {}) };
       }
       created.push(sid);
       continue;
     }
     const failure = await ensureStream(mall, userId, sid, parentOf(sid), perPeer);
     if (failure != null) {
-      return { ok: false, created, failedStreamId: sid, failureMessage: failure };
+      return { ok: false, created, failedStreamId: sid, failureMessage: failure, ...(perPeer ? { peerLeafFailed: true } : {}) };
     }
     created.push(sid);
   }
@@ -146,7 +158,7 @@ function stampedClientData (existing: unknown, counterparty: { username: string;
  * as any per-peer leaf. A stamp update that fails is logged and does not
  * fail the provisioning.
  */
-async function ensurePeerLeaf (mall: MallLike, userId: string, id: string, parentId: string, owner: AnchorOwner, logger?: CmcLogger): Promise<{ failure: string | null; conflict?: boolean }> {
+async function ensurePeerLeaf (mall: MallLike, userId: string, id: string, parentId: string, owner: AnchorOwner, logger?: CmcLogger): Promise<{ failure: string | null; conflict?: boolean; unverified?: boolean }> {
   try {
     await createUnderReservedParent({ mall }, userId, {
       id,
@@ -158,24 +170,33 @@ async function ensurePeerLeaf (mall: MallLike, userId: string, id: string, paren
   } catch (err) {
     if (!isAlreadyExists(err)) return { failure: String((err as Error)?.message || err) };
   }
+  // No reader: a unit fake (a core's mall always has one); today's
+  // behaviour, no check here.
   if (mall.streams.getOneWithNoChildren == null) return { failure: null };
   let stream: { trashed?: boolean; clientData?: unknown } | null;
   try {
     stream = await mall.streams.getOneWithNoChildren(userId, id) as { trashed?: boolean; clientData?: unknown } | null;
   } catch (err) {
-    return { failure: String((err as Error)?.message || err) };
+    return { failure: String((err as Error)?.message || err), unverified: true };
+  }
+  // It exists (the create said so) but does not read back: whose it is is
+  // unknown. A new relationship does not take it.
+  if (stream == null) {
+    return owner.enforce ? { failure: 'exists but could not be read', unverified: true } : { failure: null };
   }
   const stamp = streamStampOf(stream);
   let restamp = false;
   if (stamp == null) {
     restamp = owner.stamp === 'write';
   } else if (!sameIdentity(stamp, owner.counterparty)) {
-    if (owner.vouched) restamp = true;
+    // Only a stamp naming a spelling that vouched for this account is taken
+    // over; any other identity's refuses a new relationship.
+    if (owner.vouchedFor.some((v) => sameIdentity(stamp, v))) restamp = true;
     else if (owner.enforce) return { failure: 'held by another counterparty', conflict: true };
   }
   const untrashFailure = await untrashStream(mall, userId, id);
   if (untrashFailure != null) return { failure: untrashFailure };
-  if (restamp && stream != null && mall.streams.update != null) {
+  if (restamp && mall.streams.update != null) {
     try {
       await mall.streams.update(userId, {
         id,

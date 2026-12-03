@@ -322,7 +322,7 @@ async function handleAccept (params: {
       peerSlug,
       mall,
       chat: features.chat,
-      owner: { counterparty, enforce: conflict.isNew, vouched: conflict.vouched, stamp: conflict.stamp },
+      owner: { counterparty, enforce: conflict.isNew, vouchedFor: conflict.vouchedFor, stamp: conflict.stamp },
       logger: deps.logger,
     });
     if (provisioned.conflict === true) {
@@ -332,6 +332,21 @@ async function handleAccept (params: {
         ok: false,
         reason: CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT,
         detail: { cause: 'anchor-stream', counterparty: { username: counterparty.username, host: counterparty.host }, scopeStreamId: anchorScope },
+      };
+    }
+    // A new relationship whose per-peer leaf could not be made or read: whose
+    // the leaf is was not established, so no grant is minted (a grant would
+    // make this identity a counterparty of the account, never refused again
+    // in this scope). Retried.
+    if (!provisioned.ok && provisioned.peerLeafFailed === true && conflict.isNew) {
+      deps.logger?.warn?.('cmc/handleAccept: a per-peer stream could not be provisioned for a new relationship; refused for now', {
+        streamId: provisioned.failedStreamId,
+        error: provisioned.failureMessage,
+      });
+      return {
+        ok: false,
+        reason: CmcErrorIds.COUNTERPARTY_CONFLICT_CHECK_FAILED,
+        detail: { cause: 'anchor-stream-unverified', streamId: provisioned.failedStreamId ?? null },
       };
     }
     if (provisioned.ok) {

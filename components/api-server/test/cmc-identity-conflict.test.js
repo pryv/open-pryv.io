@@ -77,7 +77,7 @@ async function ensureStream (actor, params) {
   }
 }
 
-describe('[SLGC] cmc one counterparty per slug', function () {
+describe('[SLGCX] cmc one counterparty per slug', function () {
   this.timeout(120_000);
 
   let fixtures, originalFetch, previousTransport, platformHost;
@@ -129,6 +129,8 @@ describe('[SLGC] cmc one counterparty per slug', function () {
       return await handler({ u, method, body, init });
     });
     for (const h of [HOST_DOT, HOST_DASH, HOST_PORT]) platform(h);
+    // The trailing-dot spelling of HOST_DOT is the same platform.
+    hosts.set(HOST_DOT + '.', hosts.get(HOST_DOT));
     fixtures = getNewFixture();
     bob = await makeActor('slgcbob' + cuid().slice(-8).toLowerCase());
     patient = await makeActor('slgcpat' + cuid().slice(-8).toLowerCase());
@@ -327,6 +329,56 @@ describe('[SLGC] cmc one counterparty per slug', function () {
     assert.deepStrictEqual(statuses, ['completed', 'failed'], JSON.stringify(settled.map((e) => e.content)));
     const lost = settled.find((e) => e.content.status === 'failed');
     assert.strictEqual(lost.content.failure.reason, CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT);
+    // Handled one after the other the loser meets the winner's grant, at
+    // once the leaf: either way one relationship.
+    assert.ok(['live-relationship', 'anchor-stream'].includes(lost.content.failure.detail.cause), lost.content.failure.detail.cause);
     assert.strictEqual((await patientGrants(amy)).length, 1);
+  });
+
+  it('[SLGCR] the leaf lock on the real mall: two identities pass the check at once, the second to provision is refused on the stamped leaf', async function () {
+    const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const { checkCounterpartyConflict } = require('cmc/src/counterpartyConflict.ts');
+    const { provisionAnchorStreams } = require('cmc/src/anchorStreams.ts');
+    const { counterpartySlug } = require('cmc/src/slug.ts');
+    const mall = await buildMallForCmc();
+    const userId = await (await getUsersRepository()).getUserIdForUsername(patient.username);
+    const scope = APP_ROOT + ':slgcr-' + cuid().slice(-6);
+    await ensureStream(patient, { id: scope, parentId: APP_ROOT, name: scope.split(':').pop() });
+    const A = { username: 'slgcrace', host: HOST_DOT };
+    const B = { username: 'slgcrace', host: HOST_DASH };
+    const verdictOf = (who) => checkCounterpartyConflict({ userId, counterparty: who, verifiedEndpoint: 'https://' + who.host + '/slgcrace', selfIdentity: null, scopeStreamId: scope, deps: { mall } });
+    // Both are checked before either provisions (the window of two concurrent accepts).
+    const [va, vb] = [await verdictOf(A), await verdictOf(B)];
+    assert.ok(va.ok && va.isNew && vb.ok && vb.isNew, JSON.stringify([va, vb]));
+    const provision = (who, v) => provisionAnchorStreams({ userId, scopeStreamId: scope, peerSlug: counterpartySlug(who), mall, chat: true, owner: { counterparty: who, enforce: v.isNew, vouchedFor: v.vouchedFor, stamp: v.stamp } });
+    const won = await provision(A, va);
+    assert.strictEqual(won.ok, true, JSON.stringify(won));
+    const lost = await provision(B, vb);
+    assert.strictEqual(lost.conflict, true, 'the fresh read after `already exists` sees the winner\'s stamp: ' + JSON.stringify(lost));
+    const chatLeaf = scope + ':chats:slgcrace--' + HOST_SLUG;
+    const leaf = await streamOf(patient, chatLeaf);
+    assert.deepStrictEqual(leaf?.clientData?.cmc?.counterparty, A, 'the chat leaf is the winner\'s');
+  });
+
+  it('[SLGCS] a trailing-dot spelling of the newcomer\'s own host never opens the real counterparty\'s slug', async function () {
+    const user = 'slgceve';
+    const scope = APP_ROOT + ':slgcs-' + cuid().slice(-6);
+    // The real counterparty, live in the scope.
+    const real = await settledTrigger(patient, (await patientAccepts(HOST_DASH, user, remoteOffer({ claimUser: user, claimHost: HOST_DASH, scope }))).id);
+    assert.strictEqual(real.content.status, 'completed', JSON.stringify(real.content));
+    // The lookalike platform's dotted spelling: another slug, accepted.
+    const dotted = await settledTrigger(patient, (await patientAccepts(HOST_DOT, user, remoteOffer({ claimUser: user, claimHost: HOST_DOT + '.', scope }))).id);
+    assert.strictEqual(dotted.content.status, 'completed', JSON.stringify(dotted.content));
+    assert.strictEqual(dotted.content.from?.host, HOST_DOT + '.', 'premise: recorded under the dotted spelling');
+    // The same platform without the dot: the real one's slug, refused.
+    const plain = await settledTrigger(patient, (await patientAccepts(HOST_DOT, user, remoteOffer({ claimUser: user, claimHost: HOST_DOT, scope }))).id);
+    assert.strictEqual(plain.content.status, 'failed', JSON.stringify(plain.content));
+    assert.strictEqual(plain.content.failure.reason, CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT);
+    assert.strictEqual(plain.content.failure.detail.cause, 'live-relationship');
+    const grants = await patientGrants(user);
+    assert.deepStrictEqual(grants.map((g) => g.clientData.cmc.counterparty.host).sort(), [HOST_DOT + '.', HOST_DASH].sort());
+    const realLeaf = await streamOf(patient, scope + ':collectors:' + user + '--' + HOST_SLUG);
+    assert.deepStrictEqual(realLeaf?.clientData?.cmc?.counterparty, { username: user, host: HOST_DASH });
   });
 });

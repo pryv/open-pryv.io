@@ -370,7 +370,9 @@ A group account (a practice, a research team) is an ordinary Pryv account whose 
   `a-b.c`) that relates to an account first keeps the real one out of that
   account until the owner ends the relationship and deletes its per-peer
   streams. Two counterparties that shared a slug before the check existed keep
-  their relationships (a warning names them).
+  their relationships (a warning names them). A peer refused this way can
+  tell (as for any refusal) that its invite was not consumed, and so infer
+  that the account relates to a counterparty of the same slug.
 - **`read` on `:_cmc:inbox` holds every grant token.** The accept mirrors keep
   the data grants' endpoints for the apps that start a relationship from them,
   so whatever reads the inbox can act with every grant of the account. See

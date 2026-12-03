@@ -188,7 +188,7 @@ async function recordAccept (params: {
         return { ok: true, eventId: record.eventId, written: 'updated' };
       }
       if (freeId == null) {
-        deps.logger?.warn?.('cmc/relationshipRecord: every id of the record is taken by a deleted record; not recorded', { userId, scopeStreamId });
+        deps.logger?.warn?.('cmc/relationshipRecord: every id of the record is taken (by deleted records, or records of other counterparties with the same slug); not recorded', { userId, scopeStreamId });
         return { ok: true, skipped: 'ids-taken' };
       }
       try {
@@ -253,6 +253,8 @@ async function endRecord (params: {
   try {
     const { record } = await findRecord(deps, userId, scopeStreamId, counterparty);
     if (record == null) return { ok: true, skipped: 'no-record' };
+    // `findRecord` passes over a record naming another identity: what is
+    // left here is a record naming no well-formed counterparty at all.
     if (!namesCounterparty(record, counterparty)) return { ok: true, eventId: record.eventId, skipped: 'counterparty-mismatch' };
     let skipped: string | null = null;
     await events.updateWithMerge(userId, record.eventId, (stored: MallStoredEventLike) => {

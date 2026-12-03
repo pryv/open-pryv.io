@@ -127,13 +127,48 @@ describe('[SLGC] cmc/counterpartyConflict', () => {
     assert.equal(refused.ok, false);
     assert.equal(refused.detail.cause, 'live-relationship');
     const vouched = await check(mall, PORTED, { endpoint: 'https://bob.host.example.com' });
-    assert.deepEqual(vouched, { ok: true, isNew: false, vouched: true, stamp: 'write' });
+    assert.deepEqual(vouched, { ok: true, isNew: false, vouchedFor: [PLAIN], stamp: 'write' });
   });
 
-  it('[SLGC4] the same identity written another way (case, trailing dot) in the same scope is not new', async () => {
-    const mall = fakeMall({ accesses: [relationship('acc', { username: 'Bob', host: 'Clinic.Example.Com.' }, SCOPE_A, EP_DOTTED)] });
-    const r = await check(mall, DOTTED, { endpoint: EP_DOTTED });
-    assert.deepEqual(r, { ok: true, isNew: false, vouched: false, stamp: 'write' });
+  it('[SLGC4] the same identity in another case is not new; a trailing-dot spelling is another slug, hence new', async () => {
+    const cased = fakeMall({ accesses: [relationship('acc', { username: 'Bob', host: 'Clinic.Example.Com' }, SCOPE_A, EP_DOTTED)] });
+    assert.deepEqual(await check(cased, DOTTED, { endpoint: EP_DOTTED }), { ok: true, isNew: false, vouchedFor: [], stamp: 'write' });
+    const dotted = fakeMall({ accesses: [relationship('acc', { username: 'bob', host: 'clinic.example.com.' }, SCOPE_A, EP_DOTTED)] });
+    assert.deepEqual(await check(dotted, DOTTED, { endpoint: EP_DOTTED }), { ok: true, isNew: true, vouchedFor: [], stamp: 'write' });
+  });
+
+  it('[SLGCN] a trailing-dot relationship of the newcomer never makes it "not new" on another\'s slug', async () => {
+    // The real `bob@clinic-example.com` and the newcomer's dotted spelling
+    // `bob@clinic.example.com.` (another slug) both live in scope A; the
+    // newcomer now asks as `bob@clinic.example.com`, the real one's slug.
+    const DOTTED_ALIAS = { username: 'bob', host: 'clinic.example.com.' };
+    const accesses = [
+      relationship('acc-real', DASHED, SCOPE_A, EP_DASHED),
+      relationship('acc-alias', DOTTED_ALIAS, SCOPE_A, EP_DOTTED),
+    ];
+    const live = await check(fakeMall({ accesses }), DOTTED, { endpoint: EP_DOTTED });
+    assert.equal(live.ok, false);
+    assert.equal(live.detail.cause, 'live-relationship');
+    // The real one gone, its leaf stamped: refused on the leaf.
+    const ended = fakeMall({ accesses: [accesses[1]], streams: { [collectorLeaf(SCOPE_A, DASHED)]: stamped(DASHED) } });
+    const onLeaf = await check(ended, DOTTED, { endpoint: EP_DOTTED });
+    assert.equal(onLeaf.ok, false);
+    assert.equal(onLeaf.detail.cause, 'anchor-stream');
+  });
+
+  it('[SLGCO] a vouched spelling takes over only its own spelling\'s stamp, never a third identity\'s', async () => {
+    const PLAIN = { username: 'bob', host: 'host.example.com' };
+    const PORTED = { username: 'bob', host: 'host.example.com:8443' };
+    const OTHER = { username: 'bob', host: 'host-example.com' };
+    const EP = 'https://bob.host.example.com';
+    // PORTED is vouched by PLAIN's live access in scope B; scope A's leaf is stamped by OTHER.
+    const third = fakeMall({ accesses: [relationship('acc-plain', PLAIN, SCOPE_B, EP)], streams: { [collectorLeaf(SCOPE_A, OTHER)]: stamped(OTHER) } });
+    const refused = await check(third, PORTED, { endpoint: EP });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.detail.cause, 'anchor-stream');
+    // Scope A's leaf stamped with the vouching spelling: this account's.
+    const own = fakeMall({ accesses: [relationship('acc-plain', PLAIN, SCOPE_B, EP)], streams: { [collectorLeaf(SCOPE_A, PLAIN)]: stamped(PLAIN) } });
+    assert.deepEqual(await check(own, PORTED, { endpoint: EP }), { ok: true, isNew: true, vouchedFor: [PLAIN], stamp: 'write' });
   });
 
   it('[SLGC5] no relationship left, the per-peer leaf is stamped with another identity: refused', async () => {
@@ -154,7 +189,7 @@ describe('[SLGC] cmc/counterpartyConflict', () => {
   it('[SLGC6] reconnection: the leaf is stamped with the same identity, no access left: passes as new', async () => {
     const mall = fakeMall({ streams: { [collectorLeaf(SCOPE_A, DOTTED)]: stamped({ username: 'BOB', host: 'clinic.example.com' }) } });
     const r = await check(mall, DOTTED, { endpoint: EP_DOTTED });
-    assert.deepEqual(r, { ok: true, isNew: true, vouched: false, stamp: 'write' });
+    assert.deepEqual(r, { ok: true, isNew: true, vouchedFor: [], stamp: 'write' });
   });
 
   it('[SLGC7] an unstamped leaf whose record names another identity: refused; the recorded identity passes', async () => {
@@ -177,7 +212,7 @@ describe('[SLGC] cmc/counterpartyConflict', () => {
     const log = logger();
     const mall = fakeMall({ streams: { [collectorLeaf(SCOPE_A, DASHED)]: {} } });
     const r = await check(mall, DASHED, { log });
-    assert.deepEqual(r, { ok: true, isNew: true, vouched: false, stamp: 'write' });
+    assert.deepEqual(r, { ok: true, isNew: true, vouchedFor: [], stamp: 'write' });
     assert.ok(log.lines.info.some((l) => /first use/.test(l.msg)));
   });
 
@@ -190,7 +225,7 @@ describe('[SLGC] cmc/counterpartyConflict', () => {
       const log = logger();
       const mall = fakeMall({ accesses });
       const again = await check(mall, who, { endpoint, log });
-      assert.deepEqual(again, { ok: true, isNew: false, vouched: false, stamp: 'keep' });
+      assert.deepEqual(again, { ok: true, isNew: false, vouchedFor: [], stamp: 'keep' });
       const shared = log.lines.warn.filter((l) => /share a slug/.test(l.msg));
       assert.equal(shared.length, 1);
       assert.deepEqual(shared[0].ctx.accessIds.sort(), ['acc-dashed', 'acc-dotted']);
@@ -235,6 +270,6 @@ describe('[SLGC] cmc/counterpartyConflict', () => {
   it('[SLGCI] without a scope the check is the account-wide one', async () => {
     const mall = fakeMall({ accesses: [relationship('acc-dotted', DOTTED, SCOPE_A, EP_DOTTED)] });
     assert.equal((await check(mall, DASHED, { scope: null })).detail.cause, 'live-relationship');
-    assert.deepEqual(await check(mall, DOTTED, { scope: null, endpoint: EP_DOTTED }), { ok: true, isNew: false, vouched: false, stamp: 'write' });
+    assert.deepEqual(await check(mall, DOTTED, { scope: null, endpoint: EP_DOTTED }), { ok: true, isNew: false, vouchedFor: [], stamp: 'write' });
   });
 });

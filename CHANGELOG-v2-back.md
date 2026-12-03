@@ -14,11 +14,14 @@
 - `anchorStreams.provisionAnchorStreams` takes `owner`: the per-peer leaves are created with
   `clientData.cmc = { kind: 'channel', counterparty }`, an existing unstamped one is stamped, and an existing
   one stamped with another identity refuses a new relationship (`conflict: true`, the race loser of two
-  concurrent accepts).
+  concurrent accepts). The collectors leaf (the lock) is now provisioned before the chat leaf. A stamp is
+  taken over only when it names a spelling that vouched for the account (`vouchedFor`). A leaf that exists
+  but does not read back, or whose read fails, gives `unverified` / `peerLeafFailed`: a new relationship
+  stops with `COUNTERPARTY_CONFLICT_CHECK_FAILED` (no grant minted on the accepter side).
 - `handleAccept` self check on the exact identity (was the slug); a slug-equal spelling of the account is
   refused by the new check (`own-identity`).
 - `relationshipRecord`: `findRecord` passes over a record naming another exact identity, `namesCounterparty`
-  compares exact identities. Tests `[SLGC1]` to `[SLGCM]`.
+  compares exact identities. Tests `[SLGC1]` to `[SLGCX]`.
 
 ### CMC: counterparty writes limited to its own channel messages
 
