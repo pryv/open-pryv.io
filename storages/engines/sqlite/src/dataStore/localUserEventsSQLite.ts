@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
+import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 import type { Readable as ReadableType } from 'node:stream';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
@@ -74,6 +74,7 @@ type UserDbLike = {
   countHeldEvents: (limit: number) => number;
   sumAttachmentBytes: () => number;
   eventSizes: (caps: EventSizeCaps) => EventSizes;
+  countLiveEvents: (query: EventCountQuery, max: number) => number;
 };
 type DeletionsOptions = { sortAscending?: boolean; limit?: number | null; skip?: number | null };
 type StorageFactory = { forUser: (userId: string) => Promise<UserDbLike> };
@@ -327,6 +328,12 @@ const USER_EVENTS_IMPL = {
     if (bounds.maxEvents != null) usage.events = db.countHeldEvents(bounds.maxEvents + 1);
     if (bounds.attachmentBytes === true) usage.attachmentBytes = db.sumAttachmentBytes();
     return usage;
+  },
+
+  /** See the PostgreSQL engine's `_countLive`: the same count. */
+  async _countLive (this: Store, userId: string, query: EventCountQuery, max: number): Promise<number> {
+    const db = await this.storage.forUser(userId);
+    return db.countLiveEvents(query, max);
   },
 
   /** See the PostgreSQL engine's `_getSizes`: the same figures, on the stored JSON text. */

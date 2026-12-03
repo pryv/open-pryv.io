@@ -78,6 +78,18 @@ export type FindOptions = {
 /** The figures to read: events counted up to `maxEvents` + 1, the size of attached files. */
 export type UsageBounds = { maxEvents?: number; attachmentBytes?: boolean };
 export type LocalUsage = { events?: number; attachmentBytes?: number };
+/**
+ * The live events of one type to count: written by one access (whatever
+ * caller id it gave), holding a text value under a top-level content key, on a
+ * stream whose id starts with a prefix.
+ */
+export type EventCountQuery = { type: string; createdBy?: string; content?: { key: string; value: string }; streamPrefix?: string };
+/**
+ * Accesses that are not the account's to count: those whose `clientData` has
+ * the key `clientDataKey`, and the `app` ones the server created under a name
+ * prefix (unless their `clientData` has `unlessKey`).
+ */
+export type HeldExceptions = { clientDataKey: string; serverApps: { createdBy: string; namePrefix: string; unlessKey: string } };
 /** How many values are above a size, and the largest one (bytes of the stored form, or a count). */
 export type SizeFigure = { over: number; max: number };
 /** The size each field of the account's live events is compared with, and the figures. */

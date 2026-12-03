@@ -85,7 +85,7 @@ describe('[QTAE] account quotas', function () {
   }
   const withQuota = (account, fn) => withInjectedConfig({ limits: { account } }, fn);
   const heldEvents = async () => (await mall.localUsage(userId, { maxEvents: 100000 })).events;
-  const heldAccesses = () => storageLayer.accesses.countHeld(userId, 100000, 'managedStorage');
+  const heldAccesses = () => storageLayer.accesses.countHeld(userId, 100000, quotas.NOT_HELD);
 
   it('[QTAE1] off by default: nothing is counted, account.get shows no quota', async function () {
     const usage = sinon.spy(mall, 'localUsage');
@@ -102,7 +102,10 @@ describe('[QTAE] account quotas', function () {
     const base = await heldEvents();
     await withQuota({ maxEvents: base + 5 }, async () => {
       const created = [];
-      for (let i = 0; i < 5; i++) created.push(assertOk(await createEvent(), 201).event);
+      for (let i = 0; i < 4; i++) created.push(assertOk(await createEvent(), 201).event);
+      // a creation that fails takes no room
+      for (let i = 0; i < 3; i++) assert.strictEqual((await createEvent({ id: created[0].id })).body.error?.id, 'item-already-exists');
+      created.push(assertOk(await createEvent(), 201).event);
       assertQuota(await createEvent(), 'events', base + 5);
       // updates, trash, reads, streams, account, profile, accesses, sign-in
       assertOk(await send('put', '/events/' + created[0].id, { content: 'updated' }));
@@ -166,7 +169,7 @@ describe('[QTAE] account quotas', function () {
     await withQuota({ maxEvents: 1 }, async () => {
       assertQuota(await createEvent(), 'events', 1);
       const res = await createEvent({ streamIds: [':_system:language'], type: 'language/iso-639-1', content: 'de' });
-      assert.notStrictEqual(res.body.error?.id, 'quota-exceeded', JSON.stringify(res.body));
+      assert.strictEqual(assertOk(res, 201).event.content, 'de');
     });
   });
 
@@ -202,6 +205,8 @@ describe('[QTAE] account quotas', function () {
       const login = () => coreRequest.post('/' + username + '/auth/login').set('Origin', 'http://test.pryv.local')
         .send({ username, password: 'a-password-1', appId: 'pryv-test' });
       assertOk(await login());
+      // a creation that fails takes no room
+      for (let i = 0; i < 3; i++) assert.strictEqual((await createAccess({ name: a.name })).body.error?.id, 'item-already-exists');
       assertOk(await createAccess(), 201);
       assertQuota(await createAccess(), 'accesses', base + 3);
       assertQuota(await createAccess({ type: 'app', permissions: [{ streamId: 'new-stream', defaultName: 'New', level: 'read' }] }), 'accesses', base + 3);
@@ -240,6 +245,10 @@ describe('[QTAE] account quotas', function () {
       assert.strictEqual(event.status, 500, JSON.stringify(event.body));
       const access = await createAccess();
       assert.strictEqual(access.status, 500, JSON.stringify(access.body));
+      // the account page keeps working, without the figures
+      const account = assertOk(await send('get', '/account')).account;
+      assert.strictEqual(account.username, username);
+      assert.strictEqual(account.quotas, undefined);
       sinon.restore();
     });
     assert.strictEqual(await heldEvents(), before);
@@ -259,11 +268,13 @@ describe('[QTAE] account quotas', function () {
 
 describe('[QTAX] account quotas and the consent plugin', function () {
   this.timeout(90000);
-  let fixtures, alice, bob, originalFetch, scope;
+  let fixtures, alice, bob, originalFetch, scope, mall, quotas;
 
   before(async function () {
     await initTests();
     await initCore();
+    mall = await require('mall').getMall();
+    quotas = require('../src/methods/helpers/accountQuotas.ts');
     originalFetch = globalThis.fetch;
     globalThis.fetch = buildFetchShim(originalFetch, global.coreServer);
     fixtures = getNewFixture();
@@ -272,6 +283,8 @@ describe('[QTAX] account quotas and the consent plugin', function () {
     scope = ':_cmc:apps:quota-app:study';
     assertOk(await send(alice, 'post', '/streams', { id: scope, parentId: ':_cmc:apps:quota-app', name: 'Study' }), 201);
   });
+
+  afterEach(() => sinon.restore());
 
   after(async function () {
     if (originalFetch != null) globalThis.fetch = originalFetch;
@@ -358,8 +371,104 @@ describe('[QTAX] account quotas and the consent plugin', function () {
       // the inbox is not a way around: only a relationship access writes there
       const direct = await send(alice, 'post', '/events', { streamIds: [':_cmc:inbox'], type: 'note/txt', content: 'x' });
       assert.notStrictEqual(direct.status, 201, JSON.stringify(direct.body));
-      // nor is a withdrawal type with a large content, nor one on another stream
-      assertQuota(await send(alice, 'post', '/events', { streamIds: [scope], type: 'consent/revoke-cmc', content: { accessId: 'x', filler: 'a'.repeat(20000) } }), 'events', 1);
+    });
+  });
+
+  /** A relationship made now; `{ grant }`: the access bob gave alice. */
+  async function relate () {
+    const before = new Set((await grantsOf(bob)).map((a) => a.id));
+    const capabilityUrl = assertOk(await invite(), 201).event.content.capabilityUrl;
+    const trigger = assertOk(await accept(capabilityUrl), 201).event;
+    assert.strictEqual((await settled(bob, trigger.id)).status, 'completed');
+    return await poll('the grant of bob', async () => (await grantsOf(bob)).find((a) => !before.has(a.id)));
+  }
+  const revoke = (accessId, extra = {}) => send(bob, 'post', '/events', { streamIds: [':_cmc:apps:quota-app'], type: 'consent/revoke-cmc', content: { accessId, ...extra } });
+  const seed = (actor, props) => mall.events.create(actor.id, { id: cuid(), type: 'note/txt', time: 1, content: {}, created: 1, createdBy: 'test', modified: 1, modifiedBy: 'test', ...props });
+
+  it('[QTAX3] a withdrawal passes when it names a relationship, with a bounded size and number; one that names nothing does not', async function () {
+    const grant = await relate();
+    await full(async () => {
+      for (let i = 0; i < 3; i++) assertQuota(await revoke('no-such-access', { filler: 'x' }), 'events', 1);
+      assertQuota(await revoke(grant.id, { filler: 'a'.repeat(20000) }), 'events', 1);
+      const stored = [];
+      for (let i = 0; i < quotas.ENDINGS_PER_TARGET; i++) {
+        stored.push(await seed(bob, { streamIds: [':_cmc:apps:quota-app'], type: 'consent/revoke-cmc', content: { accessId: grant.id } }));
+      }
+      assertQuota(await revoke(grant.id), 'events', 1);
+      for (let i = 0; i < 2; i++) assertOk(await send(bob, 'delete', '/events/' + stored[0].id));
+      const ended = assertOk(await revoke(grant.id), 201).event;
+      assert.strictEqual((await settled(bob, ended.id)).status, 'completed');
+      await poll('the grant of bob is gone', async () => !(await grantsOf(bob)).some((a) => a.id === grant.id));
+    });
+  });
+
+  it('[QTAX4] an update cannot turn what a full account was allowed to write into an ordinary event', async function () {
+    const grant = await relate();
+    await full(async () => {
+      const event = assertOk(await revoke(grant.id), 201).event;
+      await settled(bob, event.id);
+      const update = (changes) => send(bob, 'put', '/events/' + event.id, changes);
+      assertQuota(await update({ type: 'note/txt', streamIds: ['n-' + bob.username], content: 'a'.repeat(100000) }), 'events', 1);
+      assertQuota(await update({ type: 'note/txt', content: 'x' }), 'events', 1);
+      assertQuota(await update({ content: { accessId: 'another' } }), 'events', 1);
+      assertQuota(await update({ clientData: { k: 'a'.repeat(20000) } }), 'events', 1);
+      assertOk(await update({ description: 'noted' }));
+      assertOk(await update({ clientData: { seen: true } }));
+      assertOk(await send(bob, 'delete', '/events/' + event.id));
+    });
+    // an ordinary event of a full account is updated as ever
+    const note = assertOk(await send(bob, 'post', '/events', { streamIds: ['n-' + bob.username], type: 'note/txt', content: 'x' }), 201).event;
+    await full(async () => { assertOk(await send(bob, 'put', '/events/' + note.id, { type: 'test/blob', content: 'a'.repeat(100000) })); });
+  });
+
+  it('[QTAX5] deliveries to the inbox: bounded per relationship and type, and in size; a withdrawal is not held up by the rest', async function () {
+    const grant = await relate();
+    const deliver = (type, content) => send(bob, 'post', '/events', { streamIds: [':_cmc:inbox'], type, content }, grant.token);
+    const offer = (extra = {}) => ({ to: null, request: { title: { en: 'T' }, description: { en: 'D' }, consent: { en: 'C' }, permissions: [{ streamId: 'x', level: 'read' }] }, ...extra });
+    await full(async () => {
+      assertOk(await deliver('consent/request-cmc', offer()), 201);
+      assertQuota(await deliver('consent/request-cmc', offer({ filler: 'a'.repeat(270000) })), 'events', 1);
+      for (let i = 1; i < quotas.ARRIVALS_PER_WRITER; i++) {
+        await seed(bob, { streamIds: [':_cmc:inbox'], type: 'consent/request-cmc', createdBy: grant.id + (i % 2 ? ' caller' + i : '') });
+      }
+      assertQuota(await deliver('consent/request-cmc', offer()), 'events', 1);
+      const refused = await send(bob, 'post', '/events', { streamIds: [':_cmc:inbox'], type: 'consent/request-cmc', content: offer() });
+      assert.notStrictEqual(refused.status, 201, 'the holder writes nothing there');
+      assertOk(await deliver('consent/revoke-cmc', { accessId: grant.id }), 201);
+      await poll('the grant is gone', async () => !(await grantsOf(bob)).some((a) => a.id === grant.id));
+    });
+  });
+
+  it('[QTAX6] a refusal of an offer passes and reaches the requester; the refusals stored are bounded', async function () {
+    const capabilityUrl = assertOk(await invite(), 201).event.content.capabilityUrl;
+    const refuse = (content) => send(bob, 'post', '/events', { streamIds: [':_cmc:apps:quota-app'], type: 'consent/refuse-cmc', content });
+    await full(async () => {
+      assertQuota(await refuse({ capabilityUrl, filler: 'a'.repeat(20000) }), 'events', 1);
+      const trigger = assertOk(await refuse({ capabilityUrl }), 201).event;
+      const outcome = await settled(bob, trigger.id);
+      assert.strictEqual(outcome.status, 'completed', JSON.stringify(outcome));
+      const asked = sinon.stub(mall, 'countLocalEvents').callsFake(async (_userId, query, max) => {
+        assert.deepStrictEqual(query, { type: 'consent/refuse-cmc', streamPrefix: ':_cmc:apps' });
+        assert.strictEqual(max, quotas.MAX_REFUSALS);
+        return max;
+      });
+      assertQuota(await refuse({ capabilityUrl }), 'events', 1);
+      assert.strictEqual(asked.callCount, 1);
+      sinon.restore();
+    });
+  });
+
+  it('[QTAX7] closing a link passes while the link is open', async function () {
+    const links = async () => assertOk(await send(alice, 'get', '/accesses')).accesses.filter((a) => a.clientData?.cmc?.kind === 'capability' && a.clientData.cmc.capability?.state === 'open');
+    const before = new Set((await links()).map((a) => a.id));
+    assertOk(await invite(), 201);
+    const capabilityId = (await links()).find((a) => !before.has(a.id)).clientData.cmc.capabilityId;
+    const close = (id) => send(alice, 'post', '/events', { streamIds: [scope], type: 'consent/invalidate-link-cmc', content: { capabilityId: id } });
+    await full(async () => {
+      assertQuota(await close('no-such-link'), 'events', 1);
+      const trigger = assertOk(await close(capabilityId), 201).event;
+      assert.strictEqual((await settled(alice, trigger.id)).status, 'completed');
+      assertQuota(await close(capabilityId), 'events', 1);
     });
   });
 });

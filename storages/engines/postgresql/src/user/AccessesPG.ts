@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { Callback, UserOrId, Query, UpdateData, FindOptions, SizeFigure } from 'storages/interfaces/_shared/types.ts';
+import type { Callback, UserOrId, Query, UpdateData, FindOptions, SizeFigure, HeldExceptions } from 'storages/interfaces/_shared/types.ts';
 import type { StoredAccess } from 'storages/interfaces/_shared/domain.ts';
 import type { PgDbLike } from './BaseStoragePG.ts';
 import type { TokenProtection, ExportAccessesOptions } from '../../../../interfaces/_shared/tokenProtection.ts';
@@ -449,15 +449,16 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
 
   /**
    * App and shared accesses the account holds (no deletion record, no history
-   * version; expired ones count), counted up to `max` + 1. Those whose
-   * `clientData` has the key `exceptKey` do not count.
+   * version; expired ones count), counted up to `max` + 1, but `except`.
    */
-  async countHeld (userOrUserId: UserOrId, max: number, exceptKey: string): Promise<number> {
+  async countHeld (userOrUserId: UserOrId, max: number, except: HeldExceptions): Promise<number> {
     const res = await this.db.query(
       `SELECT COUNT(*)::int AS cnt FROM (SELECT 1 FROM ${this.tableName}
        WHERE user_id = $1 AND head_id IS NULL AND deleted IS NULL AND type IN ('app', 'shared')
-         AND NOT COALESCE(jsonb_exists(client_data, $2), FALSE) LIMIT $3) held`,
-      [this.getUserIdFromUserOrUserId(userOrUserId), exceptKey, max + 1]);
+         AND NOT COALESCE(jsonb_exists(client_data, $2), FALSE)
+         AND NOT (type = 'app' AND COALESCE(created_by, '') = $4 AND starts_with(COALESCE(name, ''), $5) AND NOT COALESCE(jsonb_exists(client_data, $6), FALSE))
+       LIMIT $3) held`,
+      [this.getUserIdFromUserOrUserId(userOrUserId), except.clientDataKey, max + 1, except.serverApps.createdBy, except.serverApps.namePrefix, except.serverApps.unlessKey]);
     return res.rows[0].cnt as number;
   }
 

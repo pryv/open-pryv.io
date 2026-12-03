@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { Callback, UserOrId, UpdateData, FindOptions, SizeFigure } from '../../../../interfaces/_shared/types.ts';
+import type { Callback, UserOrId, UpdateData, FindOptions, SizeFigure, HeldExceptions } from '../../../../interfaces/_shared/types.ts';
 import type { StoredAccess } from '../../../../interfaces/_shared/domain.ts';
 import type { DbRow } from './BaseStorageSQLite.ts';
 import type { SqliteDb, SqlParam } from '../types.ts';
@@ -825,14 +825,18 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   }
 
   /** See the PostgreSQL engine's `countHeld`: the same figure. */
-  countHeld (userOrUserId: UserOrId, max: number, exceptKey: string): Promise<number> {
+  countHeld (userOrUserId: UserOrId, max: number, except: HeldExceptions): Promise<number> {
     return new Promise((resolve, reject) => {
       const callback = (err: Error | null, count?: number) => { if (err != null) reject(err); else resolve(count ?? 0); };
       this._userDbAnd(userOrUserId, callback, (udb) => {
         const row = udb.db.prepare<{ cnt: number }>(
           `SELECT COUNT(*) AS cnt FROM (SELECT 1 FROM ${this.tableName}
            WHERE head_id IS NULL AND deleted IS NULL AND json_extract(data, '$.type') IN ('app', 'shared')
-             AND json_type(data, ?) IS NULL LIMIT ?)`).get(`$.clientData."${exceptKey}"`, max + 1);
+             AND json_type(data, ?) IS NULL
+             AND NOT (json_extract(data, '$.type') = 'app' AND COALESCE(json_extract(data, '$.createdBy'), '') = ?
+               AND substr(COALESCE(json_extract(data, '$.name'), ''), 1, length(?)) = ? AND json_type(data, ?) IS NULL)
+           LIMIT ?)`).get(`$.clientData."${except.clientDataKey}"`, except.serverApps.createdBy,
+          except.serverApps.namePrefix, except.serverApps.namePrefix, `$.clientData."${except.serverApps.unlessKey}"`, max + 1);
         callback(null, row?.cnt ?? 0);
       });
     });

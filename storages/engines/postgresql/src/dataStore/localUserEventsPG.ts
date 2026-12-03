@@ -10,7 +10,7 @@ import type { Readable as ReadableType } from 'node:stream';
 import type { NormalizedCondition } from '../../../../shared/contentQueryConditions.ts';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
-import type { EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
+import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -601,7 +601,8 @@ const USER_EVENTS_IMPL = {
    * What the account holds against its quotas: live events (history versions
    * and deletion records excluded, trashed ones included), counted up to
    * `maxEvents` + 1, and the total size of the files attached to them. Only
-   * the figures asked for are read.
+   * the figures asked for are read. The count stops at its bound in matches,
+   * not in rows read: deletion records and versions are read past.
    */
   async _getUsage (this: Store, userId: string, bounds: UsageBounds): Promise<LocalUsage> {
     const usage: LocalUsage = {};
@@ -623,6 +624,24 @@ const USER_EVENTS_IMPL = {
       usage.attachmentBytes = res.rows[0].bytes as number;
     }
     return usage;
+  },
+
+  /** Live events matching `query`, counted up to `max` + 1. */
+  async _countLive (this: Store, userId: string, query: EventCountQuery, max: number): Promise<number> {
+    const conditions = ['user_id = $1', 'type = $2', 'head_id IS NULL', 'deleted IS NULL'];
+    const params: unknown[] = [userId, query.type];
+    const param = (value: unknown) => '$' + params.push(value);
+    if (query.createdBy != null) {
+      const by = param(query.createdBy) + '::text';
+      conditions.push(`(created_by = ${by} OR starts_with(created_by, ${by} || ' '))`);
+    }
+    if (query.content != null) conditions.push(`content->>${param(query.content.key)}::text = ${param(query.content.value)}::text`);
+    if (query.streamPrefix != null) {
+      conditions.push(`EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(stream_ids) = 'array' THEN stream_ids ELSE '[]'::jsonb END) AS s(id) WHERE starts_with(s.id, ${param(query.streamPrefix)}::text))`);
+    }
+    const res = await this.db.query(
+      `SELECT COUNT(*)::int AS cnt FROM (SELECT 1 FROM ${this.t.events} WHERE ${conditions.join(' AND ')} LIMIT ${param(max + 1)}) live`, params);
+    return res.rows[0].cnt as number;
   },
 
   /** Field sizes of the live events, against `caps` (the `jsonb` text form, attachments counted). */

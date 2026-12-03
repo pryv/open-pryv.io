@@ -16,11 +16,11 @@ const require = createRequire(import.meta.url);
  */
 
 describe('[QTAU] account usage figures and quota exemptions', function () {
-  let UsageCache, passesEventQuota, isHeldLocally;
+  let UsageCache, fullAccountClass, leavesFullAccountClass, isHeldLocally;
 
   before(async function () {
     await initTests();
-    ({ UsageCache, passesEventQuota, isHeldLocally } = require('../src/methods/helpers/accountQuotas.ts'));
+    ({ UsageCache, fullAccountClass, leavesFullAccountClass, isHeldLocally } = require('../src/methods/helpers/accountQuotas.ts'));
   });
 
   /** A cache over `store.value` with a clock: `store.counts` counts were made. */
@@ -139,23 +139,129 @@ describe('[QTAU] account usage figures and quota exemptions', function () {
     assert.strictEqual(store.counts, 4);
   });
 
-  it('[QTAU9] event creations a full account may still do: inbox deliveries, and ending something (a small event on consent streams only)', () => {
+  it('[QTAU9] the events a full account may still hold: deliveries to the inbox or through a link, endings on the account\'s app streams', () => {
     const inbox = ':_cmc:inbox';
     const scope = ':_cmc:apps:my-app';
-    assert.strictEqual(passesEventQuota({ type: 'consent/revoke-cmc', streamIds: [inbox], content: { x: 'a'.repeat(100000) } }), true);
-    assert.strictEqual(passesEventQuota({ type: 'note/txt', streamIds: [inbox, 'other'] }), false);
-    for (const type of ['consent/revoke-cmc', 'consent/refuse-cmc', 'consent/invalidate-link-cmc', 'consent/member-revoke-cmc']) {
-      assert.strictEqual(passesEventQuota({ type, streamIds: [scope], content: { accessId: 'x' } }), true, type);
-      assert.strictEqual(passesEventQuota({ type, streamIds: ['my-stream'], content: {} }), false, type + ' elsewhere');
-      assert.strictEqual(passesEventQuota({ type, streamIds: [scope, 'my-stream'], content: {} }), false, type + ' elsewhere too');
-      assert.strictEqual(passesEventQuota({ type, streamIds: [scope], content: { accessId: 'x', extra: 'a'.repeat(17000) } }), false, type + ' large content');
-      assert.strictEqual(passesEventQuota({ type, streamIds: [scope], content: {}, clientData: { a: 'a'.repeat(17000) } }), false, type + ' large clientData');
+    for (const type of ['consent/request-cmc', 'consent/revoke-cmc', 'consent/back-channel-cmc']) {
+      assert.strictEqual(fullAccountClass({ type, streamIds: [inbox] }), 'arrival', type);
+      assert.strictEqual(fullAccountClass({ type, streamIds: [inbox, 'other'] }), null, type);
     }
-    for (const type of ['consent/request-cmc', 'consent/accept-cmc', 'message/chat-cmc', 'note/txt', undefined]) {
-      assert.strictEqual(passesEventQuota({ type, streamIds: [scope], content: {} }), false, String(type));
+    assert.strictEqual(fullAccountClass({ type: 'note/txt', streamIds: [inbox] }), null);
+    assert.strictEqual(fullAccountClass({ type: 'consent/refuse-cmc', streamIds: [':_cmc:_internal:responses:cap'] }), 'arrival');
+    assert.strictEqual(fullAccountClass({ type: 'consent/accept-cmc', streamIds: [':_cmc:_internal:responses:cap'] }), null);
+    for (const type of ['consent/revoke-cmc', 'consent/refuse-cmc', 'consent/invalidate-link-cmc']) {
+      assert.strictEqual(fullAccountClass({ type, streamIds: [scope] }), 'ending', type);
+      assert.strictEqual(fullAccountClass({ type, streamIds: [scope + ':collectors:x'] }), 'ending', type);
+      for (const streamIds of [['my-stream'], [scope, 'my-stream'], [':_cmc:_internal:retries'], [':_cmc:appsx'], []]) {
+        assert.strictEqual(fullAccountClass({ type, streamIds }), null, type + ' ' + streamIds);
+      }
     }
-    assert.strictEqual(passesEventQuota({ type: 'consent/revoke-cmc', streamIds: [] }), false);
-    assert.strictEqual(passesEventQuota({ type: 'consent/revoke-cmc' }), false);
+    for (const type of ['consent/request-cmc', 'consent/accept-cmc', 'consent/member-revoke-cmc', 'message/chat-cmc', 'note/txt', undefined]) {
+      assert.strictEqual(fullAccountClass({ type, streamIds: [scope] }), null, String(type));
+    }
+    assert.strictEqual(fullAccountClass({ type: 'consent/revoke-cmc' }), null);
+  });
+
+  it('[QTAUA] an update that makes one of them something else is judged like a creation; the others are not', () => {
+    const ending = { type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:a'], content: { accessId: 'x' }, description: 'why' };
+    const arrival = { type: 'consent/request-cmc', streamIds: [':_cmc:inbox'], content: { a: 1 } };
+    const big = (bytes) => ({ k: 'a'.repeat(bytes) });
+    for (const merged of [{ type: 'note/txt' }, { streamIds: ['diary'] }, { streamIds: [':_cmc:apps:a', 'diary'] }, { content: { accessId: 'y' } }, { content: null }, { clientData: big(17000) }, { description: 'a'.repeat(17000) }]) {
+      assert.strictEqual(leavesFullAccountClass(ending, { ...ending, ...merged }), true, JSON.stringify(merged).slice(0, 60));
+    }
+    for (const merged of [{}, { content: { accessId: 'x' } }, { streamIds: [':_cmc:apps:a:b'] }, { clientData: big(1000) }, { time: 1, trashed: true }]) {
+      assert.strictEqual(leavesFullAccountClass(ending, { ...ending, ...merged }), false, JSON.stringify(merged).slice(0, 60));
+    }
+    // what the server stamped above the bound can be kept, not grown
+    const stamped = { ...ending, content: big(20000) };
+    assert.strictEqual(leavesFullAccountClass(stamped, { ...stamped, time: 1 }), false);
+    assert.strictEqual(leavesFullAccountClass(stamped, { ...stamped, clientData: { a: 1 } }), true);
+    assert.strictEqual(leavesFullAccountClass(arrival, { ...arrival, type: 'consent/revoke-cmc' }), true);
+    assert.strictEqual(leavesFullAccountClass(arrival, { ...arrival, streamIds: ['diary'] }), true);
+    assert.strictEqual(leavesFullAccountClass(arrival, { ...arrival, content: big(300000) }), true);
+    assert.strictEqual(leavesFullAccountClass(arrival, { ...arrival, clientData: { read: true }, content: { a: 1, seen: true } }), false);
+    assert.strictEqual(leavesFullAccountClass({ type: 'note/txt', streamIds: ['diary'], content: 'x' }, { type: 'note/txt', streamIds: ['other'], content: 'y'.repeat(100000) }), false);
+  });
+
+  it('[QTAUB] the byte figure is trusted 10 s far from the quota and 1 s near it', async () => {
+    const store = { value: 0 };
+    const { cache, clock } = cacheOver(store);
+    const limit = 1000000;
+    await cache.allows('u', 'attachmentBytes', limit, 10);
+    clock.now += 9999;
+    await cache.allows('u', 'attachmentBytes', limit, 10);
+    assert.strictEqual(store.counts, 1);
+    clock.now += 1;
+    store.value = 950000;
+    await cache.allows('u', 'attachmentBytes', limit, 10);
+    assert.strictEqual(store.counts, 2);
+    clock.now += 999;
+    await cache.allows('u', 'attachmentBytes', limit, 10);
+    assert.strictEqual(store.counts, 2);
+    clock.now += 1;
+    await cache.allows('u', 'attachmentBytes', limit, 10);
+    assert.strictEqual(store.counts, 3);
+    // far, but this file would come within reach of the quota
+    store.value = 0;
+    clock.now += 1000;
+    await cache.allows('u', 'attachmentBytes', limit, 10);
+    clock.now += 1000;
+    await cache.allows('u', 'attachmentBytes', limit, 950000);
+    assert.strictEqual(store.counts, 5);
+  });
+
+  it('[QTAUC] a worker counts again once it would have added a tenth of the room there was, at most once a second', async () => {
+    const store = { value: 0 };
+    const { cache, clock } = cacheOver(store);
+    const add = async (n) => {
+      assert.strictEqual(await cache.allows('u', 'events', 1000000, n), true);
+      cache.added('u', 'events', n);
+    };
+    await add(60000);
+    await add(60000);
+    assert.strictEqual(store.counts, 1, 'the same second');
+    clock.now += 1000;
+    await add(1);
+    assert.strictEqual(store.counts, 2);
+    clock.now += 1000;
+    await add(50000);
+    assert.strictEqual(store.counts, 2, 'less than a tenth since the count');
+    await add(60000);
+    assert.strictEqual(store.counts, 3);
+  });
+
+  it('[QTAUD] workers filling a large byte quota together end above by about what they accept in a second', async () => {
+    const limit = 1e9;
+    const store = { value: 0 };
+    const workers = Array.from({ length: 4 }, () => cacheOver(store));
+    const file = 1.5e6; // each worker: 15 MB/s
+    for (let i = 0; i < 3000; i++) {
+      for (const { cache } of workers) {
+        if (await cache.allows('u', 'attachmentBytes', limit, file)) {
+          store.value += file;
+          cache.added('u', 'attachmentBytes', file);
+        }
+      }
+      for (const { clock } of workers) clock.now += 100;
+    }
+    assert.ok(store.value > 0.9 * limit, 'filled: ' + store.value);
+    assert.ok(store.value <= limit + 4 * 15e6, 'ended at ' + store.value / limit + ' of the quota');
+  });
+
+  it('[QTAUE] 0 asks that the quota is not passed already; fresh counts again', async () => {
+    const store = { value: 10 };
+    const { cache, clock } = cacheOver(store);
+    assert.strictEqual(await cache.allows('u', 'events', 10, 0), true);
+    store.value = 11;
+    assert.strictEqual(await cache.allows('u', 'events', 10, 0), true, 'trusted');
+    clock.now += 1000;
+    assert.strictEqual(await cache.allows('u', 'events', 10, 0, true), false);
+    store.value = 9;
+    assert.strictEqual(await cache.allows('u', 'events', 10, 1), false, 'from memory');
+    assert.strictEqual(await cache.allows('u', 'events', 10, 1, true), true);
+    cache.added('u', 'events', 1);
+    cache.added('u', 'events', -1);
+    assert.strictEqual(await cache.allows('u', 'events', 10, 1), true);
   });
 
   it('[QTAU10] only the local store is counted', () => {
@@ -164,6 +270,10 @@ describe('[QTAU] account usage figures and quota exemptions', function () {
     assert.strictEqual(isHeldLocally([':system:email']), false);
     assert.strictEqual(isHeldLocally([':_managed:x']), false);
     assert.strictEqual(isHeldLocally([':dummy:x']), false);
+    // any local stream among others counts, wherever it stands in the list
+    assert.strictEqual(isHeldLocally([':dummy:x', 'a']), true);
+    assert.strictEqual(isHeldLocally(['a', ':dummy:x']), true);
+    assert.strictEqual(isHeldLocally([':_managed:x', ':system:email']), false);
     assert.strictEqual(isHeldLocally(undefined), false);
   });
 });

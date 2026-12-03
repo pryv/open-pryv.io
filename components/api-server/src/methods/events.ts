@@ -31,7 +31,7 @@ const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/c
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { readStreamLimits } = require('./helpers/streamLimits.ts');
-const { quotaRefusal, quotaAdded, isHeldLocally, passesEventQuota, describeAccountLimits } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
+const { quotaRefusal, quotaAdded, isHeldLocally, passesFullAccount, leavesFullAccountClass, describeAccountLimits } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
 const { readAccountLimits, fieldRefusal, attachmentsRefusal } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 const methodsSchema = require('../schema/eventsMethods.ts');
 const eventSchema = require('../schema/event.ts').default;
@@ -740,17 +740,30 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     const limits = readAccountLimits((key: string) => config.get(key));
     const event = context.newEvent!;
     if ((limits.maxEvents <= 0 && limits.maxAttachmentBytes <= 0) || !isHeldLocally(event.streamIds)) return next();
-    next(await quotaRefusal(context.user.id!, limits, {
-      events: passesEventQuota(event) ? 0 : 1,
-      attachmentBytes: totalSize(uploadedFilesOf(context))
-    }));
+    const files = uploadedFilesOf(context);
+    const userId = context.user.id!;
+    const bytesRefusal = files.length > 0 ? await quotaRefusal(userId, limits, { attachmentBytes: totalSize(files) }) : null;
+    if (bytesRefusal != null) return next(bytesRefusal);
+    const refusal = await quotaRefusal(userId, limits, { events: 1 });
+    if (refusal != null && (refusal as { id?: unknown }).id === ErrorIds.QuotaExceeded) {
+      try {
+        if (await passesFullAccount(userId, context.access, event, mallForCmc)) return next();
+      } catch (err) {
+        return next(errors.unexpectedError(err));
+      }
+    }
+    next(refusal);
   }
-  // An update adds to the account only by the files it carries.
+  // An update adds to the account only by the files it carries, or by turning
+  // an event a full account was allowed to hold into an ordinary one.
   async function checkEventQuotasForUpdate (context: MethodContext, params: EventsUpdateParams, result: EventsUpdateResult, next: MethodNext) {
     const files = uploadedFilesOf(context);
     const limits = readAccountLimits((key: string) => config.get(key));
-    if (files.length === 0 || limits.maxAttachmentBytes <= 0 || !isHeldLocally(context.oldEvent!.streamIds)) return next();
-    next(await quotaRefusal(context.user.id!, limits, { attachmentBytes: totalSize(files) }));
+    if ((limits.maxEvents <= 0 && limits.maxAttachmentBytes <= 0) || !isHeldLocally(context.oldEvent!.streamIds)) return next();
+    next(await quotaRefusal(context.user.id!, limits, {
+      ...(files.length > 0 ? { attachmentBytes: totalSize(files) } : {}),
+      ...(leavesFullAccountClass(context.oldEvent!, context.newEvent!) ? { events: 0 } : {})
+    }));
   }
   // The same for an update, once the event is loaded: only what the update
   // carries is checked, against what is stored.

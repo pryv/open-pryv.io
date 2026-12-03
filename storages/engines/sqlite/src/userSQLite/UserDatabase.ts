@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { EventSizeCaps, EventSizes } from '../../../../interfaces/_shared/types.ts';
+import type { EventCountQuery, EventSizeCaps, EventSizes } from '../../../../interfaces/_shared/types.ts';
 import type { Logger } from '@pryv/boiler';
 import type { Readable as NodeReadable } from 'node:stream';
 import type { NormalizedCondition, ScalarValue } from '../../../../shared/contentQueryConditions.ts';
@@ -589,6 +589,27 @@ UserDatabase.prototype.sumAttachmentBytes = function (this: UserDatabaseInstance
     "SELECT COALESCE(SUM(json_extract(a.value, '$.size')), 0) AS bytes FROM events e, json_each(e.attachments) a " +
     'WHERE e.headId IS NULL AND e.deleted IS NULL AND e.attachments IS NOT NULL').get();
   return (res?.bytes as number) || 0;
+};
+
+/** Live events matching `query`, counted up to `max` + 1. */
+UserDatabase.prototype.countLiveEvents = function (this: UserDatabaseInstance, query: EventCountQuery, max: number): number {
+  const conditions = ['type = ?', 'headId IS NULL', 'deleted IS NULL'];
+  const params: Array<string | number> = [query.type];
+  if (query.createdBy != null) {
+    conditions.push("(createdBy = ? OR substr(createdBy, 1, length(?) + 1) = ? || ' ')");
+    params.push(query.createdBy, query.createdBy, query.createdBy);
+  }
+  if (query.content != null) {
+    conditions.push('json_extract(content, ?) = ?');
+    params.push(`$."${query.content.key}"`, query.content.value);
+  }
+  if (query.streamPrefix != null) {
+    // stored as ids joined by a space
+    conditions.push("instr(' ' || streamIds, ' ' || ?) > 0");
+    params.push(query.streamPrefix);
+  }
+  const res = this.db.prepare(`SELECT count(*) AS count FROM (SELECT 1 FROM events WHERE ${conditions.join(' AND ')} LIMIT ?)`).get(...params, max + 1);
+  return (res?.count as number) || 0;
 };
 
 /** Field sizes of the live events, against `caps` (bytes of the stored text; attachments counted). */

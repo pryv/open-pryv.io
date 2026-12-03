@@ -99,7 +99,8 @@ describe('[LUSG] usage of one account, as the engine counts it', function () {
   });
 
   it('[LUSG4] accesses: app and shared, expired ones included; personal, deleted, earlier versions and marked ones are not', async function () {
-    const count = (max = 1000) => storageLayer.accesses.countHeld(userId, max, 'managedStorage');
+    const { NOT_HELD } = require('../src/methods/helpers/accountQuotas.ts');
+    const count = (max = 1000) => storageLayer.accesses.countHeld(userId, max, NOT_HELD);
     const base = await count();
     const insert = (props) => fromCallback((cb) => storageLayer.accesses.insertOne({ id: userId, username }, {
       name: cuid(), permissions: [], created: 1, createdBy: 'test', modified: 1, modifiedBy: 'test', ...props
@@ -112,6 +113,21 @@ describe('[LUSG] usage of one account, as the engine counts it', function () {
     await insert({ type: 'personal' });
     await insert({ type: 'shared', clientData: { managedStorage: { role: 'child', rootId: 'x' } } });
     assert.strictEqual(await count(), base + 4);
+    // OAuth sessions do not count; a consent grant, and an access that only looks like a session, do
+    const session = { type: 'app', name: 'oauth:client', createdBy: 'system' };
+    await insert({ ...session, deviceName: 'a', clientData: { oauth: { dataGrantId: 'g', chain: [] } } });
+    await insert({ ...session, deviceName: 'b', expires: 1, clientData: { oauth: { dataGrantId: 'g' } } });
+    await insert({ ...session, deviceName: 'c' });
+    assert.strictEqual(await count(), base + 4);
+    await insert({ ...session, deviceName: 'd', name: 'oauth-grant:client', clientData: { oauth: { grantOf: 'client' } } });
+    await insert({ ...session, deviceName: 'e', createdBy: 'owner' });
+    await insert({ ...session, deviceName: 'f', clientData: { cmc: { role: 'counterparty' } } });
+    await insert({ ...session, deviceName: null, type: 'shared' });
+    assert.strictEqual(await count(), base + 8);
+    for (const a of await fromCallback((cb) => storageLayer.accesses.find({ id: userId, username }, {}, null, cb))) {
+      if (a.name.startsWith('oauth')) await fromCallback((cb) => storageLayer.accesses.removeOne({ id: userId, username }, { id: a.id }, cb));
+    }
+    assert.strictEqual(await count(), base + 4);
     // an earlier version, then a deletion record
     const created = await coreRequest.post(path('/accesses')).set('Authorization', token).send({ type: 'shared', name: cuid(), permissions: [{ streamId, level: 'read' }] });
     const updated = await coreRequest.put(path('/accesses/' + created.body.access.id)).set('Authorization', token).send({ name: cuid() });
@@ -121,6 +137,31 @@ describe('[LUSG] usage of one account, as the engine counts it', function () {
     assert.strictEqual(deleted.status, 200, JSON.stringify(deleted.body));
     assert.strictEqual(await count(), base + 4);
     assert.strictEqual(await count(1), 2, 'stops one above the bound');
+  });
+
+  it('[LUSG6] live events of one type: by writer (whatever its caller id), by a content value, by stream; up to the bound', async function () {
+    const other = 'o-' + username;
+    assert.strictEqual((await coreRequest.post(path('/streams')).set('Authorization', token).send({ id: other, name: other })).status, 201);
+    const seed = (props) => mall.events.create(userId, { id: cuid(), streamIds: [streamId], type: 'test/count', time: 1, content: {}, created: 1, createdBy: 'acc1', modified: 1, modifiedBy: 'x', ...props });
+    await seed({ content: { accessId: 't1' } });
+    const gone = await seed({ createdBy: 'acc1 caller', content: { accessId: 't1', other: 'x' } });
+    await seed({ createdBy: 'acc12', content: { accessId: 't2' } });
+    await seed({ createdBy: 'acc12 acc1', content: 'acc1', streamIds: [other] });
+    await seed({ type: 'test/other', content: { accessId: 't1' } });
+    const count = (query, max = 100) => mall.countLocalEvents(userId, { type: 'test/count', ...query }, max);
+    assert.strictEqual(await count({}), 4);
+    assert.strictEqual(await count({ createdBy: 'acc1' }), 2);
+    assert.strictEqual(await count({ createdBy: 'acc12' }), 2);
+    assert.strictEqual(await count({ content: { key: 'accessId', value: 't1' } }), 2);
+    assert.strictEqual(await count({ content: { key: 'accessId', value: 't3' } }), 0);
+    assert.strictEqual(await count({ createdBy: 'acc1', content: { key: 'accessId', value: 't2' } }), 0);
+    assert.strictEqual(await count({ streamPrefix: other.slice(0, 5) }), 1);
+    assert.strictEqual(await count({ streamPrefix: 'zz' }), 0);
+    assert.strictEqual(await count({}, 2), 3, 'stops one above the bound');
+    await remove(gone.id);
+    assert.strictEqual(await count({ createdBy: 'acc1' }), 2, 'trashed counts');
+    await remove(gone.id);
+    assert.strictEqual(await count({ createdBy: 'acc1' }), 1);
   });
 
   it('[LUSG5] other accounts do not count', async function () {

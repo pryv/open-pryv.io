@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 
 import type { Mall as MallContract, MallEvents, MallStreams, DataStore, StoreDescription } from './types.ts';
-import type { EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../storages/interfaces/_shared/types.ts';
+import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../storages/interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 const storeDataUtils = require('./helpers/storeDataUtils.ts');
@@ -139,6 +139,17 @@ class Mall implements MallContract {
     try {
       if (store.getLocalUsage == null) throw new Error('the local store reports no usage');
       return await store.getLocalUsage(userId, bounds);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
+  }
+
+  /** Live events of the local store matching `query`, counted up to `max` + 1. */
+  async countLocalEvents (userId: string, query: EventCountQuery, max: number): Promise<number> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    try {
+      if (store.countLocalEvents == null) throw new Error('the local store counts no events');
+      return await store.countLocalEvents(userId, query, max);
     } catch (error) {
       return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
     }

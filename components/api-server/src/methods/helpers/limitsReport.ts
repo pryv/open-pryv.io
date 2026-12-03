@@ -13,18 +13,18 @@
  *
  * Sizes are those of the stored form: on PostgreSQL the `jsonb` text form,
  * which has a space after `:` and `,`, so an item listed just above a limit
- * may in fact fit (an upper bound).
+ * may in fact fit (an upper bound). A private profile set is measured with the
+ * keys only the server writes, which the limit leaves out: an upper bound too.
  */
 
 import { getMall } from 'mall';
 import { getStorageLayer } from 'storage';
 import { runMaintenance } from 'storages';
 import { getUsersRepository } from 'business/src/users/index.ts';
-import { MARKER_KEY as PLATFORM_ACCESS_KEY } from 'business/src/accesses/platformAccess.ts';
 import { ACCOUNT_LIMIT_KEYS, readAccountLimits } from 'business/src/limits/accountLimits.ts';
 import type { AccountLimits } from 'business/src/limits/accountLimits.ts';
-import type { SizeFigure } from 'storages/interfaces/_shared/types.ts';
-import { QUOTA_KINDS, QUOTA_LIMIT } from './accountQuotas.ts';
+import type { HeldExceptions, SizeFigure } from 'storages/interfaces/_shared/types.ts';
+import { NOT_HELD, QUOTA_KINDS, QUOTA_LIMIT } from './accountQuotas.ts';
 import type { QuotaKind } from './accountQuotas.ts';
 
 /** The size limit each figure is compared with. */
@@ -62,7 +62,7 @@ const NO_BOUND = 2147483646;
 const bound = (cap: number): number => (cap > 0 ? cap : NO_BOUND);
 
 type SizedAccesses = {
-  countHeld: (userId: string, max: number, exceptKey: string) => Promise<number>;
+  countHeld: (userId: string, max: number, except: HeldExceptions) => Promise<number>;
   fieldSizes: (userId: string, field: string, cap: number) => Promise<SizeFigure>;
   permissionCounts: (userId: string, cap: number) => Promise<SizeFigure>;
 };
@@ -78,7 +78,7 @@ async function accountReport (user: { id: string; username: string }, limits: Ac
   const usage = {
     events: held.events ?? 0,
     attachmentBytes: held.attachmentBytes ?? 0,
-    accesses: await accesses.countHeld(user.id, NO_BOUND, PLATFORM_ACCESS_KEY)
+    accesses: await accesses.countHeld(user.id, NO_BOUND, NOT_HELD)
   };
   const events = await mall.localSizes(user.id, {
     content: bound(limits.maxContentBytes),
@@ -172,7 +172,7 @@ function reportLines (report: LimitsReport): string[] {
     lines.push(`  ${name}: ${total.items} item(s) of ${total.accounts} account(s) above ${ACCOUNT_LIMIT_KEYS[SIZE_LIMITS[name]]}, largest ${total.max}`);
   }
   lines.push(`With these values ${report.totals.full} account(s) would be refused creations.`,
-    'Sizes are those of the stored form (bytes; attachments and permissions are counts): an upper bound on PostgreSQL. What is stored stays readable whatever the limits.');
+    'Sizes are those of the stored form (bytes; attachments and permissions are counts): an upper bound on PostgreSQL, and for private profile sets. What is stored stays readable whatever the limits.');
   return lines;
 }
 
