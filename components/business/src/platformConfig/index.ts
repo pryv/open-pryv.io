@@ -323,9 +323,15 @@ export async function setEntry (db: KvStore, key: string, value: unknown, by: Up
   if (errors != null) throw new InvalidValueError(key, errors);
   const after: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkUpdatedBy(by) };
   const raw = serialize(after);
-  const done = await updateRow(db, ROW_PREFIX + key, () => raw, opts.ifRev);
-  const bumped = await bumpRevAfterWrite(db, `row "${key}"`);
+  // The value the row holds already: nothing written, no revision, no
+  // history entry, no restart asked (the row keeps its writer and time).
+  const done = await updateRow(db, ROW_PREFIX + key, (current) => {
+    const row = parseRow(key, current);
+    return row != null && isDeepStrictEqual(row.value, value) ? current : raw;
+  }, opts.ifRev);
   const before = parseRow(key, done.before);
+  if (done.after === done.before && before != null) return { before, after: before, rev: await currentRev(db), revBumped: false };
+  const bumped = await bumpRevAfterWrite(db, `row "${key}"`);
   await afterChange(db, bumped, after.updatedBy, [{ key, before, after }], opts);
   return { before, after, ...bumped };
 }
@@ -351,9 +357,11 @@ function historyKey (rev: number): string {
   return HISTORY_PREFIX + String(rev).padStart(REV_DIGITS, '0');
 }
 
+/** A value as the history keeps it; a key this release does not know is kept as a sensitive one (a later release may mark it so). */
 function historyValue (key: string, entry: Entry | null, opts: WriteOptions): HistoryValue {
   if (entry == null) return null;
-  if (keyDef(key)?.sensitive !== true) return { value: entry.value };
+  const def = keyDef(key);
+  if (def != null && def.sensitive !== true) return { value: entry.value };
   let fp: string | null = null;
   try { fp = opts.fingerprint?.(key, entry.value) ?? null; } catch { /* presence only */ }
   return fp != null ? { set: true, fingerprint: fp } : { set: true };
@@ -388,8 +396,11 @@ function parseRestartRevs (raw: string | null): { rev: number; hostRev: number }
  */
 async function afterChange (db: KvStore, bumped: { rev: number; revBumped: boolean }, by: UpdatedBy,
   changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions): Promise<void> {
-  if (!bumped.revBumped || changes.length === 0) return;
-  const rev = bumped.rev;
+  if (changes.length === 0) return;
+  // Without a bump the change has no revision of its own: not in the history,
+  // but a key read at boot still asks a restart (to the revision after the
+  // last one read, which every core is below).
+  const rev = bumped.revBumped ? bumped.rev : bumped.rev + 1;
   try {
     const kinds = new Set(changes.map((c) => restartKind(c.key)).filter((k) => k != null));
     if (kinds.size > 0) {
@@ -402,6 +413,7 @@ async function afterChange (db: KvStore, bumped: { rev: number; revBumped: boole
   } catch (err) {
     logger.error(`[platform-config-restart] revision ${rev} changed a key read at boot, but the restart revision was not recorded (${(err as Error).message}): restart the cores`);
   }
+  if (!bumped.revBumped) return;
   try {
     const entry: HistoryEntry = {
       rev,
@@ -477,10 +489,18 @@ export function revertProblem (change: HistoryChange, current: Pick<Entry, 'valu
  * at its start, `hostBootRev`. Merged into `core-config-rev/<coreId>`.
  */
 export async function recordBoot (db: KvStore, coreId: string, rev: number, host: boolean): Promise<void> {
+  await recordBootRevs(db, coreId, host ? { bootRev: rev, hostBootRev: rev } : { bootRev: rev });
+}
+
+/**
+ * Sets the boot revisions given (0: the processes started on their files'
+ * values, the store did not answer) in `core-config-rev/<coreId>`.
+ */
+export async function recordBootRevs (db: KvStore, coreId: string, revs: { bootRev?: number; hostBootRev?: number }): Promise<void> {
   await casUpdate(db, CORE_REV_PREFIX + coreId, (raw) => {
-    const row = parseCoreRow(raw) ?? { rev, at: Date.now() };
-    row.bootRev = rev;
-    if (host) row.hostBootRev = rev;
+    const row = parseCoreRow(raw) ?? { rev: revs.bootRev ?? revs.hostBootRev ?? 0, at: Date.now() };
+    if (revs.bootRev != null) row.bootRev = revs.bootRev;
+    if (revs.hostBootRev != null) row.hostBootRev = revs.hostBootRev;
     return JSON.stringify(row);
   });
 }

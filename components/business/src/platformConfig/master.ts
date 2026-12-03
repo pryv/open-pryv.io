@@ -4,7 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { loadScope, loadedState, recordBoot } from './index.ts';
+import { loadScope, recordBootRevs, pollSeconds } from './index.ts';
 import type { ScopedConfig, KvStore } from './index.ts';
 import { runPlatformConfigBoot, coreIdOf } from './boot.ts';
 
@@ -16,11 +16,19 @@ import { runPlatformConfigBoot, coreIdOf } from './boot.ts';
  * `core-config-rev/<coreId>`). What the master read before is the floor (how
  * to reach the store, the core's identity).
  *
+ * A store that does not answer at the master's start: the master and its
+ * first workers run on their files' values, so once the store answers the
+ * master records `bootRev: 0` / `hostBootRev: 0` (every change of a key read
+ * at boot is then listed as waiting for a restart), never the revision of a
+ * previous start left in the row.
+ *
  * - `reload`: on a change made through this core (the `platform-config:invalidate`
  *   message a worker sends, which the master relays to the others).
  * - `beforeWorkersRestart` / `afterWorkersRestart`: around a rolling restart of
  *   the workers: the master reloads, then records the revision the new
- *   workers start on once all are replaced.
+ *   workers start on once all are replaced, if the store still answers then
+ *   (a worker started while it did not ran on its files' values).
+ * - `stop`: the master shuts down.
  */
 
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void };
@@ -29,22 +37,48 @@ export type MasterPlatformConfig = {
   reload: () => Promise<void>;
   beforeWorkersRestart: () => Promise<void>;
   afterWorkersRestart: () => Promise<void>;
+  stop: () => void;
 };
 
 export async function startMasterPlatformConfig ({ config, db, logger }: { config: ScopedConfig; db: KvStore; logger: LoggerLike }): Promise<MasterPlatformConfig> {
   const coreId = coreIdOf(config);
-  await runPlatformConfigBoot({ config, logger, db, poll: true });
+  const booted = await runPlatformConfigBoot({ config, logger, db, poll: true });
 
-  async function record (rev: number | null, host: boolean): Promise<void> {
-    // Nothing is written while the store never held a change (an upgrade writes nothing).
-    if (rev == null || rev === 0) return;
+  async function record (revs: { bootRev?: number; hostBootRev?: number }): Promise<boolean> {
     try {
-      await recordBoot(db, coreId, rev, host);
+      await recordBootRevs(db, coreId, revs);
+      return true;
     } catch (err) {
       logger.warn(`[platform-config] could not record the revision the workers start on: ${(err as Error).message}`);
+      return false;
     }
   }
-  await record(loadedState()?.rev ?? null, true);
+  // Nothing is written while the store never held a change (an upgrade writes nothing).
+  if (booted != null && booted.rev !== 0) await record({ bootRev: booted.rev, hostBootRev: booted.rev });
+
+  // Started without the store: once it answers, the boot revisions read 0.
+  let bootRecordTimer: NodeJS.Timeout | null = null;
+  let workersRecorded = false;
+  if (booted == null) {
+    let busy = false;
+    bootRecordTimer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const state = await loadScope(config, db, coreId);
+        const revs: { bootRev?: number; hostBootRev?: number } = { hostBootRev: 0 };
+        if (!workersRecorded) revs.bootRev = 0;
+        if (state.rev === 0 || await record(revs)) stopBootRecord();
+      } catch { /* the store does not answer yet: next time */ } finally {
+        busy = false;
+      }
+    }, pollSeconds(config) * 1000);
+    bootRecordTimer.unref?.();
+  }
+  function stopBootRecord (): void {
+    if (bootRecordTimer != null) clearInterval(bootRecordTimer);
+    bootRecordTimer = null;
+  }
 
   let revBeforeRestart: number | null = null;
   return {
@@ -56,11 +90,18 @@ export async function startMasterPlatformConfig ({ config, db, logger }: { confi
       }
     },
     async beforeWorkersRestart () {
-      await loadScope(config, db, coreId);
-      revBeforeRestart = loadedState()?.rev ?? null;
+      revBeforeRestart = (await loadScope(config, db, coreId)).rev;
     },
     async afterWorkersRestart () {
-      await record(revBeforeRestart, false);
-    }
+      if (revBeforeRestart == null || revBeforeRestart === 0) return;
+      try {
+        await loadScope(config, db, coreId);
+      } catch (err) {
+        logger.warn(`[platform-config] the platform store did not answer at the end of the restart of the workers: the revision they run is not recorded (${(err as Error).message})`);
+        return;
+      }
+      if (await record({ bootRev: revBeforeRestart })) workersRecorded = true;
+    },
+    stop: stopBootRecord
   };
 }

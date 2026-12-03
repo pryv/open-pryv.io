@@ -36,7 +36,8 @@ async function platformDB (): Promise<KvStore> {
   return (await import('storages')).platformDB as KvStore;
 }
 
-export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logger: LoggerLike; db?: KvStore; poll?: boolean }): Promise<void> {
+/** Answers what the boot loaded, or null when the store did not answer (the local values stay). */
+export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logger: LoggerLike; db?: KvStore; poll?: boolean }): Promise<{ rev: number; keys: string[] } | null> {
   const { config, logger } = opts;
   const db = opts.db ?? await platformDB();
   const coreId = coreIdOf(config);
@@ -44,15 +45,17 @@ export async function runPlatformConfigBoot (opts: { config: ScopedConfig; logge
     logger.warn('[platform-config-ignored] platform.configStore.ignore is true: this core loads no value from the platform store ' +
       'and keeps its files\' values (the platform configuration routes still write the store for the other cores)');
   }
+  let loaded: { rev: number; keys: string[] } | null = null;
   try {
-    const state = await loadScope(config, db, coreId);
-    if (state.keys.length > 0) logger.info(`[platform-config] revision ${state.rev}: ${state.keys.join(', ')} from the platform store`);
+    loaded = await loadScope(config, db, coreId);
+    if (loaded.keys.length > 0) logger.info(`[platform-config] revision ${loaded.rev}: ${loaded.keys.join(', ')} from the platform store`);
   } catch (err) {
     logger.warn('[platform-config] the platform store did not answer: the local values stay until the next check (' + (err as Error).message + ')');
   }
-  if (opts.poll === false) return;
+  if (opts.poll === false) return loaded;
   if (stopPolling == null) stopPolling = startPolling(config, db, coreId);
   installIpcReload(config, db, coreId, logger);
+  return loaded;
 }
 
 /** Stops the periodic check of this process (tests, shutdown). */
@@ -91,7 +94,12 @@ export function reloadLoadedScope (config: ScopedConfig, logger: LoggerLike): vo
  */
 export async function reloadAfterWrite (config: ScopedConfig, db: KvStore): Promise<void> {
   await loadScope(config, db, coreIdOf(config));
-  if (typeof process.send === 'function') {
-    try { process.send({ type: IPC_INVALIDATE }); } catch { /* master not attached */ }
+  // Not when the channel is closed (a worker finishing its requests after a
+  // rolling restart disconnected it): a send then fails on the next tick,
+  // past any try. The other workers see the change at their next check.
+  if (typeof process.send === 'function' && process.connected) {
+    try {
+      process.send({ type: IPC_INVALIDATE }, undefined, undefined, () => { /* not delivered: the next check */ });
+    } catch { /* master not attached */ }
   }
 }
