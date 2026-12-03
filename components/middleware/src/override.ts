@@ -22,9 +22,9 @@ const OVERRIDE_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE']);
  * after e.g. bodyParser middleware.
  *
  * Each field yields what the real thing could carry, or the request is
- * refused: `_method` one of the API verbs, `_auth` one string, `_json` an
- * object or an array (what the JSON body parser accepts). An empty `_auth` and
- * a `_json` that is not a single string (e.g. the field sent twice) are ignored.
+ * refused: `_method` one of the API verbs, `_auth` one string, `_json` one
+ * string holding an object or an array (what the JSON body parser accepts). A
+ * field sent twice is refused. An empty `_auth` is ignored.
  */
 function normalizeRequest (req: PryvRequest, res: Response, next: NextFunction) {
   if (!req.is('application/x-www-form-urlencoded')) {
@@ -51,7 +51,10 @@ function normalizeRequest (req: PryvRequest, res: Response, next: NextFunction) 
     req.headers.authorization = body._auth;
     delete body._auth;
   }
-  if (typeof body._json === 'string') {
+  if (body._json != null) {
+    if (typeof body._json !== 'string') {
+      return next(errors.invalidRequestStructure('"_json" must be a single string.'));
+    }
     req.originalBody = req.originalBody || body;
     let parsed: unknown;
     try {

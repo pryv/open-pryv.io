@@ -72,12 +72,14 @@ let _platformPromise: Promise<PlatformLike> | null = null;
 
 /**
  * Lazily resolve the Platform singleton. Cached so the first request after
- * boot pays the cost once.
+ * boot pays the cost once; a failure is not cached (the next request retries).
  */
 async function getPlatformLazy (): Promise<PlatformLike> {
   if (_platformPromise == null) {
     const { getPlatform } = require('platform');
-    _platformPromise = getPlatform();
+    const pending: Promise<PlatformLike> = getPlatform();
+    _platformPromise = pending;
+    pending.catch(() => { if (_platformPromise === pending) _platformPromise = null; });
   }
   return _platformPromise!;
 }

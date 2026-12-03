@@ -1989,12 +1989,15 @@ async function getUsersRepository () {
   while (usersRepositoryInitializing) {
     await setTimeout(100);
   }
-  if (!usersRepository) {
+  if (usersRepository) return usersRepository;
+  usersRepositoryInitializing = true;
+  try {
     await accountStreams.init();
-    usersRepositoryInitializing = true;
-    usersRepository = new UsersRepository();
-    await usersRepository.init();
+    const repository = new UsersRepository();
+    await repository.init();
+    usersRepository = repository; // only once usable: a failed init is tried again by the next caller
+    return repository;
+  } finally {
     usersRepositoryInitializing = false;
   }
-  return usersRepository;
 }

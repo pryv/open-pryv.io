@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Username in the host, urlencoded `_json`
+
+- **Account names that begin a route name** (DNS-style platforms): on its own host, an account whose name
+  is the start of a path (e.g. `profi` and `/profile/public`, `acces` and `/accesses`) was taken for being
+  in the path already, and the request was read as another account's. Only a first path segment equal to
+  the username (without regard to case) is now left as it is. A path beginning with another account's
+  longer name on an account's host (`alice.<domain>/alice2/events`) is therefore no longer read as that
+  other account.
+- **A form body holding `_json` more than once** is refused (400 `invalid-request-structure`), as a
+  repeated `_method` or `_auth` already was; it was ignored, and the form fields taken as the parameters.
+
 ### Platform configuration: restarts from the API, history, validation, files report
 
 Operators: the groundwork for configuring the platform without editing each core's files.
