@@ -920,49 +920,47 @@ describe('[DCHC] consent accepted by a delegate for the account it manages (in-p
       'no revoke sent for the kept grant');
   });
 
-  it('[CSERD1] the owner keeps an updated grant, named as accesses.get returns it or by its base id; an older serial is refused, nothing changes', async function () {
-    for (const which of ['current', 'bare']) {
-      await freshRelationship();
-      const { grantId, grantToken } = await consentGivenByDelegate('cserd1-' + which);
-      let listed = await kidAccess(grantId);
-      const older = [];
-      for (let i = 0; i < 2; i++) {
-        older.push(listed.id);
-        const upd = await coreRequest.put(kid.accessesPath + '/' + listed.id).set('Authorization', kid.token).send({ name: 'renamed ' + cuid() });
-        assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
-        listed = upd.body.access;
-      }
-      assert.strictEqual(listed.id, base(grantId) + ':2', 'premise: a versioned id');
-      for (const stale of [older[1], base(grantId) + ':9']) {
-        const res = await detachRequest(carer, [stale]);
-        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
-        assert.strictEqual(res.body.error?.id, 'delegation-invalid-keep-list', JSON.stringify(res.body));
-        assert.deepStrictEqual(res.body.error.data, { accessId: stale, currentSerial: 2 });
-      }
-      assert.strictEqual((await kidAccess(grantId)).clientData.delegation?.relId, rel.relId, 'the grant keeps its lineage');
-      assert.strictEqual((await coreRequest.get(kid.accessInfoPath).set('Authorization', rel.patToken)).status, 200, 'the delegation is untouched');
-      await detach(carer, [which === 'current' ? listed.id : base(grantId)]);
-      const kept = await kidAccess(grantId);
-      assert.ok(kept != null, 'the kept grant is still there');
-      assert.strictEqual(kept.clientData.delegation, undefined, JSON.stringify(kept.clientData));
-      assert.strictEqual((await coreRequest.get(kid.accessInfoPath).set('Authorization', grantToken)).status, 200);
+  it('[CSERD1] the owner keeps an updated grant, named as accesses.get returns it; an older serial or the bare id is refused, nothing changes', async function () {
+    await freshRelationship();
+    const { grantId, grantToken } = await consentGivenByDelegate('cserd1');
+    let listed = await kidAccess(grantId);
+    const older = [];
+    for (let i = 0; i < 2; i++) {
+      older.push(listed.id);
+      const upd = await coreRequest.put(kid.accessesPath + '/' + listed.id).set('Authorization', kid.token).send({ name: 'renamed ' + cuid() });
+      assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+      listed = upd.body.access;
     }
+    assert.strictEqual(listed.id, base(grantId) + ':2', 'premise: a versioned id');
+    for (const stale of [older[1], base(grantId) + ':9', base(grantId)]) {
+      const res = await detachRequest(carer, [stale]);
+      assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.id, 'delegation-invalid-keep-list', JSON.stringify(res.body));
+      assert.deepStrictEqual(res.body.error.data, { accessId: stale, currentSerial: 2 });
+    }
+    assert.strictEqual((await kidAccess(grantId)).clientData.delegation?.relId, rel.relId, 'the grant keeps its lineage');
+    assert.strictEqual((await coreRequest.get(kid.accessInfoPath).set('Authorization', rel.patToken)).status, 200, 'the delegation is untouched');
+    await detach(carer, [listed.id]);
+    const kept = await kidAccess(grantId);
+    assert.ok(kept != null, 'the kept grant is still there');
+    assert.strictEqual(kept.clientData.delegation, undefined, JSON.stringify(kept.clientData));
+    assert.strictEqual((await coreRequest.get(kid.accessInfoPath).set('Authorization', grantToken)).status, 200);
   });
 
   it('[CSERD2] a grant the delegate widens after the owner read it is not kept by the id the owner read', async function () {
     await freshRelationship();
     const { grantId, grantToken } = await consentGivenByDelegate('cserd2');
-    const first = await kidAccess(grantId);
-    const renamed = await coreRequest.put(kid.accessesPath + '/' + first.id).set('Authorization', kid.token).send({ name: 'renamed ' + cuid() });
-    assert.strictEqual(renamed.status, 200, JSON.stringify(renamed.body));
-    const reviewed = renamed.body.access;
+    // Never updated: listed, and named in the review, by its bare id.
+    const reviewed = await kidAccess(grantId);
+    assert.strictEqual(reviewed.id, base(grantId));
     const widened = await coreRequest.put(kid.accessesPath + '/' + reviewed.id).set('Authorization', rel.patToken)
       .send({ permissions: reviewed.permissions.map((p) => p.level === 'read' ? { ...p, level: 'manage' } : p) });
     assert.strictEqual(widened.status, 200, 'premise: the delegate can change what it granted: ' + JSON.stringify(widened.body));
-    assert.strictEqual(widened.body.access.id, base(grantId) + ':2');
+    assert.strictEqual(widened.body.access.id, base(grantId) + ':1');
     const res = await detachRequest(carer, [reviewed.id]);
     assert.strictEqual(res.status, 400, JSON.stringify(res.body));
     assert.strictEqual(res.body.error?.id, 'delegation-invalid-keep-list', JSON.stringify(res.body));
+    assert.deepStrictEqual(res.body.error.data, { accessId: reviewed.id, currentSerial: 1 });
     // Removing the delegate never depends on the review.
     await detach();
     assert.strictEqual(await kidAccess(grantId), undefined);

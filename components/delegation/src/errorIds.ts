@@ -95,7 +95,7 @@ const DelegationErrorIds = {
   GRANT_REQUIRES_OWNER: 'delegation-grant-requires-owner',
   // detachDelegate's `keepAccessIds` is not a list of strings, or names an
   // access that is not a consent grant given through the relationship being
-  // removed, or one by a serial that is not its current one (`data.currentSerial`
+  // removed, or one by an id that is not its current one (`data.currentSerial`
   // then). The whole call is refused before anything is written.
   INVALID_KEEP_LIST: 'delegation-invalid-keep-list',
   // A delegated session (a personal token carrying a delegation marker, such

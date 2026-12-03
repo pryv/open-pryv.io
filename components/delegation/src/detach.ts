@@ -171,12 +171,12 @@ async function detachDelegate (deps: DetachDeps, params: {
       throw delegationError(DelegationErrorIds.INVALID_KEEP_LIST,
         'keepAccessIds may only name consent grants given through this delegation', 400, { accessId: named.given });
     }
-    if (named.serial != null && named.serial !== (grant.serial ?? null)) {
+    if (named.serial !== (grant.serial ?? null)) {
       throw delegationError(DelegationErrorIds.INVALID_KEEP_LIST,
         'keepAccessIds names a version of a consent grant that is not its current one', 400,
         { accessId: named.given, currentSerial: grant.serial ?? null });
     }
-    keep.set(named.base, named.serial ?? keep.get(named.base) ?? null);
+    keep.set(named.base, named.serial);
   }
 
   return await teardownAnchor(deps, {
@@ -334,27 +334,25 @@ async function releaseRelationship (deps: DetachDeps, params: {
   return { released: true, ...outcome };
 }
 
-/** The grants the owner keeps: base access id to the serial named, null when none was. */
+/** The grants the owner keeps: base access id to the serial named, null for one never updated. */
 type KeepList = Map<string, number | null>;
 
 /**
- * Whether the owner keeps this grant, as it is now: one named by its serial
- * and updated since the list was checked is not the grant reviewed, and goes.
+ * Whether the owner keeps this grant, as it is now: one updated since the list
+ * was checked is not the grant reviewed, and goes.
  */
 function isKept (keep: KeepList, grant: AccessRow): boolean {
-  const serial = keep.get(grant.id);
-  return serial !== undefined && (serial === null || serial === (grant.serial ?? null));
+  return keep.has(grant.id) && keep.get(grant.id) === (grant.serial ?? null);
 }
 
 /**
  * The access ids of the keep list, parsed: absent means keep nothing; anything
  * but an array of non-empty strings is refused before the relationship is
- * read. The API returns an updated grant's id as `<base>:<serial>`: the base
- * names the grant, and a serial must be its current one (keeping retains an
- * access, so a grant changed since the owner read it is not kept unseen;
- * removing never depends on it, the list may be empty). Without a serial no
- * version is named. A value that is no reference names no grant and is refused
- * as such.
+ * read. The API returns an updated grant's id as `<base>:<serial>`, and the id
+ * must be its current one, as for `accesses.update`: without a serial, a grant
+ * never updated. Keeping retains an access, so a grant changed since the owner
+ * read it is not kept unseen; removing never depends on it, the list may be
+ * empty. A value that is no reference names no grant and is refused as such.
  */
 function parseKeepList (raw: unknown): Array<{ given: string; base: string | null; serial: number | null }> {
   if (raw == null) return [];

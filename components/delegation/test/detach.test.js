@@ -450,10 +450,10 @@ describe('delegation detach — active teardown', function () {
       assert.notEqual(await store.findAnchorByRelId(mall, USER_B, 'rel-2'), null);
     });
 
-    it('[DDK11] a keep id with a serial must be the grant\'s current one; without a serial no version is named', async function () {
+    it('[DDK11] a keep id must be the grant\'s current one: with its serial once updated, bare when never updated', async function () {
       for (const [current, suffix, ok] of [
-        [2, ':2', true], [2, '', true], [null, '', true],
-        [2, ':1', false], [2, ':3', false], [null, ':1', false], [2, ':2 ', false], [2, ':02', false], [2, ':2:2', false],
+        [2, ':2', true], [null, '', true],
+        [2, '', false], [2, ':1', false], [2, ':3', false], [null, ':1', false], [2, ':2 ', false], [2, ':02', false], [2, ':2:2', false],
       ]) {
         const label = current + ' named ' + JSON.stringify(suffix);
         const mall = makeFakeMall();
@@ -471,7 +471,7 @@ describe('delegation detach — active teardown', function () {
         await assert.rejects(detachWith(mall, [named]), (e) => {
           assert.equal(e.id, 'delegation-invalid-keep-list', label);
           assert.equal(e.httpStatus, 400);
-          const isRef = /^:[1-9][0-9]*$/.test(suffix);
+          const isRef = /^(:[1-9][0-9]*)?$/.test(suffix);
           assert.deepEqual(e.data, isRef ? { accessId: named, currentSerial: current } : { accessId: named }, label);
           return true;
         });
@@ -479,17 +479,17 @@ describe('delegation detach — active teardown', function () {
       }
     });
 
-    it('[DDK12] a grant named by its serial and updated while the detach runs is not kept, however else it is named', async function () {
-      for (const [names, kept] of [[(id) => [id + ':1'], 0], [(id) => [id, id + ':1'], 0], [(id) => [id + ':1', id], 0], [(id) => [id], 1]]) {
+    it('[DDK12] a grant updated while the detach runs is not kept', async function () {
+      for (const [from, to, kept] of [[1, 2, 0], [undefined, 1, 0], [1, 1, 1], [undefined, undefined, 1]]) {
         const mall = makeFakeMall();
         await seedActiveRelationship(mall);
         const { grant } = await seedConsentGrant(mall, 'consent-1');
         const row = async () => (await mall.accesses.get(USER_B)).find((a) => a.id === grant.id);
-        (await row()).serial = 1;
+        if (from != null) (await row()).serial = from;
         const spies = {};
         // step (1) runs after the keep list was checked
-        const outcome = await detachWith(mall, names(grant.id), spies, async () => { (await row()).serial = 2; });
-        assert.equal(outcome.keptConsentGrants, kept, JSON.stringify(names('x')));
+        const outcome = await detachWith(mall, [grant.id + (from == null ? '' : ':' + from)], spies, async () => { if (to != null) (await row()).serial = to; });
+        assert.equal(outcome.keptConsentGrants, kept, from + ' to ' + to);
         assert.deepEqual(spies.revoked || [], kept === 1 ? [] : [grant.id]);
       }
     });
