@@ -600,7 +600,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
         result.configMeta = doc.configMeta;
         if (!digestOnly) {
           // What each line of this core's own configuration does now (the files
-          // report of bin/platform-config.js): `files` on the keys it sets.
+          // report of bin/platform-config.js), by key, beside `keys` (so the
+          // entries, and the digests computed on them, are unchanged).
           const { listEntries } = require('business/src/platformConfig/index.ts');
           let rows = new Map();
           try {
@@ -608,12 +609,10 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
           } catch (err) {
             logger.warn('[config-effective-read] platform store rows not read for the files report: ' + (err instanceof Error ? err.message : String(err)));
           }
-          for (const line of filesReport({ scopes, rows, config })) {
-            const files = { status: line.status, reason: line.reason, layers: line.layers };
-            const under = line.key + '.';
-            for (const k of Object.keys(doc.keys)) if (k === line.key || k.startsWith(under)) (doc.keys[k] as Record<string, unknown>).files = files;
-          }
+          const files: Record<string, unknown> = {};
+          for (const line of filesReport({ scopes, rows, config })) files[line.key] = { status: line.status, reason: line.reason, layers: line.layers };
           result.keys = doc.keys;
+          result.files = files;
         }
         next();
       } catch (err) {

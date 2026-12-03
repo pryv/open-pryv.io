@@ -176,15 +176,14 @@ export function buildEffectiveConfig (input: SnapshotInput): EffectiveConfig {
 
 /**
  * `sha256(stableStringify({ format, keys }))`, where `keys` holds each entry
- * without `source`, `scope` and `files` (what this core's own lines do, see
- * platformConfig/filesReport.ts): `full` over every key, `platform` over the
+ * without `source` and `scope`: `full` over every key, `platform` over the
  * keys of scope `platform`. Anyone holding the document can recompute them.
  */
 export function computeDigests (keys: Record<string, KeyEntry>): { full: string, platform: string } {
   const full: Record<string, unknown> = Object.create(null);
   const platform: Record<string, unknown> = Object.create(null);
   for (const k of Object.keys(keys)) {
-    const { source: _source, scope, files: _files, ...rest } = keys[k] as KeyEntry & { files?: unknown };
+    const { source: _source, scope, ...rest } = keys[k];
     full[k] = rest;
     if (scope === 'platform') platform[k] = rest;
   }

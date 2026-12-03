@@ -354,7 +354,7 @@ node bin/platform-config.js seed
   remove the line), `movable` (the store can hold it: `seed` or the portal, then remove the line) or `floor` (it
   stays, with the reason: how to reach the store, this core's secrets, its listening sockets, a key the store does
   not hold yet, a value the boot checks require locally). No value is printed. `GET /system/admin/config/effective`
-  gives the same per key as `files: { status, reason, layers }` (left out of the digests).
+  gives the same beside `keys`, as `files: { <key>: { status, reason, layers } }`.
 - Secrets drift: each core publishes on its platform row the fingerprints of the secrets of its files that every
   core must share (`auth.adminAccessKey`, `auth.filesReadTokenSecret`, `platform.piiHmacKey`, `letsEncrypt.atRestKey`,
   `cluster.peerKey`, `accountErasure.ledger.hmacKey`, the rqlite password): 8 hex characters of an HMAC keyed by

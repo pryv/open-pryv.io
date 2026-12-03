@@ -22,10 +22,11 @@
   webhooks / CMC loop roles takes them at fork. `restartRequestHandler` (IPC `core:restart-workers`).
   Tested on a real cluster `[WRRS]`.
 - `business/src/platformConfig/secretFingerprints.ts` (`Platform.registerSelf` publishes them),
-  `business/src/platformConfig/filesReport.ts` (`[PLCF]`); `effectiveConfig/snapshot.ts`
-  `computeDigests` leaves out `files`.
+  `business/src/platformConfig/filesReport.ts` (`[PLCF]`), answered by `system.getEffectiveConfig` as `files`
+  beside `keys`.
 - api-server: `system.platformConfig.history`, `system.coreWorkers.get`, `system.coreWorkers.restart`
-  (route table, audit lists), `helpers/workersRestart.ts`; `[SYPC20]` to `[SYPC27]`; conformance
+  (route table, audit lists, `[AUG8]` lists the two as acts no access calls), `helpers/workersRestart.ts`;
+  `[SYPC20]` to `[SYPC28]`, `[MC07B]`; conformance
   `[PLATCFG15]` to `[PLATCFG17]` on both platform engines.
 
 ### CMC: counterparty writes limited to its own channel messages

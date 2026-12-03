@@ -702,18 +702,22 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     }
   });
 
-  it('[SYPC26] the effective configuration says what each line of this core\'s own configuration does (`files`), outside the digests', async () => {
+  it('[SYPC26] the effective configuration says what each line of this core\'s own configuration does (`files`), beside the keys', async () => {
     const res = await coreRequest.get('/system/admin/config/effective').set('authorization', adminKey);
     assert.equal(res.status, 200);
-    const withFiles = Object.entries(res.body.keys).filter(([, e]) => e.files != null);
-    assert.ok(withFiles.length > 0, 'the test configuration file sets keys');
-    for (const [k, e] of withFiles) {
-      assert.ok(['floor', 'movable', 'removable'].includes(e.files.status), k);
-      assert.equal(typeof e.files.reason, 'string', k);
-      assert.ok(Array.isArray(e.files.layers) && e.files.layers.length > 0, k);
+    const lines = Object.entries(res.body.files);
+    assert.ok(lines.length > 0, 'the test configuration file sets keys');
+    for (const [k, f] of lines) {
+      assert.ok(['floor', 'movable', 'removable'].includes(f.status), k);
+      assert.equal(typeof f.reason, 'string', k);
+      assert.ok(Array.isArray(f.layers) && f.layers.length > 0, k);
     }
+    assert.equal(res.body.files['auth.adminAccessKey'].status, 'floor', 'a secret of the files stays');
+    assert.ok(!JSON.stringify(res.body.files).includes(adminKey), 'no value');
     const { computeDigests } = require('business/src/effectiveConfig/snapshot.ts');
-    assert.deepEqual(computeDigests(res.body.keys), res.body.configMeta.digests, 'the digests do not cover `files`');
+    assert.deepEqual(computeDigests(res.body.keys), res.body.configMeta.digests, 'the keys and their digests are unchanged');
+    const digestOnly = await coreRequest.get('/system/admin/config/effective?digest=true').set('authorization', adminKey);
+    assert.equal(digestOnly.body.files, undefined);
   });
 
   // The command-line tool runs in its own process, with the release's schema

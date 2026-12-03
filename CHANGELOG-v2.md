@@ -36,8 +36,8 @@ Operators: the groundwork for configuring the platform without editing each core
 - **Files report:** `node bin/platform-config.js files-report` says, for every key set in this core's
   files, environment or command line, whether the line is `removable` (equal to the default or to the
   store value this core applies), `movable` (the store can hold it) or `floor` (it stays, with the
-  reason); no value printed. `GET /system/admin/config/effective` gives the same per key as
-  `files: { status, reason, layers }`, left out of the digests.
+  reason); no value printed. `GET /system/admin/config/effective` gives the same beside `keys`:
+  `files: { <key>: { status, reason, layers } }` (the keys and their digests are unchanged).
 
 ### DNS: the zone in the platform store (bare domain, MX, CAA, generated NS and SOA)
 
