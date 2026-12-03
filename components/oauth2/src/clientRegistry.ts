@@ -28,7 +28,7 @@
 
 import { createRequire } from 'node:module';
 
-import type { PlatformDB } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';
+import type { PlatformDB, PlatformReadMode } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { OAuthClient, ClientStatus } from './storage.ts';
 import { MAX_SYNTH_ENTRIES, canonicalJson } from './scopeGrammar.ts';
 import { validatePublicJwkSet, keyMatchesAlg, CLIENT_ASSERTION_ALGS } from './jwks.ts';
@@ -45,9 +45,11 @@ const storage = require('./storage.ts');
 /**
  * Look up a client by `client_id`. Returns null if no such client
  * is registered (caller maps to `invalid_client` / `unknown-client`).
+ * @param [read] for answers that are not written back (introspection), see
+ *   `PlatformReadMode`.
  */
-export async function getClient (platform: PlatformDB, clientId: string): Promise<OAuthClient | null> {
-  return storage.getClient(platform, clientId);
+export async function getClient (platform: PlatformDB, clientId: string, read?: PlatformReadMode): Promise<OAuthClient | null> {
+  return storage.getClient(platform, clientId, read);
 }
 
 /**

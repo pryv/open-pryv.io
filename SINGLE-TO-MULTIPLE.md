@@ -259,6 +259,7 @@ A **two-core cluster is a trap for availability**: quorum is 2-of-2, so if *eith
 **Recommendations:**
 - Add cores **one at a time**, and confirm each is stable and reachable before adding the next.
 - **Extra cores join as non-voters by default** — pass `--bootstrap-as-voter` only when deliberately building a ≥3-voter HA cluster. A non-voter replicates everything and serves its users, but cannot drag the cluster down if it goes away.
+- Platform reads of a core that is not the leader (a non-voter, or a voter far from the leader) go to the leader, one network round trip each, except token introspection (`POST /oauth2/introspect`): it reads this core's own copy when it is fresh, see `storages.engines.rqlite.localReadFreshnessMs` (default 1000 ms, 0 = always the leader).
 - Keep a recovery runbook ready: if you lose quorum, a surviving core can be forced back to a single-node cluster with an rqlite recovery file, `raft/peers.json` inside its data directory (`storages.engines.rqlite` `dataDir`), which `rqlited` applies when it starts and then renames `raft/peers.info`. See the rqlite recovery docs for the exact file format.
 
 ### Presets — which role for which topology

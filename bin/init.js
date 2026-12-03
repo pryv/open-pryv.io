@@ -1524,6 +1524,20 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     rqlite:
 # #       readWaitMs: 3000
 
+# # storages.engines.rqlite.localReadFreshnessMs: reads that tolerate a short
+# # delay (OAuth token introspection: client records, client revocations, the
+# # token index) are answered by this core's own copy of the platform DB once it
+# # was seen in sync with the leader and while it hears from the leader
+# # within this time (default 1000 ms, at most 60000); otherwise by the leader.
+# # In normal replication an operator's revoke or suspend reaches a core that is
+# # not the leader after the replication delay; a copy catching up after an
+# # outage this process did not notice (a few seconds at most) can answer from
+# # older data until it has caught up. 0 = always ask the leader.
+# # storages:
+# #   engines:
+# #     rqlite:
+# #       localReadFreshnessMs: 1000
+
 # # storages.engines.rqlite.logFile: by default the embedded rqlited writes
 # # to the master's own output; set a path to have it append there instead.
 # # storages.platform.integrityCheckIntervalMs: the master re-checks this
