@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## 2.0.0-rc.98 - 2026-12-02
+## 2.0.0-rc.98 - 2026-12-03
 
 ### Accesses: `none` entries in checkApp and stream provisioning
 
