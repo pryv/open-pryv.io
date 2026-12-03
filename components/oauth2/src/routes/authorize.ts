@@ -65,7 +65,7 @@ export const MAX_SCOPE_BYTES = 8192;
 export type AuthorizeDeps = {
   config: { get (key: string): unknown };
   platform: PlatformDB; // raw PlatformDB
-  /** Test seam for the cmc offer read (defaults to global fetch). */
+  /** Test seam for the cmc offer read (defaults to the guarded peerFetch). */
   offerFetch?: typeof fetch;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`). */
   perUserIssuerOf?: PerUserIssuerOf;

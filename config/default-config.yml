@@ -1927,7 +1927,7 @@ delegation:
 # Cross-account messaging and consent (the `:_cmc:` namespace plugin).
 cmc:
   # Calls to a counterparty (consent deliveries, chat, revocations, delegation
-  # and OAuth notices) go to URLs the other side supplies. Such a call is
+  # and OAuth notices, OAuth consent offers) go to URLs the other side supplies. Such a call is
   # refused when the URL's host is, or resolves to, a loopback, private,
   # link-local or otherwise reserved address (the same rules as webhooks),
   # uses http (unless cluster.allowInsecurePeerUrl), answers with a redirect or

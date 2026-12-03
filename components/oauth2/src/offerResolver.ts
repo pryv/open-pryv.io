@@ -27,6 +27,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { peerFetch } from 'business/src/outbound/peerFetch.ts';
 const require = createRequire(import.meta.url);
 
 const { readOfferViaCapability, permissionsFromOffer, allowsUserChoice } =
@@ -80,6 +81,12 @@ export class OfferResolveError extends Error {
   }
 }
 
+/**
+ * The offer's URL is the client's: read like any counterparty's
+ * (private and reserved destinations, http and redirects refused).
+ */
+const guardedFetch = ((url: string, init?: Parameters<typeof peerFetch>[1]) => peerFetch(url, init)) as unknown as typeof fetch;
+
 type ResolveDeps = {
   fetch?: typeof fetch;
   timeoutMs?: number;
@@ -123,7 +130,7 @@ export async function resolveOffer (params: {
   deps?: ResolveDeps;
 }): Promise<ResolvedOffer> {
   const { offerName, capabilityUrl } = params;
-  const fetchFn = params.deps?.fetch ?? fetch;
+  const fetchFn = params.deps?.fetch ?? guardedFetch;
 
   const cacheKey = offerName + '\n' + capabilityUrl;
   const cached = offerCache.get(cacheKey);
@@ -140,6 +147,11 @@ export async function resolveOffer (params: {
     });
   } catch (e: unknown) {
     const err = e as Error & { id?: string };
+    // What made the destination refused (its host, the rule) stays in the log.
+    if (err.id === 'cmc-capability-destination-refused') {
+      logServerWarning(`offer "${offerName}" cannot be resolved: ${err.message}`);
+      throw new OfferResolveError(`offer "${offerName}" cannot be resolved: its URL may not be called`, err.id);
+    }
     throw new OfferResolveError(
       `offer "${offerName}" cannot be resolved: ${err.message}`, err.id);
   }

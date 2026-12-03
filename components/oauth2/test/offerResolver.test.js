@@ -76,6 +76,37 @@ describe('[OAUTH-OFR] offer resolution', () => {
     });
   });
 
+  describe('[OAUTH-OFR-GUARD] the destination is checked', () => {
+    const { setPeerTransportForTests, getPeerTransportForTests } = require('business/src/outbound/peerFetch.ts');
+    let previous, originalFetch;
+    beforeEach(() => { previous = getPeerTransportForTests(); originalFetch = globalThis.fetch; });
+    afterEach(() => { setPeerTransportForTests(previous); globalThis.fetch = originalFetch; });
+
+    it('[OFR-G1] without a fetch given, the offer is read through the guarded client, never the global one', async () => {
+      const fetchFn = offerFetch(baseOffer());
+      globalThis.fetch = async () => { throw new Error('the global fetch was used'); };
+      setPeerTransportForTests(fetchFn);
+      const offer = await resolveOffer({ offerName: 'study-G', capabilityUrl: CAP_URL });
+      assert.equal(offer.offerEventId, 'ev-offer-1');
+      assert.equal(fetchFn.calls.length, 1);
+    });
+
+    it('[OFR-G2] a private, loopback or http destination is refused before any call, with a generic description', async () => {
+      const fetchFn = offerFetch(baseOffer());
+      globalThis.fetch = fetchFn;
+      setPeerTransportForTests(fetchFn);
+      for (const capabilityUrl of ['https://t@192.168.1.1/', 'https://t@10.0.0.7:8443/x/', 'https://t@169.254.169.254/', 'http://t@myapp.example.com/']) {
+        await assert.rejects(resolveOffer({ offerName: 'study-G', capabilityUrl }), (e) => {
+          assert.ok(e instanceof OfferResolveError);
+          assert.equal(e.cmcErrorId, 'cmc-capability-destination-refused');
+          assert.equal(e.message, 'offer "study-G" cannot be resolved: its URL may not be called');
+          return true;
+        });
+      }
+      assert.equal(fetchFn.calls.length, 0);
+    });
+  });
+
   describe('[OAUTH-OFR-DUP] one level per stream', () => {
     it('[OFR-D1] an offer naming one stream twice (any spelling) is refused with a generic description', async () => {
       for (const permissions of [

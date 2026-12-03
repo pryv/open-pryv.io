@@ -247,7 +247,8 @@ The `scope` parameter carries exactly **one consent-offer reference**,
 2. **The operator registers the offer on the client**:
    `--cmc-offer <name>=<capabilityUrl>` together with `--scope cmc:<name>`.
 3. **At `GET /oauth2/authorize`** the core resolves the offer through its
-   capability URL and embeds the permission set + consent texts into the
+   capability URL (called as any counterparty's: https, no private or reserved
+   destination but those of `cmc.allowedPrivateHosts`, no redirect) and embeds the permission set + consent texts into the
    HMAC-signed state — the consent UI displays exactly what the server
    resolved, and the accept step can only grant a subset of it.
 4. **On accept** the core drives a real cross-account consent
