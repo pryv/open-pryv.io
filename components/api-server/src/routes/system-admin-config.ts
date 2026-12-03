@@ -57,11 +57,11 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
     const query = (req.query as Record<string, unknown> | undefined)?.validateOnly;
     return query !== undefined ? query : body(req).validateOnly;
   };
-  const setId = setMethodId('system.platformConfig.set');
   const validateId = setMethodId('system.platformConfig.validate');
-  expressApp.put(base + '/:key', contentType.json, (req: PryvRequest, res: Response, next: NextFunction) => {
+  expressApp.put(base + '/:key', contentType.json, setMethodId('system.platformConfig.set'), (req: PryvRequest, res: Response, next: NextFunction) => {
     const validateOnly = validateOnlyOf(req);
-    (validateOnly !== undefined && validateOnly !== false && validateOnly !== 'false' ? validateId : setId)(req, res, next);
+    if (validateOnly !== undefined && validateOnly !== false && validateOnly !== 'false') return validateId(req, res, next);
+    next();
   }, (req: PryvRequest, res: Response, next: NextFunction) => {
     const validateOnly = validateOnlyOf(req);
     call(req, res, next, Object.assign({}, body(req), { key: req.params.key }, validateOnly === undefined ? {} : { validateOnly }));
