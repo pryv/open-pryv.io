@@ -32,7 +32,7 @@ type RqliteResult = { columns?: string[]; values?: RqliteCell[][]; rows_affected
 // and serves the cached name→core routing read (getUserCore with purpose
 // 'routing'). At every level, no answer is an error, never "no row".
 // Single-row reads may ask for a node-local answer (`PlatformReadMode`), used
-// once the node reported itself in sync and while it hears from the leader
+// once the node was seen in sync and while it hears from the leader
 // within `localReadFreshnessMs`, see `#readRows`.
 type ReadLevel = 'none' | 'weak' | 'linearizable' | 'strong';
 
@@ -40,8 +40,8 @@ type ReadLevel = 'none' | 'weak' | 'linearizable' | 'strong';
 const READ_RETRY_MS = 100;
 /** Ceiling of `localReadFreshnessMs` (one minute: past it, node-local reads bound nothing useful). */
 const MAX_LOCAL_READ_FRESHNESS_MS = 60_000;
-/** Pause between two reads of this node's applied index during a sync check. */
-const SYNC_POLL_MS = 25;
+/** Pauses between two reads of this node's applied index during a sync check (the last one repeated). */
+const SYNC_POLL_MS = [25, 50, 100, 200];
 
 /**
  * A statement rqlite did not answer: no leader, leader unreachable, HTTP 503,
@@ -116,6 +116,14 @@ class DBrqlite {
   #lastAnswerAt: number = 0;
   /** The sync check in progress, if any. */
   #syncCheck: Promise<boolean> | null = null;
+  /** Pause of the reads' own checks after one that did not pass. */
+  localSyncRetryMs: number = 1000;
+  /** The same when the node cannot answer the check at all (credentials refused, no log index). */
+  localSyncUnavailableRetryMs: number = 60_000;
+  /** Reads start no check before this time (ms). */
+  #nextSyncCheckAt: number = 0;
+  #syncUnavailableLogged: boolean = false;
+  #logger: { warn: (message: string) => void } | null = null;
   /**
    * Set when a read used its whole wait without an answer: later reads make
    * one attempt only, until a read is answered again (a long outage fails fast).
@@ -128,9 +136,10 @@ class DBrqlite {
    * @param [options.auth] credentials on the HTTP API (`readAuthConfig` of
    *   `storages.engines.rqlite.auth`); null or absent: none sent.
    */
-  constructor (url?: string, options?: { readWaitMs?: number, localReadFreshnessMs?: number, auth?: { username: string, password: string } | null }) {
+  constructor (url?: string, options?: { readWaitMs?: number, localReadFreshnessMs?: number, auth?: { username: string, password: string } | null, logger?: { warn: (message: string) => void } | null }) {
     this.url = url || 'http://localhost:4001';
     this.closed = false;
+    this.#logger = options?.logger ?? null;
     if (options?.auth != null) this.#authHeader = basicAuthHeader(options.auth);
     if (options?.readWaitMs != null) {
       this.readWaitMs = checkMs('readWaitMs', options.readWaitMs);
@@ -155,13 +164,15 @@ class DBrqlite {
    * node's against the last one it received from the leader, so it passes
    * before the entries are applied, and at once on a node that has not heard
    * of what it missed yet.
-   * Not blocking for reads: until it passes, they go to the leader.
+   * Not blocking for reads: until it passes, they go to the leader; they start
+   * a check again `localSyncRetryMs` after one that did not pass.
    */
   async syncLocalReads (): Promise<boolean> {
     if (this.#isLocalSynced()) return true;
     if (this.#syncCheck == null) {
       const generation = this.#syncGeneration;
       this.#syncCheck = (async () => {
+        this.#nextSyncCheckAt = 0;
         try {
           const inSync = await this.#checkSync();
           // Contact lost while the check was answered: it says nothing any more.
@@ -169,7 +180,8 @@ class DBrqlite {
             this.#localSynced = true;
             this.#answered();
           }
-        } catch { /* not in sync, or not reachable: checked again at the next node-local read */ }
+        } catch { /* not in sync, or not reachable: checked again later */ }
+        if (!this.#localSynced) this.#nextSyncCheckAt ||= Date.now() + this.localSyncRetryMs;
         this.#syncCheck = null;
         return this.#localSynced;
       })();
@@ -180,6 +192,7 @@ class DBrqlite {
   /** One sync check, see `syncLocalReads`; throws or answers false when not shown in sync in time. */
   async #checkSync (): Promise<boolean> {
     const deadline = Date.now() + this.localSyncWaitMs;
+    // The answer, or null when there is none to use: the check ends there.
     const fetchJson = async (path: string, body?: string) => {
       const res = await fetch(this.url + path, {
         method: body == null ? 'GET' : 'POST',
@@ -187,17 +200,37 @@ class DBrqlite {
         body,
         signal: AbortSignal.timeout(Math.max(1, deadline - Date.now()))
       });
-      return res.ok ? await res.json() : null;
+      if (res.ok) return await res.json();
+      await res.text();
+      if (res.status === 401 || res.status === 403) {
+        this.#syncUnavailable(`rqlite refused ${path.split('?')[0]} (HTTP ${res.status}): its credentials need the permissions \`query\` and \`status\``);
+      }
+      return null;
     };
     const read = await fetchJson('/db/query?level=strong&raft_index', '[["SELECT 1"]]');
-    const target = read?.error == null && read?.results?.[0]?.error == null ? read?.raft_index : null;
-    if (!Number.isSafeInteger(target) || target < 1) return false;
-    for (;;) {
-      const applied = (await fetchJson('/status'))?.store?.fsm_index;
-      if (Number.isSafeInteger(applied) && applied >= target) return true;
-      if (Date.now() + SYNC_POLL_MS >= deadline) return false;
-      await new Promise((resolve) => setTimeout(resolve, SYNC_POLL_MS));
+    if (read == null || read.error != null || read.results?.[0] == null || read.results[0].error != null) return false;
+    const target = read.raft_index;
+    if (!Number.isSafeInteger(target) || target < 1) {
+      this.#syncUnavailable('rqlite gives no log index with a strong read (`raft_index`)');
+      return false;
     }
+    for (let i = 0; ; i++) {
+      const status = await fetchJson('/status?key=store');
+      if (status == null) return false;
+      const applied = (status.store ?? status).fsm_index;
+      if (Number.isSafeInteger(applied) && applied >= target) return true;
+      const pause = SYNC_POLL_MS[Math.min(i, SYNC_POLL_MS.length - 1)];
+      if (Date.now() + pause >= deadline) return false;
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+  }
+
+  /** This node cannot answer a sync check: said once, and not tried again for a while. */
+  #syncUnavailable (reason: string): void {
+    this.#nextSyncCheckAt = Date.now() + this.localSyncUnavailableRetryMs;
+    if (this.#syncUnavailableLogged) return;
+    this.#syncUnavailableLogged = true;
+    this.#logger?.warn(`${reason}: reads that could be answered by this node's own copy go to the leader (storages.engines.rqlite.localReadFreshnessMs)`);
   }
 
   /** The in-sync mark, dropped when this process went `localSyncIdleMs` without an answered exchange. */
@@ -332,7 +365,7 @@ class DBrqlite {
 
   /**
    * A single-row read that may be answered by this node (see PlatformReadMode).
-   * Only once the node reported itself in sync (`syncLocalReads`, started here
+   * Only once the node was seen in sync (`syncLocalReads`, started here
    * without waiting for it). The local attempt is made once, never retried:
    * refused as stale, not answered or failed, the default-level read (with its
    * own wait) decides.
@@ -340,7 +373,7 @@ class DBrqlite {
   async #readRows (sql: string, params: unknown[], read?: PlatformReadMode): Promise<Row[]> {
     if (read == null || this.localReadFreshnessMs === 0) return await this.query(sql, params);
     if (!this.#isLocalSynced()) {
-      this.syncLocalReads().catch(() => {});
+      if (Date.now() >= this.#nextSyncCheckAt) this.syncLocalReads().catch(() => {});
       return await this.query(sql, params);
     }
     let rows: Row[] | null = null;

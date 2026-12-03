@@ -293,12 +293,14 @@ describe('[RQLR] node-local reads', () => {
   const row = (value) => ({ results: [{ columns: ['value'], values: [[value]] }] });
   const NO_ROW = { results: [{ columns: ['value'] }] };
   const SYNC_READ = '/db/query?level=strong&raft_index';
-  let db, originalFetch, calls, urls, bodies, syncChecks, syncStatus, raftIndex, fsmIndexes;
-  // When set, the sync check's read answers only once this promise resolves.
+  const STATUS = '/status?key=store';
+  let db, originalFetch, calls, urls, bodies, syncChecks, syncStatus, syncAnswer, statusStatus, raftIndex, fsmIndexes;
+  // When set, the sync check's read answers only once this promise resolves
+  // (`'never'`: not before the request is aborted).
   let syncHeld = null;
 
   // The two requests of a sync check are counted apart: the strong read answers
-  // `syncStatus` (200: the index `raftIndex`), `/status` the next of `fsmIndexes`
+  // `syncStatus` (200: `syncAnswer`, or the index `raftIndex`), `/status` `statusStatus` and the next of `fsmIndexes`
   // (the last one repeated).
   function answer (answers) {
     calls = 0;
@@ -308,18 +310,24 @@ describe('[RQLR] node-local reads', () => {
     global.fetch = async (url, init) => {
       if (url.endsWith(SYNC_READ)) {
         syncChecks.push(url);
+        if (syncHeld === 'never') {
+          return await new Promise((resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(init.signal.reason));
+          });
+        }
         if (syncHeld != null) await syncHeld;
         return {
           ok: syncStatus === 200,
           status: syncStatus,
-          async json () { return { ...row(1), raft_index: raftIndex }; },
+          async json () { return syncAnswer ?? { ...row(1), raft_index: raftIndex }; },
           async text () { return ''; }
         };
       }
-      if (url.endsWith('/status')) {
+      if (url.endsWith(STATUS)) {
         syncChecks.push(url);
+        if (statusStatus !== 200) return { ok: false, status: statusStatus, async text () { return ''; } };
         const fsmIndex = fsmIndexes.length > 1 ? fsmIndexes.shift() : fsmIndexes[0];
-        return { ok: true, status: 200, async json () { return { store: { fsm_index: fsmIndex } }; } };
+        return { ok: true, status: 200, async json () { return { fsm_index: fsmIndex }; } };
       }
       urls.push(url);
       bodies.push(init?.body);
@@ -335,6 +343,8 @@ describe('[RQLR] node-local reads', () => {
     db = new DBrqlite('http://localhost:4001');
     originalFetch = global.fetch;
     syncStatus = 200;
+    syncAnswer = null;
+    statusStatus = 200;
     raftIndex = 7;
     fsmIndexes = [7];
     answer([]);
@@ -441,7 +451,7 @@ describe('[RQLR] node-local reads', () => {
     assert.match(urls[0], /[?&]level=none&freshness=250ms&freshness_strict(&|$)/);
   });
 
-  it('[RQLR7] node-local reads wait until the node once reported itself in sync, and again after contact was lost', async () => {
+  it('[RQLR7] node-local reads wait until the node was once seen in sync, and again after contact was lost', async () => {
     // A node that is not (yet) in sync: mode reads go to the leader, and a check starts.
     const fresh = new DBrqlite('http://localhost:4001');
     syncStatus = 503;
@@ -533,16 +543,18 @@ describe('[RQLR] node-local reads', () => {
     raftIndex = 42;
     fsmIndexes = [40, 41, 42];
     assert.equal(await behind.syncLocalReads(), true);
-    assert.equal(syncChecks.filter((url) => url.endsWith('/status')).length, 3);
+    assert.equal(syncChecks.filter((url) => url.endsWith(STATUS)).length, 3);
     // Still behind at the end of the wait, and answers that show nothing.
     const never = async (what) => {
       const lagging = new DBrqlite('http://localhost:4001');
       lagging.localSyncWaitMs = 80;
       answer([row('leader')]);
       assert.equal(await lagging.syncLocalReads(), false, what);
+      const checks = syncChecks.length;
       assert.equal(await lagging.getPlatformKv('k', 'local'), 'leader', what);
       assert.doesNotMatch(urls[0], /[?&]level=/);
-      await lagging.syncLocalReads();
+      assert.equal(syncChecks.length, checks, 'no new check at once: ' + what);
+      return checks;
     };
     fsmIndexes = [41];
     await never('applied index behind');
@@ -554,6 +566,69 @@ describe('[RQLR] node-local reads', () => {
     for (const index of [undefined, 0, '42']) {
       raftIndex = index;
       await never('no usable index: ' + index);
+    }
+    raftIndex = 42;
+    // An error answer of the read, and a status the node does not give: no polling.
+    for (const bad of [{ results: [], error: 'not leader', raft_index: 42 }, { results: [{ error: 'x' }], raft_index: 42 }, { results: [], raft_index: 42 }]) {
+      syncAnswer = bad;
+      assert.equal(await never(JSON.stringify(bad)), 1);
+    }
+    syncAnswer = null;
+    for (const status of [401, 403, 500, 503]) {
+      statusStatus = status;
+      assert.equal(await never('/status ' + status), 2, 'one read, one status');
+    }
+    statusStatus = 200;
+    // A read that never answers: the check ends at its wait.
+    syncHeld = 'never';
+    try {
+      const started = Date.now();
+      await never('no answer');
+      assert.ok(Date.now() - started < 1500, 'ended at localSyncWaitMs');
+    } finally {
+      syncHeld = null;
+    }
+    // Every reader of the mark sees a later check that passes.
+    answer([]);
+    assert.equal(await behind.syncLocalReads(), true);
+  });
+
+  it('[RQLRA] reads start a check again after a pause; a node that cannot answer one is said once and left alone longer', async () => {
+    const warnings = [];
+    const make = () => {
+      const d = new DBrqlite('http://localhost:4001', { logger: { warn: (m) => warnings.push(m) } });
+      d.localSyncRetryMs = 40;
+      d.localSyncUnavailableRetryMs = 150;
+      return d;
+    };
+    const read = async (d) => {
+      answer([row('leader')]);
+      assert.equal(await d.getPlatformKv('k', 'local'), 'leader');
+      // The check a read starts is not waited for.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return syncChecks.length;
+    };
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const behind = make();
+    syncStatus = 503;
+    assert.equal(await read(behind), 1);
+    assert.equal(await read(behind), 0, 'paused');
+    await sleep(50);
+    assert.equal(await read(behind), 1, 'checked again');
+    assert.deepEqual(warnings, []);
+
+    for (const refuse of [() => { syncStatus = 401; }, () => { syncStatus = 200; statusStatus = 403; }, () => { statusStatus = 200; raftIndex = undefined; }]) {
+      refuse();
+      warnings.length = 0;
+      const left = make();
+      assert.ok(await read(left) > 0);
+      await sleep(60);
+      assert.equal(await read(left), 0, 'left alone past the normal pause');
+      await sleep(150);
+      assert.ok(await read(left) > 0, 'tried again');
+      assert.equal(warnings.length, 1, 'said once');
+      assert.match(warnings[0], /localReadFreshnessMs/);
     }
   });
 });

@@ -21,6 +21,9 @@
   seconds, between two exchanges of a process, without that process noticing, can answer it from its older
   copy until it has replayed those seconds of writes. `localReadFreshnessMs: 0` restores the previous
   behaviour.
+- With an external `rqlited` (`storages.engines.rqlite.external`): its user also needs the `status` permission for
+  these local reads (otherwise they go to the leader, with one warning in the log); behind a load balancer over
+  several nodes, set `localReadFreshnessMs: 0`.
 - With `oauth.perUserIssuer`, the lookup that tells whether an account's host is served by this core (on every
   OAuth endpoint) uses the routing cache (`cluster.userCoreCache`), like the routing of API requests, instead
   of a platform read per request; a name the cache does not find is still confirmed by a platform read, so a

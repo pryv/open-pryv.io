@@ -28,7 +28,8 @@ function init (config: { url?: string, readWaitMs?: number, localReadFreshnessMs
   platformDB = new DBrqlite(config.url, {
     readWaitMs: config.readWaitMs,
     localReadFreshnessMs: config.localReadFreshnessMs,
-    auth: readAuthConfig(config.auth)
+    auth: readAuthConfig(config.auth),
+    logger: getLogger != null ? getLogger('platform:rqlite') : null
   });
   if (getLogger) _getLogger = getLogger;
 }

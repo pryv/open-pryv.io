@@ -1246,7 +1246,10 @@ created by `bin/init.js` have both; on a platform created earlier nothing change
 **Single core:** set `storages.engines.rqlite.auth.password` to a long random value (`openssl rand -base64 32`),
 restart. Setting `cluster.peerKey` (another random value) and `cluster.peerAuth: signed-only` too costs nothing and
 is carried to a core added later. With `storages.engines.rqlite.external: true`, start your own `rqlited` with a
-matching `-auth` file: the core only sends the credentials.
+matching `-auth` file: the core only sends the credentials. Its user needs the permissions `query`, `execute` and
+`status` (or `all`); without `status`, token introspection on a core whose node is not the leader keeps reading the
+leader (one warning in the log, see `localReadFreshnessMs`). With several external nodes behind a load balancer, set
+`storages.engines.rqlite.localReadFreshnessMs: 0`: the core could check one node and read another.
 
 **Multi-core (rolling restarts, no interruption):**
 
