@@ -130,6 +130,13 @@ class DependentsList {
     return this.dependentItems.length > 0;
   }
 
+  /** Takes the items matching `predicate` out of the list. */
+  take (predicate: (item: any) => boolean): any[] {
+    const taken = this.dependentItems.filter(predicate);
+    this.dependentItems = this.dependentItems.filter((item) => !predicate(item));
+    return taken;
+  }
+
   /**
    * Calls the function on every dependent item at once; resolves when all its
    * promises do.
@@ -207,6 +214,9 @@ class DatabaseFixture {
    */
   async user (name: any, attrs: any = {}, cb?: any) {
     await initMall();
+    // The same user built again (a `beforeEach`): the earlier item goes first,
+    // else `clean` would remove that user several times at once.
+    for (const earlier of this.dependents.take((item: any) => item.context.userName === name)) await earlier.remove();
     const u = new FixtureUser(this.context.forUser(name), name, attrs);
     await u.remove();
     return await this.dependents.addAndCreate(u, cb);
