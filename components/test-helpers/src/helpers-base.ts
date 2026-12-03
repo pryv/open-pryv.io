@@ -15,8 +15,8 @@ const require = createRequire(import.meta.url);
 // Pre-seed per-worker env vars BEFORE boiler.init runs in
 // `api-server-tests-config.ts` below. boiler reads `process.env` once
 // at `init()` and locks values into its env-store. If we wait for
-// `mochaHooks.beforeAll` or even `parallelWorkerSetup` module-load, the
-// env mirror lands too late — `components/cache/src/index.ts` calls
+// `mochaHooks.beforeAll` or even the `parallelWorkerSetup` load through
+// `test-helpers`, the env mirror lands too late: `components/cache/src/index.ts` calls
 // `loadConfiguration().catch()` at module-load which fires
 // `getConfig().then(c => c.get('tcpBroker:port'))`. That read happens
 // against the boiler env-store, locking the wrong port.
@@ -25,22 +25,13 @@ const require = createRequire(import.meta.url);
 // transitively, and MOCHA_WORKER_ID is set by mocha at worker fork
 // before any code in the worker process runs.
 //
-// Worker-only: parent mocha process doesn't have MOCHA_WORKER_ID set;
-// applying stride=0 in the parent would pin the broker to 4222 there
-// and the workers (which inherit env at fork) would then collide on
-// EADDRINUSE. Gating on MOCHA_WORKER_ID confines the override to
-// worker processes, and overrides any inherited-from-parent value.
+// Worker-only: the parent mocha process has no MOCHA_WORKER_ID; worker 0's
+// ports in the parent would pin the broker there, and the workers (which
+// inherit env at fork) would then collide on EADDRINUSE. Hence the module is
+// only loaded (it mirrors env at load) and applied in worker processes, where
+// it overrides any inherited-from-parent value.
 if (process.env.MOCHA_PARALLEL === '1' && process.env.MOCHA_WORKER_ID != null) {
-  const wid = parseInt(process.env.MOCHA_WORKER_ID, 10);
-  const stride = (Number.isFinite(wid) && wid >= 0 ? wid : 0) * 10;
-  process.env.storages__engines__rqlite__url = `http://localhost:${4011 + stride}`;
-  process.env.tcpBroker__port = String(4222 + stride);
-  // Mirror PG database name too, so TestServerContext-forked
-  // api-server children (hfs-server, root-seq etc.) talk to the SAME
-  // per-worker database as the test parent. Without this, parent writes
-  // to `pryv-node-test-w1` but forked children read from default
-  // `pryv-node-test` → 404 on every fixture lookup.
-  process.env.storages__engines__postgresql__database = `pryv-node-test-w${wid}`;
+  require('./parallelWorkerSetup.ts').presetWorkerEnv();
 }
 
 require('./api-server-tests-config.ts');

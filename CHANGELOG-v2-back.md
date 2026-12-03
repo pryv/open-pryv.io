@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Small fixes in utils, middleware and test helpers
+
+- `utils/deepMerge`: a plain object assigned to the target is copied at every depth. It was shared with its
+  source, so `deepMerge({}, a, b)` wrote `b` into `a` (`[DMRG6]`, `[DMRG7]`). Arrays and class instances
+  are still shared.
+- `middleware/checkUserCore`: a platform initialisation that failed is tried again by the next request; its
+  rejection was kept for the life of the worker (`[CUCB5]`). `getUsersRepository()`: a failed initialisation
+  no longer leaves every later caller waiting on the "initialising" flag, and concurrent first calls run one
+  initialisation (`[UR0A]`).
+- `utils/jsonValidator`: `params` of a `MULTIPLE_OF` error holds the schema's `multipleOf` instead of `null`
+  (`[JSVP1]`). Seen by a client only with an event type that uses the keyword.
+- Parallel tests: `helpers-base` and the hfs-server helpers set the worker's environment through
+  `presetWorkerEnv()` (`parallelWorkerSetup.ts`), hence the port band of `[PWP]`, before boiler reads it; they
+  had kept former fixed ports, which are the host services of this or another checkout (`[PWP4]` to
+  `[PWP6]`). Sequential mode is unchanged.
+- Test helpers: the default `dynData` prefix is random and unique in the process (it was the timestamp part
+  of a cuid, `[DY06]`); `resetUsers` (`data.ts`, `dynData.ts`) no longer carries a property of one user to the
+  next (`[DY24]`); `clusterFixture.stop()` ends when a worker has already exited, a released
+  `ConditionVariable` waiter clears its timer (`[THFX1]`, `[THFX2]`). Removed, without caller: the server
+  option of `parallelTestHelper`, `data.getStructure`, `treeUtils.flattenSimpleObject`.
+
 ### Platform configuration foundations
 
 - `bin/master.js` runs `runPlatformConfigBoot({ poll: true })` right after `storages.init`, reloads its

@@ -34,6 +34,7 @@ class Waiter {
   release () {
     if (this.done) { throw new Error('AF: waiter is not released'); }
     this.done = true;
+    clearTimeout(this.timeout);
     this.resolve();
   }
 }

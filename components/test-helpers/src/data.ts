@@ -47,7 +47,7 @@ export const resetUsers = async () => {
   // webhooks are reset by the callers (resetAccesses, resetProfile, ...).
   await usersRepository.deleteAll({ keepUserCollections: true });
   for (const user of users) {
-    const userObj = new User(deepMerge(customAccountProperties, user)); // might alter storage "dump data" script
+    const userObj = new User(deepMerge({}, customAccountProperties, user)); // might alter storage "dump data" script
     userLocalDirectory.forgetErasedTestOnly(userObj.id); // fixed ids, possibly erased by an earlier test
     await usersRepository.insertOne(userObj, false, true);
   }
@@ -215,13 +215,6 @@ function getAttachmentInfo (id: any, filename: any, type: any) {
     integrity
   };
 }
-
-/**
- * Loads the `structure/<version>` module next to this file (none exists any more).
- */
-export const getStructure = function (version: any) {
-  return require(path.join(__dirname, '/structure/', version));
-};
 
 function buildCustomAccountProperties () {
   const customStreams = getConfigUnsafe(true).get('custom:systemStreams:account');

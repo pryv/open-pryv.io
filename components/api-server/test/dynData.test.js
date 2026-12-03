@@ -49,6 +49,18 @@ describe('[DYND] dynData', function () {
       assert.notStrictEqual(data1.events[0].id, data2.events[0].id);
     });
 
+    it('[DY06] the default prefix makes every id of instances created together differ, event ids included', function () {
+      const ids = (d) => [d.users, d.accesses, d.streams, d.events].flatMap((items) => items.map((i) => i.id))
+        .concat(d.users.map((u) => u.username), d.accesses.map((a) => a.token));
+      const instances = [helpers.dynData(), helpers.dynData(), helpers.dynData()];
+      const all = instances.flatMap(ids);
+      assert.strictEqual(new Set(all).size, all.length);
+      for (const d of instances) {
+        for (const u of d.users) if (u.username !== 'auditorUser-' + d.prefix) assert.match(u.username, /^[a-z0-9][a-z0-9-]{3,58}[a-z0-9]$/);
+        for (const e of d.events) assert.match(e.id, /^c[a-z0-9-]{24}$/);
+      }
+    });
+
     it('[DY02] must use provided prefix in IDs', function () {
       const data = helpers.dynData({ prefix: 'mytest' });
 
@@ -155,6 +167,28 @@ describe('[DYND] dynData', function () {
       await dynData.resetUsers();
       // Verify user exists by attempting to access their data
       // (successful if no error thrown)
+    });
+
+    it('[DY24] a property of one user does not reach the next ones', async function () {
+      const { getUsersRepository } = require('business/src/users/index.ts');
+      const repository = await getUsersRepository();
+      const inserted = [];
+      const insertOne = repository.insertOne;
+      repository.insertOne = async function (user, ...args) {
+        inserted.push(user);
+        return await insertOne.call(repository, user, ...args);
+      };
+      const language = dynData.users[1].language;
+      delete dynData.users[1].language;
+      try {
+        await dynData.resetUsers();
+      } finally {
+        delete repository.insertOne;
+        dynData.users[1].language = language;
+      }
+      assert.strictEqual(inserted.length, dynData.users.length);
+      assert.strictEqual(inserted[0].language, dynData.users[0].language);
+      assert.strictEqual(inserted[1].language, undefined);
     });
 
     it('[DY21] must reset accesses without error', async function () {

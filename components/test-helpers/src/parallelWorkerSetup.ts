@@ -297,7 +297,7 @@ export async function applyParallelWorkerConfig (): Promise<WorkerOverrides> {
  *     store, triggering EADDRINUSE.
  *   - SQLite/filesystem: no current subprocess opens those
  *     independent of the parent. Expand selectively if/when needed. The
- *     PG database name is set in the environment by `helpers-base.ts`.
+ *     PG database name is set in the environment by `presetWorkerEnv`.
  */
 function applyEnvMirror (o: WorkerOverrides): void {
   process.env.storages__engines__rqlite__url = o.rqliteUrl;
@@ -309,6 +309,20 @@ function applyEnvMirror (o: WorkerOverrides): void {
 // per-worker `tcpBroker:port`. No-op outside parallel mode.
 if (isParallelMode()) {
   applyEnvMirror(getPerWorkerOverrides());
+}
+
+/**
+ * Set this worker's environment (the mirror above and the PostgreSQL database
+ * name, so forked children talk to the database of their parent). To be called
+ * before `boiler.init()`: boiler reads `process.env` once, there. No-op outside
+ * a mocha worker: in the mocha parent it would pin worker 0's ports, which the
+ * workers inherit.
+ */
+export function presetWorkerEnv (): void {
+  if (!isParallelMode() || process.env.MOCHA_WORKER_ID == null) return;
+  const o = getPerWorkerOverrides();
+  applyEnvMirror(o);
+  process.env.storages__engines__postgresql__database = o.postgresqlDatabase;
 }
 
 /**

@@ -127,6 +127,7 @@ async function spawnWorkers ({
 
   async function stop () {
     await Promise.all(workers.map(async (w) => {
+      if (w.child.exitCode != null || w.child.signalCode != null) return; // already gone: no `exit` event to come
       try { w.child.send({ requestId: 'shutdown', op: '__shutdown', args: {} }); } catch (_) {}
       const exited = new Promise(resolve => w.child.once('exit', resolve));
       const killTimer = setTimeout(() => {

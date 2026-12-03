@@ -16,7 +16,7 @@ const __dirname = require('path').dirname(__filename);
  * Each instance has isolated data that doesn't conflict with other instances.
  */
 
-const cuid = require('cuid');
+const { randomInt } = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const { deepMerge } = require('utils');
@@ -30,15 +30,28 @@ const staticEvents = require('./data/events.ts').default;
 const staticProfile = require('./data/profile.ts').default;
 const { removeTestUserDirectory } = require('./removeTestUserDirectory.ts');
 
+const EVENT_ID_PREFIX_LENGTH = 5;
+const usedEventIdPrefixes = new Set<string>();
+
+/** 8 random letters or digits, the part in event ids never used before in this process. */
+function uniquePrefix (): string {
+  for (;;) {
+    const prefix = Array.from({ length: 8 }, () => randomInt(36).toString(36)).join('');
+    const inEventIds = prefix.slice(0, EVENT_ID_PREFIX_LENGTH);
+    if (usedEventIdPrefixes.has(inEventIds)) continue;
+    usedEventIdPrefixes.add(inEventIds);
+    return prefix;
+  }
+}
+
 /**
  * Creates a new dynamic data instance with unique IDs.
  * @param [options.prefix] - Suffix of the stream, access and user ids, part of
- *   the event ids (first 5 characters). Give one: the default is the start of a
- *   cuid, i.e. of its timestamp, the same for instances created within
- *   milliseconds (and minutes, for the 5 characters of the event ids).
+ *   the event ids (first 5 characters). The default is random, its first 5
+ *   characters unique in the process.
  */
 function createDynData (options: any = {}) {
-  const prefix = options.prefix || cuid().slice(0, 8);
+  const prefix = options.prefix || uniquePrefix();
 
   // ID mapping: original ID -> dynamic ID
   const idMap = new Map();
@@ -64,7 +77,7 @@ function createDynData (options: any = {}) {
     n = n + '';
     const paddedNumber = n.length >= 7 ? n : new Array(7 - n.length + 1).join('0') + n;
     // Ensure prefix is 5 lowercase alphanumeric chars (to distinguish test1 vs test2)
-    const shortPrefix = prefix.toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, 5).padEnd(5, 'x');
+    const shortPrefix = prefix.toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, EVENT_ID_PREFIX_LENGTH).padEnd(EVENT_ID_PREFIX_LENGTH, 'x');
     return `c${shortPrefix}testeventnum${paddedNumber}`;
   }
 
@@ -279,7 +292,7 @@ function createDynData (options: any = {}) {
 
     // Recreate users
     for (const user of users) {
-      const userObj = new User(deepMerge(customProperties, user));
+      const userObj = new User(deepMerge({}, customProperties, user));
       await usersRepository.insertOne(userObj, false, true);
     }
   }

@@ -59,16 +59,12 @@ function createTestContext (options: any = {}) {
     user: null,
     fixtures: null,
     request: null,
-    server: null,
-    serverUrl: null,
 
     /**
      * Creates the user and its personal token.
      * Pattern C tests (in-process): `ctx.request` is the global `coreRequest`.
-     * Pattern A tests (`serverOptions.serverFilePath` given): also starts a
-     * server, and `ctx.request` calls it (superagent, paths relative to it).
      */
-    async init (serverOptions: any) {
+    async init () {
       // Get StorageLayer (engine-agnostic)
       const storageLayer = await storage.getStorageLayer();
       ctx.fixtures = databaseFixture(storageLayer);
@@ -85,35 +81,9 @@ function createTestContext (options: any = {}) {
       });
       await ctx.user.session(ctx.token);
 
-      // If server options provided, start a dynamic server (Pattern A)
-      if (serverOptions) {
-        const DynamicInstanceManager = require('./DynamicInstanceManager.ts');
-        const { getConfig } = require('@pryv/boiler');
-
-        const config = await getConfig();
-        const settings = config.get();
-
-        ctx.server = new DynamicInstanceManager({
-          serverFilePath: serverOptions.serverFilePath
-        });
-
-        await ctx.server.ensureStartedAsync(settings);
-        ctx.serverUrl = ctx.server.url;
-
-        // Create superagent-based request helper for real HTTP
-        const superagent = require('superagent');
-        ctx.request = {
-          get: (path: any) => superagent.get(ctx.serverUrl + path),
-          post: (path: any) => superagent.post(ctx.serverUrl + path),
-          put: (path: any) => superagent.put(ctx.serverUrl + path),
-          del: (path: any) => superagent.del(ctx.serverUrl + path),
-          delete: (path: any) => superagent.delete(ctx.serverUrl + path)
-        };
-      } else {
-        // Pattern C - use global coreRequest if available
-        if ((global as any).coreRequest) {
-          ctx.request = (global as any).coreRequest;
-        }
+      // Pattern C - use global coreRequest if available
+      if ((global as any).coreRequest) {
+        ctx.request = (global as any).coreRequest;
       }
 
       return ctx;
@@ -159,14 +129,11 @@ function createTestContext (options: any = {}) {
     },
 
     /**
-     * Cleanup test data and stop the server if any (its exit is not awaited)
+     * Cleanup test data
      */
     async cleanup () {
       if (ctx.fixtures) {
         await ctx.fixtures.clean();
-      }
-      if (ctx.server) {
-        ctx.server.stop();
       }
     }
   };

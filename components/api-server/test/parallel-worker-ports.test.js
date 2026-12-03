@@ -14,6 +14,10 @@ const require = createRequire(import.meta.url);
  */
 
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const path = require('node:path');
+const { promisify } = require('node:util');
+const { fileURLToPath } = require('node:url');
 const setup = require('test-helpers/src/parallelWorkerSetup.ts');
 
 const WORKERS = 14;
@@ -65,5 +69,65 @@ describe('[PWP] parallel worker ports', () => {
 
   it('[PWP3] PRYV_TEST_CHECKOUT_INDEX wins over the config file', () => {
     withCheckoutIndex(7, () => assert.equal(setup.getCheckoutIndex(), 7));
+  });
+
+  describe('environment of a worker, set before boiler reads it', function () {
+    this.timeout(60000);
+    const componentsDir = fileURLToPath(new URL('../../', import.meta.url));
+    const KEYS = ['storages__engines__rqlite__url', 'tcpBroker__port', 'storages__engines__postgresql__database'];
+    // Loads `file` as a mocha worker does and reports every value given to the
+    // watched variables on the way, and what boiler answers for them.
+    const PROBE = `
+      import { createRequire } from 'node:module';
+      const require = createRequire(import.meta.url);
+      const [file, keys] = [process.env.PROBE_FILE, JSON.parse(process.env.PROBE_KEYS)];
+      const written = Object.fromEntries(keys.map((k) => [k, []]));
+      process.env = new Proxy(process.env, {
+        set (env, k, v) { if (k in written) written[k].push(String(v)); env[k] = v; return true; }
+      });
+      for (const hook of ['before', 'after', 'beforeEach', 'afterEach']) globalThis[hook] = () => {};
+      require(file);
+      const config = require('@pryv/boiler').getConfigUnsafe(true);
+      const read = Object.fromEntries(keys.map((k) => [k, String(config.get(k.replaceAll('__', ':')))]));
+      process.stdout.write('PROBE' + JSON.stringify({ written, read }), () => process.exit(0));
+    `;
+
+    async function probe (file, env) {
+      const childEnv = { ...process.env, PRYV_TEST_CHECKOUT_INDEX: '20', PROBE_FILE: path.join(componentsDir, file), PROBE_KEYS: JSON.stringify(KEYS) };
+      for (const k of ['MOCHA_PARALLEL', 'MOCHA_WORKER_ID', ...KEYS]) delete childEnv[k];
+      Object.assign(childEnv, env);
+      const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', PROBE], { cwd: path.join(componentsDir, 'api-server'), env: childEnv, maxBuffer: 1 << 24 });
+      return JSON.parse(stdout.slice(stdout.indexOf('PROBE') + 'PROBE'.length));
+    }
+
+    for (const [i, file] of ['test-helpers/src/helpers-base.ts', 'hfs-server/test/acceptance/test-helpers.js'].entries()) {
+      it(`[PWP${4 + i}] ${file}: the ports and the database of the worker, no other value on the way`, async () => {
+        const o = withCheckoutIndex(20, () => setup.getPerWorkerOverrides(3));
+        const expected = [o.rqliteUrl, String(o.tcpBrokerPort), o.postgresqlDatabase];
+        const worker = await probe(file, { MOCHA_PARALLEL: '1', MOCHA_WORKER_ID: '3' });
+        KEYS.forEach((k, n) => {
+          assert.deepEqual([...new Set(worker.written[k])], [expected[n]], k);
+          assert.equal(worker.read[k], expected[n], k);
+        });
+        const sequential = await probe(file, {});
+        for (const k of KEYS) assert.deepEqual(sequential.written[k], [], 'sequential: ' + k);
+      });
+    }
+
+    it('[PWP6] presetWorkerEnv() changes nothing outside a worker', () => {
+      const saved = Object.fromEntries(['MOCHA_PARALLEL', 'MOCHA_WORKER_ID', ...KEYS].map((k) => [k, process.env[k]]));
+      try {
+        for (const k of KEYS) process.env[k] = 'unchanged';
+        delete process.env.MOCHA_PARALLEL;
+        process.env.MOCHA_WORKER_ID = '3';
+        setup.presetWorkerEnv(); // sequential
+        process.env.MOCHA_PARALLEL = '1';
+        delete process.env.MOCHA_WORKER_ID;
+        setup.presetWorkerEnv(); // the mocha parent
+        for (const k of KEYS) assert.equal(process.env[k], 'unchanged', k);
+      } finally {
+        for (const [k, v] of Object.entries(saved)) { if (v == null) delete process.env[k]; else process.env[k] = v; }
+      }
+    });
   });
 });

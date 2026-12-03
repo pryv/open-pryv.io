@@ -18,11 +18,7 @@ const path = require('path');
 // needs to be replicated here. Same gates: parallel-only,
 // worker-only.
 if (process.env.MOCHA_PARALLEL === '1' && process.env.MOCHA_WORKER_ID != null) {
-  const wid = parseInt(process.env.MOCHA_WORKER_ID, 10);
-  const stride = (Number.isFinite(wid) && wid >= 0 ? wid : 0) * 10;
-  process.env.storages__engines__rqlite__url = `http://localhost:${4001 + stride}`;
-  process.env.tcpBroker__port = String(4222 + stride);
-  process.env.storages__engines__postgresql__database = `pryv-node-test-w${wid}`;
+  require('test-helpers/src/parallelWorkerSetup.ts').presetWorkerEnv();
 }
 
 require('@pryv/boiler').init({
