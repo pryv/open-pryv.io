@@ -46,7 +46,11 @@ components/       Source code split by domain
   audit/            Audit logging (rows in the auditStorage engine: SQLite by default, or PostgreSQL; a row that cannot be written is counted by the audit object, never by its callers)
   business/         Cross-domain logic:
     accesses/  acme/  audit/ (audit.getSummary buckets)  auth/  backup/  bootstrap/  integrity/
-    emails/  multi-email container, verification-mail policy, registration email challenge
+    emails/  multi-email container, verification-mail policy, registration email challenge,
+             sensitiveTemplates (mail templates that carry a secret). A variable a mail sender
+             gives a template is named *_TOKEN, *_CODE, *_LINK, *_SECRET or *_KEY if and only if
+             it carries a one-time secret (plain addresses: *_URL): the template rules
+             (mail/src/templateSecrets.ts) go by the name, [MSVC] pins every sender
     mfa/  notifications/  observability/  series/  system-streams/  users/  webhooks/
   webhooks/         Outbound event delivery (optional named `scopes` filter)
   cmc/              Cross-account messaging & consent (namespace plugin, `:_cmc:`)

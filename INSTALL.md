@@ -477,6 +477,40 @@ not seeded on an existing deployment: add its template with
 changelog). Edit them afterwards with `bin/mail.js templates set`, or point
 `services.email.templatesRootDir` at your own Pug directory to seed that instead.
 
+**Templates that carry a one-time secret.** The password reset, address
+verification, welcome, registration code and account transfer (named, claim) mails
+hand a secret to the account holder. Through the admin API, their templates (under
+the configured and the default names) and any template that prints a secret
+variable are written or removed only by an administrator holding `config:security`
+(`owner`), with a recent second factor; `mail:write` alone (`operator`) keeps the
+other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
+`*_LINK`, and `CODE`. In a template that prints one, on every path (admin API,
+`bin/mail.js`, seeding, sending):
+
+- a secret variable is printed as text standing alone (white space, or the start or
+  end of a block, around it; closing punctuation may follow), never in the subject;
+  a `*_LINK` or `*_URL` variable may also be the whole `href` of an `a`; no other
+  variable is an attribute value;
+- no raw HTML (`<` in text), `style`, form or media tag: Pug tags and inline
+  `style` attributes that load nothing;
+- literal links are `https:` / `http:` on the platform's own hosts (those of
+  `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `service.account`,
+  `portal.url`, `dnsLess.publicUrl`, `dns.domain` and its subdomains) or
+  `mailto:`, images on the same hosts or `cid:`. List other hosts (the one of a
+  logo, for example) in `services.email.templateLinkHosts`, on every core.
+
+In every template, the tags that load or run something (`script`, `link`,
+`iframe`, `form`, `meta`...) and `on...` attributes are refused, written in Pug or as
+raw HTML. A stored template that is not allowed is not used and no mail is lost: the
+subject and body shipped with the release are sent in its place (a language the
+release does not ship falls back to the default one), the core says so at start, and
+the row stays as it is. `node bin/mail.js templates validate` lists the refused rows
+(`INVALID`, exit code 2), what is sent instead (`REPLACED`), the templates of these
+mails that are not the shipped ones (`DIFFERS`: review them) and the addresses of other hosts in
+their text (`HOST`). Run it after an upgrade, once every core runs the new release:
+a core of an earlier release still accepts an `operator`'s edit. Templates held by
+an external mail service or by Mandrill are not covered.
+
 **Review decisions for developers (`oauth-review-decision`).** With the
 developer API on (`oauth.clientRegistration.mode: delegated`), a reviewer's
 decision about a developer's application, or about a publisher account that

@@ -574,6 +574,13 @@ services:
     # Unset (null): the Mandrill account default, with a boot warning.
     mergeLanguage: null
     # --- shared between modes ---
+    # In-process mode: the templates of the mails that carry a one-time secret
+    # (welcomeTemplate, resetPasswordTemplate, verifyEmailTemplate,
+    # emailChallengeTemplate, accountTransferNamedTemplate,
+    # accountTransferClaimTemplate), under these names and their default ones,
+    # are written through the admin API with `config:security` (owner) and a
+    # recent second factor, as is any template that prints a secret variable
+    # (`*_TOKEN`, `*_CODE`, `*_LINK`, `CODE`). See INSTALL.md.
     welcomeTemplate: welcome-email
     resetPasswordTemplate: reset-password
     # Sent when an email is added to an account (or resent on request). The
@@ -620,7 +627,8 @@ services:
     # service.account, '' when not usable), WINDOW_END, WINDOW_DAYS,
     # CLAIMANT, REASON (declined, owner-activity, delegate-activity,
     # owner-change) with one flag each (REASON_DECLINED, ...),
-    # ACCOUNT_APP_URL and EXPORT_URL.
+    # ACCOUNT_APP_URL and EXPORT_URL. CLAIM_LINK is set in the claim mail only,
+    # DECLINE_LINK in the named and claim mails only.
     accountTransferNamedTemplate: account-transfer-named
     accountTransferClaimTemplate: account-transfer-claim
     accountTransferStartedTemplate: account-transfer-started
@@ -657,8 +665,16 @@ services:
     # A deployment seeded before a template was added to that set does not get
     # it automatically: add it with `bin/mail.js templates set`. After the first
     # boot, edits go through `bin/mail.js templates set` or the admin API; a
-    # later change of this key does not re-seed.
+    # later change of this key does not re-seed. A file that is not allowed is
+    # not seeded: the bundled template of that mail is, in its place.
     templatesRootDir: ''
+    # Host names (exact, no scheme) that the literal links and images of a
+    # template printing a secret variable may point at, besides the hosts of
+    # auth.passwordResetPageURL, auth.emailVerificationPageURL, service.account,
+    # portal.url, dnsLess.publicUrl, and dns.domain with its subdomains. For
+    # example the host of a logo. A stored template that points elsewhere is not
+    # used: the bundled one is sent in its place.
+    templateLinkHosts: []
     smtp:
       host: ''
       port: 587

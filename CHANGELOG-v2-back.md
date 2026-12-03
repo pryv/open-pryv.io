@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Mail templates that carry a secret
+
+- `mail/src/templateSecrets.ts` (new): `isSecretName` (the naming convention of the senders, pinned by
+  `[MSVC]`), `inspectTemplate` (placement rule on the Pug AST: raw HTML, tags, attributes, hosts, a secret
+  standing alone in the HTML and in the text alternative), `rawText`. `templateValidator.ts` keeps the code
+  rule, applies the tag rule to raw HTML (names cut by a variable or a branch included) and returns
+  `secretLocals`, `hosts`, `warnings`; `ValidationOptions.linkHosts`.
+- `mail/src/templateSet.ts` (new): `effectiveTemplates` (stored rows, refused ones replaced by the shipped
+  (type, language) pair, a type never left without a template in the default language because of a refused
+  row), `readShipped`, `readTemplatesDir`; used by the delivery, the seeder, the master's boot warning, the
+  list route and `bin/mail.js`. `mail.init` takes `rules` (read at each refresh). `pretty: true` is explicit
+  in the renderer: the placement rule relies on it.
+- `business/src/emails/sensitiveTemplates.ts` (new): `sensitiveMailTypes`, `templateLinkHosts`,
+  `mailTemplateRules`.
+- api-server `helpers/ownerGate.ts` (new): `holdsPlatformPermission`, `isStepUpMissing`, shared with
+  `systemPlatformConfig.ts`; `routes/system.ts` checks the sensitive writes; method id
+  `system.mailTemplates.validate` (not audited, `other` in the access usage).
+- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
+- `bin/mail.js` loads the platform store's configuration; `bin/migrate-platform.js` passes the link hosts.
+- Tests: `[MTPP]`, `[MTST]`, `[MTRU]`, `[MSVC]`, `[MAST]`, `[MSD7]`, `[MCL11]`, `[MCL12]`.
+
 ### Platform configuration foundations
 
 - `bin/master.js` runs `runPlatformConfigBoot({ poll: true })` right after `storages.init`, reloads its
