@@ -920,6 +920,27 @@ describe('[DCHC] consent accepted by a delegate for the account it manages (in-p
       'no revoke sent for the kept grant');
   });
 
+  it('[CSERD1] the owner keeps a grant updated since, named as accesses.get returns it or by an older serial', async function () {
+    for (const which of ['current', 'older']) {
+      await freshRelationship();
+      const { grantId, grantToken } = await consentGivenByDelegate('cserd1-' + which);
+      let listed = await kidAccess(grantId);
+      const older = [];
+      for (let i = 0; i < 2; i++) {
+        older.push(listed.id);
+        const upd = await coreRequest.put(kid.accessesPath + '/' + listed.id).set('Authorization', kid.token).send({ name: 'renamed ' + cuid() });
+        assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+        listed = upd.body.access;
+      }
+      assert.strictEqual(listed.id, base(grantId) + ':2', 'premise: a versioned id');
+      await detach(carer, [which === 'current' ? listed.id : older[1]]);
+      const kept = await kidAccess(grantId);
+      assert.ok(kept != null, 'the kept grant is still there');
+      assert.strictEqual(kept.clientData.delegation, undefined, JSON.stringify(kept.clientData));
+      assert.strictEqual((await coreRequest.get(kid.accessInfoPath).set('Authorization', grantToken)).status, 200);
+    }
+  });
+
   it('[DCH22] a grant the owner does not keep is deleted, the requester is told, and the accept event records the withdrawal', async function () {
     await freshRelationship();
     const { event, grantId } = await consentGivenByDelegate('dch22');

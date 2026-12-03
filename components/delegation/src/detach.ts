@@ -31,6 +31,7 @@
  * via injected deps, so the whole teardown is unit-testable with fakes.
  */
 
+import { accessBaseId } from 'business/src/accesses/refs.ts';
 import * as C from './constants.ts';
 import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
@@ -329,8 +330,13 @@ async function releaseRelationship (deps: DetachDeps, params: {
 }
 
 /**
- * The keep list as a set of access ids: absent means keep nothing; anything but
- * an array of non-empty strings is refused before the relationship is read.
+ * The keep list as a set of base access ids: absent means keep nothing;
+ * anything but an array of non-empty strings is refused before the
+ * relationship is read. The API returns an updated grant's id as
+ * `<base>:<serial>`; the base names the grant, whatever the serial (a grant
+ * updated since the owner read it must not stop the delegate's removal). A
+ * value that is no reference is kept as given: it names no grant and is
+ * refused as such.
  */
 function parseKeepList (raw: unknown): Set<string> {
   if (raw == null) return new Set();
@@ -338,7 +344,7 @@ function parseKeepList (raw: unknown): Set<string> {
     throw delegationError(DelegationErrorIds.INVALID_KEEP_LIST,
       'keepAccessIds must be an array of access ids', 400);
   }
-  return new Set(raw as string[]);
+  return new Set((raw as string[]).map((id) => accessBaseId(id) ?? id));
 }
 
 /**
