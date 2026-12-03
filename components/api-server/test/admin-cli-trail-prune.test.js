@@ -59,7 +59,7 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
     trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
     platformDB = require('storages').platformDB;
-    runKey = retention.PRUNE_RUN_STATE_PREFIX + String(config.get('core:id') || 'single');
+    runKey = retention.PRUNE_RUN_STATE_PREFIX + String(config.get('core:id') ?? 'single');
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptrp-'));
   });
 
@@ -115,6 +115,29 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     assert.strictEqual(runCli(['audit', 'export', '--out', path.join(dir, 'x.jsonl'), '--yes']).status, 2);
   });
 
+  it('[PTRP8] --before is read strictly: a duration, a date (00:00 UTC) or a date-time with its zone; anything else refused', () => {
+    for (const bad of ['2003-04-12junk', '2003-02-30', '2003-04-12T00:00:00', '2003-04-12 00:00', '2003-04-12T24:00:00Z', '2003-04-12T00:00:00+25:00', '1050000000', 'yesterday', '']) {
+      const res = runCli(['audit', 'prune', '--before', bad, '--dry-run']);
+      assert.notStrictEqual(res.status, 0, bad + ': ' + res.stdout);
+      if (bad !== '') assert.match(res.stderr, /--before must be a duration .*, a date .* or an ISO 8601 date-time with its zone/, bad);
+    }
+    const future = runCli(['audit', 'prune', '--before', new Date(Date.now() + 86400000).toISOString(), '--dry-run']);
+    assert.strictEqual(future.status, 1);
+    assert.match(future.stderr, /--before must not be in the future/);
+    const now = runCli(['audit', 'prune', '--before', '0d', '--dry-run']);
+    assert.strictEqual(now.status, 1, 'now is past every retention');
+    assert.match(now.stderr, /--before must be .* or earlier/);
+    // A date is 00:00 UTC; an offset is honoured.
+    const cutOf = (when) => {
+      const res = runCli(['audit', 'prune', '--before', when, '--dry-run']);
+      assert.strictEqual(res.status, 0, when + ': ' + res.stdout + res.stderr);
+      return /cut +(\S+)/.exec(res.stdout)?.[1];
+    };
+    assert.strictEqual(cutOf('2003-04-12'), '2003-04-12T00:00:00.000Z');
+    assert.strictEqual(cutOf('2003-04-12T02:00:00+02:00'), '2003-04-12T00:00:00.000Z');
+    assert.strictEqual(cutOf('2003-04-12T00:00:00.500Z'), '2003-04-12T00:00:00.500Z');
+  });
+
   it('[PTRP2] never past the retention: none set, --before must be 30 days ago or earlier; with one, as old as it', async () => {
     const seen = await prunedIds();
     const recent = runCli(['audit', 'prune', '--before', '29d', '--yes']);
@@ -139,6 +162,16 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     assert.match(res.stdout, /watermark +off/);
     assert.deepStrictEqual(await left(), Object.keys(IDS));
     assert.deepStrictEqual(await prunedSince(seen), []);
+    assert.strictEqual(await platformDB.getAccessState(runKey), null, 'no window taken');
+    // A dry run takes no window: it runs while a removal holds it, and leaves that window alone.
+    assert.ok(await platformDB.setAccessStateIfAbsent(runKey, { at: Date.now(), token: 'held' }, Date.now() + 120000));
+    try {
+      const held = runCli(['audit', 'prune', '--before', at(T + 1.5 * DAY), '--dry-run']);
+      assert.strictEqual(held.status, 0, held.stdout + held.stderr);
+      assert.strictEqual((await platformDB.getAccessState(runKey))?.value?.token, 'held');
+    } finally {
+      await platformDB.deleteAccessState(runKey);
+    }
   });
 
   it('[PTRP4] --yes: the records older than --before go, after the record of the removal (trigger cli, the OS user)', async () => {
@@ -176,7 +209,8 @@ describe('[PTRP] bin/admin.js audit prune', function () {
     const seen = await prunedIds();
     const none = runCli(['audit', 'prune', '--before', at(T + 5 * DAY), '--yes'], watermark);
     assert.strictEqual(none.status, 1, none.stdout + none.stderr);
-    assert.match(none.stdout, /3 record\(s\) older than .* are left: no recorded export covers them/);
+    assert.match(none.stderr, /admin: nothing removed\./);
+    assert.match(none.stderr, /3 record\(s\) older than .* are left: no recorded export covers them/);
     assert.deepStrictEqual(await left(), Object.keys(IDS));
     assert.deepStrictEqual(await prunedSince(seen), []);
     // An export of everything before T + 1.5 days (no --since: from the start).

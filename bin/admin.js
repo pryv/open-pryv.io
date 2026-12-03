@@ -549,27 +549,33 @@ async function auditPruneCommand ({ config, storages }, a) {
     trigger: 'cli',
     trail: handle,
     state: platformDB,
-    // The same window as the daily pass of this core (its `core:id || 'single'`).
-    coreId: String(config.get('core:id') || 'single'),
+    // The same window as the daily pass of this core (named as the pass names it).
+    coreId: String(config.get('core:id') ?? 'single'),
     record: async (record) => {
       const plan = trailRecordPlan(config, 'trail.pruned');
       if (plan == null || plan.problem != null) return false;
       await require('../components/api-server/src/methods/helpers/shellActTrail.ts').writeShellRecord(plan, 'admin-cli', record);
       written = record;
+      // Before the read-back: if that then fails, the log and syslog hold a line
+      // for a removal that was not done (overstating is the accepted direction).
       await announceAct(config, 'trail.pruned', {}, { cutoffTime: record.result.cutoffTime, removed: record.result.removed, trigger: 'cli' });
       return true;
     },
     logger: require('@pryv/boiler').getLogger('platform-trail-retention')
   });
   const heldBack = outcome.heldBack ?? 0;
-  const heldLine = () => console.log(heldBack + ' record(s) older than ' + iso(before * 1000) + ' are left: no recorded export covers them ' +
+  const heldLine = (out = console.log) => out(heldBack + ' record(s) older than ' + iso(before * 1000) + ' are left: no recorded export covers them ' +
     '(audit.platformTrail.pruneOnlyExported). Export them first (node bin/admin.js audit export), then run this again.');
   switch (outcome.status) {
     case 'pruned': {
       const result = written?.result ?? {};
       console.log('Removed ' + outcome.removed + ' record(s) of the platform trail of this core older than ' + iso(result.cutoffTime * 1000) + '.');
       console.log('  recorded    ' + retention.PRUNED_METHOD_ID + ' (first ' + iso(result.first.time * 1000) + ', last ' + iso(result.last.time * 1000) + ')');
-      console.log('  export      ' + (result.exportRef != null ? 'sha256 ' + result.exportRef.sha256 + ' holds them' : 'none recorded holds them all'));
+      console.log('  export      ' + (result.exportRef != null
+        ? 'sha256 ' + result.exportRef.sha256 + ' holds them'
+        : result.exportedUntil != null
+          ? 'the recorded exports hold them (they cover the trail until ' + iso(result.exportedUntil * 1000) + ')'
+          : 'no single recorded export holds them all'));
       if (outcome.capped) console.log('More are due (one run removes at most ' + cap + '): run the same command again.');
       if (heldBack > 0) heldLine();
       return 0;
@@ -579,10 +585,11 @@ async function auditPruneCommand ({ config, storages }, a) {
       return 0;
     case 'unexported':
       console.error('admin: nothing removed.');
-      heldLine();
+      heldLine(console.error);
       return 1;
     case 'busy':
-      console.error('admin: refused, nothing done: a removal of this core\'s platform trail is running (the daily pass, or another audit prune); try again in a moment.');
+      console.error('admin: refused, nothing done: a removal of this core\'s platform trail is running (the daily pass, or another audit prune), ' +
+        'or one was stopped before its end: its window expires at most one hour after it started. Try again later.');
       return 1;
     case 'unrecorded':
       console.error('admin: nothing removed: the record of the removal could not be written in the trail, or was not found there once written (see above).');
@@ -591,21 +598,43 @@ async function auditPruneCommand ({ config, storages }, a) {
       console.error('admin: refused, nothing done: ' + limitLine + '.');
       return 1;
     default:
-      console.error('admin: the removal failed after ' + outcome.removed + ' record(s) (see above); its record is in the trail; run it again.');
+      console.error(written != null
+        ? 'admin: the removal failed after ' + outcome.removed + ' record(s) (see above); its record is in the trail; run it again.'
+        : 'admin: the removal failed before anything was recorded (see above): nothing was removed nor recorded.');
       return 1;
   }
 }
 
-/** `90m`, `12h`, `30d` ago, or an ISO 8601 date-time: milliseconds since the epoch, not in the future. */
+/**
+ * `90m`, `12h`, `30d` ago, a date (`2025-01-01`: 00:00 UTC) or an ISO 8601
+ * date-time with its zone (`2025-01-01T12:00:00Z`, `...+01:00`): milliseconds
+ * since the epoch, not in the future. Anything else is refused, never guessed
+ * (a date-time without a zone, trailing text, a day the month does not have).
+ */
 function parseSince (raw, now, option = '--since') {
   const s = String(raw).trim();
   const m = /^(\d+)\s*([mhd])$/i.exec(s);
   const at = m != null
     ? now - Number(m[1]) * { m: 60000, h: 3600000, d: 86400000 }[m[2].toLowerCase()]
-    : (/^\d{4}-\d{2}-\d{2}/.test(s) ? Date.parse(s) : NaN);
-  if (!Number.isFinite(at)) throw new Error(option + ' must be a duration (90m, 12h, 30d) or an ISO 8601 date-time');
+    : parseIsoInstant(s);
+  if (!Number.isFinite(at)) {
+    throw new Error(option + ' must be a duration (90m, 12h, 30d), a date (2025-01-01, read as 00:00 UTC) or an ISO 8601 date-time ' +
+      'with its zone (2025-01-01T00:00:00Z, 2025-01-01T01:00:00+01:00)');
+  }
   if (at > now) throw new Error(option + ' must not be in the future');
   return at;
+}
+
+/** A strict ISO 8601 date (UTC midnight) or date-time with an explicit zone: milliseconds since the epoch, else NaN. */
+function parseIsoInstant (s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-](\d{2}):(\d{2})))?$/.exec(s);
+  if (m == null) return NaN;
+  const [, y, mo, d, h, mi, sec, , zh, zm] = m;
+  const day = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  if (day.getUTCFullYear() !== Number(y) || day.getUTCMonth() !== Number(mo) - 1 || day.getUTCDate() !== Number(d)) return NaN;
+  if (h != null && (Number(h) > 23 || Number(mi) > 59 || Number(sec ?? 0) > 59)) return NaN;
+  if (zh != null && (Number(zh) > 23 || Number(zm) > 59)) return NaN;
+  return Date.parse(h == null ? s + 'T00:00:00Z' : s);
 }
 
 async function sessionsCommand (ctx, a) {
@@ -1016,7 +1045,10 @@ function printUsage (stream) {
     '                                                refuse every administrator session opened until now',
     '  node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]',
     '                                                the last records of this core\'s platform trail (default',
-    '                                                20, at most 1000); <when>: 90m, 12h, 30d or an ISO date-time;',
+    '                                                20, at most 1000); <when> (here, for audit export and',
+    '                                                audit prune): 90m, 12h, 30d ago, a date (2025-01-01,',
+    '                                                read as 00:00 UTC) or an ISO 8601 date-time with its zone',
+    '                                                (2025-01-01T08:00:00Z, ...+01:00); anything else refused;',
     '                                                --account: the acts on that account, by its id;',
     '                                                --username: the same by its name (matched by the keyed',
     '                                                hash of its name: the trail never holds the name); a name',

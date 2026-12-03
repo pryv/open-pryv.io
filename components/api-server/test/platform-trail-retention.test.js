@@ -144,8 +144,8 @@ describe('[PTRT] platform trail retention: the pass', function () {
     if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
     trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
     platformDB = require('storages').platformDB;
-    stateKey = retention.PRUNE_STATE_PREFIX + String(config.get('core:id') || 'single');
-    runKey = retention.PRUNE_RUN_STATE_PREFIX + String(config.get('core:id') || 'single');
+    stateKey = retention.PRUNE_STATE_PREFIX + String(config.get('core:id') ?? 'single');
+    runKey = retention.PRUNE_RUN_STATE_PREFIX + String(config.get('core:id') ?? 'single');
   });
 
   // Every record dated more than a day ago is this file's: removed, and the windows released, before each test.
@@ -319,12 +319,12 @@ describe('[PTRT] platform trail retention: the pass', function () {
   });
 
   /** An export record in the trail, dated two days ago (removed by `reset`, never by a 30-day pass). */
-  async function writeExportRecord (result, n) {
+  async function writeExportRecord (result, n, type = 'audit-log/pryv-api') {
     const time = Date.now() / 1000 - 2 * DAY + n;
     await trail.createEvent({
       id: 'ptrt-export-' + Date.now().toString(36) + '-' + n,
       streamIds: ['access-admin-cli', 'action-' + retention.EXPORTED_METHOD_ID],
-      type: 'audit-log/pryv-api',
+      type,
       time,
       endTime: time,
       created: time,
@@ -405,7 +405,7 @@ describe('[PTRT] platform trail retention: the pass', function () {
     trigger: 'cli',
     trail,
     state: platformDB,
-    coreId: String(config.get('core:id') || 'single'),
+    coreId: String(config.get('core:id') ?? 'single'),
     logger: quiet,
     ...deps
   });
@@ -417,9 +417,13 @@ describe('[PTRT] platform trail retention: the pass', function () {
     assert.strictEqual((await byHand({ retentionDays: null, before: now - 29 * DAY, record: never })).status, 'refused');
     assert.strictEqual((await byHand({ retentionDays: 400, before: now - 100 * DAY, record: never })).status, 'refused');
     assert.strictEqual((await byHand({ retentionDays: null, record: never })).status, 'refused', 'no retention and no cut asked');
+    assert.strictEqual((await byHand({ retentionDays: null, before: NaN, record: never })).status, 'refused', 'NaN');
+    assert.strictEqual((await byHand({ retentionDays: null, before: Infinity, record: never })).status, 'refused', 'Infinity');
+    assert.strictEqual((await byHand({ retentionDays: 400, before: -Infinity, record: never })).status, 'refused', '-Infinity');
     assert.ok(await exists(id), 'not removed');
     assert.deepStrictEqual(await byHand({ retentionDays: null, before: now - 31 * DAY, record: async () => true }), { status: 'unrecorded', removed: 0, capped: false });
     assert.ok(await exists(id), 'a record reported written but not in the trail: not removed');
+    assert.strictEqual(await platformDB.getAccessState(runKey), null, 'the run window is released after an unrecorded run');
     // While a removal by hand runs, the daily pass waits, and leaves its day free.
     assert.ok(await platformDB.setAccessStateIfAbsent(runKey, { at: Date.now() }, Date.now() + 60000));
     assert.strictEqual((await prunePlatformTrailPass(at30())).status, 'busy');
@@ -427,6 +431,24 @@ describe('[PTRT] platform trail retention: the pass', function () {
     await platformDB.deleteAccessState(runKey);
     assert.strictEqual((await prunePlatformTrailPass(at30())).status, 'pruned', 'the day was not taken by the busy pass');
     assert.ok(!(await exists(id)));
+  });
+
+  it('[PTRT16] a run does not release a run window another run has taken over', async () => {
+    const deleted = [];
+    const state = {
+      setAccessStateIfAbsent: (...a) => platformDB.setAccessStateIfAbsent(...a),
+      // The window now holds another run's token (this run outlived its hour).
+      getAccessState: async () => ({ value: { token: 'another-run' } }),
+      deleteAccessState: async (key) => { deleted.push(key); }
+    };
+    const outcome = await byHand({ retentionDays: null, before: Date.now() / 1000 - 31 * DAY, state, record: async () => { throw new Error('nothing to record'); } });
+    assert.strictEqual(outcome.status, 'nothing');
+    assert.deepStrictEqual(deleted, [], 'not released');
+    assert.ok(await platformDB.getAccessState(runKey) != null);
+    await platformDB.deleteAccessState(runKey);
+    // Its own window: released.
+    assert.strictEqual((await byHand({ retentionDays: null, before: Date.now() / 1000 - 31 * DAY, record: async () => false })).status, 'nothing');
+    assert.strictEqual(await platformDB.getAccessState(runKey), null);
   });
 
   const watermarked = (retentionDays = 30) => withKeys(config, { 'audit:platformTrail:retentionDays': retentionDays, 'audit:platformTrail:pruneOnlyExported': true });
@@ -503,5 +525,28 @@ describe('[PTRT] platform trail retention: the pass', function () {
     };
     assert.strictEqual((await prunePlatformTrailPass(watermarked(), { trail: blind })).status, 'failed');
     assert.ok(await exists(id), 'not removed');
+  });
+
+  it('[PTRW6] pruneOnlyExported: exports recorded in any order, overlapping, join', async () => {
+    const now = Date.now() / 1000;
+    const ids = [await writeOld(60), await writeOld(50), await writeOld(40)];
+    await writeExportRecord({ fromTime: now - 52 * DAY, toTime: now - 38 * DAY, count: 2, first: null, last: null, sha256: '6'.repeat(64) }, 0);
+    await writeExportRecord({ fromTime: null, toTime: now - 55 * DAY, count: 1, first: null, last: null, sha256: '7'.repeat(64) }, 1);
+    await writeExportRecord({ fromTime: now - 58 * DAY, toTime: now - 50 * DAY, count: 1, first: null, last: null, sha256: '8'.repeat(64) }, 2);
+    assert.deepStrictEqual(await prunePlatformTrailPass(watermarked()), { status: 'pruned', removed: 3, capped: false, heldBack: 0 });
+    for (const id of ids) assert.ok(!(await exists(id)), id);
+  });
+
+  it('[PTRW7] pruneOnlyExported: a refused or malformed export record, or one starting after the oldest record, covers nothing', async () => {
+    const now = Date.now() / 1000;
+    const ids = [await writeOld(45), await writeOld(40)];
+    const whole = { fromTime: null, toTime: now - 3 * DAY, count: 2, first: null, last: null, sha256: '9'.repeat(64) };
+    await writeExportRecord(whole, 0, 'audit-log/pryv-api-error');
+    await writeExportRecord({ ...whole, fromTime: 'start' }, 1);
+    await writeExportRecord({ ...whole, toTime: String(now - 3 * DAY) }, 2);
+    await writeExportRecord({ ...whole, sha256: null }, 3);
+    await writeExportRecord({ ...whole, fromTime: now - 44 * DAY }, 4);
+    assert.deepStrictEqual(await prunePlatformTrailPass(watermarked()), { status: 'unexported', removed: 0, capped: false, heldBack: 2 });
+    for (const id of ids) assert.ok(await exists(id), id);
   });
 });

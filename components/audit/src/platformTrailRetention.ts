@@ -4,6 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
+import { randomUUID } from 'node:crypto';
 import AuditFilter, { ADMIN_ACTS } from './AuditFilter.ts';
 
 /**
@@ -272,9 +273,11 @@ async function recordedExports (trail: PrunableTrail, limit: number): Promise<Ex
   for (const e of await newestOf(trail, EXPORTED_METHOD_ID, limit)) {
     if (String(e.type ?? '').includes('error')) continue;
     const r = e.content?.record?.result;
-    if (r == null || typeof r.sha256 !== 'string' || typeof r.toTime !== 'number' || typeof r.count !== 'number') continue;
+    if (r == null || typeof r.sha256 !== 'string' || !Number.isFinite(r.toTime) || typeof r.count !== 'number') continue;
+    // A `fromTime` that is not a number is "from the start" only when absent or null; anything else is malformed.
+    if (r.fromTime != null && !Number.isFinite(r.fromTime)) continue;
     const fromTime = typeof r.fromTime === 'number' ? r.fromTime : null;
-    refs.push({ recordId: String(e.id), sha256: r.sha256, fromTime, toTime: r.toTime, count: r.count });
+    refs.push({ recordId: String(e.id), sha256: r.sha256, fromTime, toTime: r.toTime as number, count: r.count });
   }
   return refs;
 }
@@ -307,6 +310,8 @@ export async function exportedUntil (trail: PrunableTrail, fromTime: number): Pr
 export type ExpiringState = {
   setAccessStateIfAbsent: (key: string, value: unknown, expiresAt: number) => Promise<boolean>;
   deleteAccessState: (key: string) => Promise<void>;
+  /** When present, the run window is released only while it is still this run's. */
+  getAccessState?: (key: string) => Promise<{ value: unknown } | null>;
 };
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string, err?: unknown) => void };
 /** What started a removal: the daily pass of the core, or `bin/admin.js audit prune`. */
@@ -458,6 +463,20 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
     heldDay = false;
     await free(dayKey);
   };
+  // The run window carries a token: a run that outlived its window does not
+  // release the window of the run that took it over. (Read then delete is not
+  // atomic; a lost window only lets two removals overlap, each within its own
+  // recorded prefix.)
+  const runToken = randomUUID();
+  const freeRun = async (): Promise<void> => {
+    try {
+      const current = await deps.state?.getAccessState?.(runKey);
+      if (current != null && (current.value as { token?: unknown } | null)?.token !== runToken) return;
+    } catch {
+      // unreadable: released as before
+    }
+    await free(runKey);
+  };
   const allowed = latestCutAllowed(deps.retentionDays, now);
   const allowedCutoff = deps.before ?? allowed;
   if (!Number.isFinite(allowedCutoff) || (deps.before == null && deps.retentionDays == null) || allowedCutoff > allowed) {
@@ -471,7 +490,7 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
         heldDay = await deps.state.setAccessStateIfAbsent(dayKey, { at: now }, now + PRUNE_WINDOW_MS);
         if (!heldDay) return { status: 'busy', removed: 0, capped: false };
       }
-      heldRun = await deps.state.setAccessStateIfAbsent(runKey, { at: now, trigger }, now + PRUNE_RUN_WINDOW_MS);
+      heldRun = await deps.state.setAccessStateIfAbsent(runKey, { at: now, trigger, token: runToken }, now + PRUNE_RUN_WINDOW_MS);
       if (!heldRun) {
         await release();
         return { status: 'busy', removed: 0, capped: false };
@@ -551,6 +570,6 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
     await release();
     return { status: 'failed', removed, capped: false };
   } finally {
-    if (heldRun) await free(runKey);
+    if (heldRun) await freeRun();
   }
 }

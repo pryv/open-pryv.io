@@ -71,7 +71,7 @@ export async function prunePlatformTrailPass (config: ConfigLike, options: { now
     trigger: 'pass',
     trail,
     state,
-    coreId: String(config.get('core:id') || 'single'),
+    coreId: String(config.get('core:id') ?? 'single'),
     record: options.record ?? ((record) => recordPruned(config, record)),
     logger,
     now: options.now,
