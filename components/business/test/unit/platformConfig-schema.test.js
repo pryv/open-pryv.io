@@ -82,9 +82,11 @@ describe('[PLCS] platform configuration schema', function () {
       assert.equal(findRule(key.split('.'))?.scope, 'platform', key + ' is classified platform');
       for (const other of keys) assert.ok(other === key || !other.startsWith(key + '.'), other + ' is inside ' + key);
       const def = SCHEMA[key];
-      assert.ok(['live', 'restart'].includes(def.appliesAt), 'appliesAt of ' + key);
+      assert.ok(['live', 'restart', 'host-restart'].includes(def.appliesAt), 'appliesAt of ' + key);
       assert.equal(typeof def.sensitive, 'boolean', 'sensitive of ' + key);
       assert.ok(def.stepUp === undefined || typeof def.stepUp === 'boolean', 'stepUp of ' + key);
+      assert.ok(def.ownerOnly === undefined || typeof def.ownerOnly === 'boolean', 'ownerOnly of ' + key);
+      assert.ok(def.crossCheck === undefined || typeof def.crossCheck === 'function', 'crossCheck of ' + key);
       assert.ok(capabilities.has(def.capability), 'capability of ' + key);
       assert.equal(validator.validateSchema(def.schema), true, 'schema of ' + key);
     }
@@ -208,54 +210,77 @@ describe('[PLCS] platform configuration schema', function () {
     }
   });
 
-  it('[PLCS13] no schema key is read by bin/master.js, nor by the modules it loads from components/ and storages/ (the master loads no store value)', () => {
-    // The master process loads no value of the store: a key read there would
-    // apply in the workers and not in the master of the same core.
+  it('[PLCS13] no schema key is read by bin/master.js before it loads the platform configuration; a schema key it reads after applies live or at a host restart', () => {
+    // The master loads the store's values right after the storages
+    // (platformConfig/master.ts). What it reads before that is the floor: how to
+    // reach the store and this core's identity, never a key the store holds.
+    // What it reads after follows the store, but a restart of the workers does
+    // not restart the master: such a key is `live` (read at use) or
+    // `host-restart`, never `restart`.
     //
-    // 1. The configuration paths bin/master.js reads itself.
+    // 1. The configuration paths bin/master.js reads itself, before and after the load.
     // 2. The source file of each module it requires from components/ or
-    //    storages/ (the worker entry points `bin/server` excepted): no read of
-    //    a schema key, of a part of one, or of an object holding one
-    //    (`get('oauth')`, `get('oauth:clientRegistration')`, ...).
+    //    storages/ (the worker entry points `bin/server` excepted), on the
+    //    side of the load where it is required: a read of a schema key, of a
+    //    part of one, or of an object holding one (`get('oauth')`, ...).
     // Limit: a literal `.get('...')` / `.getLocal('...')` in those files only;
     // a path built at run time, or a read in a module those modules load in
     // turn, is not seen.
     const fs = require('node:fs');
     const path = require('node:path');
-    const MASTER_PATHS = [
-      'accessState', 'account.emailVerification', 'cluster', 'core', 'dns', 'http.ssl', 'letsEncrypt', 'migrations',
-      'oauth.refreshTokenAbsoluteTTL', 'services.email', 'services.mfa', 'storages'
-    ];
+    const PRE_LOAD_PATHS = ['core', 'cluster.discoveryEnabled', 'dns.domain', 'storages'];
     const root = path.resolve(require.resolve('business/package.json'), '../../..');
     const masterFile = path.join(root, 'bin/master.js');
     const text = fs.readFileSync(masterFile, 'utf8');
-    const read = [...text.matchAll(/config\.get\(['"]([A-Za-z][^'"]*)['"]/g)].map((m) => m[1].split(':').join('.'));
-    for (const p of read) assert.ok(MASTER_PATHS.some((m) => p === m || p.startsWith(m + '.')), 'bin/master.js reads ' + p + ': add it to the list');
+    const storagesAt = text.indexOf("require('../storages/index.ts').init(config)");
+    const loadAt = text.indexOf('.startMasterPlatformConfig(');
+    assert.ok(storagesAt > 0 && loadAt > storagesAt, 'the master loads the platform configuration after the storages');
+    assert.ok(text.slice(storagesAt, loadAt).split('\n').length < 15, 'right after the storages');
     const overlaps = (a, b) => a === b || a.startsWith(b + '.') || b.startsWith(a + '.');
+    const readsOf = (source, re) => [...source.matchAll(re)].map((m) => m[1].split(':').join('.'));
+    const MASTER_READ = /config\.get\(['"]([A-Za-z][^'"]*)['"]/g;
+    const MODULE_READ = /\.get(?:Local)?\(\s*['"`]([A-Za-z][\w:.-]*)['"`]\s*\)/g;
+
+    const before = text.slice(0, loadAt);
+    const after = text.slice(loadAt);
+    for (const p of readsOf(before, MASTER_READ)) {
+      assert.ok(PRE_LOAD_PATHS.some((m) => p === m || p.startsWith(m + '.')), 'bin/master.js reads ' + p + ' before the load: add it to the floor list');
+    }
     for (const key of Object.keys(SCHEMA)) {
-      for (const m of MASTER_PATHS) assert.ok(!overlaps(key, m), key + ' is read by bin/master.js (' + m + ')');
+      for (const m of PRE_LOAD_PATHS) assert.ok(!overlaps(key, m), key + ' is read by bin/master.js before the load (' + m + ')');
     }
 
-    const modules = new Set();
-    for (const [, spec] of text.matchAll(/require\(['"]([^'"]+)['"]\)/g)) {
-      if (/\/bin\/server$/.test(spec)) continue;
-      let file = null;
-      if (/^\.\.\/(components|storages)\//.test(spec)) file = path.resolve(path.dirname(masterFile), spec);
-      else if (/^(business|audit)\/src\//.test(spec)) file = path.join(root, 'components', spec);
-      if (file != null && fs.existsSync(file)) modules.add(file);
-    }
-    assert.ok(modules.size > 20, 'the modules of bin/master.js are found (' + modules.size + ')');
+    const modulesOf = (source) => {
+      const out = new Set();
+      for (const [, spec] of source.matchAll(/require\(['"]([^'"]+)['"]\)/g)) {
+        if (/\/bin\/server$/.test(spec)) continue;
+        let file = null;
+        if (/^\.\.\/(components|storages)\//.test(spec)) file = path.resolve(path.dirname(masterFile), spec);
+        else if (/^(business|audit)\/src\//.test(spec)) file = path.join(root, 'components', spec);
+        if (file != null && fs.existsSync(file)) out.add(file);
+      }
+      return out;
+    };
+    const modulesBefore = modulesOf(before);
+    const modulesAfter = modulesOf(after);
+    assert.ok(modulesBefore.size + modulesAfter.size > 20, 'the modules of bin/master.js are found');
     const hits = [];
-    for (const file of modules) {
-      const source = fs.readFileSync(file, 'utf8');
-      for (const [, p] of source.matchAll(/\.get(?:Local)?\(\s*['"`]([A-Za-z][\w:.-]*)['"`]\s*\)/g)) {
-        const dotted = p.split(':').join('.');
-        for (const key of Object.keys(SCHEMA)) {
-          if (overlaps(key, dotted)) hits.push(path.relative(root, file) + ' reads ' + p + ' (' + key + ')');
-        }
+    for (const file of modulesBefore) {
+      for (const p of readsOf(fs.readFileSync(file, 'utf8'), MODULE_READ)) {
+        for (const key of Object.keys(SCHEMA)) if (overlaps(key, p)) hits.push(path.relative(root, file) + ' reads ' + p + ' (' + key + ') before the load');
       }
     }
-    assert.deepEqual([...new Set(hits)], [], 'a module bin/master.js loads reads a store key');
+    const afterReads = [...readsOf(after, MASTER_READ).map((p) => ['bin/master.js', p])];
+    for (const file of modulesAfter) {
+      if (modulesBefore.has(file)) continue;
+      for (const p of readsOf(fs.readFileSync(file, 'utf8'), MODULE_READ)) afterReads.push([path.relative(root, file), p]);
+    }
+    for (const [where, p] of afterReads) {
+      for (const [key, def] of Object.entries(SCHEMA)) {
+        if (overlaps(key, p) && def.appliesAt === 'restart') hits.push(where + ' reads ' + p + ' (' + key + ', appliesAt restart: the master is not restarted with the workers)');
+      }
+    }
+    assert.deepEqual([...new Set(hits)], [], 'bin/master.js reads a store key it cannot apply');
   });
 
   it('[PLCS14] platform.configStore: validated from the files; localOnly names keys or prefixes of keys', () => {
@@ -312,6 +337,37 @@ describe('[PLCS] platform configuration schema', function () {
     assert.equal(boundedSchemaProblems({ type: 'object', additionalProperties: false, properties: { constructor: { type: 'boolean' } } }).length, 1);
     assert.equal(boundedSchemaProblems({}).length, 1, 'no type');
     assert.equal(boundedSchemaProblems({ type: ['string', 'object'], maxLength: 3 }).length, 1, 'an object branch must be closed too');
+  });
+
+  it('[PLCS15] crossCheck: a write is refused on the problems its value adds, not on those the configuration already has; the candidate reader', async () => {
+    const pc = require('business/src/platformConfig/index.ts');
+    const tree = { portal: { spaces: ['admin'], url: 'not a url' }, other: 1 };
+    const reader = { get: (p) => p.split(':').reduce((n, s) => (n == null ? undefined : n[s]), tree) };
+    const candidate = pc.withCandidate(reader, 'portal.spaces', ['developer']);
+    assert.deepEqual(candidate.get('portal:spaces'), ['developer']);
+    assert.deepEqual(candidate.get('portal'), { spaces: ['developer'], url: 'not a url' });
+    assert.equal(tree.portal.spaces[0], 'admin', 'the configuration is not changed');
+    assert.equal(candidate.get('other'), 1);
+    assert.equal(pc.withCandidate(reader, 'portal.modules.order', ['a']).get('portal:modules:order:0'), 'a');
+    assert.deepEqual(pc.withCandidate(reader, 'portal.modules.order', ['a']).get('portal:modules'), { order: ['a'] });
+    // The configuration's own problem (portal.url) is not the write's.
+    assert.ok(require('business/src/admin/config.ts').describeAdminConfig(reader).problems.length > 0);
+    assert.deepEqual(await pc.crossCheckProblems(reader, 'portal.spaces', ['developer']), []);
+    assert.deepEqual(await pc.crossCheckProblems(reader, 'service.name', 'x'), [], 'a key without crossCheck');
+    // A value the area refuses (the schema would refuse it first on a real write).
+    assert.equal((await pc.crossCheckProblems(reader, 'portal.spaces', [])).length, 1);
+    for (const key of ['portal.spaces', 'portal.modules.disabled', 'portal.modules.order']) assert.equal(typeof SCHEMA[key].crossCheck, 'function', key);
+  });
+
+  it('[PLCS16] the keys required at boot are schema keys the boot checks require (config-validation)', () => {
+    const { BOOT_REQUIRED_KEYS } = require('business/src/platformConfig/schema.ts');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const root = path.resolve(require.resolve('business/package.json'), '../../..');
+    const text = fs.readFileSync(path.join(root, 'config/plugins/config-validation.js'), 'utf8');
+    const fields = JSON.parse(/REQUIRED_SERVICE_FIELDS = (\[[^\]]*\])/.exec(text)[1].replace(/'/g, '"'));
+    const required = fields.map((f) => 'service.' + f).filter((k) => Object.prototype.hasOwnProperty.call(SCHEMA, k)).sort();
+    assert.deepEqual([...BOOT_REQUIRED_KEYS].sort(), required);
   });
 
   it('[PLCS4] key names: dots, letters, digits and dashes only', () => {

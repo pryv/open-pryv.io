@@ -65,7 +65,8 @@ export default function platformConfigConformance (getDB) {
     // suites use (a full wipe would leave their accounts without platform rows).
     async function ownRows () {
       return (await db.listAllPlatformKvEntries())
-        .filter(({ key }) => key.startsWith(pc.ROW_PREFIX) || key === pc.REV_KEY || key.startsWith(pc.CORE_REV_PREFIX));
+        .filter(({ key }) => key.startsWith(pc.ROW_PREFIX) || key === pc.REV_KEY || key.startsWith(pc.CORE_REV_PREFIX) ||
+          key.startsWith(pc.HISTORY_PREFIX) || key === pc.RESTART_REV_KEY);
     }
     async function clean () {
       for (const { key } of await ownRows()) await db.deletePlatformKv(key);
@@ -335,6 +336,91 @@ export default function platformConfigConformance (getDB) {
       const removed = await pc.unsetEntry(flaky, 'service.name', BY);
       assert.deepEqual({ before: removed.before.value, revBumped: removed.revBumped }, { before: 'Written', revBumped: false });
       assert.equal(await pc.getEntry(db, 'service.name'), null);
+      assert.deepEqual(await pc.listHistory(db), [], 'a change without its revision is not recorded');
+    });
+
+    it('[PLATCFG15] history: every change under its revision, newest first, a sensitive value as its fingerprint; a revert needs the row unchanged since', async () => {
+      const fp = { fingerprint: (key, value) => 'fp-' + key.length + '-' + String(value).length };
+      await pc.setEntry(db, 'service.name', 'First', BY);
+      await pc.setEntry(db, 'service.name', 'Second', { kind: 'session', userId: 'u1', coreId: 'core-b' });
+      await pc.setEntry(db, 'auth.passwordComplexityMinLength', 12, BY, fp);
+      await pc.setEntry(db, 'auth.passwordComplexityMinLength', 14, BY);
+      await pc.unsetEntry(db, 'service.name', BY);
+      const config = fakeConfig({ service: { home: 'https://seeded.example' } });
+      await pc.seed(config, db, BY, ['service.home']);
+      const history = await pc.listHistory(db);
+      assert.deepEqual(history.map((h) => h.rev), [6, 5, 4, 3, 2, 1]);
+      assert.deepEqual(history.map((h) => h.changes), [
+        [{ key: 'service.home', before: null, after: { value: 'https://seeded.example' } }],
+        [{ key: 'service.name', before: { value: 'Second' }, after: null }],
+        [{ key: 'auth.passwordComplexityMinLength', before: { set: true }, after: { set: true } }],
+        [{ key: 'auth.passwordComplexityMinLength', before: null, after: { set: true, fingerprint: 'fp-32-2' } }],
+        [{ key: 'service.name', before: { value: 'First' }, after: { value: 'Second' } }],
+        [{ key: 'service.name', before: null, after: { value: 'First' } }]
+      ]);
+      assert.deepEqual(history[4].updatedBy, { kind: 'session', userId: 'u1', coreId: 'core-b' });
+      assert.ok(history[0].at > 0);
+      assert.ok(!JSON.stringify(history.map((h) => h.changes)).includes('14'), 'no sensitive value in the history');
+      assert.deepEqual((await pc.getHistory(db, 5)).changes, history[1].changes);
+      assert.equal(await pc.getHistory(db, 99), null);
+      // Revert: the row must still hold the change's `after`.
+      const current = async (key) => await pc.getEntry(db, key);
+      assert.equal(pc.revertProblem(history[0].changes[0], await current('service.home')), null);
+      assert.equal(pc.revertProblem(history[1].changes[0], await current('service.name')), null, 'a removal: the row is still absent');
+      assert.match(pc.revertProblem(history[4].changes[0], await current('service.name')), /changed since/);
+      assert.match(pc.revertProblem(history[3].changes[0], await current('auth.passwordComplexityMinLength')), /sensitive/);
+      assert.match(pc.revertProblem({ key: 'other.key', before: null, after: { value: 1 } }, null), /not a key of this release/);
+      // A malformed row is left out.
+      await db.setPlatformKv(pc.HISTORY_PREFIX + '000000000999', '{"rev":"x"}');
+      assert.equal((await pc.listHistory(db)).length, 6);
+    });
+
+    it('[PLATCFG16] the history keeps the last HISTORY_MAX changes', async function () {
+      this.timeout(120000);
+      for (let i = 0; i < pc.HISTORY_MAX + 3; i++) await pc.setEntry(db, 'service.name', 'n' + i, BY);
+      const history = await pc.listHistory(db);
+      assert.equal(history.length, pc.HISTORY_MAX);
+      assert.equal(history[0].rev, pc.HISTORY_MAX + 3);
+      assert.equal(history[history.length - 1].rev, 4, 'the three oldest removed');
+    });
+
+    it('[PLATCFG17] a change of a key read at boot records the revision a restart must reach; restartPending compares each core\'s boot revisions', async () => {
+      pc.setSchemaForTests({
+        ...TEST_SCHEMA,
+        'service.terms': { schema: { type: 'string', maxLength: 80 }, appliesAt: 'restart', sensitive: false, capability: 'config' },
+        'service.support': { schema: { type: 'string', maxLength: 80 }, appliesAt: 'host-restart', sensitive: false, capability: 'config' }
+      });
+      try {
+        await pc.setEntry(db, 'service.name', 'Live', BY);
+        assert.deepEqual(await pc.restartRevs(db), { rev: 0, hostRev: 0 }, 'a live key needs no restart');
+        assert.deepEqual(await pc.restartPending(db, ['core-a', 'core-b']), { workers: [], host: [] });
+        const config = fakeConfig({});
+        await pc.loadScope(config, db, 'core-a');
+        await pc.recordBoot(db, 'core-a', 1, true);
+        await pc.setEntry(db, 'service.terms', 'https://terms.example', BY);
+        assert.deepEqual(await pc.restartRevs(db), { rev: 2, hostRev: 0 });
+        assert.deepEqual(await pc.restartPending(db, ['core-a', 'core-b']), { workers: ['core-a', 'core-b'], host: [] }, 'core-b never recorded a boot');
+        // A process of core-a loads revision 2: its record keeps the boot revisions.
+        await pc.loadScope(config, db, 'core-a');
+        const row = JSON.parse(await db.getPlatformKv(pc.CORE_REV_PREFIX + 'core-a'));
+        assert.deepEqual({ rev: row.rev, bootRev: row.bootRev, hostBootRev: row.hostBootRev }, { rev: 2, bootRev: 1, hostBootRev: 1 });
+        assert.deepEqual((await pc.restartPending(db, ['core-a'])).workers, ['core-a'], 'loaded is not restarted');
+        // Its workers restarted on revision 2.
+        await pc.recordBoot(db, 'core-a', 2, false);
+        assert.deepEqual(await pc.restartPending(db, ['core-a']), { workers: [], host: [] });
+        // A key read by the master: a restart of the service on the host.
+        await pc.setEntry(db, 'service.support', 'master', BY);
+        assert.deepEqual(await pc.restartRevs(db), { rev: 2, hostRev: 3 });
+        assert.deepEqual(await pc.restartPending(db, ['core-a']), { workers: [], host: ['core-a'] });
+        await pc.recordBoot(db, 'core-a', 3, true);
+        assert.deepEqual(await pc.restartPending(db, ['core-a']), { workers: [], host: [] });
+        // Removing a restart key's row needs the restart too.
+        await pc.unsetEntry(db, 'service.terms', BY);
+        assert.deepEqual(await pc.restartRevs(db), { rev: 4, hostRev: 3 });
+        assert.deepEqual((await pc.restartPending(db, ['core-a'])).workers, ['core-a']);
+      } finally {
+        pc.setSchemaForTests(TEST_SCHEMA);
+      }
     });
   });
 }

@@ -18,11 +18,19 @@
 /** What a key's `localCheck` reads: this core's own values (files, environment). */
 export type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
 
+/**
+ * When a change applies: `live`, read at use, at once; `restart`, read by the
+ * workers at boot, applied by a restart of the core's workers (one at a time,
+ * `POST /system/admin/core/restart-workers`); `host-restart`, read by the
+ * master process at boot, applied by a restart of the service on the host.
+ */
+export type AppliesAt = 'live' | 'restart' | 'host-restart';
+export const APPLIES_AT: readonly AppliesAt[] = Object.freeze(['live', 'restart', 'host-restart']);
+
 export type KeyDef = {
   /** JSON schema of the value (draft-04). */
   schema: Record<string, unknown>;
-  /** `live`: read at use, a change applies at once; `restart`: read at boot. */
-  appliesAt: 'live' | 'restart';
+  appliesAt: AppliesAt;
   /**
    * A write needs a recent second factor (administrator session), and the
    * audit records and answers show a fingerprint, not the value.
@@ -40,12 +48,32 @@ export type KeyDef = {
    */
   capability: string;
   /**
+   * A write also needs the owner-only, platform-only permission
+   * `config:security` (sign-in policy, allow-lists, keys that decide who
+   * administers the platform). The admin key and the setup session hold it.
+   */
+  ownerOnly?: boolean;
+  /**
    * Why a value the schema accepts cannot apply on this core (null: it can).
    * A row failing it is not loaded on that core, which keeps its local value;
    * the other cores load it. Reads this core's own values only.
    */
   localCheck?: (config: LocalReader, value: unknown) => string | null;
+  /**
+   * The problems the boot checks of the key's area find in a configuration
+   * (`config.get` of the candidate: this core's values with the value written
+   * applied). A write is refused when the candidate has a problem the current
+   * configuration has not (`crossCheckProblems` in index.ts), so a value the
+   * boot would refuse never reaches the store through the API.
+   */
+  crossCheck?: (config: { get: (key: string) => unknown }) => Promise<string[]>;
 };
+
+/** The problems of the administration configuration (portal keys), its module loaded at use (no import cycle). */
+async function adminConfigProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeAdminConfig } = await import('../admin/config.ts');
+  return describeAdminConfig(config).problems.map((p) => p.message);
+}
 
 export type SchemaMap = Readonly<Record<string, KeyDef>>;
 
@@ -161,10 +189,11 @@ const PORTAL_KEYS: Record<string, KeyDef> = {
     schema: { type: 'array', minItems: 1, maxItems: PORTAL_SPACE_NAMES.length, uniqueItems: true, items: { enum: [...PORTAL_SPACE_NAMES] } },
     appliesAt: 'live',
     sensitive: false,
-    capability: 'config'
+    capability: 'config',
+    crossCheck: adminConfigProblems
   },
-  'portal.modules.disabled': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config' },
-  'portal.modules.order': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config' }
+  'portal.modules.disabled': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config', crossCheck: adminConfigProblems },
+  'portal.modules.order': { schema: MODULE_IDS_VALUE, appliesAt: 'live', sensitive: false, capability: 'config', crossCheck: adminConfigProblems }
 };
 
 /**
@@ -201,6 +230,16 @@ const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
 };
 
 export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS, ...MANAGED_STORAGE_KEYS });
+
+/**
+ * The keys a boot check of this release requires a local value for
+ * (config/plugins/config-validation.js, the service fields): a store row does
+ * not lift the requirement, so their line stays in the files even when it
+ * equals the row (see filesReport.ts).
+ */
+export const BOOT_REQUIRED_KEYS: readonly string[] = Object.freeze([
+  'service.name', 'service.home', 'service.support', 'service.terms', 'service.eventTypes'
+]);
 
 /**
  * Key names: dotted segments of letters, digits and `-`. No `_` nor `%`

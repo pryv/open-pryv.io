@@ -13,8 +13,8 @@ import type { KeyDef, SchemaMap } from './schema.ts';
 import { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
 import type { ConfigStoreSettings } from './localSwitch.ts';
 
-export { SCHEMA, NOT_IN_STORE, isValidKeyName } from './schema.ts';
-export type { KeyDef, SchemaMap } from './schema.ts';
+export { SCHEMA, NOT_IN_STORE, APPLIES_AT, BOOT_REQUIRED_KEYS, isValidKeyName } from './schema.ts';
+export type { KeyDef, SchemaMap, AppliesAt } from './schema.ts';
 export { configStoreSettings, isPinnedLocal } from './localSwitch.ts';
 export type { ConfigStoreSettings } from './localSwitch.ts';
 
@@ -35,7 +35,9 @@ export type { ConfigStoreSettings } from './localSwitch.ts';
  * |------------------------------|---------------------------------------------|
  * | `platform-config/<key>`      | `{ value, updatedAt, updatedBy }`           |
  * | `platform-config-rev`        | revision (integer), bumped by every change  |
- * | `core-config-rev/<coreId>`   | `{ rev, at }`: the revision a core's processes loaded last |
+ * | `core-config-rev/<coreId>`   | `{ rev, at, bootRev?, hostBootRev? }`: the revision a core's processes loaded last; the revision its master had loaded when it forked its current workers (`bootRev`) and when it started (`hostBootRev`) |
+ * | `platform-config-restart-rev`| `{ rev, hostRev }`: the revision of the last change of a key read at boot by the workers (`restart`) or by the master (`host-restart`) |
+ * | `platform-config-history/<rev>` | `{ rev, at, updatedBy, changes: [{ key, before, after }] }`: the last HISTORY_MAX changes |
  *
  * Propagation: the process that writes reloads at once and tells the other
  * workers of its core (IPC, see `boot.ts`); every process polls the revision
@@ -47,13 +49,24 @@ export type { ConfigStoreSettings } from './localSwitch.ts';
  * value, the others load the row.
  *
  * `core-config-rev/<coreId>` is the last record any process of the core
- * wrote: it says which cores to restart (a core that never loaded the
- * current revision), not that every process of a core reloaded.
+ * wrote: it says which cores did not load the current revision, not that
+ * every process of a core reloaded. Which cores need a restart is told by
+ * `bootRev` / `hostBootRev` against `platform-config-restart-rev`
+ * (`restartPending`).
+ *
+ * History: each change (set, unset, seed) is recorded under its revision
+ * with the values before and after (`{ value }`, or for a sensitive key
+ * `{ set: true, fingerprint? }`, which cannot be reverted; null: no row).
+ * A change whose revision could not be bumped is not recorded.
  */
 
 export const ROW_PREFIX = 'platform-config/';
 export const REV_KEY = 'platform-config-rev';
 export const CORE_REV_PREFIX = 'core-config-rev/';
+export const RESTART_REV_KEY = 'platform-config-restart-rev';
+export const HISTORY_PREFIX = 'platform-config-history/';
+/** Changes kept in the history (the oldest are removed). */
+export const HISTORY_MAX = 100;
 export const SOURCE_LABEL = 'platform-db';
 const DEFAULT_POLL_SECONDS = 15;
 const MAX_POLL_SECONDS = 3600;
@@ -304,7 +317,7 @@ async function bumpRevAfterWrite (db: KvStore, what: string): Promise<{ rev: num
  * `ifRev`: written only while the platform revision is that one
  * (RevisionMovedError otherwise).
  */
-export async function setEntry (db: KvStore, key: string, value: unknown, by: UpdatedBy, opts: { ifRev?: number } = {}): Promise<{ before: Entry | null; after: Entry; rev: number; revBumped: boolean }> {
+export async function setEntry (db: KvStore, key: string, value: unknown, by: UpdatedBy, opts: WriteOptions = {}): Promise<{ before: Entry | null; after: Entry; rev: number; revBumped: boolean }> {
   if (!isValidKeyName(key) || keyDef(key) == null) throw new UnknownKeyError(key);
   const errors = valueErrors(key, value);
   if (errors != null) throw new InvalidValueError(key, errors);
@@ -312,7 +325,237 @@ export async function setEntry (db: KvStore, key: string, value: unknown, by: Up
   const raw = serialize(after);
   const done = await updateRow(db, ROW_PREFIX + key, () => raw, opts.ifRev);
   const bumped = await bumpRevAfterWrite(db, `row "${key}"`);
-  return { before: parseRow(key, done.before), after, ...bumped };
+  const before = parseRow(key, done.before);
+  await afterChange(db, bumped, after.updatedBy, [{ key, before, after }], opts);
+  return { before, after, ...bumped };
+}
+
+/** What a write may be given besides its value. */
+export type WriteOptions = {
+  /** Written only while the platform revision is this one (RevisionMovedError otherwise). */
+  ifRev?: number;
+  /** The keyed fingerprint of a sensitive key's value, for the history (null: none can be computed). */
+  fingerprint?: (key: string, value: unknown) => string | null;
+};
+
+// ---------------------------------------------------------------- history and restarts
+
+/** A value as the history keeps it: itself, or for a sensitive key its fingerprint; null: no row. */
+export type HistoryValue = { value: unknown } | { set: true; fingerprint?: string } | null;
+export type HistoryChange = { key: string; before: HistoryValue; after: HistoryValue };
+export type HistoryEntry = { rev: number; at: number; updatedBy: UpdatedBy; changes: HistoryChange[] };
+
+const REV_DIGITS = 12;
+
+function historyKey (rev: number): string {
+  return HISTORY_PREFIX + String(rev).padStart(REV_DIGITS, '0');
+}
+
+function historyValue (key: string, entry: Entry | null, opts: WriteOptions): HistoryValue {
+  if (entry == null) return null;
+  if (keyDef(key)?.sensitive !== true) return { value: entry.value };
+  let fp: string | null = null;
+  try { fp = opts.fingerprint?.(key, entry.value) ?? null; } catch { /* presence only */ }
+  return fp != null ? { set: true, fingerprint: fp } : { set: true };
+}
+
+/** The keys whose change waits for a restart: of the workers (`rev`) or of the service on the host (`hostRev`). */
+function restartKind (key: string): 'rev' | 'hostRev' | null {
+  const appliesAt = keyDef(key)?.appliesAt;
+  return appliesAt === 'restart' ? 'rev' : appliesAt === 'host-restart' ? 'hostRev' : null;
+}
+
+/** `platform-config-restart-rev`: zeros when never written or malformed. */
+export async function restartRevs (db: KvStore): Promise<{ rev: number; hostRev: number }> {
+  return parseRestartRevs(await db.getPlatformKv(RESTART_REV_KEY));
+}
+
+function parseRestartRevs (raw: string | null): { rev: number; hostRev: number } {
+  try {
+    const v = JSON.parse(raw ?? 'null');
+    const n = (x: unknown) => Number.isSafeInteger(x) && (x as number) > 0 ? x as number : 0;
+    return v != null && typeof v === 'object' ? { rev: n(v.rev), hostRev: n(v.hostRev) } : { rev: 0, hostRev: 0 };
+  } catch {
+    return { rev: 0, hostRev: 0 };
+  }
+}
+
+/**
+ * Once rows changed and the revision was bumped: records the change in the
+ * history (the oldest beyond HISTORY_MAX removed) and, for a key read at
+ * boot, the revision a restart must reach. Never throws (the change is made):
+ * a failure is logged.
+ */
+async function afterChange (db: KvStore, bumped: { rev: number; revBumped: boolean }, by: UpdatedBy,
+  changes: Array<{ key: string; before: Entry | null; after: Entry | null }>, opts: WriteOptions): Promise<void> {
+  if (!bumped.revBumped || changes.length === 0) return;
+  const rev = bumped.rev;
+  try {
+    const kinds = new Set(changes.map((c) => restartKind(c.key)).filter((k) => k != null));
+    if (kinds.size > 0) {
+      await casUpdate(db, RESTART_REV_KEY, (raw) => {
+        const current = parseRestartRevs(raw);
+        const next = { rev: kinds.has('rev') ? Math.max(current.rev, rev) : current.rev, hostRev: kinds.has('hostRev') ? Math.max(current.hostRev, rev) : current.hostRev };
+        return JSON.stringify(next);
+      });
+    }
+  } catch (err) {
+    logger.error(`[platform-config-restart] revision ${rev} changed a key read at boot, but the restart revision was not recorded (${(err as Error).message}): restart the cores`);
+  }
+  try {
+    const entry: HistoryEntry = {
+      rev,
+      at: Date.now(),
+      updatedBy: by,
+      changes: changes.map((c) => ({ key: c.key, before: historyValue(c.key, c.before, opts), after: historyValue(c.key, c.after, opts) }))
+    };
+    await db.setPlatformKv(historyKey(rev), JSON.stringify(entry));
+    const rows = (await db.listPlatformKvEntries(HISTORY_PREFIX)).sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    for (const old of rows.slice(0, Math.max(0, rows.length - HISTORY_MAX))) await db.replacePlatformKvIfValue(old.key, old.value, null);
+  } catch (err) {
+    logger.warn(`[platform-config-history] revision ${rev} not recorded in the history: ${(err as Error).message}`);
+  }
+}
+
+function parseHistoryValue (v: unknown): HistoryValue {
+  if (v == null || typeof v !== 'object' || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  if (o.set === true) return typeof o.fingerprint === 'string' ? { set: true, fingerprint: o.fingerprint } : { set: true };
+  return Object.prototype.hasOwnProperty.call(o, 'value') ? { value: o.value } : null;
+}
+
+function parseHistoryRow (raw: string): HistoryEntry | null {
+  try {
+    const v = JSON.parse(raw);
+    if (v == null || !Number.isSafeInteger(v.rev) || !Array.isArray(v.changes)) return null;
+    const changes: HistoryChange[] = [];
+    for (const c of v.changes) {
+      if (c == null || !isValidKeyName(c.key)) return null;
+      changes.push({ key: c.key, before: parseHistoryValue(c.before), after: parseHistoryValue(c.after) });
+    }
+    return { rev: v.rev, at: typeof v.at === 'number' ? v.at : 0, updatedBy: parseUpdatedBy(v.updatedBy), changes };
+  } catch {
+    return null;
+  }
+}
+
+/** The recorded changes, newest first (malformed rows left out). */
+export async function listHistory (db: KvStore): Promise<HistoryEntry[]> {
+  const out: HistoryEntry[] = [];
+  for (const { value } of await db.listPlatformKvEntries(HISTORY_PREFIX)) {
+    const entry = parseHistoryRow(value);
+    if (entry != null) out.push(entry);
+  }
+  return out.sort((a, b) => b.rev - a.rev);
+}
+
+export async function getHistory (db: KvStore, rev: number): Promise<HistoryEntry | null> {
+  if (!Number.isSafeInteger(rev) || rev <= 0) return null;
+  const raw = await db.getPlatformKv(historyKey(rev));
+  return raw == null ? null : parseHistoryRow(raw);
+}
+
+/**
+ * Why a change of the history cannot be reverted, or null: a sensitive
+ * value (kept as a fingerprint), a key this release does not know, or a row
+ * that changed since (`current`, the row now, is no longer the change's
+ * `after`). Reverting writes `before` (or removes the row when it is null).
+ */
+export function revertProblem (change: HistoryChange, current: Pick<Entry, 'value'> | null): string | null {
+  if (keyDef(change.key) == null) return 'not a key of this release';
+  if ((change.before != null && !('value' in change.before)) || (change.after != null && !('value' in change.after))) {
+    return 'a sensitive value: its history keeps a fingerprint only';
+  }
+  const now: HistoryValue = current == null ? null : { value: current.value };
+  if (!isDeepStrictEqual(now, change.after)) return 'changed since: revert the later changes first, or write the value';
+  return null;
+}
+
+/**
+ * Records the revision this core's master had loaded when it forked its
+ * workers (`bootRev`, at its start and after a restart of its workers) and,
+ * at its start, `hostBootRev`. Merged into `core-config-rev/<coreId>`.
+ */
+export async function recordBoot (db: KvStore, coreId: string, rev: number, host: boolean): Promise<void> {
+  await casUpdate(db, CORE_REV_PREFIX + coreId, (raw) => {
+    const row = parseCoreRow(raw) ?? { rev, at: Date.now() };
+    row.bootRev = rev;
+    if (host) row.hostBootRev = rev;
+    return JSON.stringify(row);
+  });
+}
+
+type CoreRow = { rev: number; at: number; bootRev?: number; hostBootRev?: number };
+
+function parseCoreRow (raw: string | null): CoreRow | null {
+  try {
+    const v = JSON.parse(raw ?? 'null');
+    if (v == null || typeof v !== 'object' || !Number.isSafeInteger(v.rev)) return null;
+    const row: CoreRow = { rev: v.rev, at: typeof v.at === 'number' ? v.at : 0 };
+    if (Number.isSafeInteger(v.bootRev)) row.bootRev = v.bootRev;
+    if (Number.isSafeInteger(v.hostBootRev)) row.hostBootRev = v.hostBootRev;
+    return row;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The cores of `coreIds` that need a restart for a change of a key read at
+ * boot: of their workers (`workers`: `bootRev` below the restart revision)
+ * or of the service on their host (`host`: `hostBootRev` below the host
+ * restart revision). A core that recorded none (an earlier release) is
+ * listed once such a change exists.
+ */
+export async function restartPending (db: KvStore, coreIds: string[]): Promise<{ workers: string[]; host: string[] }> {
+  const { rev, hostRev } = await restartRevs(db);
+  const out = { workers: [] as string[], host: [] as string[] };
+  if (rev === 0 && hostRev === 0) return out;
+  for (const coreId of coreIds) {
+    const row = parseCoreRow(await db.getPlatformKv(CORE_REV_PREFIX + coreId));
+    if (rev > 0 && (row?.bootRev ?? 0) < rev) out.workers.push(coreId);
+    if (hostRev > 0 && (row?.hostBootRev ?? 0) < hostRev) out.host.push(coreId);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- cross-check
+
+/**
+ * A reader of `config` with `value` written at `key`: a read of the key, of a
+ * path inside it, or of an object holding it sees the value (the rest of the
+ * object as `config` has it).
+ */
+export function withCandidate (config: { get: (key: string) => unknown }, key: string, value: unknown): { get: (path: string) => unknown } {
+  const target = key.split('.');
+  return {
+    get (path: string): unknown {
+      const segs = path.split(':');
+      const n = Math.min(segs.length, target.length);
+      for (let i = 0; i < n; i++) if (segs[i] !== target[i]) return config.get(path);
+      if (segs.length >= target.length) {
+        let node: unknown = value;
+        for (const seg of segs.slice(target.length)) {
+          if (node == null || typeof node !== 'object') return undefined;
+          node = (node as Record<string, unknown>)[seg];
+        }
+        return node;
+      }
+      // An object holding the key: a copy with the value set inside.
+      const base = config.get(path);
+      const copy: Record<string, unknown> = base != null && typeof base === 'object' && !Array.isArray(base) ? structuredClone(base as Record<string, unknown>) : {};
+      setPath(copy, target.slice(segs.length).join('.'), value);
+      return copy;
+    }
+  };
+}
+
+/** The problems the key's `crossCheck` finds with `value` applied that it does not find without it. */
+export async function crossCheckProblems (config: { get: (key: string) => unknown }, key: string, value: unknown): Promise<string[]> {
+  const check = keyDef(key)?.crossCheck;
+  if (check == null) return [];
+  const before = new Set(await check(config));
+  return (await check(withCandidate(config, key, value))).filter((p) => !before.has(p));
 }
 
 /**
@@ -321,14 +564,17 @@ export async function setEntry (db: KvStore, key: string, value: unknown, by: Up
  * deleted while a row of it is left in the store; otherwise UnknownKeyError.
  * `ifRev` as for `setEntry`.
  */
-export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts: { ifRev?: number } = {}): Promise<{ before: Entry | null; rev: number; revBumped: boolean }> {
-  checkUpdatedBy(by);
+export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts: WriteOptions = {}): Promise<{ before: Entry | null; rev: number; revBumped: boolean }> {
+  const checkedBy = checkUpdatedBy(by);
   if (!isValidKeyName(key)) throw new UnknownKeyError(key);
   const rowKey = ROW_PREFIX + key;
   if (keyDef(key) == null && await db.getPlatformKv(rowKey) == null) throw new UnknownKeyError(key);
   const done = await updateRow(db, rowKey, () => null, opts.ifRev);
   if (done.before == null) return { before: null, rev: await currentRev(db), revBumped: false };
-  return { before: parseRow(key, done.before), ...await bumpRevAfterWrite(db, `deletion of row "${key}"`) };
+  const before = parseRow(key, done.before);
+  const bumped = await bumpRevAfterWrite(db, `deletion of row "${key}"`);
+  await afterChange(db, bumped, checkedBy, [{ key, before, after: null }], opts);
+  return { before, ...bumped };
 }
 
 /**
@@ -336,10 +582,11 @@ export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts:
  * into the store, only where no row exists (insert-if-absent). A key without
  * a local value, or whose local value the schema refuses, is skipped.
  */
-export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, keys?: string[]): Promise<{ written: string[]; skipped: Array<{ key: string; reason: string }>; rev: number }> {
+export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, keys?: string[], opts: WriteOptions = {}): Promise<{ written: string[]; skipped: Array<{ key: string; reason: string }>; rev: number }> {
   const checkedBy = checkUpdatedBy(by);
   const names = keys ?? Object.keys(activeSchema).sort();
   const written: string[] = [];
+  const entries: Entry[] = [];
   const skipped: Array<{ key: string; reason: string }> = [];
   for (const key of names) {
     if (!isValidKeyName(key) || keyDef(key) == null) throw new UnknownKeyError(key);
@@ -347,11 +594,17 @@ export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, ke
     if (value === undefined) { skipped.push({ key, reason: 'no local value' }); continue; }
     if (valueErrors(key, value) != null) { skipped.push({ key, reason: 'the local value does not match the schema' }); continue; }
     const entry: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkedBy };
-    if (await db.setPlatformKvIfAbsent(ROW_PREFIX + key, serialize(entry))) written.push(key);
-    else skipped.push({ key, reason: 'already in the store' });
+    if (await db.setPlatformKvIfAbsent(ROW_PREFIX + key, serialize(entry))) {
+      written.push(key);
+      entries.push(entry);
+    } else {
+      skipped.push({ key, reason: 'already in the store' });
+    }
   }
-  const rev = written.length > 0 ? (await bumpRevAfterWrite(db, 'seed of ' + written.join(', '))).rev : await currentRev(db);
-  return { written, skipped, rev };
+  if (written.length === 0) return { written, skipped, rev: await currentRev(db) };
+  const bumped = await bumpRevAfterWrite(db, 'seed of ' + written.join(', '));
+  await afterChange(db, bumped, checkedBy, entries.map((after) => ({ key: after.key, before: null, after })), opts);
+  return { written, skipped, rev: bumped.rev };
 }
 
 // ---------------------------------------------------------------- scope
@@ -446,13 +699,16 @@ let reloadChain: Promise<unknown> = Promise.resolve();
 
 /** The revision recorded for a core (`core-config-rev/<coreId>`), null when none or malformed. */
 async function recordedRev (db: KvStore, coreId: string): Promise<number | null> {
-  const raw = await db.getPlatformKv(CORE_REV_PREFIX + coreId);
-  try {
-    const v = JSON.parse(raw ?? 'null');
-    return v != null && Number.isSafeInteger(v.rev) ? v.rev : null;
-  } catch {
-    return null;
-  }
+  return parseCoreRow(await db.getPlatformKv(CORE_REV_PREFIX + coreId))?.rev ?? null;
+}
+
+/** Records the revision a process of this core loaded (the boot revisions of the row kept). */
+async function recordLoadedRev (db: KvStore, coreId: string, rev: number): Promise<void> {
+  await casUpdate(db, CORE_REV_PREFIX + coreId, (raw) => {
+    const row = parseCoreRow(raw);
+    if (row?.rev === rev) return raw;
+    return JSON.stringify({ ...(row ?? {}), rev, at: Date.now() });
+  });
 }
 
 /** What this process loaded last, or null before the first load. */
@@ -482,7 +738,7 @@ export async function loadScope (config: ScopedConfig, db: KvStore, coreId: stri
     loaded = { rev, keys };
     if (rev !== 0 || keys.length > 0) {
       try {
-        if (await recordedRev(db, coreId) !== rev) await db.setPlatformKv(CORE_REV_PREFIX + coreId, JSON.stringify({ rev, at: Date.now() }));
+        if (await recordedRev(db, coreId) !== rev) await recordLoadedRev(db, coreId, rev);
       } catch (err) {
         logger.warn(`could not record the configuration revision of core ${coreId}: ${(err as Error).message}`);
       }

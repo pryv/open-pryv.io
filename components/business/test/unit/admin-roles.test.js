@@ -98,7 +98,7 @@ describe('[ADRO] administrator roles', function () {
 
     it('[ADRO2] every permission is in owner; only owner holds the owner-only names', () => {
       assert.deepEqual(sorted(new Set(ROLE_PERMISSIONS.owner)), [...PERMISSIONS].sort());
-      assert.deepEqual(sorted(OWNER_ONLY_PERMISSIONS), ['bootstrap:issue', 'claimCodes:mint', 'delegation:write', 'dns:zone', 'roles:grant', 'setup:write', 'users:erase']);
+      assert.deepEqual(sorted(OWNER_ONLY_PERMISSIONS), ['bootstrap:issue', 'claimCodes:mint', 'config:security', 'delegation:write', 'dns:zone', 'roles:grant', 'setup:write', 'users:erase']);
       for (const role of ROLES.filter((r) => r !== 'owner')) {
         for (const p of OWNER_ONLY_PERMISSIONS) assert.ok(!ROLE_PERMISSIONS[role].includes(p), `${role} holds ${p}`);
       }
@@ -106,7 +106,7 @@ describe('[ADRO] administrator roles', function () {
       for (const set of [PLATFORM_ONLY_WRITES, OWNER_ONLY_PERMISSIONS, REGION_SCOPED_PERMISSIONS, STEP_UP_PERMISSIONS]) {
         for (const p of set) assert.ok(PERMISSIONS.includes(p), p);
       }
-      assert.deepEqual(sorted(PLATFORM_ONLY_WRITES), ['bootstrap:issue', 'claimCodes:mint', 'config:write', 'cores:write', 'delegation:write',
+      assert.deepEqual(sorted(PLATFORM_ONLY_WRITES), ['bootstrap:issue', 'claimCodes:mint', 'config:security', 'config:write', 'cores:write', 'delegation:write',
         'dns:write', 'dns:zone', 'extId:write', 'invitations:write', 'mail:write', 'observability:write', 'roles:grant', 'setup:write']);
     });
   });

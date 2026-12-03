@@ -36,6 +36,10 @@ export const PERMISSIONS = Object.freeze([
   'cores:write',
   'config:read',
   'config:write',
+  // The platform configuration keys marked `ownerOnly` (sign-in policy,
+  // allow-lists, who administers the platform): owner only, platform-only,
+  // checked by the write's method besides `config:write`.
+  'config:security',
   'configEffective:read',
   'certs:read',
   'certs:write',
@@ -99,6 +103,7 @@ export const PLATFORM_ONLY_WRITES: ReadonlySet<AdminPermission> = new Set<AdminP
   'claimCodes:mint',
   'setup:write',
   'config:write',
+  'config:security',
   'dns:write',
   'dns:zone',
   'mail:write',
@@ -125,7 +130,8 @@ export const OWNER_ONLY_PERMISSIONS: ReadonlySet<AdminPermission> = new Set<Admi
   'delegation:write',
   'bootstrap:issue',
   'users:erase',
-  'dns:zone'
+  'dns:zone',
+  'config:security'
 ]);
 
 /**
