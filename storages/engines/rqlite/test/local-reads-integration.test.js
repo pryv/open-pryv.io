@@ -64,7 +64,9 @@ describe('[RQLI] node-local platform reads (real rqlited, leader + non-voter)', 
     leader = new DBrqlite(aUrl());
     await leader.init();
     follower = new DBrqlite(bUrl());
-    await waitFor(async () => (await follower.getPlatformKv('rqli-none', 'local')) == null, 15_000, 'the table on the follower');
+    await waitFor(async () => (await follower.query('SELECT 1 FROM keyValue LIMIT 1', [], 'none')) != null, 15_000, 'the table on the follower');
+    // `/readyz?sync` answered: node-local reads are used from now on.
+    assert.equal(await follower.syncLocalReads(), true);
   });
 
   after(async function () {
@@ -83,14 +85,18 @@ describe('[RQLI] node-local platform reads (real rqlited, leader + non-voter)', 
   it('[RQLI2] with the leader stopped, the follower answers from its copy within the freshness bound, never beyond', async () => {
     await leader.setPlatformKv('rqli2', 'v2');
     await pollUntil(async () => (await follower.getPlatformKv('rqli2', 'local')) === 'v2', 5000);
+    const patient = new DBrqlite(bUrl(), { localReadFreshnessMs: 60_000, readWaitMs: 0 });
+    const strict = new DBrqlite(bUrl(), { localReadFreshnessMs: 200, readWaitMs: 0 });
+    assert.equal(await patient.syncLocalReads(), true);
+    assert.equal(await strict.syncLocalReads(), true);
     await stopProc(nodeA);
     const stoppedAt = Date.now();
     try {
-      const patient = new DBrqlite(bUrl(), { localReadFreshnessMs: 60_000, readWaitMs: 0 });
       assert.equal(await patient.getPlatformKv('rqli2', 'localHit'), 'v2', 'answered by the follower alone');
       await assert.rejects(patient.getPlatformKv('rqli2'), RqliteNoAnswerError, 'a default read needs the leader');
+      // That unanswered read cleared the in-sync mark: the next one goes to the (absent) leader.
+      await assert.rejects(patient.getPlatformKv('rqli2', 'localHit'), RqliteNoAnswerError);
 
-      const strict = new DBrqlite(bUrl(), { localReadFreshnessMs: 200, readWaitMs: 0 });
       await sleep(Math.max(0, 1000 - (Date.now() - stoppedAt)));
       await assert.rejects(strict.getPlatformKv('rqli2', 'localHit'), RqliteNoAnswerError,
         'refused as stale, then no leader');
@@ -105,21 +111,22 @@ describe('[RQLI] node-local platform reads (real rqlited, leader + non-voter)', 
       await startA();
       await waitForMembers(aUrl(), ['node-a', 'node-b']);
       await waitFor(async () => { await leader.setPlatformKv('rqli2-back', 'x'); return true; }, 15_000, 'the leader answers writes');
+      await waitFor(async () => await follower.syncLocalReads(), 15_000, 'the follower in sync again');
     }
   });
 
-  it('[RQLI3] an operator revoke reaches the follower\'s `local` / `localHit` reads within the bound', async () => {
+  it('[RQLI3] an operator revoke reaches the follower\'s own copy (`local` reads)', async () => {
     const client = { clientId: 'app-x', clientName: 'App X', redirectUris: ['https://app-x.example/cb'] };
     await storage.setClient(leader, client);
-    await pollUntil(async () => (await storage.getClient(follower, 'app-x', 'localHit')) != null, 5000);
-    const revokedAt = Date.now();
+    await pollUntil(async () => (await follower.getPlatformKv('oauth-client/app-x', 'local')) != null, 5000);
+    const started = Date.now();
     await storage.deleteClient(leader, 'app-x');
+    const returned = Date.now() - started;
+    // The poll timeout is the assertion; the delay is a measurement (loopback).
     const tombstone = await pollUntil(async () => (await storage.getRevokedAt(follower, 'app-x', 'local')) != null, 5000);
-    const sinceWrite = Date.now() - revokedAt;
-    console.log(`      [RQLI3] tombstone seen by the follower ${tombstone} ms after the revoke returned (${sinceWrite} ms after it started)`);
-    assert.ok(tombstone < follower.localReadFreshnessMs, `${tombstone} ms`);
-    const gone = await pollUntil(async () => (await storage.getClient(follower, 'app-x', 'localHit')) == null, 5000);
-    assert.ok(gone < follower.localReadFreshnessMs, `${gone} ms`);
+    const gone = await pollUntil(async () => (await follower.getPlatformKv('oauth-client/app-x', 'local')) == null, 5000);
+    console.log(`      [RQLI3] the revoke took ${returned} ms; the follower's copy had the tombstone ${tombstone} ms later, the row gone ${gone} ms after that`);
+    assert.equal(await storage.getClient(follower, 'app-x', 'localHit'), null);
   });
 
   it('[RQLI4] read-your-writes: a session index written through the follower is read back at once with `localHit`', async () => {

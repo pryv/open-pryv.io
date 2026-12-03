@@ -489,14 +489,15 @@ describe('[OPIS] OAuth issuer derived from the request host', function () {
     });
   });
 
-  it('[PUIR1] the host reader uses the cached routing lookup when the platform has it, the plain one otherwise; a failed lookup keeps the configured issuer', async function () {
+  it('[PUIR1] the host reader uses the cached routing lookup when the platform has it (a miss confirmed by the store), the plain one otherwise; a failed lookup keeps the configured issuer', async function () {
     const warnings = [];
     const logger = { warn: (m) => warnings.push(m) };
     const req = (host) => ({ headers: { host }, socket: { remoteAddress: '10.1.2.3' } });
     const calls = [];
     const routing = {
       coreId: 'core-a',
-      async getUserCore (name) { calls.push(['getUserCore', name]); return 'core-a'; },
+      // `carol` registered after the routing cache kept a miss for her name.
+      async getUserCore (name) { calls.push(['getUserCore', name]); return { alice: 'core-a', bobby: 'core-b', carol: 'core-a' }[name] ?? null; },
       async getUserCoreForRouting (name) {
         calls.push(['getUserCoreForRouting', name]);
         if (name === 'failing') throw new Error('store down');
@@ -506,9 +507,16 @@ describe('[OPIS] OAuth issuer derived from the request host', function () {
     const of = perUserIssuerResolver(getConfigUnsafe(true), logger, { platform: routing });
     assert.deepEqual(await of(req(hostOf('alice'))), { issuer: issuerOf('alice'), label: 'alice' });
     assert.equal(await of(req(hostOf('bobby'))), null);
+    assert.deepEqual(await of(req(hostOf('carol'))), { issuer: issuerOf('carol'), label: 'carol' });
+    assert.equal(await of(req(hostOf('nobody'))), null);
     assert.equal(await of(req(hostOf('failing'))), null);
     assert.match(warnings.at(-1), /placement lookup failed/);
-    assert.deepEqual(calls, [['getUserCoreForRouting', 'alice'], ['getUserCoreForRouting', 'bobby'], ['getUserCoreForRouting', 'failing']]);
+    assert.deepEqual(calls, [
+      ['getUserCoreForRouting', 'alice'], ['getUserCoreForRouting', 'bobby'],
+      ['getUserCoreForRouting', 'carol'], ['getUserCore', 'carol'],
+      ['getUserCoreForRouting', 'nobody'], ['getUserCore', 'nobody'],
+      ['getUserCoreForRouting', 'failing'],
+    ]);
     calls.length = 0;
     const plain = { coreId: 'core-a', async getUserCore (name) { calls.push(['getUserCore', name]); return 'core-a'; } };
     const ofPlain = perUserIssuerResolver(getConfigUnsafe(true), logger, { platform: plain });

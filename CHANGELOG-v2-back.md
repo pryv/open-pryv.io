@@ -10,10 +10,17 @@
   unchanged. Never for a read-modify-write. Used by `oauth2/src/introspection.ts` through `storage.getClient`,
   `getSessionIndex` (`localHit`) and `getRevokedAt` (`local`). rqlited answers a refused read with HTTP 200
   `{"results":[],"error":"stale read"}`.
-- New config key `storages.engines.rqlite.localReadFreshnessMs` (per-core, default 1000, 0 = off): default
-  config, engine manifest, effective-config classification, the `bin/init.js` appendix, `INSTALL.md`.
-- `routes/oauth2/perUserIssuer.ts` reads through `getUserCoreForRouting`.
-- Tests `[RQLR1]` to `[RQLR6]`, `[RQLI1]` to `[RQLI4]` (new `local-reads-integration.test.js`, two real rqlited
+- `freshness_strict` does not bound the age of the applied data while a node catches up (it passes as long as
+  the node applies entries). So node-local reads are used only once `syncLocalReads()` saw `/readyz?sync`
+  answered (the node applied the leader's commit index); any read or write without an answer, and a local
+  attempt refused or unanswered, clears that mark, and the next mode read starts a new check (not waited
+  for: meanwhile mode reads go to the leader). A lazy-expired row read node-locally is deleted only if the
+  leader still holds the same value.
+- New config key `storages.engines.rqlite.localReadFreshnessMs` (per-core, default 1000, whole ms, at most
+  60000, 0 = off): default config, engine manifest, effective-config classification, the `bin/init.js`
+  appendix, `INSTALL.md`.
+- `routes/oauth2/perUserIssuer.ts` reads through `getUserCoreForRouting`, a miss confirmed by `getUserCore`.
+- Tests `[RQLR1]` to `[RQLR7]`, `[RQLI1]` to `[RQLI4]` (new `local-reads-integration.test.js`, two real rqlited
   nodes), `[OXI09]`, `[OXI10]`, `[PUIR1]`.
 
 ### CMC: counterparty writes limited to its own channel messages

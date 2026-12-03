@@ -34,10 +34,11 @@
  * available for it to be active.
  *
  * The client records, the client revocations and the token index are read
- * from this core's own copy of the platform database when it is fresh
- * (`storages.engines.rqlite.localReadFreshnessMs`): on a core that is not the
- * store's leader, an operator's change reaches these answers after the
- * replication delay. The session re-read is the core's own and immediate.
+ * from this core's own copy of the platform database when it is in sync and
+ * fresh (`storages.engines.rqlite.localReadFreshnessMs`): on a core that is not
+ * the store's leader, an operator's change reaches these answers after the
+ * replication delay (see the engine for a copy catching up after an outage).
+ * The session re-read is the core's own and immediate.
  */
 
 import type { Request, Response } from 'express';

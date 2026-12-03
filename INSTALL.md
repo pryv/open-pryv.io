@@ -212,7 +212,7 @@ storages:
       binPath: /path/to/rqlited        # default: bin-ext/rqlited
       readyTimeoutMs: 30000            # boot budget for rqlited's HTTP API; raise on slow nodes
       readWaitMs: 3000                 # a read without answer (leader change) is retried this long, then 503
-      localReadFreshnessMs: 1000       # token introspection reads this core's own copy when fresh within this; 0 = leader
+      localReadFreshnessMs: 1000       # token introspection reads this core's own copy when in sync and fresh within this; 0 = always the leader
       logFile: null                    # null: rqlited writes to the master's stdout/stderr; or a file it appends to
 ```
 

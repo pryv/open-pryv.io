@@ -28,7 +28,11 @@
  *
  * Read per request from the live configuration (DNS topology, `dns.domain`):
  * one cached routing lookup per request on an account host (the name-to-core
- * cache of request routing, `cluster.userCoreCache`), none elsewhere.
+ * cache of request routing, `cluster.userCoreCache`), confirmed by a
+ * PlatformDB read when it finds no core; none elsewhere. A cached hit can
+ * outlive a move of the account to another core by `positiveTtlMs` (30 s by
+ * default): this core then names the account's issuer but holds no account to
+ * consent or issue for.
  */
 
 import type { PerUserIssuer, PerUserIssuerOf } from 'oauth2/src/perUserIssuer.ts';
@@ -42,7 +46,8 @@ type LoggerLike = { warn: (msg: string) => void };
 
 /**
  * The platform slice the lookup needs (injected by tests). The cached routing
- * read is used when present (`cluster.userCoreCache`, as request routing).
+ * read is used when present (`cluster.userCoreCache`, as request routing), its
+ * misses confirmed by `getUserCore`.
  */
 export type IssuerPlatform = {
   coreId: string;
@@ -63,9 +68,10 @@ export function perUserIssuerResolver (config: ConfigReader, logger: LoggerLike,
     const platform: IssuerPlatform = deps.platform ?? await getPlatform();
     let coreId: string | null;
     try {
-      coreId = platform.getUserCoreForRouting != null
-        ? await platform.getUserCoreForRouting(label)
-        : await platform.getUserCore(label);
+      // A cached hit is used; a miss (maybe cached from before the account was
+      // registered) is confirmed by the store, as before the cache was used.
+      coreId = platform.getUserCoreForRouting != null ? await platform.getUserCoreForRouting(label) : null;
+      if (coreId == null) coreId = await platform.getUserCore(label);
     } catch (err: unknown) {
       logger.warn('oauth2: placement lookup failed on a per-user host, the configured issuer answers: ' +
         ((err as Error)?.message ?? String(err)));

@@ -1520,11 +1520,13 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 
 # # storages.engines.rqlite.localReadFreshnessMs: reads that tolerate a short
 # # delay (OAuth token introspection: client records, client revocations, the
-# # token index) are answered by this core's own copy of the platform DB when it
-# # heard from the leader, and applied what it received, within this time
-# # (default 1000 ms); otherwise by the leader. It bounds how long after an
-# # operator's revoke or suspend a core that is not the leader can still answer
-# # "active: true". 0 = always ask the leader.
+# # token index) are answered by this core's own copy of the platform DB once it
+# # reported itself in sync with the leader and while it hears from the leader
+# # within this time (default 1000 ms, at most 60000); otherwise by the leader.
+# # In normal replication an operator's revoke or suspend reaches a core that is
+# # not the leader after the replication delay; a copy catching up after an
+# # outage the core did not notice can answer from older data until it has
+# # caught up. 0 = always ask the leader.
 # # storages:
 # #   engines:
 # #     rqlite:

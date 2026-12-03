@@ -114,7 +114,9 @@ export interface ExpiredAccessStateEntry { key: string; value: unknown }
  * own copy when it is fresh enough (see the engine), found or not. `'localHit'`:
  * the same, but a row not found locally is confirmed by a default read (rows a
  * core reads right after writing them). An engine with one copy ignores it.
- * Never for a read whose result is written back.
+ * Never for a read whose result is written back. Only the engine itself takes
+ * it: the `Platform` wrapper's `getPlatformKv` does not forward it, so a caller
+ * holding the wrapper gets default reads.
  */
 export type PlatformReadMode = 'local' | 'localHit';
 
