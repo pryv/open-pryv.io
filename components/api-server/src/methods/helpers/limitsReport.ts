@@ -23,7 +23,9 @@ import { runMaintenance } from 'storages';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { ACCOUNT_LIMIT_KEYS, readAccountLimits } from 'business/src/limits/accountLimits.ts';
 import type { AccountLimits } from 'business/src/limits/accountLimits.ts';
-import type { HeldExceptions, SizeFigure } from 'storages/interfaces/_shared/types.ts';
+import type { SizeFigure } from 'storages/interfaces/_shared/types.ts';
+import type { AccessesStorage } from 'storages/interfaces/baseStorage/AccessesStorage.ts';
+import type { UserStorage } from 'storages/interfaces/baseStorage/UserStorage.ts';
 import { NOT_HELD, QUOTA_KINDS, QUOTA_LIMIT } from './accountQuotas.ts';
 import type { QuotaKind } from './accountQuotas.ts';
 
@@ -61,12 +63,8 @@ const NO_BOUND = 2147483646;
 /** Size limit 0 = off: nothing is over it. */
 const bound = (cap: number): number => (cap > 0 ? cap : NO_BOUND);
 
-type SizedAccesses = {
-  countHeld: (userId: string, max: number, except: HeldExceptions) => Promise<number>;
-  fieldSizes: (userId: string, field: string, cap: number) => Promise<SizeFigure>;
-  permissionCounts: (userId: string, cap: number) => Promise<SizeFigure>;
-};
-type SizedCollection = Pick<SizedAccesses, 'fieldSizes'>;
+type SizedCollection = Pick<UserStorage, 'fieldSizes'>;
+type SizedAccesses = SizedCollection & AccessesStorage;
 
 async function accountReport (user: { id: string; username: string }, limits: AccountLimits): Promise<AccountReport> {
   const mall = await getMall();

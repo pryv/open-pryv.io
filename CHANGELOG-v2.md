@@ -27,6 +27,12 @@ only an update that makes the field larger is refused.
 - **Boot check:** every `limits.*` key (the ones that existed before included) must be an integer >= 0,
   or the start is refused; `bin/check-config.js` says it beforehand. Until now an invalid value silently
   became the default. A key under `limits` that is no setting is a warning.
+- Storage engines kept elsewhere: the `baseStorage` interface goes to **version 3**, two new required methods on
+  the accesses collection (`countHeld`, `permissionCounts`) and one on every collection (`fieldSizes`); an engine
+  declaring 2 is refused at start, as any version mismatch. The data store additions (`getLocalUsage`,
+  `countLocalEvents`, `getLocalSizes`) are optional: with `maxEvents` or `maxAttachmentBytes` set and a local store
+  without the first two, the server refuses to start; with no quota nothing changes. See
+  `storages/interfaces/README.md`.
 - The client-side restore of `@pryv/account-backup` goes through the API: it meets these limits and
   quotas. An owner restoring larger items asks the operator to raise the limit meanwhile. Restores with
   `bin/backup.js` are not concerned.

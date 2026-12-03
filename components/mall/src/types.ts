@@ -139,6 +139,8 @@ export interface Mall {
   init (): Promise<Mall>;
   deleteUser (userId: string): Promise<void>;
   getUserStorageInfos (userId: string): Promise<Record<string, unknown>>;
+  /** The optional methods the local store lacks to count what an account holds (empty: it counts). */
+  missingLocalUsageMethods (): string[];
   localUsage (userId: string, bounds: UsageBounds): Promise<LocalUsage>;
   countLocalEvents (userId: string, query: EventCountQuery, max: number): Promise<number>;
   localSizes (userId: string, caps: EventSizeCaps): Promise<EventSizes>;

@@ -130,6 +130,11 @@ class Mall implements MallContract {
     return storageInfos;
   }
 
+  missingLocalUsageMethods (): string[] {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    return ['getLocalUsage', 'countLocalEvents'].filter((method) => typeof store[method] !== 'function');
+  }
+
   /**
    * What the account holds in its local store against its quotas (live events,
    * bytes of the files attached to them): only the figures `bounds` asks for.

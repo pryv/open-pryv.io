@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 
 const { getConfig, getLogger } = require('@pryv/boiler');
 const { validateUserStorage } = require('storages/interfaces/baseStorage/UserStorage.ts');
+const { validateAccessesStorage } = require('storages/interfaces/baseStorage/AccessesStorage.ts');
 const { validateSessions } = require('storages/interfaces/baseStorage/Sessions.ts');
 const { validatePasswordResetRequests } = require('storages/interfaces/baseStorage/PasswordResetRequests.ts');
 const { pluginLoader } = require('storages');
@@ -71,6 +72,7 @@ class StorageLayer {
 
     // Validate all storage instances against their interface contracts
     validateUserStorage(this.accesses);
+    validateAccessesStorage(this.accesses);
     validateUserStorage(this.profile);
     validateUserStorage(this.streams);
     validateUserStorage(this.webhooks);

@@ -264,6 +264,37 @@ describe('[QTAU] account usage figures and quota exemptions', function () {
     assert.strictEqual(await cache.allows('u', 'events', 10, 1), true);
   });
 
+  it('[QTAUF] a quota the local store cannot count is refused at boot, naming the key and the method; no quota, or only accesses: none is needed', async () => {
+    const { unenforceableQuotas } = require('../src/methods/helpers/accountQuotas.ts');
+    const { ACCOUNT_LIMIT_DEFAULTS } = require('business/src/limits/accountLimits.ts');
+    const missing = ['getLocalUsage', 'countLocalEvents'];
+    assert.strictEqual(unenforceableQuotas(ACCOUNT_LIMIT_DEFAULTS, missing), null);
+    assert.strictEqual(unenforceableQuotas({ ...ACCOUNT_LIMIT_DEFAULTS, maxAccesses: 5 }, missing), null);
+    assert.strictEqual(unenforceableQuotas({ ...ACCOUNT_LIMIT_DEFAULTS, maxEvents: 5 }, []), null);
+    assert.match(unenforceableQuotas({ ...ACCOUNT_LIMIT_DEFAULTS, maxEvents: 5 }, missing), /limits\.account\.maxEvents cannot be applied: the local data store has no getLocalUsage, countLocalEvents/);
+    assert.match(unenforceableQuotas({ ...ACCOUNT_LIMIT_DEFAULTS, maxAttachmentBytes: 5 }, ['getLocalUsage']), /limits\.account\.maxAttachmentBytes cannot/);
+    // the built-in local store has them; one replacing it may not
+    const { Mall } = require('mall/src/Mall.ts');
+    const mallWith = (store) => { const m = new Mall(); m.addStore(store, { id: 'local', name: 'Local' }); return m.missingLocalUsageMethods(); };
+    assert.deepStrictEqual(mallWith({}), missing);
+    assert.deepStrictEqual(mallWith({ getLocalUsage () {}, countLocalEvents () {} }), []);
+    assert.deepStrictEqual((await require('mall').getMall()).missingLocalUsageMethods(), []);
+    // the API methods refuse to register, so the server does not start
+    const config = await require('@pryv/boiler').getConfig();
+    const mall = await require('mall').getMall();
+    const sinon = require('sinon');
+    const register = require('../src/methods/events.ts').default;
+    sinon.stub(mall, 'missingLocalUsageMethods').returns(missing);
+    try {
+      await require('test-helpers').withInjectedConfig({ limits: { account: { maxEvents: 5 } } }, async () => {
+        assert.strictEqual(config.get('limits:account:maxEvents'), 5);
+        await assert.rejects(() => register({ register () {} }), /limits\.account\.maxEvents cannot be applied/);
+      });
+    } finally {
+      sinon.restore();
+    }
+  });
+
   it('[QTAU10] only the local store is counted', () => {
     assert.strictEqual(isHeldLocally(['a']), true);
     assert.strictEqual(isHeldLocally([':_cmc:inbox']), true);

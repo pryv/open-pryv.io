@@ -15,7 +15,7 @@
  */
 
 const INTERFACE_VERSIONS: Readonly<Record<string, number>> = Object.freeze({
-  baseStorage: 2,
+  baseStorage: 3,
   dataStore: 1,
   platformStorage: 3,
   seriesStorage: 1,

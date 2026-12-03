@@ -25,6 +25,11 @@
   gives its room back to the figure.
 - `bin/admin.js limits report`: `helpers/limitsReport.ts`, `getLocalSizes` (`mall.localSizes`), `fieldSizes` and
   `permissionCounts` on both engines.
+- Storage interface: `baseStorage` version 3 (`fieldSizes` in `UserStorage`, `countHeld` / `permissionCounts` in the
+  new `AccessesStorage`; validators, pins, conformance `[US15]`, `[ASCF]`); `dataStore` stays 1 (optional
+  `getLocalUsage`, `countLocalEvents`, `getLocalSizes`; `unenforceableQuotas` refuses the start, `[QTAUF]`).
+- `bin/admin.js` exits once its output was written: `process.exit` cut an output above 64 KB in a pipe
+  (`limits report --json`, `audit tail --limit 1000`), `[LRPT5]`.
 - `bin/init.js` appendix: the `limits` paragraph; `eventFiles.attachmentSizeMaxKB` is gone (nothing read it, the
   size of an attached file is bounded by `uploads.maxSizeMb`).
 - Error id `quota-exceeded` (`errors.quotaExceeded`). Tests `[FSZU]`, `[FSZE]`, `[FSZS]`, `[LUSG]`, `[QTAU]`,

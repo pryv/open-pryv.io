@@ -31,7 +31,7 @@ const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/c
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { readStreamLimits } = require('./helpers/streamLimits.ts');
-const { quotaRefusal, quotaAdded, isHeldLocally, passesFullAccount, leavesFullAccountClass, describeAccountLimits } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
+const { quotaRefusal, quotaAdded, isHeldLocally, passesFullAccount, leavesFullAccountClass, unenforceableQuotas, describeAccountLimits } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
 const { readAccountLimits, fieldRefusal, attachmentsRefusal } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 const methodsSchema = require('../schema/eventsMethods.ts');
 const eventSchema = require('../schema/event.ts').default;
@@ -243,7 +243,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   await initEventTypesDictionary(eventTypesUrls, version);
 
   const logger = getLogger('methods:events');
-  getLogger('account-limits').info('account limits: ' + describeAccountLimits(readAccountLimits((key: string) => config.get(key))));
+  const bootLimits = readAccountLimits((key: string) => config.get(key));
+  const quotaProblem = unenforceableQuotas(bootLimits, mall.missingLocalUsageMethods());
+  if (quotaProblem != null) throw new Error(quotaProblem);
+  getLogger('account-limits').info('account limits: ' + describeAccountLimits(bootLimits));
 
   // RETRIEVAL
 

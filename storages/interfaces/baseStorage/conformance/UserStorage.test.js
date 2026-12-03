@@ -111,6 +111,21 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn) {
       });
     });
 
+    it('[US15] fieldSizes() gives how many fields are above a size, and the largest', async () => {
+      const promised = (fn) => new Promise((resolve, reject) => fn((err, res) => (err ? reject(err) : resolve(res))));
+      const other = await getUserId();
+      assert.deepStrictEqual(await storage.fieldSizes(other, 'data', 1), { over: 0, max: 0 });
+      await promised((cb) => storage.insertOne(other, { id: 'size-1', data: { k: 'é'.repeat(50) } }, cb));
+      await promised((cb) => storage.insertOne(other, { id: 'size-2', data: { k: 'a' } }, cb));
+      await promised((cb) => storage.insertOne(userId, { id: 'size-3', data: { k: 'a'.repeat(5000) } }, cb));
+      const sizes = await storage.fieldSizes(other, 'data', 50);
+      assert.strictEqual(sizes.over, 1);
+      // {"k":"..."}: 108 bytes, and the space an engine may store after the colon
+      assert.ok(sizes.max === 108 || sizes.max === 109, String(sizes.max));
+      assert.strictEqual((await storage.fieldSizes(other, 'data', 109)).over, 0);
+      await promised((cb) => storage.removeAll(other, cb));
+    });
+
     it('[US10] removeAll() must remove all items', (done) => {
       storage.removeAll(userId, (err) => {
         if (err) return done(err);

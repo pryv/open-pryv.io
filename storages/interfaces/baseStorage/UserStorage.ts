@@ -13,7 +13,7 @@
  * pattern: check that all required methods exist on the instance's prototype chain.
  */
 
-import type { Callback, UserOrId, StoredItem, Query, UpdateData, FindOptions } from '../_shared/types.ts';
+import type { Callback, UserOrId, StoredItem, Query, UpdateData, FindOptions, SizeFigure } from '../_shared/types.ts';
 import type { JsonGuard, JsonSet } from '../_shared/jsonPath.ts';
 
 export interface CollectionInfo {
@@ -55,6 +55,14 @@ export interface UserStorage<T extends StoredItem = StoredItem> {
   count (userOrUserId: UserOrId, query: Query, callback: Callback<number>): void;
   countAll (userOrUserId: UserOrId, callback: Callback<number>): void;
 
+  /**
+   * Bytes of the stored JSON form of one top-level field of the live items (no
+   * deletion record, no history version; nothing stored counts 0): how many
+   * are above `cap`, and the largest. The stored form may be a few bytes
+   * larger than the value's JSON, never smaller.
+   */
+  fieldSizes (userOrUserId: UserOrId, field: string, cap: number): Promise<SizeFigure>;
+
   findDeletions (userOrUserId: UserOrId, deletedSince: number, options: FindOptions, callback: Callback<Array<T | null>>): void;
 
   // Cross-user iteration (per-user DBs on SQLite, shared tables on PG)
@@ -81,6 +89,7 @@ const REQUIRED_METHODS: string[] = [
   'removeAll',
   'count',
   'countAll',
+  'fieldSizes',
   'findDeletions',
   // Cross-user iteration
   'iterateAll',
