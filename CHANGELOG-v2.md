@@ -112,7 +112,43 @@ Operators: the groundwork for configuring the platform without editing each core
      change), and restoring that chain brings the tokens back;
   5. revoke the live accesses listed that are no longer used.
 
-  On a multi-core joiner add `--config <host-config.yml>`. Without the option the tool works as before.
+  On a multi-core joiner add `--config <host-config.yml>`. Without the option the tool handles the CMC records (next
+  entry).
+
+### Operator tool: version rows and deleted CMC records (security)
+
+- `node bin/cmc-scrub-credentials.js` (the CMC records, without `--legacy-collector`) now also removes the tokens
+  kept in **version rows**, on PostgreSQL and SQLite. A core that ran with `versioning.forceKeepHistory` could hold
+  them in the history of an accept, refuse or back-channel record, where the tool only named the record. `modified`
+  does not change and the `integrity` of a row is computed again when the stored one verified (otherwise it is kept
+  and listed). The version rows of a record still mid-flight wait for it: that record is counted as skipped.
+- Deleted records whose content the deletion mode kept are rewritten the same way (the tool did not see them).
+- Output: the lines `version rows scrubbed <n>` and `deleted records scrubbed <n>` when there are any (with
+  `--dry-run`, those it would). `NOT CLEANED` now lists only the live records with a version row that cannot be
+  rewritten (one of another type). Other lines are unchanged.
+- **Operator action** (only if a core ran before 2.0.0-rc.24 with `versioning.forceKeepHistory`, or with a deletion mode that keeps content): run it once on
+  each core, `--dry-run` first, then start a new full backup (an incremental one does not carry the rewritten rows).
+
+### Account emails: one change of the primary email at a time
+
+- Making an address primary in two ways at the same moment (the verification link or code of an account with no
+  primary email, `emails.setPrimary`, `account.update { email }`) could leave two primary entries in
+  `account.get`'s `emails`; `emails.remove` could remove, and release on the platform, the address being made
+  primary; and removing an address while its link or code was used could leave it reserved by the account with no
+  entry, so that nobody else could register it. These changes of one account now run one after the other.
+- **`PUT /account`** (`account.update`) with `email`, `emails.setPrimary` or `emails.remove` (and, on an account whose
+  emails record is being created, `emails.add` or `emails.resend`) that waits more than 10 seconds for another one,
+  or whose turn ends before it writes, is refused with `429 too-many-requests` and `Retry-After: 5`. The operations
+  of one `emails` object are applied in order: those before the refused one stay applied (an `add` and its mail).
+- `POST /account/verify-email` never answers it: an address whose removal comes first answers the same
+  `401 invalid-access-token` as any link or code that is not valid (as does one that could not get its turn: the link
+  can be opened again; a code is spent, so use the link of the same mail or ask for a new one), and an address proved but not made primary answers `200` without `primary`, as before.
+
+### Registration: the invitation token of a failed account creation is given back
+
+- When the account could not be written after its invitation token was checked (a storage failure, or an email
+  taken by another account in between), a registration or a `delegations.createAccount` was refused but the token
+  stayed consumed. It is usable again.
 
 ### Platform trail: retention (off by default) and export
 

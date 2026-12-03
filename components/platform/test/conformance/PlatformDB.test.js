@@ -1046,6 +1046,36 @@ export default function conformanceTests (getDB) {
         assert.deepStrictEqual((await db.getAccessState(key)).value, { attempts: 1 });
       });
 
+      it('[AS19] deleteIfValue / extendIfValue change the entry of that holder only', async () => {
+        const key = 'k-' + cuid();
+        const until = future();
+        assert.strictEqual(await db.deleteAccessStateIfValue(key, 'me'), false, 'no entry');
+        assert.strictEqual(await db.extendAccessStateIfValue(key, 'me', until), false, 'no entry');
+        assert.strictEqual(await db.getAccessState(key), null, 'none made');
+        await db.setAccessStateIfAbsent(key, 'me', until);
+        assert.strictEqual(await db.deleteAccessStateIfValue(key, 'other'), false);
+        assert.strictEqual(await db.extendAccessStateIfValue(key, 'other', until + 5000), false);
+        assert.deepStrictEqual(await db.getAccessState(key), { value: 'me', expiresAt: until });
+        assert.strictEqual(await db.extendAccessStateIfValue(key, 'me', until + 5000), true);
+        assert.deepStrictEqual(await db.getAccessState(key), { value: 'me', expiresAt: until + 5000 });
+        assert.strictEqual(await db.deleteAccessStateIfValue(key, 'me'), true);
+        assert.strictEqual(await db.getAccessState(key), null);
+        // An entry that is not a string (another use of the store) is nobody's lock.
+        for (const value of [1, { v: 'me' }, null]) {
+          await db.setAccessState(key, value, until);
+          assert.strictEqual(await db.deleteAccessStateIfValue(key, 'me'), false);
+        }
+      });
+
+      it('[AS20] the holder of an expired entry that was taken over changes nothing of the next one', async () => {
+        const key = 'k-' + cuid();
+        await db.setAccessStateIfAbsent(key, 'first', past());
+        assert.strictEqual(await db.setAccessStateIfAbsent(key, 'next', future()), true, 'the expired entry is taken over');
+        assert.strictEqual(await db.extendAccessStateIfValue(key, 'first', future()), false);
+        assert.strictEqual(await db.deleteAccessStateIfValue(key, 'first'), false);
+        assert.strictEqual((await db.getAccessState(key)).value, 'next');
+      });
+
       it('[AS07] sweepExpiredAccessStates removes only expired rows and reports count', async () => {
         const live1 = 'live1-' + cuid();
         const live2 = 'live2-' + cuid();

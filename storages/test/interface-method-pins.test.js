@@ -162,7 +162,7 @@ const PINS = {
     interfaces: {}
   },
   platformStorage: {
-    version: 2,
+    version: 3,
     exports: ['createPlatformDB'],
     interfaces: {
       PlatformDB: [
@@ -175,6 +175,7 @@ const PINS = {
         'consumeAccessState',
         'createInvitationToken',
         'deleteAccessState',
+        'deleteAccessStateIfValue',
         'deleteAll',
         'deleteCertificate',
         'deleteCoreRowIfValue',
@@ -187,6 +188,7 @@ const PINS = {
         'deleteUserIndexedField',
         'deleteUserUniqueField',
         'exportAll',
+        'extendAccessStateIfValue',
         'getAccessState',
         'getAcmeAccount',
         'getAllCoreInfos',

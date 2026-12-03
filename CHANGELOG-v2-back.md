@@ -87,7 +87,42 @@
   row added): the first write path that addresses a version row. SQLite: `UserDatabase.getRowsOfTypesPage` /
   `rewriteRowContent`.
 - Tests: cmc `[LGU1]`..`[LGUD]`, `[LGR1]`..`[LGRD]`, api-server `[LGC1]`..`[LGC9]`, `[LGCD]`, `[LGCE]`, mall `[LGE1]`..`[LGE4]` (the store methods).
-- The scrub and backfill tools no longer say that no write path addresses a version row: they do not rewrite them.
+- The scrub and backfill tools no longer say that no write path addresses a version row: `hfs-author-scrub.js` and
+  `events-stamp-backfill.js` do not rewrite them.
+
+### CMC records: version rows and deleted records rewritten by the plain scrub run
+
+- `bin/cmc-scrub-credentials.js` `scrubRows`: the version rows of the target types and the rows of deleted records,
+  through `_getRowsOfTypesPage` / `_rewriteRowContent` (`legacyCollectorRun.integrityFor`, now exported, decides the
+  integrity). Scope: the versions of the live records the run visits, plus the rows in `:_cmc:apps:*` /
+  `:_cmc:inbox` of deleted records or whose record changed type; not the versions of a record still mid-flight (which
+  is counted as skipped when only its history holds a credential; it was counted as clean). `getHistory` still finds
+  the version rows of another type to report. Tests api-server `[CSV1]`..`[CSV6]`.
+
+### Account emails: the primary lock
+
+- `business/src/emails/primaryLock.ts` `withPrimaryLock` (the platform-store key `email-promote/<userId>`): one holder
+  value per acquisition, renewed every 5 s while the work runs and released by compare; `assertHeld` refuses a write
+  when the lock is lost or within 10 s of its 30 s end; waited for (50 ms doubling to 500 ms, with jitter) for 10 s,
+  then `too-many-requests`. Taken by `promoteToPrimaryIfNone` (which gave up when it was held), `setPrimary`,
+  `removeEmails`, `ensureSeeded` (checked again under it; not the seeding of a new account, which nothing can race),
+  the stamping of a proved address (`stampProved`, for `verifyToken` and `verifyCode`, after the token or code matched)
+  and `account.update { email }`, whose three steps are now one (`writeAccountFields` in `methods/account.ts`).
+- A work that has not ended after 2 minutes is no longer renewed: its lock counts as lost and ends by itself.
+- **`platformStorage` interface version 3**: new required `PlatformDB` methods, on PostgreSQL and rqlite:
+  `deleteAccessStateIfValue`, `extendAccessStateIfValue` (atomic, for an entry whose value names its holder). An
+  engine maintained elsewhere must implement both and declare 3. `getAccessState` and `sweepExpiredAccessStates` drop an expired row only
+  as read, so a key taken again meanwhile is kept.
+- Tests `[DCEW1-8]`, `[DCEL1-11]`, platform conformance `[AS19]`, `[AS20]`.
+
+### Failed account insert: the invitation stays the claimer's to give back
+
+- `usersRepository.compensateFailedInsert` deletes the platform rows of the name without `platform.deleteUser`, which
+  also reassigned the consumed invitation to a deleted account: the release that followed (registration,
+  `provisionAccount`) matched nothing. Tests `[LG59]`, `[DCEP18]` (an address taken between the check and the write
+  of a controlled-account creation that has a proof); `[DCEP17]` pins the same without a proof (a pending address),
+  which gave the token back already.
+
 ### Streams cache: no fill while a write is in progress
 
 - `cache.streamsWriteStarted(userId)` (called by the streams writes of both engines, ended after their

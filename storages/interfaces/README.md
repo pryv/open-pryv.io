@@ -39,6 +39,7 @@ the host feature-detects are in no validator list and need no table change.
 | `dataStore` | 1 | the release introducing interface versions | initial |
 | `platformStorage` | 1 | the release introducing interface versions | initial |
 | `platformStorage` | 2 | the release introducing platform setup and administrators | two new required `PlatformDB` methods: `setPlatformKvIfAbsent` (atomic insert-if-absent) and `replacePlatformKvIfValue` (atomic compare-and-set, or delete); conformance `[PLKV13]`, `[PLKV14]` |
+| `platformStorage` | 3 | the release serialising the changes of an account's primary email | two new required `PlatformDB` methods: `deleteAccessStateIfValue` and `extendAccessStateIfValue` (atomic, on an access-state entry whose value names its holder); conformance `[AS19]`, `[AS20]` |
 | `seriesStorage` | 1 | the release introducing interface versions | initial |
 | `fileStorage` | 1 | the release introducing interface versions | initial |
 | `auditStorage` | 1 | the release introducing interface versions | initial |
