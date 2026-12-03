@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Emails: controlled-account creation and the email proof
+
+- Verification mail sending moved to `api-server/src/methods/helpers/verificationMail.ts`
+  (`createVerificationMailer`: `isLive`, `send` returning the number of mails that went out), shared by
+  `account.update` and the controlled-account creation; same gates in the same order.
+- `business/src/emails/operations.ts` `promoteToPrimaryIfNone` (platform-store lock `email-promote/<userId>`, state
+  read again under it), called by `account.verifyEmail`.
+- `provisionAccount` (`helpers/delegationAccounts.ts`) checks the address before the invitation token is claimed and
+  returns `{ userId, emailStatus?, emailVerificationSent? }`; a pending address is recorded with `addEmails` (a
+  failure rolls the account back). The delegation plugin carries `emailProof` in the payload and the two answer
+  fields back (unknown values from a peer dropped); `mapCreateFailure` keeps the `emailVerificationRequired` refusal.
+  Tests `[DCEP1-11]`, `[DCEV1-4]`, `[DCEM1-3]`.
+
 ### CMC: counterparty writes limited to its own channel messages
 
 - `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by

@@ -186,7 +186,9 @@ const __ex_verifyEmail = {
     required: ['appId', 'token']
   }),
   result: helpers.object({
-    email: helpers.email
+    email: helpers.email,
+    // Set when the proved address became the account's primary email (it had none).
+    primary: helpers.boolean()
   }, {
     required: ['email'],
     additionalProperties: false

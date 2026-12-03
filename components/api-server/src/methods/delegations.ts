@@ -803,7 +803,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // (no chains).
   api.register('delegations.createAccount',
     ...clientGate('delegations.createAccount'),
-    async function (context: MethodContext, params: { username?: string; email?: string; password?: string; core?: string; language?: string; invitationToken?: string }, result: Record<string, unknown>, next: MethodNext) {
+    async function (context: MethodContext, params: { username?: string; email?: string; password?: string; core?: string; language?: string; invitationToken?: string; emailProof?: string }, result: Record<string, unknown>, next: MethodNext) {
       const platformDB = require('storages').platformDB;
       const counterKey = 'delegation-create/' + context.user.id;
       let counted = false;
@@ -846,6 +846,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
           core: params.core,
           language: params.language,
           ...(params.invitationToken != null ? { invitationToken: String(params.invitationToken) } : {}),
+          // Read by the creating core where its registration requires a proved address.
+          ...(typeof params.emailProof === 'string' ? { emailProof: params.emailProof } : {}),
         });
         Object.assign(result, res);
         next();

@@ -281,6 +281,40 @@ async function verifyToken (userId: string, token: string, username: string): Pr
   return null;
 }
 
+type PromoteDeps = Deps & {
+  usersRepository: UsersRepositoryLike & { getOnePropertyValue (userId: string, key: string): Promise<unknown> };
+};
+
+/**
+ * Make a proved address the account's primary when the account has none (no
+ * legacy primary, no primary entry). Returns true when it promoted. The
+ * address's platform row is already held by the account (claimed when it was
+ * proved), so only the legacy field and the entry change.
+ *
+ * One promotion at a time per account (a platform-store lock, with the state
+ * read again under it): of two addresses proved at once, one becomes primary,
+ * the other stays verified. Without a platform store the promotion runs
+ * unlocked (as the send throttle fails open).
+ */
+async function promoteToPrimaryIfNone (deps: PromoteDeps, ctx: UserContext, value: string): Promise<boolean> {
+  const db = getPlatformDB();
+  const lockKey = 'email-promote/' + ctx.userId;
+  if (db != null && !(await db.setAccessStateIfAbsent(lockKey, 1, Date.now() + 30_000))) return false;
+  try {
+    const legacy = await deps.usersRepository.getOnePropertyValue(ctx.userId, 'email');
+    if (typeof legacy === 'string' && legacy.trim() !== '') return false;
+    const events = await container.getRawEvents(ctx.userId);
+    if (events.some((e) => e.content.primary === true)) return false;
+    const target = events.find((e) => e.content.value === value);
+    if (target == null || !C.isProvedOwnership(target.content)) return false;
+    await legacyEmailSwap(deps, { ...ctx, legacyEmail: null }, null, value);
+    await container.setContent(ctx.userId, target, { primary: true }, ctx.accessId);
+    return true;
+  } finally {
+    if (db != null) await db.deleteAccessState(lockKey);
+  }
+}
+
 /**
  * Resend the verification mail for a not-yet-proved email, enforcing the resend
  * cooldown and ROTATING the token (the old link dies). Returns the new
@@ -422,6 +456,7 @@ export {
   removeEmails,
   setPrimary,
   verifyToken,
+  promoteToPrimaryIfNone,
   resendVerification,
   reserveSendSlot,
   releaseSendSlot,

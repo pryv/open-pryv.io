@@ -178,8 +178,33 @@
   `data: { email }`, as registration answers it; it was answered `409 delegation-username-taken`.
 - The four `delegation.*` limits accept a positive integer (a decimal string too) or, for the switch, a boolean;
   0 or below means the default; any other value refuses the start (`Invalid delegation configuration`).
-- The address given to `createAccount` is not proved, also when `account.emailVerification.requireAtRegistration`
-  is on (unchanged, now stated).
+
+### Security, behaviour change: `delegations.createAccount` no longer takes an unproved address where registration requires a proved one
+
+- On a platform with `account.emailVerification.requireAtRegistration: true`, the `email` given to
+  `POST /<username>/delegations/controlled` was stored as the new account's email and reserved on the platform with no
+  proof: the address's owner could no longer register with it, and the account's mails went to it. Now, on such a
+  platform:
+  - with the new optional parameter `emailProof` (the proof of `POST {register}email-challenge/verify` for that
+    address, as a registration sends it), the address is the account's email, proved; a proof that is not valid
+    answers `403 forbidden` with `data.emailVerificationRequired: true` and nothing is created;
+  - without it, the account is created with no email: the address is recorded as pending (it reserves nothing, as an
+    address added with `emails.add`), and a verification link is mailed to it when the verification mail is on
+    (`services.email.sendVerifyEmail`, `auth.emailVerificationPageURL`). Until its holder opens the link, no password
+    reset mail can be sent for the account.
+- The answer gains `emailStatus` (`proved`, `asserted` when the platform asks no proof, `pending`; absent when no
+  `email` was given) and, with `pending`, `emailVerificationSent`.
+- Platforms that do not require a proved address at registration are unchanged (`emailStatus: "asserted"`).
+- Multi-core: the rule is applied by the core that creates the account; during an upgrade, a core of an earlier
+  release still stores the address as before.
+- `POST /<username>/account/request-password-reset` for an account with no email answers as when the mail is sent,
+  and attempts no mail.
+
+### Behaviour change: the first proved address of an account without email becomes its email
+
+- `POST /<username>/account/verify-email`: when the account has no primary email, the address the link proves becomes
+  it (no `emails.setPrimary` call needed); the answer then carries `primary: true`. Accounts that have a primary email
+  are unchanged.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

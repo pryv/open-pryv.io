@@ -39,6 +39,14 @@ const { ready, getLogger } = require('@pryv/boiler');
 const { USERNAME_REGEXP_STR } = require('../../schema/helpers.ts');
 const Deletion = require('business/src/auth/deletion.ts').default;
 const { getStorageLayer } = require('storage');
+const errorsFactory = require('errors').factory;
+const registrationPolicy = require('business/src/emails/registrationPolicy.ts');
+const challenge = require('business/src/emails/challenge.ts');
+const emailsContainer = require('business/src/emails/container.ts');
+const emailsOperations = require('business/src/emails/operations.ts');
+const emailsConstants = require('business/src/emails/constants.ts');
+const timestamp = require('unix-timestamp');
+const { createVerificationMailer } = require('./verificationMail.ts') as typeof import('./verificationMail.ts');
 
 const logger = getLogger('delegations:accounts');
 
@@ -48,7 +56,17 @@ type ProvisionParams = {
   password?: string;
   language?: string;
   invitationToken?: string;
+  /** The registration email-challenge proof for `email`, where registration requires one. */
+  emailProof?: string;
 };
+
+/**
+ * What became of the address given to the creation: `proved` (primary, proved
+ * by code), `asserted` (primary, the platform asks no proof), `pending` (not
+ * the account's email until its holder opens the verification link).
+ */
+type EmailStatus = 'proved' | 'asserted' | 'pending';
+type ProvisionResult = { userId: string; emailStatus?: EmailStatus; emailVerificationSent?: boolean };
 
 type ItemLike = { id?: string; data?: { id?: string }; message?: string };
 
@@ -56,6 +74,8 @@ type ItemLike = { id?: string; data?: { id?: string }; message?: string };
 const INVITATION_TOKEN_INVALID = 'invitationToken-invalid';
 const ITEM_ALREADY_EXISTS = 'item-already-exists';
 const FORBIDDEN = 'forbidden';
+/** As a registration answers a missing or wrong email proof. */
+const EMAIL_NOT_VERIFIED = 'Email address not verified: request a verification code and verify it first.';
 
 /** The conflicting fields an "already exists" error names (`data`), else null. */
 function conflictingFields (err: unknown): Record<string, unknown> | null {
@@ -112,7 +132,7 @@ export async function buildSystemCreateAccountDeps (): Promise<{
   mall: unknown;
   now: () => number;
   self: { host: string; hostSlug: string };
-  provisionAccount: (params: ProvisionParams) => Promise<{ userId: string }>;
+  provisionAccount: (params: ProvisionParams) => Promise<ProvisionResult>;
   rollbackAccount: (username: string, userId: string, opts?: { invitationToken?: string }) => Promise<void>;
   logFailure: (err: unknown) => void;
 }> {
@@ -126,13 +146,35 @@ export async function buildSystemCreateAccountDeps (): Promise<{
 
   const host = selfHost(config);
   const self = { host, hostSlug: slug.slugifyHost(host) };
+  const mailer = createVerificationMailer({ config, logger, usersRepository });
 
-  async function provisionAccount (params: ProvisionParams): Promise<{ userId: string }> {
+  async function provisionAccount (params: ProvisionParams): Promise<ProvisionResult> {
     const username = String(params.username || '').trim();
     if (username.length === 0) {
       throw delegationError(DelegationErrorIds.CREATION_FAILED, 'A username for the new account is required', 400);
     }
     await assertDelegatedUsernameAllowed(username);
+    // The address, where registration on THIS core requires a proved one:
+    // stored as the account's email only with the proof a registration needs;
+    // without it, recorded as pending (it reserves nothing) and a verification
+    // link is mailed. Checked before the invitation token is claimed, so a
+    // refusal claims nothing.
+    const email = typeof params.email === 'string' && params.email.trim() !== '' ? params.email : undefined;
+    let mode: 'none' | EmailStatus = email == null ? 'none' : 'asserted';
+    if (email != null && await registrationPolicy.isRegistrationVerificationRequired()) {
+      if (typeof params.emailProof === 'string' && params.emailProof !== '') {
+        if (!(await challenge.checkProof(email, params.emailProof))) {
+          throw delegationError(FORBIDDEN, EMAIL_NOT_VERIFIED, 403, { emailVerificationRequired: true });
+        }
+        mode = 'proved';
+      } else {
+        // No mail goes to an address another account holds, and none is recorded.
+        if (!(await emailsContainer.isRowFreeFor(username, email))) {
+          throw delegationError(ITEM_ALREADY_EXISTS, 'An account with this email already exists', 409, { email });
+        }
+        mode = 'pending';
+      }
+    }
     // The registration policy of THIS core (the one that creates the
     // account), unless the platform opts out: the invitation token a
     // registration needs here, consumed as a registration consumes it, and
@@ -168,23 +210,25 @@ export async function buildSystemCreateAccountDeps (): Promise<{
       throw delegationError(DelegationErrorIds.USERNAME_TAKEN,
         'The requested username is already taken', 409, { username });
     }
+    let userId: string;
     try {
       const effectivePassword = (typeof params.password === 'string' && params.password.length > 0)
         ? params.password
         : randomPassword();
       const newUser = new User({
         username,
-        email: params.email,
+        // A pending address is not the account's email (no platform row).
+        email: mode === 'pending' ? undefined : params.email,
         language: params.language,
         password: effectivePassword,
       });
       // withSession=false: no login session / personal access is created — the
       // account is reachable only through its delegates until a real login.
       await usersRepository.insertOne(newUser, false);
+      userId = newUser.id as string;
       // The first record of its trail. Never throws; a later roll-back treats
       // the trail as an account deletion does (`audit.onUserDelete`).
-      await recordAccountCreated(newUser.id, { source: 'delegation' });
-      return { userId: newUser.id };
+      await recordAccountCreated(userId, { source: 'delegation' });
     } catch (err) {
       // insertOne's own compensateFailedInsert already releases the user-core
       // claim when no local user owns the name; release defensively in case the
@@ -209,6 +253,54 @@ export async function buildSystemCreateAccountDeps (): Promise<{
       throw delegationError(DelegationErrorIds.CREATION_FAILED,
         'Could not create the delegated account', 502);
     }
+
+    // The account exists from here: what follows is not a failed insert.
+    if (mode === 'proved' && email != null) {
+      // Best-effort, as in a registration: the proof expires on its own and
+      // consuming it is idempotent; a failed seed leaves the address primary
+      // with registration trust (account.get synthesizes the entry).
+      try {
+        await challenge.consumeProof(email);
+      } catch (err) {
+        logger.warn('failed to consume the email proof of a controlled-account creation for "' + username + '"',
+          err instanceof Error ? err.message : String(err));
+      }
+      try {
+        await emailsContainer.seedInitial(userId, email, undefined,
+          { verificationMethod: emailsConstants.METHOD_EMAIL_CODE, verifiedAt: timestamp.now() });
+      } catch (err) {
+        logger.warn('failed to seed the emails of a controlled account "' + username + '"',
+          err instanceof Error ? err.message : String(err));
+      }
+      return { userId, emailStatus: 'proved' };
+    }
+    if (mode === 'pending' && email != null) {
+      let minted: Array<{ value: string; token: string }>;
+      try {
+        minted = await emailsOperations.addEmails({ errors: errorsFactory, usersRepository },
+          { userId, username, user: { id: userId, username }, accessId: 'system', legacyEmail: null }, [email]);
+      } catch (err) {
+        // The address was taken since the check, or the store failed: the
+        // creation fails as a whole (the roll-back gives the token back).
+        await rollbackAccount(username, userId, tokenClaimed ? { invitationToken: token } : undefined);
+        if ((err as { id?: unknown } | null)?.id === ITEM_ALREADY_EXISTS) {
+          throw delegationError(ITEM_ALREADY_EXISTS, 'An account with this email already exists', 409, { email });
+        }
+        logFailure(err);
+        throw delegationError(DelegationErrorIds.CREATION_FAILED,
+          'Could not create the delegated account', 502);
+      }
+      // A mail that does not go out never fails the creation.
+      let sent = 0;
+      try {
+        sent = await mailer.send({ id: userId, username, ...(params.language != null ? { language: params.language } : {}) }, minted, false);
+      } catch (err) {
+        logger.warn('verification mail of a controlled account "' + username + '" not sent',
+          err instanceof Error ? err.message : String(err));
+      }
+      return { userId, emailStatus: 'pending', emailVerificationSent: sent > 0 };
+    }
+    return mode === 'asserted' ? { userId, emailStatus: 'asserted' } : { userId };
   }
 
   /** A failure, logged by the error's name and codes (never its message, which may quote the password), never answered. */
