@@ -17,6 +17,8 @@ const require = createRequire(import.meta.url);
  */
 
 const { setVerifierForTests, setGrantConfirmerForTests } = require('../src/counterpartyIdentity.ts');
+const { setPeerPolicyForTests } = require('../src/peerHostGate.ts');
+const { allowAllPeers } = require('business/src/outbound/peerAllowList.ts');
 const { endpointIdentity } = require('business/src/outbound/peerIdentity.ts');
 
 async function acceptingVerifier ({ claimed, endpoint, hostCandidates }) {
@@ -36,6 +38,8 @@ async function acceptingGrantConfirmer () {
 function configureTestVerifier () {
   setVerifierForTests(acceptingVerifier);
   setGrantConfirmerForTests(acceptingGrantConfirmer);
+  // No restriction on the counterparty platforms, as with the key unset.
+  setPeerPolicyForTests(allowAllPeers);
 }
 
 configureTestVerifier();

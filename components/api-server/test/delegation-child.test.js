@@ -846,6 +846,7 @@ describe('[DCHC] consent accepted by a delegate for the account it manages (in-p
           fetch: (url, init) => globalThis.fetch(url, init),
           selfIdentityFor,
           verifyCounterparty: require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts').cmcCounterpartyVerifier(),
+          peerPolicy: require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts').cmcPeerPolicy(),
           lineageOf: (access) => delegation.lineageOf(access),
           relationshipExists: async (userId, relId) => (await delegation.store.findAnchorByRelId(mall, userId, relId)) != null,
           enqueueRetries: false,

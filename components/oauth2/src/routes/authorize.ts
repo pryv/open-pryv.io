@@ -67,6 +67,8 @@ export type AuthorizeDeps = {
   platform: PlatformDB; // raw PlatformDB
   /** Test seam for the cmc offer read (defaults to the guarded peerFetch). */
   offerFetch?: typeof fetch;
+  /** Whether a consent offer's URL may be read (`cmc.allowedPeerHosts`); absent: always. */
+  offerUrlAllowed?: (url: string) => boolean;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`). */
   perUserIssuerOf?: PerUserIssuerOf;
 };
@@ -282,6 +284,10 @@ export function handleAuthorize (deps: AuthorizeDeps) {
       if (offerRef == null) {
         return redirectError('invalid_scope',
           `client has no registered offer named "${offerName}"`);
+      }
+      if (deps.offerUrlAllowed != null && !deps.offerUrlAllowed(offerRef.capabilityUrl)) {
+        return redirectError('invalid_scope',
+          `offer "${offerName}" is on a platform this one does not exchange with`);
       }
       try {
         offer = await resolveOffer({

@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 
 import type { CmcLogger, MallAccessesLike } from './_types.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -37,9 +38,11 @@ const require = createRequire(import.meta.url);
 
 const C = require('./constants.ts');
 const capabilityMod = require('./capability.ts');
+const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
 
 type ErrorFactory = {
   invalidOperation: (message: string, details?: Record<string, unknown>) => Error;
+  forbidden: (message?: string, details?: Record<string, unknown>) => Error;
 };
 
 type CapabilityCd = {
@@ -84,6 +87,8 @@ function createCapabilityResponseHook (deps: {
   errors: ErrorFactory;
   mall?: { accesses: MallAccessesLike };
   logger?: CmcLogger;
+  // Which platforms this one exchanges with (peerHostGate.ts).
+  peerPolicy?: PeerHostPolicy;
   claimAccept?: (userId: string, capabilityId: string, accepter: string) => Promise<boolean>;
 }): Middleware {
   return async function cmcCapabilityResponseHook (context, _params, _result, next) {
@@ -117,6 +122,19 @@ function createCapabilityResponseHook (deps: {
         'Capability has been invalidated by the requester; no new accepts allowed',
         { id: CmcErrorIds.CAPABILITY_INVALIDATED, stateChangedAt: capabilityCd.stateChangedAt }
       ));
+    }
+    // An accept from a platform this one does not exchange with is refused
+    // before it claims the link, so the accepter's core learns it at once.
+    // (`content.from` is unverified here; the handler judges it again.)
+    const fromHost: unknown = event.content?.from?.host;
+    if (event.type === C.ET_ACCEPT && deps.peerPolicy?.active === true && typeof fromHost === 'string') {
+      const failure = peerHostGate.peerHostFailure(deps, fromHost, { userId: context?.user?.id ?? '', stage: 'claimed-identity', direction: 'inbound' });
+      if (failure != null) {
+        return next(deps.errors.forbidden(
+          'This platform does not exchange with the accepting account\'s platform',
+          { id: failure.reason, ...failure.detail }
+        ));
+      }
     }
     // Open-link mode same-patient re-click detection: when the access
     // is still 'open' and the incoming `content.from.{username, host}`

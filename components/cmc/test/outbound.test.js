@@ -259,6 +259,35 @@ describe('[CMCOUT] cmc/outbound', () => {
     });
   });
 
+  describe('[CMCOUT-PH] cmc.allowedPeerHosts: the net under every delivery', () => {
+    it('[CAPH9] a URL the list excludes is not called; a revocation is; without a policy nothing changes', async () => {
+      const { peerPolicyOf } = require('./_peerPolicy.cjs');
+      const { requestPeer } = require('../src/outbound.ts');
+      const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+      const apiEndpoint = 'https://tok@peer.example.com/alice/';
+      const warned = [];
+      const deps = (list) => ({ fetch, peerPolicy: peerPolicyOf(list), logger: { warn: (m, c) => warned.push(JSON.stringify([m, c])) } });
+      for (const call of [
+        () => postToPeer({ apiEndpoint, path: 'events', body: {}, deps: deps([]) }),
+        () => requestPeer({ apiEndpoint, method: 'GET', path: 'accesses', deps: deps(['other.example']) }),
+        () => requestPeer({ apiEndpoint, method: 'DELETE', path: 'accesses/1', deps: deps(['peer.example.com:8443']) }),
+      ]) {
+        const r = await call();
+        assert.deepEqual(r, { ok: false, reason: 'refused', status: 0, kind: 'peer-not-allowed', host: 'peer.example.com' });
+        assert.equal(isRetryableFailure(r), false);
+      }
+      assert.equal(calls.length, 0);
+      assert.equal(warned.length, 3);
+      assert.equal(warned.join('').includes('tok@'), false);
+      assert.equal((await postToPeer({ apiEndpoint, path: 'events', body: {}, purpose: 'revocation', deps: deps([]) })).ok, true);
+      assert.equal((await requestPeer({ apiEndpoint, method: 'DELETE', path: 'accesses/1', purpose: 'revocation', deps: deps([]) })).ok, true);
+      assert.equal((await postToPeer({ apiEndpoint, path: 'events', body: {}, deps: deps(['peer.example.com']) })).ok, true);
+      assert.equal((await postToPeer({ apiEndpoint, path: 'events', body: {}, deps: deps(null) })).ok, true);
+      assert.equal((await postToPeer({ apiEndpoint, path: 'events', body: {}, deps: { fetch } })).ok, true);
+      assert.equal(calls.length, 5);
+    });
+  });
+
   describe('[CRL0] 408 and 429 ask to come back later', () => {
     const { parseRetryAfter, retryAfterOf } = require('../src/outbound.ts');
     async function post (spec) {

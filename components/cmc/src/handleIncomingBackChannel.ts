@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import type { CmcLogger, CmcAccessLike as AccessLike, MallAccessesLike, MallEventsLike, CmcClientData, CounterpartyRef, VerifyCounterparty } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -46,6 +47,7 @@ const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoi
 // the rule off at call time (replacedGrants.setOlderPeerForTests).
 const replacedGrants: typeof import('./replacedGrants.ts') = require('./replacedGrants.ts');
 const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
+const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 
 type Counterparty = {
@@ -96,6 +98,8 @@ async function handleIncomingBackChannel (params: {
     memberSweep?: Partial<Pick<MemberSweep, 'sweepMembership'>>;
     // The identity check for a grant recorded without `verifiedEndpoint`.
     verifyCounterparty?: VerifyCounterparty;
+    // Which platforms this one exchanges with (peerHostGate.ts).
+    peerPolicy?: PeerHostPolicy;
   };
 }): Promise<IncomingBackChannelResult> {
   const { userId, event, deps } = params;
@@ -193,6 +197,8 @@ async function handleIncomingBackChannel (params: {
 
   const existingCmc: CmcClientData = chosen.clientData?.cmc || {};
   const existingCp: CounterpartyRef = existingCmc.counterparty || { username: fromUsername, host: fromHost };
+  const notAllowed = peerHostGate.peerHostFailure(deps, existingCp.host ?? fromHost, { userId, stage: 'relationship', direction: 'inbound' });
+  if (notAllowed != null) return notAllowed;
   // The delivered endpoint must be the one the relationship's counterparty
   // was verified on (counterpartyIdentity.ts): the grant's recorded
   // `verifiedEndpoint`, compared without any call; for a grant recorded

@@ -54,6 +54,32 @@ describe('[CMCCRH] cmcCapabilityResponseHook', () => {
     });
   });
 
+  it('[CAPHN] cmc.allowedPeerHosts: an accept from a host that is not allowed is refused before it claims the link; a refuse is not', async () => {
+    const { peerPolicyOf } = require('./_peerPolicy.cjs');
+    const claims = [];
+    const errors = { ...fakeErrors(), forbidden: (message, data) => Object.assign(new Error(message), { httpStatus: 403, data }) };
+    const run = (list, event) => new Promise((resolve) => {
+      createCapabilityResponseHook({
+        errors, peerPolicy: peerPolicyOf(list), claimAccept: async (_u, _c, who) => { claims.push(who); return true; },
+      })({
+        newEvent: { streamIds: [':_cmc:_internal:responses:cap1'], ...event },
+        user: { id: 'u1' },
+        access: { clientData: { cmc: { capabilityId: 'cap1', capability: { state: 'open', mode: 'single-use' } } } },
+      }, {}, {}, resolve);
+    });
+    const accept = (host) => ({ type: 'consent/accept-cmc', content: { from: { username: 'eve', host } } });
+    const err = await run(['partner.example'], accept('evil.example'));
+    assert.equal(err.httpStatus, 403);
+    assert.deepEqual(err.data, { id: 'cmc-peer-host-not-allowed', host: 'evil.example', stage: 'claimed-identity' });
+    assert.deepEqual(claims, [], 'the link is not claimed');
+    assert.equal(await run(['partner.example'], { type: 'consent/refuse-cmc', content: { from: { username: 'eve', host: 'evil.example' } } }), undefined);
+    assert.equal(await run(['partner.example'], accept('Partner.example')), undefined);
+    assert.equal(await run(null, accept('evil.example')), undefined);
+    // An accept naming no host is the handler's to refuse.
+    assert.equal(await run(['partner.example'], { type: 'consent/accept-cmc', content: {} }), undefined);
+    assert.deepEqual(claims, ['eve|partner.example', 'eve|evil.example', '']);
+  });
+
   it('[CRH02] passes through when the access has no capability marker (legacy mint, pre-lifecycle)', (done) => {
     const ctx = makeCtx({
       event: { streamIds: [':_cmc:_internal:responses:cap1'], type: 'consent/accept-cmc' },

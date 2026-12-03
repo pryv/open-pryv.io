@@ -362,6 +362,27 @@ describe('[OAUTH-AUTH] /oauth2/authorize handler', () => {
       return fn;
     }
 
+    it('[CAPHP] an offer on a platform that is not exchanged with is not read: invalid_scope', async () => {
+      const platform = fakePlatform({ myapp: CMC_CLIENT });
+      const asked = [];
+      const run = async (allowed) => {
+        clearOfferCache();
+        const fetchFn = offerFetch();
+        const handler = handleAuthorize({ config: fakeConfig(), platform, offerFetch: fetchFn, offerUrlAllowed: (url) => { asked.push(url); return allowed; } });
+        const res = fakeRes();
+        await handler(fakeReq(CMC_QUERY), res);
+        return { res, calls: fetchFn.calls };
+      };
+      const refused = await run(false);
+      assert.equal(refused.res.statusCode, 302);
+      assert.match(refused.res.headers.location, /^https:\/\/app\.example\/cb\?.*error=invalid_scope/);
+      assert.equal(refused.res.headers.location.includes('CapTok'), false);
+      assert.equal(refused.calls.length, 0);
+      const allowed = await run(true);
+      assert.ok(allowed.res.headers.location.startsWith(CONSENT_URL + '?state='));
+      assert.deepEqual(asked, [CAP_URL, CAP_URL]);
+    });
+
     it('[OA-M1] resolves the offer and embeds the FULL permission lexicon in the signed state', async () => {
       const platform = fakePlatform({ myapp: CMC_CLIENT });
       const fetchFn = offerFetch();

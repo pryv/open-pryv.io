@@ -102,7 +102,7 @@ async function deleteChildThroughGrant (grantApiEndpoint: string, childAccessId:
  */
 async function childrenStillOnGrant (grantApiEndpoint: string, deps: OutboundDeps): Promise<Set<string> | null> {
   try {
-    const r = await outbound.requestPeer({ apiEndpoint: grantApiEndpoint, method: 'GET', path: 'accesses?includeExpired=true', deps });
+    const r = await outbound.requestPeer({ apiEndpoint: grantApiEndpoint, method: 'GET', path: 'accesses?includeExpired=true', purpose: 'revocation', deps });
     if (!r.ok) return null;
     const list = (r.body as { accesses?: Array<{ id?: unknown }> } | null)?.accesses;
     if (!Array.isArray(list)) return null;

@@ -705,6 +705,94 @@ describe('[CMCHA] cmc/handleAccept', () => {
     });
   });
 
+  describe('[CMCHA-PH] cmc.allowedPeerHosts: refused before anything is read, looked up or made', () => {
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    const { isRetryableReason } = require('../src/retryQueue.ts');
+    const { setPeerPolicyForTests } = require('../src/peerHostGate.ts');
+    const { peerPolicyOf } = require('./_peerPolicy.cjs');
+    async function accept ({ list, offer = VALID_OFFER, capabilityUrl = ACCEPT_TRIGGER.content.capabilityUrl, deps = {} }) {
+      const mall = fakeMall();
+      const { fetch, calls } = fakeFetch([{ status: 200, body: { events: [offer] } }, { status: 201, body: { event: { id: 'r1' } } }]);
+      const verified = [];
+      const verifyCounterparty = async (p) => {
+        verified.push(p);
+        const host = p.claimed.host ?? p.hostCandidates[0];
+        return { ok: true, identity: { username: p.claimed.username, host }, endpointIdentity: 'https://' + host, via: 'service-info' };
+      };
+      const r = await handleAccept({
+        userId: 'u1',
+        triggerEvent: { ...ACCEPT_TRIGGER, content: { ...ACCEPT_TRIGGER.content, capabilityUrl } },
+        selfIdentity: { username: 'alice', host: 'own.example.net' },
+        deps: { mall, fetch, verifyCounterparty, peerPolicy: peerPolicyOf(list), ...deps },
+      });
+      return { r, mall, calls, verified };
+    }
+    const stampedFor = (requesterHost) => ({ ...VALID_OFFER, content: { ...VALID_OFFER.content, requesterUsername: 'provider-a', requesterHost } });
+    const madeNothing = ({ mall }) => assert.deepEqual([mall.calls.streamsCreated.length, mall.calls.accessesCreated.length], [0, 0]);
+
+    it('[CAPH5] the invite of a host that is not allowed is not even read (accept and refuse); permanent', async () => {
+      for (const list of [[], ['partner.example']]) {
+        const out = await accept({ list });
+        assert.equal(out.r.ok, false);
+        assert.equal(out.r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+        assert.deepEqual(out.r.detail, { host: 'example.com', stage: 'capability-url' });
+        assert.equal(isRetryableReason(out.r.reason, out.r.detail), false);
+        assert.equal(out.calls.length, 0, 'no call');
+        assert.equal(out.verified.length, 0);
+        madeNothing(out);
+        const { fetch, calls } = fakeFetch([]);
+        const refuse = await handleRefuse({ userId: 'u1', triggerEvent: REFUSE_TRIGGER, selfIdentity: { username: 'alice', host: 'own.example.net' }, deps: { fetch, peerPolicy: peerPolicyOf(list) } });
+        assert.equal(refuse.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+        assert.equal(calls.length, 0);
+      }
+      assert.equal(JSON.stringify((await accept({ list: [] })).r).includes('Tok'), false, 'no token in the failure');
+      // Listed, or no list: accepted.
+      for (const list of [['example.com'], null]) {
+        const out = await accept({ list, offer: stampedFor('example.com') });
+        assert.equal(out.r.ok, true, JSON.stringify(out.r));
+      }
+      // This platform's own host is always allowed.
+      const own = await accept({ list: [], offer: stampedFor('own.example.net'), capabilityUrl: 'https://Tok@own.example.net/' });
+      assert.equal(own.r.ok, true, JSON.stringify(own.r));
+    });
+
+    it('[CAPH6] a host under an allowed domain claiming another identity is refused before any lookup; an offer naming no host only tries allowed candidates', async () => {
+      for (const claimed of ['evil.example', 'sub.example.com', 'example.com:8443']) {
+        const out = await accept({ list: ['example.com'], offer: stampedFor(claimed), capabilityUrl: 'https://Tok@sub.example.com/' });
+        assert.equal(out.r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED, claimed);
+        assert.deepEqual(out.r.detail, { host: claimed, stage: 'claimed-identity' });
+        assert.equal(out.calls.length, 1, 'only the offer read');
+        assert.equal(out.verified.length, 0, 'no verifier call');
+        madeNothing(out);
+      }
+      // No host named: `bob.example.com` is not tried, `example.com` is.
+      const legacy = await accept({ list: ['example.com'], capabilityUrl: 'https://Tok@bob.example.com/' });
+      assert.equal(legacy.r.ok, true, JSON.stringify(legacy.r));
+      assert.deepEqual(legacy.verified[0].hostCandidates, ['example.com']);
+      // `x.example.com` listed: its users' hosts may be read, none is an identity.
+      const none = await accept({ list: ['x.example.com'], capabilityUrl: 'https://Tok@bob.example.com/' });
+      assert.equal(none.r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+      assert.equal(none.verified.length, 0);
+      // A verifier answering another identity than the one claimed is judged too.
+      const other = await accept({
+        list: ['example.com'], offer: stampedFor('example.com'), deps: { verifyCounterparty: async () => ({ ok: true, identity: { username: 'provider-a', host: 'evil.example' }, endpointIdentity: 'https://example.com', via: 'service-info' }) },
+      });
+      assert.equal(other.r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+      madeNothing(other);
+    });
+
+    it('[CAPHJ] without a policy wired the accept is refused (fail closed)', async () => {
+      setPeerPolicyForTests(null);
+      try {
+        const out = await accept({ list: null, deps: { peerPolicy: undefined } });
+        assert.equal(out.r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+        assert.equal(out.calls.length, 0);
+      } finally {
+        (await import('./_verifier.js')).configureTestVerifier();
+      }
+    });
+  });
+
   describe('[CMCHA-IC] counterpartyClaim', () => {
     it('[HA14] the stamped identity first; without a stamped host, the URL host then its parent are candidates', () => {
       assert.deepEqual(

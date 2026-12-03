@@ -8,6 +8,7 @@
 // Shared structural types for the CMC plugin modules.
 
 import type { LogFn } from '@pryv/boiler';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 // All methods optional: callers use `logger?.warn?.(...)` style throughout.
 type CmcLogger = { debug?: LogFn; warn?: LogFn; info?: LogFn; error?: LogFn };
 
@@ -37,6 +38,10 @@ type OutboundDeps = {
   // The counterparty identity check (see VerifyCounterparty below). Absent,
   // every identity is refused (`cmc-counterparty-unverified`, `no-verifier`).
   verifyCounterparty?: VerifyCounterparty;
+  // Which counterparty platforms may be exchanged with (`cmc.allowedPeerHosts`,
+  // peerHostGate.ts). Always carried by the consent deps; absent on the deps of
+  // calls that are not consent exchanges (delegation, OAuth notices).
+  peerPolicy?: PeerHostPolicy;
 };
 
 // ───────────────────── Mall views (DI seams) ─────────────────────

@@ -632,6 +632,7 @@ function checkWebhooks (config, problems) {
 
 // cmc.allowedPrivateHosts: the private peers counterparty calls may reach.
 // cmc.trustedPeers: the pinned identity hosts of counterparties.
+// cmc.allowedPeerHosts: the counterparty platforms exchanges are limited to.
 function checkCmcOutbound (config, problems) {
   const { describeCmcConfig } = require('../../components/business/src/outbound/peerFetch.ts');
   for (const p of describeCmcConfig(config.get('cmc'), config.get('cluster:allowInsecurePeerUrl') === true).problems) {
@@ -1116,6 +1117,8 @@ function collectWarnings (config) {
   const { describePasswordCheckLimit } = require('../../components/business/src/auth/passwordCheckLimit.ts');
   warnings.push(...describePasswordCheckLimit(config.get('auth')).warnings);
   warnings.push(...requesterDisplayWarnings(config));
+  // cmc.allowedPeerHosts: an empty list, or a pinned host it leaves out.
+  warnings.push(...require('../../components/business/src/outbound/peerFetch.ts').describeCmcConfig(config.get('cmc')).warnings);
   return warnings;
 }
 

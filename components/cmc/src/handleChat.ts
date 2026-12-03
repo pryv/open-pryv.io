@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module';
 import type { CmcLogger, FetchLike, CmcAccessLike as AccessLike } from './_types.ts';
 import { retryAfterOf } from './outbound.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -35,6 +36,7 @@ const C = require('./constants.ts');
 const chatOrch = require('./chatOrchestration.ts');
 const relationshipKey = require('./relationshipKey.ts');
 const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
+const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 const { forwardedSentByOf }: { forwardedSentByOf: (v: unknown) => ForwardedSentBy | null } = require('./hooks.ts');
 
@@ -84,6 +86,7 @@ async function handleChat (params: {
     fetch: FetchLike;
     timeoutMs?: number;
     logger?: CmcLogger;
+    peerPolicy?: PeerHostPolicy;
   };
 }): Promise<ChatHandlerResult> {
   const { userId, triggerEvent, selfIdentity, deps } = params;
@@ -142,6 +145,10 @@ async function handleChat (params: {
   }
 
   const cmc = chosen.clientData?.cmc;
+
+  // Nothing is delivered to a platform the operator's list excludes.
+  const notAllowed = peerHostGate.peerHostFailure(deps, cmc?.counterparty?.host, { userId, stage: 'relationship', direction: 'outbound' });
+  if (notAllowed != null) return notAllowed;
 
   // Features gating — the offer's negotiated `features.chat` is the
   // relationship's binding contract ("an access is a contract that

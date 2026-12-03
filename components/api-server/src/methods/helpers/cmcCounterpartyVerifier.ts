@@ -6,9 +6,11 @@
  */
 
 import { getConfigSync } from '@pryv/boiler';
-import { peerFetch } from 'business/src/outbound/peerFetch.ts';
+import { peerFetch, currentPeerSettings } from 'business/src/outbound/peerFetch.ts';
+import { createPeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 import { createPeerIdentityVerifier } from 'business/src/outbound/peerIdentity.ts';
-import type { Verifier, PeerFetchLike } from 'business/src/outbound/peerIdentity.ts';
+import type { Verifier, VerifierSettings, PeerFetchLike } from 'business/src/outbound/peerIdentity.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
 import { createGrantConfirmer } from 'cmc/src/counterpartyIdentity.ts';
 import type { ConfirmGrant } from 'cmc/src/counterpartyIdentity.ts';
@@ -22,6 +24,17 @@ import type { ConfirmGrant } from 'cmc/src/counterpartyIdentity.ts';
  * verifier for the process: the dispatch, the retry loop and the member
  * sweep share it (and its cache of templates).
  */
+function cmcVerifierSettings (): VerifierSettings {
+  const config = getConfigSync();
+  const api = config.get('service:api');
+  return {
+    localHost: selfIdentityHost(config),
+    localApi: typeof api === 'string' ? api : null,
+    trustedPeers: config.get('cmc:trustedPeers'),
+    allowInsecure: config.get('cluster:allowInsecurePeerUrl') === true,
+  };
+}
+
 let shared: Verifier | null = null;
 
 function cmcCounterpartyVerifier (): Verifier {
@@ -30,16 +43,7 @@ function cmcCounterpartyVerifier (): Verifier {
     // Through the module function at call time: the test transport seam
     // (setPeerTransportForTests) applies.
     fetch: ((url, init) => peerFetch(url, init as Parameters<typeof peerFetch>[1])) as PeerFetchLike,
-    settings: () => {
-      const config = getConfigSync();
-      const api = config.get('service:api');
-      return {
-        localHost: selfIdentityHost(config),
-        localApi: typeof api === 'string' ? api : null,
-        trustedPeers: config.get('cmc:trustedPeers'),
-        allowInsecure: config.get('cluster:allowInsecurePeerUrl') === true,
-      };
-    },
+    settings: cmcVerifierSettings,
   });
   return shared;
 }
@@ -58,4 +62,28 @@ function cmcGrantConfirmer (): ConfirmGrant {
   return sharedConfirmer;
 }
 
-export { cmcCounterpartyVerifier, cmcGrantConfirmer };
+/**
+ * The CMC plugin's `peerPolicy` dependency (business/src/outbound/
+ * peerAllowList.ts): `cmc.allowedPeerHosts`, with this platform's own identity
+ * host and host names always allowed. The config is read on every call; one
+ * policy for the process.
+ */
+let sharedPolicy: PeerHostPolicy | null = null;
+
+function cmcPeerPolicy (): PeerHostPolicy {
+  sharedPolicy ??= createPeerHostPolicy({
+    settings: () => {
+      const { localHost, trustedPeers, allowInsecure } = cmcVerifierSettings();
+      return {
+        allowedPeerHosts: getConfigSync().get('cmc:allowedPeerHosts'),
+        localHost,
+        trustedPeers,
+        allowInsecure,
+        isPlatformHost: currentPeerSettings().isPlatformHost,
+      };
+    },
+  });
+  return sharedPolicy;
+}
+
+export { cmcCounterpartyVerifier, cmcGrantConfirmer, cmcPeerPolicy, cmcVerifierSettings };

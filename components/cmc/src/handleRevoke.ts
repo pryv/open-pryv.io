@@ -627,6 +627,7 @@ async function deliverRevokeWithRetry (params: {
         apiEndpoint,
         path: 'events',
         body: { streamIds: [C.NS_INBOX], type: C.ET_REVOKE, content },
+        purpose: 'revocation',
         deps,
       });
       if (delivery.ok) return { ok: true, status: delivery.status, reason: 'delivered' };

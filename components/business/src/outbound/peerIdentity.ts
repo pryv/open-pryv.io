@@ -435,6 +435,9 @@ function noVerifierResult (claimed: { username?: unknown; host?: unknown }, endp
 }
 
 export {
+  normaliseHost,
+  templateShape,
+  pinnedApiFor,
   endpointIdentity,
   withoutCredentials,
   truncated,

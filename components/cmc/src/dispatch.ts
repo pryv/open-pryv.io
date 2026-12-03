@@ -12,6 +12,7 @@ import { settleMemberMint } from './memberMintRegistry.ts';
 import type { MemberMintGateState, MemberMintRegistry, MintReservation } from './memberMintRegistry.ts';
 import type { MemberSweep } from './memberSweep.ts';
 import type { ConfirmGrant } from './counterpartyIdentity.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -135,6 +136,10 @@ type DispatchDeps = {
   // this account (counterpartyIdentity.createGrantConfirmer). Absent, every
   // incoming accept is refused.
   confirmGrant?: ConfirmGrant;
+  // Which platforms this one exchanges with (`cmc.allowedPeerHosts`,
+  // peerHostGate.ts). Required: a wiring without it would refuse every
+  // counterparty.
+  peerPolicy: PeerHostPolicy;
   // Where an account of this platform lives (handleAccept judges a member's
   // stated account id with it). Absent, none is recorded.
   memberAccountOf?: (username: string) => Promise<{ userId: string } | { onOtherCore: true } | null>;
@@ -489,6 +494,7 @@ async function dispatch (params: {
             fetch: deps.fetch,
             timeoutMs: deps.timeoutMs,
             logger: deps.logger,
+            peerPolicy: deps.peerPolicy,
             memberAccess: deps.memberAccess ?? memberAccessDefaults(),
             retryContext: deps.retryContext,
             triggerAccess: deps.triggerAccess as { id?: string } | undefined,

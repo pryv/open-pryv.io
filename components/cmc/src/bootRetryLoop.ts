@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import type { CmcLogger, MallLike, VerifyCounterparty } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
 import type { ConfirmGrant } from './counterpartyIdentity.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 import type { DeletionOutbox } from './retryQueue.ts';
 import * as C from './constants.ts';
 const require = createRequire(import.meta.url);
@@ -46,6 +47,8 @@ type BootDeps = {
   verifyCounterparty?: VerifyCounterparty;
   // The requester-side grant check, forwarded the same way.
   confirmGrant?: ConfirmGrant;
+  // Which platforms this one exchanges with, forwarded the same way.
+  peerPolicy: PeerHostPolicy;
   // A member's stated account id is judged with it (handleAccept).
   memberAccountOf?: (username: string) => Promise<{ userId: string } | { onOtherCore: true } | null>;
   fetch: (url: string, init?: Record<string, unknown>) => Promise<Response>;
@@ -199,6 +202,7 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
       selfIdentityFor: deps.selfIdentityFor,
       verifyCounterparty: deps.verifyCounterparty,
       confirmGrant: deps.confirmGrant,
+      peerPolicy: deps.peerPolicy,
       memberAccountOf: deps.memberAccountOf,
       lineageOf: deps.lineageOf,
       relationshipExists: deps.relationshipExists,

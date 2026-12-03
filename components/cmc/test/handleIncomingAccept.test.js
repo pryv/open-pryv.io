@@ -176,6 +176,43 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       }
     });
 
+    it('[CAPH7] from a host that is not allowed: refused before any lookup, nothing made; the granted endpoint is judged too', async () => {
+      const { peerPolicyOf } = require('./_peerPolicy.cjs');
+      const counted = async (list, content = ACCEPT_FROM_INBOX.content) => {
+        const mall = fakeMall({ requestEvent: ORIGINAL_REQUEST_EVENT });
+        const seen = { verified: 0, confirmed: 0, fetched: 0 };
+        const r = await handleIncomingAccept({
+          userId: 'u1',
+          acceptEvent: { ...ACCEPT_FROM_INBOX, content },
+          selfIdentity: SELF,
+          deps: {
+            mall,
+            peerPolicy: peerPolicyOf(list, SELF.host),
+            verifyCounterparty: async ({ claimed }) => { seen.verified += 1; return { ok: true, identity: { username: claimed.username, host: claimed.host }, endpointIdentity: 'https://accepter.pryv.me', via: 'service-info' }; },
+            confirmGrant: async () => { seen.confirmed += 1; return { ok: true }; },
+            fetch: async () => { seen.fetched += 1; return { status: 201, ok: true, async json () { return {}; }, async text () { return '{}'; } }; },
+          },
+        });
+        return { r, mall, seen };
+      };
+      for (const list of [[], ['other.example', 'accepter.pryv.me']]) {
+        const { r, mall, seen } = await counted(list);
+        assert.equal(r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED, JSON.stringify(r));
+        assert.deepEqual(r.detail, { host: 'pryv.me', stage: 'claimed-identity' });
+        assert.equal(isRetryableReason(r.reason, r.detail), false);
+        assert.deepEqual(seen, { verified: 0, confirmed: 0, fetched: 0 });
+        nothingMade(mall);
+      }
+      const elsewhere = await counted(['pryv.me'], { ...ACCEPT_FROM_INBOX.content, grantedAccess: { apiEndpoint: 'https://granted-tok@evil.example/alice/' } });
+      assert.equal(elsewhere.r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+      assert.deepEqual(elsewhere.r.detail, { host: 'evil.example', stage: 'granted-endpoint' });
+      assert.deepEqual(elsewhere.seen, { verified: 0, confirmed: 0, fetched: 0 });
+      nothingMade(elsewhere.mall);
+      const listed = await counted(['pryv.me']);
+      assert.equal(listed.r.ok, true, JSON.stringify(listed.r));
+      assert.deepEqual(listed.seen, { verified: 1, confirmed: 1, fetched: 1 }, 'the back-channel is delivered');
+    });
+
     it('[CIAV4] createGrantConfirmer reads access-info with the granted token and compares role, counterparty and account', async () => {
       const { createGrantConfirmer } = require('../src/counterpartyIdentity.ts');
       const answer = (status, body) => async (url, init) => {

@@ -763,6 +763,15 @@ try {
   warnings.push(`services.mfa could not be checked here (${err.message}); master.js still checks it at boot.`);
 }
 
+// cmc (allowedPrivateHosts, trustedPeers, allowedPeerHosts): the same check as
+// the boot.
+{
+  const { describeCmcConfig } = require('../components/business/src/outbound/peerFetch.ts');
+  const report = describeCmcConfig(get('cmc'), get('cluster.allowInsecurePeerUrl') === true);
+  for (const p of report.problems) problems.push(p.message);
+  for (const w of report.warnings) warnings.push(w);
+}
+
 // account.autoDeletion: the same check master.js runs at boot, judged on the
 // configuration the file produces over the shipped defaults.
 if (get('account.autoDeletion') != null) {

@@ -501,7 +501,7 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
     const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
     const { getUsersRepository } = require('business/src/users/index.ts');
     const { cmcSelfIdentityFor } = require('api-server/src/methods/helpers/cmcMemberSweep.ts');
-    const { cmcCounterpartyVerifier } = require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts');
+    const { cmcCounterpartyVerifier, cmcPeerPolicy } = require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts');
     const mall = await buildMallForCmc();
     const bobId = await (await getUsersRepository()).getUserIdForUsername(bob.username);
     return await cmc.retryQueue.runRetryLoop({
@@ -509,7 +509,7 @@ describe('[CSPF] cmc counterparty identity bound to its endpoint', function () {
       deps: {
         mall,
         dispatch: cmc.dispatch.dispatch,
-        dispatchDeps: { mall, fetch: (url, init) => peerFetch(url, init), selfIdentityFor: cmcSelfIdentityFor, verifyCounterparty: cmcCounterpartyVerifier(), confirmGrant: require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts').cmcGrantConfirmer(), enqueueRetries: false },
+        dispatchDeps: { mall, fetch: (url, init) => peerFetch(url, init), selfIdentityFor: cmcSelfIdentityFor, verifyCounterparty: cmcCounterpartyVerifier(), confirmGrant: require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts').cmcGrantConfirmer(), peerPolicy: cmcPeerPolicy(), enqueueRetries: false },
         now: () => Date.now() + 3_600_000,
       },
     });

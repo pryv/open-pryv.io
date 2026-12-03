@@ -58,6 +58,7 @@ const accountWriteGuard = require('./accountWriteGuard.ts');
 const replacedGrants = require('./replacedGrants.ts');
 const relationshipRecord = require('./relationshipRecord.ts');
 const memberPseudonym = require('./memberPseudonym.ts');
+const peerHostGate = require('./peerHostGate.ts');
 
 export {
   constants, slug, validators, hooks, provisioning, reservedParents,
@@ -69,7 +70,7 @@ export {
   mallAccessesAdapter, errorIds, capabilityResponseHook, credentialScrub, legacyCollectorScrub, legacyCollectorRun,
   credentialStashHook, acceptServerOwnedFieldsHook, acceptWithdrawal,
   handleMemberAccess, memberAccessHooks, memberMintRegistry, memberLedger,
-  handleMemberRevoke, memberSweep, replacedGrants, relationshipRecord, memberPseudonym,
+  handleMemberRevoke, memberSweep, replacedGrants, relationshipRecord, memberPseudonym, peerHostGate,
 };
 // Group accounts: the mint's write-time gate and server-owned-fields hooks,
 // the registry (per-membership budgets + in-flight locks) and its config
@@ -113,6 +114,8 @@ export const { createMallAccessesAdapter } = mallAccessesAdapter;
 
 export const { createCapabilityMintHook, createCapabilityPostCreateHook } = capabilityMintHook;
 export const { createInboxWriteHook } = inboxWriteHook;
+// `cmc.allowedPeerHosts` on what a counterparty writes or creates here.
+export const { createPeerHostGateHook, createPeerHostAccessGateHook } = peerHostGate;
 export const { createCmcAcceptAccessGateHook, createCmcRevokeAccessGateHook, GATED_EVENT_TYPES } = cmcAcceptAccessGate;
 
 export const { createDispatchMiddleware } = dispatch;

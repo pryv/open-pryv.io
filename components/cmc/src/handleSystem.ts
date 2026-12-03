@@ -10,6 +10,8 @@ import type { DeliverResult } from './outbound.ts';
 import { parseAccessRef, serializeAccessRef } from 'business/src/accesses/refs.ts';
 import { sameEntries } from 'business/src/accesses/permissionSet.ts';
 import type { AccessRef } from 'business/src/accesses/refs.ts';
+import type { PeerHostFailure } from './peerHostGate.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -39,6 +41,7 @@ const accessesUpdateHookMod = require('./accessesUpdateHook.ts');
 const relationshipKey = require('./relationshipKey.ts');
 const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const validators = require('./validators.ts');
+const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
 
 // Matches the trailing :collectors:<counterparty-slug> portion of a
@@ -147,6 +150,7 @@ async function handleSystemEvent (params: {
     fetch: OutboundDeps['fetch'];
     timeoutMs?: number;
     logger?: CmcLogger;
+    peerPolicy?: PeerHostPolicy;
   };
 }): Promise<SystemHandlerResult> {
   const { userId, triggerEvent, selfIdentity, deps } = params;
@@ -202,6 +206,10 @@ async function handleSystemEvent (params: {
   }
 
   const cmc = chosen.clientData?.cmc;
+
+  // Nothing is delivered to a platform the operator's list excludes.
+  const notAllowed = relationshipHostFailure(deps, userId, chosen);
+  if (notAllowed != null) return notAllowed;
 
   // Features gating — the offer's negotiated
   // `features.systemMessaging` is the relationship's binding contract.
@@ -317,11 +325,18 @@ async function handleSystemScopeRequest (params: {
   return handleSystemEvent(params);
 }
 
+/** The failure for a relationship whose counterparty's platform is not exchanged with, or null. */
+function relationshipHostFailure (deps: { peerPolicy?: PeerHostPolicy; logger?: CmcLogger }, userId: string, access: AccessLike | null | undefined): PeerHostFailure | null {
+  const host = (access?.clientData?.cmc as { counterparty?: { host?: unknown } } | undefined)?.counterparty?.host;
+  return peerHostGate.peerHostFailure(deps, host, { userId, stage: 'relationship', direction: 'outbound' });
+}
+
 type ScopeUpdateDeps = {
   mall: { accesses: MallAccessesLike; events?: Partial<MallEventsLike> };
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   timeoutMs?: number;
   logger?: CmcLogger;
+  peerPolicy?: PeerHostPolicy;
   // The trigger-writer's AccessLogic, for the permission-chain re-check.
   triggerAccess?: {
     canUpdateAccess?: (target: Record<string, unknown>) => boolean | Promise<boolean>;
@@ -679,6 +694,8 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
     }
     const bound = await resolveScopeRequest({ userId, triggerEvent, triggerStream, accessList, deps });
     if (!bound.ok) return bound;
+    const notAllowed = relationshipHostFailure(deps, userId, bound.grant);
+    if (notAllowed != null) return notAllowed;
     content.applied = false;
     await stampScopeRequest(userId, bound.requestEvent, 'refused', triggerEvent.id, deps);
     await persistTriggerOutcome(userId, triggerEvent, deps);
@@ -699,6 +716,10 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // entries in the supplied set are ignored (the plugin owns these).
   const userFacing = newPermissions.filter((p) => !isCmcMachinery(p));
   const acc = accessList.find((a) => a?.id === accessId);
+  // The counterparty could not be told: the grant is not changed either (the
+  // owner may still change or delete the access itself).
+  const notAllowed = relationshipHostFailure(deps, userId, acc);
+  if (notAllowed != null) return notAllowed;
   const machinery = Array.isArray(acc?.permissions) ? acc.permissions.filter(isCmcMachinery) : [];
   const mergedPerms = [...userFacing, ...machinery];
 

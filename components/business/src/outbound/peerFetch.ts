@@ -19,6 +19,7 @@ import {
 } from '../webhooks/destination.ts';
 import type { AllowList, Problem } from '../webhooks/destination.ts';
 import { trustedPeersProblems } from './peerIdentity.ts';
+import { allowedPeerHostsProblems, allowedPeerHostsWarnings } from './peerAllowList.ts';
 
 /**
  * A `fetch` for calls to a counterparty: consent (CMC) deliveries, delegation
@@ -96,14 +97,16 @@ function platformHostMatcher (opts: { coreUrl?: unknown; dnsDomain?: unknown; se
 }
 
 /**
- * Boot-time check of the `cmc` config block: the outbound allow-list and the
- * pinned peers (`cmc.trustedPeers`, see peerIdentity.ts). `allowInsecure` is
+ * Boot-time check of the `cmc` config block: the outbound allow-list, the
+ * pinned peers (`cmc.trustedPeers`, see peerIdentity.ts) and the counterparty
+ * platforms exchanges are limited to (`cmc.allowedPeerHosts`, peerAllowList.ts). `allowInsecure` is
  * `cluster.allowInsecurePeerUrl` (an `http:` pinned template is accepted then).
  */
-function describeCmcConfig (raw: unknown, allowInsecure = false): { problems: Problem[] } {
+function describeCmcConfig (raw: unknown, allowInsecure = false): { problems: Problem[]; warnings: string[] } {
   const problems: Problem[] = [];
   const block = (raw != null && typeof raw === 'object' && !Array.isArray(raw)) ? raw as Record<string, unknown> : {};
   for (const p of trustedPeersProblems(block.trustedPeers, allowInsecure)) problems.push(p as Problem);
+  for (const p of allowedPeerHostsProblems(block.allowedPeerHosts)) problems.push(p as Problem);
   const hosts = block.allowedPrivateHosts;
   if (hosts != null) {
     if (!Array.isArray(hosts)) {
@@ -115,7 +118,7 @@ function describeCmcConfig (raw: unknown, allowInsecure = false): { problems: Pr
       });
     }
   }
-  return { problems };
+  return { problems, warnings: allowedPeerHostsWarnings(block.allowedPeerHosts, block.trustedPeers) };
 }
 
 let compiled: { key: string; allow: AllowList } | null = null;

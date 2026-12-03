@@ -9,6 +9,7 @@ import type { CmcLogger, CmcAccessLike as AccessLike, MallLike, VerifyCounterpar
 import type { Features } from './features.ts';
 import type { MemberSweep } from './memberSweep.ts';
 import type { ConfirmGrant } from './counterpartyIdentity.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -70,6 +71,7 @@ const replacedGrants: typeof import('./replacedGrants.ts') = require('./replaced
 const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./relationshipRecord.ts');
 const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
 const counterpartyConflict: typeof import('./counterpartyConflict.ts') = require('./counterpartyConflict.ts');
+const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
 const crypto = require('node:crypto');
 
 type Counterparty = { username: string; host: string };
@@ -124,6 +126,8 @@ async function handleIncomingAccept (params: {
     verifyCounterparty?: VerifyCounterparty;
     // The check that the granted access is the one minted for this account.
     confirmGrant?: ConfirmGrant;
+    // Which platforms this one exchanges with (peerHostGate.ts).
+    peerPolicy?: PeerHostPolicy;
   };
 }): Promise<IncomingAcceptResult> {
   const { userId, acceptEvent, selfIdentity, deps } = params;
@@ -163,6 +167,12 @@ async function handleIncomingAccept (params: {
       },
     };
   }
+
+  // A platform this one does not exchange with: neither its service
+  // information nor the granted endpoint is read.
+  const notAllowed = peerHostGate.peerHostFailure(deps, cp.host, { userId, stage: 'claimed-identity', direction: 'inbound' }) ??
+    peerHostGate.peerUrlFailure(deps, grantedApiEndpoint, { userId, stage: 'granted-endpoint', direction: 'inbound' });
+  if (notAllowed != null) return notAllowed;
 
   // `content.from` is written by whoever holds the capability token: taken
   // only once verified to be the identity the granted endpoint belongs to
@@ -892,7 +902,7 @@ async function handleIncomingAccept (params: {
     const peerHost = outbound.stripCredentials(grantedApiEndpoint);
     let sent: { ok: boolean; reason?: string; status?: number; retryAfterMs?: number } | null = null;
     try {
-      sent = await outbound.postToPeer({ ...delivery, deps: { fetch: deps.fetch, timeoutMs: deps.timeoutMs, logger: deps.logger } });
+      sent = await outbound.postToPeer({ ...delivery, deps: { fetch: deps.fetch, timeoutMs: deps.timeoutMs, logger: deps.logger, peerPolicy: deps.peerPolicy } });
     } catch (err: unknown) {
       // Only the endpoint parser throws (postToPeer reports its failures): a
       // malformed endpoint cannot be retried.

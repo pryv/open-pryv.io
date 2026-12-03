@@ -184,6 +184,20 @@ describe('[CMCAU] cmc/accessesUpdateHook', () => {
     });
   });
 
+  describe('[CMCAU-PH] cmc.allowedPeerHosts', () => {
+    it('[CAPHM] the owner\'s change is recorded locally, the peer of a host that is not allowed is not told', async () => {
+      const { peerPolicyOf } = require('./_peerPolicy.cjs');
+      const mall = fakeMall();
+      const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+      const run = (list) => createAccessesUpdatePostHook({ mall, fetch, peerPolicy: peerPolicyOf(list) })('u1', { ...CMC_COUNTERPARTY_ACCESS, permissions: [] }, CMC_COUNTERPARTY_ACCESS);
+      const r = await run([]);
+      assert.deepEqual([r.ran, r.peerNotified, r.localAuditEventId], [true, false, 'ev-1']);
+      assert.equal(calls.length, 0);
+      assert.equal((await run(['pryv.me'])).peerNotified, true);
+      assert.equal(calls.length, 1);
+    });
+  });
+
   describe('[CMCAU-LOC] where the local record is written', () => {
     const NESTED = ':_cmc:apps:my-app:study-a';
     async function localStreamIdsFor (before, after) {

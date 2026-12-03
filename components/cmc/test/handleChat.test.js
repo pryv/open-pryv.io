@@ -244,6 +244,35 @@ describe('[CMCHC] cmc/handleChat', () => {
     });
   });
 
+  describe('[CMCHC-PH] cmc.allowedPeerHosts', () => {
+    it('[CAPH8] a relationship with a host that is not allowed: nothing is delivered; its revoke is', async () => {
+      const { peerPolicyOf } = require('./_peerPolicy.cjs');
+      const { CmcErrorIds } = require('../src/errorIds.ts');
+      const { handleRevoke } = require('../src/handleRevoke.ts');
+      const { fetch, calls } = fakeFetch({ status: 201, body: { event: { id: 'r1' } } });
+      const run = (list) => handleChat({ userId: 'u1', triggerEvent: CHAT_TRIGGER, selfIdentity: SELF, deps: { mall: fakeMall([COUNTERPARTY_ACCESS]), fetch, peerPolicy: peerPolicyOf(list) } });
+      const refused = await run(['partner.example']);
+      assert.equal(refused.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+      assert.deepEqual(refused.detail, { host: 'provider.example.org', stage: 'relationship' });
+      assert.equal(calls.length, 0);
+      assert.equal((await run(['provider.example.org'])).ok, true);
+      assert.equal(calls.length, 1);
+
+      const deleted = [];
+      const mall = { accesses: { async get () { return [COUNTERPARTY_ACCESS]; }, async delete (_u, p) { deleted.push(p.id); } }, events: {} };
+      const revoked = await handleRevoke({
+        userId: 'u1',
+        triggerEvent: { id: 'rv', type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app:collectors:provider-a--provider-example-org'], content: { accessId: COUNTERPARTY_ACCESS.id } },
+        selfIdentity: SELF,
+        deps: { mall, fetch, peerPolicy: peerPolicyOf([]), triggerAccess: { canDeleteAccess: () => true, canReadEventsOnStream: () => true, canUpdateEventsOnStream: () => true } },
+      });
+      assert.equal(revoked.ok, true, JSON.stringify(revoked));
+      assert.deepEqual(deleted, [COUNTERPARTY_ACCESS.id]);
+      assert.equal(calls.length, 2, 'the notice went out');
+      assert.equal(JSON.parse(calls[1].init.body).type, 'consent/revoke-cmc');
+    });
+  });
+
   describe('[CMCHC-FEAT] features gating', () => {
     // `features.chat: false` on the counterparty access is binding.
     // handleChat rejects the send so the offer's negotiated feature

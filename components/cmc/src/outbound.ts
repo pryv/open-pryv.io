@@ -35,7 +35,8 @@ type DeliverResult =
   | { ok: false; reason: 'network'; status: 0; error: string }
   | { ok: false; reason: 'timeout'; status: 0 }
   // The destination may not be called (private or reserved address, http,
-  // redirect, oversized answer): permanent, never retried.
+  // redirect, oversized answer, a platform `cmc.allowedPeerHosts` excludes):
+  // permanent, never retried.
   | { ok: false; reason: 'refused'; status: 0; kind: string; host: string };
 
 /**
@@ -103,6 +104,7 @@ async function postToPeer (params: {
   apiEndpoint: string;
   path: string;
   body: unknown;
+  purpose?: 'revocation';
   deps: OutboundDeps;
 }): Promise<DeliverResult> {
   return requestPeer({ ...params, method: 'POST' });
@@ -113,17 +115,28 @@ async function postToPeer (params: {
  * (`GET` / `DELETE` carry no body). Same contract as `postToPeer`, which is
  * the `POST` case. Used by the group-account mint and sweep, which read,
  * create and delete accesses on a patient's core through the consent grant.
+ *
+ * With `deps.peerPolicy`, a URL `cmc.allowedPeerHosts` excludes is not called
+ * (`refused`, kind `peer-not-allowed`): the net under the handlers' own checks.
+ * `purpose: 'revocation'` passes: ending a relationship is never prevented.
  */
 async function requestPeer (params: {
   apiEndpoint: string;
   method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
   body?: unknown;
+  purpose?: 'revocation';
   deps: OutboundDeps;
 }): Promise<DeliverResult> {
-  const { apiEndpoint, method, path, body, deps } = params;
+  const { apiEndpoint, method, path, body, purpose, deps } = params;
   const { token, base } = parseApiEndpoint(apiEndpoint);
   const url = base + path;
+
+  if (purpose !== 'revocation' && deps.peerPolicy != null && !deps.peerPolicy.urlAllowed(base)) {
+    const host = new URL(base).host;
+    deps.logger?.warn?.('cmc/outbound: delivery refused', { kind: 'peer-not-allowed', host, hint: 'the host is not in cmc.allowedPeerHosts' });
+    return { ok: false, reason: 'refused', status: 0, kind: 'peer-not-allowed', host };
+  }
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;

@@ -273,7 +273,7 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
       const body = { streamIds: [C.NS_INBOX], type: C.ET_REVOKE, content };
       for (let attempt = 1; attempt <= 3 && !delivered; attempt++) {
         try {
-          const delivery = await outbound.postToPeer({ apiEndpoint, path: 'events', body, deps });
+          const delivery = await outbound.postToPeer({ apiEndpoint, path: 'events', body, purpose: 'revocation', deps });
           lastStatus = delivery.status;
           if (delivery.ok) { delivered = true; break; }
           if (outbound.isPeerAccessGone(delivery)) {

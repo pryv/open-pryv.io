@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module';
 import type { CmcLogger, RetryContext } from './_types.ts';
+import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -192,6 +193,8 @@ type DeliveryDeps = {
   fetch: (url: string, init?: Record<string, unknown>) => Promise<Response>;
   timeoutMs?: number;
   logger?: CmcLogger;
+  // Which platforms may be called (peerHostGate.ts); a revocation always is.
+  peerPolicy?: PeerHostPolicy;
 };
 
 type DispatchFn = (params: {
@@ -496,7 +499,7 @@ type DeliveryVerdict = {
   errorId?: string;
   refused?: boolean;
   nextAttemptAfter?: number;
-  detail?: { peerReason?: string; status?: number; retryAfterMs?: number };
+  detail?: { peerReason?: string; status?: number; kind?: string; retryAfterMs?: number };
 };
 
 /**
@@ -511,15 +514,17 @@ async function attemptDelivery (params: {
   delivery: { apiEndpoint: string; path: string; body: unknown };
   attempts: number;
   now: number;
+  // A queued revocation is sent to whatever host it goes to.
+  purpose?: 'revocation';
   deps: DeliveryAttemptDeps;
   logContext?: Record<string, unknown>;
 }): Promise<DeliveryVerdict> {
   const { delivery: d, attempts, now, deps } = params;
   const dd = (deps.dispatchDeps ?? {}) as Partial<DeliveryDeps>;
-  const peerDeps: DeliveryDeps = { fetch: dd.fetch!, timeoutMs: dd.timeoutMs, logger: deps.logger ?? dd.logger };
-  let result: { ok: boolean; status?: number; reason?: string; retryAfterMs?: number; body?: unknown };
+  const peerDeps: DeliveryDeps = { fetch: dd.fetch!, timeoutMs: dd.timeoutMs, logger: deps.logger ?? dd.logger, peerPolicy: dd.peerPolicy };
+  let result: { ok: boolean; status?: number; reason?: string; kind?: string; retryAfterMs?: number; body?: unknown };
   try {
-    result = await postToPeer({ apiEndpoint: d.apiEndpoint, path: d.path, body: d.body, deps: peerDeps });
+    result = await postToPeer({ apiEndpoint: d.apiEndpoint, path: d.path, body: d.body, purpose: params.purpose, deps: peerDeps });
   } catch (err: unknown) {
     result = { ok: false, reason: 'network' };
     deps.logger?.warn?.('cmc/retry: delivery threw', { ...params.logContext, error: String((err as Error)?.message || err) });
@@ -528,7 +533,7 @@ async function attemptDelivery (params: {
   const nextAttempts = attempts + 1;
   const retryAfterMs = retryAfterOf(result) ?? null;
   const detail = retryAfterMs == null
-    ? { peerReason: result.reason, status: result.status }
+    ? { peerReason: result.reason, status: result.status, ...(result.kind === 'peer-not-allowed' ? { kind: result.kind } : {}) }
     : { peerReason: result.reason, status: result.status, retryAfterMs };
   // A 4xx is the peer's answer (408 / 429 are 'http-retry-later', retried);
   // a refused destination can never be called.
@@ -569,7 +574,10 @@ async function processDeliveryEvent (params: {
 }): Promise<{ outcome: 'succeeded' | 'rescheduled' | 'failed-permanent'; retryEventId?: string; attempts?: number }> {
   const { userId, retryEvent, deps, now } = params;
   const c = retryEvent.content;
-  const v = await attemptDelivery({ delivery: c.delivery!, attempts: c.attempts ?? 1, now, deps, logContext: { retryEventId: retryEvent.id } });
+  // A delivery to a platform the operator's list excludes is retired by the
+  // attempt (refused), unless it ends a relationship.
+  const purpose = c.originalType === C.ET_REVOKE || c.originalType === C.ET_MEMBER_REVOKE ? 'revocation' as const : undefined;
+  const v = await attemptDelivery({ delivery: c.delivery!, attempts: c.attempts ?? 1, now, purpose, deps, logContext: { retryEventId: retryEvent.id } });
   if (v.outcome === 'succeeded') {
     await writeRecord(userId, retryEvent, { ...c, status: 'succeeded' }, deps);
     deps.logger?.info?.('cmc/retry: delivery succeeded', { retryEventId: retryEvent.id, attempts: v.attempts });
@@ -746,6 +754,7 @@ async function runDeletionOutboxPass (params: {
         delivery: { apiEndpoint: row.apiEndpoint, path: row.path, body: row.body },
         attempts: row.attempts,
         now,
+        purpose: 'revocation',
         deps,
         logContext: { deletionNoticeId: row.id },
       });
@@ -1219,6 +1228,9 @@ const NON_RETRYABLE_REASONS = new Set([
   // of the stored event and of the peer's published template. (The
   // verification-unavailable reason is retryable.)
   CmcErrorIds.COUNTERPARTY_UNVERIFIED,
+  // The operator's list excludes the counterparty's platform. A list changed
+  // later does not replay old triggers: the person acts again.
+  CmcErrorIds.PEER_HOST_NOT_ALLOWED,
   // Another counterparty of the account holds the slug: re-running finds it
   // again. (The check-failed reason is retryable.)
   CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT,

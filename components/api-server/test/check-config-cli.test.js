@@ -1229,3 +1229,21 @@ describe('[CKLM] bin/check-config.js limits', function () {
     assert.doesNotMatch(quiet.stdout, /limits\./);
   });
 });
+
+describe('[CKCP] bin/check-config.js cmc.allowedPeerHosts', function () {
+  this.timeout(0);
+
+  it('[CAPHI] a value that is no list, or an entry with a scheme, is a problem (a start is refused); a list, an empty list and null pass', () => {
+    const notAList = runCheck(BASE + '\ncmc:\n  allowedPeerHosts: partner.example\n');
+    assert.strictEqual(notAList.status, 1, notAList.stdout + notAList.stderr);
+    assert.match(notAList.stdout + notAList.stderr, /cmc\.allowedPeerHosts must be null/);
+    const withScheme = runCheck(BASE + '\ncmc:\n  allowedPeerHosts: [partner.example, "https://lab.example"]\n');
+    assert.strictEqual(withScheme.status, 1, withScheme.stdout + withScheme.stderr);
+    assert.match(withScheme.stdout + withScheme.stderr, /cmc\.allowedPeerHosts\[1\]/);
+    for (const fine of ['[partner.example, "lab.example:8443"]', '[]', 'null']) {
+      const res = runCheck(BASE + '\ncmc:\n  allowedPeerHosts: ' + fine + '\n');
+      assert.strictEqual(res.status, 0, fine + ': ' + res.stdout + res.stderr);
+      assert.strictEqual(/empty list/.test(res.stdout), fine === '[]', fine + ': ' + res.stdout);
+    }
+  });
+});

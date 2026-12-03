@@ -56,6 +56,7 @@
   "cluster.tokens.path",
   "cluster.userCoreCache.negativeTtlMs",
   "cluster.userCoreCache.positiveTtlMs",
+  "cmc.allowedPeerHosts",
   "cmc.allowedPrivateHosts",
   "cmc.memberAccess.allowNameOnly",
   "cmc.memberAccess.askBurst",

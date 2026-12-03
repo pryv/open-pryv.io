@@ -427,6 +427,19 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       assert.match(core.calls.find((c) => c.method === 'POST').body.name, /^cmc-member--ab---cd--xn---p1ai-example--[0-9a-f]{12}$/);
     });
 
+    it('[CAPHC] cmc.allowedPeerHosts: no mint when the patient\'s platform or the member\'s is not allowed; no call to the patient core', async () => {
+      const { peerPolicyOf } = require('./_peerPolicy.cjs');
+      for (const [list, host] of [[[MEMBER.host], PATIENT.host], [[PATIENT.host], MEMBER.host], [[], MEMBER.host]]) {
+        const core = fakePatientCore([]);
+        const r = await mint(fakeMall(), core, {}, { peerPolicy: peerPolicyOf(list, GROUP.host) });
+        assert.equal(r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+        assert.deepEqual(r.detail, { host, stage: 'relationship' });
+        assert.equal(core.calls.length, 0);
+      }
+      const core = fakePatientCore([created201()]);
+      assert.equal((await mint(fakeMall(), core, {}, { peerPolicy: peerPolicyOf([MEMBER.host, PATIENT.host], GROUP.host) })).ok, true);
+    });
+
     it('[HMA12] a recorded child about to expire, or without the permissions asked, is deleted and a new one minted', async () => {
       for (const stale of [{ ...CHILD, expires: 1_000_000 + 100 }, { ...CHILD, permissions: [{ streamId: 'notes', level: 'read' }] }]) {
         const mall = fakeMall();

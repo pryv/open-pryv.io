@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import type { EventsQueryState } from '../../../../storages/interfaces/_shared/types.ts';
 import { openUploadedFile } from './helpers/uploadedFiles.ts';
 import { claimSingleUseAccept } from './helpers/cmcAcceptClaim.ts';
-import { cmcCounterpartyVerifier, cmcGrantConfirmer } from './helpers/cmcCounterpartyVerifier.ts';
+import { cmcCounterpartyVerifier, cmcGrantConfirmer, cmcPeerPolicy } from './helpers/cmcCounterpartyVerifier.ts';
 import { onWorkerStop } from '../workerStop.ts';
 import { eventTypesSources } from 'business/src/platformConfig/index.ts';
 import type { EventTypesSource } from 'business/src/platformConfig/index.ts';
@@ -632,7 +632,11 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     mall: mallForCmc,
     logger: getLogger('cmc:capability-response'),
     claimAccept: claimSingleUseAccept,
+    peerPolicy: cmcPeerPolicy(),
   });
+  // What a counterparty writes through its relationship access is refused
+  // when its platform is not one this one exchanges with; its revoke is not.
+  const cmcPeerHostGateHook = cmc.createPeerHostGateHook({ errors, peerPolicy: cmcPeerPolicy(), logger: getLogger('cmc:peer-policy') });
   // Takes the access token OUT of an accept / refuse / back-channel record
   // before it is persisted, and carries it on context.cmc.credentials for the
   // dispatch middleware. Without this the row is stored exactly as sent and
@@ -685,6 +689,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // A counterparty's claimed identity is taken only on its own endpoint.
     verifyCounterparty: cmcCounterpartyVerifier(),
     confirmGrant: cmcGrantConfirmer(),
+    peerPolicy: cmcPeerPolicy(),
     // A member's stated account id is recorded only when this platform confirms it.
     memberAccountOf: cmcMemberAccountOf,
     lineageOf: delegationLineageOf,
@@ -811,6 +816,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     verifyCanCreateEventsOnStream,
     checkEventQuotasForCreate,
     cmcInternalWriteGuard,
+    // Before the member access gate, which takes a lock and a budget.
+    cmcPeerHostGateHook,
     cmcMemberRevokeWriteGuard,
     cmcContentValidationHook,
     cmcMembershipOfferHook,
@@ -875,6 +882,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     selfIdentityFor: cmcSelfIdentityFor,
     verifyCounterparty: cmcCounterpartyVerifier(),
     confirmGrant: cmcGrantConfirmer(),
+    peerPolicy: cmcPeerPolicy(),
     memberAccountOf: cmcMemberAccountOf,
     lineageOf: delegationLineageOf,
     relationshipExists: delegationRelationshipExists,
@@ -1260,6 +1268,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     sharedSecretsUpdateGuard,
     emailsUpdateGuard,
     validateEventContentAndCoerce,
+    cmcPeerHostGateHook,
     cmcEventUpdateGuard,
     detectAccountStream,
     validateAccountStreamForUpdate,

@@ -3533,7 +3533,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         deps: {
           mall,
           dispatch: C.dispatch.dispatch,
-          dispatchDeps: { mall, fetch: (url, init) => globalThis.fetch(url, init), selfIdentityFor: () => ({ username: userId, host: 'x.pryv.me' }), enqueueRetries: false },
+          dispatchDeps: { mall, fetch: (url, init) => globalThis.fetch(url, init), selfIdentityFor: () => ({ username: userId, host: 'x.pryv.me' }), peerPolicy: require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts').cmcPeerPolicy(), enqueueRetries: false },
           now: () => atMs,
         },
       });

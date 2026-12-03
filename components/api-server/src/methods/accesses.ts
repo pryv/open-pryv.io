@@ -62,6 +62,7 @@ const delegation = require('delegation');
 const { getLogger, ready } = require('@pryv/boiler');
 const { buildMallForCmc, buildBackgroundMallForCmc, guardCmcBackgroundWrites } = require('./helpers/cmcMall.ts');
 const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
+const { cmcPeerPolicy }: typeof import('./helpers/cmcCounterpartyVerifier.ts') = require('./helpers/cmcCounterpartyVerifier.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery } = require('business/src/auth/deletionTeardown.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const WebhooksRepository = require('business').webhooks.Repository;
@@ -404,6 +405,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
   const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({ errors });
   // An app or shared access never grants the plugin-internal streams.
+  // A counterparty whose platform is not exchanged with creates no access.
+  const cmcPeerHostAccessGateHook = cmc.createPeerHostAccessGateHook({ errors, peerPolicy: cmcPeerPolicy(), logger: getLogger('cmc:peer-policy') });
   const cmcAccessInternalPermissionsGuardHook = cmc.createAccessInternalPermissionsGuardHook({ errors });
   const cmcAccessUpdateForgePreventionHook = cmc.createAccessUpdateForgePreventionHook({ errors });
   // After the target is loaded: an access carrying `clientData.cmc` keeps it.
@@ -447,6 +450,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     commonFns.getParamsValidation(methodsSchema.create.params),
     checkAccessSizesForCreate,
     canonicalizePermissionStreamIds,
+    cmcPeerHostAccessGateHook,
     cmcAccessCreateForgePreventionHook,
     cmcAccessInternalPermissionsGuardHook,
     delegationAccessCreateForgePreventionHook,
@@ -972,6 +976,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     fetch: peerFetch,
     timeoutMs: 15_000,
     logger: getLogger('cmc:accesses-update-hook'),
+    peerPolicy: cmcPeerPolicy(),
     memberSweep: cmcMemberSweep,
   });
 

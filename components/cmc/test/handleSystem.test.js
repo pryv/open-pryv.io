@@ -454,6 +454,27 @@ describe('[CMCHS] cmc/handleSystem', () => {
       assert.equal(sent.content.reason, 'extending study to include fertility tracking');
     });
 
+    it('[CAPHK] cmc.allowedPeerHosts: no alert, ack, scope request or scope update to a host that is not allowed; the grant is not changed', async () => {
+      const { peerPolicyOf } = require('./_peerPolicy.cjs');
+      const { CmcErrorIds } = require('../src/errorIds.ts');
+      const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+      const deps = (mall, list) => ({ mall, fetch, peerPolicy: peerPolicyOf(list) });
+      for (const [handler, trigger] of [[handleSystemAlert, ALERT_TRIGGER], [handleSystemAck, ACK_TRIGGER], [handleSystemScopeRequest, SCOPE_REQUEST_TRIGGER]]) {
+        const r = await handler({ userId: 'u1', triggerEvent: trigger, selfIdentity: SELF, deps: deps(fakeMall([COUNTERPARTY_ACCESS]), []) });
+        assert.equal(r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED, trigger.type);
+        assert.deepEqual(r.detail, { host: 'provider.example.org', stage: 'relationship' });
+      }
+      const mall = fakeMall([CHANNEL_ACCESS]);
+      const trigger = () => ({ ...SCOPE_UPDATE_TRIGGER, content: { accessId: CHANNEL_ACCESS.id, newPermissions: [{ streamId: 'fertility', level: 'read' }] } });
+      const r = await handleSystemScopeUpdate({ userId: 'u1', triggerEvent: trigger(), selfIdentity: SELF, deps: deps(mall, []) });
+      assert.equal(r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED, JSON.stringify(r));
+      assert.deepEqual(mall.calls.accessesUpdated, [], 'the grant is not changed');
+      assert.equal(calls.length, 0);
+      const listed = await handleSystemScopeUpdate({ userId: 'u1', triggerEvent: trigger(), selfIdentity: SELF, deps: deps(mall, ['provider.example.org']) });
+      assert.equal(listed.ok, true, JSON.stringify(listed));
+      assert.equal(calls.length, 1);
+    });
+
     it('[HS24] handleSystemScopeRequest rejects mismatched trigger type', async () => {
       const r = await handleSystemScopeRequest({
         userId: 'u1',

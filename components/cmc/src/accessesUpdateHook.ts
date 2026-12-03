@@ -39,6 +39,7 @@ const outbound = require('./outbound.ts');
 const relationshipKey = require('./relationshipKey.ts');
 const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const slugMod = require('./slug.ts');
+const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
 
 // One process-wide suppression context. CMC handlers enter via
 // runWithSuppression(); the post-hook reads via isSuppressed().
@@ -228,6 +229,11 @@ function createAccessesUpdatePostHook (deps: PostHookDeps) {
       deps.logger?.warn?.('cmc/accessesUpdateHook: no remoteCollectorStreamId on access — peer not notified', {
         accessId: after.id,
       });
+      return { ran: true, peerNotified: false, localAuditEventId };
+    }
+    // The change and its local record are the owner's own acts; the peer of a
+    // platform the operator's list excludes is not told.
+    if (peerHostGate.peerHostFailure(deps, cmc?.counterparty?.host, { userId, stage: 'relationship', direction: 'outbound' }) != null) {
       return { ran: true, peerNotified: false, localAuditEventId };
     }
     let peerNotified = false;

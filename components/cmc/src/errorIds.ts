@@ -146,6 +146,14 @@ const CmcErrorIds = {
   // network, 5xx, 404 on both well-known URLs). Nothing is minted or
   // delivered; retryable (the retry loop, or the person accepts again).
   COUNTERPARTY_VERIFICATION_UNAVAILABLE: 'cmc-counterparty-verification-unavailable',
+  // `cmc.allowedPeerHosts` is set and the counterparty's host (or the host of
+  // the URL the exchange starts from) is neither this platform's nor in it.
+  // Checked before anything is read from that host, minted or delivered; a
+  // revocation is never refused this way. On a trigger, and as the error id
+  // of a counterparty's refused write (403). Detail `{ host, stage }`,
+  // `stage`: `capability-url`, `claimed-identity`, `granted-endpoint`,
+  // `relationship`. Permanent.
+  PEER_HOST_NOT_ALLOWED: 'cmc-peer-host-not-allowed',
   // The verified counterparty's slug (`<username>--<host slug>`, which drops
   // a port and maps `.` to `-`) is the one of another counterparty of this
   // account: a live relationship (any scope), or the per-peer streams of this

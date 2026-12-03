@@ -576,6 +576,36 @@ describe('[CMCRQ] cmc/retryQueue', () => {
       assert.equal(DELIVERY_MAX_ATTEMPTS, 8);
     });
 
+    it('[CAPHA] cmc.allowedPeerHosts: a queued back-channel to a host that is not allowed is retired unsent, a queued revoke or account-deletion notice is sent', async () => {
+      const { peerPolicyOf } = require('./_peerPolicy.cjs');
+      const { runDeletionOutboxPass } = require('../src/retryQueue.ts');
+      assert.equal(isRetryableReason('cmc-peer-host-not-allowed', { stage: 'relationship' }), false);
+      const mall = fakeMall();
+      const p = peer({ status: 201 });
+      const deps = (list) => ({ ...depsOf(mall, p, () => 10 * 60_000), dispatchDeps: { fetch: p.fetch, peerPolicy: peerPolicyOf(list) } });
+      const queue = (originalType) => enqueueDelivery({ userId: 'u1', delivery: { apiEndpoint: ENDPOINT, path: 'events', body: BODY }, originalType, failureReason: 'network', deps: { mall, now: () => 0 } });
+      const held = await queue('consent/back-channel-cmc');
+      const out = await processRetryEvent({ userId: 'u1', retryEvent: held, deps: deps([]) });
+      assert.equal(out.outcome, 'failed-permanent');
+      assert.equal(p.calls.length, 0);
+      const stored = mall._events.get(held.id).content;
+      assert.equal(stored.status, 'failed-permanent');
+      assert.equal(stored.lastFailureReason, 'cmc-handler-destination-refused');
+      assert.deepEqual(stored.lastFailureDetail, { peerReason: 'refused', status: 0, kind: 'peer-not-allowed' });
+      assert.equal(JSON.stringify(stored).includes('peer-tok'), false);
+      const revoke = await queue('consent/revoke-cmc');
+      assert.equal((await processRetryEvent({ userId: 'u1', retryEvent: revoke, deps: deps([]) })).outcome, 'succeeded');
+      assert.equal(p.calls.length, 1);
+      const listed = await queue('consent/back-channel-cmc');
+      assert.equal((await processRetryEvent({ userId: 'u1', retryEvent: listed, deps: deps(['peer.example.com']) })).outcome, 'succeeded');
+      assert.equal(p.calls.length, 2);
+      const rows = [{ id: 'n1', deletedUserId: 'u9', accessId: 'a', apiEndpoint: ENDPOINT, path: 'events', body: BODY, attempts: 1, nextAttemptAfter: 0, status: 'pending', createdAt: 0 }];
+      const outbox = { async pruneFailedBefore () { return 0; }, async listDue () { return rows; }, async countPending () { return 0; }, async update () { return true; }, async delete () { return true; }, async insert () {} };
+      const summary = await runDeletionOutboxPass({ outbox, deps: deps([]) });
+      assert.equal(summary.succeeded, 1, JSON.stringify(summary));
+      assert.equal(p.calls.length, 3);
+    });
+
     it('[RQ21] queued with the endpoint and the body, due a minute later; the log names the host, never the token', async () => {
       const mall = fakeMall();
       const logged = [];

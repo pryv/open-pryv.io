@@ -410,6 +410,35 @@ describe('[CMCBC] cmc/handleIncomingBackChannel', () => {
     }
   });
 
+  it('[CAPHL] cmc.allowedPeerHosts: a back-channel of a relationship with a host that is not allowed stamps nothing and looks nothing up', async () => {
+    const { peerPolicyOf } = require('./_peerPolicy.cjs');
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    const grant = { id: 'g1', clientData: { cmc: { role: 'counterparty', appCode: 'my-app', counterparty: { username: 'alice', host: 'pryv.me' } } } };
+    let verified = 0;
+    const run = (list, capture) => handleIncomingBackChannel({
+      userId: 'u1',
+      event: {
+        type: 'consent/back-channel-cmc',
+        streamIds: [':_cmc:inbox'],
+        createdBy: 'g1',
+        // The claim in the content is not what is judged.
+        content: { from: { username: 'alice', host: 'pryv.me' }, apiEndpoint: 'https://tok@pryv.me/alice/', appCode: 'my-app' },
+      },
+      deps: {
+        mall: fakeMall([grant], capture),
+        peerPolicy: peerPolicyOf(list),
+        verifyCounterparty: async ({ claimed }) => { verified += 1; return { ok: true, identity: claimed, endpointIdentity: 'https://pryv.me/alice', via: 'service-info' }; },
+      },
+    });
+    const capture = {};
+    const refused = await run(['other.example'], capture);
+    assert.equal(refused.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED);
+    assert.deepEqual(refused.detail, { host: 'pryv.me', stage: 'relationship' });
+    assert.deepEqual([capture.updates.length, verified], [0, 0]);
+    assert.equal((await run(['pryv.me'], capture)).ok, true);
+    assert.deepEqual([capture.updates.length, verified], [1, 1]);
+  });
+
   describe('[CMCBC-REPLACE] the back-channel of a newer grant ends the older grants of the same relationship', () => {
     const { stampWithdrawalOnAccept } = require('../src/acceptWithdrawal.ts');
     const { setOlderPeerForTests } = require('../src/replacedGrants.ts');

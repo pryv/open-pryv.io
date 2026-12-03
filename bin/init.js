@@ -1231,9 +1231,13 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # https://reg.host/service/info). Pin a platform that does not publish it
 # # there (a path-prefixed reverse proxy, a closed network): { host, api },
 # # host as the peer names itself, api its URL template with {username}.
+# # cmc.allowedPeerHosts: null: no restriction; a list, even empty: consent, chat
+# # and system exchanges only with this platform and the listed identity hosts
+# # (the host of user@host, its port if any, exact match).
 # # cmc:
 # #   allowedPrivateHosts: []
 # #   trustedPeers: []
+# #   allowedPeerHosts: null
 
 # # delegation.*: account delegation limits. Pending invites one account may
 # # hold, received as a delegate and sent to delegates (past either: 429

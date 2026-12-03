@@ -95,6 +95,7 @@ import * as relationshipRecord from './relationshipRecord.ts';
 import { coveredScopesOf } from './accessesUpdateHook.ts';
 import { CmcErrorIds } from './errorIds.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
+import * as peerHostGate from './peerHostGate.ts';
 import { createHash } from 'node:crypto';
 import { levelCapabilityExcess } from 'business/src/accesses/permissionSet.ts';
 import type { PermissionLevel } from 'business/src/types/public.ts';
@@ -537,6 +538,11 @@ async function handleMemberAccess (params: {
   }
   const relationshipAccessId = t.relationshipAccess.id;
   const member = t.member;
+  // The member's platform and the patient's, before the patient core is called.
+  for (const host of [member.host, t.relationshipAccess.clientData?.cmc?.counterparty?.host]) {
+    const notAllowed = peerHostGate.peerHostFailure(deps, host, { userId, stage: 'relationship', direction: 'outbound' });
+    if (notAllowed != null) return notAllowed;
+  }
   if (!t.grantDelegable) {
     return { ok: false, reason: CmcErrorIds.MEMBER_ACCESS_GRANT_NOT_DELEGABLE, detail: { relationshipAccessId } };
   }
@@ -547,6 +553,7 @@ async function handleMemberAccess (params: {
   const peerDeps = (): OutboundDeps => ({
     fetch: deps.fetch,
     logger: deps.logger,
+    peerPolicy: deps.peerPolicy,
     timeoutMs: Math.max(1, deadline - Date.now()),
   });
   const peerFailure = (r: outbound.DeliverResult): MemberAccessResult => {

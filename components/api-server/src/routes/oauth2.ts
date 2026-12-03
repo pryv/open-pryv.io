@@ -45,6 +45,7 @@ import { platformRoutedLabels } from '../platformLabels.ts';
 import { hostWrongCoreGuard } from './oauth2/hostWrongCore.ts';
 import { perUserAddressingFor } from '../addressedAccount.ts';
 import { perUserIssuerResolver } from './oauth2/perUserIssuer.ts';
+import { cmcPeerPolicy } from '../methods/helpers/cmcCounterpartyVerifier.ts';
 import { callAudited } from '../methods/helpers/auditedCall.ts';
 import type { MethodContext as MethodContextType } from 'business/src/MethodContext.ts';
 const require = createRequire(import.meta.url);
@@ -271,6 +272,7 @@ export default function mountOAuth2 (expressApp: ExpressApp, app: AppLike): void
     createAccess: grants.createAccess,
     readRegistryGrant: grants.readRegistryGrant,
     listHeldClientIds,
+    offerUrlAllowed: (url: string) => cmcPeerPolicy().urlAllowed(url),
     readSubjectSession: sessions.readSubjectSession,
     issueDerivedSession: sessions.issueDerivedSession,
     isPlatformRoutedLabel,

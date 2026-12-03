@@ -1953,6 +1953,20 @@ cmc:
   # [{ host: 'health.example.org', api: 'https://api.example.org/pryv/{username}/' }].
   # A pin replaces discovery for that host; the endpoint must still match it.
   trustedPeers: []
+  # null (default): no restriction on the counterparty platforms. A list, even
+  # empty ([]: this platform only), limits consent, chat and system exchanges
+  # to this platform (always allowed, listed or not) and the listed identity
+  # hosts: the host of user@host as the peer names itself, with its port if it
+  # has one; compared exactly (no subdomain, no wildcard, no scheme). Any other
+  # host is refused in both directions before anything is read from it
+  # (`cmc-peer-host-not-allowed`): its invites can be neither accepted nor
+  # refused, its accepts and messages are not taken, nothing is delivered to
+  # it. A pin in trustedPeers does not allow its host. Relationships that exist
+  # with another host stay readable and revocable, and the access the
+  # counterparty holds keeps its data permissions until it is revoked:
+  # `node bin/admin.js cmc audit-peers` lists them. The same on every core of a
+  # platform. E.g. ['partner.example', 'lab.example:8443'].
+  allowedPeerHosts: null
   # Durable retry of failed deliveries (one worker re-dispatches from the
   # per-user `:_cmc:_internal:retries` queue): a consent revoke whose
   # counterparty could not be reached, an offboarding sweep that left member

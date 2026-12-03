@@ -42,6 +42,7 @@ const acceptWithdrawal: typeof import('./acceptWithdrawal.ts') = require('./acce
 const relationshipKey: typeof import('./relationshipKey.ts') = require('./relationshipKey.ts');
 const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
 const counterpartyConflict: typeof import('./counterpartyConflict.ts') = require('./counterpartyConflict.ts');
+const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
 
 type OfferShape = {
   id?: string;
@@ -187,6 +188,11 @@ async function handleAccept (params: {
     return { ok: false, reason: CmcErrorIds.SELF_ACCEPT_FORBIDDEN };
   }
 
+  // The platforms this one exchanges with (`cmc.allowedPeerHosts`): the invite
+  // of another one is not even read.
+  const urlNotAllowed = peerHostGate.peerUrlFailure(deps, capabilityUrl, { userId, stage: 'capability-url', direction: 'outbound' });
+  if (urlNotAllowed != null) return urlNotAllowed;
+
   // 1. Read the offer.
   let offer: OfferShape | undefined;
   try {
@@ -276,7 +282,14 @@ async function handleAccept (params: {
   if (claim == null) {
     return { ok: false, reason: 'cmc-handler-counterparty-unknown' };
   }
-  const verdict = await counterpartyIdentity.verifyCounterparty(deps, { claimed: claim.claimed, endpoint: capabilityUrl, hostCandidates: claim.hostCandidates });
+  // The host the offer claims (the candidates, when it names none) is never
+  // looked up unless it is allowed.
+  const hostCandidates = claim.hostCandidates?.filter((h) => peerHostGate.isPeerHostAllowed(deps, h));
+  if (claim.claimed.host != null || hostCandidates == null || hostCandidates.length === 0) {
+    const hostNotAllowed = peerHostGate.peerHostFailure(deps, claim.claimed.host ?? claim.hostCandidates?.[0], { userId, stage: 'claimed-identity', direction: 'outbound' });
+    if (hostNotAllowed != null) return hostNotAllowed;
+  }
+  const verdict = await counterpartyIdentity.verifyCounterparty(deps, { claimed: claim.claimed, endpoint: capabilityUrl, hostCandidates });
   if (!verdict.ok) {
     deps.logger?.warn?.('cmc/handleAccept: the offer\'s requester identity is not the one of the capability URL; refused', {
       acceptEventId: triggerEvent.id ?? null, cause: verdict.cause, reason: verdict.reason,
@@ -285,6 +298,8 @@ async function handleAccept (params: {
   }
   const counterparty: { username: string; host: string } = verdict.identity;
   const verifiedEndpoint = verdict.endpointIdentity;
+  const peerNotAllowed = peerHostGate.peerHostFailure(deps, counterparty.host, { userId, stage: 'claimed-identity', direction: 'outbound' });
+  if (peerNotAllowed != null) return peerNotAllowed;
   const memberUserId = isMembership ? await confirmedMemberUserId({ offer, via: verdict.via, username: counterparty.username, deps }) : null;
   // Same account by identity (covers a capability served by another core
   // for this account): refused before any stream or access exists. Exact
@@ -1171,7 +1186,7 @@ async function handleRefuse (params: {
   selfIdentity: { username: string; host: string };
   deps: OutboundDeps;
 }): Promise<{ ok: boolean; reason?: string; detail?: unknown }> {
-  const { triggerEvent, selfIdentity, deps } = params;
+  const { userId, triggerEvent, selfIdentity, deps } = params;
 
   if (triggerEvent.type !== C.ET_REFUSE) {
     return { ok: false, reason: 'cmc-handler-wrong-type', detail: { type: triggerEvent.type } };
@@ -1180,6 +1195,10 @@ async function handleRefuse (params: {
   if (typeof capabilityUrl !== 'string' || capabilityUrl.length === 0) {
     return { ok: false, reason: 'cmc-handler-missing-capability-url' };
   }
+
+  // A refusal is a delivery: none to a platform this one does not exchange with.
+  const urlNotAllowed = peerHostGate.peerUrlFailure(deps, capabilityUrl, { userId, stage: 'capability-url', direction: 'outbound' });
+  if (urlNotAllowed != null) return urlNotAllowed;
 
   // Read the offer first to recover capabilityId (we need it to build
   // the responses streamId — the capability access has create-only on
