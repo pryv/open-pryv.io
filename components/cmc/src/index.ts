@@ -55,6 +55,7 @@ const memberSweep = require('./memberSweep.ts');
 const accountWriteGuard = require('./accountWriteGuard.ts');
 const replacedGrants = require('./replacedGrants.ts');
 const relationshipRecord = require('./relationshipRecord.ts');
+const memberPseudonym = require('./memberPseudonym.ts');
 
 export {
   constants, slug, validators, hooks, provisioning, reservedParents,
@@ -66,7 +67,7 @@ export {
   mallAccessesAdapter, errorIds, capabilityResponseHook, credentialScrub,
   credentialStashHook, acceptServerOwnedFieldsHook, acceptWithdrawal,
   handleMemberAccess, memberAccessHooks, memberMintRegistry, memberLedger,
-  handleMemberRevoke, memberSweep, replacedGrants, relationshipRecord,
+  handleMemberRevoke, memberSweep, replacedGrants, relationshipRecord, memberPseudonym,
 };
 // Group accounts: the mint's write-time gate and server-owned-fields hooks,
 // the registry (per-membership budgets + in-flight locks) and its config
@@ -128,6 +129,7 @@ export const {
   createEnsureAcceptScopeHook,
   createCounterpartyFromStampingHook,
   createChatServerOwnedFieldsHook,
+  chatEventForReader,
   createCounterpartyFeatureGateHook,
   createEventUpdateGuardHook,
   createEventDeleteGuardHook,

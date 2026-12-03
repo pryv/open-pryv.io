@@ -36,9 +36,10 @@ const chatOrch = require('./chatOrchestration.ts');
 const relationshipKey = require('./relationshipKey.ts');
 const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoints.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
-const { isStampIdentity }: { isStampIdentity: (v: unknown) => v is Counterparty } = require('./hooks.ts');
+const { forwardedSentByOf }: { forwardedSentByOf: (v: unknown) => ForwardedSentBy | null } = require('./hooks.ts');
 
 type Counterparty = { username: string; host: string };
+type ForwardedSentBy = Counterparty | { pseudonym: string };
 
 type ChatHandlerResult =
   | {
@@ -63,6 +64,13 @@ type ParsedChatStreamId = {
   [k: string]: unknown;
 };
 type DeliveryResult = { ok: boolean; status?: number; reason?: string; retryAfterMs?: number; body?: { event?: { id?: string; [k: string]: unknown } } & Record<string, unknown> };
+
+/** A 400 `invalid-parameters-format` answer (the content refused by the peer's event-type validation). */
+function isContentFormatRefusal (delivery: DeliveryResult): boolean {
+  if (delivery.ok || delivery.status !== 400) return false;
+  const error = (delivery.body as { error?: { id?: unknown } } | undefined)?.error;
+  return error?.id === 'invalid-parameters-format';
+}
 
 /**
  * Handle a `message/chat-cmc` trigger event.
@@ -157,19 +165,32 @@ async function handleChat (params: {
   // Body shape mirrors chatOrchestration.deliverChatToPeer but we pass the
   // full payload through so apps can attach metadata (attachments, etc.).
   const content = triggerEvent.content?.content;
-  // A member's reply relayed as the group: who wrote it travels with it
-  // (stamped on this core from the membership, never client-supplied).
-  const sentBy = triggerEvent.content?.sentBy;
+  // A member's reply relayed as the group: what the group discloses of who
+  // wrote it travels with it, as recorded on the stored message when it was
+  // written (stamped on this core from the membership and the group's
+  // setting, never client-supplied): the account, a pseudonym, or nothing.
+  // A retry delivers the same, whatever the setting says now.
+  const sentBy = forwardedSentByOf(triggerEvent.content?.sentBy);
   let delivery: DeliveryResult;
   try {
-    delivery = await chatOrch.deliverChatToPeer({
+    const deliver = (withSentBy: ForwardedSentBy | null) => chatOrch.deliverChatToPeer({
       remoteApiEndpoint,
       remoteChatStreamId,
       content,
       selfIdentity,
-      sentBy: isStampIdentity(sentBy) ? sentBy : null,
+      sentBy: withSentBy,
       deps,
     });
+    delivery = await deliver(sentBy);
+    // A peer core that validates the content against an event-type catalogue
+    // older than the pseudonym (a release before the receiving-side check,
+    // before the catalogue that carries it is published) refuses `{ pseudonym }`
+    // as an invalid content: sent once more without `sentBy`, the message
+    // arrives unattributed (never with more than the group's setting allows).
+    if (sentBy != null && 'pseudonym' in sentBy && isContentFormatRefusal(delivery)) {
+      deps.logger?.info?.('cmc/handleChat: the peer refused the pseudonym; sent again without sentBy', { status: delivery.status });
+      delivery = await deliver(null);
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: 'cmc-handler-delivery-threw', detail: { message } };

@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### CMC: counterparty writes limited to its own channel messages
+
+- `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by
+  `createEventUpdateGuardHook` and `createEventDeleteGuardHook` (so events.update, attachments added through it,
+  events.delete and events.deleteAttachment): an access with role `counterparty` whose old event (or, on update,
+  the new one) is a channel message (`CMC_CHANNEL_TYPES`, or a stream under `chats` / `collectors`) must be its
+  author: `createdBy` base id (serial and caller id ignored) equal to the access's base id. New error id
+  `CmcErrorIds.COUNTERPARTY_NOT_AUTHOR` (`cmc-counterparty-not-author`). The plugin never updates or deletes a
+  peer's events (every delivery is a create), so no flow depends on it. Tests `[CPWR1]`, `[MSBAB]`, `[MSBAC]`.
+
+### CMC group accounts: member attribution setting and pseudonym
+
+- `business/src/cmcGroupSettings.ts`: the group setting as the account field `cmcGroup` (`effectiveGroupSettings`
+  reads absent or `null` as `member`, an unknown stored value as `none`). `api-server/src/methods/accountGroupSettings.ts`, its schema and
+  route; `AccessLogic.can` (personal only) and `audit/src/ApiMethods.ts` list both ids; `core-process.js` registers
+  them for the in-process test core.
+- `cmc/src/memberPseudonym.ts`: the modes, the pseudonym (HMAC-SHA256 under a per-group 32-byte key) and the key
+  event `cmc-internal/pseudonym-key-cmc` at the fixed id `cmcpk_v1` in `:_cmc:_internal:members` (created at the
+  first pseudonymous reply; a lost create race reads the winner's key).
+- `createCounterpartyFromStampingHook` is async and takes `memberAttributionOf`, `mall` and `logger`; a member's
+  chat create is stamped per the mode, an update keeps the stored `sentBy`. `isPseudonymSentBy`,
+  `isForwardedSentBy`, `forwardedSentByOf` join `isStampIdentity`; `handleChat` forwards `forwardedSentByOf` of the
+  stored value, and `deliverChatToPeer` takes either shape. `createChatServerOwnedFieldsHook` takes
+  `acceptsPseudonymSentBy` (events.ts validates a sample against the type repository) and drops a peer's
+  `{ pseudonym }` on an account holding a `member` access.
+- The bundled catalogues carry `message/chat-cmc` 1.6.0; `scripts/event-types-pending.json` lists the two
+  replacements (type description, `sentBy`) so the drift guard compares them with the published 1.5.0 until 1.6.0
+  is published (then remove those two entries). The vendored `version` stays 1.5.0 until the re-vendor.
+- Read projection: `hooks.chatEventForReader(access, event)` (exported by the plugin) gives a counterparty reader
+  the forwarded shape of a chat's `sentBy`; applied in `events.ts` (`checkIfAuthorized`, the history, and the
+  `cmcChatResultForReader` step closing the create, update, delete and deleteAttachment chains) and in
+  `eventsGetUtils.findEventsFromStore` (the per-store transform beside the shared-secret redaction).
+- `memberAttributionOfValue` / `effectiveGroupSettings`: a present unknown value reads as `none`.
+  `isGroupAccount` (receiving side) replaces the member-access check: a `member` access, the pseudonym key event, or
+  a member ledger record. `handleChat` resends once without `sentBy` when the peer answers a `{ pseudonym }` with
+  `400 invalid-parameters-format`. The plugin exports `memberPseudonym`.
+- Tests: `memberRole.test.js` `[CMCMB-SENTBY]` (`SBPS1`-`SBPSD`), `cmc-group-accounts.test.js` `[CMCGA-SENTBY]`
+  (`MSBA1`-`MSBAA`).
+
 ### Accesses: `none` entries in checkApp and stream provisioning
 
 - `methods/accesses.ts`: `checkPermissions` resolves a `none` entry before the `defaultName`

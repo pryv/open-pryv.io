@@ -131,9 +131,10 @@ type DeliverChatParams = {
   remoteChatStreamId: string;
   content: string;
   selfIdentity: Counterparty;
-  // The member of a group who wrote the message the group relays (absent
-  // for any other sender).
-  sentBy?: Counterparty | null;
+  // What the group discloses of the member who wrote the message it relays:
+  // the member's account or pseudonym (absent for any other sender, and for
+  // a group that discloses nothing).
+  sentBy?: Counterparty | { pseudonym: string } | null;
   deps: {
     fetch: (url: string, init?: Record<string, unknown>) => Promise<Response>;
     timeoutMs?: number;
@@ -158,7 +159,11 @@ async function deliverChatToPeer (params: DeliverChatParams): Promise<DeliverRes
       content: {
         from: selfIdentity,
         content,
-        ...(sentBy != null ? { sentBy: { username: sentBy.username, host: sentBy.host } } : {}),
+        ...(sentBy == null
+          ? {}
+          : 'pseudonym' in sentBy
+            ? { sentBy: { pseudonym: sentBy.pseudonym } }
+            : { sentBy: { username: sentBy.username, host: sentBy.host } }),
       },
     },
     deps,

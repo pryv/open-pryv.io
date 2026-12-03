@@ -277,6 +277,7 @@ class Application {
     require('./routes/account.ts').default(this.expressApp, this);
     require('./routes/externalIds.ts').default(this.expressApp, this);
     require('./routes/accountAutoDeletion.ts').default(this.expressApp, this);
+    require('./routes/accountGroupSettings.ts').default(this.expressApp, this);
     require('./routes/addressAliases.ts').default(this.expressApp, this);
     require('./routes/auth/login.ts').default(this.expressApp, this);
     require('./routes/mfa.ts').default(this.expressApp, this);

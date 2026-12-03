@@ -1007,11 +1007,14 @@ Sent and received chat events live in the same per-counterparty stream on each s
 {
   from: { username, host },
   content: string,
-  sentBy?: { username, host }                  // set by the platform: the group member who wrote a reply relayed as the group
-}
+  sentBy?: { username, host }                  // set by the platform: the group member who wrote a reply relayed as the group,
+         | { pseudonym }                       //   or that member's pseudonym within the group (the group's setting);
+}                                              //   absent when the group discloses nothing
 ```
 
-`sentBy` is server-owned: a client value is dropped on create and the stored one kept on update (see [Replying to a patient](#replying-to-a-patient)). Always show `from`, and `sentBy` under it as a statement of `from`'s core ("<from>, written by <sentBy>"), never as the author on its own.
+A counterparty access (the peer's token on your account) may update, trash or delete a chat or system message, or change its attachments, only when it wrote it (its `createdBy`); otherwise `403` with `error.data.id: 'cmc-counterparty-not-author'`. Your own messages and the copies of a group's member replies cannot be changed by the peer.
+
+`sentBy` is server-owned: a client value is dropped on create and the stored one kept on update (see [Replying to a patient](#replying-to-a-patient)). Always show `from`, and `sentBy` under it as a statement of `from`'s core ("<from>, written by <sentBy>"), never as the author on its own. Do not assume `sentBy.username`: a `{ pseudonym }` (`mp_` and 22 base64url characters) is never an account; show it as "a team member", with a short tag from it if members must be told apart.
 
 ## Family 3: System messages, incl. scope-update (anchored at `:_cmc:apps:<app-code>:[<path>:]collectors:<counterparty-slug>`)
 
@@ -1483,6 +1486,21 @@ Single-use or open-link: either. Who accepted is the `consent/relationship-cmc` 
 ## Replying to a patient
 
 When the patient's relationship has chat, a member writes a `message/chat-cmc` through the membership on the group's chat stream for that patient, `<invite scope>:chats:<patient slug>`, under its teams; the group's core sends it to the patient **as the group** (`content.from` is the group on the patient's side) with **`content.sentBy: { username, host }`**, the member. `sentBy` is set by the platform: on the group's core from the membership's own identity (any value the client sends is dropped, and so is a client `content.from`), and on the patient's core it is kept only when it is exactly two plain strings (otherwise dropped, never refused). A patient core older than this release stores it as sent. **Always show `from`; show `sentBy` under it, never as the author on its own** ("<from>, written by <sentBy>"): beside a `from`, `sentBy` is a statement by the core of `from` (the group's), not verified by the receiving core. A core of this release drops a delivered `sentBy` that names the receiving account itself or one of its own members, so a patient cannot make its message read as written by a member of the group. A `sentBy` without `from` (a member's reply as stored on the group account) is the group core's own stamp. The patient's answers arrive on the same stream and every member of the team reads them.
+
+**What the patient learns of the member** is the group's setting `memberAttribution` (`GET` / `PUT /<group>/account/group-settings`, methods `account.getGroupSettings` / `account.setGroupSettings`, body `{ memberAttribution }`, answer `{ groupSettings: { memberAttribution } }`; the owner's personal token or a delegate administrator's token, anything else `403`; another value `400 invalid-parameters-format`):
+
+| `memberAttribution` | `sentBy` on the group's copy | `sentBy` the patient receives |
+|---|---|---|
+| `member` (default, also for a group that never set it) | `{ username, host }` | `{ username, host }` |
+| `pseudonym` | `{ username, host, disclosure: 'pseudonym', pseudonym }` | `{ pseudonym }` |
+| `none` | `{ username, host, disclosure: 'none' }` | absent |
+
+- The pseudonym (`^mp_[A-Za-z0-9_-]{22}$`) is the same for one member across the group's memberships and patients, so two patients of the group can tell they talk to the same person; it is unrelated between groups, and it cannot be turned back into the account without the group's key. The group finds who wrote a message on its own copy (`sentBy.username` beside `sentBy.pseudonym`).
+- The mode is applied when the member writes and recorded on the group's copy; delivery, retries included, follows that record. A change of setting applies to new messages only. The create response shows the member what was disclosed (`sentBy.disclosure`). A setting or key that cannot be read refuses the write (`unexpected-error`), and a stored value this release does not know reads as `none`: it never falls back to disclosing more.
+- The patient's side holds `contribute` on the group's chat stream for that patient (its back-channel access): reading the group's copies there, a counterparty access gets `sentBy` in the shape the group forwards only (`events.get`, `events.getOne` with its history, and the write responses).
+- A patient core of this release drops a delivered `{ pseudonym }` when it is malformed, when the account is a group itself (a `member` access, or the group's key or member ledger once all memberships ended: a patient cannot make its message read as a pseudonymous member of the group it writes to), or when its event-type catalogue does not accept it yet. A patient core of the two previous releases drops it too (the message arrives without `sentBy`). An older one validates it against the published catalogue: until catalogue 1.6.0 is published it refuses it, and the group's core then sends the message once more without `sentBy` (it arrives unattributed). Groups should turn `pseudonym` on only once catalogue 1.6.0 is published.
+- The key is not part of an export of the group account: a group restored from a backup, or re-created, gets a new key, so every member gets a new pseudonym (copies already on patients' cores keep the old one).
+- The setting covers chat only. A member who opens the patient's data gets a `member-child` access stamped with the member's `{ username, host }` on the patient's core, visible in the patient's accesses and audit (see [Opening a patient's data](#opening-a-patients-data-consentmember-access-cmc)). Timing, writing style and signatures typed in the text are not hidden either.
 
 Limits:
 - the membership needs `contribute` or `manage` on the chat stream (a `create-only` membership cannot answer what it cannot read); a member of another team is refused by the stream permission (`forbidden`);

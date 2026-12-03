@@ -95,6 +95,54 @@ called on each core).
   `issuemail`, any flags octet); one the platform store would refuse is logged, since it cannot be
   moved to `@` as is.
 
+### Security: a counterparty changes only the messages it wrote (behaviour change)
+
+- A CMC counterparty access (the peer's token on this account: the back-channel of a relationship, or the
+  consent grant used by the requester's core to deliver) may update, trash, delete, or add or delete attachments of
+  a chat or system message (`message/chat-cmc`, `notification/alert-cmc`, `notification/ack-cmc`, the scope request
+  and update) or of any event on a `chats` / `collectors` stream, only when it created that event (its `createdBy`
+  names that access, any serial or caller id). Any other such target answers `403 forbidden` with
+  `error.data.id: 'cmc-counterparty-not-author'` and nothing changes. Before, the patient's core could edit or trash
+  a group member's reply on the group's copy of the conversation, and such an edit re-stamped its `content.from` as
+  the patient. A peer still edits and trashes the messages it delivered (no core uses this today: deliveries are
+  creates only). Access permission levels are unchanged. Data events written through a consent grant are not
+  concerned.
+
+### Group accounts: what a member's chat reply discloses to the patient (`memberAttribution`)
+
+- New methods `account.getGroupSettings` and `account.setGroupSettings` (`GET` / `PUT /<username>/account/group-settings`,
+  body `{ memberAttribution }`, answer `{ groupSettings: { memberAttribution } }`). Personal token only: the account
+  owner's, or a delegate administrator's; a membership, an app or a shared access is refused `403 forbidden`. Another
+  value: `400 invalid-parameters-format`. Both methods are audited, and every change is kept as a version of the
+  setting.
+- `memberAttribution` decides the `sentBy` a member's reply carries to the patient: `member` (default, unchanged
+  behaviour, also for every group that never set it): `{ username, host }`; `pseudonym`: `{ pseudonym }` only, a
+  stable id of the member within the group (`mp_` and 22 base64url characters, the same across the group's patients,
+  unrelated between groups, never an account); `none`: no `sentBy`. The group's own copy always keeps the member's
+  account, with `sentBy.disclosure` (`pseudonym` or `none`) and `sentBy.pseudonym` in the two new modes, so the group
+  maps a pseudonym back with a query on its chat streams. The mode is applied when the member writes; delivery and
+  its retries follow what the message recorded, so a change of setting applies to new messages only. A setting or
+  key that cannot be read refuses the member's write (`500 unexpected-error`) rather than disclosing more, and a
+  stored setting this release does not know reads as `none`.
+- A counterparty access (the patient's back-channel, which holds `contribute` on the group's chat stream for that
+  patient) reads a chat's `sentBy` only in the shape the group forwards: `events.get`, `events.getOne` (history
+  included) and the `events.create` / `update` / `delete` / `deleteAttachment` responses. Other readers are
+  unchanged.
+- Receiving core: a delivered `sentBy: { pseudonym }` is kept when well formed, and dropped (never refused) when it
+  has another key, when the receiving account is a group (a `member` access, or the group's key or member ledger
+  once its memberships ended), or when the event-type catalogue in force does not accept it. Readers must not
+  assume `sentBy.username`. A patient core of rc.97 or rc.98 drops a `{ pseudonym }` (the message arrives without
+  `sentBy`). An older core validates it against the published catalogue and refuses it (`400`) until catalogue
+  1.6.0 is published; the group's core then sends the message once more without `sentBy`, so it arrives
+  unattributed. **Data-types catalogue 1.6.0 must be published before groups enable `pseudonym`.**
+- A group account restored from a backup or re-created gets a new pseudonym key (new pseudonyms for its members).
+- The setting covers chat only: a member who opens a patient's data still gets a `member-child` access that names
+  the member on the patient's core.
+- Event types: `message/chat-cmc` `sentBy` gains `pseudonym` and `disclosure`, and requires either `username` and
+  `host` or `pseudonym`; `username` and `host` go together, `disclosure` needs both, and `disclosure: 'pseudonym'`
+  needs `pseudonym` (catalogue 1.6.0, additive: every content valid before stays valid). The bundled copies carry
+  it; until the catalogue is published, a core that downloads the published 1.5.0 drops a delivered pseudonym.
+
 ### Docs: a CMC scope request is checked for its shape only on the collector's core
 
 - The CMC README, implementers' guide and internals said the collector's core pre-validates a

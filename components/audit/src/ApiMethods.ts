@@ -164,6 +164,9 @@ const ALL_METHODS = [
   // Account auto-deletion setting (personal token).
   'account.getAutoDeletion',
   'account.setAutoDeletion',
+  // Group account settings (personal token: owner or delegate administrator).
+  'account.getGroupSettings',
+  'account.setGroupSettings',
   'account.addressAliases.create',
   'account.addressAliases.list',
   'account.addressAliases.delete',

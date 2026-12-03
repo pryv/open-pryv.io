@@ -504,6 +504,45 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.deepEqual(await deliver({ username: 'nurse-x', host: 'elsewhere.example.org' }), { username: 'nurse-x', host: 'elsewhere.example.org' }, 'anyone else is the peer\'s statement, kept');
     });
 
+    it('[CPWR1] a counterparty access updates, trashes or deletes only the channel messages it wrote (createdBy, any serial or caller id)', async () => {
+      const { factory } = fakeErrors();
+      const updGuard = hooks.createEventUpdateGuardHook({ errors: factory });
+      const delGuard = hooks.createEventDeleteGuardHook({ errors: factory });
+      const PEER = { id: 'acc-peer', type: 'shared', clientData: { cmc: { role: 'counterparty', counterparty: { ...PATIENT_ID } } } };
+      const chat = (createdBy, over = {}) => ({ id: 'ev1', type: C.ET_CHAT, streamIds: [PATIENT_CHAT], createdBy, content: { content: 'hi', from: { ...PATIENT_ID } }, ...over });
+      const update = (old) => run(updGuard, { user: { id: 'group' }, oldEvent: old, newEvent: { ...old, description: 'x' }, access: PEER }, {}, {});
+      const del = (old) => run(delGuard, { user: { id: 'group' }, oldEvent: old, access: PEER }, {}, {});
+      for (const createdBy of ['acc-peer', 'acc-peer:3', 'acc-peer caller-x', 'acc-peer:2 caller-x']) {
+        assert.equal(await update(chat(createdBy)), undefined, createdBy);
+        assert.equal(await del(chat(createdBy)), undefined, createdBy);
+      }
+      const others = [
+        chat('acc-membership', { content: { content: 'hi', sentBy: { ...MEMBER_ID } } }),
+        chat('owner-personal'),
+        chat(undefined),
+        chat('acc-peer-other'),
+        { id: 'ev2', type: C.ET_SYSTEM_ALERT, streamIds: [TEAM_A + ':collectors:pat--patient-example-com'], createdBy: 'owner', content: { level: 'info' } },
+        { id: 'ev3', type: 'note/txt', streamIds: [PATIENT_CHAT], createdBy: 'owner', content: 'x' },
+      ];
+      for (const old of others) {
+        const u = await update(old);
+        assert.equal(u?.kind, 'forbidden', JSON.stringify(old));
+        assert.equal(u?.details?.id, CmcErrorIds.COUNTERPARTY_NOT_AUTHOR);
+        const d = await del(old);
+        assert.equal(d?.details?.id, CmcErrorIds.COUNTERPARTY_NOT_AUTHOR, JSON.stringify(old));
+      }
+      // Not a channel event (a data event through a consent grant), or another writer: unchanged.
+      const data = { id: 'ev4', type: 'mass/kg', streamIds: ['vitals'], createdBy: 'patient-app', content: 70 };
+      assert.equal(await update(data), undefined);
+      assert.equal(await del(data), undefined);
+      for (const access of [{ id: 'app', type: 'app' }, { isPersonal: () => true }]) {
+        assert.equal(await run(delGuard, { oldEvent: chat('someone'), access }, {}, {}), undefined);
+      }
+      // Moving someone else's data event into a chat stream is judged as a channel write.
+      const moved = await run(updGuard, { oldEvent: data, newEvent: { ...data, streamIds: [PATIENT_CHAT] }, access: PEER }, {}, {});
+      assert.equal(moved?.details?.id, CmcErrorIds.COUNTERPARTY_NOT_AUTHOR);
+    });
+
     it('[MBCH7] a member cannot delete or trash a chat message; the owner\'s token is unchanged', async () => {
       const { factory } = fakeErrors();
       const guard = hooks.createEventDeleteGuardHook({ errors: factory });
@@ -529,6 +568,321 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.equal(err?.kind, 'tooManyAttempts');
       assert.equal(err?.details?.id, CmcErrorIds.MEMBER_CHAT_RATE_LIMITED);
       assert.ok(err.retryAfterSeconds >= 1);
+    });
+
+    describe('[CMCMB-SENTBY] the group\'s member attribution setting', () => {
+      const P = require('../src/memberPseudonym.ts');
+      // A group account's plugin-internal events, per account: a create on a
+      // taken id fails as the mall does.
+      function keyMall () {
+        const byUser = new Map();
+        const calls = { creates: 0, streams: [] };
+        const store = (userId) => { if (!byUser.has(userId)) byUser.set(userId, new Map()); return byUser.get(userId); };
+        return {
+          calls,
+          byUser,
+          streams: { async create (userId, params) { calls.streams.push(params.id); return params; } },
+          events: {
+            async getOne (userId, id) { return store(userId).get(id) ?? null; },
+            async create (userId, params) {
+              calls.creates += 1;
+              if (store(userId).has(params.id)) { const e = new Error('An event with id "' + params.id + '" already exists'); e.id = 'item-already-exists'; throw e; }
+              store(userId).set(params.id, { ...params });
+              return { ...params };
+            },
+            async get () { return []; },
+            async update () {},
+            async updateWithMerge () { return null; },
+          },
+        };
+      }
+      function stampingFor (mode, mall = keyMall(), over = {}) {
+        const { factory } = fakeErrors();
+        return {
+          mall,
+          stamp: hooks.createCounterpartyFromStampingHook({ errors: factory, mall, memberAttributionOf: async () => mode, ...over }),
+        };
+      }
+      async function stampAs (stamp, { groupId = 'group', access = MEMBERSHIP_ACCESS, stream = PATIENT_CHAT, content = { content: 'hi' } } = {}) {
+        const ctx = { user: { id: groupId }, newEvent: { type: C.ET_CHAT, streamIds: [stream], content: { ...content } }, access };
+        const err = await run(stamp, ctx, {}, {});
+        return { err, content: ctx.newEvent.content };
+      }
+      async function deliver (storedContent) {
+        const mall = { accesses: { async get () { return [MEMBERSHIP_ACCESS, RELATIONSHIP]; } } };
+        const { fetch, calls } = fakeFetch({ status: 201, body: { event: { id: 'remote-1' } } });
+        const r = await handleChat({
+          userId: 'group',
+          triggerEvent: { id: 'ch1', type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: storedContent },
+          selfIdentity: GROUP_ID,
+          deps: { mall, fetch },
+        });
+        assert.equal(r.ok, true, JSON.stringify(r));
+        return calls[0].init.body;
+      }
+      const membershipOf = (id, identity) => ({ ...MEMBERSHIP_ACCESS, id, clientData: { cmc: { ...MEMBERSHIP_ACCESS.clientData.cmc, counterparty: { ...MEMBERSHIP_ACCESS.clientData.cmc.counterparty, ...identity } } } });
+
+      it('[SBPS1] mode absent or member: the stamp and the forward are unchanged', async () => {
+        const cases = [
+          hooks.createCounterpartyFromStampingHook({ errors: fakeErrors().factory }),
+          stampingFor('member').stamp,
+          stampingFor(undefined).stamp,
+          stampingFor(null).stamp,
+        ];
+        for (const stamp of cases) {
+          const { err, content } = await stampAs(stamp);
+          assert.equal(err, undefined, String(err?.message));
+          assert.deepEqual(content, { content: 'hi', sentBy: MEMBER_ID });
+          assert.deepEqual(JSON.parse(await deliver(content)).content, { from: GROUP_ID, content: 'hi', sentBy: MEMBER_ID });
+        }
+      });
+
+      it('[SBPS2] pseudonym: the group\'s copy keeps the account with the pseudonym; the delivered body carries the pseudonym only', async () => {
+        const { stamp, mall } = stampingFor('pseudonym');
+        const { err, content } = await stampAs(stamp);
+        assert.equal(err, undefined, String(err?.message));
+        assert.equal(content.sentBy.username, MEMBER_ID.username);
+        assert.equal(content.sentBy.host, MEMBER_ID.host);
+        assert.equal(content.sentBy.disclosure, 'pseudonym');
+        assert.match(content.sentBy.pseudonym, /^mp_[A-Za-z0-9_-]{22}$/);
+        assert.deepEqual(Object.keys(content.sentBy).sort(), ['disclosure', 'host', 'pseudonym', 'username']);
+        assert.equal(V.validate(C.ET_CHAT, content).valid, true);
+        // The key: one internal event at its fixed id, in the ledger stream.
+        const keyEvent = mall.byUser.get('group').get(P.PSEUDONYM_KEY_EVENT_ID);
+        assert.equal(keyEvent.type, P.ET_PSEUDONYM_KEY);
+        assert.deepEqual(keyEvent.streamIds, [C.NS_INTERNAL_MEMBERS]);
+        assert.ok(mall.calls.streams.includes(C.NS_INTERNAL_MEMBERS), 'the ledger stream is ensured');
+        const body = await deliver(content);
+        assert.deepEqual(JSON.parse(body).content, { from: GROUP_ID, content: 'hi', sentBy: { pseudonym: content.sentBy.pseudonym } });
+        assert.equal(body.includes(MEMBER_ID.username), false, 'the member\'s account never leaves the group\'s core');
+        assert.equal(body.includes(MEMBER_ID.host), false);
+      });
+
+      it('[SBPS3] none: the group\'s copy records it; the delivered body has no sentBy', async () => {
+        const { stamp, mall } = stampingFor('none');
+        const { err, content } = await stampAs(stamp);
+        assert.equal(err, undefined, String(err?.message));
+        assert.deepEqual(content.sentBy, { ...MEMBER_ID, disclosure: 'none' });
+        assert.equal(mall.calls.creates, 0, 'no key is made for none');
+        const body = await deliver(content);
+        assert.equal('sentBy' in JSON.parse(body).content, false);
+        assert.equal(body.includes(MEMBER_ID.username), false);
+      });
+
+      it('[SBPS4] the pseudonym is stable for a member across memberships and patients, differs between members and between groups', async () => {
+        const { stamp } = stampingFor('pseudonym');
+        const pseudo = async (access, groupId = 'group', stream = PATIENT_CHAT) => (await stampAs(stamp, { access, groupId, stream })).content.sentBy.pseudonym;
+        const first = await pseudo(MEMBERSHIP_ACCESS);
+        assert.equal(await pseudo(membershipOf('acc-membership-2', {})), first, 'a second membership of the same member');
+        assert.equal(await pseudo(membershipOf('acc-membership-3', { username: 'DR-AMY' })), first, 'username case');
+        assert.equal(await pseudo(MEMBERSHIP_ACCESS, 'group', TEAM_A + ':chats:pat2--patient-example-com'), first, 'another patient');
+        assert.notEqual(await pseudo(membershipOf('acc-bob', { username: 'dr-bob' })), first, 'another member');
+        assert.notEqual(await pseudo(MEMBERSHIP_ACCESS, 'other-group'), first, 'another group (another key)');
+        // Recomputable by the group from its key.
+        const key = await P.groupKeyOf({ mall: stampingFor('pseudonym').mall }, 'g');
+        assert.equal(P.pseudonymOf(key, MEMBER_ID), P.pseudonymOf(key, { username: 'Dr-Amy', host: MEMBER_ID.host }));
+      });
+
+      it('[SBPS5] delivery follows the stored record, not the setting: a message written under none is delivered without sentBy after the setting changed', async () => {
+        let mode = 'none';
+        const { stamp } = stampingFor(undefined, keyMall(), { memberAttributionOf: async () => mode });
+        const { content } = await stampAs(stamp);
+        mode = 'member';
+        assert.equal('sentBy' in JSON.parse(await deliver(content)).content, false, 'the retry re-dispatches the stored event');
+        // And the other way round: a message written under member keeps the name.
+        const written = (await stampAs(stamp)).content;
+        mode = 'none';
+        assert.deepEqual(JSON.parse(await deliver(written)).content.sentBy, MEMBER_ID);
+        // A stored record of any other shape forwards nothing.
+        for (const stored of [{ ...MEMBER_ID, disclosure: 'pseudonym' }, { ...MEMBER_ID, disclosure: 'other' }, { pseudonym: 'mp_AAAAAAAAAAAAAAAAAAAAAA' }]) {
+          assert.equal('sentBy' in JSON.parse(await deliver({ content: 'hi', sentBy: stored })).content, false, JSON.stringify(stored));
+        }
+      });
+
+      it('[SBPS6] a setting or a key that cannot be read refuses the create: nothing stamped, nothing delivered', async () => {
+        const failing = [
+          stampingFor(undefined, keyMall(), { memberAttributionOf: async () => { throw new Error('storage down'); } }).stamp,
+          stampingFor('pseudonym', { ...keyMall(), events: { ...keyMall().events, getOne: undefined } }).stamp,
+          stampingFor('pseudonym', (() => { const m = keyMall(); m.events.create = async () => { throw new Error('disk full'); }; return m; })()).stamp,
+          stampingFor('pseudonym', (() => { const m = keyMall(); m.events.getOne = async () => { throw new Error('read failed'); }; return m; })()).stamp,
+          hooks.createCounterpartyFromStampingHook({ errors: fakeErrors().factory, memberAttributionOf: async () => 'pseudonym' }),
+        ];
+        for (const stamp of failing) {
+          const { err, content } = await stampAs(stamp);
+          assert.ok(err != null, 'refused');
+          assert.equal(err.details?.id, 'unexpected-error');
+          assert.equal('sentBy' in content, false);
+        }
+        // With the API's errors factory: an unexpected error.
+        const withUnexpected = hooks.createCounterpartyFromStampingHook({
+          errors: { ...fakeErrors().factory, unexpectedError (cause) { const e = new Error('unexpected'); e.kind = 'unexpectedError'; e.cause = cause; return e; } },
+          memberAttributionOf: async () => { throw new Error('storage down'); },
+        });
+        assert.equal((await stampAs(withUnexpected)).err?.kind, 'unexpectedError');
+      });
+
+      it('[SBPS7] the receiving core keeps a well-formed { pseudonym } and drops a malformed one, one with extra keys, and a delivered disclosure', async () => {
+        const { factory } = fakeErrors();
+        const PATIENT_SIDE = { user: { id: 'pat', username: 'pat' } };
+        const GRANT = { id: 'acc-grant', clientData: { cmc: { role: 'counterparty', counterparty: { ...GROUP_ID } } } };
+        const patientMall = { accesses: { async get () { return [GRANT]; } } };
+        const receive = async (sentBy, deps = { mall: patientMall }) => {
+          const early = hooks.createChatServerOwnedFieldsHook(deps);
+          const stamp = hooks.createCounterpartyFromStampingHook({ errors: factory });
+          const ctx = { ...PATIENT_SIDE, newEvent: { type: C.ET_CHAT, streamIds: [':_cmc:apps:practice:team-a:chats:practice--group-example-com'], content: { content: 'hi', sentBy } }, access: GRANT };
+          assert.equal(await run(early, ctx, {}, {}), undefined);
+          assert.equal(await run(stamp, ctx, {}, {}), undefined);
+          return ctx.newEvent.content;
+        };
+        const good = { pseudonym: 'mp_abc-DEF_ghi01234567890' };
+        assert.deepEqual(await receive(good), { content: 'hi', from: GROUP_ID, sentBy: good });
+        for (const bad of [{ pseudonym: 'mp_short' }, { pseudonym: 'dr-amy' }, { pseudonym: good.pseudonym, extra: 1 }, { pseudonym: good.pseudonym, disclosure: 'pseudonym' },
+          { ...MEMBER_ID, disclosure: 'none' }, { ...MEMBER_ID, pseudonym: good.pseudonym }, { disclosure: 'none' }]) {
+          const content = await receive(bad);
+          assert.equal('sentBy' in content, false, JSON.stringify(bad));
+        }
+        // A catalogue in force that does not accept it (a core not yet on 1.6.0): dropped, not refused.
+        assert.equal('sentBy' in await receive(good, { mall: patientMall, acceptsPseudonymSentBy: async () => false }), false);
+        assert.deepEqual((await receive(good, { mall: patientMall, acceptsPseudonymSentBy: async () => true })).sentBy, good);
+        // The account shape is unchanged.
+        assert.deepEqual((await receive({ ...MEMBER_ID }, { mall: patientMall, acceptsPseudonymSentBy: async () => false })).sentBy, MEMBER_ID);
+      });
+
+      it('[SBPS8] a receiving account that is a group drops a peer\'s { pseudonym }: a member access, or (no membership left) its pseudonym key or a ledger record', async () => {
+        const PATIENT_BACK_CHANNEL = { id: 'acc-rel', clientData: { cmc: { role: 'counterparty', counterparty: { ...PATIENT_ID } } } };
+        const receive = async (mall) => {
+          const early = hooks.createChatServerOwnedFieldsHook({ mall });
+          const ctx = { user: { id: 'group', username: GROUP_ID.username }, newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hi', sentBy: { pseudonym: 'mp_abc-DEF_ghi01234567890' } } }, access: PATIENT_BACK_CHANNEL };
+          assert.equal(await run(early, ctx, {}, {}), undefined);
+          return 'sentBy' in ctx.newEvent.content;
+        };
+        assert.equal(await receive(gateMall), false, 'a member access');
+        const noMembers = { async get () { return [PATIENT_BACK_CHANNEL]; } };
+        const keyEvent = { id: P.PSEUDONYM_KEY_EVENT_ID, type: P.ET_PSEUDONYM_KEY, streamIds: [C.NS_INTERNAL_MEMBERS], content: { key: 'k' } };
+        assert.equal(await receive({ accesses: noMembers, events: { async getOne (u, id) { return id === P.PSEUDONYM_KEY_EVENT_ID ? keyEvent : null; }, async get () { return []; } } }), false, 'its key');
+        assert.equal(await receive({ accesses: noMembers, events: { async getOne () { return null; }, async get () { return [{ id: 'led-1', type: C.ET_MEMBER_LEDGER }]; } } }), false, 'a ledger record');
+        // Not a group: no member access, no key, no ledger (or a stream not created yet).
+        assert.equal(await receive({ accesses: noMembers, events: { async getOne () { return null; }, async get () { throw new Error('unknown stream'); } } }), true);
+        assert.equal(await receive({ accesses: noMembers, events: { async getOne () { return { id: P.PSEUDONYM_KEY_EVENT_ID, type: 'note/txt' }; }, async get () { return []; } } }), true, 'an id not holding a key');
+      });
+
+      it('[SBPSB] a stored mode present but unknown reads as none (fails closed); absent or null reads as member', async () => {
+        assert.equal(P.memberAttributionOfValue(undefined), 'member');
+        assert.equal(P.memberAttributionOfValue(null), 'member');
+        for (const v of ['everything', 'Member', 3, {}, ['member']]) assert.equal(P.memberAttributionOfValue(v), 'none', JSON.stringify(v));
+        const { content } = await stampAs(stampingFor('everything').stamp);
+        assert.deepEqual(content.sentBy, { ...MEMBER_ID, disclosure: 'none' });
+        assert.equal('sentBy' in JSON.parse(await deliver(content)).content, false);
+        const { effectiveGroupSettings } = require('business/src/cmcGroupSettings.ts');
+        for (const stored of [undefined, null, {}, { memberAttribution: null }]) assert.deepEqual(effectiveGroupSettings(stored), { memberAttribution: 'member' }, JSON.stringify(stored));
+        for (const stored of [{ memberAttribution: 'everything' }, 'member', ['member'], 7]) assert.deepEqual(effectiveGroupSettings(stored), { memberAttribution: 'none' }, JSON.stringify(stored));
+        assert.deepEqual(effectiveGroupSettings({ memberAttribution: 'pseudonym' }), { memberAttribution: 'pseudonym' });
+      });
+
+      it('[SBPSC] a counterparty reader gets a chat\'s sentBy in its forwarded shape only; any other reader or event is unchanged', () => {
+        const COUNTERPARTY = { id: 'acc-rel', clientData: { cmc: { role: 'counterparty' } } };
+        const pseudonym = 'mp_abc-DEF_ghi01234567890';
+        const ev = (sentBy, type = C.ET_CHAT) => ({ id: 'e1', type, streamIds: [PATIENT_CHAT], content: { content: 'hi', ...(sentBy !== undefined ? { sentBy } : {}) } });
+        const read = (event, access = COUNTERPARTY) => hooks.chatEventForReader(access, event);
+        assert.deepEqual(read(ev({ ...MEMBER_ID, disclosure: 'pseudonym', pseudonym })).content, { content: 'hi', sentBy: { pseudonym } });
+        assert.deepEqual(read(ev({ ...MEMBER_ID, disclosure: 'none' })).content, { content: 'hi' });
+        assert.deepEqual(read(ev({ ...MEMBER_ID, disclosure: 'other' })).content, { content: 'hi' });
+        assert.deepEqual(read(ev({ ...MEMBER_ID, extra: 1 })).content, { content: 'hi' });
+        // Unchanged (same object): the account shape, a delivered pseudonym, no sentBy, another type, another reader.
+        for (const e of [ev({ ...MEMBER_ID }), ev({ pseudonym }), ev(undefined), ev({ ...MEMBER_ID, disclosure: 'none' }, 'note/txt')]) assert.equal(read(e), e);
+        const stored = ev({ ...MEMBER_ID, disclosure: 'none' });
+        for (const access of [MEMBERSHIP_ACCESS, { id: 'app', type: 'app' }, { isPersonal: () => true }, undefined, null]) assert.equal(hooks.chatEventForReader(access, stored), stored);
+        // The stored event is not mutated.
+        const s = ev({ ...MEMBER_ID, disclosure: 'pseudonym', pseudonym });
+        read(s);
+        assert.equal(s.content.sentBy.username, MEMBER_ID.username);
+      });
+
+      it('[SBPSD] a pseudonym the peer refuses as invalid content (an older catalogue) is sent once more without sentBy; nothing else is resent', async () => {
+        const mall = { accesses: { async get () { return [MEMBERSHIP_ACCESS, RELATIONSHIP]; } } };
+        const refusal = { status: 400, body: { error: { id: 'invalid-parameters-format', message: 'The event content\'s format is invalid.' } } };
+        const pseudonym = 'mp_abc-DEF_ghi01234567890';
+        const send = async (storedSentBy, responses) => {
+          const { fetch, calls } = fakeFetch(responses);
+          const r = await handleChat({
+            userId: 'group',
+            triggerEvent: { id: 'ch1', type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hi', sentBy: storedSentBy } },
+            selfIdentity: GROUP_ID,
+            deps: { mall, fetch },
+          });
+          return { r, bodies: calls.map((c) => JSON.parse(c.init.body).content) };
+        };
+        const resent = await send({ ...MEMBER_ID, disclosure: 'pseudonym', pseudonym }, [refusal, { status: 201, body: { event: { id: 'r1' } } }]);
+        assert.equal(resent.r.ok, true, JSON.stringify(resent.r));
+        assert.deepEqual(resent.bodies, [{ from: GROUP_ID, content: 'hi', sentBy: { pseudonym } }, { from: GROUP_ID, content: 'hi' }]);
+        // Refused again: one resend only, the failure is reported.
+        const twice = await send({ ...MEMBER_ID, disclosure: 'pseudonym', pseudonym }, [refusal, refusal, { status: 201, body: {} }]);
+        assert.equal(twice.r.ok, false);
+        assert.equal(twice.bodies.length, 2);
+        // The account shape, or another refusal: not resent.
+        assert.equal((await send({ ...MEMBER_ID }, [refusal, { status: 201, body: {} }])).bodies.length, 1);
+        assert.equal((await send({ ...MEMBER_ID, disclosure: 'pseudonym', pseudonym }, [{ status: 403, body: { error: { id: 'forbidden' } } }, { status: 201, body: {} }])).bodies.length, 1);
+        assert.equal((await send({ ...MEMBER_ID, disclosure: 'pseudonym', pseudonym }, [{ status: 400, body: { error: { id: 'invalid-operation' } } }, { status: 201, body: {} }])).bodies.length, 1);
+      });
+
+      it('[SBPS9] the key: created once under a create race, at a non-client id; not readable or writable through the API guards', async () => {
+        const mall = keyMall();
+        const [a, b, c] = await Promise.all([P.groupKeyOf({ mall }, 'group'), P.groupKeyOf({ mall }, 'group'), P.groupKeyOf({ mall }, 'group')]);
+        assert.ok(a.equals(b) && b.equals(c), 'every worker gets the stored key');
+        assert.equal(mall.byUser.get('group').size, 1);
+        assert.equal(a.length, 32);
+        assert.equal((await P.groupKeyOf({ mall }, 'group')).equals(a), true, 'read back');
+        // A taken id that is not a key: refused rather than a fresh key.
+        const squat = keyMall();
+        squat.byUser.set('g', new Map([[P.PSEUDONYM_KEY_EVENT_ID, { id: P.PSEUDONYM_KEY_EVENT_ID, type: 'note/txt', streamIds: [C.NS_INTERNAL_MEMBERS], content: 'x' }]]));
+        await assert.rejects(P.groupKeyOf({ mall: squat }, 'g'));
+        // Not a cuid: events.create refuses it from a client.
+        assert.equal(/^c[a-z0-9]{24}$/.test(P.PSEUDONYM_KEY_EVENT_ID), false);
+        const keyEvent = mall.byUser.get('group').get(P.PSEUDONYM_KEY_EVENT_ID);
+        const { factory } = fakeErrors();
+        factory.unknownResource = (resource, id) => { const e = new Error('unknown ' + resource); e.kind = 'unknownResource'; e.details = { id }; return e; };
+        const getOne = hooks.createEventGetOneInternalGuardHook({ errors: factory });
+        for (const access of [{ isPersonal: () => true }, { id: 'app', type: 'app' }, MEMBERSHIP_ACCESS]) {
+          const ctx = { event: { ...keyEvent }, access };
+          assert.equal((await run(getOne, ctx, { id: P.PSEUDONYM_KEY_EVENT_ID }, {}))?.kind, 'unknownResource', JSON.stringify(access));
+          assert.equal(ctx.event, undefined);
+        }
+        const params = { streams: [C.NS_INTERNAL_MEMBERS, { any: [C.NS_INTERNAL_MEMBERS, 'diary'] }] };
+        await run(hooks.createEventsGetInternalGuardHook(), {}, params, {});
+        assert.deepEqual(params.streams, [{ any: ['diary'] }]);
+        const writeGuard = hooks.createInternalWriteGuardHook({ errors: factory });
+        for (const access of [{ id: 'app', type: 'app' }, MEMBERSHIP_ACCESS]) {
+          const err = await run(writeGuard, { newEvent: { type: P.ET_PSEUDONYM_KEY, streamIds: [C.NS_INTERNAL_MEMBERS], content: { key: 'x' } }, access }, {}, {});
+          assert.equal(err?.details?.id, CmcErrorIds.PROTECTED_EVENT_WRITE);
+        }
+        const updGuard = hooks.createEventUpdateGuardHook({ errors: factory });
+        const updErr = await run(updGuard, { oldEvent: { ...keyEvent }, newEvent: { ...keyEvent, content: { key: 'y' } }, access: { id: 'app', type: 'app' } }, {}, {});
+        assert.equal(updErr?.details?.id, CmcErrorIds.PROTECTED_EVENT_WRITE);
+      });
+
+      it('[SBPSA] a client sentBy with pseudonym or disclosure is dropped on create; an update keeps the stored object', async () => {
+        const early = hooks.createChatServerOwnedFieldsHook();
+        const { stamp } = stampingFor('pseudonym');
+        const forged = { username: 'dr-bob', host: 'member.example.com', disclosure: 'none', pseudonym: 'mp_abc-DEF_ghi01234567890' };
+        const ctx = { user: { id: 'group' }, newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hi', sentBy: forged } }, access: MEMBERSHIP_ACCESS };
+        await run(early, ctx, {}, {});
+        assert.equal('sentBy' in ctx.newEvent.content, false);
+        await run(stamp, ctx, {}, {});
+        assert.equal(ctx.newEvent.content.sentBy.username, MEMBER_ID.username, 'stamped from the membership');
+        assert.notEqual(ctx.newEvent.content.sentBy.pseudonym, forged.pseudonym);
+        for (const access of [{ id: 'app', type: 'app' }, { id: 'p', type: 'personal', isPersonal: () => true }]) {
+          const c = { newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hi', sentBy: { pseudonym: forged.pseudonym } } }, access };
+          await run(early, c, {}, {});
+          assert.equal('sentBy' in c.newEvent.content, false, JSON.stringify(access));
+        }
+        const { preserveServerOwnedContent } = require('../src/acceptServerOwnedFieldsHook.ts');
+        const storedSentBy = { ...MEMBER_ID, disclosure: 'pseudonym', pseudonym: 'mp_abc-DEF_ghi01234567890' };
+        assert.deepEqual(preserveServerOwnedContent({ type: C.ET_CHAT, content: { content: 'hi', sentBy: storedSentBy } }, { type: C.ET_CHAT, content: { content: 'edited', sentBy: { ...MEMBER_ID } } }), { content: 'edited', sentBy: storedSentBy });
+        // A member's update (refused by the gate anyway) does not re-stamp the stored record.
+        const upd = { user: { id: 'group' }, oldEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'hi', sentBy: storedSentBy } }, newEvent: { type: C.ET_CHAT, streamIds: [PATIENT_CHAT], content: { content: 'edited', sentBy: storedSentBy } }, access: MEMBERSHIP_ACCESS };
+        await run(stamp, upd, {}, {});
+        assert.deepEqual(upd.newEvent.content.sentBy, storedSentBy);
+      });
     });
   });
 

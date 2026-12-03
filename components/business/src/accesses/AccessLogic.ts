@@ -430,6 +430,8 @@ class AccessLogic {
       case 'account.externalIds.replace':
       case 'account.getAutoDeletion':
       case 'account.setAutoDeletion':
+      case 'account.getGroupSettings':
+      case 'account.setGroupSettings':
       case 'account.addressAliases.create':
       case 'account.addressAliases.list':
       case 'account.addressAliases.delete':

@@ -225,6 +225,11 @@ const CmcErrorIds = {
   // events.create into `:_cmc:_internal:*` other than the capability's own
   // responses stream. Answered 403 `forbidden` with this `data.id`.
   PROTECTED_EVENT_WRITE: 'cmc-protected-event-write',
+  // A counterparty access (the peer's token on this account) tried to update,
+  // trash, delete or change the attachments of a chat or system message, or
+  // of an event on a `chats` / `collectors` stream, that it did not create.
+  // Answered 403 `forbidden` with this `data.id`; nothing changes.
+  COUNTERPARTY_NOT_AUTHOR: 'cmc-counterparty-not-author',
 
   // --- Token-class gate on accept/scope-update/revoke triggers ---
   // The events.create trigger for consent/accept-cmc,
