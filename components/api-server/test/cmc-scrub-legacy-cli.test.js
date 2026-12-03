@@ -12,6 +12,8 @@ const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 /* global initTests, initCore, getNewFixture, assert */
 
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { childStorageEngineEnv } = require('test-helpers');
@@ -33,7 +35,7 @@ const T0 = 1700000000;
  */
 describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
   this.timeout(180000);
-  let fixtures, mall, accesses, doctor, patient;
+  let fixtures, mall, accesses, doctor, patient, tmpDir;
   const tokens = {
     live: 'live-' + cuid(),
     deleted: 'deleted-' + cuid(),
@@ -47,18 +49,29 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
   const accessIds = {};
 
   function runCli (username, args) {
+    const res = spawnCli(username, args);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    return res.stdout;
+  }
+  function spawnCli (username, args, env = {}) {
     const res = spawnSync('node', [CLI, '--user', username, ...args], {
       cwd: path.resolve(__dirname, '../../../'),
       // `service.api` as an operator's file gives it (the CLI does not fetch the service information).
-      env: { ...process.env, ...childStorageEngineEnv(), service__api: ApiEndpoint.build('{username}') },
+      env: { ...process.env, ...childStorageEngineEnv(), service__api: ApiEndpoint.build('{username}'), ...env },
       encoding: 'utf8',
       timeout: 90000
     });
-    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
     for (const [name, token] of Object.entries(tokens)) {
       assert.ok(!(res.stdout + res.stderr).includes(token), 'the output never holds a token (' + name + ')');
     }
-    return res.stdout;
+    return res;
+  }
+  // The entries of a report file, which never holds a token nor an endpoint.
+  function readReport (file) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const [name, token] of Object.entries(tokens)) assert.ok(!text.includes(token), 'the report never holds a token (' + name + ')');
+    assert.ok(!text.includes('://'), 'the report never holds an endpoint');
+    return text.trim().split('\n').map((l) => JSON.parse(l));
   }
   const dry = (username) => runCli(username, ['--legacy-collector', '--dry-run']);
 
@@ -88,6 +101,7 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
   }
 
   before(async function () {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lgc-'));
     await initTests();
     await initCore();
     mall = await getMall();
@@ -157,6 +171,7 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
   });
 
   after(async function () {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
     await fixtures.clean();
   });
 
@@ -167,11 +182,12 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     assert.match(out, /records seen\s+10\n/);
     assert.match(out, /records rewritten\s+7 \(would be\)/);
     assert.match(out, /version rows rewritten\s+2 \(would be\)/);
-    assert.match(out, /already clean\s+3\n/);
+    assert.match(out, /already clean\s+2\n/);
+    assert.match(out, /nothing to rewrite, not clean \(listed above\)\s+1\n/);
     assert.match(out, /apiEndpoint not understood \(left as is\)\s+1\n/);
     assert.match(out, /integrity not verifying \(kept as stored\)\s+0\n/);
     assert.ok(out.includes('account ' + doctor + '\n'));
-    assert.match(out, /records 10 \(trashed 1, deleted 1\), rewritten 7 \(would be\), version rows rewritten 2 \(would be\)/);
+    assert.match(out, /records 10 \(trashed 1, deleted 1\), to rewrite 7, version rows to rewrite 2\n/);
     const line = (key, records, withToken, versions, live, dead, elsewhere) => assert.ok(out.includes(key + ': ' + records + ' record(s), ' +
       withToken + ' with a token, ' + versions + ' version row(s) with a token; tokens naming an access: live ' + live + ', not live ' + dead +
       ', elsewhere ' + elsewhere + '\n'), key + '\n' + out);
@@ -220,7 +236,13 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
   it('[LGC4] a run rewrites heads (trashed and deleted too) and version rows, keeps everything else, and a second run finds nothing', async function () {
     const before = new Map([...await allRows(doctor), ...await allRows(patient)].map((r) => [r.id, r]));
     const accessBefore = await fromCallback((cb) => accesses.exportAll({ id: patient, username: patient }, cb));
-    const out = runCli(doctor, ['--legacy-collector']) + runCli(patient, ['--legacy-collector']);
+    const file = path.join(tmpDir, 'rewrite.jsonl');
+    const out = runCli(doctor, ['--legacy-collector', '--report', file]) + runCli(patient, ['--legacy-collector']);
+    const report = readReport(file);
+    assert.deepStrictEqual([report[0].kind, report[0].mode], ['run', 'rewrite']);
+    assert.strictEqual(report.filter((e) => e.kind === 'record').length, 9);
+    assert.deepStrictEqual([report.at(-1).kind, report.at(-1).complete, report.at(-1).totals.rewritten, report.at(-1).totals.versions], ['end', true, 7, 2]);
+    assert.match(out, /Run the dry run again, until it finds 0 to rewrite/);
     assert.match(out, /--legacy-collector: rewrite\n/);
     assert.match(out, /records rewritten\s+7\n/);
     assert.match(out, /LIVE access/);
@@ -255,6 +277,75 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     assert.ok(dry(patient).includes('(not rewritten): 2\n'));
   });
 
+  it('[LGC7] --report: a new file of mode 0600, refused when it exists or without --legacy-collector', async function () {
+    const file = path.join(tmpDir, 'before.jsonl');
+    runCli(patient, ['--legacy-collector', '--dry-run', '--report', file]);
+    assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+    const report = readReport(file);
+    assert.deepStrictEqual(report.map((e) => e.kind), ['run', 'clientData', 'clientData', 'end']);
+    assert.strictEqual(report[0].mode, 'dry-run');
+    assert.deepStrictEqual(report.filter((e) => e.kind === 'clientData').map((e) => [e.accessId, e.access.state, e.holdsToken]).sort(),
+      [[accessIds.live, 'live', true], [accessIds.deleted, 'deleted', true]].sort());
+    assert.ok(report.every((e) => e.kind !== 'clientData' || (e.account.username === patient && e.account.userId != null)));
+
+    const before = fs.readFileSync(file, 'utf8');
+    for (const [args, message] of [
+      [['--legacy-collector', '--report', file], /--report: cannot create .*it exists already/],
+      [['--report', path.join(tmpDir, 'other.jsonl')], /--report goes with --legacy-collector/],
+      [['--legacy-collector', '--report'], /--report needs a file/],
+      [['--legacy-collector', '--report', '--dry-run'], /--report needs a file/]
+    ]) {
+      const res = spawnCli(patient, args);
+      assert.strictEqual(res.status, 1, res.stdout);
+      assert.match(res.stderr, message);
+    }
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
+    assert.deepStrictEqual(fs.readdirSync(tmpDir).filter((f) => f === 'other.jsonl'), []);
+  });
+
+  it('[LGC8] a signal stops the run: the account is in the report, the totals are printed, the exit code is not 0', async function () {
+    const created = [];
+    for (let i = 0; i < 5; i++) {
+      created.push(cuid());
+      await mall.events.create(doctor, { id: created[i], type: INVITE, streamIds: ['col-active'], time: T0, content: { name: 'S', apiEndpoint: ApiEndpoint.build(patient, tokens.live) } });
+    }
+    // The child signals itself when it prints the account, before its first write.
+    const preload = path.join(tmpDir, 'signal.cjs');
+    fs.writeFileSync(preload, `const log = console.log;
+      console.log = (line, ...rest) => { log(line, ...rest); if (String(line).includes('LIVE access')) process.kill(process.pid, process.env.LGC_SIGNAL); };`);
+    for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+      const file = path.join(tmpDir, signal + '.jsonl');
+      const res = spawnCli(doctor, ['--legacy-collector', '--report', file],
+        { LGC_SIGNAL: signal, NODE_OPTIONS: ((process.env.NODE_OPTIONS ?? '') + ' --require ' + preload).trim() });
+      assert.strictEqual(res.status, code, res.stdout + res.stderr);
+      assert.match(res.stdout, /LIVE access/);
+      assert.match(res.stdout, /records rewritten\s+\d+\n/);
+      assert.ok(res.stdout.includes('STOPPED in account ' + doctor + ' (0 of 1 account(s) done): interrupted'), res.stdout);
+      const report = readReport(file);
+      assert.ok(report.some((e) => e.kind === 'record' && e.namedAccess.accessId === accessIds.live));
+      assert.deepStrictEqual([report.at(-1).kind, report.at(-1).complete], ['end', false]);
+    }
+    runCli(doctor, ['--legacy-collector']);
+    assert.match(dry(doctor), /records rewritten\s+0 \(would be\)/);
+    for (const id of created) await mall.events.delete(doctor, await mall.events.getOne(doctor, id));
+  });
+
+  it('[LGC9] an error stops the run: the totals and the account reached are printed, exit code 1', async function () {
+    // The report file fails at the account's entries: nothing of it may be written.
+    const id = cuid();
+    await mall.events.create(doctor, { id, type: INVITE, streamIds: ['col-active'], time: T0, content: { name: 'E', apiEndpoint: ApiEndpoint.build(patient, tokens.live) } });
+    const preload = path.join(tmpDir, 'fail.cjs');
+    fs.writeFileSync(preload, `const fs = require('fs'); const write = fs.writeFileSync;
+      fs.writeFileSync = (fd, data, ...rest) => { if (String(data).includes('"kind":"record"')) throw new Error('disk full'); return write(fd, data, ...rest); };`);
+    const res = spawnCli(doctor, ['--legacy-collector', '--report', path.join(tmpDir, 'fail.jsonl')],
+      { NODE_OPTIONS: ((process.env.NODE_OPTIONS ?? '') + ' --require ' + preload).trim() });
+    assert.strictEqual(res.status, 1, res.stdout);
+    assert.ok(res.stdout.includes('STOPPED in account ' + doctor), res.stdout);
+    assert.match(res.stderr, /disk full/);
+    assert.strictEqual((await rowOf(doctor, id)).content.apiEndpoint, ApiEndpoint.build(patient, tokens.live), 'not rewritten');
+    await mall.events.delete(doctor, await mall.events.getOne(doctor, id));
+  });
+
   it('[LGC6] the run without the option rewrites the CMC record and touches no legacy record', async function () {
     const id = cuid();
     await mall.events.create(doctor, { id, type: INVITE, streamIds: ['col-active'], time: T0, content: { name: 'C', apiEndpoint: ApiEndpoint.build(patient, tokens.never) } });
@@ -273,7 +364,7 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     try {
       const out = runCli(doctor, ['--legacy-collector']);
       assert.match(out, /integrity not verifying \(kept as stored\)\s+1\n/);
-      assert.ok(out.includes('integrity of event ' + id + ' did not verify: kept as stored'), out);
+      assert.ok(out.includes('integrity of event ' + id + ' does not verify: kept as stored'), out);
       const row = await rowOf(doctor, id);
       assert.strictEqual(row.content.apiEndpoint, ApiEndpoint.build(patient));
       assert.strictEqual(row.integrity, bogus);

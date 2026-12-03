@@ -14,16 +14,31 @@
 - Trashed records, deleted records whose content the deletion mode kept, and **version rows** are rewritten
   too, on PostgreSQL and SQLite; `modified` / `modifiedBy` do not change, the event `integrity` is computed
   again when the stored one verified (otherwise it is kept and reported).
-- Reported per account, never changed: records per type and state, the accesses of this core that the
-  tokens name (`live` ones listed by account and access id, `not live`, `elsewhere`), and the accesses
-  whose `clientData` holds a copy of a `request/collector-client-v1` event. Tokens are never printed.
-- Not reached: those `clientData` copies, backups and dumps taken before, records on other cores.
-- **Operator action** (only if your platform hosted such an app): once per core,
-  `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run`, keep the output (after the rewrite the
-  accesses named by the tokens can no longer be listed), check with the app's author that no client
-  still reads a token from these records, then run it without `--dry-run`; revoke the live accesses listed
-  that are no longer used. On a multi-core joiner add `--config <host-config.yml>`. Without
-  the option the tool works as before.
+- Reported per account, before its first write, and never changed: records per type and state, the accesses
+  of this core that the tokens name (`live` ones listed by account and access id, `not live`, `elsewhere`),
+  and the accesses whose `clientData` holds a copy of a `request/collector-client-v1` event. Tokens are never
+  printed. An error or a signal stops the run between two rows, prints the totals and the account reached,
+  and exits non-zero.
+- **`--report <file>`** (with `--legacy-collector`, dry run or rewrite): the same as JSON Lines, one entry per
+  token and place (account, record type, event id or access id, current or version row, field, the access
+  named and its state, or host and account only when it is elsewhere, copy in `clientData`; layout in the
+  header of the tool). A new file only, mode 0600; the entries of an account are on disk before its first
+  write. **It holds account identifiers**; never a token nor a full endpoint.
+- Not reached: those `clientData` copies (counted only), records on other cores, managed-store events, copies an
+  app made in events of other types, and storage residue (PostgreSQL dead tuples and archived WAL, SQLite free
+  pages and WAL), backups and dumps. Clients that sync with `modifiedSince` do not see the rewrite and
+  keep the copy they have.
+- **Operator action** (only if your platform hosted such an app):
+  1. on EVERY core, `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <file>`, before the
+     first rewrite anywhere; keep the files (after the rewrite the accesses named by the tokens can no longer be
+     listed); check with the app's author that no client still reads a token from these records;
+  2. on each core, the same without `--dry-run` (another report file);
+  3. run the dry run again until it finds 0 to rewrite: a running core may have written meanwhile;
+  4. start a **new full backup**: an incremental one does not carry the rewritten rows (`modified` does not
+     change), and restoring that chain brings the tokens back;
+  5. revoke the live accesses listed that are no longer used.
+
+  On a multi-core joiner add `--config <host-config.yml>`. Without the option the tool works as before.
 
 ### Platform trail: retention (off by default) and export
 

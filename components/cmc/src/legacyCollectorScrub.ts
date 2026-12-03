@@ -63,10 +63,11 @@ const KNOWN_FIELDS = new Set([
 const STATUS_WORD = /^[A-Za-z][A-Za-z-]{0,19}$/;
 
 /**
- * A token found in a record, the URL that carried it (null when it came as a
- * plain value) and the username the record gives for it. Never printed.
+ * A token found in a record (never printed, like its URL), the field holding
+ * it, the URL that says where it belongs, and the username and access id the
+ * record gives for it.
  */
-type FoundCredential = { token: string; endpoint: string | null; username?: string };
+type FoundCredential = { token: string; endpoint: string | null; field: string; username?: string; accessId?: string };
 
 function isBag (value: unknown): value is Bag {
   return value != null && typeof value === 'object' && !Array.isArray(value);
@@ -110,14 +111,24 @@ function holdsToken (accessInfo: unknown): accessInfo is Bag & { token: string }
 function legacyCollectorCredentials (type: unknown, content: Content): FoundCredential[] {
   if (typeof type !== 'string' || !LEGACY_COLLECTOR_TYPES.includes(type) || !isBag(content)) return [];
   const found: FoundCredential[] = [];
-  for (const key of urlFields(type)) eachString(content[key], (s) => { found.push(...credentialsInString(s)); });
+  const info = type === REQUEST && isBag(content.accessInfo) ? content.accessInfo : null;
+  const user = info?.user;
+  // What the record says of the access its endpoint names.
+  const said: { username?: string; accessId?: string } = {
+    ...(isBag(user) && typeof user.username === 'string' ? { username: user.username } : {}),
+    ...(typeof info?.id === 'string' ? { accessId: info.id } : {}),
+  };
+  for (const key of urlFields(type)) {
+    eachString(content[key], (s) => {
+      for (const c of credentialsInString(s)) found.push({ ...c, field: key, ...(key === 'apiEndpoint' ? said : {}) });
+    });
+  }
   if (type === REQUEST && holdsToken(content.accessInfo)) {
-    const user = content.accessInfo.user;
-    const username = isBag(user) && typeof user.username === 'string' ? user.username : undefined;
     found.push({
       token: content.accessInfo.token,
       endpoint: typeof content.apiEndpoint === 'string' ? content.apiEndpoint : null,
-      ...(username != null ? { username } : {}),
+      field: 'accessInfo.token',
+      ...said,
     });
   }
   return found;
@@ -131,22 +142,38 @@ function eachString (value: unknown, visit: (s: string) => void, depth: number =
 }
 
 /** The credentials of the URLs in a string (the URL itself, or URLs in a text, percent-encoded or not). */
-function credentialsInString (text: string): FoundCredential[] {
+function credentialsInString (text: string): UrlCredential[] {
   const whole = /\s/.test(text) ? null : credentialOfUrl(text);
-  if (whole != null) return [whole];
+  if (whole != null) {
+    const url = new URL(text);
+    url.username = '';
+    url.password = '';
+    return [whole, ...embeddedCredentials(url.toString())]; // another one in its query or fragment
+  }
+  return embeddedCredentials(text);
+}
+
+function embeddedCredentials (text: string): UrlCredential[] {
   const texts = [text];
   if (/%40/i.test(text)) {
     try { texts.push(decodeURIComponent(text)); } catch { /* not percent-encoded as a whole */ }
   }
   for (const t of texts) {
     const found = (t.match(/[a-z][a-z0-9+.-]{0,31}:\/\/[^\s/?#@"'<>]{1,512}@[^\s"'<>]{1,512}/gi) ?? [])
-      .map(credentialOfUrl).filter((c): c is FoundCredential => c != null);
+      .map(credentialOfUrl).filter((c): c is UrlCredential => c != null);
     if (found.length > 0) return found;
   }
   return [];
 }
 
-function credentialOfUrl (text: string): FoundCredential | null {
+type UrlCredential = { token: string; endpoint: string };
+
+/**
+ * A Pryv endpoint carries its token as the URL's username, alone. With a
+ * username and a password (no shape the server ever made) both are removed,
+ * and only the username is looked up.
+ */
+function credentialOfUrl (text: string): UrlCredential | null {
   try {
     const url = new URL(text);
     const raw = url.username !== '' ? url.username : url.password;
@@ -162,14 +189,15 @@ function credentialOfUrl (text: string): FoundCredential | null {
 /**
  * Whether `apiEndpoint` (with any token removed) is something this module
  * does not understand, so that a token may remain in it: not a string, not an
- * http(s) URL, or a URL with an `auth` query parameter. Absent: false.
+ * http(s) URL, a URL that kept its user part (one with white space in it), or
+ * a URL with an `auth` query parameter. Absent: false.
  */
 function endpointNotUnderstood (content: Content): boolean {
   if (!isBag(content) || content.apiEndpoint == null || content.apiEndpoint === '') return false;
   if (typeof content.apiEndpoint !== 'string') return true;
   try {
     const url = new URL(content.apiEndpoint);
-    return (url.protocol !== 'https:' && url.protocol !== 'http:') || url.searchParams.has('auth');
+    return (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '' || url.searchParams.has('auth');
   } catch {
     return true;
   }
@@ -244,6 +272,15 @@ function endpointUsernames (endpoint: string | null): string[] {
   }
 }
 
+/** The host an endpoint names and, best guess, its account: the first path segment, else the first host label. */
+function endpointAccount (endpoint: string | null): { host: string | null, account: string | null } {
+  const host = hostOf(endpoint);
+  if (endpoint == null || host == null) return { host: null, account: null };
+  const url = new URL(endpoint);
+  const segment = url.pathname.split('/')[1] ?? '';
+  return { host, account: (segment !== '' ? segment : url.hostname.split('.')[0]).toLowerCase() };
+}
+
 /** The configuration values that tell how this platform addresses its accounts. */
 type EndpointConfig = { api?: unknown; publicUrl?: unknown; coreUrl?: unknown; domain?: unknown };
 
@@ -283,5 +320,6 @@ export {
   collectorRecordInClientData,
   endpointUsernames,
   isOwnEndpoint,
+  endpointAccount,
 };
-export type { FoundCredential };
+export type { FoundCredential, EndpointConfig };

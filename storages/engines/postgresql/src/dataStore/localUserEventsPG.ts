@@ -277,7 +277,7 @@ const USER_EVENTS_IMPL = {
    * One page (keyset on the id, like `_getAllStatesPage`) of the user's event
    * rows missing any of `created` / `createdBy` / `modified` / `modifiedBy`.
    * Deleted rows are excluded: the deletion modes clear these columns on
-   * purpose. Version rows are excluded: no supported write path addresses one
+   * purpose. Version rows are excluded, they are counted only
    * (see `_countUnstampedVersionRows`). Trashed rows are included.
    */
   async _getUnstampedPage (this: Store, userId: string, afterId: string | null, limit: number): Promise<EventLike[]> {

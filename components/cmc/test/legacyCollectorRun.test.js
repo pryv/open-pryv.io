@@ -1,0 +1,248 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * [LGCR] The run of `bin/cmc-scrub-credentials.js --legacy-collector` over
+ * accounts, with stores in memory: what is reported, when, and what is written.
+ */
+
+const assert = require('node:assert/strict');
+const { runLegacyCollectorScrub } = require('../src/legacyCollectorRun.ts');
+
+const INVITE = 'invite/collector-v1';
+const REQUEST = 'request/collector-client-v1';
+const API = 'https://host.example.com/{username}/';
+const own = (username, token) => 'https://' + (token != null ? token + '@' : '') + 'host.example.com/' + username + '/';
+
+describe('[LGCR] cmc/legacyCollectorRun', () => {
+  /**
+   * @param world `{ accounts: { <username>: { rows, accesses } }, ... }`; every
+   *   step (report, print, write) is pushed to `log`, in order.
+   */
+  function setup (world, { dryRun = false, pageSize = 2, overrides = {} } = {}) {
+    const log = [];
+    const usernames = Object.keys(world);
+    const accountOf = (userId) => world[userId.replace(/^id-/, '')];
+    const deps = {
+      events: {
+        _getRowsOfTypesPage: async (userId, types, afterId, limit) => accountOf(userId).rows
+          .filter((r) => types.includes(r.type) && (afterId == null || r.id > afterId))
+          .sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit).map((r) => structuredClone(r)),
+        _rewriteRowContent: async (userId, rowId, rewrite) => {
+          const row = accountOf(userId).rows.find((r) => r.id === rowId);
+          if (row == null) return false;
+          const next = rewrite(structuredClone(row));
+          if (next == null) return false;
+          log.push({ write: rowId });
+          row.content = next.content;
+          row.integrity = next.integrity;
+          return true;
+        }
+      },
+      findAccessByToken: async (owner, token) => (accountOf(owner.id).accesses ?? []).find((a) => a.token === token && a.deleted == null && a.headId == null) ?? null,
+      allAccesses: async (owner, onUnreadable) => {
+        for (let i = 0; i < (accountOf(owner.id).unreadable ?? 0); i++) onUnreadable();
+        return accountOf(owner.id).accesses ?? [];
+      },
+      resolveName: async (name) => (usernames.includes(name) ? { userId: 'id-' + name } : undefined),
+      getUsername: async (userId) => userId.replace(/^id-/, ''),
+      hashEvent: (event) => 'hash:' + event.id + ':' + JSON.stringify(event.content),
+      endpointConfig: { api: API },
+      print: (line) => log.push({ print: line }),
+      report: (entries) => log.push({ report: entries }),
+      ...overrides
+    };
+    const params = { users: usernames.map((username) => ({ userId: 'id-' + username, username })), dryRun, pageSize };
+    return { log, deps, run: () => runLegacyCollectorScrub(deps, params) };
+  }
+  const invite = (id, apiEndpoint, extra = {}) => {
+    const row = { id, type: INVITE, streamIds: ['c-active'], content: { name: 'n', apiEndpoint }, ...extra };
+    return { ...row, integrity: 'hash:' + (row.headId ?? row.id) + ':' + JSON.stringify(row.content) };
+  };
+  const out = (log) => log.filter((l) => l.print != null).map((l) => l.print).join('\n');
+  const entries = (log) => log.filter((l) => l.report != null).flatMap((l) => l.report);
+  const patient = (token = 'tok-pat-0001') => ({ rows: [], accesses: [{ id: 'acc-p', type: 'shared', token }] });
+
+  it('[LGR1] an account is reported, then printed, before its first write; a dry run writes nothing', async () => {
+    const world = () => ({ doc: { rows: [invite('e1', own('pat', 'tok-pat-0001')), invite('v1', own('pat', 'tok-pat-0001'), { headId: 'e1' })] }, pat: patient() });
+    const { log, run } = setup(world());
+    const { complete, totals } = await run();
+    assert.equal(complete, true);
+    const at = (test) => log.findIndex(test);
+    const reported = at((l) => l.report?.some((e) => e.kind === 'record'));
+    const printed = at((l) => l.print?.includes('LIVE access pat/acc-p'));
+    const written = at((l) => l.write != null);
+    assert.ok(reported >= 0 && reported < printed && printed < written, JSON.stringify({ reported, printed, written }));
+    assert.deepEqual([totals.rewritten, totals.versions, totals.changed], [1, 1, 0]);
+    const dry = setup(world(), { dryRun: true });
+    await dry.run();
+    assert.ok(!dry.log.some((l) => l.write != null));
+    assert.deepEqual(entries(dry.log), entries(log), 'the same entries, dry run or not (one run end included)');
+  });
+
+  it('[LGR2] an error in the second account: the first one is printed and written, the totals and the account reached too', async () => {
+    const world = { doc: { rows: [invite('e1', own('pat', 'tok-pat-0001'))] }, doc2: { rows: [invite('e2', own('pat', 'tok-pat-0001'))] }, pat: patient() };
+    const { log, deps, run } = setup(world);
+    const page = deps.events._getRowsOfTypesPage;
+    deps.events._getRowsOfTypesPage = async (userId, ...args) => {
+      if (userId === 'id-doc2') throw new Error('storage gone');
+      return page(userId, ...args);
+    };
+    const { complete, error, totals } = await run();
+    assert.equal(complete, false);
+    assert.equal(error.message, 'storage gone');
+    assert.equal(totals.rewritten, 1);
+    assert.match(out(log), /LIVE access pat\/acc-p/);
+    assert.match(out(log), /records rewritten {6}1\n/);
+    assert.match(out(log), /STOPPED in account doc2 \(1 of 3 account\(s\) done\): Error\. Run again/);
+    const end = entries(log).at(-1);
+    assert.deepEqual([end.kind, end.complete, end.accountReached, end.totals.rewritten], ['end', false, 'doc2', 1]);
+  });
+
+  it('[LGR3] an error while resolving or reporting an account: none of its rows is written', async () => {
+    for (const broken of ['findAccessByToken', 'allAccesses', 'report']) {
+      const world = { doc: { rows: [invite('e1', own('pat', 'tok-pat-0001'))] }, pat: patient() };
+      const { log, deps, run } = setup(world);
+      const before = deps[broken];
+      let failed = false;
+      deps[broken] = (...args) => {
+        if (failed) return before(...args);
+        failed = true;
+        throw new Error('broken');
+      };
+      const { complete } = await run();
+      assert.equal(complete, false, broken);
+      assert.ok(!log.some((l) => l.write != null), broken + ': nothing written');
+    }
+  });
+
+  it('[LGR4] a stop request ends the run between two rows, with the totals so far', async () => {
+    const rows = ['e1', 'e2', 'e3'].map((id) => invite(id, own('pat', 'tok-pat-0001')));
+    let stop = false;
+    const { log, run } = setup({ doc: { rows }, pat: patient() }, { overrides: { shouldStop: () => stop } });
+    const push = log.push.bind(log);
+    log.push = (l) => { if (l.write === 'e2') stop = true; return push(l); };
+    const { complete, error, totals } = await run();
+    assert.equal(complete, false);
+    assert.equal(error, undefined);
+    assert.equal(totals.rewritten, 2);
+    assert.match(out(log), /STOPPED in account doc \(0 of 2 account\(s\) done\): interrupted/);
+  });
+
+  it('[LGR5] the row is rewritten as stored at write time; one that took a token not reported is left', async () => {
+    const rows = [invite('e1', own('pat', 'tok-pat-0001')), invite('e2', own('pat', 'tok-pat-0001')), invite('e3', own('pat', 'tok-pat-0001'))];
+    const { log, run } = setup({ doc: { rows }, pat: patient() });
+    const push = log.push.bind(log);
+    let changed = false;
+    log.push = (l) => {
+      if (!changed && l.report?.some((e) => e.kind === 'record')) {
+        changed = true; // written by the core after the read
+        rows[0].content = { name: 'renamed', apiEndpoint: own('pat', 'tok-pat-0001'), chat: { x: 1 } };
+        rows[1].content = { name: 'n', apiEndpoint: own('pat', 'tok-new-0002') };
+        rows[2].type = 'note/txt';
+      }
+      return push(l);
+    };
+    const { totals } = await run();
+    assert.deepEqual(rows[0].content, { name: 'renamed', apiEndpoint: own('pat'), chat: { x: 1 } });
+    assert.equal(rows[1].content.apiEndpoint, own('pat', 'tok-new-0002'), 'left for the next run');
+    assert.equal(rows[2].content.apiEndpoint, own('pat', 'tok-pat-0001'), 'no longer a collector record');
+    assert.deepEqual([totals.rewritten, totals.changed], [1, 1]);
+    assert.match(out(log), /changed meanwhile, left for the next run +1\n/);
+  });
+
+  it('[LGR6] every place the records give for a token is tried, and live wins over elsewhere, whatever the order', async () => {
+    // In one record: the endpoint names another host, accessInfo names the account.
+    const content = { apiEndpoint: 'https://tok-pat-0001@other.example.org/', accessInfo: { id: 'acc-p', token: 'tok-pat-0001', user: { username: 'pat' } }, status: 'Active' };
+    const request = { id: 'r1', type: REQUEST, streamIds: ['s'], content };
+    const a = setup({ doc: { rows: [request] }, pat: patient() }, { dryRun: true });
+    await a.run();
+    assert.match(out(a.log), /live 1, not live 0, elsewhere 0/);
+    // Two records naming the token through different hosts, in both orders.
+    const foreign = 'https://tok-pat-0001@other.example.org/nobody/';
+    for (const [first, second] of [[foreign, own('pat', 'tok-pat-0001')], [own('pat', 'tok-pat-0001'), foreign]]) {
+      const b = setup({ doc: { rows: [invite('e1', first), invite('e2', second)] }, pat: patient() }, { dryRun: true });
+      await b.run();
+      assert.match(out(b.log), /live 1, not live 0, elsewhere 0/);
+    }
+  });
+
+  it('[LGR7] report entries: place, named access by state, host and account only when elsewhere, never a token nor an endpoint', async () => {
+    const tokens = { alive: 'tok-alive-01', expired: 'tok-expired-02', gone: 'tok-gone-03', away: 'tok-away-04', del: 'tok-del-05' };
+    const copy = { k: { eventData: { type: REQUEST, content: { apiEndpoint: own('doc', tokens.del) } } } };
+    const world = {
+      doc: {
+        rows: [
+          invite('e1', own('pat', tokens.alive)), invite('e1v', own('pat', tokens.alive), { headId: 'e1' }),
+          invite('e2', own('pat', tokens.expired), { trashed: true }), invite('e3', own('pat', tokens.gone)),
+          invite('e4', 'https://' + tokens.away + '@eve.other.example/'),
+          { id: 'e5', type: REQUEST, streamIds: ['s'], content: { apiEndpoint: own('pat', tokens.del), accessInfo: { id: 'acc-del:3', token: tokens.del, user: { username: 'pat' } } } }
+        ]
+      },
+      pat: {
+        rows: [],
+        accesses: [
+          { id: 'acc-live', type: 'shared', token: tokens.alive, clientData: copy },
+          { id: 'h1', headId: 'acc-live', type: 'shared', clientData: copy },
+          { id: 'acc-exp', type: 'app', token: tokens.expired, expires: 1000 },
+          { id: 'acc-del', type: 'shared', deleted: 2000 }
+        ]
+      }
+    };
+    const { log, run } = setup(world, { dryRun: true });
+    await run();
+    const all = entries(log);
+    const text = JSON.stringify(all) + out(log);
+    for (const t of Object.values(tokens)) assert.ok(!text.includes(t), 'no token');
+    assert.ok(!text.includes('https://'), 'no endpoint');
+    const of = (eventId, row = 'current', field = 'apiEndpoint') => all.find((e) => e.kind === 'record' && e.eventId === eventId && e.row === row && e.field === field);
+    assert.deepEqual(of('e1'), {
+      kind: 'record',
+      account: { userId: 'id-doc', username: 'doc' },
+      type: INVITE,
+      eventId: 'e1',
+      row: 'current',
+      eventState: 'active',
+      recordState: 'active',
+      field: 'apiEndpoint',
+      namedAccess: { state: 'alive', accessId: 'acc-live', type: 'shared', ownerUserId: 'id-pat', ownerUsername: 'pat' },
+      clientDataCopy: true
+    });
+    assert.equal(of('e1', 'version').namedAccess.accessId, 'acc-live');
+    assert.equal(of('e2').eventState, 'trashed');
+    assert.deepEqual([of('e2').namedAccess.state, of('e2').namedAccess.accessId, of('e2').clientDataCopy], ['expired', 'acc-exp', false]);
+    assert.deepEqual([of('e3').namedAccess.state, of('e3').namedAccess.accessId, of('e3').clientDataCopy], ['deleted', null, null]);
+    assert.deepEqual(of('e4').namedAccess, { state: 'elsewhere', host: 'eve.other.example', account: 'eve' });
+    for (const field of ['apiEndpoint', 'accessInfo.token']) {
+      assert.deepEqual([of('e5', 'current', field).namedAccess.state, of('e5', 'current', field).namedAccess.accessId], ['deleted', 'acc-del'], field);
+    }
+    const copies = all.filter((e) => e.kind === 'clientData');
+    assert.deepEqual(copies.map((e) => [e.account.username, e.accessId, e.row, e.versionRows, e.holdsToken, e.access.state]),
+      [['pat', 'acc-live', 'current', 1, true, 'live']]);
+    assert.equal(all.at(-1).kind, 'end');
+  });
+
+  it('[LGR8] what is left and what cannot be checked is counted apart from what is clean', async () => {
+    const world = {
+      doc: {
+        rows: [
+          invite('e1', own('pat')), invite('e2', 'tok@host.example.com/pat/'), invite('e3', 'https://to ken@host.example.com/pat/'),
+          { ...invite('e4', own('pat')), content: { name: 'n', customData: { u: own('pat', 'custom') } } }
+        ]
+      },
+      pat: { rows: [], accesses: [], unreadable: 2 }
+    };
+    const { log, run } = setup(world);
+    const { totals } = await run();
+    assert.deepEqual([totals.seen, totals.rewritten, totals.clean, totals.left, totals.notUnderstood, totals.unreadable], [4, 0, 1, 3, 2, 2]);
+    assert.match(out(log), /account pat\n {6}2 access row\(s\) not checked/, 'reported for an account with nothing else');
+    assert.deepEqual(entries(log).filter((e) => e.kind !== 'end').map((e) => [e.kind, e.eventId, e.field]).sort(),
+      [['notCleaned', 'e4', 'customData'], ['notUnderstood', 'e2', 'apiEndpoint'], ['notUnderstood', 'e3', 'apiEndpoint']]);
+  });
+});

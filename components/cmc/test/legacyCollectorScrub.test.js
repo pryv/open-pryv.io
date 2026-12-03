@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const assert = require('node:assert/strict');
 const {
   LEGACY_COLLECTOR_TYPES, scrubLegacyCollector, legacyCollectorCredentials, endpointNotUnderstood,
-  leftoverFields, legacyCollectorState, collectorRecordInClientData, endpointUsernames, isOwnEndpoint,
+  leftoverFields, legacyCollectorState, collectorRecordInClientData, endpointUsernames, isOwnEndpoint, endpointAccount,
 } = require('../src/legacyCollectorScrub.ts');
 
 const [RESPONSE, INVITE, REQUEST] = LEGACY_COLLECTOR_TYPES;
@@ -104,13 +104,22 @@ describe('[LGCU] cmc/legacyCollectorScrub', () => {
   });
 
   it('[LGU5] legacyCollectorCredentials gives each token with the endpoint and the username it names', () => {
-    assert.deepEqual(legacyCollectorCredentials(INVITE, { apiEndpoint: WITH_TOKEN }), [{ token: TOKEN, endpoint: WITH_TOKEN }]);
+    assert.deepEqual(legacyCollectorCredentials(INVITE, { apiEndpoint: WITH_TOKEN, accessInfo: { id: 'a', token: 'x' } }),
+      [{ token: TOKEN, endpoint: WITH_TOKEN, field: 'apiEndpoint' }]);
     assert.deepEqual(legacyCollectorCredentials(REQUEST, { apiEndpoint: NO_TOKEN, accessInfo: { token: 'tp', user: { username: 'bob' } } }),
-      [{ token: 'tp', endpoint: NO_TOKEN, username: 'bob' }]);
+      [{ token: 'tp', endpoint: NO_TOKEN, field: 'accessInfo.token', username: 'bob' }]);
+    const detail = 'https://td@d.example.com/';
+    assert.deepEqual(legacyCollectorCredentials(REQUEST, { apiEndpoint: WITH_TOKEN, accessInfo: { id: 'a1', user: { username: 'bob' } }, deactivatedDetail: detail }), [
+      { token: TOKEN, endpoint: WITH_TOKEN, field: 'apiEndpoint', username: 'bob', accessId: 'a1' },
+      { token: 'td', endpoint: detail, field: 'deactivatedDetail' },
+    ]);
+    // Every token that the rewrite removes is found: a second one in the query too.
+    assert.deepEqual(legacyCollectorCredentials(INVITE, { apiEndpoint: WITH_TOKEN + '?next=https%3A%2F%2Ftok2%40o.example.com%2F' }).map((c) => c.token), [TOKEN, 'tok2']);
   });
 
   it('[LGU6] endpointNotUnderstood flags what may still hold a token', () => {
-    for (const apiEndpoint of ['tok@host.example.com/bob/', 'plain text', 'ftp://host/', 'https://host/?auth=tok', { a: 1 }, 12]) {
+    for (const apiEndpoint of ['tok@host.example.com/bob/', 'plain text', 'ftp://host/', 'https://host/?auth=tok', { a: 1 }, 12,
+      'https://tok en@host/x/', 'https://tok\ten@host/x/']) {
       assert.equal(endpointNotUnderstood({ apiEndpoint }), true, JSON.stringify(apiEndpoint));
     }
     for (const content of [{}, null, { apiEndpoint: null }, { apiEndpoint: '' }, { apiEndpoint: NO_TOKEN }]) {
@@ -165,5 +174,11 @@ describe('[LGCU] cmc/legacyCollectorScrub', () => {
     assert.equal(isOwnEndpoint('https://t@host.example.com:8443/bob/', 'bob', { publicUrl: 'https://host.example.com' }), false);
     for (const config of [{}, { domain: '' }, { api: 12, publicUrl: null }]) assert.equal(isOwnEndpoint(e, 'bob', config), false);
     assert.equal(isOwnEndpoint(null, 'bob', { publicUrl: 'https://host.example.com' }), false);
+  });
+
+  it('[LGUC] endpointAccount: host, and the path segment or else the first host label', () => {
+    assert.deepEqual(endpointAccount('https://t@host.example.com:8443/Bob/'), { host: 'host.example.com:8443', account: 'bob' });
+    assert.deepEqual(endpointAccount('https://t@bob.example.com/'), { host: 'bob.example.com', account: 'bob' });
+    for (const odd of [null, 'nope']) assert.deepEqual(endpointAccount(odd), { host: null, account: null });
   });
 });

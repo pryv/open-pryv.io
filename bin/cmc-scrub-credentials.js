@@ -51,12 +51,12 @@
 // `versioning.forceKeepHistory`, a history row holds the content as it was
 // before an update, so a record written before the fix can still have a
 // credential in its history, reachable through
-// `events.getOne?includeHistory=true`. There is no supported write path for
-// those rows: the mall presents a version under its HEAD's id (see
-// getHistory in the engines), so an update aimed at one would rewrite the head
-// instead. Rather than appear to clean them, this tool counts them and names
-// the events, leaving the operator to decide. A core with history off, which
-// is the default, has none.
+// `events.getOne?includeHistory=true`. The mall presents a version under its
+// HEAD's id (see getHistory in the engines), so an update through it would
+// rewrite the head instead. Rather than appear to clean them, this run counts
+// them and names the events, leaving the operator to decide. (The
+// `--legacy-collector` run below rewrites the version rows of its own
+// records.) A core with history off, which is the default, has none.
 //
 // Safe to re-run: an event with nothing left to remove is counted as clean and
 // not rewritten.
@@ -84,20 +84,59 @@
 //     accesses that the removed tokens name, when the account the token
 //     belongs to is on this core (`live`, `not live`, else `elsewhere`); the
 //     accesses whose `clientData` holds a copy of a `request/collector-client-v1`
-//     event. Tokens are never printed. Once the tokens are removed a later run
-//     cannot list the accesses they name: keep the output.
-//   - NOT reached: the copies in accesses' `clientData` (reported), backups
-//     and dumps taken before, the records on other cores, and copies an app
-//     made of these records in events of other types.
+//     event. Tokens are never printed. Each account is reported BEFORE its first
+//     write: once the tokens are removed a later run cannot list the accesses
+//     they name, so keep the output, or the `--report` file.
+//   - An error or a signal (SIGINT, SIGTERM, SIGHUP) stops the run between two
+//     rows: the totals and the account reached are printed, and the exit code
+//     is not 0. Run again to continue.
+//   - A running core may write while the run goes on (a new version row, a
+//     deletion putting back content read before): run `--dry-run` again
+//     afterwards, until it finds 0 to rewrite.
+//   - NOT reached: the copies in accesses' `clientData` (counted), records on
+//     other cores, managed-store events, copies an app made of these records in
+//     events of other types, and every copy outside the live rows: PostgreSQL
+//     dead tuples and archived WAL, SQLite free pages and WAL (until vacuumed
+//     or checkpointed), backups and dumps. Start a NEW FULL BACKUP after the
+//     rewrite: `modified` does not change, so an incremental backup does not
+//     carry the rewritten rows, and restoring that chain brings the tokens
+//     back. For the same reason clients that sync with `modifiedSince` do not
+//     see the rewrite, and keep the copy they have.
 // A client that still reads the token from such a record stops working with
 // it: check with the app's author before the rewrite.
+//
+// Report file (`--report <file>`, with `--legacy-collector` only, dry run or
+// not): JSON Lines, one object per line. The file is created (an existing one
+// is refused) with mode 0600, and holds ACCOUNT IDENTIFIERS (user ids,
+// usernames, event and access ids, hosts): keep it as such. Never a token nor a
+// full endpoint. The entries of an account are on disk before its first write.
+//   - first line `{ kind: 'run', mode: 'dry-run' | 'rewrite', started }`
+//   - `{ kind: 'record', account: { userId, username }, type, eventId,
+//     row: 'current' | 'version', eventState, recordState, field, namedAccess,
+//     clientDataCopy }`, one per token and place; `field` is `apiEndpoint`,
+//     `accessInfo.token`, `accessInfo` or `deactivatedDetail`; `namedAccess` is
+//     `{ state: 'alive' | 'expired' | 'deleted', accessId, type, ownerUserId,
+//     ownerUsername }` (a deleted access keeps no token, so `deleted` also
+//     stands for a token no access of the account holds; `accessId` is null
+//     unless the record gives it) or `{ state: 'elsewhere', host, account }`;
+//     `clientDataCopy`: whether the clientData of the named access holds a copy
+//     of a request record (null when that access is not known here)
+//   - the same with `kind: 'notCleaned'` (a field left as it is that holds a
+//     credential) or `kind: 'notUnderstood'` (an endpoint to check by hand),
+//     and `namedAccess: null`
+//   - `{ kind: 'clientData', account, accessId, row, versionRows, holdsToken,
+//     access: { type, state }, ... }`, one per access holding a copy
+//   - last line `{ kind: 'end', complete, accountReached, totals }`; a file
+//     without it belongs to a run that was killed.
+// Run the dry run with `--report` on EVERY core before the first rewrite
+// anywhere.
 //
 // Usage:
 //   node bin/cmc-scrub-credentials.js --dry-run   # report what would change
 //   node bin/cmc-scrub-credentials.js             # rewrite
 //   node bin/cmc-scrub-credentials.js --user <username>   # one account only
-//   node bin/cmc-scrub-credentials.js --legacy-collector --dry-run   # legacy collector records: report
-//   node bin/cmc-scrub-credentials.js --legacy-collector             # legacy collector records: rewrite
+//   node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report before.jsonl   # legacy collector records: report
+//   node bin/cmc-scrub-credentials.js --legacy-collector --report rewrite.jsonl            # legacy collector records: rewrite
 //
 // Run once per core: it walks THIS core's local users.
 
@@ -187,8 +226,7 @@ const PAGE_SIZE = 1000;
     }
 
     if (args.legacyCollector) {
-      await scrubLegacyCollectorRecords({ args, config, mall, usersIndex, byUsername, usernames });
-      process.exit(0);
+      process.exit(await scrubLegacyCollectorRecords({ args, config, mall, usersIndex, byUsername, usernames }));
     }
 
     const counts = {
@@ -281,8 +319,7 @@ const PAGE_SIZE = 1000;
     if (dirtyHistory.length > 0) {
       console.log('');
       console.log('  NOT CLEANED: ' + dirtyHistory.length + ' record(s) keep a credential in their');
-      console.log('  VERSION HISTORY, which this tool cannot rewrite (no supported write path');
-      console.log('  addresses a version row). They are reachable through');
+      console.log('  VERSION HISTORY, which this run does not rewrite. They are reachable through');
       console.log('  events.getOne?includeHistory=true by an access holding read on the stream.');
       console.log('  Revoke the relationship to invalidate the token, or delete the record.');
       for (const entry of dirtyHistory) console.log('    ' + entry);
@@ -295,244 +332,109 @@ const PAGE_SIZE = 1000;
 })();
 
 /**
- * The `--legacy-collector` run: rewrite (or count) the legacy collector
- * records of each account, and report what their tokens name.
+ * The `--legacy-collector` run (see `legacyCollectorRun` in the cmc component).
+ * @returns the exit code
  */
 async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, byUsername, usernames }) {
   const { getStorageLayer } = require('storage');
   const { storeDataUtils } = require('mall');
   const { integrity } = require('business');
   const { fromCallback } = require('utils');
-  const { pagedRows } = require('hfs-server/src/author_scrub.ts');
-  const { legacyCollectorScrub: legacy } = require('cmc');
+  const { legacyCollectorRun } = require('cmc');
 
   const localEvents = mall.events.eventsStores.get(storeDataUtils.LocalStoreId);
   if (typeof localEvents?._getRowsOfTypesPage !== 'function' || typeof localEvents?._rewriteRowContent !== 'function') {
     throw new Error('the local events store of this core cannot rewrite event rows');
   }
-  const storageLayer = await getStorageLayer();
-  const accesses = storageLayer.accesses;
-  // `service.api` when it is in the files (the service information URL is not fetched here).
-  const endpointConfig = {
-    api: config.get('service:api'),
-    publicUrl: config.get('dnsLess:publicUrl'),
-    coreUrl: config.get('core:url'),
-    domain: config.get('dns:domain')
+  const { accesses } = await getStorageLayer();
+
+  // Stop between two rows; a second signal ends the process at once.
+  let stopCode = null;
+  const requestStop = (code) => {
+    if (stopCode != null) process.exit(code);
+    stopCode = code;
   };
-  const now = Date.now() / 1000;
-  const wouldBe = args.dryRun ? ' (would be)' : '';
+  process.on('SIGINT', () => requestStop(130));
+  process.on('SIGTERM', () => requestStop(143));
+  process.on('SIGHUP', () => requestStop(129));
+  process.stdout.on('error', () => { stopCode ??= 1; }); // the reader is gone
 
-  // The integrity to store with `content`: computed again when the stored
-  // value verifies on the row (a version row is hashed under its head's id),
-  // any other value as stored.
-  function integrityFor (row, content) {
-    if (row.integrity == null) return { value: null, verified: true };
-    const hashed = { ...row, id: row.headId ?? row.id };
-    if (integrity.events.hash(hashed) !== row.integrity) return { value: row.integrity, verified: false };
-    return { value: integrity.events.hash({ ...hashed, content }), verified: true };
-  }
+  const report = args.report != null ? openReport(args.report) : null;
+  report?.([{ kind: 'run', mode: args.dryRun ? 'dry-run' : 'rewrite', started: new Date().toISOString() }]);
 
-  // What the token names: an access of an account of this core, live or not,
-  // or elsewhere (another core, another platform, an account gone).
-  async function accessNamedBy (credential) {
-    const names = new Set(legacy.endpointUsernames(credential.endpoint));
-    if (credential.username != null) names.add(credential.username.toLowerCase());
-    let here = false;
-    for (const name of names) {
-      const resolved = await usersIndex.resolveName(name);
-      if (resolved == null) continue;
-      const username = await usersIndex.getUsername(resolved.userId);
-      const owner = { id: resolved.userId, username };
-      let access;
+  const { complete, error } = await legacyCollectorRun.runLegacyCollectorScrub({
+    events: localEvents,
+    findAccessByToken: async (owner, token) => {
       try {
-        access = await fromCallback((cb) => accesses.findOne(owner, { token: credential.token }, null, cb));
+        return await fromCallback((cb) => accesses.findOne(owner, { token }, null, cb));
       } catch (err) {
         // Found by its hash, but its encrypted token does not open: it exists.
         if (err?.name !== 'TokenUnreadableError') throw err;
-        access = { id: err.accessId, type: 'token unreadable' };
+        return { id: err.accessId, type: 'token unreadable' };
       }
-      if (access != null) {
-        if (access.expires != null && access.expires <= now) return { where: 'not live' };
-        return { where: 'live', username, accessId: access.id, type: access.type };
-      }
-      if (legacy.isOwnEndpoint(credential.endpoint, name, endpointConfig)) here = true;
-    }
-    return { where: here ? 'not live' : 'elsewhere' };
+    },
+    allAccesses: (owner, onUnreadable) => fromCallback((cb) => accesses.exportAll(owner, cb, { onUnreadableRow: onUnreadable })),
+    resolveName: (name) => usersIndex.resolveName(name),
+    getUsername: (userId) => usersIndex.getUsername(userId),
+    hashEvent: (event) => integrity.events.hash(event),
+    // `service.api` when it is in the files (the service information URL is not fetched here).
+    endpointConfig: {
+      api: config.get('service:api'),
+      publicUrl: config.get('dnsLess:publicUrl'),
+      coreUrl: config.get('core:url'),
+      domain: config.get('dns:domain')
+    },
+    print: (line) => console.log(line),
+    report: report ?? undefined,
+    shouldStop: () => stopCode != null
+  }, {
+    users: usernames.map((username) => ({ userId: byUsername[username], username })),
+    dryRun: args.dryRun,
+    pageSize: PAGE_SIZE
+  });
+  if (complete) return 0;
+  if (error != null) console.error('cmc-scrub-credentials: ' + (error.stack || error));
+  return stopCode ?? 1;
+}
+
+/** A new report file (an existing one is refused): appends entries, on disk when it returns. */
+function openReport (file) {
+  const fs = require('fs');
+  let fd;
+  try {
+    fd = fs.openSync(file, 'wx', 0o600);
+    fs.fchmodSync(fd, 0o600);
+  } catch (err) {
+    console.error('--report: cannot create ' + file + ': ' + (err.code === 'EEXIST' ? 'it exists already' : err.message));
+    process.exit(1);
   }
-
-  // The accesses (live, expired, deleted, and their version rows) whose
-  // clientData holds a copy of a request record.
-  async function accessesWithCopies (user) {
-    let unreadable = 0;
-    const rows = await fromCallback((cb) => accesses.exportAll(user, cb, { onUnreadableRow: () => { unreadable++; } }));
-    const byHead = new Map(); // head id -> { type, state, holds, versions }
-    const heads = new Map();
-    for (const a of (rows || [])) if (a != null && a.headId == null) heads.set(a.id, a);
-    for (const a of (rows || [])) {
-      if (a == null) continue;
-      const copy = legacy.collectorRecordInClientData(a.clientData);
-      if (!copy.present) continue;
-      const headId = a.headId ?? a.id;
-      const head = heads.get(headId);
-      const entry = byHead.get(headId) ?? {
-        id: headId,
-        type: head?.type ?? a.type,
-        state: head == null ? 'no head row' : (head.deleted != null ? 'deleted' : (head.expires != null && head.expires <= now ? 'expired' : 'live')),
-        inHead: false,
-        holds: false,
-        versions: 0
-      };
-      if (a.headId == null) entry.inHead = true; else entry.versions++;
-      if (copy.holdsCredential) entry.holds = true;
-      byHead.set(headId, entry);
-    }
-    return { copies: [...byHead.values()], unreadable };
-  }
-
-  const totals = { seen: 0, rewritten: 0, versions: 0, clean: 0, notUnderstood: 0, unverified: 0 };
-  const reports = [];
-
-  for (const username of usernames) {
-    const userId = byUsername[username];
-    const buckets = new Map(); // 'type [state]' -> counts
-    const named = new Map(); // token -> { credential, buckets, eventIds }
-    const leftovers = new Map(); // field -> number of records
-    const notUnderstood = [];
-    const unverified = [];
-    const account = { seen: 0, rewritten: 0, versions: 0, trashed: 0, deleted: 0, clean: 0 };
-
-    const rows = pagedRows((afterId, limit) => localEvents._getRowsOfTypesPage(userId, legacy.LEGACY_COLLECTOR_TYPES, afterId, limit), PAGE_SIZE);
-    for await (const row of rows) {
-      const isVersion = row.headId != null;
-      const eventId = row.headId ?? row.id;
-      const key = row.type + ' [' + legacy.legacyCollectorState(row.type, row.streamIds, row.content) + ']';
-      const bucket = buckets.get(key) ?? { records: 0, withToken: 0, versions: 0, tokens: new Set() };
-      buckets.set(key, bucket);
-      if (!isVersion) {
-        account.seen++;
-        bucket.records++;
-        if (row.deleted != null) account.deleted++; else if (row.trashed === true) account.trashed++;
-      }
-
-      const credentials = legacy.legacyCollectorCredentials(row.type, row.content);
-      for (const credential of credentials) {
-        bucket.tokens.add(credential.token);
-        const entry = named.get(credential.token) ?? { credential, eventIds: new Set() };
-        entry.eventIds.add(eventId);
-        named.set(credential.token, entry);
-      }
-      let cleaned = legacy.scrubLegacyCollector(row.type, row.content);
-      for (const field of legacy.leftoverFields(cleaned ?? row.content, credentials.map((c) => c.token))) {
-        leftovers.set(field, (leftovers.get(field) ?? 0) + 1);
-      }
-      if (legacy.endpointNotUnderstood(cleaned ?? row.content)) notUnderstood.push(eventId + (isVersion ? ' (version row)' : ''));
-      if (cleaned == null) {
-        if (!isVersion) account.clean++;
-        continue;
-      }
-      let verified = integrityFor(row, cleaned).verified;
-      if (!args.dryRun) {
-        const written = await localEvents._rewriteRowContent(userId, row.id, (stored) => {
-          cleaned = legacy.scrubLegacyCollector(stored.type, stored.content);
-          if (cleaned == null) return null;
-          const next = integrityFor(stored, cleaned);
-          verified = next.verified;
-          return { content: cleaned, integrity: next.value };
-        });
-        if (!written) continue; // changed or removed since it was read
-      }
-      if (!verified) unverified.push(eventId + (isVersion ? ' (version row)' : ''));
-      if (isVersion) {
-        account.versions++;
-        bucket.versions++;
-      } else {
-        account.rewritten++;
-        bucket.withToken++;
-      }
-    }
-
-    const targets = new Map(); // token -> what it names
-    for (const [token, entry] of named) targets.set(token, await accessNamedBy(entry.credential));
-    const live = new Map(); // 'owner/access' -> { target, eventIds }
-    for (const [token, target] of targets) {
-      if (target.where !== 'live') continue;
-      const id = target.username + '/' + target.accessId;
-      const entry = live.get(id) ?? { target, eventIds: new Set() };
-      for (const e of named.get(token).eventIds) entry.eventIds.add(e);
-      live.set(id, entry);
-    }
-    const { copies, unreadable } = await accessesWithCopies({ id: userId, username });
-
-    totals.seen += account.seen;
-    totals.rewritten += account.rewritten;
-    totals.versions += account.versions;
-    totals.clean += account.clean;
-    totals.notUnderstood += notUnderstood.length;
-    totals.unverified += unverified.length;
-
-    const lines = [];
-    if (buckets.size > 0) {
-      lines.push('records ' + account.seen + ' (trashed ' + account.trashed + ', deleted ' + account.deleted + '), rewritten ' +
-        account.rewritten + wouldBe + ', version rows rewritten ' + account.versions + wouldBe);
-      for (const [key, b] of [...buckets].sort(([a], [c]) => (a < c ? -1 : 1))) {
-        const n = { live: 0, 'not live': 0, elsewhere: 0 };
-        for (const token of b.tokens) n[targets.get(token).where]++;
-        lines.push('  ' + key + ': ' + b.records + ' record(s), ' + b.withToken + ' with a token, ' + b.versions +
-          ' version row(s) with a token; tokens naming an access: live ' + n.live + ', not live ' + n['not live'] + ', elsewhere ' + n.elsewhere);
-      }
-    }
-    for (const { target, eventIds } of live.values()) {
-      lines.push('  LIVE access ' + target.username + '/' + target.accessId + ' (' + target.type + '), named by event(s) ' + [...eventIds].join(', '));
-    }
-    for (const [field, n] of [...leftovers].sort(([a], [c]) => (a < c ? -1 : 1))) {
-      lines.push('  NOT CLEANED: ' + n + ' row(s) hold a credential in field: ' + field);
-    }
-    for (const id of notUnderstood) lines.push('  NOT UNDERSTOOD: apiEndpoint of event ' + id + ' is not a plain http(s) URL, check it by hand');
-    for (const id of unverified) lines.push('  integrity of event ' + id + ' did not verify: kept as stored');
-    if (copies.length > 0) {
-      lines.push('  accesses whose clientData holds a copy of a request record (not rewritten): ' + copies.length);
-      for (const c of copies) {
-        lines.push('    access ' + c.id + ' (' + c.type + ', ' + c.state + ')' + (c.holds ? ', with a token' : ', no token') +
-          (c.versions > 0 ? ', ' + c.versions + ' version row(s)' + (c.inHead ? '' : ' only') : ''));
-      }
-    }
-    if (lines.length > 0) {
-      if (unreadable > 0) lines.push('  ' + unreadable + ' access row(s) not checked: their stored token does not open');
-      reports.push({ username, lines });
-    }
-  }
-
-  console.log('cmc-scrub-credentials --legacy-collector: ' + (args.dryRun ? 'DRY-RUN (no writes)' : 'rewrite'));
-  console.log('  users scanned          ' + usernames.length);
-  console.log('  records seen           ' + totals.seen);
-  console.log('  records rewritten      ' + totals.rewritten + wouldBe);
-  console.log('  version rows rewritten ' + totals.versions + wouldBe);
-  console.log('  already clean          ' + totals.clean);
-  console.log('  apiEndpoint not understood (left as is)      ' + totals.notUnderstood);
-  console.log('  integrity not verifying (kept as stored)     ' + totals.unverified);
-  for (const { username, lines } of reports) {
-    console.log('');
-    console.log('  account ' + username);
-    for (const line of lines) console.log('    ' + line);
-  }
-  if (reports.length > 0) {
-    console.log('');
-    console.log('  No access is revoked or changed. `elsewhere`: not found on this core (another core or');
-    console.log('  platform, or an account that no longer exists). Once the tokens are removed, a later');
-    console.log('  run cannot list the accesses they name: keep this output.');
-  }
+  return (entries) => {
+    fs.writeFileSync(fd, entries.map((e) => JSON.stringify(e) + '\n').join(''));
+    fs.fsyncSync(fd);
+  };
 }
 
 function parseArgs (argv) {
-  const args = { dryRun: false, user: null, legacyCollector: false };
+  const args = { dryRun: false, user: null, legacyCollector: false, report: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') args.dryRun = true;
     else if (a === '--legacy-collector') args.legacyCollector = true;
-    else if (a === '--user') { i++; args.user = argv[i]; } else if (a === '--config') { i++; /* file consumed by boiler at init */ } else {
+    else if (a === '--report') {
+      i++;
+      args.report = argv[i];
+      if (args.report == null || args.report === '' || args.report.startsWith('-')) {
+        console.error('--report needs a file');
+        process.exit(1);
+      }
+    } else if (a === '--user') { i++; args.user = argv[i]; } else if (a === '--config') { i++; /* file consumed by boiler at init */ } else {
       console.error('Unknown option: ' + a);
       process.exit(1);
     }
+  }
+  if (args.report != null && !args.legacyCollector) {
+    console.error('--report goes with --legacy-collector');
+    process.exit(1);
   }
   if (args.user != null && args.user.length === 0) {
     console.error('--user needs a username');
@@ -556,10 +458,14 @@ function printUsage (stream) {
     '',
     'Legacy collector records of an old client library (response/collector-v1,',
     'invite/collector-v1, request/collector-client-v1), instead of the CMC ones:',
-    '  node bin/cmc-scrub-credentials.js --legacy-collector --dry-run',
-    '  node bin/cmc-scrub-credentials.js --legacy-collector',
-    'Rewrites version rows too; reports per account, and never changes, the live',
-    'accesses the tokens name and the copies in accesses\' clientData. Keep the output.',
+    '  node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report before.jsonl',
+    '  node bin/cmc-scrub-credentials.js --legacy-collector --report rewrite.jsonl',
+    'Rewrites version rows too. Reports per account, before its first write, and never',
+    'changes, the live accesses the tokens name and the copies in accesses\' clientData:',
+    'keep the output. --report <file> writes it as JSON Lines to a new file (mode 0600;',
+    'it holds account identifiers, never a token). Run the dry run with --report on every',
+    'core before the first rewrite; afterwards run the dry run again until it finds 0,',
+    'then start a new full backup (an incremental one does not carry the rewritten rows).',
     '',
     'On a multi-core joiner that layers a host-config file (PG host, storage',
     'paths) on top, pass it through so the scrub reads the same storage:',
