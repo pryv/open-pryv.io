@@ -344,6 +344,20 @@
   names, which would have switched the conflict refusal off for names holding `--`, `[SLGE6]`).
 - `[SLGEA]` (whole life of a relationship, both roles), `[SLGEB]` (punycode platform), `[SLGEC]`.
 
+### CMC: `cmc.allowedPeerHosts`, `cmc audit-peers`
+
+- `business/src/outbound/peerAllowList.ts` (`createPeerHostPolicy`, `allowAllPeers`, `allowedPeerHostsProblems`,
+  `allowedPeerHostsWarnings`); `bin/check-config.js` runs `describeCmcConfig` (it did not check the `cmc` block); `peerIdentity.ts` exports `normaliseHost`, `templateShape`, `pinnedApiFor`.
+- `peerPolicy` in the CMC deps: required in `DispatchDeps` and the retry loop's boot deps, carried by the member sweep,
+  the `accesses.update` post-hook and the capability response hook (`cmcPeerPolicy()` in `cmcCounterpartyVerifier.ts`);
+  `cmc/src/peerHostGate.ts` (handler checks, the two write hooks; fail closed without a policy, test seam in
+  `cmc/test/_verifier.js`). `outbound.requestPeer` / `postToPeer`: `purpose: 'revocation'`, refusal kind
+  `peer-not-allowed`. The scope update handler judges the host before it changes the grant. OAuth authorize:
+  `offerUrlAllowed`.
+- `api-server/src/methods/helpers/cmcPeersAudit.ts`, `cmcVerifierSettings()`; `bin/admin.js` loads the `service.api`
+  plugins for `cmc` as for `managed-storage`; method id `admin.cli.cmc.peersAudited` (`audit/src/apiMethods/adminOps.ts`).
+- Tests `[CAPH*]` (unit, `cmc-allowed-peer-hosts.test.js`, check-config), `[CMAP*]` (`cmc-peers-audit.test.js`, admin CLI).
+
 ### CMC: one counterparty per slug
 
 - New `cmc/src/counterpartyConflict.ts` `checkCounterpartyConflict`, called by `handleAccept` (after the

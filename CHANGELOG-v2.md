@@ -349,6 +349,31 @@ that id with the stored base id and did not find the access:
 - Clients: use `counterpartySlug` / `parseCounterpartySlug` of `@pryv/cmc` (the release that follows 3.26.0);
   never split a slug on `--`.
 
+### New (CMC): `cmc.allowedPeerHosts`, a closed list of counterparty platforms
+
+- `cmc.allowedPeerHosts` (default `null`: no restriction; checked at boot). Set to a list of identity hosts
+  (the host of `user@host`, with its port if any; `[]` for this platform only), consent, chat and system
+  exchanges are limited to this platform and those hosts, in both directions and before anything is read
+  from another host: an invite of another host cannot be accepted or refused, an accept coming from one is
+  refused, nothing is delivered to or taken from one. The trigger fails with `cmc-peer-host-not-allowed`
+  (detail `{ host, stage }`); a peer's write, or an access it creates through its grant, gets `403` with that
+  id. Not retried. An OAuth consent offer on such a host is answered `invalid_scope`.
+- A relationship that exists with a host outside the list is kept: it stays readable, either side can revoke
+  it (the notice is delivered and enforced), and the access the counterparty holds keeps its data permissions
+  until revoked. `node bin/admin.js cmc audit-peers` lists these relationships.
+- The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`) before
+  the identity it claims is refused. A pin in `cmc.trustedPeers` does not allow its host.
+
+### New (operators): `node bin/admin.js cmc audit-peers`
+
+- Lists, for the accounts of this core, the consent relationships whose counterparty does not verify against
+  the host it names (the check new handshakes go through; relationships recorded before that check existed
+  were never re-verified) and those whose host is outside `cmc.allowedPeerHosts`. Read-only: nothing is
+  changed, no token is read or printed; the only calls made are service-information reads of the peers'
+  platforms (same limits as for a handshake, none toward a host the list excludes; `--offline` makes none).
+  Exit 0: nothing found; 3: findings; 4: incomplete (a platform could not be reached). Run it on each core.
+  The run is recorded in the platform trail (`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
+
 ### Security: one counterparty per relationship slug (behaviour change)
 
 - A CMC counterparty is named in stream ids by its slug, `<username>--<host slug>`, which drops a port and

@@ -329,7 +329,7 @@ claim code minted, role claimed or revoked) is recorded with the audit's "withou
 subject, the administrator's id and a short session id; never a code or a token), and in the acting
 administrator's own trail when the account is on the core. Reads are not audited. Each `bin/admin.js` act
 (code replaced, setup finished, claim code minted, role granted or revoked, sessions revoked, a managed store root
-access created or deleted, the platform trail exported or pruned) writes one line, never a code, to the tool's log and,
+access created or deleted, the platform trail exported or pruned, the consent counterparties audited) writes one line, never a code, to the tool's log and,
 when `audit.syslog.active`, to the audit syslog channel (notice level): the act, the role and scope, the target
 account id, the operating-system user and the core id; and one record in the core's platform trail
 (`admin.cli.*`, subject `cli` with the operating-system user; a removal by `audit prune` is recorded as
@@ -347,6 +347,20 @@ removal goes past what the recorded exports cover, and with no export nothing is
 --before <when>` removes by hand under the same rules (never past the retention, or 30 days ago when there is none;
 the record first; never while the daily pass runs); `--dry-run` shows what would go (INSTALL.md, "Platform trail:
 retention and export").
+
+## Consent counterparties: `bin/admin.js cmc audit-peers`
+
+`node bin/admin.js cmc audit-peers [--username <name>] [--offline] [--json] [--max-hosts <n>]` lists the consent
+relationships of this core's accounts whose counterparty does not verify against the host it names (the check every
+new handshake goes through; a relationship recorded before that check existed was never verified) and those whose
+host `cmc.allowedPeerHosts` excludes, with the peer hosts and their relationship counts (what to copy into that list).
+It changes nothing and reads no token. The only calls are service-information reads of the peers' platforms (the
+limits of a handshake; at most `--max-hosts` of them, 100 by default; a host that fails is tried once; none that the
+list excludes; `--offline`: none). Exit 0: nothing found; 3: findings (`not-allowed`, `unverified`); 4: no finding,
+but incomplete (`unreachable`, `not-checked`); 1: failed. A platform that changed its `api` template shows as
+`unverified (endpoint-mismatch)`: review before revoking. Run it on each core, with the server's OS user; the output
+names accounts and whom they relate to, keep it out of shared logs. Each run is recorded in the platform trail
+(`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
 
 ## Moving the platform store between engines
 
