@@ -31,9 +31,8 @@
 // modes clear these properties on purpose. Writes pass `skipVersioning` and go
 // through the mall, which recomputes the event's integrity.
 //
-// Version rows: REPORTED, NOT REWRITTEN (no supported write path addresses a
-// version row; see bin/cmc-scrub-credentials.js). A core with history off,
-// the default, has none.
+// Version rows: REPORTED, NOT REWRITTEN. A core with history off, the default,
+// has none.
 //
 // Usage:
 //   node bin/events-stamp-backfill.js --dry-run              # report only

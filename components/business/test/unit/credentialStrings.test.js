@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const assert = require('chai').assert;
 
 const {
-  needsSeal, sealStrings, openStrings, hasClearCredential, hasSealedString, hasUrlUserinfo, withoutUrlUserinfo, MAX_DEPTH
+  needsSeal, sealStrings, openStrings, hasClearCredential, hasSealedString, hasUrlUserinfo, withoutUrlUserinfo, takeUrlUserinfo, MAX_DEPTH
 } = require('storages/interfaces/_shared/credentialStrings.ts');
 const credentialUrls = require('../../src/accesses/credentialUrls.ts');
 const { createTokenProtection } = require('../../src/accesses/tokenProtection.ts');
@@ -105,5 +105,27 @@ describe('[PCST] storages/_shared/credentialStrings', () => {
     assert.isTrue(Object.prototype.hasOwnProperty.call(sealedProto, '__proto__'));
     assert.match(Object.getOwnPropertyDescriptor(sealedProto, '__proto__').value.u, /^sealed:/);
     assert.equal({}.u, undefined, 'no prototype pollution');
+  });
+
+  it('[CRST] takeUrlUserinfo removes exactly what withoutUrlUserinfo removes, and lists it', function () {
+    for (const [text, users] of [
+      ['plain', []], ['bob@example.com', []], ['https://h.example/', []],
+      ['https://t1@h.example/x', ['t1']], ['https://u:p@h.example/', ['u:p']], ['https:\\\\t1@h.example', ['t1']],
+      ['a https://t1@h/ b https://t2@k/', ['t1', 't2']],
+      ['https://t1@h.example/?n=https%3A%2F%2Ft2%40k.example%2F', ['t1', 't2']],
+      ['100% https%3a%2f%2ft1%40h.example%2f', ['t1']], ['https://t%201@h.example/', ['t 1']]
+    ]) {
+      const { value, taken } = takeUrlUserinfo(text);
+      assert.strictEqual(value, withoutUrlUserinfo(text), text);
+      assert.deepStrictEqual(taken.map((t) => t.userinfo), users, text);
+      assert.strictEqual(value !== text, users.length > 0, text);
+    }
+    assert.deepStrictEqual(takeUrlUserinfo('see https://t1@h.example/x y').taken, [{ userinfo: 't1', url: 'https://h.example/x', whole: false }]);
+    assert.deepStrictEqual(takeUrlUserinfo('https://t1@h.example/x').taken, [{ userinfo: 't1', url: 'https://h.example/x', whole: true }]);
+    // Long hostile text: both stay linear.
+    const long = 'a://b@'.repeat(50000);
+    const started = Date.now();
+    assert.strictEqual(takeUrlUserinfo(long).value, withoutUrlUserinfo(long));
+    assert.ok(Date.now() - started < 5000);
   });
 });

@@ -35,9 +35,8 @@
 // in-process cache: restart them after a revoke (the documented upgrade order
 // runs this tool between the code update and the restart).
 //
-// Version rows: REPORTED, NOT REWRITTEN (no supported write path addresses a
-// version row; see bin/cmc-scrub-credentials.js). A core with history off,
-// the default, has none.
+// Version rows: REPORTED, NOT REWRITTEN. A core with history off, the default,
+// has none.
 //
 // Usage:
 //   node bin/hfs-author-scrub.js --dry-run              # report only
@@ -224,7 +223,7 @@ require('@pryv/boiler').init({
     if (dirtyHistory.length > 0) {
       console.log('');
       console.log('  NOT CLEANED: ' + dirtyHistory.length + ' event(s) keep a credential in their VERSION');
-      console.log('  HISTORY (no supported write path addresses a version row). Revoke the access.');
+      console.log('  HISTORY, which this tool does not rewrite. Revoke the access.');
       for (const entry of dirtyHistory) console.log('    ' + entry);
     }
     if (failures.length > 0) {
