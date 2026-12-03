@@ -15,14 +15,17 @@ import { contentType, setMethodId } from 'middleware';
  * Each route has its entry in `systemRoutes/platformConfig.ts`; the /system
  * gate authenticated the caller first.
  *
- *   GET    /system/admin/platform-config         config:read
- *   GET    /system/admin/platform-config/:key    config:read
- *   PUT    /system/admin/platform-config/:key    config:write, body { value, ifRev? }
- *   DELETE /system/admin/platform-config/:key    config:write, query ?ifRev=
+ *   GET    /system/admin/platform-config          config:read
+ *   GET    /system/admin/platform-config/history  config:read
+ *   GET    /system/admin/platform-config/:key     config:read
+ *   PUT    /system/admin/platform-config/:key     config:write, body { value, ifRev? }, query ?validateOnly=true
+ *   DELETE /system/admin/platform-config/:key     config:write, query ?ifRev=
+ *   GET    /system/admin/core/restart-workers     cores:read, the state of this core's last workers restart
+ *   POST   /system/admin/core/restart-workers     cores:write (step-up): replace this core's workers one at a time
  *
  * A write of a key marked sensitive or stepUp needs a recent second factor;
- * a key of another capability than `config` needs `<capability>:write` too
- * (see methods/systemPlatformConfig.ts).
+ * a key of another capability than `config` needs `<capability>:write` too,
+ * a key marked ownerOnly `config:security` (see methods/systemPlatformConfig.ts).
  */
 export default function systemAdminConfig (expressApp: Application, app: { systemAPI: { call: (...args: unknown[]) => unknown } }): void {
   const systemAPI = app.systemAPI;
@@ -38,14 +41,27 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
   expressApp.get(base, setMethodId('system.platformConfig.list'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, {});
   });
+  // Before `/:key`: `history` is not a key.
+  expressApp.get(base + '/history', setMethodId('system.platformConfig.history'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, {});
+  });
   expressApp.get(base + '/:key', setMethodId('system.platformConfig.get'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, { key: req.params.key });
   });
   expressApp.put(base + '/:key', contentType.json, setMethodId('system.platformConfig.set'), (req: PryvRequest, res: Response, next: NextFunction) => {
-    call(req, res, next, Object.assign({}, body(req), { key: req.params.key }));
+    const validateOnly = (req.query as Record<string, unknown> | undefined)?.validateOnly;
+    call(req, res, next, Object.assign({}, body(req), { key: req.params.key }, validateOnly === undefined ? {} : { validateOnly }));
   });
   expressApp.delete(base + '/:key', setMethodId('system.platformConfig.delete'), (req: PryvRequest, res: Response, next: NextFunction) => {
     const ifRev = (req.query as Record<string, unknown> | undefined)?.ifRev;
     call(req, res, next, ifRev === undefined ? { key: req.params.key } : { key: req.params.key, ifRev });
+  });
+
+  const restart = Paths.System + '/admin/core/restart-workers';
+  expressApp.get(restart, setMethodId('system.coreWorkers.get'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, {});
+  });
+  expressApp.post(restart, setMethodId('system.coreWorkers.restart'), (req: PryvRequest, res: Response, next: NextFunction) => {
+    call(req, res, next, {});
   });
 }

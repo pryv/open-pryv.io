@@ -10,9 +10,11 @@ import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
-  rowNotApplied, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL
+  rowNotApplied, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
+  restartPending, listHistory, revertProblem, crossCheckProblems
 } from 'business/src/platformConfig/index.ts';
-import type { ScopedConfig, Entry, KeyDef, KvStore, UpdatedBy } from 'business/src/platformConfig/index.ts';
+import type { ScopedConfig, Entry, KeyDef, KvStore, UpdatedBy, WriteOptions } from 'business/src/platformConfig/index.ts';
+import { askMaster } from './helpers/workersRestart.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
 import { readAdminConfig } from 'business/src/admin/config.ts';
 import { isStepUpFresh } from 'business/src/admin/sessions.ts';
@@ -56,6 +58,28 @@ import { platform } from 'platform';
  *
  * Audit: each write is recorded without a user, with the key and the values
  * before and after (fingerprints for a sensitive key). Reads are not audited.
+ *
+ * A key marked `ownerOnly` also needs `config:security` (owner only, from a
+ * grant at scope platform). A write is refused when the key's `crossCheck`
+ * (the boot checks of its area) finds a problem with the value applied that
+ * it does not find without it (400 `platform-config-cross-check`).
+ * `validateOnly` (PUT query): every check of a write, nothing written, no
+ * second factor asked (`stepUp` in the answer says whether the write needs
+ * one).
+ *
+ * `restartPending` / `hostRestartPending` (list): the cores to restart for a
+ * change of a key read at boot, by their workers (`POST
+ * /system/admin/core/restart-workers` on each) or on their host.
+ *
+ * History (`system.platformConfig.history`): the last changes, newest first,
+ * each change with `revertible` or `notRevertible` (why); a revert is the
+ * `before` value written back through PUT (or DELETE when it is null), with
+ * the same checks.
+ *
+ * Workers restart (`system.coreWorkers.restart`, `cores:write` and a recent
+ * second factor): the master of this core replaces its API and HFS workers
+ * one at a time (business/src/workerRollingRestart.ts); the answer comes at
+ * once, the state is read with `system.coreWorkers.get`.
  */
 
 type Context = {
@@ -100,6 +124,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       sensitive: def.sensitive,
       stepUp: def.sensitive || def.stepUp === true,
       capability: def.capability,
+      ownerOnly: def.ownerOnly === true,
       locked: lockedOf(key, def),
       pinnedLocal: isPinnedLocal(settings, key)
     };
@@ -124,11 +149,33 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * only). The admin key and the setup session hold every permission.
    */
   function capabilityRefusal (key: string, def: KeyDef, subject: AdminSubject | undefined) {
-    if (def.capability === 'config') return null;
-    const permission = def.capability + ':write';
+    const owner = def.ownerOnly === true ? platformPermissionRefusal(key, 'config:security', subject) : null;
+    if (owner != null || def.capability === 'config') return owner;
+    return platformPermissionRefusal(key, def.capability + ':write', subject);
+  }
+
+  /** `permission` held from a grant at scope platform (the admin key and the setup session hold every one). */
+  function platformPermissionRefusal (key: string, permission: string, subject: AdminSubject | undefined) {
     const message = `Writing "${key}" also needs the permission "${permission}" from a role granted at scope platform.`;
     if (!isPermission(permission) || subject == null || !subject.permissions.has(permission)) return errors.forbidden(message, { permission });
     if (subject.kind === 'session' && !permissionsOf(subject.role ?? null, Date.now()).has(permission)) return errors.forbidden(message, { permission });
+    return null;
+  }
+
+  /** The keyed fingerprint of a sensitive value, for the history (as the audit shows it). */
+  const writeOptions = (ifRev?: number): WriteOptions => ({
+    ifRev,
+    fingerprint: (key, value) => {
+      const fpKey = fingerprintKey(config.get('auth:filesReadTokenSecret'));
+      return fpKey != null ? fingerprint(fpKey, key, value) : null;
+    }
+  });
+
+  /** `validateOnly` of the request: absent / false, or true (also as text from a query string); null when malformed. */
+  function validateOnlyParam (params: Record<string, unknown>): boolean | null {
+    const raw = params.validateOnly;
+    if (raw === undefined || raw === false || raw === 'false') return false;
+    if (raw === true || raw === 'true') return true;
     return null;
   }
 
@@ -236,7 +283,11 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       for (const key of Object.keys(schema()).sort()) entries.push(entryView(key, schema()[key], rows.get(key) ?? null));
       result.rev = await currentRev(db());
       result.entries = entries;
-      result.coresBehind = await coresBehind(db(), await coreIds());
+      const ids = await coreIds();
+      result.coresBehind = await coresBehind(db(), ids);
+      const pending = await restartPending(db(), ids);
+      result.restartPending = pending.workers;
+      result.hostRestartPending = pending.host;
       // This core's own switch (its files): what it takes from the store.
       const { ignore, localOnly } = configStoreSettings(config);
       result.configStore = { ignore, localOnly: [...localOnly] };
@@ -254,7 +305,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   systemAPI.register('system.platformConfig.set',
     auditAs('subject'),
     wrap(async (context: Context, params, result: ResultBag) => {
-      const extra = extraParams(params, ['key', 'value', 'ifRev']);
+      const extra = extraParams(params, ['key', 'value', 'ifRev', 'validateOnly']);
       if (extra != null) return extra;
       const key = keyParam(params);
       const def = key == null ? null : keyDef(key);
@@ -264,6 +315,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }
       const rev = ifRevParam(params);
       if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
+      const validateOnly = validateOnlyParam(params);
+      if (validateOnly == null) return errors.invalidParametersFormat('`validateOnly` must be `true` or `false`.', { key });
       // The key's own capability (the lockdown step checked `config` and the read-only keys).
       const locked = lockdownRefusal(config, def.capability);
       if (locked != null) return locked;
@@ -271,10 +324,30 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (notHeld != null) return notHeld;
       const pinned = pinnedRefusal(key);
       if (pinned != null) return pinned;
+      const schemaErrors = valueErrors(key, params.value);
+      if (schemaErrors != null) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: schemaErrors });
+      const problems = await crossCheckProblems(config, key, params.value);
+      if (problems.length > 0) {
+        return new APIError('platform-config-cross-check',
+          `The value of "${key}" would make this core's configuration invalid: ${problems.join('; ')}`,
+          { httpStatus: 400, data: { key, problems } });
+      }
+      if (validateOnly) {
+        if (rev.ifRev != null) {
+          const now = await currentRev(db());
+          if (now !== rev.ifRev) return revMoved(new RevisionMovedError(now));
+        }
+        context.auditIntegrityPayload = { ...(context.auditIntegrityPayload as Record<string, unknown> ?? {}), key, validateOnly: true };
+        result.valid = true;
+        result.key = key;
+        result.appliesAt = def.appliesAt;
+        result.stepUp = def.sensitive || def.stepUp === true;
+        return;
+      }
       if (stepUpMissing(def, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let written;
       try {
-        written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), { ifRev: rev.ifRev });
+        written = await setEntry(db(), key, params.value, updatedByOf(context.adminSubject), writeOptions(rev.ifRev));
       } catch (err) {
         if (err instanceof InvalidValueError) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: err.errors });
         if (err instanceof UnknownKeyError) return unknownKey(key);
@@ -310,7 +383,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (stepUpMissing(def ?? UNKNOWN_KEY_DEF, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let removed;
       try {
-        removed = await unsetEntry(db(), key, updatedByOf(context.adminSubject), { ifRev: rev.ifRev });
+        removed = await unsetEntry(db(), key, updatedByOf(context.adminSubject), writeOptions(rev.ifRev));
       } catch (err) {
         if (err instanceof UnknownKeyError) return unknownKey(key);
         if (err instanceof RevisionMovedError) return revMoved(err);
@@ -324,5 +397,55 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       result.deleted = removed.before != null;
       if (def != null) result.entry = entryView(key, def, null);
       result.rev = removed.rev;
+    }));
+
+  systemAPI.register('system.platformConfig.history',
+    auditAs('subject'),
+    wrap(async (_context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, []);
+      if (extra != null) return extra;
+      const rows = new Map((await listEntries(db())).map((e) => [e.key, e]));
+      result.entries = (await listHistory(db())).map((h) => ({
+        ...h,
+        changes: h.changes.map((c) => {
+          const why = revertProblem(c, rows.get(c.key) ?? null);
+          return why == null ? { ...c, revertible: true } : { ...c, revertible: false, notRevertible: why };
+        })
+      }));
+    }));
+
+  systemAPI.register('system.coreWorkers.get',
+    auditAs('subject'),
+    wrap(async (_context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, []);
+      if (extra != null) return extra;
+      const answer = await askMaster({ op: 'status' });
+      result.coreId = coreIdOf(config);
+      result.restart = answer == null ? { state: 'unavailable' } : answer.state;
+    }));
+
+  systemAPI.register('system.coreWorkers.restart',
+    auditAs('subject'),
+    wrap(async (context: Context, params, result: ResultBag) => {
+      const extra = extraParams(params, []);
+      if (extra != null) return extra;
+      // Every worker of the core is replaced: a recent second factor (the gate checked `cores:write` and the lockdown of `cores`).
+      if (stepUpMissing({ schema: {}, appliesAt: 'restart', sensitive: true, capability: 'cores' }, context.adminSubject)) {
+        return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
+      }
+      const coreId = coreIdOf(config);
+      const answer = await askMaster({ op: 'start' });
+      if (answer == null) {
+        return new APIError('core-restart-unavailable',
+          'This core\'s process cannot restart its workers (it runs without a master, or the master did not answer): restart the service on its host.',
+          { httpStatus: 503, data: { coreId } });
+      }
+      if (!answer.started) {
+        return new APIError('core-restart-running', 'A restart of this core\'s workers is already running: wait for it to end.',
+          { httpStatus: 409, data: { coreId, restart: answer.state } });
+      }
+      context.auditIntegrityPayload = { ...(context.auditIntegrityPayload as Record<string, unknown> ?? {}), target: { coreId } };
+      result.coreId = coreId;
+      result.restart = answer.state;
     }));
 }

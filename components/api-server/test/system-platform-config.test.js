@@ -31,7 +31,17 @@ const TEST_SCHEMA = Object.freeze({
   ...platformConfig.SCHEMA,
   // A key of another capability than `config` (none in the release yet).
   'test-only.dnsLabel': { schema: { type: 'string', maxLength: 20 }, appliesAt: 'live', sensitive: false, capability: 'dns' },
-  'auth.passwordComplexityMinLength': { schema: { type: 'integer', minimum: 4, maximum: 64 }, appliesAt: 'live', sensitive: true, capability: 'config' }
+  'auth.passwordComplexityMinLength': { schema: { type: 'integer', minimum: 4, maximum: 64 }, appliesAt: 'live', sensitive: true, capability: 'config' },
+  // An owner-only key, a key with a cross-check, a key read at boot (none in the release yet).
+  'test-only.ownerKey': { schema: { type: 'string', maxLength: 20 }, appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, capability: 'config' },
+  'test-only.checked': {
+    schema: { type: 'string', maxLength: 20 },
+    appliesAt: 'live',
+    sensitive: false,
+    capability: 'config',
+    crossCheck: async (c) => c.get('test-only:checked') === 'refused-by-area' ? ['test-only.checked is refused by its area'] : []
+  },
+  'test-only.atBoot': { schema: { type: 'string', maxLength: 20 }, appliesAt: 'restart', sensitive: false, capability: 'config' }
 });
 const BASE = '/system/admin/platform-config';
 
@@ -58,6 +68,8 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
 
   async function reset () {
     for (const { key } of await db.listPlatformKvEntries(platformConfig.ROW_PREFIX)) await db.deletePlatformKv(key);
+    for (const { key } of await db.listPlatformKvEntries(platformConfig.HISTORY_PREFIX)) await db.deletePlatformKv(key);
+    await db.deletePlatformKv(platformConfig.RESTART_REV_KEY);
     await platformConfig.loadScope(config, db, coreId);
   }
 
@@ -488,6 +500,222 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     await platformConfig.loadScope(config, db, coreId);
   });
 
+  it('[SYPC20] validateOnly: every check of a write, nothing written, no second factor asked; a cross-check refusal applies to writes too', async () => {
+    const stale = 'AdminSession ' + await ownerSession(Date.now() - 60 * MIN);
+    const putQ = (key, query, body, authorization = adminKey) => coreRequest.put(BASE + '/' + key + query).set('authorization', authorization).send(body);
+    const ok = await putQ('service.eventTypes', '?validateOnly=true', { value: 'https://types.example.com/index.json' }, stale);
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.deepEqual({ valid: ok.body.valid, key: ok.body.key, stepUp: ok.body.stepUp, appliesAt: ok.body.appliesAt },
+      { valid: true, key: 'service.eventTypes', stepUp: true, appliesAt: 'restart' });
+    assert.equal(await platformConfig.getEntry(db, 'service.eventTypes'), null, 'nothing written');
+    assert.equal((await putQ('service.eventTypes', '?validateOnly=true', { value: 'http://types.example.com/index.json' })).status, 400, 'the schema');
+    assert.equal((await putQ('service.name', '?validateOnly=maybe', { value: 'x' })).status, 400);
+    const area = await putQ('test-only.checked', '?validateOnly=true', { value: 'refused-by-area' });
+    assert.equal(area.status, 400, JSON.stringify(area.body));
+    assert.equal(area.body.error.id, 'platform-config-cross-check');
+    assert.deepEqual(area.body.error.data.problems, ['test-only.checked is refused by its area']);
+    const write = await put('test-only.checked', { value: 'refused-by-area' });
+    assert.equal(write.status, 400);
+    assert.equal(write.body.error.id, 'platform-config-cross-check');
+    assert.equal((await put('test-only.checked', { value: 'accepted' })).status, 200);
+    const rev = (await coreRequest.get(BASE).set('authorization', adminKey)).body.rev;
+    assert.equal((await putQ('service.name', '?validateOnly=true', { value: 'x', ifRev: rev - 1 })).status, 409, 'ifRev checked');
+    assert.equal((await putQ('service.name', '?validateOnly=true', { value: 'x', ifRev: rev })).status, 200);
+    // The refusals of a write apply: a locked key.
+    await withInjectedConfig({ admin: { lockdown: { platformConfig: { readonly: ['service.name'] } } } }, async () => {
+      assert.equal((await putQ('service.name', '?validateOnly=true', { value: 'x' })).status, 403);
+    });
+  });
+
+  it('[SYPC21] a key marked ownerOnly also needs `config:security` (owner, at scope platform): an operator is refused, to write and to delete', async () => {
+    const operator = 'AdminSession ' + await roleSession('operator', Date.now());
+    const refused = await put('test-only.ownerKey', { value: 'x' }, operator);
+    assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    assert.equal(refused.body.error.data.permission, 'config:security');
+    await platformConfig.setEntry(db, 'test-only.ownerKey', 'stored', { kind: 'cli', coreId: 'other-core' });
+    const del = await coreRequest.delete(BASE + '/test-only.ownerKey').set('authorization', operator);
+    assert.equal(del.status, 403, JSON.stringify(del.body));
+    assert.equal((await platformConfig.getEntry(db, 'test-only.ownerKey')).value, 'stored', 'kept');
+    const owner = 'AdminSession ' + await ownerSession(Date.now());
+    assert.equal((await put('test-only.ownerKey', { value: 'by owner' }, owner)).status, 200);
+    assert.equal((await put('test-only.ownerKey', { value: 'by key' })).status, 200, 'the admin key');
+    const entry = (await coreRequest.get(BASE + '/test-only.ownerKey').set('authorization', adminKey)).body.entry;
+    assert.equal(entry.ownerOnly, true);
+    assert.equal((await coreRequest.get(BASE + '/service.name').set('authorization', adminKey)).body.entry.ownerOnly, false);
+  });
+
+  it('[SYPC22] history: the changes newest first, each revertible while its row is unchanged; a revert is the value written back', async () => {
+    const start = (await coreRequest.get(BASE).set('authorization', adminKey)).body.rev;
+    assert.equal((await put('service.name', { value: 'H1' })).status, 200);
+    assert.equal((await put('service.name', { value: 'H2' })).status, 200);
+    assert.equal((await put('auth.passwordComplexityMinLength', { value: 17 })).status, 200);
+    assert.equal((await coreRequest.delete(BASE + '/service.name').set('authorization', adminKey)).status, 200);
+    const res = await coreRequest.get(BASE + '/history').set('authorization', adminKey);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.headers['cache-control'], 'no-store');
+    const entries = res.body.entries.filter((h) => h.rev > start);
+    assert.deepEqual(entries.map((h) => h.rev), [start + 4, start + 3, start + 2, start + 1]);
+    const [removed, sensitive, second, first] = entries.map((h) => h.changes[0]);
+    assert.deepEqual({ key: removed.key, before: removed.before, after: removed.after, revertible: removed.revertible },
+      { key: 'service.name', before: { value: 'H2' }, after: null, revertible: true });
+    assert.equal(sensitive.after.set, true);
+    assert.ok(!/\b17\b/.test(JSON.stringify(sensitive).replace(/"fingerprint":"[0-9a-f]+"/g, '')), 'no sensitive value');
+    assert.equal(sensitive.revertible, false);
+    assert.match(sensitive.notRevertible, /sensitive/);
+    assert.deepEqual({ before: second.before, after: second.after, revertible: second.revertible }, { before: { value: 'H1' }, after: { value: 'H2' }, revertible: false });
+    assert.match(second.notRevertible, /changed since/);
+    assert.deepEqual(first.before, null);
+    assert.equal(entries[0].updatedBy.kind, 'admin-key');
+    // The revert of the removal: the value written back through the normal write.
+    assert.equal((await put('service.name', { value: removed.before.value })).status, 200);
+    assert.equal(config.get('service:name'), 'H2');
+    // A route of its own, not the key `history`.
+    assert.equal((await put('history', { value: 'x' })).status, 404);
+  });
+
+  it('[SYPC23] a change of a key read at boot lists the cores to restart (`restartPending`) until each records a restart of its workers', async () => {
+    const before = await coreRequest.get(BASE).set('authorization', adminKey);
+    assert.deepEqual({ restart: before.body.restartPending, host: before.body.hostRestartPending }, { restart: [], host: [] });
+    const set = await put('test-only.atBoot', { value: 'v1' });
+    assert.equal(set.status, 200);
+    assert.equal(set.body.appliesAt, 'restart');
+    const pending = await coreRequest.get(BASE).set('authorization', adminKey);
+    assert.ok(pending.body.restartPending.includes(coreId), JSON.stringify(pending.body.restartPending));
+    assert.deepEqual(pending.body.hostRestartPending, []);
+    // The master records the revision its new workers start on.
+    await platformConfig.recordBoot(db, coreId, set.body.rev, false);
+    assert.ok(!(await coreRequest.get(BASE).set('authorization', adminKey)).body.restartPending.includes(coreId));
+    assert.equal((await put('service.name', { value: 'live' })).status, 200);
+    assert.ok(!(await coreRequest.get(BASE).set('authorization', adminKey)).body.restartPending.includes(coreId), 'a live key needs no restart');
+  });
+
+  describe('restart of the workers (`/system/admin/core/restart-workers`)', function () {
+    const RESTART = '/system/admin/core/restart-workers';
+    const { EventEmitter } = require('node:events');
+    const workersRestart = require('api-server/src/methods/helpers/workersRestart.ts');
+    const { RESTART_REQUEST, RESTART_REPLY } = require('business/src/workerRollingRestart.ts');
+    let asked;
+    let running;
+
+    /** A master that answers as bin/master.js does: started, unless a run is going on. */
+    function fakeMaster () {
+      const handle = new EventEmitter();
+      handle.send = (msg, cb) => {
+        asked.push(msg);
+        if (msg?.type !== RESTART_REQUEST) return cb?.(null);
+        const started = msg.op === 'start' && !running;
+        if (started) running = true;
+        const state = running ? { state: 'running', startedAt: 1 } : { state: 'idle' };
+        setImmediate(() => handle.emit('message', { type: RESTART_REPLY, requestId: msg.requestId, started, state }));
+        cb?.(null);
+      };
+      return handle;
+    }
+
+    beforeEach(() => {
+      asked = [];
+      running = false;
+    });
+    afterEach(() => workersRestart.setMasterLinkForTests(null));
+
+    it('[SYPC24] without a master: 503, the state reads `unavailable`', async () => {
+      const res = await coreRequest.post(RESTART).set('authorization', adminKey);
+      assert.equal(res.status, 503, JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'core-restart-unavailable');
+      const state = await coreRequest.get(RESTART).set('authorization', adminKey);
+      assert.equal(state.status, 200);
+      assert.deepEqual({ coreId: state.body.coreId, restart: state.body.restart }, { coreId, restart: { state: 'unavailable' } });
+    });
+
+    it('[SYPC25] asks the master: started once, 409 while it runs; `cores:write` and a recent second factor; refused by the lockdown of `cores`', async () => {
+      workersRestart.setMasterLinkForTests({ processHandle: fakeMaster(), isWorker: true });
+      const stale = 'AdminSession ' + await ownerSession(Date.now() - 60 * MIN);
+      const noStepUp = await coreRequest.post(RESTART).set('authorization', stale);
+      assert.equal(noStepUp.status, 403, JSON.stringify(noStepUp.body));
+      assert.equal(noStepUp.body.error.data.stepUp, true);
+      assert.equal(asked.length, 0, 'the master is not asked');
+      await withInjectedConfig({ admin: { lockdown: { capabilities: { cores: 'readonly' } } } }, async () => {
+        const locked = await coreRequest.post(RESTART).set('authorization', adminKey);
+        assert.equal(locked.status, 403, JSON.stringify(locked.body));
+        assert.equal(locked.body.error.id, 'admin-lockdown-capability');
+        assert.equal((await coreRequest.get(RESTART).set('authorization', adminKey)).status, 200, 'the state is a read');
+      });
+      assert.equal(asked.length, 1, 'only the read asked the master');
+      const operator = 'AdminSession ' + await roleSession('operator', Date.now());
+      const ok = await coreRequest.post(RESTART).set('authorization', operator);
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      assert.deepEqual({ coreId: ok.body.coreId, state: ok.body.restart.state }, { coreId, state: 'running' });
+      assert.deepEqual(asked.map((m) => m.op), ['status', 'start']);
+      const again = await coreRequest.post(RESTART).set('authorization', adminKey);
+      assert.equal(again.status, 409, JSON.stringify(again.body));
+      assert.equal(again.body.error.id, 'core-restart-running');
+      assert.equal((await coreRequest.get(RESTART).set('authorization', operator)).body.restart.state, 'running');
+      // A role without `cores:write`: the gate's 404.
+      const viewer = 'AdminSession ' + await roleSession('viewer', Date.now());
+      assert.equal((await coreRequest.post(RESTART).set('authorization', viewer)).status, 404);
+      assert.equal((await coreRequest.get(RESTART).set('authorization', viewer)).status, 200, 'cores:read');
+      assert.equal((await coreRequest.post(RESTART)).status, 404, 'no credential');
+    });
+  });
+
+  it('[SYPC28] the master (its platform configuration step, in a process of its own) loads a key read at boot, follows a change, and records the revisions its workers start on', async function () {
+    // The release's schema in that process: `service.eventTypes` is its key read at boot.
+    const KEY = 'service.eventTypes';
+    const { spawnWorkers } = require('test-helpers/src/clusterFixture.ts');
+    const { childStorageEngineEnv } = require('test-helpers');
+    const { fileURLToPath } = require('node:url');
+    const first = 'https://types-one.example.com/index.json';
+    const set = await platformConfig.setEntry(db, KEY, first, { kind: 'cli', coreId: 'other-core' });
+    const master = await spawnWorkers({
+      count: 1,
+      workerScript: fileURLToPath(new URL('./clusterWorkers/masterPlatformConfigWorker.js', import.meta.url)),
+      env: { ...childStorageEngineEnv(), platform__configPollSeconds: '1' }
+    });
+    try {
+      const { coreId: masterCore } = await master.request(0, 'start', {});
+      assert.equal(masterCore, coreId);
+      assert.equal((await master.request(0, 'get', { path: 'service:eventTypes' })).value, first, 'loaded at boot');
+      const row = () => db.getPlatformKv(platformConfig.CORE_REV_PREFIX + coreId).then((r) => JSON.parse(r));
+      assert.deepEqual({ boot: (await row()).bootRev, host: (await row()).hostBootRev }, { boot: set.rev, host: set.rev });
+      // A change through another core: the periodic check.
+      const second = 'https://types-two.example.com/index.json';
+      const changed = await platformConfig.setEntry(db, KEY, second, { kind: 'cli', coreId: 'other-core' });
+      let seen = null;
+      for (let i = 0; i < 50 && seen !== second; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        seen = (await master.request(0, 'get', { path: 'service:eventTypes' })).value;
+      }
+      assert.equal(seen, second, 'the master follows the store');
+      assert.ok((await platformConfig.restartPending(db, [coreId])).workers.includes(coreId), 'its workers still run on the earlier revision');
+      // A change through this core: the relayed message reloads at once.
+      const third = 'https://types-three.example.com/index.json';
+      await platformConfig.setEntry(db, KEY, third, { kind: 'cli', coreId });
+      await master.request(0, 'reload', {});
+      assert.equal((await master.request(0, 'get', { path: 'service:eventTypes' })).value, third);
+      // A rolling restart of the workers records the revision they start on.
+      await master.request(0, 'before', {});
+      await master.request(0, 'after', {});
+      assert.ok((await row()).bootRev > changed.rev);
+      assert.deepEqual(await platformConfig.restartPending(db, [coreId]), { workers: [], host: [] });
+    } finally {
+      await master.stop();
+    }
+  });
+
+  it('[SYPC26] the effective configuration says what each line of this core\'s own configuration does (`files`), outside the digests', async () => {
+    const res = await coreRequest.get('/system/admin/config/effective').set('authorization', adminKey);
+    assert.equal(res.status, 200);
+    const withFiles = Object.entries(res.body.keys).filter(([, e]) => e.files != null);
+    assert.ok(withFiles.length > 0, 'the test configuration file sets keys');
+    for (const [k, e] of withFiles) {
+      assert.ok(['floor', 'movable', 'removable'].includes(e.files.status), k);
+      assert.equal(typeof e.files.reason, 'string', k);
+      assert.ok(Array.isArray(e.files.layers) && e.files.layers.length > 0, k);
+    }
+    const { computeDigests } = require('business/src/effectiveConfig/snapshot.ts');
+    assert.deepEqual(computeDigests(res.body.keys), res.body.configMeta.digests, 'the digests do not cover `files`');
+  });
+
   // The command-line tool runs in its own process, with the release's schema
   // (no key yet): what it can show here is the refusals, the stale-row
   // cleanup and the export.
@@ -539,6 +767,31 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       const unset = run(['unset', 'old.key']);
       assert.equal(unset.status, 0, unset.stderr);
       assert.equal(await db.getPlatformKv(platformConfig.ROW_PREFIX + 'old.key'), null);
+    });
+
+    it('[SYPC27] history, revert and the files report', async () => {
+      const set = run(['set', 'service.name', 'From the shell']);
+      assert.equal(set.status, 0, set.stderr);
+      const rev = await platformConfig.currentRev(db);
+      const history = run(['history']);
+      assert.equal(history.status, 0, history.stderr);
+      assert.match(history.stdout, new RegExp('revision ' + rev + ' at .* by cli on '));
+      assert.match(history.stdout, /service\.name: \(no row\) -> "From the shell"/);
+      assert.equal(run(['revert', '999999']).status, 1);
+      assert.equal(run(['revert']).status, 2);
+      // Changed since: refused, nothing reverted.
+      await platformConfig.setEntry(db, 'service.name', 'Changed', { kind: 'cli', coreId });
+      const refused = run(['revert', String(rev)]);
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /nothing reverted:\n {2}service\.name: changed since/);
+      const back = run(['revert', String(rev + 1)]);
+      assert.equal(back.status, 0, back.stderr);
+      assert.match(back.stdout, /reverted service\.name to "From the shell"/);
+      assert.equal((await platformConfig.getEntry(db, 'service.name')).value, 'From the shell');
+      const report = run(['files-report']);
+      assert.equal(report.status, 0, report.stderr);
+      assert.match(report.stdout, /key\(s\) set in this core's files, environment or command line: \d+ removable, \d+ movable to the platform store, \d+ staying\./);
+      assert.ok(!report.stdout.includes(adminKey), 'no value printed');
     });
   });
 });

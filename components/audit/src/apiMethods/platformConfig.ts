@@ -15,14 +15,21 @@
 export const all: readonly string[] = Object.freeze([
   'system.platformConfig.list',
   'system.platformConfig.get',
+  'system.platformConfig.history',
   'system.platformConfig.set',
-  'system.platformConfig.delete'
+  'system.platformConfig.delete',
+  // the restart of this core's workers (applies the keys read at boot)
+  'system.coreWorkers.get',
+  'system.coreWorkers.restart'
 ]);
 export const notAudited: readonly string[] = Object.freeze([
   'system.platformConfig.list',
-  'system.platformConfig.get'
+  'system.platformConfig.get',
+  'system.platformConfig.history',
+  'system.coreWorkers.get'
 ]);
 export const withoutUser: readonly string[] = Object.freeze([
   'system.platformConfig.set',
-  'system.platformConfig.delete'
+  'system.platformConfig.delete',
+  'system.coreWorkers.restart'
 ]);

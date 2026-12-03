@@ -225,6 +225,17 @@ if (cluster.isPrimary) {
     // and must not be ordering-dependent on any optional block.
     await require('../storages/index.ts').init(config);
 
+    // Platform-wide configuration held in the platform store: from here on the
+    // master reads the store's values too (what it read above is the floor:
+    // how to reach the store, this core's identity). Reloaded on a change made
+    // through this core (relayed below) and at each check; a store that does
+    // not answer leaves the local values. Records the revision this master
+    // starts and forks its workers on (what a restart must reach after a
+    // change of a key read at boot).
+    const masterPlatformConfig = await require('../components/business/src/platformConfig/master.ts').startMasterPlatformConfig({
+      config, db: require('../storages/index.ts').platformDB, logger: getLogger('platform-config')
+    });
+
     // Platform DB integrity, this core's copy, read-only: a corrupted
     // primary-key index raises no error by itself (upserts duplicate keys,
     // lookups miss rows), so say it loudly at boot. Never blocks the boot.
@@ -803,6 +814,7 @@ if (cluster.isPrimary) {
 
     // Track worker types for targeted restart
     const workerTypes = new Map(); // worker.id → 'api' | 'hfs' | 'previews'
+    let workersRestart = null; // the rolling restart of the workers (set below)
     let apiWorkerId = 0;
     let hfsWorkerId = 0;
     // Replacements of workers that keep dying soon after they started are
@@ -855,16 +867,18 @@ if (cluster.isPrimary) {
       forkApiWorker();
     }
 
-    function forkApiWorker () {
+    // `replacing`: the worker a rolling restart replaces (it still runs until
+    // its replacement listens): the replacement takes its roles at once.
+    function forkApiWorker (replacing = null) {
       const id = apiWorkerId++;
       // One API worker runs the webhooks service: every worker receives every
       // change notification and every webhook, so a service in each worker
       // would call each webhook once per worker. Its replacement takes over.
-      const runsWebhooks = webhooksWorkerId == null;
+      const runsWebhooks = webhooksWorkerId == null || (replacing != null && webhooksWorkerId === replacing.id);
       // One API worker runs the CMC retry loop and ledger pass, for the same
       // reason; its replacement takes over too, so a worker crash never
       // stops the loop until the master restarts.
-      const runsCmcLoop = cmcLoopWorkerId == null;
+      const runsCmcLoop = cmcLoopWorkerId == null || (replacing != null && cmcLoopWorkerId === replacing.id);
       const worker = cluster.fork({
         PRYV_WORKER_TYPE: 'api',
         PRYV_BOILER_SUFFIX: `-w${id}`,
@@ -876,6 +890,7 @@ if (cluster.isPrimary) {
       if (runsWebhooks) webhooksWorkerId = worker.id;
       if (runsCmcLoop) cmcLoopWorkerId = worker.id;
       log(`API worker w${id} started (pid ${worker.process.pid})${runsWebhooks ? ', runs the webhooks service' : ''}${runsCmcLoop ? ', runs the CMC retry loop' : ''}`);
+      return worker;
     }
 
     // --- HFS workers ---
@@ -899,6 +914,7 @@ if (cluster.isPrimary) {
       });
       workerTypes.set(worker.id, 'hfs');
       log(`HFS worker hfs${id} started (pid ${worker.process.pid})`);
+      return worker;
     }
 
     // --- Previews worker ---
@@ -967,6 +983,8 @@ if (cluster.isPrimary) {
     // it has reloaded its own (business/src/platformConfig/boot.ts).
     cluster.on('message', (worker, msg) => {
       if (msg && msg.type === 'platform-config:invalidate') {
+        // The master's own values too.
+        masterPlatformConfig.reload();
         for (const id in cluster.workers) {
           if (cluster.workers[id] === worker) continue;
           try { cluster.workers[id].send(msg); } catch (err) {
@@ -975,6 +993,28 @@ if (cluster.isPrimary) {
         }
       }
     });
+
+    // Rolling restart of the API and HFS workers, asked by a worker
+    // (POST /system/admin/core/restart-workers): one at a time, each replaced
+    // once its replacement listens (see business/src/workerRollingRestart.ts).
+    // The master reloads its platform configuration first, and records the
+    // revision the new workers start on once all are replaced.
+    const { createRollingRestart, restartRequestHandler } = require('business/src/workerRollingRestart.ts');
+    workersRestart = createRollingRestart({
+      workers: () => Object.values(cluster.workers)
+        .filter((w) => w != null && workerTypes.has(w.id))
+        .map((w) => ({ worker: w, kind: workerTypes.get(w.id) })),
+      fork: (kind, replacing) => kind === 'hfs' ? forkHfsWorker() : forkApiWorker(replacing),
+      onAbort: (replacing, candidate) => {
+        if (webhooksWorkerId === candidate.id) webhooksWorkerId = replacing.id;
+        if (cmcLoopWorkerId === candidate.id) cmcLoopWorkerId = replacing.id;
+      },
+      beforeRun: () => masterPlatformConfig.beforeWorkersRestart(),
+      onDone: () => masterPlatformConfig.afterWorkersRestart(),
+      log,
+      warn
+    });
+    cluster.on('message', restartRequestHandler(workersRestart, log));
 
     // Lost audit records: workers report each one, any worker can ask for the
     // totals of the core (GET /system/audit-status).
@@ -1022,6 +1062,7 @@ if (cluster.isPrimary) {
         clearInterval(keepAlive);
         clearInterval(accessStateSweep);
         platformIntegrityMonitor.stop();
+        require('../components/business/src/platformConfig/boot.ts').stopPlatformConfigPolling();
         // Stop ACME orchestrator (clears intervals)
         if (acmeOrchestrator) acmeOrchestrator.stop();
         if (dnsServer) await dnsServer.stop();
@@ -1045,6 +1086,15 @@ if (cluster.isPrimary) {
       }
       const startedAt = workerStartedAt.get(worker.id);
       workerStartedAt.delete(worker.id);
+      // Ended by a rolling restart (replaced, or a replacement that failed):
+      // not a crash, no back-off, no replacement (its roles moved at fork).
+      if (workersRestart != null && workersRestart.isPlannedExit(worker.id)) {
+        workersRestart.forget(worker.id);
+        if (worker.id === webhooksWorkerId) webhooksWorkerId = null;
+        if (worker.id === cmcLoopWorkerId) cmcLoopWorkerId = null;
+        log(`${type ?? 'unknown'} worker pid ${worker.process.pid} ended by the rolling restart (code=${code} signal=${signal})`);
+        return;
+      }
       const uptimeMs = startedAt == null ? 0 : Date.now() - startedAt;
       const delayMs = restartBackoff.onWorkerExit(type ?? 'api', uptimeMs);
       // Released at once, not after the delay: the next API worker forked
