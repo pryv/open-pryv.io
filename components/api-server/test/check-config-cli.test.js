@@ -274,6 +274,20 @@ letsEncrypt:
     assert.strictEqual(placeholder.status, 1, placeholder.stdout + placeholder.stderr);
     assert.match(placeholder.stdout + placeholder.stderr, /letsEncrypt\.email holds a placeholder/);
   });
+
+  it('[CKCFB] letsEncrypt.atRestKey gets the rule of the boot while Let\'s Encrypt is on: a published or a short value', () => {
+    const le = (key) => `\nletsEncrypt:\n  enabled: true\n  atRestKey: '${key}'\n`;
+    const published = runCheck(BASE + le('changeme'));
+    assert.match(published.stdout + published.stderr, /letsEncrypt\.atRestKey /);
+    assert.doesNotMatch(published.stdout + published.stderr, /letsEncrypt\.atRestKey missing/);
+    const short = runCheck(BASE + le('abcdEFGH1234'));
+    assert.match(short.stdout, /letsEncrypt\.atRestKey .*a production core refuses to boot with it/);
+    const off = runCheck(BASE + le('changeme').replace('enabled: true', 'enabled: false'));
+    assert.doesNotMatch(off.stdout + off.stderr, /atRestKey/);
+    const own = runCheck(BASE + le('k3J9vQx2Lm8Pz4Rt6Wy1Ab5Cd7Ef0Gh2Ij4Kl6Mn8='));
+    assert.strictEqual(own.status, 0, own.stdout + own.stderr);
+    assert.doesNotMatch(own.stdout + own.stderr, /atRestKey/);
+  });
 });
 
 describe('[CKBL] bin/check-config.js base layer and trusted apps', function () {
