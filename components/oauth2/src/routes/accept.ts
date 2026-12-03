@@ -659,6 +659,16 @@ export function handleAccept (deps: AcceptDeps) {
           error_description: 'consent accept rejected: ' + cmcErrorId,
         });
       }
+      // The account is full (limits.account): nothing can be granted until the
+      // owner deletes something. A clear refusal, not a server fault.
+      if ((err as { id?: string } | null)?.id === 'quota-exceeded') {
+        await audit('oauth.consent.refused', { clientId: payload.clientId, requestedScope: payload.scope, reason: 'quota-exceeded' });
+        return sendJson(res, 403, {
+          error: 'access_denied',
+          error_description: (err as Error).message,
+          reason: 'quota-exceeded',
+        });
+      }
       logServerError('accept: createAccess failed', err);
       return sendJson(res, 500, {
         error: 'server_error',

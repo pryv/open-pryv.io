@@ -38,6 +38,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const storage = require('oauth2/src/storage.ts');
 const { buildFetchShim } = require('./cmc-fetch-shim.cjs');
+const { withInjectedConfig } = require('test-helpers');
 
 const REDIRECT_URI = 'https://app.example/cb';
 const CONSENT_URL = 'https://auth.test/oauth2-authorize';
@@ -807,6 +808,34 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
       const wrongToken = await post({ username, userToken: 'not-a-real-token' });
       assert.equal(unknown.status, 401, describeRes(unknown));
       assert.deepEqual(unknown.body, wrongToken.body);
+    });
+
+    it('[OEQT] a consent on an account at its event quota: 403 access_denied quota-exceeded, nothing granted; accepted once there is room', async function () {
+      const fullName = 'oeqt' + cuid().slice(-10);
+      const fullToken = cuid();
+      const user = await fixtures.user(fullName);
+      await user.access({ type: 'personal', token: fullToken });
+      await user.session(fullToken);
+      await user.stream({ id: 'oeqt-' + fullName, name: 'oeqt-' + fullName });
+      const note = () => coreRequest.post('/' + fullName + '/events').set('Authorization', fullToken)
+        .send({ streamIds: ['oeqt-' + fullName], type: 'note/txt', content: 'x' });
+      assert.equal((await note()).status, 201);
+      const consent = (expectAcceptStatus) => runFullFlow({ username: fullName, userToken: fullToken, expectAcceptStatus });
+      await withInjectedConfig({ limits: { account: { maxEvents: 1 } } }, async () => {
+        assert.equal((await note()).body.error?.id, 'quota-exceeded');
+        for (let i = 0; i < 2; i++) {
+          const { acceptRes } = await consent(403);
+          assert.equal(acceptRes.body.error, 'access_denied', describeRes(acceptRes));
+          assert.equal(acceptRes.body.reason, 'quota-exceeded', describeRes(acceptRes));
+        }
+        const accesses = await coreRequest.get('/' + fullName + '/accesses').set('Authorization', fullToken);
+        assert.deepEqual(accesses.body.accesses.filter((a) => a.type !== 'personal'), []);
+      });
+      const { acceptRes } = await consent(undefined);
+      assert.equal(acceptRes.status, 200, describeRes(acceptRes));
+      // the consent's own access is far below the permissions limit
+      const granted = await coreRequest.get('/' + fullName + '/accesses').set('Authorization', fullToken);
+      for (const access of granted.body.accesses) assert.ok((access.permissions ?? []).length < 1000);
     });
 
     it('[OE29] a state signature with a non-ASCII character → 400 on /accept and /refuse, and the server keeps answering', async function () {

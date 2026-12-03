@@ -811,6 +811,27 @@ describe('[MGR] [MGC] [MGV] [MGS] [MGI] managed store: platform accesses and the
       return [];
     }
 
+    it('[MGQT] the account quotas neither count nor refuse the platform: its accesses and its managed events', async () => {
+      const who = await enabledAccount('mgq');
+      const { withInjectedConfig } = require('test-helpers');
+      await withInjectedConfig({ limits: { account: { maxEvents: 1, maxAccesses: 1 } } }, async () => {
+        const own = (body) => api(who, 'post', 'accesses', who.personal).send({ type: 'shared', name: cuid(), permissions: [{ streamId: who.diaryId, level: 'read' }], ...body });
+        // the root access does not use the holder's quota of one
+        assert.equal((await own()).status, 201);
+        assert.equal((await own()).body.error?.id, 'quota-exceeded');
+        await api(who, 'post', 'events', who.personal).send({ streamIds: [who.diaryId], type: 'note/txt', content: 'mine' });
+        const refused = await api(who, 'post', 'events', who.personal).send({ streamIds: [who.diaryId], type: 'note/txt', content: 'mine' });
+        assert.equal(refused.body.error?.id, 'quota-exceeded', JSON.stringify(refused.body));
+        const child = await createChild(who, { name: 'svc', permissions: [{ streamId: M('usage'), level: 'contribute' }] });
+        assert.equal(child.status, 201, JSON.stringify(child.body));
+        const write = await api(who, 'post', 'events', child.body.access.token).send({ streamIds: [M('usage')], type: 'count/generic', content: 1 });
+        assert.equal(write.status, 201, JSON.stringify(write.body));
+        // nor does the figure shown to the holder reveal them
+        const account = await api(who, 'get', 'account', who.personal);
+        assert.deepEqual(account.body.account.quotas.accesses, { limit: 1, used: 1 });
+      });
+    });
+
     it('[MGA1] a call made with the root and one made with a child are in the holder\'s `:_audit:` (method and access id), never the managed content', async function () {
       const audit = require('audit').default;
       if (config.get('audit:active') !== true || !audit.filter.isAudited('events.create')) return this.skip();

@@ -24,6 +24,7 @@ const { ApiEndpoint } = require('utils');
 
 const commonFns = require('./helpers/commonFunctions.ts');
 const { streamTreeLimitError } = require('./helpers/streamLimits.ts');
+const { quotaRefusal, quotaAdded } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
 const { readAccountLimits, fieldRefusal, permissionsRefusal, mergedMap } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 const methodsSchema = require('../schema/accessesMethods.ts');
 const accessSchema = require('../schema/access.ts').default;
@@ -453,7 +454,9 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     delegationAccessCreateLineageHook,
     platformAccessCreateHook,
     dpopBindingCreateGuard,
-    applyPrerequisitesForCreation, applyAccountStreamsValidation,
+    applyPrerequisitesForCreation,
+    checkAccessQuota,
+    applyAccountStreamsValidation,
     refuseAccountFieldNameCollision,
     createDataStructureFromPermissions,
     cleanupPermissions,
@@ -468,6 +471,16 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   function checkAccessSizesForCreate (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
     const limits = readAccountLimits((key: string) => config.get(key));
     next(fieldRefusal(limits, 'clientData', params.clientData) ?? permissionsRefusal(limits, params.permissions));
+  }
+
+  // Account quota (limits.account.maxAccesses), once the caller is known to be
+  // allowed to create this access and before any stream or alias is made for
+  // it. An access a platform access creates is the platform's: neither counted
+  // nor refused.
+  async function checkAccessQuota (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
+    const limits = readAccountLimits((key: string) => config.get(key));
+    if (limits.maxAccesses <= 0 || platformAccess.isPlatformAccess(params as never)) return next();
+    next(await quotaRefusal(context.user.id!, limits, { accesses: 1 }));
   }
 
   // The same for an update, once the access is loaded: only what the update
@@ -934,6 +947,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       const wire = composeWireAccess(newAccess);
       wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
       result.access = wire;
+      if (!platformAccess.isPlatformAccess(newAccess as never)) quotaAdded(context.user.id!, { accesses: 1 });
       // A platform access is invisible to the account's other accesses: no
       // change signal tells them one was created.
       if (!platformAccess.isPlatformAccess(newAccess as never)) {

@@ -31,6 +31,7 @@ const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/c
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { readStreamLimits } = require('./helpers/streamLimits.ts');
+const { quotaRefusal, quotaAdded, isHeldLocally, passesEventQuota, describeAccountLimits } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
 const { readAccountLimits, fieldRefusal, attachmentsRefusal } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 const methodsSchema = require('../schema/eventsMethods.ts');
 const eventSchema = require('../schema/event.ts').default;
@@ -242,6 +243,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   await initEventTypesDictionary(eventTypesUrls, version);
 
   const logger = getLogger('methods:events');
+  getLogger('account-limits').info('account limits: ' + describeAccountLimits(readAccountLimits((key: string) => config.get(key))));
 
   // RETRIEVAL
 
@@ -732,6 +734,24 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       fieldRefusal(limits, 'description', params.description) ??
       attachmentsRefusal(limits, 0, uploadedFilesOf(context).length));
   }
+  // Account quotas (limits.account), once the caller is known to be allowed to
+  // create here and before any hook with an effect of its own.
+  async function checkEventQuotasForCreate (context: MethodContext, params: EventsCreateParams, result: EventsCreateResult, next: MethodNext) {
+    const limits = readAccountLimits((key: string) => config.get(key));
+    const event = context.newEvent!;
+    if ((limits.maxEvents <= 0 && limits.maxAttachmentBytes <= 0) || !isHeldLocally(event.streamIds)) return next();
+    next(await quotaRefusal(context.user.id!, limits, {
+      events: passesEventQuota(event) ? 0 : 1,
+      attachmentBytes: totalSize(uploadedFilesOf(context))
+    }));
+  }
+  // An update adds to the account only by the files it carries.
+  async function checkEventQuotasForUpdate (context: MethodContext, params: EventsUpdateParams, result: EventsUpdateResult, next: MethodNext) {
+    const files = uploadedFilesOf(context);
+    const limits = readAccountLimits((key: string) => config.get(key));
+    if (files.length === 0 || limits.maxAttachmentBytes <= 0 || !isHeldLocally(context.oldEvent!.streamIds)) return next();
+    next(await quotaRefusal(context.user.id!, limits, { attachmentBytes: totalSize(files) }));
+  }
   // The same for an update, once the event is loaded: only what the update
   // carries is checked, against what is stored.
   function checkEventSizesForUpdate (context: MethodContext, params: EventsUpdateParams, result: EventsUpdateResult, next: MethodNext) {
@@ -772,6 +792,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // the just-created reserved tree.
     cmcEnsureReservedParentsHook,
     verifyCanCreateEventsOnStream,
+    checkEventQuotasForCreate,
     cmcInternalWriteGuard,
     cmcMemberRevokeWriteGuard,
     cmcContentValidationHook,
@@ -1167,6 +1188,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       }
     }
     result.event = newEvent as WireEvent;
+    if (isHeldLocally(result.event.streamIds)) quotaAdded(context.user.id!, { events: 1, attachmentBytes: totalSize(result.event.attachments ?? []) });
     return next();
   }
   /**
@@ -1212,6 +1234,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     applyPrerequisitesForUpdate,
     // after the prerequisites, which is what loads the event being updated
     checkEventSizesForUpdate,
+    checkEventQuotasForUpdate,
     delegationEventsUpdateGuardHook,
     // an accept keeps its server-stamped `approvedBy` across content updates
     cmcAcceptPreserveHook,
@@ -1311,6 +1334,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
         for (const attachmentItem of attachmentItems) {
           // the engine writes the attachments column; the merge below reads it back
           await mall.events.addAttachment(context.user.id, newEvent.id!, attachmentItem);
+          if (isHeldLocally(context.oldEvent!.streamIds)) quotaAdded(context.user.id!, { attachmentBytes: attachmentItem.size });
         }
       }
       // -- write the update onto the event as stored now (a server stamp
@@ -1744,6 +1768,10 @@ function takeUploadedFiles (context: BaseMethodContext): UploadedFile[] {
   const files = uploadedFilesOf(context);
   delete context.uploadedFiles;
   return files;
+}
+
+function totalSize (files: Array<{ size?: number }>): number {
+  return files.reduce((total, file) => total + (file.size ?? 0), 0);
 }
 
 /** The same descriptors, left on the context. */
