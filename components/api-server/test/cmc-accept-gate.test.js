@@ -306,6 +306,25 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
       assert.strictEqual(res.status, 201, JSON.stringify(res.body));
     });
 
+    it('[VIL2] an invalidate-link of another shape, and an offer whose requesterMeta is too large, are refused when written', async function () {
+      const write = async (type, content) => await coreRequest.post(alice.eventsPath).set('Authorization', alice.personalToken)
+        .send({ streamIds: [':_cmc:apps:my-app'], type, content });
+      const offer = (displayName) => ({
+        to: null,
+        capabilityRequested: true,
+        request: { title: { en: 't' }, description: { en: 'd' }, consent: { en: 'c' }, permissions: [{ streamId: 'fertility', level: 'read' }] },
+        requesterMeta: { displayName, appId: 'my-app' },
+      });
+      for (const [type, content] of [
+        ['consent/invalidate-link-cmc', { capabilityId: 'x', reason: { english: 'no language code' } }],
+        ['consent/request-cmc', offer('x'.repeat(201))],
+      ]) {
+        const res = await write(type, content);
+        assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+        assert.strictEqual(res.body.error?.data?.id, 'cmc-invalid-event-content', JSON.stringify(res.body));
+      }
+    });
+
     it('[CMCAUTH-UN-IL] app token can write consent/invalidate-link-cmc (un-gated)', async function () {
       const app = await createAccess(alice.accessesPath, alice.personalToken, {
         name: 'cmcauth-un-il-app-' + cuid().slice(-6),

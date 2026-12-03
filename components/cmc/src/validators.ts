@@ -58,8 +58,38 @@ function isLocalizableText (v: unknown): boolean {
   return true;
 }
 
-/** `knownFeaturesOnly`: refuse a feature permission whose name is not in the closed set. */
-type ValidateOptions = { knownFeaturesOnly?: boolean };
+/**
+ * `knownFeaturesOnly`: refuse a feature permission whose name is not in the closed set.
+ * `boundRequesterMeta`: refuse an offer whose `requesterMeta` is larger than the bounds below.
+ */
+type ValidateOptions = { knownFeaturesOnly?: boolean; boundRequesterMeta?: boolean };
+
+/**
+ * The largest strings of an offer's `requesterMeta`, in characters. It is copied to
+ * every account the invite is sent to and shown to the person asked; an OAuth offer
+ * also travels in a URL, within the 8 KB the authorization endpoint accepts.
+ */
+const REQUESTER_META_MAX_LENGTHS: Record<string, number> = { displayName: 200, appId: 200, appUrl: 2048, username: 200, host: 253 };
+const REQUESTER_META_OTHER_MAX_LENGTH = 1000;
+const REQUESTER_META_MAX_BYTES = 8 * 1024;
+
+function requesterMetaBoundErrors (meta: Record<string, unknown>): string[] {
+  const bytes = Buffer.byteLength(JSON.stringify(meta), 'utf8');
+  if (bytes > REQUESTER_META_MAX_BYTES) return [`content.requesterMeta: must be at most ${REQUESTER_META_MAX_BYTES} bytes of JSON`];
+  const errors: string[] = [];
+  const visit = (value: unknown, path: string, key: string): void => {
+    if (typeof value === 'string') {
+      const max = Object.prototype.hasOwnProperty.call(REQUESTER_META_MAX_LENGTHS, key) ? REQUESTER_META_MAX_LENGTHS[key] : REQUESTER_META_OTHER_MAX_LENGTH;
+      if (value.length > max) errors.push(`${path}: must be at most ${max} characters`);
+    } else if (Array.isArray(value)) {
+      value.forEach((v, i) => visit(v, path + '[' + i + ']', key));
+    } else if (isPlainObject(value)) {
+      for (const [k, v] of Object.entries(value)) visit(v, path + '.' + k, k);
+    }
+  };
+  visit(meta, 'content.requesterMeta', '');
+  return errors;
+}
 
 function isPermissionArray (v: unknown, opts?: ValidateOptions): { ok: boolean; reason?: string } {
   if (!Array.isArray(v)) return { ok: false, reason: 'must be an array' };
@@ -162,6 +192,7 @@ function validateRequest (content: unknown, opts?: ValidateOptions): ValidationR
       if (m.appUrl != null && typeof m.appUrl !== 'string') {
         errors.push('content.requesterMeta.appUrl: must be a string if present');
       }
+      if (opts?.boundRequesterMeta === true) errors.push(...requesterMetaBoundErrors(m));
     }
   }
 
@@ -261,6 +292,19 @@ function validateRevoke (content: unknown): ValidationResult {
 
   if (typeof content.accessId !== 'string' || content.accessId.length === 0) {
     errors.push('content.accessId: required, must be a non-empty string');
+  }
+
+  if (content.reason != null) checkLocalizable(errors, 'content.reason', content.reason, true);
+
+  return errors.length === 0 ? ok() : fail(...errors);
+}
+
+function validateInvalidateLink (content: unknown): ValidationResult {
+  if (!isPlainObject(content)) return fail('content must be an object');
+  const errors: string[] = [];
+
+  if (typeof content.capabilityId !== 'string' || content.capabilityId.length === 0) {
+    errors.push('content.capabilityId: required, must be a non-empty string');
   }
 
   if (content.reason != null) checkLocalizable(errors, 'content.reason', content.reason, true);
@@ -647,6 +691,7 @@ const VALIDATORS: { [k: string]: (content: unknown, opts?: ValidateOptions) => V
   [C.ET_ACCEPT]: validateAccept,
   [C.ET_REFUSE]: validateRefuse,
   [C.ET_REVOKE]: validateRevoke,
+  [C.ET_INVALIDATE_LINK]: validateInvalidateLink,
   [C.ET_CHAT]: validateChat,
   [C.ET_SYSTEM_ALERT]: validateSystemAlert,
   [C.ET_SYSTEM_ACK]: validateSystemAck,
@@ -676,6 +721,7 @@ export {
   validateAccept,
   validateRefuse,
   validateRevoke,
+  validateInvalidateLink,
   validateChat,
   validateSystemAlert,
   validateSystemAck,

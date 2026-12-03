@@ -880,6 +880,8 @@ When the future OAuth2 / app-accounts work ships signed inter-platform notificat
     membership?: boolean,
     customData?: object
   },
+  // At most: displayName, appId and username 200 characters, appUrl 2048,
+  // host 253, any other string 1000; 8 KB in all.
   requesterMeta?: { displayName, appId?, appUrl? }
 }
 
@@ -1127,6 +1129,8 @@ The user-side scope change. Triggered three ways: (1) user writes a `consent/sco
 }
 ```
 
+A scope update that changes the grant versions it as `accesses.update` does: the grant's id becomes `<base>:<serial + 1>`, the version before is kept in its history (`accesses.getOne` with `includeHistory`), `modifiedBy` is the access that wrote the trigger. Read the grant again before the next `accesses.update` or scope update naming a serial. The trigger's `accessId` stays the base id.
+
 `source` tells the collector's app whether the change came from accepting their proposal, from a user-initiated CMC trigger, or from a raw `accesses.update` call (post-hook).
 
 **`newPermissions` is the user-facing permission set only.** The plugin auto-merges the CMC-internal machinery permissions (`:_cmc:inbox`, the per-peer `:_cmc:apps:*:chats:<slug>` and `collectors:<slug>` streams) back from the access's current permissions before applying the update. You don't need to include them; if you do, your `:_cmc:*` entries are filtered out and the access's existing machinery survives (the plugin owns these, they're how chat / system delivery keeps working). Forgetting them used to silently break the back-channel; this auto-merge is what now prevents that.
@@ -1355,7 +1359,7 @@ await connection.api([{
     type: 'consent/invalidate-link-cmc',
     content: {
       capabilityId: '<the-capability-id-from-the-original-request-event>',
-      reason: { en: 'Recruitment closed' } // optional, advisory only
+      reason: { en: 'Recruitment closed' } // optional, advisory only; a localized text
     }
   }
 }]);
@@ -2011,7 +2015,7 @@ What CMC does NOT solve here: if the bridge needs to read patient data streams (
 | `cmc-event-type-not-allowed` | inbox delivery | Counterparty tried to write a type its role doesn't permit. | Check the role-vs-type table. |
 | `cmc-capability-consumed` | trigger status `failed` | Capability was single-use and someone accepted it first. | Capability is dead; ask for a re-issue. |
 | `cmc-capability-invalid` | trigger status `failed` | The capability URL no longer authenticates: its `request.expiresAt` has passed, or the token never existed. Not applicable to open-link invites issued without expiry (unless the URL is wrong). | Ask requester to re-issue. |
-| `stale-access-id` | `consent/scope-update-cmc` trigger status `failed` | The `accessId` names the grant with a serial (`<base>:<serial>`) that isn't its current one: the id was read before a later `accesses.update` of the grant; nothing changed. A scope update does not change the serial, so this detects `accesses.update` only. Without a serial no version is named. A `consent/revoke-cmc` is never refused this way: any serial designates the access. | Re-read via `accesses.get`; retry. |
+| `stale-access-id` | `consent/scope-update-cmc` trigger status `failed` | The `accessId` names the grant with a serial (`<base>:<serial>`) that isn't its current one: the id was read before a later `accesses.update` or scope update of the grant; nothing changed (an id asking for what the grant already holds completes). Without a serial no version is named. A `consent/revoke-cmc` is never refused this way: any serial designates the access. | Re-read via `accesses.get`; retry. |
 | `cmc-insufficient-permissions` | `consent/scope-update-cmc` trigger status `failed` (user side) | The access writing the answer cannot update the grant or grant the proposed permissions; nothing applied. | Answer with the personal token. |
 | `recipient-not-found` | trigger status `failed` | `to:` username doesn't exist locally. | Use capability URL hand-off. |
 | `system-messaging-not-permitted` | trigger status `failed` | Counterparty's data-grant lacks `features.systemMessaging`. | Re-issue request with the feature. |

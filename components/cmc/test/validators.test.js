@@ -332,6 +332,38 @@ describe('[CMCVAL] cmc/validators', () => {
     });
   });
 
+  it('[VIL1] invalidate-link: a capabilityId, an optional localized reason', () => {
+    expectValid('consent/invalidate-link-cmc', { capabilityId: 'cap-1' });
+    expectValid('consent/invalidate-link-cmc', { capabilityId: 'cap-1', reason: { en: 'sent to the wrong person' } });
+    for (const content of [null, 'cap-1', {}, { capabilityId: '' }, { capabilityId: 12 }]) {
+      assert.equal(V.validate('consent/invalidate-link-cmc', content).valid, false, JSON.stringify(content));
+    }
+    for (const reason of ['text', {}, { en: 1 }, { english: 'x' }]) {
+      expectInvalid('consent/invalidate-link-cmc', { capabilityId: 'cap-1', reason }, 'content.reason');
+    }
+  });
+
+  it('[RQMB1] an offer\'s requesterMeta is bounded on the author\'s own write, and read as is without the option', () => {
+    const offer = (requesterMeta) => ({ ...VALID_REQUEST, requesterMeta });
+    const own = (meta) => V.validate('consent/request-cmc', offer(meta), { boundRequesterMeta: true });
+    const x = (n) => 'x'.repeat(n);
+    const full = { displayName: x(200), appId: x(200), appUrl: x(2048), username: x(200), host: x(253), from: { username: x(200), host: x(253) }, note: x(1000), n: 12, flag: true, none: null };
+    assert.deepEqual(own(full), { valid: true, errors: [] });
+    assert.equal(own({ displayName: '\u00e9'.repeat(200) }).valid, true, 'characters, not bytes');
+    for (const [meta, path] of [
+      [{ displayName: x(201) }, 'displayName'], [{ appId: x(201) }, 'appId'], [{ appUrl: x(2049) }, 'appUrl'], [{ username: x(201) }, 'username'],
+      [{ host: x(254) }, 'host'], [{ from: { host: x(254) } }, 'from.host'], [{ note: x(1001) }, 'note'], [{ list: [x(3), x(1001)] }, 'list[1]'], [{ constructor: x(1001) }, 'constructor'],
+    ]) {
+      const r = own(meta);
+      assert.equal(r.valid, false, path);
+      assert.ok(r.errors.some((e) => e.startsWith('content.requesterMeta.' + path + ': must be at most')), r.errors.join('; '));
+      expectValid('consent/request-cmc', offer(meta));
+    }
+    const many = Object.fromEntries(Array.from({ length: 12 }, (_, i) => ['k' + i, x(900)]));
+    assert.match(own(many).errors.join(), /at most 8192 bytes/);
+    expectValid('consent/request-cmc', offer(many));
+  });
+
   it('[FPN6] an offer naming an unknown feature permission is refused with `knownFeaturesOnly`, read as is without it', () => {
     const offer = {
       ...VALID_REQUEST,
