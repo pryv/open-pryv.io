@@ -15,7 +15,10 @@
  * snapshot store missing data that a later restore copies into the live
  * database.
  *
- *  1. SIGTERM the workers, stop the master's own services (timers, ACME, DNS);
+ *  0. stop what could fork a worker (`beforeStop`: the rolling restart);
+ *  1. SIGTERM the workers (also those disconnected by the rolling restart and
+ *     still finishing, `otherWorkers`), stop the master's own services
+ *     (timers, ACME, DNS);
  *  2. wait for the workers to exit (bounded; SIGKILL the ones left);
  *  3. stop rqlited and wait for it to exit (it has its own SIGKILL fallback);
  *  4. exit(0).
@@ -40,6 +43,10 @@ interface ClusterLike {
 
 interface MasterShutdownOpts {
   cluster: ClusterLike;
+  /** Called first: stops what could fork a worker (the rolling restart of the workers). */
+  beforeStop?: () => void;
+  /** Workers no longer in `cluster.workers` that still run (disconnected by the rolling restart): waited for too. */
+  otherWorkers?: () => WorkerLike[];
   /** Stops the master's own services (timers, ACME, DNS). */
   stopServices?: () => Promise<void> | void;
   /** Resolves once rqlited has exited (or at once when none runs). */
@@ -63,6 +70,8 @@ interface MasterShutdown {
 function createMasterShutdown (opts: MasterShutdownOpts): MasterShutdown {
   const {
     cluster,
+    beforeStop,
+    otherWorkers,
     stopServices,
     stopRqlite,
     log,
@@ -78,9 +87,12 @@ function createMasterShutdown (opts: MasterShutdownOpts): MasterShutdown {
 
   // A worker stays in `cluster.workers` until it has both exited and
   // disconnected, in either order: judge by its state, not by membership.
+  // A worker disconnected on purpose has left it already: `otherWorkers`.
   function liveWorkers (): WorkerLike[] {
-    return Object.values(cluster.workers ?? {})
-      .filter((w): w is WorkerLike => w != null && !(typeof w.isDead === 'function' && w.isDead()));
+    let others: WorkerLike[] = [];
+    try { others = otherWorkers?.() ?? []; } catch { /* none */ }
+    const all = new Set<WorkerLike | undefined>([...Object.values(cluster.workers ?? {}), ...others]);
+    return [...all].filter((w): w is WorkerLike => w != null && !(typeof w.isDead === 'function' && w.isDead()));
   }
 
   function waitForWorkers (): Promise<boolean> {
@@ -111,6 +123,7 @@ function createMasterShutdown (opts: MasterShutdownOpts): MasterShutdown {
       exit(1);
     }, deadlineMs);
     try {
+      try { beforeStop?.(); } catch (err) { warn(`Stopping the forks of workers failed: ${(err as Error).message}`); }
       for (const w of liveWorkers()) {
         try { w.process.kill('SIGTERM'); } catch { /* already gone */ }
       }

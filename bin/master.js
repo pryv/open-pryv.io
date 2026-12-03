@@ -823,6 +823,10 @@ if (cluster.isPrimary) {
     const restartBackoff = createWorkerRestartBackoff();
     const workerStartedAt = new Map(); // worker.id → fork time (ms)
     cluster.on('fork', (worker) => workerStartedAt.set(worker.id, Date.now()));
+    // A reply to a worker whose channel is closed (one the rolling restart
+    // disconnected while it finishes its requests) must not end the master.
+    const { guardWorkerErrors, createWorkerRoles } = require('business/src/workerRollingRestart.ts');
+    guardWorkerErrors(cluster, warn);
 
     // Observability env vars workers inherit via setupPrimary.
     // Effective config comes from `Platform.getObservabilityConfig()` which
@@ -860,8 +864,13 @@ if (cluster.isPrimary) {
     // (euc1 api workers were crash-looping on Mongo).
     cluster.setupPrimary({ args: process.argv.slice(2) });
 
-    let webhooksWorkerId = null; // cluster id of the API worker running the webhooks service
-    let cmcLoopWorkerId = null; // cluster id of the API worker running the CMC retry loop
+    // One API worker runs the webhooks service: every worker receives every
+    // change notification and every webhook, so a service in each worker
+    // would call each webhook once per worker. One API worker runs the CMC
+    // retry loop and ledger pass, for the same reason. The replacement of a
+    // crashed holder takes the role over, so a crash never stops them until
+    // the master restarts (business/src/workerRollingRestart.ts WorkerRoles).
+    const workerRoles = createWorkerRoles(['webhooks', 'cmcLoop']);
     log(`Forking ${numApiWorkers} API worker(s)`);
     for (let i = 0; i < numApiWorkers; i++) {
       forkApiWorker();
@@ -871,14 +880,9 @@ if (cluster.isPrimary) {
     // its replacement listens): the replacement takes its roles at once.
     function forkApiWorker (replacing = null) {
       const id = apiWorkerId++;
-      // One API worker runs the webhooks service: every worker receives every
-      // change notification and every webhook, so a service in each worker
-      // would call each webhook once per worker. Its replacement takes over.
-      const runsWebhooks = webhooksWorkerId == null || (replacing != null && webhooksWorkerId === replacing.id);
-      // One API worker runs the CMC retry loop and ledger pass, for the same
-      // reason; its replacement takes over too, so a worker crash never
-      // stops the loop until the master restarts.
-      const runsCmcLoop = cmcLoopWorkerId == null || (replacing != null && cmcLoopWorkerId === replacing.id);
+      const roles = workerRoles.forFork(replacing != null ? replacing.id : null);
+      const runsWebhooks = roles.includes('webhooks');
+      const runsCmcLoop = roles.includes('cmcLoop');
       const worker = cluster.fork({
         PRYV_WORKER_TYPE: 'api',
         PRYV_BOILER_SUFFIX: `-w${id}`,
@@ -887,8 +891,7 @@ if (cluster.isPrimary) {
         ...observabilityEnv
       });
       workerTypes.set(worker.id, 'api');
-      if (runsWebhooks) webhooksWorkerId = worker.id;
-      if (runsCmcLoop) cmcLoopWorkerId = worker.id;
+      workerRoles.assign(worker.id, roles);
       log(`API worker w${id} started (pid ${worker.process.pid})${runsWebhooks ? ', runs the webhooks service' : ''}${runsCmcLoop ? ', runs the CMC retry loop' : ''}`);
       return worker;
     }
@@ -1005,9 +1008,13 @@ if (cluster.isPrimary) {
         .filter((w) => w != null && workerTypes.has(w.id))
         .map((w) => ({ worker: w, kind: workerTypes.get(w.id) })),
       fork: (kind, replacing) => kind === 'hfs' ? forkHfsWorker() : forkApiWorker(replacing),
-      onAbort: (replacing, candidate) => {
-        if (webhooksWorkerId === candidate.id) webhooksWorkerId = replacing.id;
-        if (cmcLoopWorkerId === candidate.id) cmcLoopWorkerId = replacing.id;
+      roles: workerRoles,
+      // The old worker ended while its replacement booted, and the
+      // replacement failed: replaced as after a crash (back-off included).
+      onReplacedDied: (kind, old) => {
+        const startedAt = workerStartedAt.get(old.id);
+        workerStartedAt.delete(old.id);
+        replaceWorker(kind, startedAt == null ? 0 : Date.now() - startedAt);
       },
       beforeRun: () => masterPlatformConfig.beforeWorkersRestart(),
       onDone: () => masterPlatformConfig.afterWorkersRestart(),
@@ -1058,11 +1065,16 @@ if (cluster.isPrimary) {
     const { createMasterShutdown } = require('business/src/masterShutdown.ts');
     const masterShutdown = createMasterShutdown({
       cluster,
+      // No fork once the shutdown started; the workers the rolling restart
+      // disconnected are ended and waited for like the others.
+      beforeStop: () => workersRestart.stop(),
+      otherWorkers: () => workersRestart.retiring(),
       stopServices: async () => {
         clearInterval(keepAlive);
         clearInterval(accessStateSweep);
         platformIntegrityMonitor.stop();
         require('../components/business/src/platformConfig/boot.ts').stopPlatformConfigPolling();
+        masterPlatformConfig.stop();
         // Stop ACME orchestrator (clears intervals)
         if (acmeOrchestrator) acmeOrchestrator.stop();
         if (dnsServer) await dnsServer.stop();
@@ -1084,24 +1096,30 @@ if (cluster.isPrimary) {
         masterShutdown.onWorkerExit();
         return;
       }
-      const startedAt = workerStartedAt.get(worker.id);
-      workerStartedAt.delete(worker.id);
       // Ended by a rolling restart (replaced, or a replacement that failed):
-      // not a crash, no back-off, no replacement (its roles moved at fork).
-      if (workersRestart != null && workersRestart.isPlannedExit(worker.id)) {
-        workersRestart.forget(worker.id);
-        if (worker.id === webhooksWorkerId) webhooksWorkerId = null;
-        if (worker.id === cmcLoopWorkerId) cmcLoopWorkerId = null;
+      // not a crash, no back-off, no replacement (its roles moved at fork,
+      // or go back to the worker a failed replacement was replacing).
+      if (workersRestart != null && workersRestart.handleExit(worker)) {
+        // The fork time of an old worker that died while its replacement
+        // booted stays for onReplacedDied (the back-off reads its uptime).
+        if (!workersRestart.isBeingReplaced(worker.id)) workerStartedAt.delete(worker.id);
         log(`${type ?? 'unknown'} worker pid ${worker.process.pid} ended by the rolling restart (code=${code} signal=${signal})`);
         return;
       }
+      const startedAt = workerStartedAt.get(worker.id);
+      workerStartedAt.delete(worker.id);
       const uptimeMs = startedAt == null ? 0 : Date.now() - startedAt;
-      const delayMs = restartBackoff.onWorkerExit(type ?? 'api', uptimeMs);
       // Released at once, not after the delay: the next API worker forked
-      // (this one's replacement or another's) takes over the webhooks service.
-      if (worker.id === webhooksWorkerId) webhooksWorkerId = null;
-      if (worker.id === cmcLoopWorkerId) cmcLoopWorkerId = null;
-      log(`${type ?? 'unknown'} worker pid ${worker.process.pid} died (code=${code} signal=${signal}) after ${Math.round(uptimeMs / 1000)}s, ` +
+      // (this one's replacement or another's) takes over the roles.
+      workerRoles.move(worker.id, null);
+      log(`${type ?? 'unknown'} worker pid ${worker.process.pid} died (code=${code} signal=${signal}) after ${Math.round(uptimeMs / 1000)}s`);
+      replaceWorker(type, uptimeMs);
+    });
+
+    /** Forks the replacement of a dead worker of `type`, after the back-off delay. */
+    function replaceWorker (type, uptimeMs) {
+      const delayMs = restartBackoff.onWorkerExit(type ?? 'api', uptimeMs);
+      log(`${type ?? 'unknown'} worker: ` +
         (delayMs > 0 ? `restarting in ${Math.round(delayMs / 1000)}s (it keeps dying soon after start)` : 'restarting'));
       setTimeout(() => {
         if (masterShutdown.isShuttingDown()) return;
@@ -1113,7 +1131,7 @@ if (cluster.isPrimary) {
           forkApiWorker();
         }
       }, delayMs);
-    });
+    }
 
     // A worker leaves `cluster.workers` once it has both exited and
     // disconnected, in either order.
