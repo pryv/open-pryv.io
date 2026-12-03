@@ -4,8 +4,15 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
-import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url);
+import type { ConfigLike } from '@pryv/boiler';
+import { factory as errors } from 'errors';
+import * as mailing from './mailing.ts';
+import * as mailBudgets from './mailBudgets.ts';
+import * as emailsContainer from 'business/src/emails/container.ts';
+import * as emailsOperations from 'business/src/emails/operations.ts';
+import { buildVerifyLink } from 'business/src/emails/verifyLink.ts';
+import { describeVerificationMail } from 'business/src/emails/mailCapability.ts';
+import { formatVerifyCode } from 'business/src/emails/verificationCode.ts';
 
 /**
  * The verification mail of an account address (an added or resent address,
@@ -15,16 +22,9 @@ const require = createRequire(import.meta.url);
  * slot, the per-account daily address budget, then the delivery.
  */
 
-const errors = require('errors').factory;
-const mailing = require('./mailing.ts');
-const mailBudgets = require('./mailBudgets.ts');
-const emailsContainer = require('business/src/emails/container.ts');
-const emailsOperations = require('business/src/emails/operations.ts');
-const { buildVerifyLink } = require('business/src/emails/verifyLink.ts');
-const { describeVerificationMail } = require('business/src/emails/mailCapability.ts');
-const { formatVerifyCode } = require('business/src/emails/verificationCode.ts');
+/** The settings the mail transport takes (`services.email`). */
+type EmailSettings = Parameters<typeof mailing.sendmailMetered>[1];
 
-type ConfigLike = { get: (key: string) => unknown };
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void };
 type UsersRepositoryLike = { getOnePropertyValue (userId: string, key: string): Promise<unknown> };
 
@@ -32,8 +32,6 @@ type UsersRepositoryLike = { getOnePropertyValue (userId: string, key: string): 
 type MailAccount = { id: string; username: string; language?: string | null };
 /** `code`: the short code of the same mail, absent or null when none was minted. */
 type Minted = { value: string; token: string; code?: string | null };
-
-type EmailSettingsLike = { verifyEmailTemplate: string; defaultLang?: string; [k: string]: unknown };
 
 export type VerificationMailer = {
   /** Whether the verification mail is switched on and configured on this core. */
@@ -48,7 +46,7 @@ export type VerificationMailer = {
 
 export function createVerificationMailer (deps: { config: ConfigLike; logger: LoggerLike; usersRepository: UsersRepositoryLike }): VerificationMailer {
   const { config, logger, usersRepository } = deps;
-  const getEmail = () => config.get('services:email') as EmailSettingsLike;
+  const getEmail = () => config.get('services:email') as EmailSettings & { verifyEmailTemplate: string };
   const getAuth = () => config.get('auth') as { emailVerificationPageURL: string };
 
   function isLive (): boolean {
