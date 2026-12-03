@@ -84,6 +84,7 @@ const { getApplication } = require('api-server/src/application.ts');
 const { databaseFixture } = require('test-helpers');
 const { pubsub } = require('messages');
 const userLocalDirectory = require('storage').userLocalDirectory;
+const { removeTestUserDirectory } = require('./removeTestUserDirectory.ts');
 
 let initTestsDone = false;
 let initCoreDone = false;
@@ -263,13 +264,17 @@ const SLOW_CHECK_MS = 5000;
 // The per-test integrity hooks get their own limit instead of the suite's
 // (20 s for api-server): a hook timeout stops the whole run. On SQLite
 // almost all of the check is the users index side: it opens the files of
-// every user directory the index does not list, and deleted test accounts
-// keep their directories, so a long suite holds about a thousand of them by
-// its end. Those reads are synchronous: the same check takes 0.2 to 2 s on
-// an idle machine and reached 78 s with sibling suites loading it (load
-// average about twice the cores), the event loop blocked throughout (no
+// every user directory the index does not list (see
+// `removeOrphanUserDirectories`, which keeps their number down). Those reads
+// are synchronous: with about a thousand such directories the check took 0.2
+// to 2 s on an idle machine and reached 78 s with sibling suites loading it
+// (load average about twice the cores), the event loop blocked throughout (no
 // watchdog line, mocha reports the timeout only once the check returns).
 const INTEGRITY_HOOK_TIMEOUT_MS = 180000;
+// A user directory changed more recently than this is left to the next
+// check: an account another process is registering has its directory before
+// its index entry.
+const ORPHAN_DIRECTORY_MIN_AGE_MS = 10000;
 // The full check runs once per test file (at its first test, once the
 // storages are up) and once at the end of the run, not before and after
 // every test: its cost grows with the users a suite holds, and twice per
@@ -347,6 +352,38 @@ function getMochaHooks (isParallelMode = false) {
           'left users behind) — run `just clean-test-data` and retry before ' +
           'suspecting the code under test.');
       }
+    }
+    await removeOrphanUserDirectories();
+  }
+
+  /**
+   * SQLite (per-user files), after a check that passed: removes the user
+   * directories the users index does not list. The check reports each such
+   * directory that holds rows, so these hold none. Accounts a test deletes
+   * with `usersRepository.deleteOne` or `deleteAll` keep their directory
+   * (the account deletion flow wipes it as a step of its own), and so do
+   * accounts a suite leaves behind once a later reset wipes the index; the
+   * check opens the files of every one of them, so left in place they cost
+   * more at each file of the run. The platform trail is not an account and
+   * stays.
+   */
+  async function removeOrphanUserDirectories () {
+    if (process.env.STORAGE_ENGINE !== 'sqlite') return;
+    const { isPlatformTrail } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    const userIds: string[] = await userLocalDirectory.listUserIds();
+    // Read after the directories: an account registered meanwhile is known.
+    const indexed = new Set(Object.values(await usersIndex.getAllByUsername()));
+    const settledBefore = Date.now() - ORPHAN_DIRECTORY_MIN_AGE_MS;
+    for (const userId of userIds) {
+      if (indexed.has(userId) || isPlatformTrail(userId)) continue;
+      let changed: number;
+      try {
+        changed = (await fs.promises.stat(userLocalDirectory.getPathForUser(userId))).mtimeMs;
+      } catch {
+        continue; // removed meanwhile
+      }
+      if (changed > settledBefore) continue;
+      await removeTestUserDirectory(userId);
     }
   }
 
