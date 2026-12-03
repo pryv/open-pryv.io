@@ -1,0 +1,284 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { dirname } from 'node:path';
+const require = createRequire(import.meta.url);
+const __dirname = dirname(fileURLToPath(import.meta.url));
+/* global initTests, initCore, getNewFixture, assert */
+
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { childStorageEngineEnv } = require('test-helpers');
+const cuid = require('cuid');
+const { getMall } = require('mall');
+const { integrity } = require('business');
+const { fromCallback, ApiEndpoint } = require('utils');
+const { getStorageLayer } = require('storage');
+
+const CLI = path.resolve(__dirname, '../../../bin/cmc-scrub-credentials.js');
+const RESPONSE = 'response/collector-v1';
+const INVITE = 'invite/collector-v1';
+const REQUEST = 'request/collector-client-v1';
+const T0 = 1700000000;
+
+/**
+ * [LGCC] bin/cmc-scrub-credentials.js: the legacy collector records
+ * (`--legacy-collector`), and the CMC run left as it was.
+ */
+describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
+  this.timeout(180000);
+  let fixtures, mall, accesses, doctor, patient;
+  const tokens = {
+    live: 'live-' + cuid(),
+    deleted: 'deleted-' + cuid(),
+    expired: 'expired-' + cuid(),
+    never: 'never-' + cuid(),
+    elsewhere: 'elsewhere-' + cuid(),
+    doctor: 'doctor-' + cuid(),
+    copy: 'copy-' + cuid()
+  };
+  const ids = {};
+  const accessIds = {};
+
+  function runCli (username, args) {
+    const res = spawnSync('node', [CLI, '--user', username, ...args], {
+      cwd: path.resolve(__dirname, '../../../'),
+      // `service.api` as an operator's file gives it (the CLI does not fetch the service information).
+      env: { ...process.env, ...childStorageEngineEnv(), service__api: ApiEndpoint.build('{username}') },
+      encoding: 'utf8',
+      timeout: 90000
+    });
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    for (const [name, token] of Object.entries(tokens)) {
+      assert.ok(!(res.stdout + res.stderr).includes(token), 'the output never holds a token (' + name + ')');
+    }
+    return res.stdout;
+  }
+  const dry = (username) => runCli(username, ['--legacy-collector', '--dry-run']);
+
+  const localStore = () => mall.events.eventsStores.get('local');
+  async function allRows (username) {
+    return await localStore()._getRowsOfTypesPage(username, [RESPONSE, INVITE, REQUEST, 'note/txt', 'consent/accept-cmc'], null, 1000);
+  }
+  async function rowOf (username, id) {
+    const row = (await allRows(username)).find((r) => r.id === id);
+    assert.ok(row != null, 'row ' + id);
+    return row;
+  }
+  function assertIntegrity (row, label) {
+    if (!integrity.events.isActive) return;
+    assert.strictEqual(row.integrity, integrity.events.hash({ ...row, id: row.headId ?? row.id }), label + ': integrity matches the row');
+  }
+
+  async function event (username, key, data) {
+    ids[key] = cuid();
+    await mall.events.create(username, { id: ids[key], time: T0, created: 1500, createdBy: 'a-old', modified: 1600, modifiedBy: 'a-old', ...data });
+  }
+  async function versionRow (username, key, headKey, data) {
+    ids[key] = cuid();
+    const version = { time: T0, created: 1500, createdBy: 'a-old', modified: 1550, modifiedBy: 'a-old', ...data };
+    const hash = integrity.events.hash({ ...version, id: ids[headKey] });
+    await mall.events.create(username, { ...version, id: ids[key], headId: ids[headKey], integrity: hash }, null, true);
+  }
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    mall = await getMall();
+    accesses = (await getStorageLayer()).accesses;
+    fixtures = getNewFixture();
+    doctor = 'lgd' + cuid.slug().toLowerCase();
+    patient = 'lgp' + cuid.slug().toLowerCase();
+    const doctorUser = await fixtures.user(doctor);
+    const patientUser = await fixtures.user(patient);
+    for (const suffix of ['inbox', 'archive', 'pending', 'active', 'error']) {
+      await doctorUser.stream({ id: 'col-' + suffix, name: suffix + cuid.slug() });
+    }
+    await patientUser.stream({ id: 'app-client-dr-form', name: 'forms' });
+
+    // The patient's accesses the doctor's records name.
+    for (const name of ['live', 'deleted', 'expired']) {
+      accessIds[name] = cuid();
+      await patientUser.access({
+        id: accessIds[name],
+        token: tokens[name],
+        type: 'shared',
+        name,
+        ...(name === 'expired' ? { expires: T0 } : {}),
+        clientData: name === 'expired'
+          ? null
+          : { 'some-app': { version: 0, eventData: { id: 'e', type: REQUEST, content: { apiEndpoint: ApiEndpoint.build(doctor, tokens.copy) } } } }
+      });
+    }
+    await fromCallback((cb) => accesses.snapshotHead({ id: patient, username: patient }, accessIds.live, cb));
+    await fromCallback((cb) => accesses.delete({ id: patient, username: patient }, { id: accessIds.deleted }, cb));
+    // The doctor's access the patient's record names.
+    accessIds.doctor = cuid();
+    await doctorUser.access({ id: accessIds.doctor, token: tokens.doctor, type: 'shared', name: 'public-form' });
+
+    // Doctor: responses.
+    await event(doctor, 'inbox', { type: RESPONSE, streamIds: ['col-inbox'], content: { type: 'accept', eventId: 'x1', apiEndpoint: ApiEndpoint.build(patient, tokens.live), extra: { kept: true } } });
+    await event(doctor, 'archive', { type: RESPONSE, streamIds: ['col-archive'], content: { type: 'accept', eventId: 'x2', apiEndpoint: ApiEndpoint.build(patient, tokens.deleted) } });
+    await versionRow(doctor, 'archiveV', 'archive', { type: RESPONSE, streamIds: ['col-inbox'], content: { type: 'accept', eventId: 'x2', apiEndpoint: ApiEndpoint.build(patient, tokens.deleted) } });
+    await event(doctor, 'refuse', { type: RESPONSE, streamIds: ['col-archive'], content: { type: 'refuse', eventId: 'x3' } });
+    // Doctor: invites.
+    await event(doctor, 'pending', { type: INVITE, streamIds: ['col-pending'], content: { name: 'Bob', customData: {} } });
+    await event(doctor, 'active', { type: INVITE, streamIds: ['col-active'], content: { name: 'Bob', customData: { u: 'https://custom-user@c.example.com/' }, apiEndpoint: ApiEndpoint.build(patient, tokens.live) } });
+    await event(doctor, 'activeTrashed', { type: INVITE, streamIds: ['col-active'], trashed: true, content: { name: 'Eve', apiEndpoint: ApiEndpoint.build(patient, tokens.expired) } });
+    await event(doctor, 'error', { type: INVITE, streamIds: ['col-error'], content: { name: 'Al', errorType: 'x', apiEndpoint: 'https://' + tokens.elsewhere + '@' + patient + '.elsewhere.example/' } });
+    await event(doctor, 'never', { type: INVITE, streamIds: ['col-error'], content: { name: 'Zoe', apiEndpoint: ApiEndpoint.build(patient, tokens.never) } });
+    await event(doctor, 'odd', { type: INVITE, streamIds: ['col-error'], content: { name: 'Odd', apiEndpoint: tokens.never + '@host.example/' } });
+    // Deleted with its content kept (as the `keep-everything` deletion mode does).
+    await event(doctor, 'deleted', { type: INVITE, streamIds: ['col-active'], content: { name: 'Del', apiEndpoint: ApiEndpoint.build(patient, tokens.live) }, deleted: T0 + 5 });
+    // Its head became another type: only the version row is a collector record.
+    await event(doctor, 'other', { type: 'note/txt', streamIds: ['col-active'], content: 'https://note-token@keep.example.com/' });
+    await versionRow(doctor, 'otherV', 'other', { type: INVITE, streamIds: ['col-active'], content: { name: 'Old', apiEndpoint: ApiEndpoint.build(patient, tokens.live) } });
+    // A CMC record, in the scope of the run without the option.
+    await event(doctor, 'cmc', { type: 'consent/accept-cmc', streamIds: [':_cmc:apps:lgc-app'], content: { status: 'completed', capabilityUrl: 'https://cap-token@cap.example.com/' } });
+
+    // Patient: requests.
+    const accessInfo = { id: accessIds.doctor, token: tokens.doctor, type: 'shared', name: 'public-form', user: { username: doctor } };
+    await event(patient, 'request', {
+      type: REQUEST,
+      streamIds: ['app-client-dr-form'],
+      content: { apiEndpoint: ApiEndpoint.build(doctor, tokens.doctor), requesterEventId: 'r1', requesterEventData: { title: 'q' }, accessInfo, status: 'Active' }
+    });
+    await versionRow(patient, 'requestV', 'request', {
+      type: REQUEST,
+      streamIds: ['app-client-dr-form'],
+      content: { apiEndpoint: ApiEndpoint.build(doctor, tokens.doctor), requesterEventId: 'r1', accessInfo, status: 'Incoming' }
+    });
+  });
+
+  after(async function () {
+    await fixtures.clean();
+  });
+
+  it('[LGC1] a dry run counts per type, state and named access, and writes nothing', async function () {
+    const before = await allRows(doctor);
+    const out = dry(doctor);
+    assert.match(out, /--legacy-collector: DRY-RUN \(no writes\)/);
+    assert.match(out, /records seen\s+10\n/);
+    assert.match(out, /records rewritten\s+7 \(would be\)/);
+    assert.match(out, /version rows rewritten\s+2 \(would be\)/);
+    assert.match(out, /already clean\s+3\n/);
+    assert.match(out, /apiEndpoint not understood \(left as is\)\s+1\n/);
+    assert.match(out, /integrity not verifying \(kept as stored\)\s+0\n/);
+    assert.ok(out.includes('account ' + doctor + '\n'));
+    assert.match(out, /records 10 \(trashed 1, deleted 1\), rewritten 7 \(would be\), version rows rewritten 2 \(would be\)/);
+    const line = (key, records, withToken, versions, live, dead, elsewhere) => assert.ok(out.includes(key + ': ' + records + ' record(s), ' +
+      withToken + ' with a token, ' + versions + ' version row(s) with a token; tokens naming an access: live ' + live + ', not live ' + dead +
+      ', elsewhere ' + elsewhere + '\n'), key + '\n' + out);
+    line(RESPONSE + ' [inbox]', 1, 1, 1, 1, 1, 0);
+    line(RESPONSE + ' [archive]', 2, 1, 0, 0, 1, 0);
+    line(INVITE + ' [pending]', 1, 0, 0, 0, 0, 0);
+    line(INVITE + ' [active]', 3, 3, 1, 1, 1, 0);
+    line(INVITE + ' [error]', 3, 2, 0, 0, 1, 1);
+    const live = out.split('\n').filter((l) => l.includes('LIVE access'));
+    assert.strictEqual(live.length, 1, out);
+    assert.ok(live[0].includes(patient + '/' + accessIds.live + ' (shared), named by event(s) '), live[0]);
+    for (const key of ['inbox', 'active', 'deleted', 'other']) assert.ok(live[0].includes(ids[key]), key + ': ' + live[0]);
+    assert.match(out, /NOT CLEANED: 1 row\(s\) hold a credential in field: customData/);
+    assert.ok(out.includes('NOT UNDERSTOOD: apiEndpoint of event ' + ids.odd + ' '), out);
+    assert.ok(!out.includes('clientData holds'), 'no access of the doctor holds a copy');
+    assert.deepStrictEqual(await allRows(doctor), before, 'nothing written');
+  });
+
+  it('[LGC2] the dry run of the other account: the token is counted once, the accesses with a copy are listed', async function () {
+    const out = dry(patient);
+    assert.match(out, /records rewritten\s+1 \(would be\)/);
+    assert.match(out, /version rows rewritten\s+1 \(would be\)/);
+    assert.ok(out.includes(REQUEST + ' [Active]: 1 record(s), 1 with a token, 0 version row(s) with a token; tokens naming an access: live 1, not live 0, elsewhere 0\n'), out);
+    assert.ok(out.includes(REQUEST + ' [Incoming]: 0 record(s), 0 with a token, 1 version row(s) with a token; tokens naming an access: live 1,'), out);
+    assert.ok(out.includes('LIVE access ' + doctor + '/' + accessIds.doctor + ' (shared), named by event(s) ' + ids.request + '\n'), out);
+    assert.ok(out.includes('accesses whose clientData holds a copy of a request record (not rewritten): 2\n'), out);
+    assert.ok(out.includes('access ' + accessIds.live + ' (shared, live), with a token, 1 version row(s)\n'), out);
+    assert.ok(out.includes('access ' + accessIds.deleted + ' (shared, deleted), with a token\n'), out);
+    assert.ok(!out.includes(accessIds.expired), out);
+  });
+
+  const cmcOutput = (mode, scrubbed, clean) => [
+    'cmc-scrub-credentials: ' + mode,
+    '  users scanned       1',
+    '  records seen        1',
+    '  records scrubbed    ' + scrubbed,
+    '  already clean       ' + clean,
+    '  skipped (unsettled) 0'
+  ];
+  const linesOf = (out) => out.split('\n').filter((l) => l !== '');
+
+  it('[LGC3] the run without the option reports the CMC records only, as before', async function () {
+    assert.deepStrictEqual(linesOf(runCli(doctor, ['--dry-run'])), cmcOutput('DRY-RUN (no writes)', 1, 0));
+  });
+
+  it('[LGC4] a run rewrites heads (trashed and deleted too) and version rows, keeps everything else, and a second run finds nothing', async function () {
+    const before = new Map([...await allRows(doctor), ...await allRows(patient)].map((r) => [r.id, r]));
+    const accessBefore = await fromCallback((cb) => accesses.exportAll({ id: patient, username: patient }, cb));
+    const out = runCli(doctor, ['--legacy-collector']) + runCli(patient, ['--legacy-collector']);
+    assert.match(out, /--legacy-collector: rewrite\n/);
+    assert.match(out, /records rewritten\s+7\n/);
+    assert.match(out, /LIVE access/);
+
+    const rows = new Map([...await allRows(doctor), ...await allRows(patient)].map((r) => [r.id, r]));
+    assert.deepStrictEqual([...rows.keys()].sort(), [...before.keys()].sort(), 'no row added or removed');
+    const dirty = { inbox: patient, archive: patient, archiveV: patient, active: patient, activeTrashed: patient, never: patient, deleted: patient, otherV: patient, request: doctor, requestV: doctor };
+    for (const [key, owner] of Object.entries(dirty)) {
+      const row = rows.get(ids[key]);
+      const was = before.get(ids[key]);
+      const content = { ...was.content, apiEndpoint: ApiEndpoint.build(owner) };
+      if (content.accessInfo != null) {
+        content.accessInfo = { ...content.accessInfo };
+        delete content.accessInfo.token;
+      }
+      assert.deepStrictEqual({ ...row, integrity: null }, { ...was, integrity: null, content }, key);
+      assert.notStrictEqual(row.integrity, was.integrity, key + ': integrity recomputed');
+      assertIntegrity(row, key);
+    }
+    assert.strictEqual(rows.get(ids.error).content.apiEndpoint, 'https://' + patient + '.elsewhere.example/');
+    for (const key of ['refuse', 'pending', 'odd', 'other', 'cmc']) assert.deepStrictEqual(rows.get(ids[key]), before.get(ids[key]), key + ': untouched');
+    assert.strictEqual((await rowOf(doctor, ids.activeTrashed)).trashed, true);
+    assert.deepStrictEqual(await fromCallback((cb) => accesses.exportAll({ id: patient, username: patient }, cb)), accessBefore, 'no access changed or revoked');
+
+    for (const username of [doctor, patient]) {
+      const again = dry(username);
+      assert.match(again, /records rewritten\s+0 \(would be\)/);
+      assert.match(again, /version rows rewritten\s+0 \(would be\)/);
+      assert.ok(!again.includes('LIVE access'), again);
+    }
+    // The copies in clientData are still reported: not rewritten.
+    assert.ok(dry(patient).includes('(not rewritten): 2\n'));
+  });
+
+  it('[LGC6] the run without the option rewrites the CMC record and touches no legacy record', async function () {
+    const id = cuid();
+    await mall.events.create(doctor, { id, type: INVITE, streamIds: ['col-active'], time: T0, content: { name: 'C', apiEndpoint: ApiEndpoint.build(patient, tokens.never) } });
+    const before = (await allRows(doctor)).filter((r) => r.id !== ids.cmc);
+    assert.deepStrictEqual(linesOf(runCli(doctor, [])), cmcOutput('rewrite', 1, 0));
+    assert.deepStrictEqual((await rowOf(doctor, ids.cmc)).content, { status: 'completed', capabilityUrl: 'https://cap.example.com/' });
+    assert.deepStrictEqual((await allRows(doctor)).filter((r) => r.id !== ids.cmc), before);
+    assert.deepStrictEqual(linesOf(runCli(doctor, [])), cmcOutput('rewrite', 0, 1));
+    await mall.events.delete(doctor, await mall.events.getOne(doctor, id));
+  });
+
+  it('[LGC5] a stored integrity that does not verify is kept and counted', async function () {
+    const id = cuid();
+    const bogus = 'EVENT:0:sha256-bogus';
+    await mall.events.create(doctor, { id, type: INVITE, streamIds: ['col-active'], time: T0, content: { name: 'B', apiEndpoint: ApiEndpoint.build(patient, tokens.never) }, integrity: bogus, created: 1, createdBy: 'a', modified: 1, modifiedBy: 'a' }, null, true);
+    try {
+      const out = runCli(doctor, ['--legacy-collector']);
+      assert.match(out, /integrity not verifying \(kept as stored\)\s+1\n/);
+      assert.ok(out.includes('integrity of event ' + id + ' did not verify: kept as stored'), out);
+      const row = await rowOf(doctor, id);
+      assert.strictEqual(row.content.apiEndpoint, ApiEndpoint.build(patient));
+      assert.strictEqual(row.integrity, bogus);
+    } finally {
+      await mall.events.delete(doctor, await mall.events.getOne(doctor, id));
+    }
+  });
+});

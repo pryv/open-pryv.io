@@ -712,6 +712,38 @@ UserDatabase.prototype.countUnstampedVersionRows = function (this: UserDatabaseI
   return Number(row?.n ?? 0);
 };
 
+/**
+ * Up to `limit` event rows of `types` whose id sorts after `afterId`, in id
+ * order (keyset paging): heads in any state and version rows (with their own
+ * id and `headId`).
+ */
+UserDatabase.prototype.getRowsOfTypesPage = function (this: UserDatabaseInstance, types: string[], afterId: string | null, limit: number): DomainEvent[] {
+  return this.db.prepare(`SELECT * FROM events WHERE type IN (${types.map(() => '?').join(', ')}) AND eventid > ? ORDER BY eventid ASC LIMIT ?`)
+    .all(...types, afterId ?? '', limit)
+    .map(eventsSchema.fromDB);
+};
+
+/**
+ * Replace the content and the integrity of one row (head or version row, by
+ * its own id) in one immediate transaction; see the store's `_rewriteRowContent`.
+ */
+UserDatabase.prototype.rewriteRowContent = async function (this: UserDatabaseInstance, rowId: string, rewrite: (row: DomainEvent) => { content: unknown, integrity?: string | null } | null): Promise<boolean> {
+  let written = false;
+  const run = this.db.transaction(() => {
+    written = false;
+    const row = this.db.prepare('SELECT * FROM events WHERE eventid = ?').get(rowId);
+    if (row == null) return;
+    const next = rewrite(eventsSchema.fromDB(row));
+    if (next == null) return;
+    const res = this.db.prepare('UPDATE events SET content = ?, integrity = ? WHERE eventid = ?')
+      .run(next.content == null ? null : JSON.stringify(next.content), next.integrity ?? null, rowId);
+    written = res.changes === 1;
+  });
+  // A retry after SQLITE_BUSY re-runs the whole (rolled back) transaction.
+  await concurrentSafeWrite.execute(() => { run.immediate(); });
+  return written;
+};
+
 UserDatabase.prototype.minimizeEventHistory = async function (this: UserDatabaseInstance, eventId: string, fieldsToRemove: string[]): Promise<void> {
   const minimizeHistoryStatement = `UPDATE events SET ${fieldsToRemove.map(field => `${field} = ${field === 'streamIds' ? '\'' + eventsSchema.ALL_EVENTS_TAG + '\'' : 'NULL'}`).join(', ')} WHERE headId = ?`;
   this.logger.debug(`(async) Minimize event history: ${minimizeHistoryStatement}`);

@@ -300,6 +300,40 @@ const USER_EVENTS_IMPL = {
     return Number(res.rows[0]?.n ?? 0);
   },
 
+  /**
+   * One page (keyset on the row id) of the user's event rows of `types`:
+   * heads in any state (trashed and deleted included) and version rows, each
+   * with its own id and, for a version row, its `headId`.
+   */
+  async _getRowsOfTypesPage (this: Store, userId: string, types: string[], afterId: string | null, limit: number): Promise<EventLike[]> {
+    const res = await this.db.query(
+      `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND type = ANY($2::text[]) AND id > $3 ORDER BY id ASC LIMIT $4`,
+      [userId, types, afterId ?? '', limit]
+    );
+    return res.rows.map(rowToEvent).filter((e): e is EventLike => e !== null);
+  },
+
+  /**
+   * Replace the content and the integrity of one row, a head or a version row
+   * (`rowId` is the row's own id): `rewrite` receives the row as stored now,
+   * under a row lock, and returns the two values, or null to write nothing.
+   * No version row is added and no other column changes. For maintenance
+   * tools removing something from stored rows; `rewrite` must be synchronous.
+   * @returns whether the row was written
+   */
+  async _rewriteRowContent (this: Store, userId: string, rowId: string, rewrite: (row: EventLike) => { content: unknown, integrity?: string | null } | null): Promise<boolean> {
+    return await this.db.withTransaction(async (client) => {
+      const res = await client.query(`SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2 FOR UPDATE`, [userId, rowId]);
+      const row = rowToEvent(res.rows[0]);
+      if (row == null) return false;
+      const next = rewrite(row);
+      if (next == null) return false;
+      const upd = await client.query(`UPDATE ${this.t.events} SET content = $3, integrity = $4 WHERE user_id = $1 AND id = $2`,
+        [userId, rowId, toPGValue('content', next.content), next.integrity ?? null]);
+      return upd.rowCount === 1;
+    });
+  },
+
   async create (this: Store, userId: string, event: EventLike, transaction: Transaction): Promise<EventLike> {
     try {
       const queryFn: QueryFn = transaction ? transaction.query.bind(transaction) : this.db.query.bind(this.db);

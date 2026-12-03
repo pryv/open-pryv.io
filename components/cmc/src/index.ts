@@ -43,6 +43,7 @@ const mallAccessesAdapter = require('./mallAccessesAdapter.ts');
 const errorIds = require('./errorIds.ts');
 const capabilityResponseHook = require('./capabilityResponseHook.ts');
 const credentialScrub = require('./credentialScrub.ts');
+const legacyCollectorScrub = require('./legacyCollectorScrub.ts');
 const credentialStashHook = require('./credentialStashHook.ts');
 const acceptServerOwnedFieldsHook = require('./acceptServerOwnedFieldsHook.ts');
 const acceptWithdrawal = require('./acceptWithdrawal.ts');
@@ -64,7 +65,7 @@ export {
   handleSystem, handleChat, handleRevoke, handleInvalidateLink, retryQueue, handleIncomingAccept,
   handleIncomingRevoke,
   anchorStreams, accessesUpdateHook, accessesDeleteHook, retryScheduler, bootRetryLoop,
-  mallAccessesAdapter, errorIds, capabilityResponseHook, credentialScrub,
+  mallAccessesAdapter, errorIds, capabilityResponseHook, credentialScrub, legacyCollectorScrub,
   credentialStashHook, acceptServerOwnedFieldsHook, acceptWithdrawal,
   handleMemberAccess, memberAccessHooks, memberMintRegistry, memberLedger,
   handleMemberRevoke, memberSweep, replacedGrants, relationshipRecord, memberPseudonym,

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Operator tool: tokens left in legacy collector records (security)
+
+- **`node bin/cmc-scrub-credentials.js --legacy-collector`** (`--dry-run` first): removes the access tokens
+  a client library wrote, before 2026-05-27, in plain events: `response/collector-v1` and
+  `invite/collector-v1` (requester's account), `request/collector-client-v1` (the other party's account).
+  Each holds an API endpoint with its token in `content.apiEndpoint`; the token goes, the rest of the URL
+  (scheme, host, port, path) stays. In `request/collector-client-v1` also removed: `content.accessInfo.token`
+  (a stored `access-info` answer, which holds the token) and the user part of any URL in `accessInfo` and
+  `deactivatedDetail`. Any other field stays as it is; those that still hold a credential are counted.
+- Trashed records, deleted records whose content the deletion mode kept, and **version rows** are rewritten
+  too, on PostgreSQL and SQLite; `modified` / `modifiedBy` do not change, the event `integrity` is computed
+  again when the stored one verified (otherwise it is kept and reported).
+- Reported per account, never changed: records per type and state, the accesses of this core that the
+  tokens name (`live` ones listed by account and access id, `not live`, `elsewhere`), and the accesses
+  whose `clientData` holds a copy of a `request/collector-client-v1` event. Tokens are never printed.
+- Not reached: those `clientData` copies, backups and dumps taken before, records on other cores.
+- **Operator action** (only if your platform hosted such an app): once per core,
+  `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run`, keep the output (after the rewrite the
+  accesses named by the tokens can no longer be listed), check with the app's author that no client
+  still reads a token from these records, then run it without `--dry-run`; revoke the live accesses listed
+  that are no longer used. On a multi-core joiner add `--config <host-config.yml>`. Without
+  the option the tool works as before.
+
 ### Platform trail: retention (off by default) and export
 
 - **Platform trail retention**: new per-core key **`audit.platformTrail.retentionDays`** (`null`, the

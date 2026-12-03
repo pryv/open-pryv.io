@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Legacy collector records: token removal
+
+- `bin/cmc-scrub-credentials.js --legacy-collector` and `components/cmc/src/legacyCollectorScrub.ts` (pure
+  part: shapes, rewrite, tokens found, state, copies in `clientData`; not used by the running core).
+- New local-store methods on PostgreSQL and SQLite: `_getRowsOfTypesPage` (keyset on the row id; heads in
+  any state and version rows, each with its own id and `headId`) and `_rewriteRowContent` (content and
+  integrity of one row by its own id, read-modify-write under a row lock / immediate transaction, no version
+  row added): the first write path that addresses a version row. SQLite: `UserDatabase.getRowsOfTypesPage` /
+  `rewriteRowContent`.
+- Tests: cmc `[LGU1]`..`[LGUB]`, api-server `[LGC1]`..`[LGC6]`.
+
 ### Platform trail retention: prefix removal on the audit engines, the pass, the export
 
 - `UserAuditDatabase` gains two optional methods (feature-detected, not in `REQUIRED_METHODS`, no interface
