@@ -34,10 +34,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { getStorageLayer } from 'storage';
 import { MARKER_KEY as PLATFORM_ACCESS_KEY } from 'business/src/accesses/platformAccess.ts';
 import { SYSTEM_CREATED_BY } from 'business/src/accesses/refs.ts';
-import { ACCOUNT_LIMIT_KEYS, readAccountLimits } from 'business/src/limits/accountLimits.ts';
+import { readAccountLimits } from 'business/src/limits/accountLimits.ts';
 import type { HeldExceptions } from 'storages/interfaces/_shared/types.ts';
 import type { AccessesStorage } from 'storages/interfaces/baseStorage/AccessesStorage.ts';
 import type { AccountLimits } from 'business/src/limits/accountLimits.ts';
+import { SESSION_NAME_PREFIX } from '../../routes/oauth2/types.ts';
 import { jsonBytes, jsonBytesOver } from './accountLimits.ts';
 
 const { NS_APPS, NS_INBOX, ET_REQUEST, ET_REVOKE, ET_REFUSE, ET_INVALIDATE_LINK, ET_BACK_CHANNEL, RELATIONSHIP_ROLES, capabilityIdFromResponsesStreamId } = cmcConstants;
@@ -161,7 +162,7 @@ class UsageCache {
  */
 const NOT_HELD: HeldExceptions = Object.freeze({
   clientDataKey: PLATFORM_ACCESS_KEY,
-  serverApps: Object.freeze({ createdBy: SYSTEM_CREATED_BY, namePrefix: 'oauth:', unlessKey: 'cmc' })
+  serverApps: Object.freeze({ createdBy: SYSTEM_CREATED_BY, namePrefix: SESSION_NAME_PREFIX, unlessKey: 'cmc' })
 });
 
 async function countInStorage (userId: string, kind: QuotaKind, limit: number): Promise<number> {
@@ -345,24 +346,10 @@ async function accountQuotasView (userId: string, limits: AccountLimits): Promis
   return Object.keys(view).length > 0 ? view : null;
 }
 
-/**
- * Why the quotas set cannot be applied by this server's local store (one
- * replaced by a custom store may lack the optional methods); null when they
- * can. Checked at boot: a quota that cannot be counted would refuse every
- * creation.
- */
-function unenforceableQuotas (limits: AccountLimits, missingMethods: readonly string[]): string | null {
-  if (missingMethods.length === 0) return null;
-  const set = (['maxEvents', 'maxAttachmentBytes'] as const).filter((name) => limits[name] > 0);
-  if (set.length === 0) return null;
-  return `${set.map((name) => ACCOUNT_LIMIT_KEYS[name]).join(' and ')} cannot be applied: the local data store has no ${missingMethods.join(', ')}. ` +
-    'Update the store, or set the quota to 0.';
-}
-
 /** The limits in force, as one line for the log. */
 function describeAccountLimits (limits: AccountLimits): string {
   return Object.entries(limits).map(([name, value]) => `${name} ${value === 0 ? 'off' : value}`).join(', ');
 }
 
-export { UsageCache, QUOTA_KINDS, QUOTA_LIMIT, usage, readAccountLimits, quotaRefusal, quotaAdded, isHeldLocally, NOT_HELD, fullAccountClass, passesFullAccount, leavesFullAccountClass, ENDINGS_PER_TARGET, MAX_REFUSALS, ARRIVALS_PER_WRITER, accountQuotasView, unenforceableQuotas, describeAccountLimits };
+export { UsageCache, QUOTA_KINDS, QUOTA_LIMIT, usage, readAccountLimits, quotaRefusal, quotaAdded, isHeldLocally, NOT_HELD, fullAccountClass, passesFullAccount, leavesFullAccountClass, ENDINGS_PER_TARGET, MAX_REFUSALS, ARRIVALS_PER_WRITER, accountQuotasView, describeAccountLimits };
 export type { QuotaKind, Demand };

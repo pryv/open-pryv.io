@@ -31,8 +31,8 @@ only an update that makes the field larger is refused.
   the accesses collection (`countHeld`, `permissionCounts`) and one on every collection (`fieldSizes`); an engine
   declaring 2 is refused at start, as any version mismatch. The data store additions (`getLocalUsage`,
   `countLocalEvents`, `getLocalSizes`) are optional: with `maxEvents` or `maxAttachmentBytes` set and a local store
-  without the first two, the server refuses to start; with no quota nothing changes. See
-  `storages/interfaces/README.md`.
+  without the first two, the server refuses to start (the master stops, naming the key and the methods); with no
+  quota nothing changes. See `storages/interfaces/README.md`.
 - The client-side restore of `@pryv/account-backup` goes through the API: it meets these limits and
   quotas. An owner restoring larger items asks the operator to raise the limit meanwhile. Restores with
   `bin/backup.js` are not concerned.
@@ -47,7 +47,8 @@ permission: something must be deleted, or the operator asked. Set the same value
   and in bounded number: a `consent/revoke-cmc` naming a relationship the account holds and a
   `consent/invalidate-link-cmc` naming a link still open (20 stored per relationship or link), a
   `consent/refuse-cmc` (1000 stored). What a counterparty delivers passes too: each type up to 100 stored
-  deliveries of 256 KiB at most per relationship (or per link, for a refusal). An update turning such an
+  deliveries of 256 KiB at most per relationship (or per link, for a refusal). Past a bound, delete earlier
+  ones, or end the relationship by deleting its access (`accesses.delete`, never refused). An update turning such an
   event into another one (another type, other streams, another content, a larger size) is judged like a
   creation while the account is above its quota: 403 `quota-exceeded`.
 - **What counts:** live events (trashed included), the files attached to them, app and shared accesses
@@ -61,7 +62,8 @@ permission: something must be deleted, or the operator asked. Set the same value
   for events and accesses) when one is set; left out when a figure cannot be counted.
 - **OAuth consent on a full account:** refused before anything is written or withdrawn, 403 `access_denied`
   with `reason: "quota-exceeded"` (an app-account consent needs room for one event, a registry client's first
-  consent for one access; a consent reusing or replacing the client's grant needs none more). A consent the
+  consent for one access; a consent reusing the client's grant needs none; one replacing it needs none more,
+  and is refused, the grant kept, only while the account is above its quota). A consent the
   publisher's account has no room to receive leaves no relationship.
 
 ### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded

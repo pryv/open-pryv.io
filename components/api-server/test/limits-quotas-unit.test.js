@@ -265,8 +265,7 @@ describe('[QTAU] account usage figures and quota exemptions', function () {
   });
 
   it('[QTAUF] a quota the local store cannot count is refused at boot, naming the key and the method; no quota, or only accesses: none is needed', async () => {
-    const { unenforceableQuotas } = require('../src/methods/helpers/accountQuotas.ts');
-    const { ACCOUNT_LIMIT_DEFAULTS } = require('business/src/limits/accountLimits.ts');
+    const { ACCOUNT_LIMIT_DEFAULTS, unenforceableQuotas, quotaStoreProblem } = require('business/src/limits/accountLimits.ts');
     const missing = ['getLocalUsage', 'countLocalEvents'];
     assert.strictEqual(unenforceableQuotas(ACCOUNT_LIMIT_DEFAULTS, missing), null);
     assert.strictEqual(unenforceableQuotas({ ...ACCOUNT_LIMIT_DEFAULTS, maxAccesses: 5 }, missing), null);
@@ -279,7 +278,21 @@ describe('[QTAU] account usage figures and quota exemptions', function () {
     assert.deepStrictEqual(mallWith({}), missing);
     assert.deepStrictEqual(mallWith({ getLocalUsage () {}, countLocalEvents () {} }), []);
     assert.deepStrictEqual((await require('mall').getMall()).missingLocalUsageMethods(), []);
-    // the API methods refuse to register, so the server does not start
+    // the master checks the store this core will run with: the engine's, or the custom one replacing it
+    const problem = (values, stores) => quotaStoreProblem((key) => values[key], { getLocalUsage () {}, countLocalEvents () {} }, (path) => {
+      if (stores[path] == null) throw new Error('loaded ' + path);
+      return stores[path];
+    });
+    const local = (path, more) => [{ id: 'x', path: 'other' }, { id: 'local', path, override: true, ...more }];
+    const quota = { 'limits:account:maxEvents': 5 };
+    assert.strictEqual(problem(quota, {}), null);
+    assert.strictEqual(problem({ ...quota, 'custom:dataStores': [{ id: 'local', path: 'ignored' }] }, {}), null);
+    assert.match(problem({ ...quota, 'custom:dataStores': local('old') }, { old: {} }), /no getLocalUsage, countLocalEvents/);
+    assert.match(problem({ ...quota, 'custom:dataStores': local('old') }, { old: { default: { getLocalUsage () {} } } }), /no countLocalEvents/);
+    assert.strictEqual(problem({ ...quota, 'custom:dataStores': local('new') }, { new: { default: { getLocalUsage () {}, countLocalEvents () {} } } }), null);
+    assert.strictEqual(problem({ 'custom:dataStores': local('old') }, {}), null, 'no quota: the store is not even loaded');
+    assert.match(quotaStoreProblem((key) => quota[key], {}, () => {}), /no getLocalUsage, countLocalEvents/);
+    // the API methods refuse to register, so a worker does not start either
     const config = await require('@pryv/boiler').getConfig();
     const mall = await require('mall').getMall();
     const sinon = require('sinon');

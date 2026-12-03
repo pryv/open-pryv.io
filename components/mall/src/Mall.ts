@@ -16,6 +16,7 @@ const MallUserStreams = require('./MallUserStreams.ts').default;
 const MallUserEvents = require('./MallUserEvents.ts').default;
 const MallTransaction = require('./MallTransaction.ts').default;
 const { getLogger } = require('@pryv/boiler');
+const { LOCAL_USAGE_METHODS } = require('business/src/limits/accountLimits.ts') as typeof import('business/src/limits/accountLimits.ts');
 const eventsUtils = require('./helpers/eventsUtils.ts');
 
 /**
@@ -132,7 +133,7 @@ class Mall implements MallContract {
 
   missingLocalUsageMethods (): string[] {
     const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
-    return ['getLocalUsage', 'countLocalEvents'].filter((method) => typeof store[method] !== 'function');
+    return LOCAL_USAGE_METHODS.filter((method) => typeof store[method] !== 'function');
   }
 
   /**

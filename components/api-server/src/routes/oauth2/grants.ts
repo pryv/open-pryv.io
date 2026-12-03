@@ -465,7 +465,12 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
     return grant;
   }
 
-  /** Room for the registry grant a consent is about to create: none needed when it reuses the current one, none more when it takes the place of one. */
+  /**
+   * Room for the registry grant a consent is about to create: none needed when
+   * it reuses the current one, none more when it takes the place of one. A
+   * call of the account taking the last place between this and the create (one
+   * request wide, on a figure just counted) still withdraws the replaced grant.
+   */
   async function requireRoomForRegistryGrant (context: Ctx, clientId: string, replaces: (grant: DataGrant) => boolean): Promise<void> {
     if (readAccountLimits((key) => env.config.get(key)).maxAccesses <= 0) return;
     const usable = await findRegistryGrant(context, clientId, { repair: false });

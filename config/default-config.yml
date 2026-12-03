@@ -1010,7 +1010,8 @@ limits:
     # end above by the calls processed at once, and by what the other API
     # workers accept within 5 seconds (1 second for files). Ending a
     # relationship, closing a link, refusing an offer and what a counterparty
-    # delivers pass above it too, in a bounded number of small events. Not a
+    # delivers pass above it too, in a bounded number of small events (past it:
+    # delete earlier ones, or the relationship's access). Not a
     # bound on storage: updates always pass, versions and deletion records do
     # not count, nor do other stores than the account's own.
     # Events held: trashed ones count; history versions, deletion records,

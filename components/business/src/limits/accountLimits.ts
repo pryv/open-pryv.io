@@ -99,6 +99,43 @@ function readAccountLimits (get: (key: string) => unknown): AccountLimits {
   return limits;
 }
 
+/** The optional methods of the local data store the event and byte quotas need. */
+const LOCAL_USAGE_METHODS: readonly string[] = Object.freeze(['getLocalUsage', 'countLocalEvents']);
+
+/**
+ * Why the quotas set cannot be applied by a local data store lacking
+ * `missingMethods`; null when they can.
+ */
+function unenforceableQuotas (limits: AccountLimits, missingMethods: readonly string[]): string | null {
+  if (missingMethods.length === 0) return null;
+  const set = (['maxEvents', 'maxAttachmentBytes'] as const).filter((name) => limits[name] > 0);
+  if (set.length === 0) return null;
+  return `${set.map((name) => ACCOUNT_LIMIT_KEYS[name]).join(' and ')} cannot be applied: the local data store has no ${missingMethods.join(', ')}. ` +
+    'Update the store, or set the quota to 0.';
+}
+
+type CustomStoreDef = { id?: unknown; path?: unknown; override?: unknown };
+
+/**
+ * The same for the local store this core will run with: the engine's, or the
+ * custom one replacing it (`custom.dataStores`, `id: local` with `override`),
+ * which `load` reads. For the master: a quota that cannot be counted would
+ * refuse every creation, and a worker refusing to start is only restarted.
+ */
+function quotaStoreProblem (get: (key: string) => unknown, engineStore: unknown, load: (path: string) => unknown): string | null {
+  const limits = readAccountLimits(get);
+  if (unenforceableQuotas(limits, LOCAL_USAGE_METHODS) == null) return null;
+  const custom = (get('custom:dataStores') ?? []) as CustomStoreDef[];
+  // the last one wins the id
+  const replacing = Array.isArray(custom) ? custom.filter((def) => def?.id === 'local' && def.override === true).at(-1) : undefined;
+  let store = engineStore as Record<string, unknown> | null | undefined;
+  if (replacing != null) {
+    const loaded = load(String(replacing.path)) as Record<string, unknown> & { default?: unknown };
+    store = (loaded.default ?? loaded) as Record<string, unknown>;
+  }
+  return unenforceableQuotas(limits, LOCAL_USAGE_METHODS.filter((method) => typeof store?.[method] !== 'function'));
+}
+
 type LimitsReport = { problems: Array<{ path: string[]; message: string }>; warnings: string[] };
 
 function positiveOr (value: unknown, fallback: number): number {
@@ -139,5 +176,5 @@ function describeLimits (get: (key: string) => unknown): LimitsReport {
   return { problems, warnings };
 }
 
-export { ACCOUNT_LIMIT_DEFAULTS, ACCOUNT_LIMIT_KEYS, OTHER_LIMIT_KEYS, readAccountLimits, describeLimits };
+export { ACCOUNT_LIMIT_DEFAULTS, ACCOUNT_LIMIT_KEYS, OTHER_LIMIT_KEYS, LOCAL_USAGE_METHODS, readAccountLimits, describeLimits, unenforceableQuotas, quotaStoreProblem };
 export type { AccountLimits };
