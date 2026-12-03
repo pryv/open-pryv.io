@@ -102,16 +102,29 @@ Operators: the groundwork for configuring the platform without editing each core
   written and read back before anything goes, the export watermark honoured. Refused when `<when>` is
   later than the retention allows (with no retention: 30 days ago at the latest), when its record cannot
   be written or would not be kept, and while another removal of the core runs (the daily pass and the
-  command share a window in the platform store). `--dry-run` prints the cut, the count, the first and
-  last record and what the watermark holds back, and writes nothing.
+  command share a window in the platform store; after a run that was stopped, the window expires within
+  an hour). `--dry-run` prints the cut, the count, the first and last record and what the watermark
+  holds back, and writes nothing. `<when>` (also for `audit tail --since` and `audit export --since /
+  --until`) is now read strictly: a duration, a date (00:00 UTC) or an ISO 8601 date-time with its
+  zone; a date-time without a zone, trailing text or a day the month does not have is refused instead
+  of being guessed.
+- **Residual risk, a new manual deletion path:** the command needs shell access as the server's user
+  and applies the configuration it is started with, so a `--config` file or an environment override
+  can lower a configured retention down to the 30-day floor and turn the watermark off for that run.
+  Whatever the files say, it never removes a record younger than 30 days, only an oldest prefix, and
+  never without writing the record of the removal first (with the `retentionDays` and
+  `pruneOnlyExported` it ran with). Forward the audit syslog channel off the host if the record of a
+  removal must survive a later removal.
 - The removal record now says what started it: `result.trigger` is `pass` (the daily pass) or `cli`
   (`audit prune`).
 - New audit method ids `admin.platformTrail.pruned` and `admin.cli.trail.exported`, in the
   `admin-acts` group (kept in the platform trail by default).
-- **Operator action:** none unless you set the keys. Choose the period with your retention obligations
-  in mind: 2190 days (six years) for HIPAA or when unsure, 1095 otherwise (INSTALL.md, Platform trail:
-  retention and export). To keep an archive of everything removed, export on a schedule and set
-  `pruneOnlyExported: true`.
+- **Operator action:** with no key set, nothing is removed automatically, but `audit prune` can remove
+  records older than 30 days by hand on every core: restrict shell access as the server's user, and
+  watch for `admin.platformTrail.pruned` records with `trigger: 'cli'`. Choose the retention period
+  with your obligations in mind: 2190 days (six years) for HIPAA or when unsure, 1095 otherwise
+  (INSTALL.md, Platform trail: retention and export). To keep an archive of everything removed, make a
+  first export without `--since`, export on a schedule after that, and set `pruneOnlyExported: true`.
 
 ### Security: one counterparty per relationship slug (behaviour change)
 

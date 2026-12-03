@@ -90,16 +90,19 @@
   index. Tests `[ATRP7]`, `[PTRC6]`, `[PTRT10]` to `[PTRT14]`, `[PTRE9]` to `[PTRE11]`.
 - Export watermark and removal by hand: `planPrune` (the cut, the range, what the watermark holds back; nothing
   written) and `exportedUntil` (the end of the gapless union of the recorded export ranges from the oldest record,
-  newest 10,000 export records read; a failed read fails the run) in `platformTrailRetention.ts`;
+  newest 10,000 export records read, an older one not seen so the cut stops there (fails closed); malformed or
+  refused export records ignored; a failed read fails the run) in `platformTrailRetention.ts`;
   `prunePlatformTrail` takes `before`, `pruneOnlyExported` and `trigger`, refuses a cut later than
   `latestCutAllowed` (the retention, else 30 days), and records `trigger` (checked on read-back) and, with the
   watermark, `exportedUntil`. A second expiring key `trail-prune-run/<coreId>` (1 h, released at the end of the
   run) is taken by the pass (after its day key, which it gives back when the run key is held) and by
   `bin/admin.js audit prune` (run key only), so the two never run at once and a removal by hand never takes the
-  pass's day. `bin/admin.js`: `audit prune`, `--before`, `--dry-run`, `--yes`; `announceAct` split out of
-  `recordAct` for a record written by the removal itself. Classification row
-  `audit.platformTrail.pruneOnlyExported` (public, core). Tests `[PTRC7]` to `[PTRC9]`, `[PTRT15]`, `[PTRW1]` to
-  `[PTRW5]`, `[PTRP1]` to `[PTRP7]`.
+  pass's day; the run window holds a token and is released only while it is still the run's. `bin/admin.js`:
+  `audit prune`, `--before`, `--dry-run`, `--yes`; `announceAct` split out of `recordAct` for a record written by
+  the removal itself; `parseSince` (all `<when>` options of `audit`) strict (`parseIsoInstant`); the pass and the
+  tool name the core `core.id ?? 'single'`. Classification row
+  `audit.platformTrail.pruneOnlyExported` (public, core). Tests `[PTRC7]` to `[PTRC9]`, `[PTRT15]`, `[PTRT16]`,
+  `[PTRW1]` to `[PTRW7]`, `[PTRP1]` to `[PTRP8]`, `[PTRE12]`.
 
 ### CMC retry loop handed over without overlap at a rolling restart
 
