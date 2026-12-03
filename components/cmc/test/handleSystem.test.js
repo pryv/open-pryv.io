@@ -475,6 +475,31 @@ describe('[CMCHS] cmc/handleSystem', () => {
       assert.equal(calls.length, 1);
     });
 
+    it('[CAPHKB] cmc.allowedPeerHosts: the host judged is that of the grant the id names, with its serial or without', async () => {
+      const { peerPolicyOf } = require('./_peerPolicy.cjs');
+      const { CmcErrorIds } = require('../src/errorIds.ts');
+      const updated = { ...CHANNEL_ACCESS, serial: 2 };
+      for (const accessId of [updated.id, updated.id + ':2']) {
+        const run = async (list) => {
+          const mall = fakeMall([updated]);
+          const r = await handleSystemScopeUpdate({
+            userId: 'u1',
+            triggerEvent: { ...SCOPE_UPDATE_TRIGGER, content: { accessId, newPermissions: [{ streamId: 'fertility', level: 'read' }] } },
+            selfIdentity: SELF,
+            deps: { mall, fetch: fakeFetch({ status: 201, body: {} }).fetch, peerPolicy: peerPolicyOf(list) },
+          });
+          return { r, updated: mall.calls.accessesUpdated.length };
+        };
+        const refused = await run([]);
+        assert.equal(refused.r.reason, CmcErrorIds.PEER_HOST_NOT_ALLOWED, accessId + ' ' + JSON.stringify(refused.r));
+        assert.deepEqual(refused.r.detail, { host: 'provider.example.org', stage: 'relationship' }, accessId);
+        assert.equal(refused.updated, 0);
+        const listed = await run(['provider.example.org']);
+        assert.equal(listed.r.ok, true, accessId + ' ' + JSON.stringify(listed.r));
+        assert.equal(listed.updated, 1);
+      }
+    });
+
     it('[HS24] handleSystemScopeRequest rejects mismatched trigger type', async () => {
       const r = await handleSystemScopeRequest({
         userId: 'u1',

@@ -147,7 +147,7 @@ describe('[CMCPH] cmc/peerHostGate', () => {
       const deps = { errors, peerPolicy: peerPolicyOf(['partner.example']), mall };
       const gate = createPeerHostGateHook(deps);
       const accessGate = createPeerHostAccessGateHook(deps);
-      for (const access of [stampedChild('rel'), plainChild('rel'), plainChild('rel some-caller'), plainChild('rel:3')]) {
+      for (const access of [stampedChild('rel'), stampedChild('rel:2'), plainChild('rel'), plainChild('rel some-caller'), plainChild('rel:3')]) {
         for (const result of [await outcome(gate, write(access)), await outcome(accessGate, { access })]) {
           assert.equal(result?.data?.id, ok ? undefined : 'cmc-peer-host-not-allowed', host + ' ' + JSON.stringify(access));
         }

@@ -17,6 +17,7 @@ const assert = require('node:assert/strict');
 const { deletePeerAccess } = require('../src/peerAccessDelete.ts');
 const { revokeRecords } = require('../src/handleMemberRevoke.ts');
 const ledger = require('../src/memberLedger.ts');
+const { peerPolicyOf } = require('./_peerPolicy.cjs');
 
 const GRANT = 'https://grant-tok@patient.example.com/';
 
@@ -83,6 +84,15 @@ describe('[CSERP] cmc/peerAccessDelete', () => {
     assert.equal((await del(down, 'child')).reason, 'http-5xx');
     assert.equal(down.state.calls.length, 1);
     for (const id of ['', ':1', 'child:x']) await assert.rejects(del(patientCore(), id), /not an access id/);
+  });
+
+  it('[CSERP5] sent to a platform cmc.allowedPeerHosts excludes, the re-send under the current serial included', async () => {
+    for (const [serial, calls] of [[null, ['DELETE accesses/child']], [4, ['DELETE accesses/child', 'DELETE accesses/child:4']]]) {
+      const core = patientCore({ serial });
+      const r = await deletePeerAccess({ apiEndpoint: GRANT, accessId: 'child', deps: () => ({ fetch: core.fetch, peerPolicy: peerPolicyOf([]) }) });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.deepEqual(core.state.calls, calls);
+    }
   });
 
   it('[CSERP3] a sweep: an updated child is deleted; one that could not be is still found in the grant\'s list, never taken for gone', async () => {

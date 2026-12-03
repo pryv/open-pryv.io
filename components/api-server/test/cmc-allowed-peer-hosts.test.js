@@ -297,14 +297,26 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
     const upd = await coreRequest.put(patient.accessesPath + '/' + one.grant.id).set('Authorization', patient.token).send({ permissions: one.grant.permissions });
     assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
     await pollUntil('the local scope update record', async () => (await eventsIn(patient, scope1 + ':collectors:caphfred--' + REMOTE_SLUG, 'consent/scope-update-cmc'))[0]);
+    // A scope update naming the grant by its id after that change is judged on its host, and changes nothing.
+    const versioned = upd.body.access.id;
+    assert.match(versioned, new RegExp('^' + one.grant.id + ':[0-9]+$'));
+    for (const accessId of [versioned, one.grant.id]) {
+      const update = await settled(patient, (await post(patient, scope1 + ':collectors:caphfred--' + REMOTE_SLUG, 'consent/scope-update-cmc', { accessId, newPermissions: [{ streamId: 'vitals', level: 'manage' }] })).id);
+      assert.strictEqual(update.content.failure?.reason, NOT_ALLOWED, JSON.stringify(update.content));
+      assert.deepStrictEqual(update.content.failure.detail, { host: REMOTE, stage: 'relationship' });
+    }
+    assert.strictEqual((await relationshipsOf(patient, 'caphfred'))[0].id, versioned);
     assert.deepStrictEqual(remoteCalls, [], 'nothing was sent');
 
     // The peer's revoke is enforced.
     const peerRevoke = await write(patient, one.grantToken, ':_cmc:inbox', 'consent/revoke-cmc', { accessId: 'theirs', scopeStreamId: scope1, reason: { en: 'bye' } });
     assert.strictEqual(peerRevoke.status, 201, JSON.stringify(peerRevoke.body));
     await pollUntil('the relationship ended', async () => (await relationshipsOf(patient, 'caphfred')).length === 0);
-    // The local revoke ends the other one and its notice goes out.
-    const revoke = await settled(patient, (await post(patient, scope2 + ':collectors:caphgina--' + REMOTE_SLUG, 'consent/revoke-cmc', { accessId: two.grant.id, reason: { en: 'bye' } })).id);
+    // The local revoke ends the other one, updated since and named as it reads then, and its notice goes out.
+    const upd2 = await coreRequest.put(patient.accessesPath + '/' + two.grant.id).set('Authorization', patient.token).send({ permissions: two.grant.permissions });
+    assert.strictEqual(upd2.status, 200, JSON.stringify(upd2.body));
+    assert.notStrictEqual(upd2.body.access.id, two.grant.id);
+    const revoke = await settled(patient, (await post(patient, scope2 + ':collectors:caphgina--' + REMOTE_SLUG, 'consent/revoke-cmc', { accessId: upd2.body.access.id, reason: { en: 'bye' } })).id);
     assert.strictEqual(revoke.content.status, 'completed', JSON.stringify(revoke.content));
     assert.strictEqual(revoke.content.peerNotified, true, JSON.stringify(revoke.content));
     assert.deepStrictEqual(deliveries.map((d) => [d.path, d.body?.type]), [['/caphgina/events', 'consent/revoke-cmc']]);

@@ -14,6 +14,7 @@
  * with 409 `stale-resource`, whose `data.currentSerial` names the current one.
  * The base designates the access whatever its serial, and an access must not
  * outlive its end because it was renamed: it is deleted under its current id.
+ * It ends an access: sent whatever `cmc.allowedPeerHosts` says of the platform.
  */
 
 import * as outbound from './outbound.ts';
@@ -37,7 +38,7 @@ async function deletePeerAccess (params: { apiEndpoint: string; accessId: string
   const base = accessBaseId(accessId);
   if (base == null) throw new Error('cmc/peerAccessDelete: not an access id');
   const send = async (id: string): Promise<outbound.DeliverResult> =>
-    await outbound.requestPeer({ apiEndpoint, method: 'DELETE', path: 'accesses/' + encodeURIComponent(id), deps: deps() });
+    await outbound.requestPeer({ apiEndpoint, method: 'DELETE', path: 'accesses/' + encodeURIComponent(id), purpose: 'revocation', deps: deps() });
   let result = await send(base);
   for (let i = 0; i < MAX_STALE_RETRIES; i++) {
     const serial = currentSerialOf(result);

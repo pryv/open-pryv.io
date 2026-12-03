@@ -31,7 +31,7 @@ import { CmcErrorIds } from './errorIds.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import { namesEarlierAccept } from './handleIncomingRevoke.ts';
 import { truncated } from 'business/src/outbound/peerIdentity.ts';
-import { managingAccessBase, SYSTEM_CREATED_BY } from 'business/src/accesses/refs.ts';
+import { accessBaseId, managingAccessBase, SYSTEM_CREATED_BY } from 'business/src/accesses/refs.ts';
 import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 import type { CmcAccessLike, CmcLogger } from './_types.ts';
 
@@ -125,7 +125,7 @@ function isRelationshipRole (role: unknown): boolean {
 /** The access a child was made through: its stamp, else the access that created it; null when it is no child. */
 function parentIdOf (access: CallerAccess): string | null {
   const cmc = access.clientData?.cmc;
-  if (cmc?.role === C.ROLE_MEMBER_CHILD) return typeof cmc.viaAccessId === 'string' ? cmc.viaAccessId : null;
+  if (cmc?.role === C.ROLE_MEMBER_CHILD) return accessBaseId(cmc.viaAccessId);
   // A grant (an app access) only ever creates shared accesses.
   if (access.type !== 'shared' || typeof access.createdBy !== 'string' || access.createdBy === SYSTEM_CREATED_BY) return null;
   try {
