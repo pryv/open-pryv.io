@@ -355,6 +355,11 @@
   check opened the files of each one at every test file: a growing cost over the run. PostgreSQL
   runs are unchanged.
 
+### Portal default version 0.6.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.6.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ## 2.0.0-rc.98 - 2026-12-03
 
 ### Accesses: `none` entries in checkApp and stream provisioning

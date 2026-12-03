@@ -542,6 +542,17 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   before it completed is checked the same way when it is repeated. Ordinary delegation invites are
   not affected.
 
+### Portal: platform portal 0.6.0
+
+- The default portal entry serves the published platform portal 0.6.0
+  (https://pryv.github.io/app-web-platform-portal/0.6.0/): the platform configuration page names the cores to restart
+  and restarts their workers core after core ("Apply on all cores"), lists the history of changes with revert, and
+  has the core check a value before the confirmation; the effective configuration shows, per core, which lines of the
+  files can be removed or moved to the platform store; the overview shows each core's release and, to the owner,
+  whether the cores hold the same platform-wide secrets. Served on a name of the platform's domain
+  (`https://<site>.<domain>/`), the portal finds a core for its administration calls through `GET /hostings` instead
+  of calling `reg.<domain>`, which answered 404.
+
 ## 2.0.0-rc.98 - 2026-12-03
 
 ### Operator notices for this release
