@@ -297,5 +297,34 @@ describe('[DADL] account deletion ends its delegation relationships (in-process 
       await deleteAccount(parent);
       await deleteAccount({ username: kid });
     });
+
+    it('[DCEP13] an address still pending verification is not an email: the deletion is held until it is proved', async function () {
+      const container = require('business/src/emails/container.ts');
+      const operations = require('business/src/emails/operations.ts');
+      const parent = await makeActor('parent');
+      const kid = await createKid(parent);
+      const kidUser = await usersRepository.getUserByUsername(kid);
+      const email = kid + '@pending.example.com';
+      const [{ token }] = await operations.addEmails({ errors: require('errors').factory, usersRepository },
+        { userId: kidUser.id, username: kid, user: null, accessId: 'system', legacyEmail: null }, [email]);
+      assert.strictEqual((await container.getRawEvents(kidUser.id)).length, 1, 'the address is recorded');
+      const refused = await deleteOwnAccount(parent);
+      assert.strictEqual(refused.status, 400, JSON.stringify(refused.body));
+      assert.deepStrictEqual(refused.body.error.data.controlledAccountsWithoutEmail, [kid]);
+      const accessesStorage = (await require('storage').getStorageLayer()).accesses;
+      const accesses = await new Promise((resolve, reject) => accessesStorage.find({ id: kidUser.id }, {}, null, (err, list) => err ? reject(err) : resolve(list)));
+      const control = accesses.find((a) => a.clientData?.delegation?.kind === 'control');
+      const status = await coreRequest.post('/' + kid + '/delegations/controlled-side/status').set('Authorization', control.token).send({});
+      assert.strictEqual(status.body.hasEmail, false);
+      // Proved through the mailed link: the address becomes the primary email.
+      const verified = await coreRequest.post('/' + kid + '/account/verify-email').set('Origin', 'http://test.pryv.local')
+        .send({ appId: 'pryv-test-no-cors', token });
+      assert.strictEqual(verified.status, 200, JSON.stringify(verified.body));
+      const after = await coreRequest.post('/' + kid + '/delegations/controlled-side/status').set('Authorization', control.token).send({});
+      assert.strictEqual(after.body.hasEmail, true);
+      const accepted = await deleteOwnAccount(parent);
+      assert.strictEqual(accepted.status, 200, JSON.stringify(accepted.body));
+      await deleteAccount({ username: kid });
+    });
   });
 });

@@ -7,12 +7,22 @@ p
   | vous appartient en ouvrant le lien ci-dessous.
 p
   a(href=VERIFY_LINK target="_blank" rel="noopener") Vérifier cette adresse email
-p
-  | Si le lien ne s'ouvre pas, rendez-vous sur
-  |
-  a(href=VERIFY_URL target="_blank" rel="noopener") #{VERIFY_URL}
-  |
-  | et collez ce code :
-p
-  code #{VERIFY_TOKEN}
-p Le lien expire après un certain temps ; si c'est le cas, demandez-en un nouveau depuis la page de votre compte. Si vous n'avez pas ajouté cette adresse à un compte, vous pouvez ignorer cet email.
+if VERIFY_CODE
+  p
+    | Ou saisissez ce code sur la page de vérification
+    |
+    a(href=VERIFY_URL target="_blank" rel="noopener") #{VERIFY_URL}
+    |  :
+  p
+    code(style="font-size: 1.5em; letter-spacing: 0.15em") #{VERIFY_CODE}
+  p Le lien et le code expirent après un certain temps et ne servent qu'une fois ; dans ce cas, demandez un nouvel email depuis la page de votre compte. Si vous n'avez pas ajouté cette adresse à un compte, vous pouvez ignorer cet email.
+else
+  p
+    | Si le lien ne s'ouvre pas, rendez-vous sur
+    |
+    a(href=VERIFY_URL target="_blank" rel="noopener") #{VERIFY_URL}
+    |
+    | et collez ce code :
+  p
+    code #{VERIFY_TOKEN}
+  p Le lien expire après un certain temps ; si c'est le cas, demandez-en un nouveau depuis la page de votre compte. Si vous n'avez pas ajouté cette adresse à un compte, vous pouvez ignorer cet email.

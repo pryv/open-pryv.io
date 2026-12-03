@@ -116,6 +116,40 @@
   refused by the new check (`own-identity`).
 - `relationshipRecord`: `findRecord` passes over a record naming another exact identity, `namesCounterparty`
   compares exact identities. Tests `[SLGC1]` to `[SLGCX]`.
+### Emails: the short verification code
+
+- `business/src/emails/verificationCode.ts`: one row per (account, address) in the platform TTL store
+  (`email-verify-code/<userId>/<keyed hash of the address>`, `{ codeHash, attempts, createdAt }`, expiry = the
+  link's), `codeHash` an HMAC under the store-key secret; never on the container event. A try consumes the row
+  before comparing (a try that finds it taken compares nothing, every compared try is counted), then reinstalls
+  it with `setAccessStateIfAbsent`; a generation row (`email-verify-code-gen/...`, written before the code) makes a
+  code replaced meanwhile dead rather than reinstalled. Daily failures per (account, address) in
+  `email-verify-code-fails/...` (read-modify-write, compares serialised by the code row). `probeNothing` runs the
+  same store round trips when no address was tried. No platform store, or the verification mail not live
+  (`mintCodeForMail`): no code; the mailer, the creation mail and the welcome mail discard the code of a mail they
+  did not send; discards after a success are best effort (`discardCodeQuietly`). `codeMaxAttempts` clamped to
+  1..20, `codeFailuresPerDay` to 1..100. `MethodContext` drops a `code` query parameter from the audit.
+- `MintedVerification` gains `code`; `addEmails` / `resendVerification` / `foundingVerifyLink` mint it,
+  `verifyToken` / `removeEmails` / a failed delivery discard it; new `operations.verifyCode`.
+  `challenge.generateCode(length)`. Tests `[VECD1-F]`, `[WVLC1-2]`, `[WEL08]`, `[VCU01]`.
+
+### Emails: controlled-account creation and the email proof
+
+- Verification mail sending moved to `api-server/src/methods/helpers/verificationMail.ts`
+  (`createVerificationMailer`: `isLive`, `send` returning the number of mails that went out), shared by
+  `account.update` and the controlled-account creation; same gates in the same order.
+- `business/src/emails/operations.ts` `promoteToPrimaryIfNone` (platform-store lock `email-promote/<userId>`, state
+  read again under it), called by `account.verifyEmail`.
+- `provisionAccount` (`helpers/delegationAccounts.ts`) checks the address before the invitation token is claimed and
+  returns `{ userId, emailStatus?, emailVerificationSent? }`; a pending address is recorded with `addEmails` (a
+  failure rolls the account back). The delegation plugin carries `emailProof` in the payload and the two answer
+  fields back (unknown values from a peer dropped); `mapCreateFailure` keeps the `emailVerificationRequired` refusal.
+- `ProvisionResult.afterCommit` (proof consumption + seed, or the verification mail), called by
+  `handleSystemCreateAccount` after the anchor is written, never on a roll-back; its failure is logged. The
+  creation mail also takes a send slot keyed by the address alone (`reserveSendSlot('delegated-creation', email)`).
+- `assertCreateAccountParams` (both entries): `email`, `emailProof`, `language` types and bounds.
+- `mailing.ts` `mailLanguage`: the language passed to every transport is a language tag or the default.
+  Tests `[DCEP1-16]` (`[DCEP13]` in `delegation-account-deletion.test.js`), `[DCEV1-4]`, `[DCEM1-4]`, `[MLNG1-2]`.
 
 ### Platform backup: runtime DNS rows
 

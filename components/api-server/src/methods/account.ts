@@ -13,7 +13,8 @@ import { renameTesterEverywhere } from 'oauth2/src/developer/lifecycle.ts';
 
 const require = createRequire(import.meta.url);
 const { fromCallback } = require('utils');
-const { describeVerificationMail, isMailKindSwitchedOn } = require('business/src/emails/mailCapability.ts');
+const { isMailKindSwitchedOn } = require('business/src/emails/mailCapability.ts');
+const { createVerificationMailer } = require('./helpers/verificationMail.ts') as typeof import('./helpers/verificationMail.ts');
 
 /** The user business object loaded from the users repository — the slice
  *  this pipeline touches. */
@@ -49,7 +50,6 @@ const errors = require('errors').factory;
 const { isAccessAlias } = require('business/src/accesses/aliasAddressing.ts') as typeof import('business/src/accesses/aliasAddressing.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
 const mailing = require('./helpers/mailing.ts');
-const mailBudgets = require('./helpers/mailBudgets.ts');
 const methodsSchema = require('../schema/accountMethods.ts');
 
 const { ready, getLogger } = require('@pryv/boiler');
@@ -69,7 +69,7 @@ const { isStoredEmailHeldElsewhere } = require('business/src/emails/heldAddress.
 const emailsOperations = require('business/src/emails/operations.ts');
 const registrationPolicy = require('business/src/emails/registrationPolicy.ts');
 const { isAddressProved } = require('business/src/emails/status.ts');
-const { buildVerifyLink } = require('business/src/emails/verifyLink.ts');
+const { isCodeShaped } = require('business/src/emails/verificationCode.ts');
 const { reservePasswordReset } = require('business/src/auth/passwordResetThrottle.ts');
 const { normalizePasswordAttempts } = require('business/src/auth/passwordAttempts.ts');
 const { passwordIpRefusal, countPasswordIpFailure } = require('business/src/auth/passwordIpThrottle.ts');
@@ -482,6 +482,10 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     if (!isMailKindSwitchedOn(emailSettings, 'resetPassword')) return next();
     // Invariant: addUserBusinessToContext ran earlier in this chain.
     const account = context.userBusiness!;
+    // No primary email (an account created without one, or whose only
+    // address still awaits verification): there is no inbox to send the reset
+    // to. Answered as a sent mail is.
+    if (typeof account.email !== 'string' || account.email.trim() === '') return next();
     // An address the platform reserves for another account (it changed hands,
     // e.g. since the backup this account was restored from) is not this
     // account's inbox: the reset link would hand the account to its holder.
@@ -519,35 +523,9 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
 
   // EMAIL VERIFICATION
 
-  // Mirror sendPasswordResetMail's gating: the whole email feature off, or the
-  // verifyEmail class specifically off, means no verification mail is sent.
-  function isVerifyMailEnabled (): boolean {
-    return describeVerificationMail(config).enabled;
-  }
-
-  // Deliver one verification mail. The plaintext token is used only here, to
-  // build the link and substitutions; it is never persisted (only its hash is).
-  // The REQUIRED_WHEN boot check guarantees `auth.emailVerificationPageURL` is
-  // populated when the verification mail is enabled.
-  //
-  // (see buildVerifyLink for what the link carries and why)
-  function deliverVerifyEmail (recipientEmail: string, username: string, lang: string, token: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const emailSettings = getEmail();
-      const pageURL = getAuth().emailVerificationPageURL;
-      const verifyLink = buildVerifyLink(pageURL, token, username);
-      const recipient = { email: recipientEmail, name: username, type: 'to' };
-      const substitutions = {
-        VERIFY_TOKEN: token,
-        VERIFY_URL: pageURL,
-        VERIFY_LINK: verifyLink,
-        EMAIL: recipientEmail,
-        USERNAME: username
-      };
-      mailing.sendmailMetered('account', emailSettings, emailSettings.verifyEmailTemplate, recipient, substitutions, lang,
-        (err?: Error | null) => (err != null ? reject(err) : resolve()));
-    });
-  }
+  // The verification mail (gates, budgets, delivery), shared with the
+  // controlled-account creation.
+  const verificationMailer = createVerificationMailer({ config, logger, usersRepository });
 
   api.register(
     'account.verifyEmail',
@@ -555,18 +533,51 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     commonFns.getParamsValidation(methodsSchema.verifyEmail.params),
     requireTrustedAppFn,
     addUserBusinessToContext,
-    async function verifyEmailToken (context: MethodContext, params: { token: string }, result: ResultBag, next: Next) {
+    async function verifyEmailToken (context: MethodContext, params: { token?: string; code?: string; email?: string }, result: ResultBag, next: Next) {
+      const hasToken = typeof params.token === 'string';
+      const hasCode = typeof params.code === 'string';
+      if (hasToken === hasCode) {
+        return next(errors.invalidParametersFormat('Exactly one of "token" (from the link) or "code" (from the email) is expected.'));
+      }
       try {
         // Invariant: addUserBusinessToContext ran earlier — userBusiness.id is
-        // the path user's id. verifyToken is scoped to this user's own pending
-        // events, so a token minted for another account cannot match here.
-        const value = await emailsOperations.verifyToken(context.userBusiness!.id, params.token, context.userBusiness!.username);
+        // the path user's id. Both checks are scoped to this user's own
+        // not-yet-proved entries, so a token or code minted for another
+        // account cannot match here. A short value sent as `token` is the code
+        // (a link token has 43 characters): a client posting what the holder
+        // pasted works with either.
+        const presented = hasCode ? params.code! : (isCodeShaped(params.token) ? params.token! : null);
+        const value = presented != null
+          ? await emailsOperations.verifyCode(context.userBusiness!.id, presented, context.userBusiness!.username, params.email)
+          : await emailsOperations.verifyToken(context.userBusiness!.id, params.token!, context.userBusiness!.username);
         if (value == null) {
-          // One uniform failure for unknown / expired / already-verified — no
-          // oracle on which case occurred.
-          return next(errors.invalidAccessToken('The verification token is invalid or expired.'));
+          // One uniform failure for unknown / expired / already-verified /
+          // spent: no oracle on which case occurred.
+          return next(errors.invalidAccessToken(presented != null
+            ? 'The verification code is invalid or expired.'
+            : 'The verification token is invalid or expired.'));
+        }
+        // An account with no primary email takes its first proved address as
+        // primary: what lets its password reset reach the holder, with nobody
+        // signed in to call emails.setPrimary.
+        let promoted = false;
+        try {
+          promoted = await emailsOperations.promoteToPrimaryIfNone({ errors, usersRepository }, {
+            userId: context.userBusiness!.id,
+            username: context.userBusiness!.username,
+            user: { id: context.userBusiness!.id, username: context.userBusiness!.username },
+            accessId: UserRepositoryOptions.SYSTEM_USER_ACCESS_ID,
+            legacyEmail: null
+          }, value);
+        } catch (err) {
+          // The address is proved; the account can still make it primary itself.
+          logger.warn('a proved email could not be made the primary one of "' + context.userBusiness!.username + '"', err);
         }
         result.email = value;
+        if (promoted) {
+          result.primary = true;
+          pubsub.notifications.emit(context.userBusiness!.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
+        }
         // the primary's `verification/email` event may have flipped
         pubsub.notifications.emit(context.userBusiness!.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
         next();
@@ -768,56 +779,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   // ADD path (`fatal=false`) a delivery failure is logged and swallowed; on the
   // RESEND path (`fatal=true`) it is thrown so the caller sees it.
   async function sendVerificationMails (context: MethodContext, minted: Array<{ value: string; token: string }>, fatal: boolean): Promise<void> {
-    if (minted.length === 0) return;
-    if (!isVerifyMailEnabled()) return;
-    const username = context.user.username as string;
-    const lang = (await usersRepository.getOnePropertyValue(context.user.id, 'language')) as string | null;
-    for (const { value, token } of minted) {
-      // Persistent per-(account, address) throttle that survives remove/re-add,
-      // so an add/remove/re-add loop cannot bomb an arbitrary inbox with
-      // platform-branded mail. First send to an address always goes; a repeat
-      // within the cooldown is skipped (add) or refused (resend).
-      const allowed = await emailsOperations.reserveSendSlot(context.user.id, value);
-      if (!allowed) {
-        // A resend (fatal) surfaces the throttle; an add just skips silently.
-        if (fatal) {
-          throw errors.invalidOperation(
-            'Please wait before requesting another verification email.', { email: value });
-        }
-        logger.info(`verification mail to ${value} throttled (recent send to this address)`);
-        continue;
-      }
-      // One account may send verification mails to only so many different
-      // addresses a day (maxEmails bounds the addresses held at once, not an
-      // add / remove cycle through new ones).
-      const addressRetry = await mailBudgets.reserveVerificationAddress(context.user.id, value);
-      if (addressRetry != null) {
-        await emailsOperations.releaseSendSlot(context.user.id, value);
-        if (fatal) {
-          throw errors.tooManyAttempts(addressRetry, {
-            message: 'Verification emails were sent to too many different addresses of this account today. Please retry later.',
-            data: { email: value, reason: 'account-address-limit', retryAfterSeconds: addressRetry }
-          });
-        }
-        logger.info(`verification mail to ${value} not sent: account.emailVerification.addressesPerAccountPerDay reached`);
-        continue;
-      }
-      try {
-        await deliverVerifyEmail(value, username, lang || getEmail().defaultLang || 'en', token);
-      } catch (err) {
-        // No mail went out: clear the per-event send timestamp AND release the
-        // persistent throttle slot so the user can retry immediately (a real
-        // delivery failure must not strand the address behind the cooldown).
-        const ev = await emailsContainer.findRawByValue(context.user.id, value);
-        if (ev != null) await emailsContainer.setContent(context.user.id, ev, { verificationSentAt: null });
-        await emailsOperations.releaseSendSlot(context.user.id, value);
-        if (fatal) throw (mailing.isRecipientRejected(err) ? mailing.recipientRejectedError(value) : err);
-        // A failed send is already logged by sendmail, at its own level.
-        if (mailing.isLoggedMailFailure(err)) continue;
-        // Do not leak the token: log the address and error message only.
-        logger.warn(`verification mail to ${value} failed (add): ${err instanceof Error ? err.message : String(err)}`);
-      }
-    }
+    await verificationMailer.send({ id: context.user.id as string, username: context.user.username as string }, minted, fatal);
   }
 
   /**

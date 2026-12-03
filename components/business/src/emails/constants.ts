@@ -90,6 +90,13 @@ export const DEFAULT_TOKEN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_RESEND_COOLDOWN_MS = 5 * 60 * 1000;
 
 /**
+ * The short code of the account verification mail (see verificationCode.ts):
+ * wrong tries per code, and per account and address per day.
+ */
+export const DEFAULT_VERIFY_CODE_MAX_ATTEMPTS = 5;
+export const DEFAULT_VERIFY_CODE_FAILURES_PER_DAY = 10;
+
+/**
  * Registration email challenge defaults (see `account.emailVerification.*`).
  * The code is short and human-typable, so its lifetime is minutes rather than
  * the link token's hours, and the attempt budgets carry the brute-force

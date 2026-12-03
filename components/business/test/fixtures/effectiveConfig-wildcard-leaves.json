@@ -22,6 +22,8 @@
   "account.autoDeletion.transfer.claimWindowDays",
   "account.autoDeletion.userOverride",
   "account.emailVerification.addressesPerAccountPerDay",
+  "account.emailVerification.codeFailuresPerDay",
+  "account.emailVerification.codeMaxAttempts",
   "account.emailVerification.registrationCodeDailyLimit",
   "account.emailVerification.registrationCodeFailuresPerDay",
   "account.emailVerification.registrationCodeMaxAgeMs",

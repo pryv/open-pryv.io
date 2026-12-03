@@ -132,7 +132,9 @@ function makeProvisioning (mall, opts = {}) {
     if (opts.refuse != null) throw opts.refuse;
     record.provisioned = { username: params.username, email: params.email, password: params.password, language: params.language, userId: USER_B };
     record.invitationToken = params.invitationToken;
-    return { userId: USER_B };
+    record.emailProof = params.emailProof;
+    record.emailProofGiven = 'emailProof' in params;
+    return { userId: USER_B, ...(opts.outcome ?? {}) };
   };
   const rollbackAccount = async (username, userId, rollbackOpts) => {
     record.rolledBack.push({ username, userId });
@@ -377,6 +379,87 @@ describe('delegation create-from-delegate', function () {
       deps.callCreateAccount = async () => ({ ok: false, status, body: { error: { id, message: 'x', ...(data ? { data } : {}) } } });
       await assert.rejects(createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B }),
         (e) => { assert.deepEqual([e.id, e.httpStatus, e.data], [id, status, data]); return true; });
+    }
+  });
+
+  it('[DCEM1] the email proof goes from the delegate to the provisioning, only when given', async function () {
+    const mall = makeFakeMall();
+    const { record, systemDeps } = makeProvisioning(mall);
+    await createAccountMod.createAccount(createDeps(mall, systemDeps), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B, email: 'kid@example.com', emailProof: 'proof-1' });
+    assert.equal(record.emailProof, 'proof-1');
+    const mall2 = makeFakeMall();
+    const { record: r2, systemDeps: sd2 } = makeProvisioning(mall2);
+    await createAccountMod.createAccount(createDeps(mall2, sd2), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B, email: 'kid@example.com' });
+    assert.equal(r2.emailProofGiven, false);
+  });
+
+  it('[DCEM2] the email outcome of the provisioning reaches the delegate\'s answer; a malformed one is dropped', async function () {
+    const cases = [
+      [{ emailStatus: 'pending', emailVerificationSent: true }, { emailStatus: 'pending', emailVerificationSent: true }],
+      [{ emailStatus: 'proved' }, { emailStatus: 'proved' }],
+      [{}, {}],
+    ];
+    for (const [outcome, expected] of cases) {
+      const mall = makeFakeMall();
+      const { systemDeps } = makeProvisioning(mall, { outcome });
+      const res = await createAccountMod.createAccount(createDeps(mall, systemDeps), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B });
+      const { delegation: _d, ...rest } = res;
+      assert.deepEqual(rest, expected);
+    }
+    // A peer's answer with unknown values.
+    const mall = makeFakeMall();
+    const { systemDeps } = makeProvisioning(mall);
+    const deps = createDeps(mall, systemDeps);
+    deps.callCreateAccount = async () => ({ ok: true, status: 200, body: { controlApiEndpoint: 'https://ctl@' + HOST + '/' + NAME_B + '/', relId: 'r', emailStatus: 'owned', emailVerificationSent: 'yes' } });
+    const res = await createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B });
+    assert.equal('emailStatus' in res, false);
+    assert.equal('emailVerificationSent' in res, false);
+  });
+
+  it('[DCEM4] what waits for the commit runs once the relationship is written, never for a rolled-back creation', async function () {
+    const calls = [];
+    const afterCommit = async () => { calls.push('after'); return { emailVerificationSent: true }; };
+    const mall = makeFakeMall();
+    const { systemDeps } = makeProvisioning(mall, { outcome: { emailStatus: 'pending', afterCommit } });
+    const res = await createAccountMod.createAccount(createDeps(mall, systemDeps), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B });
+    assert.deepEqual(calls, ['after']);
+    assert.deepEqual([res.emailStatus, res.emailVerificationSent], ['pending', true]);
+    // Rolled back (control mint fails): not called.
+    const failing = makeFakeMall({ failControlMint: true });
+    const { systemDeps: sd2 } = makeProvisioning(failing, { outcome: { emailStatus: 'pending', afterCommit } });
+    await assert.rejects(createAccountMod.handleSystemCreateAccount(sd2, {
+      relId: 'rel-z', username: NAME_B, delegate: { username: NAME_A, hostSlug: HOST_SLUG },
+    }));
+    assert.deepEqual(calls, ['after']);
+    // Its failure does not fail the committed creation; it is handed to the host log.
+    const logged = [];
+    const mall3 = makeFakeMall();
+    const { systemDeps: sd3 } = makeProvisioning(mall3, { outcome: { emailStatus: 'pending', afterCommit: async () => { throw new Error('mail down'); } } });
+    const ok = await createAccountMod.handleSystemCreateAccount({ ...sd3, logFailure: (err) => logged.push(err.message) }, {
+      relId: 'rel-w', username: NAME_B, delegate: { username: NAME_A, hostSlug: HOST_SLUG },
+    });
+    assert.equal(ok.emailStatus, 'pending');
+    assert.equal('emailVerificationSent' in ok, false);
+    assert.deepEqual(logged, ['mail down']);
+  });
+
+  it('[DCEM3] a refused email proof reaches the delegate with its own message; the setup refusal keeps its own', async function () {
+    const cases = [
+      [{ id: 'forbidden', data: { emailVerificationRequired: true } }, { emailVerificationRequired: true }, /not verified/],
+      [{ error: { id: 'forbidden', message: 'x', data: { emailVerificationRequired: true } } }, { emailVerificationRequired: true }, /not verified/],
+      [{ id: 'forbidden' }, undefined, /setup/],
+    ];
+    for (const [body, data, message] of cases) {
+      const mall = makeFakeMall();
+      const { systemDeps } = makeProvisioning(mall);
+      const deps = createDeps(mall, systemDeps);
+      deps.callCreateAccount = async () => ({ ok: false, status: 403, body });
+      await assert.rejects(createAccountMod.createAccount(deps, { aUserId: USER_A, aUsername: NAME_A, username: NAME_B }),
+        (e) => {
+          assert.deepEqual([e.id, e.httpStatus, e.data], ['forbidden', 403, data]);
+          assert.match(e.message, message);
+          return true;
+        });
     }
   });
 });

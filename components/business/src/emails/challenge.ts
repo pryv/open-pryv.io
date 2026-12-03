@@ -91,9 +91,10 @@ export function normalizeCode (code: string): string {
   return code.toUpperCase().split('').filter((c) => CODE_ALPHABET.includes(c)).join('');
 }
 
-export function generateCode (): string {
+/** `length` symbols of the alphabet (the registration code by default; the account verification code is shorter). */
+export function generateCode (length: number = CODE_LENGTH): string {
   let out = '';
-  for (let i = 0; i < CODE_LENGTH; i++) {
+  for (let i = 0; i < length; i++) {
     out += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
   }
   return out;

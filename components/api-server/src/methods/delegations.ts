@@ -35,7 +35,6 @@ const errors = require('errors').factory;
 const commonFns = require('./helpers/commonFunctions.ts');
 const { getLogger, ready } = require('@pryv/boiler');
 const { getUsersRepository } = require('business/src/users/index.ts');
-const emailsContainer = require('business/src/emails/container.ts');
 const { getPlatform } = require('platform');
 const { peerUrlProblem, insecurePeerUrlAllowed, peerFetchOptions } = require('platform/src/coreIdentity.ts');
 const { peerCallAuthorization, peerRefusalHint } = require('business/src/auth/peerSignature.ts');
@@ -46,7 +45,7 @@ const { buildMallForCmc, buildBackgroundMallForCmc } = require('./helpers/cmcMal
 const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const { selfIdentityHost } = require('./helpers/selfIdentityHost.ts');
-const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed } = require('./helpers/delegationAccounts.ts');
+const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed, assertCreateAccountParams } = require('./helpers/delegationAccounts.ts');
 const { buildSystemInviteDeps, delegationLimits, describeDelegationLimits } = require('./helpers/delegationInvites.ts');
 const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
@@ -803,7 +802,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // (no chains).
   api.register('delegations.createAccount',
     ...clientGate('delegations.createAccount'),
-    async function (context: MethodContext, params: { username?: string; email?: string; password?: string; core?: string; language?: string; invitationToken?: string }, result: Record<string, unknown>, next: MethodNext) {
+    async function (context: MethodContext, params: { username?: string; email?: string; password?: string; core?: string; language?: string; invitationToken?: string; emailProof?: string }, result: Record<string, unknown>, next: MethodNext) {
       const platformDB = require('storages').platformDB;
       const counterKey = 'delegation-create/' + context.user.id;
       let counted = false;
@@ -812,6 +811,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
         // called (and again by the core that creates the account).
         const requested = String(params.username || '').trim();
         if (requested !== '') await assertDelegatedUsernameAllowed(requested);
+        // No params schema: the types and bounds registration applies.
+        assertCreateAccountParams(params);
         const limits = delegationLimits(config);
         // Registration is closed while the platform setup is pending: so is
         // this way of creating an account, unless the platform opts out.
@@ -846,6 +847,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
           core: params.core,
           language: params.language,
           ...(params.invitationToken != null ? { invitationToken: String(params.invitationToken) } : {}),
+          // Read by the creating core where its registration requires a proved address.
+          ...(typeof params.emailProof === 'string' ? { emailProof: params.emailProof } : {}),
         });
         Object.assign(result, res);
         next();
@@ -1033,7 +1036,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
     });
 
   // controlledStatus — A's core → B's core (bearer = control access): whether
-  // B has an email, i.e. a way back in (a password reset) if its delegate goes.
+  // B has a primary email, i.e. a way back in (a password reset) if its
+  // delegate goes.
   api.register('delegations.controlledStatus',
     requireMarker('control'),
     async function (context: MethodContext, _params: unknown, result: Record<string, unknown>, next: MethodNext) {
@@ -1043,17 +1047,16 @@ export default async function produceDelegationsApiMethods (api: { register (...
       } catch (err) { next(toApiError(err)); }
     });
 
-  // Any email of the account counts, proved or not (the primary one, or one
-  // added and still pending verification).
+  // An address the account can receive its password reset on: the primary
+  // one. An address added and never proved gets no such mail.
   async function accountHasEmail (userId: string): Promise<boolean> {
     const primary = await usersRepository.getOnePropertyValue(userId, 'email');
-    const legacy = typeof primary === 'string' && primary.trim().length > 0 ? primary : null;
-    return (await emailsContainer.listViews(userId, legacy)).length > 0;
+    return typeof primary === 'string' && primary.trim().length > 0;
   }
 
   // ======================================================= account deletion
 
-  // An account this one controls as delegate, with no email, would be left
+  // An account this one controls as delegate, with no (primary) email, would be left
   // without any way in once its delegate is deleted (an account created by
   // its delegate has no usable password until its owner sets one): the
   // deletion is held until an email is set on it. On another core the

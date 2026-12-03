@@ -50,6 +50,11 @@ type EmailEntryView = EmailView & {
  * These NEVER reach {@link toView} — a personal token reading raw content sees
  * only the preimage-resistant hash, and cannot write the guarded namespace, so
  * self-verification without inbox control stays impossible.
+ *
+ * The short code of the same mail is deliberately NOT kept here, in any form:
+ * a hash of a 256-bit token read by the account is harmless, a hash of a
+ * 40-bit code is not (the account that added an address it does not own would
+ * search it offline). It lives in the platform TTL store (verificationCode.ts).
  */
 type EmailRecordContent = EmailView & {
   verificationTokenHash?: string | null;
