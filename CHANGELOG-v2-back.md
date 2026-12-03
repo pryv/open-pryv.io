@@ -13,7 +13,7 @@
   integrity of one row by its own id, read-modify-write under a row lock / immediate transaction, no version
   row added): the first write path that addresses a version row. SQLite: `UserDatabase.getRowsOfTypesPage` /
   `rewriteRowContent`.
-- Tests: cmc `[LGU1]`..`[LGUC]`, `[LGR1]`..`[LGR8]`, api-server `[LGC1]`..`[LGC9]`, mall `[LGE1]`..`[LGE4]` (the store methods).
+- Tests: cmc `[LGU1]`..`[LGUC]`, `[LGR1]`..`[LGR9]`, api-server `[LGC1]`..`[LGC9]`, `[LGCD]`, mall `[LGE1]`..`[LGE4]` (the store methods).
 - The scrub and backfill tools no longer say that no write path addresses a version row: they do not rewrite them.
 
 ### Platform trail retention: prefix removal on the audit engines, the pass, the export

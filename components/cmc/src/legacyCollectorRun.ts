@@ -79,6 +79,24 @@ type Totals = {
 
 class Stopped extends Error {}
 
+/** Where the run is, to name it when an error stops it. */
+type Place = { userId: string | null; username: string | null; rowId: string | null };
+
+const ERROR_WORD = /^[A-Za-z0-9_.-]{1,40}$/;
+
+/**
+ * An error as this run prints it: its name and its code, and the row it names.
+ * Never its message, its detail nor its stack: a JSON or database error may
+ * quote the stored row, token included.
+ */
+function describeError (error: unknown): string {
+  const e = (error ?? {}) as { name?: unknown, code?: unknown, rowId?: unknown };
+  const word = (v: unknown): string | null => (typeof v === 'string' || typeof v === 'number') && ERROR_WORD.test(String(v)) ? String(v) : null;
+  const code = word(e.code);
+  const rowId = word(e.rowId);
+  return (word(e.name) ?? 'Error') + (code != null ? ' [' + code + ']' : '') + (rowId != null ? ', row ' + rowId : '');
+}
+
 const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,59}$/i;
 
 /**
@@ -87,15 +105,15 @@ const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,59}$/i;
  */
 async function runLegacyCollectorScrub (deps: Deps, params: Params): Promise<{ complete: boolean, totals: Totals, error?: Error }> {
   const totals: Totals = { seen: 0, rewritten: 0, versions: 0, clean: 0, left: 0, changed: 0, notUnderstood: 0, unverified: 0, unreadable: 0, usersDone: 0 };
-  let reached: string | null = null;
+  const place: Place = { userId: null, username: null, rowId: null };
   let error: Error | undefined;
   let stopped = false;
   deps.print('cmc-scrub-credentials --legacy-collector: ' + (params.dryRun ? 'DRY-RUN (no writes)' : 'rewrite'));
   try {
     for (const user of params.users) {
-      reached = user.username;
+      Object.assign(place, { userId: user.userId, username: user.username, rowId: null });
       await checkStop(deps);
-      await runAccount(deps, params, user, totals);
+      await runAccount(deps, params, user, totals, place);
       totals.usersDone++;
     }
   } catch (err) {
@@ -105,14 +123,15 @@ async function runLegacyCollectorScrub (deps: Deps, params: Params): Promise<{ c
   printTotals(deps.print, params, totals);
   if (!complete) {
     deps.print('');
-    deps.print('  STOPPED in account ' + reached + ' (' + totals.usersDone + ' of ' + params.users.length + ' account(s) done)' +
-      (error != null ? ': ' + (error.name ?? 'Error') : ': interrupted') + '. Run again to continue.');
+    deps.print('  STOPPED in account ' + place.username + ' (' + totals.usersDone + ' of ' + params.users.length + ' account(s) done): ' +
+      (error != null ? describeError(error) + ' (user id ' + place.userId + (place.rowId != null ? ', writing row ' + place.rowId : '') + ')' : 'interrupted') +
+      '. Run again to continue.');
   } else if (!params.dryRun && totals.rewritten + totals.versions + totals.changed > 0) {
     deps.print('');
     deps.print('  Run the dry run again, until it finds 0 to rewrite (the core may have written meanwhile),');
     deps.print('  then start a new full backup: an incremental one does not carry the rewritten rows.');
   }
-  deps.report?.([{ kind: 'end', complete, accountReached: reached, totals }]);
+  deps.report?.([{ kind: 'end', complete, accountReached: place.username, totals }]);
   return { complete, totals, ...(error != null ? { error } : {}) };
 }
 
@@ -123,7 +142,7 @@ async function checkStop (deps: Deps): Promise<void> {
   if (deps.shouldStop?.() === true) throw new Stopped('interrupted');
 }
 
-async function runAccount (deps: Deps, params: Params, user: { userId: string, username: string }, totals: Totals): Promise<void> {
+async function runAccount (deps: Deps, params: Params, user: { userId: string, username: string }, totals: Totals, place: Place): Promise<void> {
   const { userId, username } = user;
   const buckets = new Map<string, { records: number, withToken: number, versions: number, tokens: Set<string> }>();
   const named = new Map<string, { hints: FoundCredential[], eventIds: Set<string> }>();
@@ -281,6 +300,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   // -- 4. Rewrite.
   for (const { id, isVersion } of dirty) {
     await checkStop(deps);
+    place.rowId = id;
     let unreported = false;
     const written = await deps.events._rewriteRowContent(userId, id, (stored) => {
       unreported = false; // the callback may run again (a retried transaction)
@@ -431,5 +451,5 @@ function printTotals (print: (line: string) => void, params: Params, totals: Tot
   }
 }
 
-export { runLegacyCollectorScrub };
+export { runLegacyCollectorScrub, describeError };
 export type { Deps as LegacyCollectorDeps };

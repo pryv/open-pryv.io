@@ -341,8 +341,54 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
       { NODE_OPTIONS: ((process.env.NODE_OPTIONS ?? '') + ' --require ' + preload).trim() });
     assert.strictEqual(res.status, 1, res.stdout);
     assert.ok(res.stdout.includes('STOPPED in account ' + doctor), res.stdout);
-    assert.match(res.stderr, /disk full/);
+    assert.match(res.stderr, /^cmc-scrub-credentials: Error$/m);
+    assert.ok(!(res.stdout + res.stderr).includes('disk full'), 'the message is not printed');
     assert.strictEqual((await rowOf(doctor, id)).content.apiEndpoint, ApiEndpoint.build(patient, tokens.live), 'not rewritten');
+    await mall.events.delete(doctor, await mall.events.getOne(doctor, id));
+  });
+
+  it('[LGCD] an error that quotes the stored row: the token, and its first characters, appear in no output', async function () {
+    const id = cuid();
+    const secret = 'LEAKED' + cuid();
+    const apiEndpoint = ApiEndpoint.build(patient, secret);
+    await mall.events.create(doctor, { id, type: INVITE, streamIds: ['col-active'], time: T0, content: { name: 'L', apiEndpoint } });
+    const store = localStore();
+    const onPostgres = typeof store.db?.query === 'function';
+    const clean = async (args) => {
+      const file = path.join(tmpDir, cuid() + '.jsonl');
+      const res = spawnCli(doctor, ['--legacy-collector', '--report', file, ...args]);
+      const all = res.stdout + res.stderr + fs.readFileSync(file, 'utf8');
+      assert.ok(!all.includes('LEAKED'), all);
+      assert.strictEqual(res.status, 1, all);
+      assert.ok(res.stdout.includes('STOPPED in account ' + doctor), all);
+      assert.ok(res.stdout.includes(id), 'the row is named: ' + all);
+      return res;
+    };
+    if (onPostgres) {
+      // The column is JSONB, so a stored row always parses: the error quoting
+      // it is one the database raises on the write.
+      const fn = 'lgc_' + cuid.slug();
+      await store.db.query(`CREATE FUNCTION ${fn}() RETURNS trigger AS $$ BEGIN RAISE EXCEPTION '%', OLD.content::text USING DETAIL = OLD.content::text; END $$ LANGUAGE plpgsql`, []);
+      try {
+        await store.db.query(`CREATE TRIGGER ${fn} BEFORE UPDATE ON events FOR EACH ROW WHEN (OLD.id = '${id}') EXECUTE FUNCTION ${fn}()`, []);
+        const res = await clean([]);
+        assert.match(res.stderr, /\[P0001\]/);
+      } finally {
+        await store.db.query(`DROP FUNCTION ${fn}() CASCADE`, []);
+      }
+    } else {
+      const { db } = await store.storage.forUser(doctor);
+      const content = db.prepare('SELECT content FROM events WHERE eventid = ?').get(id).content;
+      // Not JSON, starting with the token: what the parse error quotes.
+      db.prepare('UPDATE events SET content = ? WHERE eventid = ?').run(secret + ' ' + content, id);
+      try {
+        assert.throws(() => JSON.parse(secret + ' ' + content), /LEAKED/, 'the parse error does quote it');
+        for (const args of [[], ['--dry-run']]) assert.match((await clean(args)).stderr, /UnreadableRowError/);
+      } finally {
+        db.prepare('UPDATE events SET content = ? WHERE eventid = ?').run(content, id);
+      }
+    }
+    assert.strictEqual((await rowOf(doctor, id)).content.apiEndpoint, apiEndpoint, 'not rewritten');
     await mall.events.delete(doctor, await mall.events.getOne(doctor, id));
   });
 

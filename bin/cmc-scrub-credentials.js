@@ -89,7 +89,9 @@
 //     they name, so keep the output, or the `--report` file.
 //   - An error or a signal (SIGINT, SIGTERM, SIGHUP) stops the run between two
 //     rows: the totals and the account reached are printed, and the exit code
-//     is not 0. Run again to continue.
+//     is not 0. Run again to continue. Of an error only its name, its code, the
+//     account and the row id are printed: its message or stack may quote the
+//     stored row.
 //   - A running core may write while the run goes on (a new version row, a
 //     deletion putting back content read before): run `--dry-run` again
 //     afterwards, until it finds 0 to rewrite.
@@ -357,6 +359,13 @@ async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, by
   process.on('SIGINT', () => requestStop(130));
   process.on('SIGTERM', () => requestStop(143));
   process.on('SIGHUP', () => requestStop(129));
+  // Never a message or a stack from here on: it may quote a stored row.
+  const crash = (err) => {
+    console.error('cmc-scrub-credentials: ' + legacyCollectorRun.describeError(err));
+    process.exit(1);
+  };
+  process.on('uncaughtException', crash);
+  process.on('unhandledRejection', crash);
   process.stdout.on('error', () => { stopCode ??= 1; }); // the reader is gone
 
   const report = args.report != null ? openReport(args.report) : null;
@@ -393,7 +402,7 @@ async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, by
     pageSize: PAGE_SIZE
   });
   if (complete) return 0;
-  if (error != null) console.error('cmc-scrub-credentials: ' + (error.stack || error));
+  if (error != null) console.error('cmc-scrub-credentials: ' + legacyCollectorRun.describeError(error));
   return stopCode ?? 1;
 }
 

@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
  */
 
 const assert = require('node:assert/strict');
-const { runLegacyCollectorScrub } = require('../src/legacyCollectorRun.ts');
+const { runLegacyCollectorScrub, describeError } = require('../src/legacyCollectorRun.ts');
 
 const INVITE = 'invite/collector-v1';
 const REQUEST = 'request/collector-client-v1';
@@ -100,7 +100,7 @@ describe('[LGCR] cmc/legacyCollectorRun', () => {
     assert.equal(totals.rewritten, 1);
     assert.match(out(log), /LIVE access pat\/acc-p/);
     assert.match(out(log), /records rewritten {6}1\n/);
-    assert.match(out(log), /STOPPED in account doc2 \(1 of 3 account\(s\) done\): Error\. Run again/);
+    assert.match(out(log), /STOPPED in account doc2 \(1 of 3 account\(s\) done\): Error \(user id id-doc2\)\. Run again/);
     const end = entries(log).at(-1);
     assert.deepEqual([end.kind, end.complete, end.accountReached, end.totals.rewritten], ['end', false, 'doc2', 1]);
   });
@@ -226,6 +226,17 @@ describe('[LGCR] cmc/legacyCollectorRun', () => {
     assert.deepEqual(copies.map((e) => [e.account.username, e.accessId, e.row, e.versionRows, e.holdsToken, e.access.state]),
       [['pat', 'acc-live', 'current', 1, true, 'live']]);
     assert.equal(all.at(-1).kind, 'end');
+  });
+
+  it('[LGR9] an error is printed as its name, its code and the row: never its message', async () => {
+    assert.equal(describeError(Object.assign(new Error('quotes tok-secret'), { name: 'DatabaseError', code: '23514', detail: 'tok-secret' })), 'DatabaseError [23514]');
+    assert.equal(describeError(Object.assign(new SyntaxError('tok-secret is not valid JSON'), { rowId: 'row1' })), 'SyntaxError, row row1');
+    for (const odd of [null, undefined, 'tok-secret', { name: 'tok secret', code: 'a b' }, Object.assign(new Error('x'), { name: 'n\n', code: {} })]) assert.equal(describeError(odd), 'Error');
+    const { log, deps, run } = setup({ doc: { rows: [invite('e1', own('pat', 'tok-pat-0001'))] }, pat: patient() });
+    deps.events._rewriteRowContent = async () => { throw new SyntaxError('tok-pat-0001'); };
+    await run();
+    assert.match(out(log), /STOPPED in account doc \(0 of 2 account\(s\) done\): SyntaxError \(user id id-doc, writing row e1\)\. Run again/);
+    assert.ok(!JSON.stringify(log).includes('tok-pat'));
   });
 
   it('[LGR8] what is left and what cannot be checked is counted apart from what is clean', async () => {

@@ -715,12 +715,20 @@ UserDatabase.prototype.countUnstampedVersionRows = function (this: UserDatabaseI
 /**
  * Up to `limit` event rows of `types` whose id sorts after `afterId`, in id
  * order (keyset paging): heads in any state and version rows (with their own
- * id and `headId`).
+ * id and `headId`). A row that does not read throws, naming it (`rowId`).
  */
 UserDatabase.prototype.getRowsOfTypesPage = function (this: UserDatabaseInstance, types: string[], afterId: string | null, limit: number): DomainEvent[] {
   return this.db.prepare(`SELECT * FROM events WHERE type IN (${types.map(() => '?').join(', ')}) AND eventid > ? ORDER BY eventid ASC LIMIT ?`)
     .all(...types, afterId ?? '', limit)
-    .map(eventsSchema.fromDB);
+    .map((row) => {
+      const rowId = row.eventid;
+      try {
+        return eventsSchema.fromDB(row);
+      } catch (_e) {
+        // The parse error quotes the stored text: only the row is named.
+        throw Object.assign(new Error('event row not readable'), { name: 'UnreadableRowError', rowId });
+      }
+    });
 };
 
 /**

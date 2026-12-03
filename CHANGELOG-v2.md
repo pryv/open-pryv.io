@@ -18,7 +18,8 @@
   of this core that the tokens name (`live` ones listed by account and access id, `not live`, `elsewhere`),
   and the accesses whose `clientData` holds a copy of a `request/collector-client-v1` event. Tokens are never
   printed. An error or a signal stops the run between two rows, prints the totals and the account reached,
-  and exits non-zero.
+  and exits non-zero; of an error only its name, code, account and row id are printed (its message may quote
+  the stored row).
 - **`--report <file>`** (with `--legacy-collector`, dry run or rewrite): the same as JSON Lines, one entry per
   token and place (account, record type, event id or access id, current or version row, field, the access
   named and its state, or host and account only when it is elsewhere, copy in `clientData`; layout in the
