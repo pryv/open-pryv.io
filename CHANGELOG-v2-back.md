@@ -110,6 +110,34 @@
   `[DCAL11-12]`, `[DLIM1]`; integration (both engines) `[ICAP1-3]` (an account holding more than 1000 pending
   invites), `[DRDS6]`, `[DRDS8-9]`, `[DEXP7]`, `[DCAP8-9]`, `[DCAP13]`, `[DCAL1-10]`, `[DCAL13]`.
 
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+
+## 2.0.0-rc.98 - 2026-12-03
+
 ### Accesses: `none` entries in checkApp and stream provisioning
 
 - `methods/accesses.ts`: `checkPermissions` resolves a `none` entry before the `defaultName`
@@ -185,31 +213,16 @@
   writes accounts, a stream and an event, an app and a shared access, an administrator role, a platform setting and
   an erasure, then boots this checkout on the same store with the same configuration and reads each back.
 
-### Password reset and notices: auto-deletion notices, transfer claim mails
+### Tests: the per-file platform integrity hook gets 180 s
 
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+- `test-helpers` `helpers-base.ts`: the per-file integrity check hook timeout goes from 60 s to 180 s. On SQLite
+  the check reads the files of every user directory the users index does not list (deleted test accounts keep
+  theirs, about a thousand by the end of an api-server run); under load a check took over 60 s and stopped the run.
 
-### Account transfer: the sweep, the record, the links
+### Portal default version 0.5.0
 
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.5.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ## 2.0.0-rc.97 - 2026-12-02
 

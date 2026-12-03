@@ -2,99 +2,6 @@
 
 ## Unreleased
 
-### DNS: the zone in the platform store (bare domain, MX, CAA, generated NS and SOA)
-
-Operators: the DNS records of the platform's domain can now be managed without editing each core's
-files, and a change reaches every core within the 30 s refresh (at once with the new refresh route,
-called on each core).
-
-- **MX and CAA on runtime records.** `POST /system/admin/dns/records`, `/reg/records` and
-  `bin/dns-records.js` accept `mx: [{ priority, exchange }]` (priority 0 to 65535, a host name, or
-  the null MX `{ priority: 0, exchange: "." }` alone: "this name receives no mail", RFC 7505) and
-  `caa: [{ flags, tag, value }]` (flags 0 or 128, tags `issue`, `issuewild`, `iodef`, values checked
-  per RFC 8659), at most 16 each, at least one on a name (an empty list is a value at `@` only).
-  A name with a `cname` holds neither; an MX whose exchange is a CNAME of the platform's domain is
-  refused. `dns:write` (owner and operator) as before.
-- **The bare domain in the store: the reserved row `@`** (`a`, `aaaa`, `txt`, `mx`, `caa`, `ns`,
-  `soa`). Type by type, its value replaces `dns.records.root` of every core's files (an empty list
-  means "none"); a type it does not carry stays as the files give it, so nothing changes at upgrade.
-  Writing or deleting `@` needs the new permission **`dns:zone`** (owner only, at scope platform,
-  a recent second factor); `DELETE /system/admin/dns/records/@` (or `bin/dns-records.js delete @`)
-  gives the files back: at once on the core that handled the request (or after
-  `POST /system/admin/dns/refresh` on a core), within the 30 s refresh elsewhere and after a CLI
-  write. `updatedAt` in `@` is the server's (the time of the write, the SOA serial): a value sent by
-  a client is dropped. The platform trail records the bare domain's values before and after (public
-  DNS data); other names keep the record kinds only; both record the acknowledgements a write
-  carried and the move of a static entry (`adopted`).
-- **NS and SOA are generated** when neither `@` nor the files give them: NS `<coreId>.<domain>` for
-  every core running the DNS server and not marked unavailable (in core-id order), SOA on the first
-  of them, admin `letsEncrypt.email` else `hostmaster@<domain>`, serial the time of the last write
-  of `@`. `@` may override `ns` and the SOA fields `admin`, `refresh`, `retry`, `expiration`,
-  `minimum`. **Upgrade note:** a DNS core without `dns.records.root.ns` used to seed NS
-  `core.<domain>` in memory at boot; it now serves `<coreId>.<domain>` of every DNS core. Installs
-  made by `bin/init.js` use `core.id: core`, so a single-core one serves the same name. Otherwise,
-  if your registrar's delegation names `core.<domain>`, keep `ns` in `dns.records.root` or write it
-  to `@` (`ns: ["core.<domain>"]`). The `A core.<domain>` record is still written from
-  `dns.publicIp`. The generated SOA serial is 1 until `@` is first written (it was the boot time):
-  harmless without zone transfers, but a zone checker comparing serials sees it go down once.
-  A core that no longer runs stays in the generated NS set until its core-info row is marked
-  unavailable or `ns` is set in `@`.
-- **Static entries move to the store.** An owner (`dns:zone`) may write a record under a name held
-  by a core's `dns.staticEntries` (refused as `dns-name-reserved` before): the other cores serve it
-  within their refresh; the file entry still wins on the core that has it, until removed from its
-  file.
-- **Guards** (409): `dns-cores-not-ready` while a core-info row has no `release` (a core of an
-  earlier release, which would drop the `@` row or a whole row holding MX or CAA, so the name would
-  stop resolving there; also a core that has not started since the upgrade, or no longer exists):
-  `bin/dns-records.js load --force` passes it;
-  `dns-caa-blocks-certificates` when `letsEncrypt.enabled` and a write changes the CAA set at `@`
-  or at a name the platform serves over TLS itself (a core id, `reg`, `access`, `mfa`, a hosted
-  site, the OAuth issuer label) to one that no longer allows `letsencrypt.org` (repeat with
-  `acknowledge: ["caa-blocks-certificates"]`; with another ACME directory a warning only; a write
-  that keeps the stored set is not asked again);
-  `would-lock-out` when no name of an `@` NS set resolves, through the platform's own records, to a
-  core running the DNS server (`acknowledge: ["ns-delegates-away"]`). An unknown acknowledgement
-  name answers 400.
-- **New routes** (`dns:read`): `GET /system/admin/dns/zone` answers what this core's DNS serves:
-  the bare domain type by type with its source (`store`, `files`, `generated`), this core's static
-  entries compared with the store, the names the platform answers itself, the cores not ready, and a
-  `digest` of the store rows the core loaded; `POST /system/admin/dns/refresh` reloads them first
-  (at most once per second per core). Comparing the digests of every core after a write shows that
-  all of them serve it. `dnsServer: true` when the core's DNS server answered; `dnsServer: false`
-  with `noAnswer: false` when the core runs none (the zone is computed from the store); with
-  `noAnswer: true` (and `refreshed: false`) when its DNS server did not answer in time: the view
-  is computed for display only and confirms nothing.
-- **`bin/dns-records.js`** prints the values before and after of every write or removal of `@`.
-  `load --replace` keeps `@` when the file has none (a file exported before it existed);
-  `--replace-apex` removes it too.
-- **Lockdown `permissions.refused`, and the `gitops` profile refuses `dns:zone`.** A new
-  `admin.lockdown.permissions.refused` list refuses the acts only a permission allows (403
-  `admin-lockdown-permission`, administrator sessions and the admin key alike, `/reg/records`
-  included); `dns:zone` is the one this release knows: writing or deleting `@`, and moving a static
-  entry of the files to the store; while it is refused, `/reg/records` also refuses a new record
-  under a name the platform answers itself (a core id, a service or hosted-site name, the issuer
-  label). The `gitops` profile now lists it, so no store row written through the API hides the
-  files' zone; ordinary runtime records stay writable. Rows already in the store are kept: a core
-  warns at boot (`[admin-lockdown-permission]`) while `@` or a row under a static entry exists,
-  naming `bin/dns-records.js delete`. A release without this setting refuses to start with it (on
-  a rollback, remove it).
-- **`bin/dns-records.js` leaves a platform-trail record** of every write and removal (`@`
-  included), as the administration routes do: `admin.cli.dnsRecords.set` / `.delete`, subject
-  `cli` with the OS user, the name, the record kinds (for `@` its values before and after),
-  `adopted` when a new row takes a static entry's name, and `force` on a write done with
-  `--force`. A write whose record this process cannot write is refused before anything is done
-  (run the tool as the server's OS user; `--dry-run` warns that it would be); when the trail
-  becomes unwritable during a run, the tool ends with exit status 3.
-- **Core-info rows** now carry `release`, `dns: true` on a core running the DNS server, and
-  `domainMismatch`: the first core records the platform's domain in the store; a core whose
-  `dns.domain` differs logs an error at boot and reports `domainMismatch: true` (it still boots).
-- **Fixed:** a `dns.records.root.mx` of priority 0 was served as 10, and CAA flags were not checked
-  (`|| 0`); an MX without a priority in the files is still served as 10. `dns.records.root.mx`
-  exchanges are normalised like store rows (lowercase, one trailing dot stripped). Every
-  `dns.records.root.caa` record earlier releases served is still served (any tag such as
-  `issuemail`, any flags octet); one the platform store would refuse is logged, since it cannot be
-  moved to `@` as is.
-
 ### Security: a counterparty changes only the messages it wrote (behaviour change)
 
 - A CMC counterparty access (the peer's token on this account: the back-channel of a relationship, or the
@@ -209,6 +116,21 @@ called on each core).
   new grants and back-channels (`clientData.cmc.counterparty.verifiedEndpoint`, server-owned); an older
   grant is verified when its back-channel arrives.
 
+### OAuth review: a membership's member id is recorded for verified members only
+
+- The member's account id a membership records (`clientData.cmc.membership.memberUserId`, since
+  2.0.0-rc.98) is now recorded by the owner's core only for a member of this platform verified on its own
+  endpoint (see "a CMC counterparty is verified against the host it names" above): when the account is on
+  the owner's core with that id, or the platform places it on another of its cores (an id from another core
+  is as good as that core: it holds once every core of the platform runs this release). A member of another
+  platform is recorded by name only. A membership whose recorded id is not the reviewer's while its verified
+  name resolves to the reviewer counts as the reviewer's (`member-of-owner`).
+- A membership is what the owner's side recorded of the offer it accepted, and that offer is now checked:
+  it must sit in the offer stream of its own invite link and be served from the named member's own
+  endpoint, so an owner can no longer record a reviewer of this platform who never asked to join (the limit
+  2.0.0-rc.98 stated). Memberships recorded before this release are not re-verified. `suspend`, another
+  reviewer and the admin key stay open; every refusal is in the platform trail.
+
 ### Security, behaviour change: pending delegation invites are bounded, expire, and no longer hide active relationships
 
 - An account that received more than 1000 delegation invites (any account can send them) lost its older
@@ -258,247 +180,6 @@ called on each core).
   0 or below means the default; any other value refuses the start (`Invalid delegation configuration`).
 - The address given to `createAccount` is not proved, also when `account.emailVerification.requireAtRegistration`
   is on (unchanged, now stated).
-
-### Docs: a CMC scope request is checked for its shape only on the collector's core
-
-- The CMC README, implementers' guide and internals said the collector's core pre-validates a
-  `consent/scope-request-cmc` against the permission-chain rules before delivering it, failing the
-  trigger with `scope-update-offending-children`. No such check exists, nor that reason: the
-  collector's core checks the content's shape at write (`cmc-invalid-event-content`) and delivers.
-  The chain rules are enforced on the user's core when the user accepts
-  (`consent/scope-update-cmc`: `cmc-insufficient-permissions` or `cmc-offer-invalid-permissions`,
-  nothing applied, nothing delivered back). No behaviour change.
-
-### Behaviour change: a `none` permission needs no `defaultName` and never creates a stream
-
-- **`accesses.checkApp`** refused a `none` entry without `defaultName` (`invalid-parameters-format`),
-  so an auth request masking a stream (`[{ streamId: 'diary', level: 'read', defaultName: 'Diary' },
-  { streamId: 'diary-private', level: 'none' }]`) could not pass the authentication page's check.
-  A `none` entry now needs no `defaultName`: one given is dropped, the entry comes back with the
-  stream's `name` when the stream exists, and it is never given an alternative name proposal (no
-  `item-already-exists` notice) nor refused as an account field name.
-- **`accesses.create` / `accesses.update`** (personal access) no longer create nor untrash the stream a
-  `none` entry names, even with a `defaultName` (which created an empty stream, or brought a trashed
-  one back, only for the access to be denied it). Other levels, `create-only` included, are unchanged:
-  a stream entry still needs `defaultName` in `accesses.checkApp`, and still creates or untrashes its
-  stream with it.
-
-### Behaviour change (CMC): the accepter's `clientData.cmc.appCode` is the requester's app scope
-
-- The accepter's data-grant took its `clientData.cmc.appCode` (and its default access name
-  `cmc:<app>:<user>@<host>`, `cmc-member:<app>:...` for a membership) from the request's
-  self-declared `requesterMeta.appId`, while the requester's side takes it from the stream the
-  request was written on. A request published on `:_cmc:apps:my-app:study-A` with
-  `appId: 'example-app'` left the two accounts with different app-codes for one relationship. The
-  accepter now uses the app segment of the request's stream (`my-app`), stamped on the offer as
-  `originStreamId`; `requesterMeta.appId` is only used for an offer without it (older requester
-  cores). The accept delivered to the requester carries the same value (`requesterAppCode`).
-- **Clients reading `appCode`:** on the accepting account, a relationship created from now on carries
-  the scope's app segment where it used to carry `requesterMeta.appId` (the two are equal when the
-  app uses its app-code as `appId`). A grant minted before has its `appCode` realigned when the
-  requester's back-channel arrives through it, only when the delivered value is the app named by
-  the grant's own `scopeStreamId`. `requesterMeta.appId` stays display metadata.
-
-### OAuth review: a team member no longer reviews its group's applications
-
-- The separation of duties of `/system/admin/oauth` now also covers **members of the owner's account**
-  (a group account's team): an administrator session whose account holds an active membership of the
-  account that owns the client, or of the publisher, is refused `approve`, `unvalidate`, `resume`,
-  `submission/approve`, `submission/reject` and every publisher decision with `403
-  review-conflict-of-interest`, `data.reason` `member-of-owner`. Any membership of that account counts,
-  whatever its team and level; a request not yet accepted, and a membership ended or expired, do not.
-  `suspend` stays open. As before the owner's home core decides, a failed lookup answers `503
-  review-conflict-unavailable`, and the admin key is not concerned.
-- New `data.reason` `membership-unverified`: a membership recorded without its member's account id (made
-  before this release, or by a member's core of an earlier release) whose member the owner's core cannot
-  tell apart from the administrator (neither account is on that core). Another reviewer, one of the
-  owner's core, or the admin key decides. **Multi-core operators:** an owner holding one membership made
-  before this release whose member is on another core has every reviewer not on the owner's core refused
-  (`membership-unverified`) until that membership is re-issued (the member leaves and asks again, the owner
-  accepts, once every core runs this release); meanwhile review from the owner's core or with the admin key.
-- A membership now records its member's account id (`clientData.cmc.membership.memberUserId`), stamped by
-  the member's core on the membership request (`requesterUserId`, membership offers only); a
-  `requesterUserId` written by the client is removed from every offer. The owner's core records it only
-  for a member of this platform verified on its own endpoint (see "a CMC counterparty is verified against
-  the host it names" above): when the account is on the owner's core with that id, or the platform places
-  it on another of its cores (an id from another core is as good as that core: it holds once every core of
-  the platform runs this release). A member of another platform is recorded by name only. A membership whose
-  recorded id is not the reviewer's while its verified name resolves to the reviewer counts as the
-  reviewer's (`member-of-owner`).
-- A membership is what the owner's side recorded of the offer it accepted, and that offer is now checked:
-  it must sit in the offer stream of its own invite link and be served from the named member's own
-  endpoint, so an owner can no longer record a reviewer of this platform who never asked to join.
-  Memberships recorded before this release are not re-verified. `suspend`, another reviewer and the admin
-  key stay open; every refusal is in the platform trail.
-
-### OAuth review: a delegate of a team member no longer reviews the group's applications
-
-- The separation of duties of `/system/admin/oauth` now also covers the **active delegates of the
-  members of the owner's account**: an administrator session whose account is an active delegate of an
-  account holding an active membership of the owner (or of the publisher) is refused `approve`,
-  `unvalidate`, `resume`, `submission/approve`, `submission/reject` and every publisher decision with
-  `403 review-conflict-of-interest`, `data.reason` `delegate-of-member`. `suspend` stays open; the admin
-  key is not concerned; a failed lookup answers `503 review-conflict-unavailable`.
-- New `data.reason` `member-delegation-unverified`: a member's active delegate recorded without its
-  account id that the owner's core cannot tell apart from the administrator (a reviewer whose account is
-  on the owner's core is not concerned), or a member with 1000 active delegation records or more (every
-  session refused). The answer names no member; it is lifted when the member re-attaches or drops that
-  delegation, or the owner ends the membership; meanwhile a reviewer of the owner's core or the admin
-  key decides (`docs/oauth2.md` § 3d).
-- Only **active** delegation records are read, for the owner and for its members: invited and stale
-  records no longer count toward the read limit of 1000, which before made `delegation-unverified` reachable
-  with records in any status.
-- The owner's reason precedence: a delegation record naming the administrator now answers
-  `delegate-of-owner` also when it comes after a record that cannot be told apart, or in a list at the
-  read limit (before: `delegation-unverified`). Both are refused as before.
-- Limit: the delegates of a member are read on the owner's home core, so only for members whose account
-  is on that core. A member on another core is not read: its delegates are not seen by this rule.
-- Nothing changes for delegate tokens: what a delegated session may read or do is as before.
-- Docs: detaching a delegate does not revoke the relationship credentials (CMC endpoints, a membership's
-  endpoint included) it already read from the account's `:_cmc:inbox`; the account rotates them by ending
-  the relationship and creating it again (CMC README, `docs/oauth2.md`).
-
-### Fixed: managed store root listing and the `bin/admin.js` root mint
-
-- **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's
-  personal token and to its apps whenever the user policy held no entry for the store root (the
-  guide's example policy), while naming a stream of the store worked. It now lists the part of the
-  store the access may see: the streams at `read` level or above (for the personal token also
-  `create-only`; for an app of the holder, the narrower of its own grant and the policy), each
-  subtree once and without the streams withheld inside it, a listed stream whose parent the access
-  may not see shown with `parentId: null` (a visible stream under a withheld ancestor included, listed
-  on its own). An access that may see nothing there is still refused (`403`), as before; no read or
-  write right changes. With a policy covering the store root, the listing (which came back empty for
-  the personal token) now holds the root's tree minus the withheld streams and their subtrees (a
-  visible stream under a withheld one is read by naming it as `parentId`).
-- **`node bin/admin.js managed-storage root create <username>`** minted the root on a core that
-  derives `service.api` from `dnsLess.publicUrl` (or `core.url` and `dns.domain`), then failed
-  with `Cannot read properties of undefined (reading 'replace')` without printing its token. The
-  tool now derives `service.api` as the API server does at boot (from the core's configuration
-  files, environment and `--config` file) and prints the token and the same `apiEndpoint` as the
-  administration route. Without any `service.api` it refuses before creating anything, saying so;
-  the route `POST /system/admin/managed-storage/accounts/{username}/root` answers the same case with
-  `400 invalid-operation` (was `500`). To get the token of a root minted by the failing release, run
-  `managed-storage root create` again: it prints the existing root (recorded as `created: false`).
-
-### OAuth: one scope stream per `cmc:<name>` offer (documented, warned)
-
-- An app-account client's `cmcOffers` must each be published on their own scope stream (the offer's
-  first `:_cmc:apps:*` stream). Between one account and the app account, a consent on a scope stream
-  replaces the previous one on that stream (the cross-account messaging rule of 2.0.0-rc.90), so with
-  two offers on one scope stream, authorizing one ended the user's grant of the other and its
-  sessions (their refresh tokens answer `invalid_grant`), and authorizing the other again ended the
-  first. Nothing is refused: the core logs a WARN, once per client and scope stream, when a consent
-  ends a grant of the same app on the same scope stream, and `bin/oauth-client.js create` / `update`
-  print a reminder when a client registers several offers (an offer's scope is known only once it is
-  read through its capability, which registration does not do). `docs/oauth2.md` § 1b.
-
-### Embedded DNS: EDNS(0)
-
-The embedded DNS server (`dns.active: true`) now implements EDNS(0) (RFC 6891). Before, a query
-carrying an OPT record was answered without one, which strict resolvers reject (for example
-`dig +trace` reported `expected opt record in response`).
-
-- A query with an OPT record gets an OPT in every reply (answers, NXDOMAIN, REFUSED, truncated and
-  rate-limited replies, FORMERR / NOTIMP): UDP payload size 1232, EDNS version 0, no options. The
-  query's DO bit is echoed as RFC 3225 requires; the zone is unsigned and no DNSSEC record is served.
-- UDP answers to such a query may be up to the size the client offers, at least 512 and at most 1232
-  octets, before being truncated (TC set). Without an OPT the limit stays 512 octets; TCP is unchanged.
-- A UDP answer sent whole above 512 octets now counts against the per-network response rate limit
-  (`dns.responseRateLimit.perSecond`) whatever the name (apex, `reg` / `access` / `mfa` / `lsc`,
-  hosted sites, `dns.staticEntries`, core and account names); past it the answer is dropped or sent
-  truncated (`slip`) as for account lookups, and a real resolver retries over TCP. So the larger
-  answers EDNS allows cannot be drawn unmetered with a forged source address. Answers of 512 octets
-  or less on the names that were not limited stay unlimited; TCP is not limited.
-- An EDNS version above 0 is answered BADVERS. A malformed OPT (owner not the root, bad option
-  framing, more than one OPT, which RFC 6891 section 6.1.1 makes FORMERR) is answered FORMERR, and
-  without an OPT so the client falls back to plain DNS.
-- Operators: nothing to configure. A larger UDP answer (for example several TXT records) now reaches
-  EDNS resolvers in one datagram instead of a retry over TCP, so keep UDP/53 and TCP/53 both open as
-  before.
-
-### Fixed
-
-- `bin/backup.js --help`: the restore exit codes are no longer listed as applying only with
-  `--verify-integrity`. Codes 3 (nothing restored: every account of the backup was erased after it)
-  and 4 (an erasure record could not be marked restored) apply to every restore, 1 also means an
-  error; only 2 and the integrity meaning of 1 need `--verify-integrity`. Behaviour unchanged.
-
-### Delegation: no chains, and internal credentials no longer listed
-
-- **A delegate token no longer acts as a delegate (behaviour change, security).** A delegate token is the
-  personal-class token an accepted delegate holds on the account it manages. Used on that account, it could ask a
-  delegate token for the accounts that account itself manages
-  (`POST /<username>/delegations/controlled/<account>/token`), accept a delegation invite for it or create a
-  controlled account for it. So a delegate of a delegate obtained an owner-equivalent token on an account whose
-  owner never chose it and whose records did not name it. These three calls now answer `403
-  delegation-chain-not-allowed` to a delegate token (also inside a batch call); they need a sign-in of the account
-  itself. Listing, refusing an invite, dismissing a stale row and inviting another delegate for the account are
-  unchanged. On a multi-core platform the rule holds once every core runs this release.
-  **Action for operators and account owners:** a token obtained through such a chain before the upgrade is the very
-  delegate token the account in the middle holds on the first account (one session per delegate, shared by all its
-  clients). Every ordinary use by the account in the middle keeps that session alive, so the copy does not expire
-  on its own; it only can no longer be renewed through the chain. To end it, the first account's owner detaches
-  that delegate and invites it again, or the delegate signs out with its delegate token and asks a new one.
-- **Delegation's internal credentials are no longer returned by the accesses methods.** The accesses the platform
-  keeps for a delegation (the control and notify channels, a pending invite's capability, the delegate's token) are
-  listed without `token` and `apiEndpoint` by `accesses.get` and `accesses.getOne` (history included), for every
-  caller but the access itself; `clientData.delegation` still identifies them. Before, a delegate could read the
-  notify credential in its own access list and use it to remove its own record of a delegation while its delegate
-  token kept working and the account still listed it; and an account could read its delegate's token. Accesses a
-  delegate granted (apps, shares, consents) are unchanged.
-- **App ids starting with `delegation:` are reserved (behaviour change, security).** A delegate token is the session
-  of the app id `delegation:<delegate>@<host>` on the account it manages. A sign-in of that account naming the same
-  app id was answered the delegate's live token, which the account could then use under the delegate's name.
-  Sign-in (`auth.login`) and registration now answer `400 invalid-operation` to an app id starting with
-  `delegation:` (in any case), before the password is checked.
-- **`clientData.delegation` is refused to clients also when delegation is off (behaviour change).** With
-  `delegation.active: false`, `accesses.create` and `accesses.update` accepted a client-written
-  `clientData.delegation`, which delegation would have trusted as its own once turned on. They now answer `400
-  invalid-operation` (`data.id: delegation-clientdata-forbidden`) whatever the setting, as they already did with
-  delegation on. Only clients writing this plugin-reserved key are affected.
-
-### Administration: the account list carries the account fields the platform shows
-
-`GET /system/admin/users` (`users:read`) now gives, for each account, the account fields marked
-`isShown` in `custom.systemStreams` (a platform's custom fields, `storageUsed`, ...) next to
-`username`, `id`, `email`, `language` and `core`. Hidden fields (`appId`, `invitationToken`,
-`referer`) and the password are never listed. Nothing else changed: same paging, same audit record.
-The platform portal offers them as columns of its account list.
-
-### Operator tool: rebuild the account rows of a platform store lost or partly restored (`reconcile-user-cores --fields`)
-
-- **New pass `node bin/reconcile-user-cores.js --fields`.** It checks the unique and indexed platform rows of
-  this core's accounts (`user-unique/`, `user-indexed/`) against their account stores, the source of truth:
-  account unique fields, the primary email and every extra email that is not pending, the aliases, and the
-  indexed fields (language, appId, custom indexed fields). Until now only the primary email row had a repair
-  (`--emails`). It REPORTS by default (`--dry-run` accepted, changes nothing); `--apply` claims each missing
-  unique row, never over another holder (a value another account holds is a conflict, listed with its holder:
-  a username in cleartext mode, a token in hashed mode, resolve it by hand), and writes each missing indexed row
-  or one holding another value. A row is written only when a second read after the settle delay (`--settle`,
-  default 10 s) still finds it so, and only while the account is still indexed under the same name, has no
-  unfinished erasure and is not routed to another core; an account deleted or renamed during the writes has them
-  taken back. `--user-id <id>` (repeatable) limits the pass, report included.
-- **Nothing is deleted.** Rows an account owns but no longer holds are listed only. Third-party sign-in bindings
-  (`sso-*`) are platform-only and never written: a copy of the platform store is their only source.
-- **Storage guard.** An account whose store cannot be read, or reads empty, is listed and never healed from;
-  when most accounts are, nothing is written (a wrong storage path or `--config` is more likely). An empty users
-  index facing routing rows of this core is refused (exit 3) unless `--force-empty-local`.
-- **Exit codes:** 0 clean or applied, 2 conflicts remain, 3 empty-index refusal, 1 failure (an account that could
-  not be read or reconciled).
-- Run it once per core, best with the core's API stopped: with it running, an update in flight can leave a row
-  for the next run, and an account deleted while its name is registered again by a new account during the
-  writes can leave its former indexed values (its language, for instance) on the new account's rows until the
-  next run reports them as holding another value and writes them over. `--emails` is unchanged (it still
-  writes by default). INSTALL.md gains a recovery runbook for a single core whose platform store was lost: the
-  order of the repair passes, and what only a backup restores.
-
-### Platform integrity check: the username reservation of a pre-registered account
-
-The platform integrity check (`GET /system/check-platform-integrity`, the last step of the runbook above) no longer
-reports, as data of an unknown account, the username reservation that an admin pre-registration
-(`POST /system/users/validate`) writes and keeps once the account is registered. A reservation of a name no
-account holds is still reported.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
@@ -590,6 +271,381 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   declined or lapsed while the claimant's invite could not be withdrawn. An accept interrupted
   before it completed is checked the same way when it is repeated. Ordinary delegation invites are
   not affected.
+
+## 2.0.0-rc.98 - 2026-12-03
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back for the dependencies).
+
+- **Delegation (security):** a delegate token no longer gets a delegate token for another account, accepts a
+  delegation invite or creates a controlled account (`403 delegation-chain-not-allowed`); app ids starting with
+  `delegation:` are refused at sign-in and registration; delegation's internal accesses are listed without their
+  credentials; a client-written `clientData.delegation` is refused also with delegation off. On a multi-core platform
+  the rule holds once every core runs this release. A token obtained through a chain before the upgrade does not
+  expire on its own: the first account's owner detaches that delegate and invites it again.
+- **DNS zone in the platform store:** a DNS core whose files set `dns.records.root.ns` (and `dns.records.root.soa`)
+  serves the same NS and SOA after the upgrade. A DNS core without `dns.records.root.ns` now serves the generated NS
+  set `<coreId>.<domain>` of every DNS core instead of `core.<domain>`: if your registrar's delegation names
+  `core.<domain>`, keep `ns` in `dns.records.root` (or write it to `@`) before upgrading. Where the SOA is
+  generated (no `dns.records.root.soa`), its serial is 1 until `@` is first written (it was the boot time). Writes of
+  `@` and DNS writes with MX or CAA are refused (`dns-cores-not-ready`) until every core runs this release and has
+  started once. Run `bin/dns-records.js` as the server's OS user (`docker exec -u node` in the image): it now records
+  its writes in the platform trail and refuses a write it cannot record.
+- **Lockdown by permission:** `admin.lockdown.permissions.refused` is new (the `gitops` profile now lists `dns:zone`).
+  A release earlier than this one refuses to start with `admin.lockdown.permissions`: remove it before a rollback.
+- **Embedded DNS: EDNS(0).** Nothing to configure; keep UDP/53 and TCP/53 open; UDP answers above 512 octets now
+  count against `dns.responseRateLimit.perSecond`: watch its warnings after the upgrade.
+- **OAuth review:** team members of the owner's group account (`member-of-owner`), and the active delegates of its
+  members on the owner's core (`delegate-of-member`), are refused the review acts. Multi-core: an owner holding a
+  membership made before this release whose member is on another core has reviewers outside the owner's core refused
+  (`membership-unverified`) until that membership is re-issued; review from the owner's core or with the admin key
+  meanwhile.
+- **Clients:** on the accepting account, a new CMC relationship's `clientData.cmc.appCode` is the app segment of the
+  offer's stream; a `none` permission entry needs no `defaultName` and never creates or untrashes a stream; an OAuth
+  app-account client publishes each `cmc:` offer on its own scope stream (the core logs a warning otherwise).
+- **Managed storage:** `node bin/admin.js managed-storage root create <username>` prints the token of a root the
+  2.0.0-rc.97 tool created without printing it (run it again).
+- **Dependencies:** `fast-xml-parser` is out of the tree (GHSA-7cfw-w2rf-f3jc, moderate, via the S3 client). Pull
+  the new image.
+- **Portal:** the default portal entry serves the published platform portal 0.5.0.
+
+### Delegation: no chains, and internal credentials no longer listed
+
+- **A delegate token no longer acts as a delegate (behaviour change, security).** A delegate token is the
+  personal-class token an accepted delegate holds on the account it manages. Used on that account, it could ask a
+  delegate token for the accounts that account itself manages
+  (`POST /<username>/delegations/controlled/<account>/token`), accept a delegation invite for it or create a
+  controlled account for it. So a delegate of a delegate obtained an owner-equivalent token on an account whose
+  owner never chose it and whose records did not name it. These three calls now answer `403
+  delegation-chain-not-allowed` to a delegate token (also inside a batch call); they need a sign-in of the account
+  itself. Listing, refusing an invite, dismissing a stale row and inviting another delegate for the account are
+  unchanged. On a multi-core platform the rule holds once every core runs this release.
+  **Action for operators and account owners:** a token obtained through such a chain before the upgrade is the very
+  delegate token the account in the middle holds on the first account (one session per delegate, shared by all its
+  clients). Every ordinary use by the account in the middle keeps that session alive, so the copy does not expire
+  on its own; it only can no longer be renewed through the chain. To end it, the first account's owner detaches
+  that delegate and invites it again, or the delegate signs out with its delegate token and asks a new one.
+- **Delegation's internal credentials are no longer returned by the accesses methods.** The accesses the platform
+  keeps for a delegation (the control and notify channels, a pending invite's capability, the delegate's token) are
+  listed without `token` and `apiEndpoint` by `accesses.get` and `accesses.getOne` (history included), for every
+  caller but the access itself; `clientData.delegation` still identifies them. Before, a delegate could read the
+  notify credential in its own access list and use it to remove its own record of a delegation while its delegate
+  token kept working and the account still listed it; and an account could read its delegate's token. Accesses a
+  delegate granted (apps, shares, consents) are unchanged.
+- **App ids starting with `delegation:` are reserved (behaviour change, security).** A delegate token is the session
+  of the app id `delegation:<delegate>@<host>` on the account it manages. A sign-in of that account naming the same
+  app id was answered the delegate's live token, which the account could then use under the delegate's name.
+  Sign-in (`auth.login`) and registration now answer `400 invalid-operation` to an app id starting with
+  `delegation:` (in any case), before the password is checked.
+- **`clientData.delegation` is refused to clients also when delegation is off (behaviour change).** With
+  `delegation.active: false`, `accesses.create` and `accesses.update` accepted a client-written
+  `clientData.delegation`, which delegation would have trusted as its own once turned on. They now answer `400
+  invalid-operation` (`data.id: delegation-clientdata-forbidden`) whatever the setting, as they already did with
+  delegation on. Only clients writing this plugin-reserved key are affected.
+
+### DNS: the zone in the platform store (bare domain, MX, CAA, generated NS and SOA)
+
+Operators: the DNS records of the platform's domain can now be managed without editing each core's
+files, and a change reaches every core within the 30 s refresh (at once with the new refresh route,
+called on each core).
+
+- **MX and CAA on runtime records.** `POST /system/admin/dns/records`, `/reg/records` and
+  `bin/dns-records.js` accept `mx: [{ priority, exchange }]` (priority 0 to 65535, a host name, or
+  the null MX `{ priority: 0, exchange: "." }` alone: "this name receives no mail", RFC 7505) and
+  `caa: [{ flags, tag, value }]` (flags 0 or 128, tags `issue`, `issuewild`, `iodef`, values checked
+  per RFC 8659), at most 16 each, at least one on a name (an empty list is a value at `@` only).
+  A name with a `cname` holds neither; an MX whose exchange is a CNAME of the platform's domain is
+  refused. `dns:write` (owner and operator) as before.
+- **The bare domain in the store: the reserved row `@`** (`a`, `aaaa`, `txt`, `mx`, `caa`, `ns`,
+  `soa`). Type by type, its value replaces `dns.records.root` of every core's files (an empty list
+  means "none"); a type it does not carry stays as the files give it, so nothing changes at upgrade.
+  Writing or deleting `@` needs the new permission **`dns:zone`** (owner only, at scope platform,
+  a recent second factor); `DELETE /system/admin/dns/records/@` (or `bin/dns-records.js delete @`)
+  gives the files back: at once on the core that handled the request (or after
+  `POST /system/admin/dns/refresh` on a core), within the 30 s refresh elsewhere and after a CLI
+  write. `updatedAt` in `@` is the server's (the time of the write, the SOA serial): a value sent by
+  a client is dropped. The platform trail records the bare domain's values before and after (public
+  DNS data); other names keep the record kinds only; both record the acknowledgements a write
+  carried and the move of a static entry (`adopted`).
+- **NS and SOA are generated** when neither `@` nor the files give them: NS `<coreId>.<domain>` for
+  every core running the DNS server and not marked unavailable (in core-id order), SOA on the first
+  of them, admin `letsEncrypt.email` else `hostmaster@<domain>`, serial the time of the last write
+  of `@`. `@` may override `ns` and the SOA fields `admin`, `refresh`, `retry`, `expiration`,
+  `minimum`. **Upgrade note:** a DNS core without `dns.records.root.ns` used to seed NS
+  `core.<domain>` in memory at boot; it now serves `<coreId>.<domain>` of every DNS core. Installs
+  made by `bin/init.js` use `core.id: core`, so a single-core one serves the same name. Otherwise,
+  if your registrar's delegation names `core.<domain>`, keep `ns` in `dns.records.root` or write it
+  to `@` (`ns: ["core.<domain>"]`). The `A core.<domain>` record is still written from
+  `dns.publicIp`. The generated SOA serial is 1 until `@` is first written (it was the boot time):
+  harmless without zone transfers, but a zone checker comparing serials sees it go down once.
+  A core that no longer runs stays in the generated NS set until its core-info row is marked
+  unavailable or `ns` is set in `@`.
+- **Static entries move to the store.** An owner (`dns:zone`) may write a record under a name held
+  by a core's `dns.staticEntries` (refused as `dns-name-reserved` before): the other cores serve it
+  within their refresh; the file entry still wins on the core that has it, until removed from its
+  file.
+- **Guards** (409): `dns-cores-not-ready` while a core-info row has no `release` (a core of an
+  earlier release, which would drop the `@` row or a whole row holding MX or CAA, so the name would
+  stop resolving there; also a core that has not started since the upgrade, or no longer exists):
+  `bin/dns-records.js load --force` passes it;
+  `dns-caa-blocks-certificates` when `letsEncrypt.enabled` and a write changes the CAA set at `@`
+  or at a name the platform serves over TLS itself (a core id, `reg`, `access`, `mfa`, a hosted
+  site, the OAuth issuer label) to one that no longer allows `letsencrypt.org` (repeat with
+  `acknowledge: ["caa-blocks-certificates"]`; with another ACME directory a warning only; a write
+  that keeps the stored set is not asked again);
+  `would-lock-out` when no name of an `@` NS set resolves, through the platform's own records, to a
+  core running the DNS server (`acknowledge: ["ns-delegates-away"]`). An unknown acknowledgement
+  name answers 400.
+- **New routes** (`dns:read`): `GET /system/admin/dns/zone` answers what this core's DNS serves:
+  the bare domain type by type with its source (`store`, `files`, `generated`), this core's static
+  entries compared with the store, the names the platform answers itself, the cores not ready, and a
+  `digest` of the store rows the core loaded; `POST /system/admin/dns/refresh` reloads them first
+  (at most once per second per core). Comparing the digests of every core after a write shows that
+  all of them serve it. `dnsServer: true` when the core's DNS server answered; `dnsServer: false`
+  with `noAnswer: false` when the core runs none (the zone is computed from the store); with
+  `noAnswer: true` (and `refreshed: false`) when its DNS server did not answer in time: the view
+  is computed for display only and confirms nothing.
+- **`bin/dns-records.js`** prints the values before and after of every write or removal of `@`.
+  `load --replace` keeps `@` when the file has none (a file exported before it existed);
+  `--replace-apex` removes it too.
+- **Lockdown `permissions.refused`, and the `gitops` profile refuses `dns:zone`.** A new
+  `admin.lockdown.permissions.refused` list refuses the acts only a permission allows (403
+  `admin-lockdown-permission`, administrator sessions and the admin key alike, `/reg/records`
+  included); `dns:zone` is the one this release knows: writing or deleting `@`, and moving a static
+  entry of the files to the store; while it is refused, `/reg/records` also refuses a new record
+  under a name the platform answers itself (a core id, a service or hosted-site name, the issuer
+  label). The `gitops` profile now lists it, so no store row written through the API hides the
+  files' zone; ordinary runtime records stay writable. Rows already in the store are kept: a core
+  warns at boot (`[admin-lockdown-permission]`) while `@` or a row under a static entry exists,
+  naming `bin/dns-records.js delete`. A release without this setting refuses to start with it (on
+  a rollback, remove it).
+- **`bin/dns-records.js` leaves a platform-trail record** of every write and removal (`@`
+  included), as the administration routes do: `admin.cli.dnsRecords.set` / `.delete`, subject
+  `cli` with the OS user, the name, the record kinds (for `@` its values before and after),
+  `adopted` when a new row takes a static entry's name, and `force` on a write done with
+  `--force`. A write whose record this process cannot write is refused before anything is done
+  (run the tool as the server's OS user; `--dry-run` warns that it would be); when the trail
+  becomes unwritable during a run, the tool ends with exit status 3.
+- **Core-info rows** now carry `release`, `dns: true` on a core running the DNS server, and
+  `domainMismatch`: the first core records the platform's domain in the store; a core whose
+  `dns.domain` differs logs an error at boot and reports `domainMismatch: true` (it still boots).
+- **Fixed:** a `dns.records.root.mx` of priority 0 was served as 10, and CAA flags were not checked
+  (`|| 0`); an MX without a priority in the files is still served as 10. `dns.records.root.mx`
+  exchanges are normalised like store rows (lowercase, one trailing dot stripped). Every
+  `dns.records.root.caa` record earlier releases served is still served (any tag such as
+  `issuemail`, any flags octet); one the platform store would refuse is logged, since it cannot be
+  moved to `@` as is.
+
+### Embedded DNS: EDNS(0)
+
+The embedded DNS server (`dns.active: true`) now implements EDNS(0) (RFC 6891). Before, a query
+carrying an OPT record was answered without one, which strict resolvers reject (for example
+`dig +trace` reported `expected opt record in response`).
+
+- A query with an OPT record gets an OPT in every reply (answers, NXDOMAIN, REFUSED, truncated and
+  rate-limited replies, FORMERR / NOTIMP): UDP payload size 1232, EDNS version 0, no options. The
+  query's DO bit is echoed as RFC 3225 requires; the zone is unsigned and no DNSSEC record is served.
+- UDP answers to such a query may be up to the size the client offers, at least 512 and at most 1232
+  octets, before being truncated (TC set). Without an OPT the limit stays 512 octets; TCP is unchanged.
+- A UDP answer sent whole above 512 octets now counts against the per-network response rate limit
+  (`dns.responseRateLimit.perSecond`) whatever the name (apex, `reg` / `access` / `mfa` / `lsc`,
+  hosted sites, `dns.staticEntries`, core and account names); past it the answer is dropped or sent
+  truncated (`slip`) as for account lookups, and a real resolver retries over TCP. So the larger
+  answers EDNS allows cannot be drawn unmetered with a forged source address. Answers of 512 octets
+  or less on the names that were not limited stay unlimited; TCP is not limited.
+- An EDNS version above 0 is answered BADVERS. A malformed OPT (owner not the root, bad option
+  framing, more than one OPT, which RFC 6891 section 6.1.1 makes FORMERR) is answered FORMERR, and
+  without an OPT so the client falls back to plain DNS.
+- Operators: nothing to configure. A larger UDP answer (for example several TXT records) now reaches
+  EDNS resolvers in one datagram instead of a retry over TCP, so keep UDP/53 and TCP/53 both open as
+  before.
+
+### OAuth review: a team member no longer reviews its group's applications
+
+- The separation of duties of `/system/admin/oauth` now also covers **members of the owner's account**
+  (a group account's team): an administrator session whose account holds an active membership of the
+  account that owns the client, or of the publisher, is refused `approve`, `unvalidate`, `resume`,
+  `submission/approve`, `submission/reject` and every publisher decision with `403
+  review-conflict-of-interest`, `data.reason` `member-of-owner`. Any membership of that account counts,
+  whatever its team and level; a request not yet accepted, and a membership ended or expired, do not.
+  `suspend` stays open. As before the owner's home core decides, a failed lookup answers `503
+  review-conflict-unavailable`, and the admin key is not concerned.
+- New `data.reason` `membership-unverified`: a membership recorded without its member's account id (made
+  before this release, or by a member's core of an earlier release) whose member the owner's core cannot
+  tell apart from the administrator (neither account is on that core). Another reviewer, one of the
+  owner's core, or the admin key decides. **Multi-core operators:** an owner holding one membership made
+  before this release whose member is on another core has every reviewer not on the owner's core refused
+  (`membership-unverified`) until that membership is re-issued (the member leaves and asks again, the owner
+  accepts, once every core runs this release); meanwhile review from the owner's core or with the admin key.
+- A membership now records its member's account id (`clientData.cmc.membership.memberUserId`), stamped by
+  the member's core on the membership request (`requesterUserId`, membership offers only); a
+  `requesterUserId` written by the client is removed from every offer.
+- A membership is what the owner's side recorded of the offer it accepted: the account-id match is a
+  guarantee only for offers minted by a platform core, and an owner accepting an offer served by a host it
+  controls can record a chosen reviewer as its member (refused for that owner) until membership offers are
+  verified as coming from a platform core. `suspend`, another reviewer and the admin key stay open; every
+  refusal is in the platform trail.
+
+### OAuth review: a delegate of a team member no longer reviews the group's applications
+
+- The separation of duties of `/system/admin/oauth` now also covers the **active delegates of the
+  members of the owner's account**: an administrator session whose account is an active delegate of an
+  account holding an active membership of the owner (or of the publisher) is refused `approve`,
+  `unvalidate`, `resume`, `submission/approve`, `submission/reject` and every publisher decision with
+  `403 review-conflict-of-interest`, `data.reason` `delegate-of-member`. `suspend` stays open; the admin
+  key is not concerned; a failed lookup answers `503 review-conflict-unavailable`.
+- New `data.reason` `member-delegation-unverified`: a member's active delegate recorded without its
+  account id that the owner's core cannot tell apart from the administrator (a reviewer whose account is
+  on the owner's core is not concerned), or a member with 1000 active delegation records or more (every
+  session refused). The answer names no member; it is lifted when the member re-attaches or drops that
+  delegation, or the owner ends the membership; meanwhile a reviewer of the owner's core or the admin
+  key decides (`docs/oauth2.md` § 3d).
+- Only **active** delegation records are read, for the owner and for its members: invited and stale
+  records no longer count toward the read limit of 1000, which before made `delegation-unverified` reachable
+  with records in any status.
+- The owner's reason precedence: a delegation record naming the administrator now answers
+  `delegate-of-owner` also when it comes after a record that cannot be told apart, or in a list at the
+  read limit (before: `delegation-unverified`). Both are refused as before.
+- Limit: the delegates of a member are read on the owner's home core, so only for members whose account
+  is on that core. A member on another core is not read: its delegates are not seen by this rule.
+- Nothing changes for delegate tokens: what a delegated session may read or do is as before.
+- Docs: detaching a delegate does not revoke the relationship credentials (CMC endpoints, a membership's
+  endpoint included) it already read from the account's `:_cmc:inbox`; the account rotates them by ending
+  the relationship and creating it again (CMC README, `docs/oauth2.md`).
+
+### Behaviour change (CMC): the accepter's `clientData.cmc.appCode` is the requester's app scope
+
+- The accepter's data-grant took its `clientData.cmc.appCode` (and its default access name
+  `cmc:<app>:<user>@<host>`, `cmc-member:<app>:...` for a membership) from the request's
+  self-declared `requesterMeta.appId`, while the requester's side takes it from the stream the
+  request was written on. A request published on `:_cmc:apps:my-app:study-A` with
+  `appId: 'example-app'` left the two accounts with different app-codes for one relationship. The
+  accepter now uses the app segment of the request's stream (`my-app`), stamped on the offer as
+  `originStreamId`; `requesterMeta.appId` is only used for an offer without it (older requester
+  cores). The accept delivered to the requester carries the same value (`requesterAppCode`).
+- **Clients reading `appCode`:** on the accepting account, a relationship created from now on carries
+  the scope's app segment where it used to carry `requesterMeta.appId` (the two are equal when the
+  app uses its app-code as `appId`). A grant minted before has its `appCode` realigned when the
+  requester's back-channel arrives through it, only when the delivered value is the app named by
+  the grant's own `scopeStreamId`. `requesterMeta.appId` stays display metadata.
+
+### Behaviour change: a `none` permission needs no `defaultName` and never creates a stream
+
+- **`accesses.checkApp`** refused a `none` entry without `defaultName` (`invalid-parameters-format`),
+  so an auth request masking a stream (`[{ streamId: 'diary', level: 'read', defaultName: 'Diary' },
+  { streamId: 'diary-private', level: 'none' }]`) could not pass the authentication page's check.
+  A `none` entry now needs no `defaultName`: one given is dropped, the entry comes back with the
+  stream's `name` when the stream exists, and it is never given an alternative name proposal (no
+  `item-already-exists` notice) nor refused as an account field name.
+- **`accesses.create` / `accesses.update`** (personal access) no longer create nor untrash the stream a
+  `none` entry names, even with a `defaultName` (which created an empty stream, or brought a trashed
+  one back, only for the access to be denied it). Other levels, `create-only` included, are unchanged:
+  a stream entry still needs `defaultName` in `accesses.checkApp`, and still creates or untrashes its
+  stream with it.
+
+### Fixed: managed store root listing and the `bin/admin.js` root mint
+
+- **`streams.get` with `parentId: ':_managed:'`** answered `403 forbidden` to the account holder's
+  personal token and to its apps whenever the user policy held no entry for the store root (the
+  guide's example policy), while naming a stream of the store worked. It now lists the part of the
+  store the access may see: the streams at `read` level or above (for the personal token also
+  `create-only`; for an app of the holder, the narrower of its own grant and the policy), each
+  subtree once and without the streams withheld inside it, a listed stream whose parent the access
+  may not see shown with `parentId: null` (a visible stream under a withheld ancestor included, listed
+  on its own). An access that may see nothing there is still refused (`403`), as before; no read or
+  write right changes. With a policy covering the store root, the listing (which came back empty for
+  the personal token) now holds the root's tree minus the withheld streams and their subtrees (a
+  visible stream under a withheld one is read by naming it as `parentId`).
+- **`node bin/admin.js managed-storage root create <username>`** minted the root on a core that
+  derives `service.api` from `dnsLess.publicUrl` (or `core.url` and `dns.domain`), then failed
+  with `Cannot read properties of undefined (reading 'replace')` without printing its token. The
+  tool now derives `service.api` as the API server does at boot (from the core's configuration
+  files, environment and `--config` file) and prints the token and the same `apiEndpoint` as the
+  administration route. Without any `service.api` it refuses before creating anything, saying so;
+  the route `POST /system/admin/managed-storage/accounts/{username}/root` answers the same case with
+  `400 invalid-operation` (was `500`). To get the token of a root minted by the failing release, run
+  `managed-storage root create` again: it prints the existing root (recorded as `created: false`).
+
+### OAuth: one scope stream per `cmc:<name>` offer (documented, warned)
+
+- An app-account client's `cmcOffers` must each be published on their own scope stream (the offer's
+  first `:_cmc:apps:*` stream). Between one account and the app account, a consent on a scope stream
+  replaces the previous one on that stream (the cross-account messaging rule of 2.0.0-rc.90), so with
+  two offers on one scope stream, authorizing one ended the user's grant of the other and its
+  sessions (their refresh tokens answer `invalid_grant`), and authorizing the other again ended the
+  first. Nothing is refused: the core logs a WARN, once per client and scope stream, when a consent
+  ends a grant of the same app on the same scope stream, and `bin/oauth-client.js create` / `update`
+  print a reminder when a client registers several offers (an offer's scope is known only once it is
+  read through its capability, which registration does not do). `docs/oauth2.md` § 1b.
+
+### Administration: the account list carries the account fields the platform shows
+
+`GET /system/admin/users` (`users:read`) now gives, for each account, the account fields marked
+`isShown` in `custom.systemStreams` (a platform's custom fields, `storageUsed`, ...) next to
+`username`, `id`, `email`, `language` and `core`. Hidden fields (`appId`, `invitationToken`,
+`referer`) and the password are never listed. Nothing else changed: same paging, same audit record.
+The platform portal offers them as columns of its account list.
+
+### Operator tool: rebuild the account rows of a platform store lost or partly restored (`reconcile-user-cores --fields`)
+
+- **New pass `node bin/reconcile-user-cores.js --fields`.** It checks the unique and indexed platform rows of
+  this core's accounts (`user-unique/`, `user-indexed/`) against their account stores, the source of truth:
+  account unique fields, the primary email and every extra email that is not pending, the aliases, and the
+  indexed fields (language, appId, custom indexed fields). Until now only the primary email row had a repair
+  (`--emails`). It REPORTS by default (`--dry-run` accepted, changes nothing); `--apply` claims each missing
+  unique row, never over another holder (a value another account holds is a conflict, listed with its holder:
+  a username in cleartext mode, a token in hashed mode, resolve it by hand), and writes each missing indexed row
+  or one holding another value. A row is written only when a second read after the settle delay (`--settle`,
+  default 10 s) still finds it so, and only while the account is still indexed under the same name, has no
+  unfinished erasure and is not routed to another core; an account deleted or renamed during the writes has them
+  taken back. `--user-id <id>` (repeatable) limits the pass, report included.
+- **Nothing is deleted.** Rows an account owns but no longer holds are listed only. Third-party sign-in bindings
+  (`sso-*`) are platform-only and never written: a copy of the platform store is their only source.
+- **Storage guard.** An account whose store cannot be read, or reads empty, is listed and never healed from;
+  when most accounts are, nothing is written (a wrong storage path or `--config` is more likely). An empty users
+  index facing routing rows of this core is refused (exit 3) unless `--force-empty-local`.
+- **Exit codes:** 0 clean or applied, 2 conflicts remain, 3 empty-index refusal, 1 failure (an account that could
+  not be read or reconciled).
+- Run it once per core, best with the core's API stopped: with it running, an update in flight can leave a row
+  for the next run, and an account deleted while its name is registered again by a new account during the
+  writes can leave its former indexed values (its language, for instance) on the new account's rows until the
+  next run reports them as holding another value and writes them over. `--emails` is unchanged (it still
+  writes by default). INSTALL.md gains a recovery runbook for a single core whose platform store was lost: the
+  order of the repair passes, and what only a backup restores.
+
+### Platform integrity check: the username reservation of a pre-registered account
+
+The platform integrity check (`GET /system/check-platform-integrity`, the last step of the runbook above) no longer
+reports, as data of an unknown account, the username reservation that an admin pre-registration
+(`POST /system/users/validate`) writes and keeps once the account is registered. A reservation of a name no
+account holds is still reported.
+
+### Fixed: `bin/backup.js --help` restore exit codes
+
+- `bin/backup.js --help`: the restore exit codes are no longer listed as applying only with
+  `--verify-integrity`. Codes 3 (nothing restored: every account of the backup was erased after it)
+  and 4 (an erasure record could not be marked restored) apply to every restore, 1 also means an
+  error; only 2 and the integrity meaning of 1 need `--verify-integrity`. Behaviour unchanged.
+
+### Docs: a CMC scope request is checked for its shape only on the collector's core
+
+- The CMC README, implementers' guide and internals said the collector's core pre-validates a
+  `consent/scope-request-cmc` against the permission-chain rules before delivering it, failing the
+  trigger with `scope-update-offending-children`. No such check exists, nor that reason: the
+  collector's core checks the content's shape at write (`cmc-invalid-event-content`) and delivers.
+  The chain rules are enforced on the user's core when the user accepts
+  (`consent/scope-update-cmc`: `cmc-insufficient-permissions` or `cmc-offer-invalid-permissions`,
+  nothing applied, nothing delivered back). No behaviour change.
+
+### Portal: platform portal 0.5.0
+
+- The default portal entry serves the published platform portal 0.5.0
+  (https://pryv.github.io/app-web-platform-portal/0.5.0/): its DNS page shows and edits the platform's whole zone (the
+  bare domain, MX and CAA records, the configuration files' entries, where each core stands) and respects a core's
+  lockdown of `dns:zone`; it links the account app's second-factor page when administrators must sign in with one;
+  the account list picks the cores to search, the page size and its columns (the account fields the platform shows);
+  the effective configuration is a tree with key descriptions; the OAuth review words the team-member refusals.
 
 ## 2.0.0-rc.97 - 2026-12-02
 
