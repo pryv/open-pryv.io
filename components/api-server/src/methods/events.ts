@@ -31,6 +31,7 @@ const { canReadEvent, isEventHiddenByGrants } = require('business/src/accesses/c
 const { isDeepStrictEqual } = require('node:util');
 const commonFns = require('./helpers/commonFunctions.ts');
 const { readStreamLimits } = require('./helpers/streamLimits.ts');
+const { readAccountLimits, fieldRefusal, attachmentsRefusal } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 const methodsSchema = require('../schema/eventsMethods.ts');
 const eventSchema = require('../schema/event.ts').default;
 const timestamp = require('unix-timestamp');
@@ -722,9 +723,33 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     next();
   }
+  // Size limits of the fields and of the attachments list (limits.fields,
+  // limits.events), on what the call sends: before any hook stamps it.
+  function checkEventSizesForCreate (context: MethodContext, params: EventsCreateParams, result: EventsCreateResult, next: MethodNext) {
+    const limits = readAccountLimits((key: string) => config.get(key));
+    next(fieldRefusal(limits, 'content', params.content) ??
+      fieldRefusal(limits, 'clientData', params.clientData) ??
+      fieldRefusal(limits, 'description', params.description) ??
+      attachmentsRefusal(limits, 0, uploadedFilesOf(context).length));
+  }
+  // The same for an update, once the event is loaded: only what the update
+  // carries is checked, against what is stored.
+  function checkEventSizesForUpdate (context: MethodContext, params: EventsUpdateParams, result: EventsUpdateResult, next: MethodNext) {
+    const limits = readAccountLimits((key: string) => config.get(key));
+    // Invariant: applyPrerequisitesForUpdate landed the stored and the merged event.
+    const stored = context.oldEvent!;
+    const merged = context.newEvent!;
+    for (const field of ['content', 'clientData', 'description'] as const) {
+      if (params.update?.[field] === undefined) continue;
+      const refusal = fieldRefusal(limits, field, merged[field], stored[field]);
+      if (refusal != null) return next(refusal);
+    }
+    next(attachmentsRefusal(limits, stored.attachments?.length ?? 0, uploadedFilesOf(context).length));
+  }
   api.register(
     'events.create',
     commonFns.getParamsValidation(methodsSchema.create.params),
+    checkEventSizesForCreate,
     canonicalizeEventStreamIds,
     sharedSecretsCreateGuard,
     emailsCreateGuard,
@@ -1186,6 +1211,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     normalizeStreamIdAndStreamIds,
     applyPrerequisitesForUpdate,
     // after the prerequisites, which is what loads the event being updated
+    checkEventSizesForUpdate,
     delegationEventsUpdateGuardHook,
     // an accept keeps its server-stamped `approvedBy` across content updates
     cmcAcceptPreserveHook,
@@ -1715,8 +1741,14 @@ type AttachmentItem = { fileName: string; type: string; size: number; integrity?
  * further calls cannot hand them on.
  */
 function takeUploadedFiles (context: BaseMethodContext): UploadedFile[] {
-  const files = sanitizeRequestFiles(context.uploadedFiles);
+  const files = uploadedFilesOf(context);
   delete context.uploadedFiles;
+  return files;
+}
+
+/** The same descriptors, left on the context. */
+function uploadedFilesOf (context: BaseMethodContext): UploadedFile[] {
+  const files = sanitizeRequestFiles(context.uploadedFiles);
   return Array.isArray(files) ? files : [];
 }
 
