@@ -263,6 +263,18 @@ function checkPlatformTrailFilter (config, problems) {
   }
 }
 
+/**
+ * `audit.platformTrail.retentionDays`: null (kept) or a whole number of days
+ * from 30 to 36500. 0 is refused (null is the only spelling of "keep"), and
+ * the floor stops a typo from emptying the trail at the next pass.
+ */
+function checkPlatformTrailRetention (config, problems) {
+  const { describePlatformTrailRetention } = require('../../components/audit/src/platformTrailRetention.ts');
+  for (const p of describePlatformTrailRetention(config).problems) {
+    problems.push({ message: p.message, path: p.path, payload: { value: config.get('audit:platformTrail:retentionDays') } });
+  }
+}
+
 function checkAuditOnUserDeleteMode (config, problems) {
   const value = config.get('audit:onUserDelete');
   if (value == null) return; // default 'erase' wired in default-config.yml — absence here means override removed it, treat as 'erase'
@@ -886,6 +898,7 @@ async function validate (config) {
   checkReturnOrigins(config, problems);
   checkAuditOnUserDeleteMode(config, problems);
   checkPlatformTrailFilter(config, problems);
+  checkPlatformTrailRetention(config, problems);
   checkDnsTopologyConsistency(config, problems);
   checkDnsLessExplicit(config, problems);
   checkPlatformEngineTopology(config, problems);
@@ -1083,6 +1096,8 @@ function collectWarnings (config) {
   warnings.push(...describePgTimeLimits(config.get('storages:engines:postgresql')).warnings);
   warnings.push(...auditEngineWarnings(config));
   warnings.push(...auditFilterWarnings(config));
+  const { describePlatformTrailRetention } = require('../../components/audit/src/platformTrailRetention.ts');
+  warnings.push(...describePlatformTrailRetention(config).warnings);
   warnings.push(...oauthWarnings(config));
   const { describeClientMetadataConfig } = require('../../components/oauth2/src/clientMetadataConfig.ts');
   warnings.push(...describeClientMetadataConfig(config.get('oauth:clientMetadataDocuments')).warnings);
@@ -1283,6 +1298,7 @@ module.exports = {
   checkReturnOrigins,
   checkAuditOnUserDeleteMode,
   checkPlatformTrailFilter,
+  checkPlatformTrailRetention,
   checkDnsTopologyConsistency,
   checkDnsLessExplicit,
   checkPlatformEngineTopology,

@@ -274,6 +274,10 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['audit.storage.**', P, c],
   ['audit.platformTrail.filter.methods.include', P, c],
   ['audit.platformTrail.filter.methods.exclude', P, c],
+  // Per core and in the files only (not in the platform configuration store):
+  // an administration session must not be able to shorten the retention of
+  // the record of its own acts.
+  ['audit.platformTrail.retentionDays', P, c],
   // The syslog options are handed to a transport: only the known ones are shown.
   ['audit.syslog.active', P, c],
   ['audit.syslog.options.host', P, c],

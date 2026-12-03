@@ -35,6 +35,7 @@ import { managedStoreMounted } from './managedStorageAccounts.ts';
 import { managedStorage, isLiveAccount, isUserIdForm } from './managedStorageRetained.ts';
 import { recordAdminAct } from './adminAudit.ts';
 import type { AdminAuditContext } from './adminAudit.ts';
+import { prunePlatformTrailPass } from './platformTrailPrune.ts';
 
 /**
  * The auto-deletion sweep of this core, wired to storage, mail, the deletion
@@ -330,9 +331,9 @@ export async function adoptOrphanManagedData (config: ConfigLike, options: { now
  * With the feature off (`account.autoDeletion.enabled: false`) a pass only
  * completes the account erasures left unfinished (by `auth.delete` too).
  * Each pass is followed by the erasure ledger retention, the adoption of
- * orphan managed data, the retention of the managed data of erased accounts
- * and the scrub of expired shared secrets (all run whatever the feature
- * setting).
+ * orphan managed data, the retention of the managed data of erased accounts,
+ * the retention of this core's platform trail and the scrub of expired shared
+ * secrets (all run whatever the feature setting).
  */
 export async function startAccountAutoDeletionSweep (config: ConfigLike, options: { firstPassDelayMs?: number } = {}): Promise<{ stop: () => void; sweep: AutoDeletionSweep }> {
   const logger = getLogger('account-auto-deletion');
@@ -357,6 +358,9 @@ export async function startAccountAutoDeletionSweep (config: ConfigLike, options
         // Retained managed data past managedStorage.retentionDays.
         .then(() => runMaintenance(() => purgeExpiredManagedData(config)))
         .catch((err: unknown) => logger.error('managed storage retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
+        // This core's platform trail past audit.platformTrail.retentionDays (once a day).
+        .then(() => runMaintenance(() => prunePlatformTrailPass(config)))
+        .catch((err: unknown) => logger.error('platform trail retention pass failed: ' + (err instanceof Error ? err.message : String(err))))
         // Expired shared secrets nobody retrieved: their payload is dropped.
         .then(() => runMaintenance(() => scrubExpiredSharedSecrets()))
         .catch((err: unknown) => logger.error('expired shared secrets pass failed: ' + (err instanceof Error ? err.message : String(err))))
