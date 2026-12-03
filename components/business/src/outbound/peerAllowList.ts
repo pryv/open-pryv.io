@@ -116,8 +116,9 @@ function createPeerHostPolicy (opts: { settings: () => PeerHostPolicySettings })
       for (const allowed of c.hosts) {
         if (host === allowed || isOneLabelBelow(host, allowed)) return true;
         // The identity host of a subdomain platform without a domain of its
-        // own is `x.<domain>`; its users are on `<label>.<domain>`.
-        if (allowed.startsWith('x.') && isOneLabelBelow(host, allowed.slice(2))) return true;
+        // own is `x.<domain>`; its users are on `<label>.<domain>`. Not for
+        // `x.<single label>` (`x.org`): that would be a whole top-level domain.
+        if (allowed.startsWith('x.') && allowed.indexOf('.', 2) !== -1 && isOneLabelBelow(host, allowed.slice(2))) return true;
       }
       return c.pinned.some((p) => p.kind === 'path' ? host === p.host : isOneLabelBelow(host, p.host));
     },
@@ -140,7 +141,7 @@ function allowedPeerHostsProblems (raw: unknown): Problem[] {
   raw.slice(0, MAX_ENTRIES).forEach((entry: unknown, i: number) => {
     if (normaliseHost(entry) == null) {
       problems.push({
-        message: `cmc.allowedPeerHosts[${i}] '${String(entry)}' must be a host name, with a port if any (no scheme, path or wildcard)`,
+        message: `cmc.allowedPeerHosts[${i}] '${String(entry)}' must be a host name, with a port if any (no scheme, path or wildcard; an internationalised name in its xn-- form)`,
         path: ['cmc', 'allowedPeerHosts', i],
       });
     }
@@ -156,6 +157,11 @@ function allowedPeerHostsWarnings (raw: unknown, trustedPeers: unknown): string[
     warnings.push('cmc.allowedPeerHosts is an empty list: consent, chat and system exchanges are limited to this platform (null lifts the restriction)');
   }
   const hosts = new Set(raw.map((h) => normaliseHost(h)));
+  // A URL never names the port 443 of https, so it never reads as this host.
+  const defaultPort = [...hosts].filter((h) => h?.endsWith(':443'));
+  if (defaultPort.length > 0) {
+    warnings.push('cmc.allowedPeerHosts names the default port, which no peer URL does; write the host without it: ' + defaultPort.join(', '));
+  }
   const unused = (Array.isArray(trustedPeers) ? trustedPeers as Array<{ host?: unknown } | null> : [])
     .map((pin) => normaliseHost(pin?.host))
     .filter((h): h is string => h != null && !hosts.has(h));

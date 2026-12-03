@@ -354,6 +354,8 @@ retention and export").
 relationships of this core's accounts whose counterparty does not verify against the host it names (the check every
 new handshake goes through; a relationship recorded before that check existed was never verified) and those whose
 host `cmc.allowedPeerHosts` excludes, with the peer hosts and their relationship counts (what to copy into that list).
+A relationship recorded before that check without any endpoint (`unpaired`, `before-check`) was never verified and
+cannot be: these are listed apart, to review (is the counterparty known to the account's owner?), and are not findings.
 It changes nothing and reads no token. The only calls are service-information reads of the peers' platforms (the
 limits of a handshake; at most `--max-hosts` of them, 100 by default; a host that fails is tried once; none that the
 list excludes; `--offline`: none). Exit 0: nothing found; 3: findings (`not-allowed`, `unverified`); 4: no finding,

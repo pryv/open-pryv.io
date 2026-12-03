@@ -239,6 +239,13 @@ describe('[CMCAU] cmc/accessesUpdateHook', () => {
       const acc = withCmc({ scopeStreamId: ':_cmc:_internal:retries' });
       assert.deepEqual(await localStreamIdsFor(undefined, acc), [':_cmc:apps:my-app:collectors:alice--pryv-me']);
     });
+
+    it('[AU17] a name no slug can be made of: no stream is guessed', async () => {
+      const mall = fakeMall();
+      const hook = createAccessesUpdatePostHook({ mall, fetch: fakeFetch({ status: 201, body: {} }).fetch });
+      await hook('u1', undefined, withCmc({ scopeStreamId: NESTED, counterparty: { ...CMC_COUNTERPARTY_ACCESS.clientData.cmc.counterparty, username: 'al--ice-' } }));
+      assert.equal(mall.calls.eventsCreated.length, 0);
+    });
   });
 
   describe('[CMCAU-SKIP] post-hook skips non-CMC + missing-apiendpoint', () => {

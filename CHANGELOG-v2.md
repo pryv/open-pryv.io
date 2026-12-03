@@ -356,13 +356,26 @@ that id with the stored base id and did not find the access:
   exchanges are limited to this platform and those hosts, in both directions and before anything is read
   from another host: an invite of another host cannot be accepted or refused, an accept coming from one is
   refused, nothing is delivered to or taken from one. The trigger fails with `cmc-peer-host-not-allowed`
-  (detail `{ host, stage }`); a peer's write, or an access it creates through its grant, gets `403` with that
-  id. Not retried. An OAuth consent offer on such a host is answered `invalid_scope`.
+  (detail `{ host, stage }`); what a peer writes in `:_cmc:`, or an access it creates or changes through its
+  grant, gets `403` with that id, and so does what an access it made through its grant, before the list
+  included, writes in `:_cmc:`. Not retried. An OAuth consent offer on such a host is answered `invalid_scope`.
 - A relationship that exists with a host outside the list is kept: it stays readable, either side can revoke
-  it (the notice is delivered and enforced), and the access the counterparty holds keeps its data permissions
-  until revoked. `node bin/admin.js cmc audit-peers` lists these relationships.
-- The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`) before
-  the identity it claims is refused. A pin in `cmc.trustedPeers` does not allow its host.
+  it (the notice is delivered and enforced), and the access the counterparty holds, with those it made
+  through it, keeps its data permissions until revoked. The revoke such a counterparty sends is taken on
+  `:_cmc:inbox` without its text (no reason, protocol fields only); one that names an earlier accept than the
+  current one ends nothing and is refused. An `accesses.update` by the owner still changes what the
+  counterparty may read; it is not told. `node bin/admin.js cmc audit-peers` lists these relationships.
+- The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`, or
+  `<label>.<domain>` for a listed `x.<domain>` whose domain has two labels or more: a listed `x.co.uk` opens
+  `<label>.co.uk`) before the identity it claims is refused: an invite is read there, or a refusal delivered.
+  A pin in `cmc.trustedPeers` does not allow its host.
+
+### Security: no token writes in the plugin-internal consent streams (behaviour change)
+
+- An event can no longer be created in, or moved into, `:_cmc:_internal` (the retry queue, the member ledger,
+  the responses of an invite) with a personal token: 403 `cmc-protected-event-write`, as an app or shared token
+  already got. An invite's own access still writes its responses. The owner of an account could move an event
+  written by the server into the retry queue and have the server send a request of their choice to a peer.
 
 ### New (operators): `node bin/admin.js cmc audit-peers`
 
@@ -371,6 +384,8 @@ that id with the stored base id and did not find the access:
   were never re-verified) and those whose host is outside `cmc.allowedPeerHosts`. Read-only: nothing is
   changed, no token is read or printed; the only calls made are service-information reads of the peers'
   platforms (same limits as for a handshake, none toward a host the list excludes; `--offline` makes none).
+  A relationship recorded before the check without any endpoint (`unpaired`) was never verified and cannot be:
+  listed apart, for review, and not counted as a finding.
   Exit 0: nothing found; 3: findings; 4: incomplete (a platform could not be reached). Run it on each core.
   The run is recorded in the platform trail (`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
 

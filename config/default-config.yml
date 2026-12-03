@@ -1960,10 +1960,11 @@ cmc:
   # has one; compared exactly (no subdomain, no wildcard, no scheme). Any other
   # host is refused in both directions before anything is read from it
   # (`cmc-peer-host-not-allowed`): its invites can be neither accepted nor
-  # refused, its accepts and messages are not taken, nothing is delivered to
-  # it. A pin in trustedPeers does not allow its host. Relationships that exist
-  # with another host stay readable and revocable, and the access the
-  # counterparty holds keeps its data permissions until it is revoked:
+  # refused, its accepts and messages are not taken (its revoke is, without its
+  # text), nothing is delivered to it. A pin in trustedPeers does not allow its
+  # host. Relationships that exist with another host stay readable and
+  # revocable, and the access the counterparty holds, with those it made through
+  # it, keeps its data permissions until it is revoked:
   # `node bin/admin.js cmc audit-peers` lists them. The same on every core of a
   # platform. E.g. ['partner.example', 'lab.example:8443'].
   allowedPeerHosts: null

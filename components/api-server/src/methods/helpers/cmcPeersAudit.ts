@@ -189,6 +189,14 @@ function isFinding (row: PeerRow): boolean {
   return row.verdict !== 'verified' && row.verdict !== 'unpaired';
 }
 
+/**
+ * A relationship recorded before the check with no endpoint to check: never
+ * verified, not verifiable, its token live. Listed for review; not a finding.
+ */
+function isNeverVerified (row: PeerRow): boolean {
+  return row.verdict === 'unpaired' && row.recorded === 'before-check';
+}
+
 /** One row as a line of text. */
 function rowLine (row: PeerRow): string {
   return [
@@ -242,5 +250,5 @@ async function * storedAccounts (
   }
 }
 
-export { auditPeers, storedAccounts, isFinding, rowLine, trailResultOf, exitCodeOf };
+export { auditPeers, storedAccounts, isFinding, isNeverVerified, rowLine, trailResultOf, exitCodeOf };
 export type { PeerRow, PeersSummary, AuditedAccount };

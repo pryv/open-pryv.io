@@ -767,7 +767,7 @@ async function limitsReportCommand ({ config }, a) {
  * platform trail, counts only.
  */
 async function auditPeersCommand ({ config }, a) {
-  const { auditPeers, storedAccounts, isFinding, rowLine, trailResultOf, exitCodeOf } = require('../components/api-server/src/methods/helpers/cmcPeersAudit.ts');
+  const { auditPeers, storedAccounts, isFinding, isNeverVerified, rowLine, trailResultOf, exitCodeOf } = require('../components/api-server/src/methods/helpers/cmcPeersAudit.ts');
   const { cmcCounterpartyVerifier, cmcPeerPolicy, cmcVerifierSettings } = require('../components/api-server/src/methods/helpers/cmcCounterpartyVerifier.ts');
   const { getUsersLocalIndex, getStorageLayer } = require('storage');
   let users = await (await getUsersLocalIndex()).getAllByUsername(); // { username: userId }
@@ -802,6 +802,12 @@ async function auditPeersCommand ({ config }, a) {
     const findings = rows.filter(isFinding);
     for (const row of findings) console.log(rowLine(row));
     if (findings.length > 0) console.log('');
+    const neverVerified = rows.filter(isNeverVerified);
+    if (neverVerified.length > 0) {
+      console.log('never verified, no endpoint to check (to review, not findings):');
+      for (const row of neverVerified) console.log(rowLine(row));
+      console.log('');
+    }
     console.log('peer hosts:');
     for (const h of summary.hosts) console.log('  ' + h.host + '  ' + h.relationships + '  ' + Object.entries(h.verdicts).map(([v, n]) => v + ' ' + n).join(', '));
     console.log('');
@@ -1184,7 +1190,10 @@ function printUsage (stream) {
     '                                                the consent relationships of this core\'s accounts whose',
     '                                                counterparty does not verify against the host it names',
     '                                                (those recorded before that check was made), or is outside',
-    '                                                cmc.allowedPeerHosts; changes nothing, reads no token; the',
+    '                                                cmc.allowedPeerHosts; changes nothing, reads no token; a',
+    '                                                relationship recorded before the check with no endpoint',
+    '                                                (unpaired) was never verified and cannot be: listed for',
+    '                                                review, not counted as a finding; the',
     '                                                service information of the peers\' platforms is read (at',
     '                                                most --max-hosts of them, default 100, 8 s each; none that',
     '                                                the list excludes; --offline: none); --json: every row as',

@@ -277,7 +277,8 @@ const CmcErrorIds = {
   // `:_cmc:inbox` or `:_cmc:_internal:*` (moving it in or out, or rewriting
   // one already there), that changes the type to or from a CMC type, or an
   // events.create into `:_cmc:_internal:*` other than the capability's own
-  // responses stream. Answered 403 `forbidden` with this `data.id`.
+  // responses stream. Under `:_cmc:_internal:*`, whatever the token (a
+  // personal one included). Answered 403 `forbidden` with this `data.id`.
   PROTECTED_EVENT_WRITE: 'cmc-protected-event-write',
   // A counterparty access (the peer's token on this account) tried to update,
   // trash, delete or change the attachments of a chat or system message, or

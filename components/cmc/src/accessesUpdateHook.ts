@@ -94,13 +94,10 @@ function localCollectorStreamFor (before: AccessLike | undefined, after: AccessL
   const cmc = after?.clientData?.cmc;
   const peer = cmc?.counterparty;
   if (peer?.username == null || peer?.host == null) return null;
-  let peerSlug: string;
-  try {
-    // Same slug the anchor streams were provisioned with.
-    peerSlug = slugMod.counterpartySlug({ username: peer.username, host: peer.host });
-  } catch {
-    peerSlug = peer.username + '--' + peer.host.toLowerCase().replace(/\./g, '-');
-  }
+  // Same slug the anchor streams were provisioned with; none for a name no
+  // slug can be made of (nothing was provisioned for it either).
+  const peerSlug = slugMod.counterpartySlugOrNull({ username: peer.username, host: peer.host });
+  if (peerSlug == null) return null;
   const scope = relationshipKey.scopeOfAccess(after) ?? relationshipKey.scopeOfAccess(before);
   if (typeof scope === 'string' && scope.startsWith(C.NS_APPS + ':')) {
     const streamId = C.collectorStreamUnder(scope, peerSlug);

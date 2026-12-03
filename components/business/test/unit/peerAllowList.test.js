@@ -91,6 +91,12 @@ describe('[CAPH] cmc allowed peer hosts', () => {
     ]) assert.equal(p.urlAllowed(no), false, String(no));
   });
 
+  it('[CAPH3C] an `x.<single label>` entry allows itself and what is under it, never the top-level domain', () => {
+    const p = policyOf(['x.org', 'x.ai:8443', 'x.co.example']);
+    for (const yes of ['https://x.org/bob/', 'https://bob.x.org/', 'https://x.ai:8443/bob/', 'https://bob.co.example/']) assert.equal(p.urlAllowed(yes), true, yes);
+    for (const no of ['https://evil.org/', 'https://org/', 'https://evil.ai:8443/', 'https://evil.ai/']) assert.equal(p.urlAllowed(no), false, no);
+  });
+
   it('[CAPH3B] settings are read on every call', () => {
     let allowedPeerHosts = null;
     const p = createPeerHostPolicy({ settings: () => ({ allowedPeerHosts, localHost: 'own.example', trustedPeers: null, allowInsecure: false, isPlatformHost: () => false }) });
@@ -124,6 +130,8 @@ describe('[CAPH] cmc allowed peer hosts', () => {
     assert.match(unused, /trustedPeers.*: b\.example$/);
     assert.deepEqual(allowedPeerHostsWarnings(['a.example', 'B.example.'], pins), []);
     assert.deepEqual(allowedPeerHostsWarnings(null, pins), []);
+    assert.match(allowedPeerHostsWarnings(['a.example:443', 'b.example:8443'], null).join(), /default port.*: a\.example:443$/);
+    assert.deepEqual(allowedPeerHostsWarnings(['b.example:8443', 'c.example:1443'], null), []);
     assert.match(allowedPeerHostsWarnings([], null).join(), /empty list: .* limited to this platform/);
     assert.deepEqual(describeCmcConfig({ allowedPeerHosts: [] }).warnings.length, 1);
     assert.deepEqual(describeCmcConfig(undefined).warnings, []);

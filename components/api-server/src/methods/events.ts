@@ -636,7 +636,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   });
   // What a counterparty writes through its relationship access is refused
   // when its platform is not one this one exchanges with; its revoke is not.
-  const cmcPeerHostGateHook = cmc.createPeerHostGateHook({ errors, peerPolicy: cmcPeerPolicy(), logger: getLogger('cmc:peer-policy') });
+  const cmcPeerHostGateHook = cmc.createPeerHostGateHook({ errors, peerPolicy: cmcPeerPolicy(), mall: mallForCmc, logger: getLogger('cmc:peer-policy') });
   // Takes the access token OUT of an accept / refuse / back-channel record
   // before it is persisted, and carries it on context.cmc.credentials for the
   // dispatch middleware. Without this the row is stored exactly as sent and

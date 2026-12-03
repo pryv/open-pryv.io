@@ -1145,7 +1145,8 @@ function isPersonalAccess (access: MethodContext['access']): boolean {
  *
  * Refused (403, `cmc-protected-event-write`):
  *   - any update of an event that is, or would be, on `:_cmc:inbox` or under
- *     `:_cmc:_internal` (those records are written by peers and the plugin);
+ *     `:_cmc:_internal` (those records are written by peers and the plugin;
+ *     the latter whatever the token);
  *   - a type change to or from a CMC type.
  * Then, as on create: the CMC content is validated on the merged event, and a
  * counterparty's `content.from` is stamped from its access.
@@ -1258,13 +1259,14 @@ function createEventUpdateGuardHook (deps: Deps): Middleware {
     const oldEvent = context?.oldEvent;
     const newEvent = context?.newEvent;
     if (oldEvent == null || newEvent == null) return next();
-    // Nothing is moved into or out of a capability offer stream, whatever the
-    // token (see createInternalWriteGuardHook).
-    const touchesOffer = [oldEvent.streamIds, newEvent.streamIds].some((ids) =>
-      (Array.isArray(ids) ? ids : []).some((s: unknown) => isOfferStreamId(C.canonicalLocalStreamId(s))));
-    if (touchesOffer) {
+    // Nothing is moved into or out of the plugin-internal subtree, whatever
+    // the token (see createInternalWriteGuardHook): a record the server wrote
+    // elsewhere and moved into the retry queue would read as the plugin's.
+    const touchesInternal = [oldEvent.streamIds, newEvent.streamIds].some((ids) =>
+      (Array.isArray(ids) ? ids : []).some((s: unknown) => typeof s === 'string' && C.isCmcInternalStreamId(s)));
+    if (touchesInternal) {
       return next(deps.errors.forbidden(
-        'Events in a capability offer stream cannot be updated',
+        'Events under ' + C.NS_INTERNAL + ' cannot be updated',
         { id: CmcErrorIds.PROTECTED_EVENT_WRITE }
       ));
     }
@@ -1309,10 +1311,12 @@ function createEventUpdateGuardHook (deps: Deps): Middleware {
 
 /**
  * events.create hook: the plugin-internal subtree is written by the plugin
- * itself. An app or shared access may only write into the responses stream of
- * the capability it is (`clientData.cmc.capabilityId`, server-set); anything
- * else under `:_cmc:_internal` is refused (403, `cmc-protected-event-write`),
- * whatever a `*` grant would resolve to. Personal accesses pass through.
+ * itself (through the mall, never this API). A capability access may write
+ * into its own responses stream (`clientData.cmc.capabilityId`, server-set);
+ * anything else under `:_cmc:_internal` is refused (403,
+ * `cmc-protected-event-write`), whatever the token (a personal one included)
+ * or what a `*` grant would resolve to: the retry queue and the member ledger
+ * hold what the server acts on later.
  */
 function createInternalWriteGuardHook (deps: Deps): Middleware {
   return function cmcInternalWriteGuard (context, _params, _result, next) {
@@ -1329,7 +1333,6 @@ function createInternalWriteGuardHook (deps: Deps): Middleware {
         { id: CmcErrorIds.PROTECTED_EVENT_WRITE, streamId: offerStream }
       ));
     }
-    if (isPersonalAccess(context?.access)) return next();
     const capabilityId = context?.access?.clientData?.cmc?.capabilityId;
     const ownResponses = typeof capabilityId === 'string' && capabilityId.length > 0
       ? C.responsesStreamIdFor(capabilityId)

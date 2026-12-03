@@ -1417,6 +1417,16 @@ describe('[CMCHOOK] cmc/hooks', () => {
         assert.equal(err.cmcKind, 'forbidden');
         assert.equal(err.details.id, 'cmc-protected-event-write');
       }
+      // The internal subtree, whatever the token: nothing is moved in or out.
+      for (const [from, to] of [
+        [['data'], [':_cmc:_internal:retries']],
+        [['data'], ['data', ':local::_cmc:_internal:members']],
+        [[':_cmc:_internal:retries'], ['data']],
+        [[':_cmc:_internal:offer:x'], ['data']],
+      ]) {
+        const err = await runMiddleware(mw, ctx(personal, { streamIds: from, type: 'note/txt' }, { streamIds: to, type: 'cmc-internal/retry-cmc' }), {}, {});
+        assert.equal(err?.details?.id, 'cmc-protected-event-write', JSON.stringify([from, to]));
+      }
     });
 
     it('[CHU2] refuses an app retyping to or from a CMC type; personal accesses pass through', async () => {
@@ -1480,7 +1490,7 @@ describe('[CMCHOOK] cmc/hooks', () => {
   });
 
   describe('[CMCH-INT] createInternalWriteGuardHook', () => {
-    it('[CHI1] only the capability access writes into its own responses stream', async () => {
+    it('[CHI1] only the capability access writes into its own responses stream; no other token writes in the subtree, a personal one included', async () => {
       const { factory } = fakeErrors();
       const mw = createInternalWriteGuardHook({ errors: factory });
       const write = (access, streamIds) => ({ access, newEvent: { streamIds, type: 'note/txt' } });
@@ -1495,7 +1505,11 @@ describe('[CMCHOOK] cmc/hooks', () => {
         const err = await runMiddleware(mw, write(access, streamIds), {}, {});
         assert.equal(err?.details?.id, 'cmc-protected-event-write', JSON.stringify(streamIds));
       }
-      assert.equal(await runMiddleware(mw, write({ isPersonal: () => true }, [':_cmc:_internal:retries']), {}, {}), undefined);
+      const personal = { isPersonal: () => true };
+      for (const id of [':_cmc:_internal', ':_cmc:_internal:retries', ':_cmc:_internal:members', ':_cmc:_internal:responses:cap1', ':local::_cmc:_internal:retries']) {
+        assert.equal((await runMiddleware(mw, write(personal, ['data', id]), {}, {}))?.details?.id, 'cmc-protected-event-write', id);
+      }
+      assert.equal(await runMiddleware(mw, write(personal, [':_cmc:apps:my-app']), {}, {}), undefined);
       assert.equal(await runMiddleware(mw, write(app, [':_cmc:inbox']), {}, {}), undefined);
     });
   });

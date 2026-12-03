@@ -136,12 +136,9 @@ async function handleIncomingRevoke (params: {
   // reached us hours late, after a re-accept healed this access in place):
   // the current relationship is not torn down by it. Judged only when both
   // sides stamped the pairing (cores of this release).
-  const noticeAccept = (event.content as { acceptEventId?: unknown } | null | undefined)?.acceptEventId;
-  const pairedAccept = (cmcCd as { peerAcceptEventId?: unknown }).peerAcceptEventId;
-  if (typeof noticeAccept === 'string' && noticeAccept.length > 0 &&
-      typeof pairedAccept === 'string' && pairedAccept.length > 0 && noticeAccept !== pairedAccept) {
+  if (namesEarlierAccept(event.content, cmcCd as { peerAcceptEventId?: unknown })) {
     logger?.info?.('cmc/handleIncomingRevoke: the revoke names an earlier accept than the one this access pairs with; the relationship was re-established since, nothing is torn down', {
-      accessId: createdByAccess.id, noticeAcceptEventId: noticeAccept, pairedAcceptEventId: pairedAccept,
+      accessId: createdByAccess.id, noticeAcceptEventId: event.content?.acceptEventId, pairedAcceptEventId: (cmcCd as { peerAcceptEventId?: unknown }).peerAcceptEventId,
     });
     // The arrival stays in the inbox; marked so an app does not read it as
     // the end of the relationship it names by scope. Nothing was torn down
@@ -300,6 +297,13 @@ async function handleIncomingRevoke (params: {
     };
   }
   return { ok: true, inviteRevoked, deletedAccessIds, enriched, ...(reason != null ? { reason } : {}) };
+}
+
+/** Whether a revoke names another accept than the one the access it came through pairs with (both stamped). */
+function namesEarlierAccept (content: Record<string, unknown> | null | undefined, cmc: { peerAcceptEventId?: unknown } | null | undefined): boolean {
+  const notice = content?.acceptEventId;
+  const paired = cmc?.peerAcceptEventId;
+  return typeof notice === 'string' && notice.length > 0 && typeof paired === 'string' && paired.length > 0 && notice !== paired;
 }
 
 /**
@@ -514,4 +518,4 @@ async function tearDownRelationship (params: {
   return { deleted, failed };
 }
 
-export { handleIncomingRevoke };
+export { handleIncomingRevoke, namesEarlierAccept };

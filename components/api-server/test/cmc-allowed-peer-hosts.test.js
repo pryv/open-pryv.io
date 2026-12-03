@@ -386,4 +386,152 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
     const removed = await coreRequest.delete(bob.accessesPath + '/' + made.body.access.id).set('Authorization', grant.token);
     assert.strictEqual(removed.status, 200, JSON.stringify(removed.body));
   });
+
+  /** The requester side of a relationship with an accepter of REMOTE, paired with `peerAcceptEventId`, with the per-peer chat. */
+  async function requesterSide (username, scope) {
+    const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
+    const mall = await buildMallForCmc();
+    const chat = scope + ':chats:' + username + '--' + REMOTE_SLUG;
+    await ensureStream(bob, { id: scope, parentId: APP_ROOT, name: scope });
+    for (const [id, parentId] of [[scope + ':chats', scope], [chat, scope + ':chats']]) await mall.streams.create(bob.id, { id, parentId, name: id });
+    const access = await mall.accesses.create(bob.id, {
+      type: 'shared',
+      name: 'caph-bc-' + cuid().slice(-8),
+      permissions: [{ streamId: ':_cmc:inbox', level: 'create-only' }, { streamId: chat, level: 'contribute' }],
+      clientData: { cmc: { role: 'counterparty', appCode: APP, capabilityId: null, scopeStreamId: scope, peerAcceptEventId: 'caphaccept1', counterparty: { username, host: REMOTE } } },
+    });
+    return { mall, chat, access };
+  }
+
+  it('[CAPHT] the revoke of a counterparty outside the list: refused when it would end nothing or is not on the inbox; else enforced, and nothing it words is kept', async function () {
+    const scope = APP_ROOT + ':capht';
+    const { mall, chat, access } = await requesterSide('caphkate', scope);
+    const words = 'capht-words';
+    setAllowed([]);
+    const revoke = (stream, content, more = {}) => coreRequest.post(bob.eventsPath).set('Authorization', access.token)
+      .send({ streamIds: [stream], type: 'consent/revoke-cmc', content, ...more });
+    const multipart = await coreRequest.post(bob.eventsPath).set('Authorization', access.token)
+      .field('event', JSON.stringify({ streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc', content: { accessId: 'theirs' } }))
+      .attach('file', Buffer.from(words), words + '.txt');
+    for (const res of [
+      await revoke(':_cmc:inbox', { accessId: 'theirs', acceptEventId: words, reason: { en: words } }),
+      await revoke(':_cmc:inbox', { accessId: 'theirs', acceptEventId: 'caphaccept0' }),
+      await revoke(chat, { accessId: 'theirs', reason: { en: words } }),
+      multipart,
+    ]) {
+      assert.strictEqual(res.status, 403, JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.data?.id, NOT_ALLOWED, JSON.stringify(res.body));
+    }
+    assert.strictEqual((await relationshipsOf(bob, 'caphkate')).length, 1);
+    for (const stream of [':_cmc:inbox', chat]) assert.strictEqual(JSON.stringify(await eventsIn(bob, stream, 'consent/revoke-cmc')).includes('caphkate'), false, 'nothing stored on ' + stream);
+
+    const taken = await revoke(':_cmc:inbox',
+      { accessId: 'theirs', acceptEventId: 'caphaccept1', scopeStreamId: scope, revokedAt: 12.5, reason: { en: words }, appCode: words, offerEventId: words, inviteEventId: words, note: words },
+      { description: words, clientData: { note: words }, id: ':caph:' + words });
+    assert.strictEqual(taken.status, 201, JSON.stringify(taken.body));
+    await pollUntil('the relationship ended', async () => (await relationshipsOf(bob, 'caphkate')).length === 0);
+    const stored = await pollUntil('enriched', async () => {
+      const e = await mall.events.getOne(bob.id, taken.body.event.id);
+      return e?.content?.revokedAccessIds != null ? e : null;
+    });
+    assert.strictEqual(JSON.stringify(stored).includes(words), false, JSON.stringify(stored));
+    const { status, ...kept } = stored.content;
+    assert.ok(status == null || status === 'delivered', status);
+    assert.deepStrictEqual(kept, {
+      accessId: 'theirs', acceptEventId: 'caphaccept1', scopeStreamId: scope, revokedAt: 12.5, from: { username: 'caphkate', host: REMOTE }, backChannelAccessId: access.id, revokedAccessIds: [access.id],
+    });
+    // Its token is gone: there is no second one.
+    assert.strictEqual((await revoke(':_cmc:inbox', { accessId: 'theirs' })).body.error?.id, 'invalid-access-token');
+  });
+
+  it('[CAPHTB] without a list, or from a listed host: the revoke is kept as sent, and one written on the per-peer chat ends the relationship too', async function () {
+    setAllowed([REMOTE]);
+    const one = await requesterSide('caphlena', APP_ROOT + ':caphtb1');
+    const late = await write(bob, one.access.token, ':_cmc:inbox', 'consent/revoke-cmc', { accessId: 'theirs', acceptEventId: 'caphaccept0', reason: { en: 'kept' } });
+    assert.strictEqual(late.status, 201, JSON.stringify(late.body));
+    const marked = await pollUntil('marked', async () => {
+      const e = (await eventsIn(bob, ':_cmc:inbox', 'consent/revoke-cmc')).find((x) => x.id === late.body.event.id);
+      return e?.content?.superseded != null ? e : null;
+    });
+    assert.deepStrictEqual(marked.content.reason, { en: 'kept' });
+    assert.strictEqual((await relationshipsOf(bob, 'caphlena')).length, 1);
+
+    unsetAllowed();
+    const onChat = await write(bob, one.access.token, one.chat, 'consent/revoke-cmc', { accessId: 'theirs', reason: { en: 'on the chat' } });
+    assert.strictEqual(onChat.status, 201, JSON.stringify(onChat.body));
+    await pollUntil('the relationship ended', async () => (await relationshipsOf(bob, 'caphlena')).length === 0);
+  });
+
+  it('[CAPHU] what a grantee of a host outside the list made before: writes nothing in :_cmc:, is not changed through the grant, may be removed through it', async function () {
+    const { mall, chat } = await requesterSide('caphmona', APP_ROOT + ':caphu');
+    const grant = await mall.accesses.create(bob.id, {
+      type: 'app',
+      name: 'caphu-grant-' + cuid().slice(-6),
+      permissions: [{ streamId: 'vitals', level: 'contribute' }, { streamId: chat, level: 'contribute' }],
+      clientData: { cmc: { role: 'counterparty', appCode: APP, scopeStreamId: APP_ROOT + ':caphu', counterparty: { username: 'caphmona', host: REMOTE } } },
+    });
+    const make = async (permissions, clientData) => {
+      const res = await coreRequest.post(bob.accessesPath).set('Authorization', grant.token).send({ type: 'shared', name: 'caphu-child-' + cuid().slice(-6), permissions, ...(clientData != null ? { clientData } : {}) });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      return res.body.access;
+    };
+    const plain = await make([{ streamId: 'vitals', level: 'contribute' }, { streamId: chat, level: 'contribute' }]);
+    const stamped = await make([{ streamId: 'vitals', level: 'read' }], { cmc: { role: 'member-child', member: { username: 'caphmember', host: REMOTE } } });
+    assert.strictEqual(stamped.clientData.cmc.viaAccessId, grant.id);
+    const note = () => write(bob, plain.token, chat, 'note/txt', 'x');
+    const change = (child) => coreRequest.put(bob.accessesPath + '/' + child.id).set('Authorization', grant.token).send({ name: 'caphu-renamed-' + cuid().slice(-6) });
+    const first = await note();
+    assert.strictEqual(first.status, 201, JSON.stringify(first.body));
+
+    setAllowed([]);
+    const edit = await coreRequest.put(bob.eventsPath + '/' + first.body.event.id).set('Authorization', plain.token).send({ content: 'y' });
+    for (const res of [await note(), edit, await change(plain), await change(stamped)]) {
+      assert.strictEqual(res.status, 403, JSON.stringify(res.body));
+      assert.strictEqual(res.body.error?.data?.id, NOT_ALLOWED, JSON.stringify(res.body));
+    }
+    assert.strictEqual((await write(bob, plain.token, 'vitals', 'note/txt', 'x')).status, 201, 'a data write');
+    // The account's own app is untouched.
+    const app = await coreRequest.post(bob.accessesPath).set('Authorization', bob.token).send({ type: 'app', name: 'caphu-app-' + cuid().slice(-6), permissions: [{ streamId: APP_ROOT, level: 'manage' }] });
+    assert.strictEqual(app.status, 201, JSON.stringify(app.body));
+    const own = await coreRequest.post(bob.accessesPath).set('Authorization', app.body.access.token).send({ type: 'shared', name: 'caphu-own-' + cuid().slice(-6), permissions: [{ streamId: APP_ROOT, level: 'contribute' }] });
+    assert.strictEqual(own.status, 201, JSON.stringify(own.body));
+    assert.strictEqual((await write(bob, own.body.access.token, APP_ROOT, 'note/txt', 'x')).status, 201);
+
+    setAllowed([REMOTE]);
+    for (const res of [await note(), await change(plain)]) assert.ok([200, 201].includes(res.status), JSON.stringify(res.body));
+    setAllowed([]);
+    const removed = await coreRequest.delete(bob.accessesPath + '/' + stamped.id).set('Authorization', grant.token);
+    assert.strictEqual(removed.status, 200, JSON.stringify(removed.body));
+  });
+
+  it('[CAPHV] no token puts a record in the retry queue, where a queued revoke would be sent past the list: neither created nor moved there', async function () {
+    const { mall } = await requesterSide('caphnina', APP_ROOT + ':caphv');
+    setAllowed([]);
+    const C = require('cmc/src/constants.ts');
+    const retryQueue = require('cmc/src/retryQueue.ts');
+    const record = () => ({
+      originalEventId: null,
+      originalType: 'consent/revoke-cmc',
+      attempts: 1,
+      nextAttemptAfter: 0,
+      status: 'pending',
+      delivery: { apiEndpoint: 'https://' + cuid() + '@' + REMOTE + '/caphnina/', path: 'events', body: { streamIds: ['x'], type: 'note/txt', content: 'any words' } },
+    });
+    const app = await coreRequest.post(bob.accessesPath).set('Authorization', bob.token).send({ type: 'app', name: 'caphv-' + cuid().slice(-6), permissions: [{ streamId: '*', level: 'manage' }] });
+    assert.strictEqual(app.status, 201, JSON.stringify(app.body));
+    const tokens = [['personal', bob.token], ['app', app.body.access.token]];
+    const answers = {};
+    for (const [label, token] of tokens) {
+      answers[label + ' creates'] = (await write(bob, token, C.NS_INTERNAL_RETRIES, C.ET_RETRY, record())).status;
+      // An event the server wrote (its records and mirrors name `system` as their author, as a queue record does).
+      const mirror = await mall.events.create(bob.id, { streamIds: ['vitals'], type: 'note/txt', content: 'x' });
+      assert.strictEqual(mirror.createdBy, C.SYSTEM_ACCESS_ID);
+      answers[label + ' moves'] = (await coreRequest.put(bob.eventsPath + '/' + mirror.id).set('Authorization', token)
+        .send({ streamIds: [C.NS_INTERNAL_RETRIES], type: C.ET_RETRY, content: record() })).status;
+    }
+    await retryQueue.runRetryLoop({ userId: bob.id, deps: { mall, dispatch: async () => ({ handled: true, status: 'completed' }), dispatchDeps: { fetch: (url, init) => peerFetch(url, init) } } });
+    assert.deepStrictEqual({ ...answers, sent: deliveries.map((d) => d.path) }, {
+      'personal creates': 403, 'personal moves': 403, 'app creates': 403, 'app moves': 403, sent: [],
+    });
+  });
 });

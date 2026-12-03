@@ -393,6 +393,12 @@ describe('[ADMC] bin/admin.js', function () {
         assert.strictEqual(runCli(['cmc', 'audit-peers', ...bad]).status, 2, bad.join(' '));
       }
       assert.strictEqual(runCli(['cmc']).status, 2);
+      // Never verified and without an endpoint to check: listed, no finding.
+      const unpaired = await seededAccount('cmapunp', { username: 'cmapcunpaired', host: 'cmapc.example.com' });
+      const listed = runCli(['cmc', 'audit-peers', '--username', unpaired.name, '--offline']);
+      assert.strictEqual(listed.status, 0, listed.stdout + listed.stderr);
+      assert.match(listed.stdout, /never verified, no endpoint to check \(to review, not findings\):\n.*cmapcunpaired@cmapc\.example\.com {2}\(none\) {2}\S+ {2}before-check {2}unpaired\n/);
+      assert.strictEqual(text.stdout.includes('never verified'), false);
       assert.strictEqual(runCli(['roles', 'list', '--json']).status, 2);
     });
   });

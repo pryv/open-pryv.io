@@ -248,6 +248,9 @@ describe('[CMAP] cmc audit-peers', function () {
     await mall.accesses.create(mia.id, { type: 'shared', name: 'cmap-cap', permissions: [{ streamId: ':_cmc:inbox', level: 'create-only' }], clientData: { cmc: { kind: 'capability', counterparty: { username: 'cmapbobby', host: REMOTE, apiEndpoint: 'https://evil.example.com/' } } } });
     const { rows, summary } = await run([mia]);
     assert.deepStrictEqual(rows.map((r) => [r.verdict, r.endpoint, r.recorded]), [['unpaired', null, 'before-check']]);
+    assert.deepStrictEqual(rows.map((r) => [audit.isFinding(r), audit.isNeverVerified(r)]), [[false, true]]);
+    assert.strictEqual(audit.isNeverVerified({ ...rows[0], recorded: 'checked' }), false);
+    assert.strictEqual(audit.isNeverVerified({ ...rows[0], verdict: 'unverified' }), false);
     assert.strictEqual(audit.exitCodeOf(summary), 0);
     assert.deepStrictEqual(calls, []);
 

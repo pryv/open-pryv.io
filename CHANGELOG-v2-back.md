@@ -354,6 +354,11 @@
   `cmc/test/_verifier.js`). `outbound.requestPeer` / `postToPeer`: `purpose: 'revocation'`, refusal kind
   `peer-not-allowed`. The scope update handler judges the host before it changes the grant. OAuth authorize:
   `offerUrlAllowed`.
+- The write hooks judge a child access on the grant it was made through (`clientData.cmc.viaAccessId` of a
+  `member-child`, refused when not found; else the access its `createdBy` names), `accesses.update` is gated like
+  `accesses.create`, and the inbox revoke of a counterparty outside the list is rebuilt from its protocol fields
+  (`revokeToEnforce`; `namesEarlierAccept` shared with `handleIncomingRevoke`). The hooks take `mall`.
+- `createInternalWriteGuardHook` and `createEventUpdateGuardHook` refuse `:_cmc:_internal` whatever the token.
 - `api-server/src/methods/helpers/cmcPeersAudit.ts`, `cmcVerifierSettings()`; `bin/admin.js` loads the `service.api`
   plugins for `cmc` as for `managed-storage`; method id `admin.cli.cmc.peersAudited` (`audit/src/apiMethods/adminOps.ts`).
 - Tests `[CAPH*]` (unit, `cmc-allowed-peer-hosts.test.js`, check-config), `[CMAP*]` (`cmc-peers-audit.test.js`, admin CLI).

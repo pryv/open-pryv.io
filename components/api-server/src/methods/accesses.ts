@@ -405,8 +405,9 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
   const cmcAccessCreateForgePreventionHook = cmc.createAccessCreateForgePreventionHook({ errors });
   // An app or shared access never grants the plugin-internal streams.
-  // A counterparty whose platform is not exchanged with creates no access.
-  const cmcPeerHostAccessGateHook = cmc.createPeerHostAccessGateHook({ errors, peerPolicy: cmcPeerPolicy(), logger: getLogger('cmc:peer-policy') });
+  // A counterparty whose platform is not exchanged with creates no access and
+  // changes none of those it made.
+  const cmcPeerHostAccessGateHook = cmc.createPeerHostAccessGateHook({ errors, peerPolicy: cmcPeerPolicy(), mall: mallForCmc, logger: getLogger('cmc:peer-policy') });
   const cmcAccessInternalPermissionsGuardHook = cmc.createAccessInternalPermissionsGuardHook({ errors });
   const cmcAccessUpdateForgePreventionHook = cmc.createAccessUpdateForgePreventionHook({ errors });
   // After the target is loaded: an access carrying `clientData.cmc` keeps it.
@@ -988,6 +989,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // token, id, createdBy, alias...) is refused, never silently ignored.
     commonFns.catchForbiddenUpdate(accessSchema('update'), false, getLogger('accesses')),
     canonicalizePermissionStreamIdsForUpdate,
+    cmcPeerHostAccessGateHook,
     cmcAccessUpdateForgePreventionHook,
     cmcAccessInternalPermissionsGuardHook,
     delegationAccessUpdateForgePreventionHook,
