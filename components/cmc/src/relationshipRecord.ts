@@ -42,6 +42,7 @@ import * as C from './constants.ts';
 import * as provisioning from './provisioning.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import { slugifyHost } from './slug.ts';
+import { sameIdentity } from './counterpartyIdentity.ts';
 import type { CmcAccessLike, CmcLogger, MallEventsLike, MallStoredEventLike } from './_types.ts';
 
 type Identity = { username: string; host: string };
@@ -121,7 +122,12 @@ async function findRecord (deps: RecordDeps, userId: string, scopeStreamId: stri
     if (id == null) return { record: null, freeId: null };
     const event = await getOne.call(deps.mall.events, userId, id);
     if (event == null) return { record: null, freeId: id };
-    if (isRecordEvent(event, scopeStreamId)) return { record: { eventId: id, content: event.content }, freeId: null };
+    // A record of another identity with the same slug (two counterparties
+    // that shared it before the slug conflict check) is passed over like a
+    // deleted one: each keeps its own record.
+    if (isRecordEvent(event, scopeStreamId) && !namesAnotherIdentity(event.content, counterparty)) {
+      return { record: { eventId: id, content: event.content }, freeId: null };
+    }
   }
   return { record: null, freeId: null };
 }
@@ -211,16 +217,19 @@ async function recordAccept (params: {
   }
 }
 
-/** Whether a stored record names exactly this counterparty (username lowercased, same host slug). */
+/**
+ * Whether a stored record names exactly this counterparty: user name lower
+ * case, host lower case with the port (not the lossy slug).
+ */
 function namesCounterparty (record: StoredRecord, counterparty: Identity): boolean {
-  const stored = record.content?.counterparty;
+  return sameIdentity(record.content?.counterparty, counterparty);
+}
+
+/** Whether a record's content names a counterparty, and another one than this. */
+function namesAnotherIdentity (content: RelationshipContent | null | undefined, counterparty: Identity): boolean {
+  const stored = content?.counterparty;
   if (typeof stored?.username !== 'string' || typeof stored?.host !== 'string') return false;
-  if (stored.username.toLowerCase() !== counterparty.username.toLowerCase()) return false;
-  try {
-    return slugifyHost(stored.host) === slugifyHost(counterparty.host);
-  } catch (_e) {
-    return false;
-  }
+  return !sameIdentity(stored, counterparty);
 }
 
 /**

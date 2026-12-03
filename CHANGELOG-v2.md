@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Security: one counterparty per relationship slug (behaviour change)
+
+- A CMC counterparty is named in stream ids by its slug, `<username>--<host slug>`, which drops a port and
+  maps every `.` of the host to `-`: `bob@clinic.example.com`, `bob@clinic-example.com` and
+  `bob@clinic.example.com:8443` share one. An account related to two such counterparties gave both the same
+  per-peer chat and collector streams and the same relationship key. Now a new relationship is refused when
+  its counterparty's slug is the one of another counterparty of the account: one with a live relationship
+  (any scope), or the one the per-peer streams of that scope belong to. The accept trigger (accepter side) or
+  the incoming accept (requester side) fails with `cmc-counterparty-identity-conflict`
+  (`failure.detail.cause`: `live-relationship`, `anchor-stream`, `relationship-record`, `own-identity`);
+  nothing is created, minted or delivered, and it is not retried. `cmc-counterparty-conflict-check-failed`
+  (retried) is the same check when the account's accesses or streams could not be read.
+- Identities are compared exactly: user name (lower case) and host (lower case, port kept). The same account
+  reached on the same endpoint under another host spelling is not a conflict. Accepting again with the same
+  counterparty, after a revoke included, works as before.
+- The per-peer streams `…:chats:<slug>` and `…:collectors:<slug>` now carry
+  `clientData.cmc.counterparty: { username, host }`, written when they are created or next used. Stream
+  ids are unchanged and nothing is migrated. Two counterparties that already shared a slug on an account
+  before this release keep their relationships; the core logs a warning naming the accesses.
+- To relate to the refused counterparty, end the relationship with the other one and delete its two
+  per-peer streams (`streams.delete`, allowed once the relationship has ended).
+
 ### Security: a counterparty changes only the messages it wrote (behaviour change)
 
 - A CMC counterparty access (the peer's token on this account: the back-channel of a relationship, or the

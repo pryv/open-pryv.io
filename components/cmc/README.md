@@ -145,6 +145,8 @@ The `:_cmc:` namespace has three plugin-managed regions plus user-creatable scop
 
 **Cross-platform identity in slugs is required.** `alice@example.com` and `alice@example.com` are different people; the host is part of the slug.
 
+**The slug is not one-to-one:** it drops a port and maps `.` to `-`. An account holds at most one counterparty per slug: a new relationship with another identity of the same slug is refused (`cmc-counterparty-identity-conflict`). Per-peer streams record the identity they belong to in `clientData.cmc.counterparty`.
+
 *State projection across all scopes (`:_cmc:state`) deferred to v2, trigger events carry their own status in `content.status`.*
 
 **`:_cmc:inbox` is plugin-internal-write-only.** Apps never write to it directly. The receiving plugin's outbound-call handler (server-internal) is the only writer; it validates the incoming HTTPS request bears a counterparty access token (carrying `clientData.cmc.role: 'counterparty'`, server-managed and not app-visible), stamps `content.from` from the access's stored counterparty identity, and inserts the event. Senders cannot forge `content.from`; they can only deliver via their own counterparty access tokens which encode their identity.
@@ -364,6 +366,11 @@ A group account (a practice, a research team) is an ordinary Pryv account whose 
   side; a malicious core can still mint, on its own account, a grant naming
   any requester (it speaks for its own users only). Relationships recorded
   before the check are not re-verified.
+- **One counterparty per slug, first come.** A lookalike host (`a.b-c` for
+  `a-b.c`) that relates to an account first keeps the real one out of that
+  account until the owner ends the relationship and deletes its per-peer
+  streams. Two counterparties that shared a slug before the check existed keep
+  their relationships (a warning names them).
 - **`read` on `:_cmc:inbox` holds every grant token.** The accept mirrors keep
   the data grants' endpoints for the apps that start a relationship from them,
   so whatever reads the inbox can act with every grant of the account. See

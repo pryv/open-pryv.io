@@ -41,6 +41,7 @@ const replacedGrants: typeof import('./replacedGrants.ts') = require('./replaced
 const acceptWithdrawal: typeof import('./acceptWithdrawal.ts') = require('./acceptWithdrawal.ts');
 const relationshipKey: typeof import('./relationshipKey.ts') = require('./relationshipKey.ts');
 const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
+const counterpartyConflict: typeof import('./counterpartyConflict.ts') = require('./counterpartyConflict.ts');
 
 type OfferShape = {
   id?: string;
@@ -286,17 +287,27 @@ async function handleAccept (params: {
   const verifiedEndpoint = verdict.endpointIdentity;
   const memberUserId = isMembership ? await confirmedMemberUserId({ offer, via: verdict.via, username: counterparty.username, deps }) : null;
   // Same account by identity (covers a capability served by another core
-  // for this account): refused before any stream or access exists.
-  if (sameIdentity(counterparty, selfIdentity)) {
+  // for this account): refused before any stream or access exists. Exact
+  // identity: this account's slug under another spelling is refused by the
+  // slug conflict check below.
+  if (counterpartyIdentity.sameIdentity(counterparty, selfIdentity)) {
     return { ok: false, reason: CmcErrorIds.SELF_ACCEPT_FORBIDDEN };
   }
+
+  // One counterparty per slug on this account: a new relationship with an
+  // identity whose slug is another counterparty's (a live relationship, or
+  // the per-peer streams of this scope) is refused before anything exists.
+  const anchorScope = pickScopeFromOfferOrTrigger(offer, triggerEvent);
+  const conflict = await counterpartyConflict.checkCounterpartyConflict({
+    userId, counterparty, verifiedEndpoint, selfIdentity, scopeStreamId: anchorScope, deps: { mall, logger: deps.logger },
+  });
+  if (!conflict.ok) return conflict;
 
   // 2a. Provision our anchor streams BEFORE creating the data-grant
   // access — the access carries contribute permissions on those streams
   // (so the counterparty can POST chat / system messages to us via the
   // same data-grant apiEndpoint), and access creation requires the
   // referenced streams to exist.
-  const anchorScope = pickScopeFromOfferOrTrigger(offer, triggerEvent);
   let preCreatedAnchorIds: string[] = [];
   let chatStream: string | null = null;
   let collectorStream: string | null = null;
@@ -311,7 +322,18 @@ async function handleAccept (params: {
       peerSlug,
       mall,
       chat: features.chat,
+      owner: { counterparty, enforce: conflict.isNew, vouched: conflict.vouched, stamp: conflict.stamp },
+      logger: deps.logger,
     });
+    if (provisioned.conflict === true) {
+      // Another counterparty's accept stamped the leaf first (concurrent
+      // accepts on one scope): nothing has been minted yet.
+      return {
+        ok: false,
+        reason: CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT,
+        detail: { cause: 'anchor-stream', counterparty: { username: counterparty.username, host: counterparty.host }, scopeStreamId: anchorScope },
+      };
+    }
     if (provisioned.ok) {
       preCreatedAnchorIds = provisioned.created;
       // No chat leaf, so no chat permission, for a relationship without chat.
@@ -1300,15 +1322,6 @@ async function isOwnCapability (mall: MallLike, userId: string, capabilityUrl: s
   try {
     const accesses = await mall.accesses.get(userId, {});
     return Array.isArray(accesses) && accesses.some((a) => (a as { token?: string })?.token === token);
-  } catch (_e) {
-    return false;
-  }
-}
-
-/** Same account: both identities give the same counterparty slug (the key both sides use). */
-function sameIdentity (a: { username: string; host: string }, b: { username: string; host: string }): boolean {
-  try {
-    return slugMod.counterpartySlug(a) === slugMod.counterpartySlug(b);
   } catch (_e) {
     return false;
   }

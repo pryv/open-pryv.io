@@ -226,5 +226,7 @@ export {
   failureOf,
   recordedEndpointIdentity,
   endpointIdentity,
+  sameIdentity,
+  comparableHost,
 };
 export type { ConfirmGrant, GrantVerdict };

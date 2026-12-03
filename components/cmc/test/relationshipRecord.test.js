@@ -350,11 +350,12 @@ describe('[CMCRL] cmc relationship record', () => {
         assert.equal(g.detail?.reason, 'handshake-incomplete', username + ': the relationship is found: ' + JSON.stringify(g));
         assert.equal(mall2.store.rows.get(RR.recordIdOf(TEAM, ALICE)).content.state, 'live', username);
       }
-      // A stored record that names another counterparty is never ended through this id.
+      // A stored record that names another counterparty is never ended through
+      // this id: the lookup passes over it (it is that counterparty's record).
       const id = RR.recordIdOf(TEAM, ALICE);
       mall2.store.rows.get(id).content.counterparty = { username: 'mallory', host: ALICE.host };
       const mismatch = await RR.endRecord({ userId: 'g1', scopeStreamId: TEAM, counterparty: ALICE, endedBy: 'unknown', deps: { mall: mall2 } });
-      assert.equal(mismatch.skipped, 'counterparty-mismatch');
+      assert.equal(mismatch.skipped, 'no-record');
       assert.equal(mall2.store.rows.get(id).content.state, 'live');
     });
 
@@ -375,6 +376,35 @@ describe('[CMCRL] cmc relationship record', () => {
       for (let n = 1; n <= 3; n++) mall.store.remove(RR.recordIdOf(SCOPE, ALICE, n));
       const none = await RR.recordAccept({ userId: 'u1', scopeStreamId: SCOPE, appCode: 'my-app', counterparty: ALICE, inviteEventId: null, mode: null, membership: false, features: { chat: true, systemMessaging: true }, deps: { mall } });
       assert.equal(none.skipped, 'ids-taken');
+    });
+  });
+
+  describe('[CMCRL-S] two identities with one slug', () => {
+    it('[SLGCC] each keeps its own record: none is rewritten or ended through the other', async () => {
+      const DOTTED = { username: 'bob', host: 'a.b-c' };
+      const DASHED = { username: 'bob', host: 'a-b.c' };
+      assert.equal(RR.recordIdOf(SCOPE, DOTTED), RR.recordIdOf(SCOPE, DASHED), 'one record id for both');
+      const mall = requesterMall([]);
+      const base = { userId: 'u1', scopeStreamId: SCOPE, appCode: 'my-app', inviteEventId: null, mode: null, membership: false, features: { chat: true, systemMessaging: true }, deps: { mall } };
+      const first = await RR.recordAccept({ ...base, counterparty: DOTTED });
+      assert.equal(first.eventId, RR.recordIdOf(SCOPE, DOTTED));
+      const second = await RR.recordAccept({ ...base, counterparty: DASHED });
+      assert.equal(second.written, 'created');
+      assert.equal(second.eventId, RR.recordIdOf(SCOPE, DASHED, 1));
+      assert.deepEqual(mall.store.rows.get(first.eventId).content.counterparty, DOTTED, 'the first record is unchanged');
+
+      // Ending one never ends the other.
+      const ended = await RR.endRecord({ userId: 'u1', scopeStreamId: SCOPE, counterparty: DASHED, endedBy: 'self', endedAt: Date.now() / 1000 + 10, deps: { mall } });
+      assert.equal(ended.eventId, second.eventId);
+      assert.equal(mall.store.rows.get(first.eventId).content.state, 'live');
+      assert.equal(mall.store.rows.get(second.eventId).content.state, 'ended');
+
+      // The same identity accepting again after its end: updated in place, live.
+      const again = await RR.recordAccept({ ...base, counterparty: DASHED, deps: { mall, now: () => Date.now() / 1000 + 20 } });
+      assert.equal(again.eventId, second.eventId);
+      assert.equal(again.written, 'updated');
+      assert.equal(mall.store.rows.get(second.eventId).content.state, 'live');
+      assert.equal(mall.store.rows.size, 2);
     });
   });
 

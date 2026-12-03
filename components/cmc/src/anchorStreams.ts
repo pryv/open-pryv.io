@@ -6,7 +6,7 @@
  */
 import { createRequire } from 'node:module';
 
-import type { MallStreamsLike } from './_types.ts';
+import type { CmcLogger, MallStreamsLike } from './_types.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -34,6 +34,8 @@ const require = createRequire(import.meta.url);
 
 const C = require('./constants.ts');
 const { createUnderReservedParent }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
+const { sameIdentity }: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
+const { streamStampOf }: typeof import('./counterpartyConflict.ts') = require('./counterpartyConflict.ts');
 type MallLike = { streams: MallStreamsLike };
 
 type ProvisionResult = {
@@ -41,6 +43,24 @@ type ProvisionResult = {
   created: string[];
   failedStreamId?: string;
   failureMessage?: string;
+  // The per-peer leaf exists and belongs to another counterparty (its
+  // identity stamp), and the relationship is a new one: nothing more was
+  // touched.
+  conflict?: boolean;
+};
+
+/**
+ * The counterparty the per-peer leaves belong to, and what the conflict check
+ * (counterpartyConflict.ts) decided: `enforce` (a new relationship: a leaf
+ * stamped with another identity refuses it), `vouched` (the same account
+ * under another spelling: the stamp is replaced), `stamp` (`write`: an
+ * unstamped leaf is stamped; `keep`: left as it is).
+ */
+type AnchorOwner = {
+  counterparty: { username: string; host: string };
+  enforce: boolean;
+  vouched: boolean;
+  stamp: 'write' | 'keep';
 };
 
 /**
@@ -61,8 +81,11 @@ async function provisionAnchorStreams (params: {
   mall: MallLike;
   /** The relationship has chat (resolved `features.chat`); default true. */
   chat?: boolean;
+  /** The counterparty the per-peer leaves are stamped with; absent: no stamp, no check. */
+  owner?: AnchorOwner;
+  logger?: CmcLogger;
 }): Promise<ProvisionResult> {
-  const { userId, scopeStreamId, peerSlug, mall } = params;
+  const { userId, scopeStreamId, peerSlug, mall, owner, logger } = params;
   const withChat = params.chat !== false;
   const chatsParent = C.chatsParentUnder(scopeStreamId);
   const collectorsParent = C.collectorsParentUnder(scopeStreamId);
@@ -90,6 +113,17 @@ async function provisionAnchorStreams (params: {
     : [chatsParent, collectorsParent, collectorStream];
   for (const sid of anchors) {
     const perPeer = sid === chatStream || sid === collectorStream;
+    if (perPeer && owner != null) {
+      const outcome = await ensurePeerLeaf(mall, userId, sid, parentOf(sid), owner, logger);
+      if (outcome.conflict) {
+        return { ok: false, created, failedStreamId: sid, failureMessage: 'held by another counterparty', conflict: true };
+      }
+      if (outcome.failure != null) {
+        return { ok: false, created, failedStreamId: sid, failureMessage: outcome.failure };
+      }
+      created.push(sid);
+      continue;
+    }
     const failure = await ensureStream(mall, userId, sid, parentOf(sid), perPeer);
     if (failure != null) {
       return { ok: false, created, failedStreamId: sid, failureMessage: failure };
@@ -97,6 +131,72 @@ async function provisionAnchorStreams (params: {
     created.push(sid);
   }
   return { ok: true, created };
+}
+
+/** The stream's `clientData` with the owner's identity stamp, every other key kept. */
+function stampedClientData (existing: unknown, counterparty: { username: string; host: string }): Record<string, unknown> {
+  const base = (existing != null && typeof existing === 'object') ? existing as Record<string, unknown> : {};
+  const cmc = (base.cmc != null && typeof base.cmc === 'object') ? base.cmc as Record<string, unknown> : {};
+  return { ...base, cmc: { ...cmc, kind: 'channel', counterparty: { username: counterparty.username.toLowerCase(), host: counterparty.host } } };
+}
+
+/**
+ * A per-peer leaf with its owner: created with the identity stamp; when it
+ * exists already, its stamp decides (see AnchorOwner), then it is untrashed
+ * as any per-peer leaf. A stamp update that fails is logged and does not
+ * fail the provisioning.
+ */
+async function ensurePeerLeaf (mall: MallLike, userId: string, id: string, parentId: string, owner: AnchorOwner, logger?: CmcLogger): Promise<{ failure: string | null; conflict?: boolean }> {
+  try {
+    await createUnderReservedParent({ mall }, userId, {
+      id,
+      name: id.split(':').pop() ?? id,
+      parentId,
+      clientData: stampedClientData(null, owner.counterparty),
+    });
+    return { failure: null };
+  } catch (err) {
+    if (!isAlreadyExists(err)) return { failure: String((err as Error)?.message || err) };
+  }
+  if (mall.streams.getOneWithNoChildren == null) return { failure: null };
+  let stream: { trashed?: boolean; clientData?: unknown } | null;
+  try {
+    stream = await mall.streams.getOneWithNoChildren(userId, id) as { trashed?: boolean; clientData?: unknown } | null;
+  } catch (err) {
+    return { failure: String((err as Error)?.message || err) };
+  }
+  const stamp = streamStampOf(stream);
+  let restamp = false;
+  if (stamp == null) {
+    restamp = owner.stamp === 'write';
+  } else if (!sameIdentity(stamp, owner.counterparty)) {
+    if (owner.vouched) restamp = true;
+    else if (owner.enforce) return { failure: 'held by another counterparty', conflict: true };
+  }
+  const untrashFailure = await untrashStream(mall, userId, id);
+  if (untrashFailure != null) return { failure: untrashFailure };
+  if (restamp && stream != null && mall.streams.update != null) {
+    try {
+      await mall.streams.update(userId, {
+        id,
+        clientData: stampedClientData(stream.clientData, owner.counterparty),
+        modified: Date.now() / 1000,
+        modifiedBy: C.SYSTEM_ACCESS_ID,
+      });
+    } catch (err) {
+      logger?.warn?.('cmc/anchorStreams: the identity stamp of a per-peer stream could not be written', {
+        userId, streamId: id, error: String((err as Error)?.message || err),
+      });
+    }
+  }
+  return { failure: null };
+}
+
+function isAlreadyExists (err: unknown): boolean {
+  const e = err as { id?: string; code?: string; errorId?: string; message?: string } | undefined;
+  const code = e?.id || e?.code || e?.errorId;
+  return code === 'stream-already-exists' || code === 'item-already-exists' ||
+    /already.*exist/i.test(String(e?.message || ''));
 }
 
 /**
@@ -132,13 +232,10 @@ async function ensureStream (mall: MallLike, userId: string, id: string, parentI
     });
     return null;
   } catch (err) {
-    const e = err as { id?: string; code?: string; errorId?: string; message?: string } | undefined;
-    const code = e?.id || e?.code || e?.errorId;
-    if (code === 'stream-already-exists' || code === 'item-already-exists' ||
-        /already.*exist/i.test(String(e?.message || ''))) {
+    if (isAlreadyExists(err)) {
       return untrash ? await untrashStream(mall, userId, id) : null;
     }
-    return String(e?.message || err);
+    return String((err as Error)?.message || err);
   }
 }
 
