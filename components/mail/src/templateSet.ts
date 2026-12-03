@@ -63,8 +63,9 @@ export async function readShipped (type: string, lang: string, part: string, rul
  * is never used, and never loses the mail: every part of its (type, lang) is
  * replaced by the template the release ships for that type and language; a
  * type left without a template in the default language, because of refused
- * rows, gets the shipped English one there. Without a shipped counterpart the
- * refused row alone is left out. Nothing stored is changed.
+ * rows, gets the shipped English one there. Without a shipped counterpart, a
+ * refused subject or html leaves its whole (type, lang) out (a mail needs
+ * both), any other refused part itself alone. Nothing stored is changed.
  */
 export async function effectiveTemplates (rows: TemplateRow[], rules: TemplateRules = {}): Promise<{ templates: TemplateRow[]; status: RowStatus[] }> {
   const defaultLang = rules.defaultLang ?? 'en';
@@ -90,6 +91,7 @@ export async function effectiveTemplates (rows: TemplateRow[], rules: TemplateRu
       continue;
     }
     if (group.some((s) => !s.ok)) refusedTypes.add(type);
+    if (group.some((s) => !s.ok && (s.row.part === 'subject' || s.row.part === 'html'))) for (const s of group) s.inUse = false;
     for (const s of group) if (s.inUse) templates.push(s.row);
   }
   for (const type of refusedTypes) {

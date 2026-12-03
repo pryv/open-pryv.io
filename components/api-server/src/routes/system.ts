@@ -315,11 +315,9 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   // nothing: no second factor asked, not recorded (`system.mailTemplates.validate`).
   type MailTemplateCheck = { ok: boolean; problems: string[]; secretLocals: string[]; hosts: string[]; warnings: string[] };
   type MailTemplateRow = { type: string; lang: string; part: string; pug: string };
-  /** The types that carry a secret: by their name, or by a stored row of theirs that names one. */
-  function secretMailTypes (rows: MailTemplateRow[]): Set<string> {
-    const types: Set<string> = sensitiveMailTypes(config);
-    for (const row of rows) if (!types.has(row.type) && validateMailTemplate(row).secretLocals.length > 0) types.add(row.type);
-    return types;
+  /** Whether the templates of a type carry a secret: by its name, or by a stored row of it that names one. */
+  function isSecretMailType (type: unknown, rows: MailTemplateRow[]): boolean {
+    return sensitiveMailTypes(config).has(String(type)) || rows.some((r) => r.type === type && validateMailTemplate(r).secretLocals.length > 0);
   }
   async function storedMailTemplates (): Promise<MailTemplateRow[]> {
     const platformDB = require('storages').platformDB;
@@ -352,9 +350,9 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   }
   expressApp.get(Paths.System + '/admin/mail/templates', setMethodId('system.mailTemplates.list'), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
-      const rows = await storedMailTemplates();
-      const secretTypes = secretMailTypes(rows);
-      const { status } = await effectiveTemplates(rows, mailTemplateRules(config)) as { status: Array<MailTemplateCheck & { row: MailTemplateRow; inUse: boolean }> };
+      const { status } = await effectiveTemplates(await storedMailTemplates(), mailTemplateRules(config)) as { status: Array<MailTemplateCheck & { row: MailTemplateRow; inUse: boolean }> };
+      const secretTypes: Set<string> = sensitiveMailTypes(config);
+      for (const s of status) if (s.secretLocals.length > 0) secretTypes.add(s.row.type);
       res.status(200).json({
         templates: status.map((s) => ({
           type: s.row.type,
@@ -407,7 +405,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       const { ok, problems, secretLocals, hosts, warnings } = check;
       const rows = await storedMailTemplates();
       const previous = pugOf(rows, req.params);
-      const sensitive = secretLocals.length > 0 || secretMailTypes(rows).has(String(type));
+      const sensitive = secretLocals.length > 0 || isSecretMailType(type, rows);
       // The template is recorded by size and digest, never as text.
       setAdminAct(res, { diff: { pug: digestOf(pug), previous: previous != null ? digestOf(previous) : null, sensitive, secretLocals, hosts: hosts.slice(0, 50), warnings: warnings.slice(0, 50) } });
       const refusal = sensitive ? secretTemplateRefusal(req, { stepUp: !dryRun }) : null;
@@ -430,7 +428,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       setAdminAct(res, { target: { type: shortText(type), lang: shortText(lang), part: shortText(part) } });
       const rows = await storedMailTemplates();
       const previous = pugOf(rows, req.params);
-      const sensitive = secretMailTypes(rows).has(String(type));
+      const sensitive = isSecretMailType(type, rows);
       setAdminAct(res, { diff: { previous: previous != null ? digestOf(previous) : null, sensitive } });
       const refusal = sensitive ? secretTemplateRefusal(req, { stepUp: true }) : null;
       if (refusal != null) return next(refusal);

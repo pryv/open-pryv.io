@@ -47,7 +47,15 @@ describe('[MTST] the templates mails are rendered from', () => {
     assert.strictEqual(textOf(templates, 'my-reset', 'en', 'html'), await readShipped('reset-password', 'en', 'html'));
     assert.strictEqual(status[0].replacedBy, 'reset-password/en');
     const without = await effectiveTemplates(pair('my-reset', 'en', '| S', BAD));
-    assert.deepStrictEqual(without.templates.map((t) => t.part), ['subject'], 'no shipped counterpart: the refused row alone is left out');
+    assert.deepStrictEqual(without.templates, [], 'no shipped counterpart: left out');
+    assert.deepStrictEqual(without.status.map((s) => [s.row.part, s.ok, s.inUse, s.replacedBy]), [['subject', true, false, null], ['html', false, false, null]],
+      'a mail needs both parts: the other one is not in use either');
+  });
+
+  it('[MTS7] without a shipped counterpart, a refused text part is left out alone', async () => {
+    const { templates, status } = await effectiveTemplates([...pair('mine', 'en', '| S', 'p #{CODE}'), row('mine', 'en', 'text', BAD)]);
+    assert.deepStrictEqual(templates.map((t) => t.part), ['subject', 'html']);
+    assert.deepStrictEqual(status.map((s) => s.inUse), [true, true, false]);
   });
 
   it('[MTS4] a language the release does not ship falls back to the default language', async () => {

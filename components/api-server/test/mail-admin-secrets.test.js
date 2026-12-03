@@ -108,7 +108,8 @@ describe('[MAST] mail templates that carry a secret, over /system', function () 
     });
   });
 
-  it('[MA63] an operator still writes the notices that carry no secret', async () => {
+  it('[MA63] an operator still writes the notices that carry no secret, whatever the rows of other types', async () => {
+    await db.setMailTemplate('my-own', 'en', 'html', 'p #{RESET_TOKEN}');
     for (const path of ['mfa-change/en/html', 'account-transfer-started/en/html', 'notice-x/en/subject']) {
       const res = await put(path, '| Hello #{USERNAME}', operator);
       assert.equal(res.status, 204, path + ': ' + JSON.stringify(res.body));
