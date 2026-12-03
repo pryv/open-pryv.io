@@ -24,6 +24,8 @@ type SsoBinding = import('./ssoBindings.ts').SsoBinding;
 const timestamp = require('unix-timestamp');
 const { seriesNamespace, formerUsernames } = require('../series/namespace.ts');
 const { deletedUserMessage } = require('storages/interfaces/backup/chain.ts');
+const { importDnsRecordRows, emptyDnsRecordRestoreSummary } = require('platform/src/dnsRecordRows.ts') as typeof import('../../../platform/src/dnsRecordRows.ts');
+type DnsRecordRestoreSummary = import('../../../platform/src/dnsRecordRows.ts').DnsRecordRestoreSummary;
 
 // A backup can come from storage the operator does not control: its user ids
 // and usernames become local path segments (user directory, series file), so
@@ -201,8 +203,8 @@ class RestoreOrchestrator {
     const localConflicts = await this._detectConflicts(users);
     const locallyConflicting = new Set(localConflicts.map((c) => c.userId));
     const conflicts = [...localConflicts, ...await this._detectOtherCoreAccounts(users.filter((u: UserManifest) => !locallyConflicting.has(u.userId)))];
-    const report: { restored: UserManifest[], skipped: UserManifest[], conflicts: ConflictRef[], deleted: DeletedUserRef[], extIdNamespaceSaltMismatch: string[], uniqueValuesLost: number, emailsHeldElsewhere: AccountRef[], externalIds: ExternalIdRestoreSummary, aliases: AliasRestoreSummary, erasuresWithdrawn: AccountErasureRow[], erasedSince: ErasedSinceRef[], erasedRestored: ErasedSinceRef[], restoredStampFailed: ErasedSinceRef[], managedRetained: ManagedRetainedSummary } =
-      { restored: [], skipped: [], conflicts, deleted, extIdNamespaceSaltMismatch: [], uniqueValuesLost: 0, emailsHeldElsewhere: [], externalIds: emptyExtIdSummary(), aliases: emptyAliasSummary(), erasuresWithdrawn: [], erasedSince: erased.refused, erasedRestored: [], restoredStampFailed: [], managedRetained: emptyManagedRetainedSummary() };
+    const report: { restored: UserManifest[], skipped: UserManifest[], conflicts: ConflictRef[], deleted: DeletedUserRef[], extIdNamespaceSaltMismatch: string[], uniqueValuesLost: number, emailsHeldElsewhere: AccountRef[], externalIds: ExternalIdRestoreSummary, aliases: AliasRestoreSummary, erasuresWithdrawn: AccountErasureRow[], erasedSince: ErasedSinceRef[], erasedRestored: ErasedSinceRef[], restoredStampFailed: ErasedSinceRef[], managedRetained: ManagedRetainedSummary, dnsRecords: DnsRecordRestoreSummary } =
+      { restored: [], skipped: [], conflicts, deleted, extIdNamespaceSaltMismatch: [], uniqueValuesLost: 0, emailsHeldElsewhere: [], externalIds: emptyExtIdSummary(), aliases: emptyAliasSummary(), erasuresWithdrawn: [], erasedSince: erased.refused, erasedRestored: [], restoredStampFailed: [], managedRetained: emptyManagedRetainedSummary(), dnsRecords: emptyDnsRecordRestoreSummary() };
     const imported: ImportedAccount[] = [];
     const pendingAliases: PendingAliases[] = [];
 
@@ -241,6 +243,7 @@ class RestoreOrchestrator {
         const written = await this._writePlatform(await this._accountPlatformRows(platformRead, report.restored, imported));
         report.extIdNamespaceSaltMismatch = written.extIdNamespaceSaltMismatch;
         report.uniqueValuesLost = written.uniqueValuesLost;
+        report.dnsRecords = written.dnsRecords;
       }
       report.emailsHeldElsewhere = await this._emailsHeldElsewhere(report.restored);
       // After the platform rows: the namespaces they restore are known.
@@ -1454,13 +1457,18 @@ class RestoreOrchestrator {
    * and mappings are kept (and checked).
    */
   async _readPlatform (reader: BackupReaderLike, isReserved: (name: string) => boolean, accounts?: Array<{ username: string }>): Promise<PlatformRead> {
-    const read: PlatformRead = { data: [], skipped: 0, mappingUsernames: [], defaultCoreId: null, extIdNamespaces: [], erasureLedger: [] };
+    const read: PlatformRead = { data: [], skipped: 0, mappingUsernames: [], defaultCoreId: null, extIdNamespaces: [], erasureLedger: [], dnsRecords: [] };
     if (!this.platformDB) return read;
     const data = read.data;
     const { isNamespaceRowEntry } = await import('platform/src/externalIdIndex.ts');
+    const { isDnsRecordEntry } = await import('platform/src/dnsRecordRows.ts');
     for await (const item of await reader.readPlatformData()) {
       if (isNamespaceRowEntry(item)) {
         read.extIdNamespaces.push(item);
+        continue;
+      }
+      if (isDnsRecordEntry(item)) {
+        read.dnsRecords.push(item);
         continue;
       }
       if (isErasureLedgerEntry(item)) {
@@ -1512,7 +1520,12 @@ class RestoreOrchestrator {
       this.logger.warn('Restoring register/ server mappings failed: ' + (err as Error).message);
       read.mappingUsernames = [];
     }
-    const kept = accounts != null ? this._platformRowsOf(read, accounts) : read;
+    // The DNS records are the platform's, not an account's: a restore of
+    // named accounts leaves them as they are.
+    if (accounts != null && read.dnsRecords.length > 0) {
+      this.logger.info(`DNS records of the backup: ${read.dnsRecords.length} not written by an account restore (a restore of the whole backup writes the ones absent here)`);
+    }
+    const kept = accounts != null ? { ...this._platformRowsOf(read, accounts), dnsRecords: [] } : read;
     // In hashed PII mode a row names its owner by a 64-hex token: one safe
     // segment, never a reserved name.
     assertRestorableUsernames(kept.data.map((entry) => entry.username), isReserved, 'platform row(s) of the backup');
@@ -1636,8 +1649,8 @@ class RestoreOrchestrator {
    * core of an account by email, SSO account linking) would answer the
    * restored account.
    */
-  async _writePlatform (read: PlatformRead): Promise<{ extIdNamespaceSaltMismatch: string[], uniqueValuesLost: number }> {
-    if (!this.platformDB) return { extIdNamespaceSaltMismatch: [], uniqueValuesLost: 0 };
+  async _writePlatform (read: PlatformRead): Promise<{ extIdNamespaceSaltMismatch: string[], uniqueValuesLost: number, dnsRecords: DnsRecordRestoreSummary }> {
+    if (!this.platformDB) return { extIdNamespaceSaltMismatch: [], uniqueValuesLost: 0, dnsRecords: emptyDnsRecordRestoreSummary() };
     // Merged before the accounts on a user restore (so the ledger is
     // consulted with them); a platform-only restore merges them here.
     await this._mergeErasureLedger(read);
@@ -1672,6 +1685,8 @@ class RestoreOrchestrator {
         this.logger.warn(`External-id namespaces kept with a salt that differs from the backup (not overwritten): ${ns.saltMismatch.join(', ')}`);
       }
     }
+    // After the account rows: a name an account holds is known.
+    const dnsRecords = await this._writeDnsRecords(read.dnsRecords);
     let serverMappingsCount = 0;
     // The accounts restored here are routed to this core (`_claimUserCore`):
     // their mappings never re-route them to another core (the platform's
@@ -1699,7 +1714,27 @@ class RestoreOrchestrator {
     if (serverMappingsCount > 0) {
       this.logger.info(`Register server mappings restored: ${serverMappingsCount} user-core rows written`);
     }
-    return { extIdNamespaceSaltMismatch, uniqueValuesLost };
+    return { extIdNamespaceSaltMismatch, uniqueValuesLost, dnsRecords };
+  }
+
+  /**
+   * Write the runtime DNS records of a whole backup that the platform store
+   * does not hold; a record present is kept (one with another value is
+   * reported). The running cores serve them within their refresh (30 s).
+   */
+  async _writeDnsRecords (rows: Array<{ key: string, value: string }>): Promise<DnsRecordRestoreSummary> {
+    if (rows.length === 0) return emptyDnsRecordRestoreSummary();
+    const routing = this.coreRouting;
+    const summary = await importDnsRecordRows(this.platformDB, rows, {
+      isNameHeldByAccount: typeof routing?.isNameHeldByAccount === 'function' ? (name) => routing.isNameHeldByAccount!(name) : undefined
+    });
+    this.logger.info(`DNS records restored: ${summary.written.length} written${summary.written.length > 0 ? ' (' + summary.written.join(', ') + ')' : ''}, ` +
+      `${summary.kept} already present`);
+    if (summary.differing.length > 0) {
+      this.logger.warn(`DNS records present here with another value than the backup's, kept (bin/dns-records.js load replaces them): ${summary.differing.join(', ')}`);
+    }
+    for (const s of summary.skipped) this.logger.warn(`DNS record ${JSON.stringify(s.subdomain)} of the backup not restored: ${s.reason}`);
+    return summary;
   }
 }
 
@@ -1951,6 +1986,8 @@ type CoreRoutingLike = {
   hashFor (field: string, value: string): string;
   /** True when an account other than `ownerToken` holds the unique value, in any of its spellings (all in storage form). */
   isUniqueValueHeldByAnother (ownerToken: string, field: string, storedValue: string): Promise<boolean>;
+  /** Whether an account holds `name`, on any core (not set: not checked). */
+  isNameHeldByAccount? (name: string): Promise<boolean>;
 };
 /** The platform part of a backup, read and checked before anything is written. */
 type PlatformRead = {
@@ -1962,6 +1999,8 @@ type PlatformRead = {
   /** The erasure-ledger rows of the backup (`account-erasure/...`), merged into the live ledger. */
   erasureLedger: Array<{ key: string, value: string }>;
   erasureLedgerMerged?: boolean;
+  /** The runtime DNS rows of the backup (`dns-record/...`), written when absent; none for an account restore. */
+  dnsRecords: Array<{ key: string, value: string }>;
   /** Owner of a row (storage form or clear) -> username, once filtered to restored accounts. */
   ownerNames?: Map<string, string>;
 };

@@ -640,6 +640,37 @@ export default function conformanceTests (getDB) {
         const userEmail = await db.getUsersUniqueField('email', email);
         assert.ok(userEmail);
       });
+
+      it('[DNSBK1] the rows go through a platform backup and back: "@" included, the ACME challenges left out, a live row kept', async () => {
+        const { exportDnsRecordRows, importDnsRecordRows } = require('platform/src/dnsRecordRows.ts');
+        const name = 'bk-' + cuid().toLowerCase();
+        const apex = { mx: [{ priority: 10, exchange: 'mail.example.net' }], updatedAt: 1000 };
+        await db.setDnsRecord('@', apex);
+        await db.setDnsRecord(name, { a: ['192.0.2.30'] });
+        await db.setDnsRecord('_acme-challenge', { txt: ['order'] });
+        await db.setDnsRecord('_acme-challenge.' + name, { txt: ['order'] });
+        await db.setUserUniqueField('u-' + cuid(), 'email', 'dnsbk-' + cuid() + '@test.com');
+
+        const rows = await exportDnsRecordRows(db);
+        assert.deepStrictEqual(rows.map((r) => r.key).sort(), ['dns-record/@', 'dns-record/' + name]);
+
+        // A store rebuilt without them, where another value of the name was written since.
+        await db.deleteAll();
+        await db.setDnsRecord(name, { a: ['192.0.2.31'] });
+        const first = await importDnsRecordRows(db, rows, { now: () => 2000 });
+        assert.deepStrictEqual(first.written, ['@']);
+        assert.deepStrictEqual(first.differing, [name]);
+        assert.deepStrictEqual(await db.getDnsRecord('@'), { mx: apex.mx, updatedAt: 2000 });
+        assert.deepStrictEqual(await db.getDnsRecord(name), { a: ['192.0.2.31'] }, 'the live row kept');
+        assert.strictEqual(await db.getDnsRecord('_acme-challenge'), null);
+
+        await db.deleteDnsRecord(name);
+        const second = await importDnsRecordRows(db, rows, { now: () => 3000 });
+        assert.deepStrictEqual(second.written, [name]);
+        assert.strictEqual(second.kept, 1, '"@" present with the same records');
+        assert.deepStrictEqual(await db.getDnsRecord(name), { a: ['192.0.2.30'] });
+        assert.strictEqual((await db.getDnsRecord('@')).updatedAt, 2000, 'a kept "@" is not written again');
+      });
     });
 
     describe('setAcmeAccount / getAcmeAccount', () => {

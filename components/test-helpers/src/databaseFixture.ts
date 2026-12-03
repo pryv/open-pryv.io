@@ -17,6 +17,7 @@ const Webhook = require('business').webhooks.Webhook;
 const { getUsersRepository, User } = require('business/src/users/index.ts');
 const integrityFinalCheck = require('test-helpers/src/integrity-final-check.ts');
 const { getMall } = require('mall');
+const { removeTestUserDirectory } = require('./removeTestUserDirectory.ts');
 
 export default databaseFixture;
 export { databaseFixture };
@@ -308,6 +309,8 @@ class FixtureUser extends FixtureItem {
     // sessions). Events and streams are already gone via mall.deleteUser inside
     // deleteOne; their individual remove() methods handle "not found" gracefully.
     await this.dependents.all((fixtureItem: any) => fixtureItem.remove());
+    // Last: the removals above may open the per-user files.
+    await removeTestUserDirectory(this.context.user.id);
   }
 
   fakeAttributes () {

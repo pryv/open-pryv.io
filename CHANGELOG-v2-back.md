@@ -110,6 +110,18 @@
 - `relationshipRecord`: `findRecord` passes over a record naming another exact identity, `namesCounterparty`
   compares exact identities. Tests `[SLGC1]` to `[SLGCX]`.
 
+### Platform backup: runtime DNS rows
+
+- New `components/platform/src/dnsRecordRows.ts`: `exportDnsRecordRows` (the `dns-record/` rows as stored,
+  `{ key, value }`, without the ACME challenge rows), `isDnsRecordEntry`, `importDnsRecordRows` (writes an absent
+  row; a present one is kept, compared without the bare domain's `updatedAt`; a row `validateDnsRecord` refuses after
+  `normalizeStoredRecord`, or a name an account holds, is skipped; `@` is written with the time of the restore).
+  `BackupOrchestrator._backupPlatform` appends the rows to the platform data; `RestoreOrchestrator._readPlatform`
+  sets them apart (`PlatformRead.dnsRecords`, emptied for an account restore) and `_writePlatform` writes them after
+  the account rows (`_writeDnsRecords`), returned as `dnsRecords` and in the `restoreAllUsers` report. An older
+  release reading such a backup counts the rows as unsupported keys and skips them. Tests `[DNSB]`, `[DNSBK1]` (both
+  platform engines), `[BKDN1]`.
+
 ### CMC: counterparty writes limited to its own channel messages
 
 - `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by
@@ -243,6 +255,21 @@
   delegation on the core, transfers are not offered.
 - The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
   `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+
+### Tests (SQLite): user directories of deleted test accounts are removed
+
+- `databaseFixture` user removal and `dynData` cleanup now remove the account's user directory on the
+  SQLite engine (`test-helpers/src/removeTestUserDirectory.ts`), after closing this process's handles
+  on the account and audit files (fixture ids are reused). `usersRepository.deleteOne` keeps its
+  behaviour: the account deletion flow wipes the directory as a step of its own.
+- The per-file integrity check, once it passed, removes the user directories the users index does
+  not list (it reports any of them holding rows, so these hold none), except the platform trail and
+  a directory changed in the last 10 s. Accounts deleted by a test with `usersRepository.deleteOne`
+  or `deleteAll`, and those a suite leaves behind once a later reset wipes the index, no longer
+  pile up.
+- Before, these directories piled up (over 800 by the end of a SQLite api-server run), and the
+  check opened the files of each one at every test file: a growing cost over the run. PostgreSQL
+  runs are unchanged.
 
 ## 2.0.0-rc.98 - 2026-12-03
 

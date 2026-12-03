@@ -28,6 +28,7 @@ const staticAccesses = require('./data/accesses.ts').default;
 const staticStreams = require('./data/streams.ts').default;
 const staticEvents = require('./data/events.ts').default;
 const staticProfile = require('./data/profile.ts').default;
+const { removeTestUserDirectory } = require('./removeTestUserDirectory.ts');
 
 /**
  * Creates a new dynamic data instance with unique IDs.
@@ -433,6 +434,7 @@ function createDynData (options: any = {}) {
     for (const user of users) {
       try {
         await usersRepository.deleteOne(user.id, user.username);
+        await removeTestUserDirectory(user.id);
       } catch (e) {
         // Ignore errors
       }

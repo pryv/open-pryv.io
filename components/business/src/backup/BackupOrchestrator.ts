@@ -544,6 +544,11 @@ class BackupOrchestrator {
     // of the erasures made before it (merged at restore, never removed).
     const { exportErasureLedgerRows } = await import('business/src/erasureLedger/index.ts');
     platformData.push(...await exportErasureLedgerRows(this.platformDB));
+    // The runtime DNS records (the bare domain's row `@` included), without
+    // the transient ACME challenge rows: a platform rebuilt from this backup
+    // serves them again instead of each core's files.
+    const { exportDnsRecordRows } = await import('platform/src/dnsRecordRows.ts');
+    platformData.push(...await exportDnsRecordRows(this.platformDB));
     await writer.writePlatformData(platformData);
   }
 

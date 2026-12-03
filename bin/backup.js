@@ -515,6 +515,14 @@ async function runRestore (args) {
       console.log(`    - ${r.alias} (of ${r.username})`);
     }
   }
+  const dns = report.dnsRecords;
+  if (dns != null && dns.written.length + dns.kept + dns.differing.length + dns.skipped.length > 0) {
+    console.log(`  DNS records of the platform: ${dns.written.length} restored, ${dns.kept} already present, ` +
+      `${dns.differing.length} present with another value (kept; bin/dns-records.js load replaces them), ${dns.skipped.length} skipped`);
+    for (const name of dns.written) console.log(`    - restored: ${name}`);
+    for (const name of dns.differing) console.log(`    - kept with its current value: ${name}`);
+    for (const s of dns.skipped) console.log(`    - skipped: ${s.subdomain} (${s.reason})`);
+  }
   const retained = report.managedRetained;
   if (retained != null && retained.restored.length + retained.skipped.length > 0) {
     console.log(`  Managed data retained for erased accounts: ${retained.restored.length} restored, ${retained.skipped.length} skipped`);
@@ -916,7 +924,12 @@ Restore:
                             account a later run of the whole core (no --user)
                             does not list was deleted: it is not restored
                             (listed in the report; --through-run <the run that
-                            last held it> restores it as of then)
+                            last held it> restores it as of then). Without
+                            --user it also writes the platform's runtime DNS
+                            records of the backup (bin/dns-records.js, the
+                            bare domain's "@" included) absent here; a record
+                            present here is kept (an older backup may hold
+                            none: see bin/dns-records.js export / load)
   --through-run <runId>     Apply the chain up to this run only (the state as of
                             that run; see --inspect for the run ids)
   --allow-incomplete        Restore a directory damaged by an incremental run of
