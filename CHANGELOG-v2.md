@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Size limits on stored fields (on by default) and optional account quotas
+
+**Behaviour change.** New writes are now refused when a field is larger than a configurable limit. What
+is already stored is not touched: larger items stay readable, can be trashed, deleted and updated, and
+only an update that makes the field larger is refused.
+
+- An event's `content`: 10 MiB (`limits.events.maxContentBytes`), its `clientData` and `description`:
+  64 KiB each (`limits.fields.maxClientDataBytes`, `limits.fields.maxDescriptionBytes`); a stream's and
+  an access's `clientData`, and one profile set (`profile.update`, `profile.updateApp`): 64 KiB. Sizes
+  are the UTF-8 bytes of the JSON (of the text for a description); on an update, of the merged
+  `clientData` or profile set. Past one: 400 `invalid-parameters-format`, with `data.field` (`update` for
+  a profile set) and `data.maxBytes`.
+- An access's `permissions`: 1000 entries as sent (`limits.accesses.maxPermissions`), on
+  `accesses.create`, `accesses.update` and `accesses.checkApp`; same answer with `data.maxItems`. An
+  event's attachments: 100 files (`limits.events.maxAttachments`), 400 `invalid-operation` with
+  `data.maxAttachments`.
+- `0` turns a limit off. Apps storing pictures or other media as base64 in `content` (`picture/base64`)
+  can pass 10 MiB: use an attachment, or have the operator raise the limit (up to `uploads.maxSizeMb`).
+  Client-side encrypted payloads in `content` count as sent: base64 makes them 4/3 of the plain size.
+- Operators: `node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]...
+  [--json]` lists, per account of a core, what is stored above each limit and the quota figures, before or
+  after the upgrade. Read-only, usernames and counts only.
+- **Boot check:** every `limits.*` key (the ones that existed before included) must be an integer >= 0,
+  or the start is refused; `bin/check-config.js` says it beforehand. Until now an invalid value silently
+  became the default.
+- The client-side restore of `@pryv/account-backup` goes through the API: it meets these limits and
+  quotas. An owner restoring larger items asks the operator to raise the limit meanwhile. Restores with
+  `bin/backup.js` are not concerned.
+
+**New, off by default: account quotas.** `limits.account.maxEvents`, `maxAttachmentBytes`, `maxAccesses`
+(0 = none). Past one, creating an event, attaching a file or creating an access answers 403
+`quota-exceeded` (`data.quota`: `events`, `attachmentBytes` or `accesses`; `data.limit`). Not a missing
+permission: something must be deleted, or the operator asked. Everything else keeps working: reads,
+updates, trash, deletions, account settings, logins, revoking a relationship or refusing an offer, and
+what a counterparty delivers to the inbox. What counts: live events (trashed included), the files
+attached to them, app and shared accesses (expired ones included, and those made for relationships and
+OAuth grants; not the platform's own accesses). Counts are approximate (an account can end slightly
+above; room freed by a deletion shows within seconds). `account.get` returns `quotas`
+(`{ events: { limit, used }, ... }`, `used` counted up to one above the limit for events and accesses)
+when one is set. An OAuth consent on a full account answers 403 `access_denied` with `reason:
+"quota-exceeded"`. Set the same values on every core.
+
 ### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded
 
 After an `accesses.update` the API returns an access's id as `<base>:<serial>`. Several consent paths compared
