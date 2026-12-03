@@ -48,7 +48,7 @@ describe('[ADSM] administration seams: inert until filled', function () {
     assert.equal(defaults.oauth.clientRegistration.mode, 'curated', 'registration stays curated');
   });
 
-  it('[ADSM2] the new keys are classified, and none can be written to the platform store', () => {
+  it('[ADSM2] the new keys are classified, and only the portal\'s capability names can be written to the platform store', () => {
     const { findRule } = require('business/src/effectiveConfig/classification.ts');
     const { SCHEMA } = require('business/src/platformConfig/schema.ts');
     const expected = {
@@ -61,10 +61,11 @@ describe('[ADSM] administration seams: inert until filled', function () {
       'oauth.clientRegistration.limits.creationsPerDay': 'platform',
       'oauth.clientRegistration.audiences': 'platform'
     };
+    const IN_STORE = ['portal.customCapabilities'];
     for (const [key, scope] of Object.entries(expected)) {
       assert.equal(findRule(key.split('.'))?.scope, scope, key);
       assert.equal(findRule(key.split('.'))?.class, 'public', key);
-      assert.ok(!Object.keys(SCHEMA).some((k) => key === k || key.startsWith(k + '.')), key + ' is not in the store schema');
+      assert.equal(Object.keys(SCHEMA).some((k) => key === k || key.startsWith(k + '.')), IN_STORE.includes(key), key + (IN_STORE.includes(key) ? ' is' : ' is not') + ' in the store schema');
     }
   });
 

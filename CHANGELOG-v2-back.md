@@ -19,7 +19,7 @@
 - Tests: `[PCB]` (business unit), `[PCX]` (api-server), `[PLCSA]`. Invariants rewritten: `[PLCS7]` (an `auth.*` /
   `admin.*` key is owner-only, step-up and listed as replace-and-pin, instead of none), `[PLCS10]` (the
   registration policy keys only, the other `oauth.*` keys have their own test), `[PLCS16]` (the feature-gated
-  boot requirements too).
+  boot requirements too), `[ADSM2]` (`portal.customCapabilities` is in the store schema now).
 
 ### Platform configuration foundations
 

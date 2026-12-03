@@ -381,7 +381,7 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
       return await original.call(this, context, result);
     };
     try {
-      await withInjectedConfig({ service: { account: 'https://files.example.com/' }, access: { logoHosts: ['logos.example.com'] }, portal: { url: null }, oauth: { consentUrl: 'not a url' } }, async () => {
+      await withInjectedConfig({ service: { account: 'https://files.example.com/' }, access: { defaultAuthUrl: 'https://files.example.com/auth', logoHosts: ['logos.example.com'] }, portal: { url: null }, oauth: { consentUrl: 'not a url' } }, async () => {
         await set('access.defaultAuthUrl', 'https://stored.example.com/auth');
         const res = await seed({ keys: ['service.account', 'access.logoHosts', 'access.defaultAuthUrl', 'portal.url', 'oauth.consentUrl'] });
         assert.equal(res.status, 200, JSON.stringify(res.body));
@@ -396,10 +396,13 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
           ['oauth.consentUrl', 'local'], ['portal.url', 'local'], ['service.account', 'platform-db']]);
         assert.equal((await platformConfig.getEntry(db, 'service.account')).value, 'https://files.example.com/');
         assert.equal((await platformConfig.getEntry(db, 'service.account')).updatedBy.kind, 'admin-key');
-        assert.equal(res.body.rev, await platformConfig.currentRev(db));
+        // A key with a row and no value in the files: its row is shown.
+        await set('access.trustedAuthUrls', ['https://auth.example.com/']);
+        const rowOnly = await seed({ keys: ['access.trustedAuthUrls'] });
+        assert.deepEqual([rowOnly.body.skipped[0].reason, rowOnly.body.entries[0].source], ['no local value', 'platform-db']);
         const again = await seed({ keys: ['service.account'] });
-        assert.deepEqual([again.status, again.body.written, again.body.rev], [200, [], res.body.rev], 'nothing more to write');
-        for (let i = 0; i < 20 && records.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.deepEqual([again.status, again.body.written, again.body.rev], [200, [], res.body.rev + 1], 'nothing more to write (the revision is the set above)');
+        for (let i = 0; i < 20 && records.length < 3; i++) await new Promise((resolve) => setTimeout(resolve, 50));
       });
     } finally {
       audit.validApiCall = original;

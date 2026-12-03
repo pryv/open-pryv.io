@@ -494,8 +494,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       }
       const notApplied = await notAppliedQuietly();
       const rows = new Map(done.entries.map((e) => [e.key, e]));
-      for (const { key, reason } of done.skipped) {
-        const entry = reason === 'already in the store' ? await getEntry(db(), key).catch(() => null) : null;
+      for (const { key } of done.skipped) {
+        const entry = await getEntry(db(), key).catch(() => null);
         if (entry != null) rows.set(key, entry);
       }
       result.written = done.written;
