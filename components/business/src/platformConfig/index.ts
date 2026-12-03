@@ -4,6 +4,7 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { getLogger, PLATFORM_STORE_SCOPE } from '@pryv/boiler';
 import { createValidator } from 'utils/src/jsonValidator.ts';
@@ -84,6 +85,8 @@ export type ScopedConfig = {
   get (key: string): unknown;
   getLocal (key: string): unknown;
   replaceScopeConfig (scope: string, configObject: Record<string, unknown>): void;
+  /** The scope a value comes from (without `skipScope`); absent: not known. */
+  getScopeAndValue? (key: string, skipScope?: string): { scope: string; value: unknown } | null;
 };
 
 export type UpdatedBy = { kind: 'session' | 'admin-key' | 'setup' | 'cli'; userId?: string; coreId: string };
@@ -601,11 +604,16 @@ export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts:
   return { before, ...bumped };
 }
 
+/** The scopes of the values a release ships (boiler's hard-coded ones, `default-config.yml`, config/plugins/public-url.js). */
+const SHIPPED_SCOPES: ReadonlySet<string> = new Set(['defaults', 'default-file', 'service-defaults']);
+
 /**
  * Copies this core's current values of `keys` (default: every schema key)
  * into the store, only where no row exists (insert-if-absent). A key without
- * a local value (the empty text included: not set), or whose local value the
- * schema refuses, is skipped. A store that fails once a row was written stops
+ * a local value (the empty text included: not set), whose local value is the
+ * default the release ships (nothing to take over: as a row it would replace
+ * what another core's files set), or whose local value the schema refuses, is
+ * skipped. The cross-checks are not run (this core runs the value). A store that fails once a row was written stops
  * the seed: the keys left are skipped and what was written is recorded.
  */
 export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, keys?: string[], opts: WriteOptions = {}): Promise<{ written: string[]; entries: Entry[]; skipped: Array<{ key: string; reason: string }>; rev: number }> {
@@ -620,6 +628,8 @@ export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, ke
     if (failure != null) { skipped.push({ key, reason: failure }); continue; }
     const value = config.getLocal(configPath(key));
     if (value == null || value === '') { skipped.push({ key, reason: 'no local value' }); continue; }
+    const from = config.getScopeAndValue?.(configPath(key), PLATFORM_STORE_SCOPE)?.scope;
+    if (from != null && SHIPPED_SCOPES.has(from)) { skipped.push({ key, reason: 'default value: nothing to take over' }); continue; }
     if (valueErrors(key, value) != null) { skipped.push({ key, reason: 'the local value does not match the schema' }); continue; }
     const entry: Entry = { key, value, updatedAt: Date.now(), updatedBy: checkedBy };
     try {
@@ -768,7 +778,7 @@ async function appliedEntries (config: Pick<ScopedConfig, 'get' | 'getLocal'>, d
   for (const entry of warn ? entries : []) {
     const why = notApplied.get(entry.key);
     if (why == null) continue;
-    const seen = entry.key + '|' + why.reason + '|' + JSON.stringify(entry.value);
+    const seen = entry.key + '|' + why.reason + '|' + createHash('sha256').update(JSON.stringify(entry.value)).digest('hex');
     if (reportedRows.has(seen)) continue;
     reportedRows.add(seen);
     logger.warn(`[${NOT_APPLIED_TAG[why.reason]}] row "${entry.key}" not applied on this core (${why.detail}): the local value stays`);

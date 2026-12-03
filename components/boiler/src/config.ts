@@ -354,10 +354,12 @@ class Config {
 
   /**
    * Retreive value and store info that applies
+   * @param [skipScope] - a scope left out (e.g. the platform-store one)
    */
-  getScopeAndValue (key: string): { value: unknown; scope: string; info: string } | null {
+  getScopeAndValue (key: string, skipScope?: string): { value: unknown; scope: string; info: string } | null {
     if (!this.store) { throw (new Error('Config not yet initialized')); }
     for (const scopeName of Object.keys(this.store.stores)) {
+      if (scopeName === skipScope) continue;
       const store = this.store.stores[scopeName];
       const value = store.get(key);
       if (typeof value !== 'undefined') {

@@ -211,6 +211,18 @@ describe('[PCB] sign-in pages, allow-lists and portal addresses in the platform 
     assert.deepEqual(out.skipped.map((s) => s.reason), ['no local value', 'no local value', 'no local value']);
   });
 
+  it('[PCBA] the seed takes over what the files set, not the defaults of the release (the platform-store scope left out)', async () => {
+    const db = memoryKv();
+    const shipped = { 'access:logoHosts': 'default-file', 'portal:spaces': 'defaults', 'service:assets:definitions': 'service-defaults' };
+    const config = {
+      ...fakeConfig({ access: { logoHosts: [] }, oauth: { logoHosts: [] }, portal: { spaces: ['admin'] }, service: { assets: { definitions: 'https://assets.example.com/' } } }),
+      getScopeAndValue: (path, skipScope) => ({ scope: skipScope !== 'platform-store' ? 'platform-store' : shipped[path] ?? 'override-file' })
+    };
+    const out = await pc.seed(config, db, BY, ['access.logoHosts', 'oauth.logoHosts', 'portal.spaces', 'service.assets.definitions']);
+    assert.deepEqual(out.written, ['oauth.logoHosts'], 'a list the files set to empty is a value');
+    assert.deepEqual(out.skipped.map((s) => s.reason), Array(3).fill('default value: nothing to take over'));
+  });
+
   it('[PCB8] a store that fails part way through a seed: what was written is recorded, the keys left say why', async () => {
     const db = memoryKv();
     const config = fakeConfig({ access: { logoHosts: ['a.example.com'] }, oauth: { logoHosts: ['b.example.com'] }, service: { account: 'https://account.example.com/' } });

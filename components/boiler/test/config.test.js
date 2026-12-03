@@ -150,17 +150,19 @@ describe('[BCFL] boiler config: override and bootstrap layers', function () {
         baseConfigDir: dir,
         extras: [{ scope: 'base-file', file: path.join(dir, 'base-config.yml') }]
       }, logging);
-      config.injectTestConfig({ f: 'test' });
+      config.injectTestConfig({ f: 'test', o: { l: ['x', 'y'] } });
       assert.deepStrictEqual(Object.keys(config.store.stores).slice(0, 2), ['memory', PLATFORM_STORE_SCOPE]);
       assert.strictEqual(config.get('a'), 'override');
       assert.strictEqual(config.get('e'), 'env');
 
-      config.replaceScopeConfig(PLATFORM_STORE_SCOPE, { a: 'store', b: 'store', c: 'store', e: 'store', f: 'store', n: { x: 1 } });
+      config.replaceScopeConfig(PLATFORM_STORE_SCOPE, { a: 'store', b: 'store', c: 'store', e: 'store', f: 'store', n: { x: 1 }, o: { l: ['z'] } });
       for (const k of ['a', 'b', 'c', 'e', 'f']) assert.strictEqual(config.get(k), 'store', k);
       assert.strictEqual(config.getScopeAndValue('a').scope, PLATFORM_STORE_SCOPE);
       assert.deepStrictEqual(config.get('n'), { x: 1 });
+      assert.deepStrictEqual(config.get('o'), { l: ['z'] }, 'a list replaces the longer one of a lower scope');
       // what the other scopes give
       assert.strictEqual(config.getLocal('a'), 'override');
+      assert.strictEqual(config.getScopeAndValue('a', PLATFORM_STORE_SCOPE).scope, 'override-file');
       assert.strictEqual(config.getLocal('e'), 'env');
       assert.strictEqual(config.getLocal('n'), undefined);
       // still second after a replacement

@@ -80,9 +80,12 @@ import { platform } from 'platform';
  * speaks for this core: another core accepts by its own files and rows.
  *
  * Seed (`system.platformConfig.seed`, body `{ keys }`): copies this core's
- * local values of the keys into the store where no row exists, with the same
- * refusals as a write of each key and always a recent second factor; nothing
- * is written when one key is refused. What this core reads does not change.
+ * local values of the keys into the store where no row exists, under the
+ * lockdown, permission, owner and pin refusals of a write of each key and
+ * always a recent second factor; nothing is written when one key is refused.
+ * The cross-checks and the lockout guard are not run: what this core reads
+ * does not change (what the other cores read can). A value the schema
+ * refuses, or the default of the release, is skipped.
  *
  * `restartPending` / `hostRestartPending` (list): the cores to restart for a
  * change of a key read at boot, by their workers (`POST

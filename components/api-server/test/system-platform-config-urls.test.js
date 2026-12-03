@@ -383,17 +383,18 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
     try {
       await withInjectedConfig({ service: { account: 'https://files.example.com/' }, access: { defaultAuthUrl: 'https://files.example.com/auth', logoHosts: ['logos.example.com'] }, portal: { url: null }, oauth: { consentUrl: 'not a url' } }, async () => {
         await set('access.defaultAuthUrl', 'https://stored.example.com/auth');
-        const res = await seed({ keys: ['service.account', 'access.logoHosts', 'access.defaultAuthUrl', 'portal.url', 'oauth.consentUrl'] });
+        const res = await seed({ keys: ['service.account', 'access.logoHosts', 'access.defaultAuthUrl', 'portal.url', 'oauth.consentUrl', 'oauth.logoHosts'] });
         assert.equal(res.status, 200, JSON.stringify(res.body));
         assert.equal(res.headers['cache-control'], 'no-store');
         assert.deepEqual([...res.body.written].sort(), ['access.logoHosts', 'service.account']);
         assert.deepEqual(Object.fromEntries(res.body.skipped.map((s) => [s.key, s.reason])), {
           'access.defaultAuthUrl': 'already in the store',
           'portal.url': 'no local value',
-          'oauth.consentUrl': 'the local value does not match the schema'
+          'oauth.consentUrl': 'the local value does not match the schema',
+          'oauth.logoHosts': 'default value: nothing to take over'
         });
         assert.deepEqual(res.body.entries.map((e) => [e.key, e.source]), [['access.defaultAuthUrl', 'platform-db'], ['access.logoHosts', 'platform-db'],
-          ['oauth.consentUrl', 'local'], ['portal.url', 'local'], ['service.account', 'platform-db']]);
+          ['oauth.consentUrl', 'local'], ['oauth.logoHosts', 'local'], ['portal.url', 'local'], ['service.account', 'platform-db']]);
         assert.equal((await platformConfig.getEntry(db, 'service.account')).value, 'https://files.example.com/');
         assert.equal((await platformConfig.getEntry(db, 'service.account')).updatedBy.kind, 'admin-key');
         // A key with a row and no value in the files: its row is shown.
@@ -414,7 +415,7 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
     }
   });
 
-  it('[PCXE] seed: every refusal of a write, on any of the keys, and nothing is written', async () => {
+  it('[PCXE] seed: the lockdown, permission, owner and pin refusals of a write, on any of the keys, and nothing is written', async () => {
     const seed = (body, opts = {}) => call('post', BASE + '/seed', { ...opts, body });
     for (const body of [{}, { keys: [] }, { keys: 'service.account' }, { keys: ['service.account', 'service.account'] }, { keys: ['service.account'], force: true }]) {
       assert.equal((await seed(body)).status, 400, JSON.stringify(body));
@@ -427,15 +428,16 @@ describe('[PCX] sign-in pages, allow-lists and portal addresses in the platform 
     assert.equal(stale.body.error.data.stepUp, true);
     const operator = await session('operator');
     assert.equal((await seed({ keys: ['service.name', 'access.logoHosts'] }, { auth: operator })).body.error.data.permission, 'config:security');
-    assert.equal((await seed({ keys: ['service.name', 'oauth.consentUrl'] }, { auth: operator })).body.error.data.permission, 'oauthClients:write');
+    assert.equal((await seed({ keys: ['service.name', 'oauth.clientRegistration.mode'] }, { auth: operator })).body.error.data.permission, 'oauthClients:write');
     const cases = [
       [{ admin: { lockdown: { platformConfig: { readonly: ['service.home'] } } } }, 'admin-lockdown-key'],
       [{ admin: { lockdown: { capabilities: { config: 'readonly' } } } }, 'admin-lockdown-capability'],
+      [{ admin: { lockdown: { capabilities: { oauthClients: 'readonly' } } } }, 'admin-lockdown-capability'],
       [{ platform: { configStore: { localOnly: ['service.home'] } } }, 'platform-config-pinned']
     ];
     for (const [injected, id] of cases) {
       await withInjectedConfig(injected, async () => {
-        const res = await seed({ keys: ['service.name', 'service.home'] });
+        const res = await seed({ keys: ['service.name', 'service.home', 'oauth.logoHosts'] });
         assert.equal(res.status, 403, JSON.stringify(res.body));
         assert.equal(res.body.error.id, id);
       });
