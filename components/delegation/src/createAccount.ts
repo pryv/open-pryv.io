@@ -66,7 +66,17 @@ type CoreResolution = {
 type EmailStatus = 'proved' | 'asserted' | 'pending';
 
 /** The account-provisioning result on the target core. */
-type ProvisionResult = { userId: string; emailStatus?: EmailStatus; emailVerificationSent?: boolean };
+type ProvisionResult = {
+  userId: string;
+  emailStatus?: EmailStatus;
+  emailVerificationSent?: boolean;
+  /**
+   * What may not be undone (a proof consumed, a mail sent): called once the
+   * relationship is written, never for a creation rolled back. Its outcome is
+   * merged into the answer; its failure does not fail the creation.
+   */
+  afterCommit?: () => Promise<{ emailVerificationSent?: boolean }>;
+};
 
 /** Params the target core needs to claim + create the account. */
 type ProvisionParams = {
@@ -232,7 +242,7 @@ async function createAccount (deps: CreateAccountDeps, params: {
     peer = await deps.callCreateAccount(target, payload);
   } catch {
     // No detail in the answer: the call carries the notify endpoint, the new
-    // account's password and invitation token, which what it throws may
+    // account's password, invitation token and email proof, which what it throws may
     // quote. The host logs it.
     await sweepNotify(mall, params.aUserId, relId);
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
@@ -355,12 +365,14 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
     password: payload.password,
     language: payload.language,
     ...(typeof payload.invitationToken === 'string' ? { invitationToken: payload.invitationToken } : {}),
-    ...(typeof payload.emailProof === 'string' ? { emailProof: payload.emailProof } : {}),
+    // Passed as received: the host refuses a value that is not a string.
+    ...(payload.emailProof != null ? { emailProof: payload.emailProof } : {}),
   });
   const userId = provisioned.userId;
 
   // 2. Provision the delegation substrate on B: control access + active anchor.
   //    Any failure here rolls the freshly-created account fully back.
+  let controlApiEndpoint: string;
   try {
     await store.ensureParents(mall, userId);
 
@@ -393,8 +405,7 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
       controlAccessId: control.id,
     };
     await store.createAnchor(mall, userId, anchorContent, now);
-
-    return { controlApiEndpoint: control.apiEndpoint, relId, controlledHostSlug: self.hostSlug, ...emailOutcome(provisioned) };
+    controlApiEndpoint = control.apiEndpoint;
   } catch (err) {
     // Roll the whole account back: release the platform claim + delete the user
     // data. Best-effort — the original failure must surface.
@@ -409,6 +420,17 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
       'Could not provision the delegation relationship for the new account', 502);
   }
+
+  // 3. Committed: what may not be undone (a proof consumed, a mail sent).
+  let committed: { emailVerificationSent?: boolean } = {};
+  if (provisioned.afterCommit != null) {
+    try {
+      committed = await provisioned.afterCommit();
+    } catch (err) {
+      try { deps.logFailure?.(err); } catch (_e) { /* the account stands */ }
+    }
+  }
+  return { controlApiEndpoint, relId, controlledHostSlug: self.hostSlug, ...emailOutcome({ ...provisioned, ...committed }) };
 }
 
 export { createAccount, handleSystemCreateAccount };

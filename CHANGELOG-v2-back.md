@@ -13,7 +13,12 @@
   returns `{ userId, emailStatus?, emailVerificationSent? }`; a pending address is recorded with `addEmails` (a
   failure rolls the account back). The delegation plugin carries `emailProof` in the payload and the two answer
   fields back (unknown values from a peer dropped); `mapCreateFailure` keeps the `emailVerificationRequired` refusal.
-  Tests `[DCEP1-12]`, `[DCEV1-4]`, `[DCEM1-3]`.
+- `ProvisionResult.afterCommit` (proof consumption + seed, or the verification mail), called by
+  `handleSystemCreateAccount` after the anchor is written, never on a roll-back; its failure is logged. The
+  creation mail also takes a send slot keyed by the address alone (`reserveSendSlot('delegated-creation', email)`).
+- `assertCreateAccountParams` (both entries): `email`, `emailProof`, `language` types and bounds.
+- `mailing.ts` `mailLanguage`: the language passed to every transport is a language tag or the default.
+  Tests `[DCEP1-16]` (`[DCEP13]` in `delegation-account-deletion.test.js`), `[DCEV1-4]`, `[DCEM1-4]`, `[MLNG1-2]`.
 
 ### CMC: counterparty writes limited to its own channel messages
 

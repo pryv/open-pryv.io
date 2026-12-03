@@ -45,7 +45,7 @@ const { buildMallForCmc, buildBackgroundMallForCmc } = require('./helpers/cmcMal
 const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const { selfIdentityHost } = require('./helpers/selfIdentityHost.ts');
-const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed } = require('./helpers/delegationAccounts.ts');
+const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed, assertCreateAccountParams } = require('./helpers/delegationAccounts.ts');
 const { buildSystemInviteDeps, delegationLimits, describeDelegationLimits } = require('./helpers/delegationInvites.ts');
 const { registrationClosedBySetup, REGISTRATION_CLOSED_BY_SETUP } = require('business/src/admin/registrationGate.ts');
 const { setDeletionTeardownStep, trackTeardownDelivery, setDeletionGuard } = require('business/src/auth/deletionTeardown.ts');
@@ -811,6 +811,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
         // called (and again by the core that creates the account).
         const requested = String(params.username || '').trim();
         if (requested !== '') await assertDelegatedUsernameAllowed(requested);
+        // No params schema: the types and bounds registration applies.
+        assertCreateAccountParams(params);
         const limits = delegationLimits(config);
         // Registration is closed while the platform setup is pending: so is
         // this way of creating an account, unless the platform opts out.

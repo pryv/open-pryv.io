@@ -416,6 +416,33 @@ describe('delegation create-from-delegate', function () {
     assert.equal('emailVerificationSent' in res, false);
   });
 
+  it('[DCEM4] what waits for the commit runs once the relationship is written, never for a rolled-back creation', async function () {
+    const calls = [];
+    const afterCommit = async () => { calls.push('after'); return { emailVerificationSent: true }; };
+    const mall = makeFakeMall();
+    const { systemDeps } = makeProvisioning(mall, { outcome: { emailStatus: 'pending', afterCommit } });
+    const res = await createAccountMod.createAccount(createDeps(mall, systemDeps), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B });
+    assert.deepEqual(calls, ['after']);
+    assert.deepEqual([res.emailStatus, res.emailVerificationSent], ['pending', true]);
+    // Rolled back (control mint fails): not called.
+    const failing = makeFakeMall({ failControlMint: true });
+    const { systemDeps: sd2 } = makeProvisioning(failing, { outcome: { emailStatus: 'pending', afterCommit } });
+    await assert.rejects(createAccountMod.handleSystemCreateAccount(sd2, {
+      relId: 'rel-z', username: NAME_B, delegate: { username: NAME_A, hostSlug: HOST_SLUG },
+    }));
+    assert.deepEqual(calls, ['after']);
+    // Its failure does not fail the committed creation; it is handed to the host log.
+    const logged = [];
+    const mall3 = makeFakeMall();
+    const { systemDeps: sd3 } = makeProvisioning(mall3, { outcome: { emailStatus: 'pending', afterCommit: async () => { throw new Error('mail down'); } } });
+    const ok = await createAccountMod.handleSystemCreateAccount({ ...sd3, logFailure: (err) => logged.push(err.message) }, {
+      relId: 'rel-w', username: NAME_B, delegate: { username: NAME_A, hostSlug: HOST_SLUG },
+    });
+    assert.equal(ok.emailStatus, 'pending');
+    assert.equal('emailVerificationSent' in ok, false);
+    assert.deepEqual(logged, ['mail down']);
+  });
+
   it('[DCEM3] a refused email proof reaches the delegate with its own message; the setup refusal keeps its own', async function () {
     const cases = [
       [{ id: 'forbidden', data: { emailVerificationRequired: true } }, { emailVerificationRequired: true }, /not verified/],
