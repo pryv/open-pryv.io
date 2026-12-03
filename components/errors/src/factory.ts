@@ -124,6 +124,7 @@ interface ErrorFactory {
   invalidStepUp: (message?: string) => APIErrorT;
   mfaMethodInactive: (method: string) => APIErrorT;
   payloadTooLarge: (message: string, data?: unknown) => APIErrorT;
+  quotaExceeded: (quota: 'events' | 'attachmentBytes' | 'accesses', limit: number) => APIErrorT;
   unexpectedError: (sourceError: unknown, message?: string) => APIErrorT;
   unknownReferencedResource: (resourceType: string, paramKey: string, value: string | string[], innerError?: Error) => APIErrorT;
   unknownResource: (resourceType?: string, id?: string, innerError?: Error) => APIErrorT;
@@ -341,6 +342,23 @@ factory.payloadTooLarge = function (message: string, data?: unknown) {
   return new APIError(ErrorIds.PayloadTooLarge, message, {
     httpStatus: 413,
     data
+  });
+};
+
+const QUOTA_TEXTS = Object.freeze({
+  events: (limit: number) => `${limit} events. Delete events`,
+  attachmentBytes: (limit: number) => `${limit} bytes of attached files. Delete attachments`,
+  accesses: (limit: number) => `${limit} accesses. Delete accesses`
+});
+
+/**
+ * The account reached a quota. No figure of what it holds: the caller may be
+ * the holder of a shared token.
+ */
+factory.quotaExceeded = function (quota: keyof typeof QUOTA_TEXTS, limit: number) {
+  return new APIError(ErrorIds.QuotaExceeded, `This account reached its quota of ${QUOTA_TEXTS[quota](limit)}, or ask the platform operator.`, {
+    httpStatus: 403,
+    data: { quota, limit }
   });
 };
 

@@ -29,6 +29,7 @@
 //         a: ["1.2.3.4"]
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 const fs = require('fs');
 const yaml = require('js-yaml');
 const { validateDnsRecord, APEX } = require('../components/dns-server/src/recordValidation.ts');
@@ -62,7 +63,7 @@ require('@pryv/boiler').init({
     const args = parseArgs(process.argv.slice(2));
     if (args.command == null) {
       printUsage(process.stderr);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
 
     const platform = await initPlatform();
@@ -83,18 +84,18 @@ require('@pryv/boiler').init({
       default:
         console.error('Unknown command: ' + args.command);
         printUsage(process.stderr);
-        process.exit(1);
+        await exitOnceWritten(1);
     }
 
     if (recordsMissing > 0) {
       console.error(`dns-records: done, but ${recordsMissing} platform-trail record(s) could not be written (see above).`);
-      process.exit(EXIT_RECORD_MISSING);
+      await exitOnceWritten(EXIT_RECORD_MISSING);
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('Error:', err.message);
     if (process.env.DEBUG) console.error(err.stack);
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 
@@ -347,7 +348,7 @@ async function runDelete (platform, args) {
   const existing = await platform.getDnsRecord(args.subdomain);
   if (existing == null) {
     console.error(`No record for subdomain '${args.subdomain}'`);
-    process.exit(2);
+    await exitOnceWritten(2);
   }
   refuseUnrecorded([ACT_DELETE]);
   await platform.deleteDnsRecord(args.subdomain);

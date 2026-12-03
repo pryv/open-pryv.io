@@ -468,7 +468,7 @@ sequenceDiagram
 **Failure cases:**
 - App calls `accesses.update` against a non-counterparty access → post-hook detects `role !== 'counterparty'` and skips. No-op (correct).
 - App calls `accesses.update` against a counterparty access while a CMC trigger is mid-flight → cls is request-scoped, so the two paths don't see each other's flags. The post-hook fires once for the app's call; the trigger handler delivers its own notification for the CMC call. Two notifications for two distinct user actions, correct.
-- Concurrent app + CMC updates against the same access → composite-id ensures only one wins; the loser sees `stale-access-id` and retries. The retry path reads fresh permissions and either: skips (already at desired state) or fires the post-hook (legitimate second change).
+- Concurrent app + CMC updates against the same access: a `consent/scope-update-cmc` naming a serial from before the app's `accesses.update` fails with `stale-access-id` (not retried by the server: the client re-reads the access and asks again). The converse is not detected: a scope update is written in place and leaves the serial as it is, so the id read before it stays current, and two scope updates naming the same serial both apply (last one wins). A bare id names no version.
 
 ---
 

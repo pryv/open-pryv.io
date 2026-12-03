@@ -192,6 +192,25 @@ describe('[PTRE] bin/admin.js audit export', function () {
     assert.strictEqual(runCli(['audit', 'export', '--out', path.join(dir, 'm2.jsonl'), '--since', '5m', '--until', '2m']).status, 0, 'two minutes ago is fine');
   });
 
+  it('[PTRE12] --since and --until are read strictly: a date-time without a zone, trailing text or a day the month lacks is refused', () => {
+    for (const [option, bad] of [['--since', '2001-09-09junk'], ['--since', '2001-09-09T01:46:40'], ['--until', '2001-02-30'], ['--until', '2001-09-09 02:00']]) {
+      const out = path.join(dir, 'strict-' + option.slice(2) + '.jsonl');
+      const args = option === '--since' ? ['--since', bad, '--until', at(T + 5)] : ['--since', at(T), '--until', bad];
+      const res = runCli(['audit', 'export', '--out', out, ...args]);
+      assert.strictEqual(res.status, 1, bad + ': ' + res.stdout);
+      assert.match(res.stderr, new RegExp(option + ' must be a duration .* or an ISO 8601 date-time with its zone'), bad);
+      assert.ok(!fs.existsSync(out), 'nothing written');
+    }
+    // A bare date is 00:00 UTC; an offset is honoured.
+    const out = path.join(dir, 'strict-ok.jsonl');
+    const res = runCli(['audit', 'export', '--out', out, '--since', '2001-09-09', '--until', '2001-09-09T03:46:45+02:00']);
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    const manifest = JSON.parse(fs.readFileSync(out + MANIFEST_SUFFIX, 'utf8'));
+    assert.strictEqual(manifest.fromTime, Date.parse('2001-09-09T00:00:00Z') / 1000);
+    assert.strictEqual(manifest.toTime, T + 5);
+    assert.strictEqual(manifest.count, 5);
+  });
+
   it('[PTRE8] an export whose record this process cannot write is refused before anything is written', async function () {
     if (typeof storage.existingPathForUser !== 'function' || process.getuid?.() === 0) return this.skip(); // a file per account, not run as root
     const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');

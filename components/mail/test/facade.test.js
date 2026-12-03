@@ -133,6 +133,7 @@ describe('[MAILFCD] mail façade', () => {
       ['welcome-email', { USERNAME: 'alice-u', EMAIL: 'alice@example.com' }, ['alice-u', 'alice@example.com']],
       ['reset-password', { RESET_TOKEN: 'tok-r', RESET_URL: 'https://app.example/reset', RESET_LINK: 'https://app.example/reset?resetToken=tok-r' }, ['https://app.example/reset?resetToken=tok-r']],
       ['verify-email', { VERIFY_TOKEN: 'tok-v', VERIFY_URL: 'https://app.example/verify-email', VERIFY_LINK: 'https://app.example/verify-email?verifyToken=tok-v', EMAIL: 'a@example.com', USERNAME: 'alice-u' }, ['tok-v', 'https://app.example/verify-email?verifyToken=tok-v']],
+      ['verify-email', { VERIFY_TOKEN: 'tok-v', VERIFY_CODE: 'K7QM-2XRD', VERIFY_URL: 'https://app.example/verify-email', VERIFY_LINK: 'https://app.example/verify-email?verifyToken=tok-v', EMAIL: 'a@example.com', USERNAME: 'alice-u' }, ['K7QM-2XRD', 'https://app.example/verify-email?verifyToken=tok-v']],
       ['email-challenge', { CODE: 'ABCD-EFGH', EMAIL: 'a@example.com', CODE_MAX_AGE_MINUTES: '10' }, ['ABCD-EFGH', '10 minutes']],
       ['mfa-change', mfaChangeSubstitutions('alice-u', 'deactivated'), ['alice-u']]
     ];

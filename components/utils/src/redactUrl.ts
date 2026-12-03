@@ -18,7 +18,7 @@
  *   `search` (the username prefix of the administrators' account list);
  * - the access-request key in the poll path (`/reg/access/<key>`, or
  *   `/access/<key>` behind the register host): the key alone fetches the
- *   granted token;
+ *   granted token (`/access/invitationtoken/...` is another route, kept);
  * - the account name an administrator reads: `/reg/admin/users/<username>`
  *   (or `/admin/users/<username>` behind the register host) and
  *   `/system/user-info/<username>` (the administration records name an account

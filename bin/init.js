@@ -1172,15 +1172,43 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #     ignore: false         # true: load no value from the platform store (escape hatch, one warning at boot)
 # #     localOnly: []         # keys, or key prefixes such as oauth.clientRegistration, always taken from this core's files
 
-# # eventFiles — attachments + previews size limits.
+# # eventFiles: previews (the size of an attached file is bounded by
+# # uploads.maxSizeMb).
 # # previewsMaxInputPixels: an image declaring more pixels is not decoded
 # # (its preview answers 413); previewsRenderConcurrency: previews rendered
 # # at once by the previews worker, the others wait.
 # # eventFiles:
-# #   attachmentSizeMaxKB: 10240   # 10 MiB per attachment
 # #   previewsCacheMaxAgeMs: 86400000
 # #   previewsMaxInputPixels: 100000000
 # #   previewsRenderConcurrency: 2
+
+# # limits.*: stored sizes and account quotas (files only, restart to apply;
+# # set the same values on every core). 0 turns one off.
+# # limits.account: quotas of one account (0 = none, the default): events held,
+# # bytes of attached files, app and shared accesses. Past one, creating an
+# # event, attaching a file or creating an access answers 403 quota-exceeded;
+# # reads, updates, deletions, account settings and sign-ins keep working. They
+# # are approximate, and no bound on storage (updates always pass, versions and
+# # deletion records do not count).
+# # limits.fields / accesses / events: size limits of new writes (UTF-8 bytes of
+# # the JSON): clientData, description and content, permission entries of one
+# # access, files attached to one event. Larger items already stored stay
+# # readable; \`node bin/admin.js limits report\` lists them per account. Raise
+# # maxContentBytes (up to uploads.maxSizeMb) when apps keep media in event
+# # content.
+# # limits:
+# #   account:
+# #     maxEvents: 0
+# #     maxAttachmentBytes: 0
+# #     maxAccesses: 0
+# #   fields:
+# #     maxClientDataBytes: 65536
+# #     maxDescriptionBytes: 65536
+# #   accesses:
+# #     maxPermissions: 1000
+# #   events:
+# #     maxAttachments: 100
+# #     maxContentBytes: 10485760
 
 # # webhooks — global delivery tuning. Calls to loopback, private, link-local
 # # and other reserved addresses are refused unless listed in
@@ -1416,7 +1444,10 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # 36500 removes, once a day, its records older than that, after recording
 # # the removal in the trail (export first: node bin/admin.js audit export).
 # # Per core, in this file only. 2190 (six years) for HIPAA or when unsure,
-# # 1095 otherwise; under 365 the boot warns.
+# # 1095 otherwise; under 365 the boot warns. pruneOnlyExported: true removes
+# # nothing a recorded export (node bin/admin.js audit export) does not cover;
+# # with no export, nothing is removed. node bin/admin.js audit prune --before
+# # removes by hand, under the same rules.
 # # audit:
 # #   platformTrail:
 # #     filter:
@@ -1424,6 +1455,7 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #         include: ['admin-acts']
 # #         exclude: []
 # #     retentionDays: null
+# #     pruneOnlyExported: false
 
 # # caching.accessMaxAgeSeconds — max age of cached accesses, streams and
 # # username lookups (default 60). Bounds how long a worker that missed an
@@ -1523,6 +1555,20 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # #   engines:
 # #     rqlite:
 # #       readWaitMs: 3000
+
+# # storages.engines.rqlite.localReadFreshnessMs: reads that tolerate a short
+# # delay (OAuth token introspection: client records, client revocations, the
+# # token index) are answered by this core's own copy of the platform DB once it
+# # was seen in sync with the leader and while it hears from the leader
+# # within this time (default 1000 ms, at most 60000); otherwise by the leader.
+# # In normal replication an operator's revoke or suspend reaches a core that is
+# # not the leader after the replication delay; a copy catching up after an
+# # outage this process did not notice (a few seconds at most) can answer from
+# # older data until it has caught up. 0 = always ask the leader.
+# # storages:
+# #   engines:
+# #     rqlite:
+# #       localReadFreshnessMs: 1000
 
 # # storages.engines.rqlite.logFile: by default the embedded rqlited writes
 # # to the master's own output; set a path to have it append there instead.

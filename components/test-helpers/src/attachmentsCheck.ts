@@ -14,8 +14,8 @@ const fs = require('fs');
 const path = require('path');
 const testData = require('./data.ts');
 const { getMall } = require('mall');
-// Returns an empty string if the tested file attached to the specified event
-// is identical to the original file.
+// Whether the file attached to the specified event is identical to the original
+// one, `originalFileName` (default: `fileId`) of the test attachments directory.
 export const compareTestAndAttachedFiles = async function (user: any, eventId: any, fileId: any, originalFileName: any) {
   if (originalFileName == null) {
     originalFileName = fileId;

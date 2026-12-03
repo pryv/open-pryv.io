@@ -240,6 +240,16 @@ if (cluster.isPrimary) {
       if (message != null) warn(`[oauth] ${message}`);
     }
 
+    // Account quotas this core's data store cannot count: said once, here. A
+    // worker refuses them too, but would only be restarted, again and again.
+    const quotaProblem = require('../components/business/src/limits/accountLimits.ts').quotaStoreProblem(
+      (key) => config.get(key),
+      require('../storages/index.ts').dataStoreModule,
+      // as the workers load it (components/mall/src/index.ts)
+      require('node:module').createRequire(require.resolve('../components/mall/src/index.ts'))
+    );
+    if (quotaProblem != null) throw Object.assign(new Error(quotaProblem), { bootFatal: true });
+
     // Platform DB integrity, this core's copy, read-only: a corrupted
     // primary-key index raises no error by itself (upserts duplicate keys,
     // lookups miss rows), so say it loudly at boot. Never blocks the boot.

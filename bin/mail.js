@@ -25,6 +25,7 @@
 //   node bin/mail.js send-test <type> <lang> <recipient-email>
 
 const path = require('node:path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 const fs = require('node:fs/promises');
 const { validateMailTemplate, assertValidMailTemplate, describe } = require('../components/mail/src/templateValidator.ts');
 
@@ -56,7 +57,7 @@ require('@pryv/boiler').init({
     const args = parseArgs(process.argv.slice(2));
     if (args.command == null) {
       printUsage(process.stderr);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
 
     const platformDB = await initPlatformDB();
@@ -71,13 +72,13 @@ require('@pryv/boiler').init({
       default:
         console.error('Unknown command: ' + args.command);
         printUsage(process.stderr);
-        process.exit(1);
+        await exitOnceWritten(1);
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('Error:', err.message);
     if (process.env.DEBUG) console.error(err.stack);
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 
@@ -153,7 +154,7 @@ async function runGet (platformDB, args) {
   const pug = await platformDB.getMailTemplate(args.type, args.lang, args.part);
   if (pug == null) {
     console.error(`templates get: no row for ${args.type}/${args.lang}/${args.part}`);
-    process.exit(3);
+    await exitOnceWritten(3);
   }
   process.stdout.write(pug);
   if (!pug.endsWith('\n')) process.stdout.write('\n');
@@ -183,7 +184,7 @@ async function runValidate (platformDB) {
   console.log(`${rows.length} template row(s) checked, ${invalid} invalid.`);
   if (invalid > 0) {
     console.log('Invalid rows are not used for sending: fix them with `templates set` (or delete them).');
-    process.exit(2);
+    await exitOnceWritten(2);
   }
 }
 

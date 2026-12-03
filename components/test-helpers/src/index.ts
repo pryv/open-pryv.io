@@ -27,9 +27,8 @@ const { childStorageEngineEnv } = require('./testStorageEngines.ts');
 // Pattern C helpers (helpers-c.ts) is NOT exported here due to circular dependency.
 // Load it directly via: require('test-helpers/src/helpers-c.ts')
 
-// Deprecated helpers — eagerly loaded under ESM (Object.defineProperty getters
-// don't work on the namespace object, and the loading-cost concern that
-// motivated lazy-loading no longer applies under Node 24 module caching).
+// Loaded eagerly: lazy getters (Object.defineProperty) don't work on an ESM
+// namespace object.
 const attachmentsCheck = require('./attachmentsCheck.ts');
 const data = require('./data.ts');
 const dynData = require('./dynData.ts').default;

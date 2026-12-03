@@ -26,11 +26,12 @@ type AsyncPredicate<T extends TreeItem> = (item: T) => Promise<boolean>;
 type Iter<T extends TreeItem, R> = (item: T) => R;
 
 /**
- * Items whose parent id refer to an item absent from the array are filtered out.
- * Items with no parent id are just left as they are.
+ * Builds the tree of a flat array of items, from their parent ids.
+ * Items whose parent id refers to an item absent from the array are filtered out;
+ * items with no parent id are roots. Every item not deleted gets a `children` array.
  * The result is made from copies of the original items (which are left untouched).
  *
- * @param stripParentIds Optional, default: false
+ * @param stripParentIds Whether to remove `parentId` from the result's items
  */
 function buildTree<T extends TreeItem> (array: T[], stripParentIds?: boolean): T[] {
   if (!Array.isArray(array)) {
@@ -72,6 +73,9 @@ function verifyFlatItem (item: TreeItem): void {
 }
 
 /**
+ * Like `flattenTree`, without the root items that have children (their
+ * descendants are all kept, those with children of their own included) and
+ * with a null `parentId` on the remaining root items.
  * The result is made from copies of the original items (which are left untouched).
  */
 function flattenTreeWithoutParents<T extends TreeItem> (array: T[]): T[] {
@@ -98,42 +102,8 @@ function flattenRecursiveWithoutParents<T extends TreeItem> (originalArray: T[],
 }
 
 /**
- * Takes object in structure like this:
- * {
- *  username: myusername,
- *  storageUsed: {
- *    dbDocuments: 1,
- *    attachedFiles: 3
- *  }
- * }
- *
- * and converts it to:
- *  username: myusername,
- *  dbDocuments: 1,
- *  attachedFiles: 3
- * }
- */
-function flattenSimpleObject (object: Record<string, unknown>): Record<string, unknown> {
-  if (!(object instanceof Object)) {
-    throw new Error('Invalid argument: expected an object');
-  }
-  const result: Record<string, unknown> = {};
-  flattenRecursiveSimpleObject(object, result);
-  return result as Record<string, unknown>;
-}
-
-function flattenRecursiveSimpleObject (originalObject: Record<string, unknown>, resultArray: Record<string, unknown>): void {
-  Object.keys(originalObject).forEach(function (key: string) {
-    const value = structuredClone(originalObject[key]);
-    if (typeof value === 'object') {
-      flattenRecursiveSimpleObject(value as Record<string, unknown>, resultArray);
-    } else {
-      resultArray[key] = value;
-    }
-  });
-}
-
-/**
+ * Flat array of the items and all their descendants, without `children` and with
+ * `parentId` set to the parent in the tree (a root item keeps its own, null by default).
  * The result is made from copies of the original items (which are left untouched).
  */
 function flattenTree<T extends TreeItem> (array: T[]): T[] {
@@ -174,9 +144,6 @@ function findById<T extends TreeItem> (array: T[], id: string): T | null {
   });
 }
 
-/**
- * @param iterator Arguments: ({Object}), return value: {Boolean}
- */
 function findInTree<T extends TreeItem> (array: T[], iterator: Predicate<T>): T | null {
   for (let i = 0, n = array.length; i < n; i++) {
     const item = array[i];
@@ -197,8 +164,8 @@ function findInTree<T extends TreeItem> (array: T[], iterator: Predicate<T>): T 
 }
 
 /**
- * Iterate on Tree, if iterator returns false, do not inspect children
- * @param iterator Arguments: ({Object}), return value: {Boolean}
+ * Calls the iterator on each item, parents first, one at a time; the children of
+ * an item it resolves falsy for are not visited.
  */
 async function iterateOnPromise<T extends TreeItem> (array: T[] | null | undefined, iterator: AsyncPredicate<T>): Promise<void> {
   if (!array) { return; }
@@ -208,9 +175,7 @@ async function iterateOnPromise<T extends TreeItem> (array: T[] | null | undefin
 }
 
 /**
- * @async
- * @param keepOrphans Whether to take into account the children of filtered-out items
- *                              (if yes, the tree structure may be modified)
+ * `filterTree` with an async predicate, called on one item at a time.
  */
 async function filterTreeOnPromise<T extends TreeItem> (array: T[], keepOrphans: boolean, iterator: AsyncPredicate<T>): Promise<T[]> {
   const filteredArray: T[] = [];
@@ -234,7 +199,6 @@ async function filterTreeOnPromise<T extends TreeItem> (array: T[], keepOrphans:
  * The result is made from copies of the original items (which are left untouched).
  * @param keepOrphans Whether to take into account the children of filtered-out items
  *                              (if yes, the tree structure may be modified)
- * @param iterator Arguments: ({Object}), return value: {Boolean}
  */
 function filterTree<T extends TreeItem> (array: T[], keepOrphans: boolean, iterator: Predicate<T>): T[] {
   const filteredArray: T[] = [];
@@ -295,7 +259,6 @@ function collectPluckFromRootItem<T extends TreeItem> (item: T, propertyName: st
 /**
  * Returns an array with the given ids plus those of their descendants, excluding unknown ids but
  * including `null` if present.
- *
  */
 function expandIds<T extends TreeItem> (array: T[], ids: Array<string | null>): Array<string | null> {
   const expandedIds: Array<string | null> = [];
@@ -317,7 +280,8 @@ function expandIds<T extends TreeItem> (array: T[], ids: Array<string | null>): 
 }
 
 /**
- * Applies "iterator" function to all elements of the array and its children.
+ * Returns copies of the items, each replaced (descendants included, parents
+ * first) by what the iterator returns for it.
  */
 function cloneAndApply<T extends TreeItem> (array: T[], iterator: Iter<T, T>): T[] {
   const result: T[] = [];
@@ -329,7 +293,7 @@ function cloneAndApply<T extends TreeItem> (array: T[], iterator: Iter<T, T>): T
 }
 
 /**
- * Mutates the given data.
+ * Applies the iterator to the item's descendants (not to the item itself), in place.
  */
 function applyRecursive<T extends TreeItem> (item: T, iterator: Iter<T, T>): T {
   if (!Array.isArray(item.children) || item.children.length === 0) { return item; }
@@ -342,9 +306,9 @@ function applyRecursive<T extends TreeItem> (item: T, iterator: Iter<T, T>): T {
 }
 
 /**
- * Display in the console
- * @param properties to display ['id', ..]
- * @param depth  - private
+ * Prints the tree on the console, one item id per line.
+ * @param properties names of the properties to print next to the id
+ * @param depth internal (recursion)
  */
 function debug<T extends TreeItem> (streams: T[], properties?: string[], depth?: number): void {
   const myddepth = depth ? depth + 1 : 1;
@@ -365,7 +329,6 @@ function debug<T extends TreeItem> (streams: T[], properties?: string[], depth?:
 const treeUtils = {
   buildTree,
   flattenTreeWithoutParents,
-  flattenSimpleObject,
   flattenTree,
   findById,
   findInTree,
@@ -385,7 +348,6 @@ export {
   treeUtils,
   buildTree,
   flattenTreeWithoutParents,
-  flattenSimpleObject,
   flattenTree,
   findById,
   findInTree,

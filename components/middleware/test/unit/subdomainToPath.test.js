@@ -80,4 +80,33 @@ describe('[SDTP] subdomainToPath middleware', function () {
       assert.strictEqual(route(['Records'], 'records.pryv.li'), '/events');
     });
   });
+
+  describe('[SDSG] username already in the path', () => {
+    const route = (host, url) => {
+      const req = { url, headers: { host } };
+      require('middleware/src/subdomainToPath.ts').default([])(req, {}, () => {});
+      return req.url;
+    };
+
+    it('[SDSA] the username as first segment is left as it is', () => {
+      for (const url of ['/alice', '/alice/', '/alice?x=1', '/alice/events', '/alice/events?limit=1', '/alice/alice']) {
+        assert.strictEqual(route('alice.pryv.li', url), url);
+      }
+    });
+
+    it('[SDSB] an account name that only begins the first segment is added (e.g. `profi` on /profile)', () => {
+      for (const [name, url] of [['profi', '/profile/public'], ['acces', '/accesses'], ['acces', '/access-info'],
+        ['strea', '/streams?state=all'], ['webho', '/webhooks'], ['alice', '/alice2/events'], ['alice', '/alice-b']]) {
+        assert.strictEqual(route(name + '.pryv.li', url), '/' + name + url);
+      }
+      assert.strictEqual(route('alice.pryv.li', '/'), '/alice/');
+      assert.strictEqual(route('alice.pryv.li', '/?auth=x'), '/alice/?auth=x');
+    });
+
+    it('[SDSC] the comparison ignores case, as a Host does', () => {
+      assert.strictEqual(route('Alice.pryv.li', '/alice/events'), '/alice/events');
+      assert.strictEqual(route('Alice.pryv.li', '/Alice/events'), '/Alice/events');
+      assert.strictEqual(route('Alice.pryv.li', '/events'), '/Alice/events');
+    });
+  });
 });

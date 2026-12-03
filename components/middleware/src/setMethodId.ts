@@ -13,7 +13,8 @@ const { initRootSpan } = require('tracing');
 type PryvRequest = Request & { context?: { tracing?: { finishSpan: (...a: unknown[]) => void }; methodId?: string } };
 
 /**
- * Sets the methodId to the Request.context object of the Express stack
+ * Middleware that sets `methodId` on the request's context, creating a context
+ * with only a tracing root span (finished with the response) when there is none.
  */
 export default function (methodId: string) {
   return function setMethodId (req: PryvRequest, res: Response, next: NextFunction) {

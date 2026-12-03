@@ -64,9 +64,6 @@ function bcryptLimitStats (): { running: number; waiting: number } {
   return bcryptLimiter.stats();
 }
 
-/**
- * @param value The value to be hashed.
- */
 async function hash (value: string): Promise<string> {
   return await bcryptLimiter.run(() => bcrypt.hash(value, COST));
 }
@@ -78,10 +75,6 @@ function hashSync (value: string): string {
   return bcrypt.hashSync(value, COST);
 }
 
-/**
- * @param value The value to check
- * @param hash The hash to check the value against
- */
 async function compare (value: string, hash: string): Promise<boolean> {
   return await bcryptLimiter.run(() => bcrypt.compare(value, hash));
 }
@@ -94,7 +87,8 @@ function fileReadToken (fileId: string, accessId: string, accessToken: string, s
 }
 
 /**
- * Extracts the parts from the given file read token.
+ * Extracts the parts from the given file read token; an empty object when it
+ * has no access id part.
  */
 function parseFileReadToken (fileReadToken: string): { accessId?: string; hmac?: string } {
   const sepIndex = fileReadToken.indexOf('-');

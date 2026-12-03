@@ -467,10 +467,8 @@ clean-test-data:
 # This keeps the cleanup sized for the actual parallel-mode worker count
 # on machines with >8 cores.
 #
-# The dev-host rqlited at port 4001 is left running on purpose; parallel
-# mode workers use offset ports (4011/4021/…). If a previous run crashed
-# while worker 0's port collided with the host rqlited, kill the host
-# rqlited yourself before re-running parallel tests.
+# The dev-host rqlited is left running on purpose; parallel mode workers use
+# their own port band (docs/storage-isolation-for-parallel-tests.md).
 clean-test-data-parallel WORKERS='':
     #!/usr/bin/env bash
     set -euo pipefail

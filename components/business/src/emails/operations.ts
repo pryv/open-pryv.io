@@ -22,9 +22,12 @@ import * as storages from 'storages';
 
 import { getPlatform } from 'platform';
 import { getLogger } from '@pryv/boiler';
+import { ErrorIds } from 'errors';
 import timestamp from 'unix-timestamp';
+import { withPrimaryLock } from './primaryLock.ts';
 import { mintToken, hashToken, hashEquals } from './tokens.ts';
 import { storeKeyHash } from '../auth/storeKeyHash.ts';
+import { mintCodeForMail, tryCode, discardCode, discardCodeQuietly, probeNothing, normalizeVerifyCode } from './verificationCode.ts';
 
 /**
  * Re-reserve a platform row released by the legacy swap, warning if it fails.
@@ -93,16 +96,32 @@ type UsersRepositoryLike = {
 type Deps = { errors: ErrorsFactory; usersRepository: UsersRepositoryLike };
 type UserContext = { userId: string; username: string; user: unknown; accessId: string; legacyEmail: string | null };
 
-/** A newly minted verification token paired with the address it verifies. The
- *  plaintext token lives only in memory long enough for the caller to email it;
- *  only its hash is ever persisted. */
-type MintedVerification = { value: string; token: string };
+/** A newly minted verification token paired with the address it verifies, and
+ *  the short code of the same mail (null when none was minted: the verification
+ *  mail is off, no platform store, or the address's daily code budget is
+ *  spent). The plaintext token and code live only in memory long enough for
+ *  the caller to email them; only hashes are ever persisted. A caller that does
+ *  not send the mail discards the code ({@link discardCode}). */
+type MintedVerification = { value: string; token: string; code: string | null };
+
+/** The code of a verification mail, valid as long as its link; a failure to mint one leaves the link alone. */
+async function mintCodeOrNone (userId: string, value: string, maxAgeMs: number): Promise<string | null> {
+  return await mintCodeForMail(userId, value, Date.now() + maxAgeMs);
+}
 
 /** Seed the container from the legacy primary on first use (existing users). */
 async function ensureSeeded (userId: string, legacyEmail: string | null): Promise<void> {
   await container.ensureContainerStream(userId);
+  if (legacyEmail == null || (await container.getRawEvents(userId)).length > 0) return;
+  await withPrimaryLock(userId, async (assertHeld) => await seedIfEmpty(userId, legacyEmail, assertHeld));
+}
+
+/** {@link ensureSeeded}, under the primary lock. */
+async function seedIfEmpty (userId: string, legacyEmail: string | null, assertHeld: () => void): Promise<void> {
+  await container.ensureContainerStream(userId);
   const events = await container.getRawEvents(userId);
   if (events.length === 0 && legacyEmail != null) {
+    assertHeld();
     await container.createEmailEvent(userId, {
       value: legacyEmail,
       primary: true,
@@ -177,7 +196,7 @@ async function addEmails (deps: Deps, ctx: UserContext, values: string[]): Promi
       await container.stampVerification(
         ctx.userId, event, hashToken(token),
         timestamp.now(maxAgeMs / 1000), timestamp.now());
-      minted.push({ value, token });
+      minted.push({ value, token, code: await mintCodeOrNone(ctx.userId, value, maxAgeMs) });
       count++;
     }
   } catch (err) {
@@ -193,8 +212,12 @@ async function addEmails (deps: Deps, ctx: UserContext, values: string[]): Promi
 
 /** remove: refuse the primary; release the row + delete the event per value. */
 async function removeEmails (deps: Deps, ctx: UserContext, values: string[]): Promise<void> {
+  await withPrimaryLock(ctx.userId, async (assertHeld) => await removeUnderLock(deps, ctx, values, assertHeld));
+}
+
+async function removeUnderLock (deps: Deps, ctx: UserContext, values: string[], assertHeld: () => void): Promise<void> {
   const errors = deps.errors;
-  await ensureSeeded(ctx.userId, ctx.legacyEmail);
+  await seedIfEmpty(ctx.userId, ctx.legacyEmail, assertHeld);
   for (const value of values) {
     const ev = await container.findRawByValue(ctx.userId, value);
     if (ev == null) {
@@ -203,8 +226,10 @@ async function removeEmails (deps: Deps, ctx: UserContext, values: string[]): Pr
     if (ev.content.primary === true) {
       throw errors.invalidOperation('The primary email cannot be removed.', { email: value });
     }
+    assertHeld();
     await container.releaseRow(ctx.username, value);
     await container.deleteEmailEvent(ctx.userId, ev);
+    await discardCodeQuietly(ctx.userId, value);
   }
 }
 
@@ -215,8 +240,12 @@ async function removeEmails (deps: Deps, ctx: UserContext, values: string[]): Pr
  * released it). Returns true when the legacy email actually changed.
  */
 async function setPrimary (deps: Deps, ctx: UserContext, value: string): Promise<boolean> {
+  return await withPrimaryLock(ctx.userId, async (assertHeld) => await setPrimaryUnderLock(deps, ctx, value, assertHeld));
+}
+
+async function setPrimaryUnderLock (deps: Deps, ctx: UserContext, value: string, assertHeld: () => void): Promise<boolean> {
   const errors = deps.errors;
-  await ensureSeeded(ctx.userId, ctx.legacyEmail);
+  await seedIfEmpty(ctx.userId, ctx.legacyEmail, assertHeld);
   const events = await container.getRawEvents(ctx.userId);
   const target = events.find((e) => e.content.value === value);
   if (target == null) {
@@ -230,6 +259,7 @@ async function setPrimary (deps: Deps, ctx: UserContext, value: string): Promise
   const current = events.find((e) => e.content.primary === true) ?? null;
   const oldValue = current != null ? current.content.value : ctx.legacyEmail;
 
+  assertHeld();
   await legacyEmailSwap(deps, ctx, oldValue, value);
   if (oldValue != null && oldValue !== value) {
     await reReserveOrWarn(ctx.username, oldValue, 'setPrimary'); // stays in container
@@ -237,6 +267,31 @@ async function setPrimary (deps: Deps, ctx: UserContext, value: string): Promise
   if (current != null) await container.setContent(ctx.userId, current, { primary: false });
   await container.setContent(ctx.userId, target, { primary: true });
   return true;
+}
+
+/**
+ * The holder of `ev`'s address proved it: claim the address's platform row and
+ * stamp the entry, as one step beside the other changes (an `emails.remove`
+ * would otherwise delete the entry and leave the row held). False when another
+ * account holds the address, the entry was removed meanwhile, or another change
+ * of the account's emails did not end: nothing is written, the caller answers
+ * its uniform failure.
+ */
+async function stampProved (userId: string, username: string, ev: container.EventLike, method: string): Promise<boolean> {
+  try {
+    return await withPrimaryLock(userId, async (assertHeld) => {
+      const stored = (await container.getRawEvents(userId)).find((e) => e.id === ev.id);
+      if (stored == null) return false;
+      if (C.isProvedOwnership(stored.content)) return true; // the same proof, sent twice at once
+      assertHeld();
+      if (!(await container.reserveRow(username, ev.content.value))) return false;
+      await container.markVerified(userId, ev.content.value, method);
+      return true;
+    });
+  } catch (err) {
+    if ((err as { id?: unknown } | null)?.id === ErrorIds.TooManyRequests) return false;
+    throw err;
+  }
 }
 
 /**
@@ -256,7 +311,7 @@ async function setPrimary (deps: Deps, ctx: UserContext, value: string): Promise
  * The proof is where the address's platform uniqueness row is claimed
  * (atomically; a pending address holds none, see {@link addEmails}). When
  * another account claimed the address first, the entry stays pending and the
- * call fails like any other.
+ * call fails like any other ({@link stampProved}).
  *
  * Returns the verified address, or null for every failure mode (unknown token,
  * expired, no candidate, address taken) so the caller can answer with ONE
@@ -274,11 +329,76 @@ async function verifyToken (userId: string, token: string, username: string): Pr
     if (!hashEquals(hash, presented)) continue;
     const expires = ev.content.verificationTokenExpires;
     if (expires != null && now >= expires) return null; // matched but expired
-    if (!(await container.reserveRow(username, ev.content.value))) return null; // held by another account
-    await container.markVerified(userId, ev.content.value, C.METHOD_EMAIL_LINK);
+    if (!(await stampProved(userId, username, ev, C.METHOD_EMAIL_LINK))) return null;
+    // The code of the same mail dies with the link; the address is proved
+    // whatever this answers.
+    await discardCodeQuietly(userId, ev.content.value);
     return ev.content.value;
   }
   return null;
+}
+
+/**
+ * Verify an email from the short code of its mail (see verificationCode.ts),
+ * on THIS user's own not-yet-proved entries (username from the request path).
+ * With `email`, only that address is tried; without it, every address of the
+ * account awaiting proof, a wrong value costing one attempt on each that has
+ * a live code. On a match the address's platform row is claimed and the entry
+ * stamped `email-code` proved (which clears the link token: the link dies
+ * too). Returns the verified address, or null for every failure (malformed,
+ * wrong, expired, spent, address taken), so the caller answers ONE error.
+ */
+async function verifyCode (userId: string, rawCode: string, username: string, email?: string): Promise<string | null> {
+  const code = normalizeVerifyCode(rawCode);
+  const wanted = typeof email === 'string' ? email.trim().toLowerCase() : null;
+  const events = await container.getRawEvents(userId);
+  let tried = false;
+  if (code != null) {
+    for (const ev of events) {
+      if (C.isProvedOwnership(ev.content)) continue;
+      const value = ev.content.value;
+      if (wanted != null && value.toLowerCase() !== wanted) continue;
+      tried = true;
+      if (!(await tryCode(userId, value, code))) continue;
+      if (!(await stampProved(userId, username, ev, C.METHOD_EMAIL_CODE))) return null; // the code is spent
+      await discardCodeQuietly(userId, value);
+      return value;
+    }
+  }
+  // Nothing tried (malformed value, no such address awaiting proof): the
+  // same store round trips, so the answer time does not tell which.
+  if (!tried) await probeNothing(userId);
+  return null;
+}
+
+type PromoteDeps = Deps & {
+  usersRepository: UsersRepositoryLike & { getOnePropertyValue (userId: string, key: string): Promise<unknown> };
+};
+
+/**
+ * Make a proved address the account's primary when the account has none (no
+ * legacy primary, no primary entry). Returns true when it promoted. The
+ * address's platform row is already held by the account (claimed when it was
+ * proved), so only the legacy field and the entry change.
+ *
+ * One change of the primary at a time per account ({@link withPrimaryLock},
+ * with the state read under it): of two addresses proved at once, one becomes
+ * primary, the other stays verified; an address set as primary at the same
+ * moment is kept.
+ */
+async function promoteToPrimaryIfNone (deps: PromoteDeps, ctx: UserContext, value: string): Promise<boolean> {
+  return await withPrimaryLock(ctx.userId, async (assertHeld) => {
+    const legacy = await deps.usersRepository.getOnePropertyValue(ctx.userId, 'email');
+    if (typeof legacy === 'string' && legacy.trim() !== '') return false;
+    const events = await container.getRawEvents(ctx.userId);
+    if (events.some((e) => e.content.primary === true)) return false;
+    const target = events.find((e) => e.content.value === value);
+    if (target == null || !C.isProvedOwnership(target.content)) return false;
+    assertHeld();
+    await legacyEmailSwap(deps, { ...ctx, legacyEmail: null }, null, value);
+    await container.setContent(ctx.userId, target, { primary: true }, ctx.accessId);
+    return true;
+  });
 }
 
 /**
@@ -322,7 +442,8 @@ async function resendVerification (deps: Deps, ctx: UserContext, value: string):
   const token = mintToken();
   await container.stampVerification(
     ctx.userId, ev, hashToken(token), timestamp.now(maxAgeMs / 1000), now);
-  return { value, token };
+  // A new code replaces the earlier one (attempts back to 0), as the token rotates.
+  return { value, token, code: await mintCodeOrNone(ctx.userId, value, maxAgeMs) };
 }
 
 /**
@@ -330,7 +451,8 @@ async function resendVerification (deps: Deps, ctx: UserContext, value: string):
  * swapped the singular field and its row; here we mirror the change into the
  * container: promote or create the new value as primary+verified, keep the old
  * primary as a verified non-primary (re-reserving its row), and drop the oldest
- * non-primary if that would exceed the cap.
+ * non-primary if that would exceed the cap. Called under the primary lock,
+ * together with the swap it mirrors ({@link withPrimaryLock}).
  */
 async function reconcileLegacyPrimaryChange (deps: Deps, ctx: UserContext, oldValue: string | null, newValue: string): Promise<void> {
   if (newValue == null || newValue === oldValue) return;
@@ -422,10 +544,15 @@ export {
   removeEmails,
   setPrimary,
   verifyToken,
+  verifyCode,
+  discardCode,
+  discardCodeQuietly,
+  promoteToPrimaryIfNone,
   resendVerification,
   reserveSendSlot,
   releaseSendSlot,
   reconcileLegacyPrimaryChange,
+  withPrimaryLock,
   ensureSeeded
 };
 export type { Deps, UserContext, MintedVerification };

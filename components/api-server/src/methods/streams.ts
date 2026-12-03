@@ -34,6 +34,7 @@ const { getStorageLayer } = require('storage');
 const WebhooksRepository = require('business').webhooks.Repository;
 const { rescopeUserWebhooks } = require('./helpers/webhookScopes.ts');
 const { measureTree, streamTreeLimitError: sharedStreamTreeLimitError } = require('./helpers/streamLimits.ts');
+const { readAccountLimits, fieldRefusal, mergedMap } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 const Readable = require('stream').Readable;
 
 // Scoped notifications: structured stream-change signal carrying the changed
@@ -355,9 +356,18 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     next();
   }
+  // Size limit of `clientData` (limits.fields), on what the call sends; on an
+  // update, on the merged map and against what is stored (below).
+  function clientDataRefusal (result: unknown, stored?: unknown) {
+    return fieldRefusal(readAccountLimits((key: string) => config.get(key)), 'clientData', result, stored);
+  }
+  function checkStreamSizesForCreate (context: MethodContext, params: StreamsParams, result: StreamsResult, next: MethodNext) {
+    next(clientDataRefusal(params.clientData));
+  }
   api.register(
     'streams.create',
     commonFns.getParamsValidation(methodsSchema.create.params),
+    checkStreamSizesForCreate,
     canonicalizeLocalStreamIds,
     cmcEnsureReservedParentsHook,
     cmcStreamCreateHook,
@@ -492,6 +502,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // which for another store than the local one would name a local stream.
     if (!(await context.access.canUpdateStream(params.id!))) {
       return process.nextTick(next.bind(null, errors.forbidden()));
+    }
+    if (params.update!.clientData !== undefined) {
+      const refusal = clientDataRefusal(mergedMap(stream.clientData, params.update!.clientData), stream.clientData);
+      if (refusal != null) return next(refusal);
     }
     // A move needs `manage` on the target parent (the root when null); a
     // rename, or an update repeating the current parentId, does not.

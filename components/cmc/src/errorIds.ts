@@ -360,6 +360,11 @@ const CmcErrorIds = {
   // collectors stream the trigger was written on (the peer notified would not
   // be the one whose grant changed).
   SCOPE_UPDATE_TARGET_STREAM_MISMATCH: 'cmc-scope-update-target-stream-mismatch',
+  // The scope update names its grant (`accessId`) with a serial that is not
+  // the current one (the grant was updated since), as `stale-resource` does
+  // on accesses.update. Nothing changed; read the access again. Detail
+  // `{ accessId, currentSerial }`. Permanent. (The id the guide documents.)
+  SCOPE_UPDATE_TARGET_STALE: 'stale-access-id',
   // The trigger names nothing that can be applied (no request reference and
   // no `newPermissions`).
   SCOPE_UPDATE_NOTHING_TO_APPLY: 'cmc-scope-update-nothing-to-apply',

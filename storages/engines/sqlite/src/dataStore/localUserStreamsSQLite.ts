@@ -129,6 +129,7 @@ const USER_STREAMS_IMPL = {
     });
     // The connection has no busy timeout: another process writing the same
     // user file makes a bare write fail with SQLITE_BUSY ("database is locked").
+    const writeOver = _internals.cache?.streamsWriteStarted(userId);
     try {
       await concurrentSafeWrite.execute(() => {
         const existing = udb.db.prepare('SELECT id FROM streams WHERE id = ?').get(streamData.id);
@@ -144,6 +145,7 @@ const USER_STREAMS_IMPL = {
       // Bust after the write, like every other write of the streams table:
       // marking a live stream deleted removes it from the cached tree.
       if (_internals.cache) _internals.cache.unsetUserData(userId);
+      writeOver?.();
     }
   },
 
@@ -169,9 +171,14 @@ const USER_STREAMS_IMPL = {
   },
 
   async deleteAll (this: Store, userId: string): Promise<void> {
-    await fromCallback((cb: NodeCallback) =>
-      this.userStreamsStorage.removeAll({ id: userId }, cb));
-    if (_internals.cache) _internals.cache.unsetUserData(userId);
+    const writeOver = _internals.cache?.streamsWriteStarted(userId);
+    try {
+      await fromCallback((cb: NodeCallback) =>
+        this.userStreamsStorage.removeAll({ id: userId }, cb));
+    } finally {
+      if (_internals.cache) _internals.cache.unsetUserData(userId);
+      writeOver?.();
+    }
   },
 
   async _deleteUser (this: Store, userId: string): Promise<unknown> {

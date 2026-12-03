@@ -309,6 +309,29 @@ describe('[RGLG] Legacy register routes + invitations', () => {
       assert.strictEqual(await isValid(token), false);
     });
 
+    it('[LG59] a registration whose account cannot be written gives the token back', async () => {
+      const usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+      // Not through the API, whose checks are counted.
+      const platform = await require('platform').getPlatform();
+      const token = await newToken();
+      const body = registration(token);
+      usersRepository.createLocalUserData = async () => { throw new Error('injected write failure'); };
+      let res;
+      try {
+        res = await coreRequest.post('/users').send(body);
+      } finally {
+        delete usersRepository.createLocalUserData;
+      }
+      assert.strictEqual(res.status, 500, JSON.stringify(res.body));
+      assert.strictEqual(await platform.isInvitationTokenValid(token), true, 'the token is still usable');
+      res = await coreRequest.post('/users').send(body);
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      assert.strictEqual(await platform.isInvitationTokenValid(token), false);
+      // Deleted later, the account's token stays consumed.
+      await usersRepository.deleteOne(await usersRepository.getUserIdForUsername(body.username), body.username);
+      assert.strictEqual(await platform.isInvitationTokenValid(token), false);
+    });
+
     function validate (body) {
       return coreRequest.post('/system/users/validate').set('Authorization', adminAccessKey).send(body);
     }

@@ -77,6 +77,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['storages.engines.rqlite.external', P, c],
   ['storages.engines.rqlite.readyTimeoutMs', P, c],
   ['storages.engines.rqlite.readWaitMs', P, c],
+  ['storages.engines.rqlite.localReadFreshnessMs', P, c],
   ['storages.engines.rqlite.logFile', P, c],
   ['storages.engines.rqlite.tls.**', P, c],
   // The same credentials on every core; `enforce` differs between cores during a rollout.
@@ -190,6 +191,12 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['logs.custom.settings', O, c],
   ['uploads.**', P, p],
   ['limits.**', P, c],
+  // An account meets the same limits on every core.
+  ['limits.account.**', P, p],
+  ['limits.fields.**', P, p],
+  ['limits.accesses.**', P, p],
+  ['limits.events.maxAttachments', P, p],
+  ['limits.events.maxContentBytes', P, p],
   ['socketIO.**', P, c],
   ['access.**', P, c],
   ['access.defaultAuthUrl', P, p],
@@ -281,6 +288,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   // an administration session must not be able to shorten the retention of
   // the record of its own acts.
   ['audit.platformTrail.retentionDays', P, c],
+  ['audit.platformTrail.pruneOnlyExported', P, c],
   // The syslog options are handed to a transport: only the known ones are shown.
   ['audit.syslog.active', P, c],
   ['audit.syslog.options.host', P, c],

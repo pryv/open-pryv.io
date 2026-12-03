@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 
 import type { Mall as MallContract, MallEvents, MallStreams, DataStore, StoreDescription } from './types.ts';
+import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../storages/interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 const storeDataUtils = require('./helpers/storeDataUtils.ts');
@@ -15,6 +16,7 @@ const MallUserStreams = require('./MallUserStreams.ts').default;
 const MallUserEvents = require('./MallUserEvents.ts').default;
 const MallTransaction = require('./MallTransaction.ts').default;
 const { getLogger } = require('@pryv/boiler');
+const { LOCAL_USAGE_METHODS } = require('business/src/limits/accountLimits.ts') as typeof import('business/src/limits/accountLimits.ts');
 const eventsUtils = require('./helpers/eventsUtils.ts');
 
 /**
@@ -127,6 +129,47 @@ class Mall implements MallContract {
       }
     }
     return storageInfos;
+  }
+
+  missingLocalUsageMethods (): string[] {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    return LOCAL_USAGE_METHODS.filter((method) => typeof store[method] !== 'function');
+  }
+
+  /**
+   * What the account holds in its local store against its quotas (live events,
+   * bytes of the files attached to them): only the figures `bounds` asks for.
+   */
+  async localUsage (userId: string, bounds: UsageBounds): Promise<LocalUsage> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    try {
+      if (store.getLocalUsage == null) throw new Error('the local store reports no usage');
+      return await store.getLocalUsage(userId, bounds);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
+  }
+
+  /** Live events of the local store matching `query`, counted up to `max` + 1. */
+  async countLocalEvents (userId: string, query: EventCountQuery, max: number): Promise<number> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    try {
+      if (store.countLocalEvents == null) throw new Error('the local store counts no events');
+      return await store.countLocalEvents(userId, query, max);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
+  }
+
+  /** Field sizes of the live events of the local store, against `caps`. */
+  async localSizes (userId: string, caps: EventSizeCaps): Promise<EventSizes> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    try {
+      if (store.getLocalSizes == null) throw new Error('the local store reports no sizes');
+      return await store.getLocalSizes(userId, caps);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
   }
 
   async newTransaction () {

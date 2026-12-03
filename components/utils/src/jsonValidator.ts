@@ -12,10 +12,13 @@ const require = createRequire(import.meta.url);
  * JSON-schema validator façade. Backed by `ajv` (v8, draft-04 build) under the
  * hood; emulates the slice of the legacy `z-schema` API that callers rely on:
  *
- *   - validate(data, schema, callback?) — async with `cb(errArrayOrNull)`,
- *     OR sync (no callback) returning a boolean. Errors retrievable via
- *     `getLastErrors()` / `getLastError()` / `lastReport`.
- *   - validateSchema(schema) — compile-test the schema; returns boolean.
+ *   - validate(data, schema, callback?): with a callback, calls it
+ *     synchronously with the errors array or null; without, returns a boolean.
+ *     Errors retrievable via `getLastErrors()` / `getLastError()` /
+ *     `lastReport` (all three the same array, null when valid).
+ *   - validateSchema(schema): compile-test the schema; returns a boolean.
+ *
+ * plus `schemaShapeError` (not of z-schema, see below).
  *
  * Errors are reshaped to z-schema's wire shape so existing consumers
  * (`commonFunctions._addCustomMessage`, schema files'
@@ -53,7 +56,7 @@ const KEYWORD_TO_ZSCHEMA_CODE: Record<string, string> = {
   const: 'VALUE_NOT_EQUAL'
 };
 
-type AjvError = { keyword?: string; instancePath?: string; message?: string; params?: Record<string, unknown> & { missingProperty?: string; pattern?: string; type?: string; allowedValues?: unknown[]; limit?: number; additionalProperty?: string; allowedValue?: unknown } };
+type AjvError = { keyword?: string; instancePath?: string; message?: string; params?: Record<string, unknown> & { missingProperty?: string; pattern?: string; type?: string; allowedValues?: unknown[]; limit?: number; multipleOf?: number; additionalProperty?: string; allowedValue?: unknown } };
 type ZSchemaError = { code: string; params: unknown[]; message?: string; path: string };
 type JsonSchema = Record<string, unknown>;
 type ValidatorCb = (errs: ZSchemaError[] | null) => void;
@@ -75,8 +78,8 @@ function paramsToArray (params: AjvError['params'] | null | undefined, keyword: 
     case 'maximum':
     case 'exclusiveMinimum':
     case 'exclusiveMaximum':
-    case 'multipleOf':
       return [params.limit];
+    case 'multipleOf': return [params.multipleOf];
     case 'additionalProperties': return [params.additionalProperty];
     case 'const': return [params.allowedValue];
     default: return Object.values(params);

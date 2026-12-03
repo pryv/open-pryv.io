@@ -35,9 +35,8 @@
 // in-process cache: restart them after a revoke (the documented upgrade order
 // runs this tool between the code update and the restart).
 //
-// Version rows: REPORTED, NOT REWRITTEN (no supported write path addresses a
-// version row; see bin/cmc-scrub-credentials.js). A core with history off,
-// the default, has none.
+// Version rows: REPORTED, NOT REWRITTEN. A core with history off, the default,
+// has none.
 //
 // Usage:
 //   node bin/hfs-author-scrub.js --dry-run              # report only
@@ -50,6 +49,7 @@
 // Run once per core. Safe to re-run.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -149,7 +149,7 @@ require('@pryv/boiler').init({
     if (args.user != null) {
       if (byUsername[args.user] == null) {
         console.error('hfs-author-scrub: no such user on this core: ' + args.user);
-        process.exit(1);
+        await exitOnceWritten(1);
       }
       usernames = [args.user];
     }
@@ -224,19 +224,19 @@ require('@pryv/boiler').init({
     if (dirtyHistory.length > 0) {
       console.log('');
       console.log('  NOT CLEANED: ' + dirtyHistory.length + ' event(s) keep a credential in their VERSION');
-      console.log('  HISTORY (no supported write path addresses a version row). Revoke the access.');
+      console.log('  HISTORY, which this tool does not rewrite. Revoke the access.');
       for (const entry of dirtyHistory) console.log('    ' + entry);
     }
     if (failures.length > 0) {
       console.log('');
       console.log('  FAILED: ' + failures.length + ' revoked access(es) not marked deleted in the access index:');
       for (const f of failures) console.log('    ' + f);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('hfs-author-scrub: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

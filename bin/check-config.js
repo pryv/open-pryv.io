@@ -389,8 +389,15 @@ if (get('account.emailVerification.requireAtRegistration') === true) {
 
 // letsEncrypt.atRestKey — required when letsEncrypt.enabled is true
 // (letsEncrypt.email is optional: the ACME account then has no contact)
-if (get('letsEncrypt.enabled') === true && isMissingOrSentinel(get('letsEncrypt.atRestKey'))) {
-  problems.push('letsEncrypt.atRestKey missing or unset (required when letsEncrypt.enabled is true)');
+if (get('letsEncrypt.enabled') === true) {
+  const key = get('letsEncrypt.atRestKey');
+  if (isMissingOrSentinel(key)) {
+    problems.push('letsEncrypt.atRestKey missing or unset (required when letsEncrypt.enabled is true)');
+  } else if (weakSecretReason(key) != null) {
+    problems.push(`letsEncrypt.atRestKey ${weakSecretReason(key)}: base64 of 32 random bytes of your own`);
+  } else if (weakSecretReason(key, { production: true }) != null) {
+    warnings.push(`letsEncrypt.atRestKey ${weakSecretReason(key, { production: true })}: a production core refuses to boot with it`);
+  }
 }
 // ...but a placeholder left in it still stops the boot (REPLACE scan of enabled blocks)
 const leEmail = get('letsEncrypt.email');
@@ -494,6 +501,16 @@ try {
   for (const w of report.warnings) warnings.push(w);
 } catch (err) {
   warnings.push(`storages.engines.postgresql time limits could not be checked here (${err.message}); master.js still checks them at boot.`);
+}
+
+// limits.*: the same check master.js runs at boot.
+try {
+  const { describeLimits } = require('../components/business/src/limits/accountLimits.ts');
+  const report = describeLimits(configReader.get);
+  for (const p of report.problems) problems.push(`${p.path.join('.')} ${p.message}.`);
+  for (const w of report.warnings) warnings.push(w);
+} catch (err) {
+  warnings.push(`limits could not be checked here (${err.message}); master.js still checks them at boot.`);
 }
 
 // storages.series.engine: postgresql needs a PostgreSQL base engine (mirrors
@@ -623,8 +640,9 @@ try {
   warnings.push(`audit.platformTrail.filter could not be checked here (${err.message}); boot still checks it.`);
 }
 
-// audit.platformTrail.retentionDays: the range boot refuses, and the advisories
-// (under a year; public calls kept with no retention).
+// audit.platformTrail.retentionDays and pruneOnlyExported: the values boot
+// refuses, and the advisories (under a year; public calls kept with no
+// retention; a retention or an export watermark that cannot apply).
 try {
   const { describePlatformTrailRetention } = require('../components/audit/src/platformTrailRetention.ts');
   const report = describePlatformTrailRetention(configReader);

@@ -6,10 +6,10 @@
  */
 
 /**
- * Tiny stand-in for the (legacy) `fromCallback` idiom. Wraps a
- * function that accepts a node-style `(err, value)` callback into a Promise.
+ * Calls a function that takes a node-style `(err, value)` callback and returns
+ * a Promise of the value.
  *
- *   await fromCallback((cb) => storage.findOne(user, query, cb));
+ *   await fromCallback((cb) => storage.findOne(user, query, options, cb));
  */
 function fromCallback<T = unknown> (fn: (cb: (err: unknown, value: T) => void) => void): Promise<T> {
   return new Promise((resolve, reject) => {

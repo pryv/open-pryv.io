@@ -38,6 +38,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const storage = require('oauth2/src/storage.ts');
 const { buildFetchShim } = require('./cmc-fetch-shim.cjs');
+const { withInjectedConfig } = require('test-helpers');
 
 const REDIRECT_URI = 'https://app.example/cb';
 const CONSENT_URL = 'https://auth.test/oauth2-authorize';
@@ -807,6 +808,76 @@ describe('[OAUTH-E2E] OAuth 2.0 authorization-code flow (granular consent-offer 
       const wrongToken = await post({ username, userToken: 'not-a-real-token' });
       assert.equal(unknown.status, 401, describeRes(unknown));
       assert.deepEqual(unknown.body, wrongToken.body);
+    });
+
+    it('[OEQT] a consent on an account at its event quota: 403 access_denied quota-exceeded, nothing granted; accepted once there is room', async function () {
+      const fullName = 'oeqt' + cuid().slice(-10);
+      const fullToken = cuid();
+      const user = await fixtures.user(fullName);
+      await user.access({ type: 'personal', token: fullToken });
+      await user.session(fullToken);
+      await user.stream({ id: 'oeqt-' + fullName, name: 'oeqt-' + fullName });
+      const note = () => coreRequest.post('/' + fullName + '/events').set('Authorization', fullToken)
+        .send({ streamIds: ['oeqt-' + fullName], type: 'note/txt', content: 'x' });
+      assert.equal((await note()).status, 201);
+      const consent = (expectAcceptStatus) => runFullFlow({ username: fullName, userToken: fullToken, expectAcceptStatus });
+      await withInjectedConfig({ limits: { account: { maxEvents: 1 } } }, async () => {
+        assert.equal((await note()).body.error?.id, 'quota-exceeded');
+        for (let i = 0; i < 2; i++) {
+          const { acceptRes } = await consent(403);
+          assert.equal(acceptRes.body.error, 'access_denied', describeRes(acceptRes));
+          assert.equal(acceptRes.body.reason, 'quota-exceeded', describeRes(acceptRes));
+        }
+        const accesses = await coreRequest.get('/' + fullName + '/accesses').set('Authorization', fullToken);
+        assert.deepEqual(accesses.body.accesses.filter((a) => a.type !== 'personal'), []);
+        const streams = await coreRequest.get('/' + fullName + '/streams').query({ parentId: ':_cmc:apps' }).set('Authorization', fullToken);
+        assert.ok(!JSON.stringify(streams.body.streams ?? []).includes(':_cmc:apps:oauth'), 'refused before its first write');
+      });
+      const { acceptRes } = await consent(undefined);
+      assert.equal(acceptRes.status, 200, describeRes(acceptRes));
+      // the consent's own access is far below the permissions limit
+      const granted = await coreRequest.get('/' + fullName + '/accesses').set('Authorization', fullToken);
+      for (const access of granted.body.accesses) assert.ok((access.permissions ?? []).length < 1000);
+    });
+
+    it('[OEQU] a consent at the access quota completes (its grant is the server\'s write); one the publisher cannot receive leaves no relationship', async function () {
+      const name = 'oequ' + cuid().slice(-10);
+      const token = cuid();
+      const user = await fixtures.user(name);
+      await user.access({ type: 'personal', token });
+      await user.session(token);
+      await user.stream({ id: 'oequ-' + name, name: 'oequ-' + name });
+      const grants = async () => {
+        const res = await coreRequest.get('/' + name + '/accesses').query({ includeExpired: true }).set('Authorization', token);
+        return res.body.accesses.filter((a) => a.clientData?.cmc?.role === 'counterparty');
+      };
+      const mall = await require('mall').getMall();
+      const held = async (id) => (await mall.localUsage(id, { maxEvents: 100000 })).events;
+      const usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+      const publisherId = await usersRepository.getUserIdForUsername(appUsername);
+      const room = (await held(user.attrs.id)) + 2;
+      const publisherToken = appToken;
+      while ((await held(publisherId)) <= room) {
+        const res = await coreRequest.post('/' + appUsername + '/events').set('Authorization', publisherToken).send({ streamIds: ['oequ'], type: 'note/txt', content: 'x' });
+        if (res.status !== 201) {
+          const made = await coreRequest.post('/' + appUsername + '/streams').set('Authorization', publisherToken).send({ id: 'oequ', name: 'oequ' });
+          assert.equal(made.status, 201, JSON.stringify(res.body) + JSON.stringify(made.body));
+        }
+      }
+      await withInjectedConfig({ limits: { account: { maxEvents: room } } }, async () => {
+        const { acceptRes } = await runFullFlow({ username: name, userToken: token, expectAcceptStatus: 400 });
+        assert.equal(acceptRes.body.error, 'invalid_grant', describeRes(acceptRes));
+        assert.deepEqual(await grants(), []);
+      });
+      await withInjectedConfig({ limits: { account: { maxAccesses: 1 } } }, async () => {
+        const own = () => coreRequest.post('/' + name + '/accesses').set('Authorization', token).send({ type: 'shared', name: cuid(), permissions: [{ streamId: 'oequ-' + name, level: 'read' }] });
+        assert.equal((await own()).status, 201);
+        assert.equal((await own()).body.error?.id, 'quota-exceeded');
+        const { acceptRes, tokenRes } = await runFullFlow({ username: name, userToken: token });
+        assert.equal(acceptRes.status, 200, describeRes(acceptRes));
+        assert.equal(tokenRes.status, 200, describeRes(tokenRes));
+        assert.equal((await grants()).length, 1);
+      });
     });
 
     it('[OE29] a state signature with a non-ASCII character → 400 on /accept and /refuse, and the server keeps answering', async function () {

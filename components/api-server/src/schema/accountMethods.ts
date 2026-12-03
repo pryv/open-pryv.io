@@ -34,12 +34,30 @@ const emailEntry = helpers.object({
   additionalProperties: false
 });
 
+// One quota set on the platform: its limit, and what the account holds (counted
+// up to one above the limit).
+const quota = helpers.object({
+  limit: helpers.number(),
+  used: helpers.number()
+}, {
+  required: ['limit', 'used'],
+  additionalProperties: false
+});
+
 const accountDetails = helpers.object({
   username: user.properties.username,
   email: user.properties.email,
   language: user.properties.language,
   storageUsed: user.properties.storageUsed,
-  emails: helpers.array(emailEntry)
+  emails: helpers.array(emailEntry),
+  // Present only when at least one account quota is set (limits.account).
+  quotas: helpers.object({
+    events: quota,
+    attachmentBytes: quota,
+    accesses: quota
+  }, {
+    additionalProperties: false
+  })
 }, {
   required: ['username', 'email', 'storageUsed', 'language'],
   additionalProperties: false
@@ -181,12 +199,19 @@ const __ex_verifyEmail = {
   params: helpers.object({
     appId: helpers.string(),
     origin: helpers.string(),
-    token: helpers.string()
+    // The link token, or (16 characters or less) the code of the mail.
+    token: helpers.string(),
+    // The code printed in the mail; exactly one of token / code (checked by the method).
+    code: helpers.string({ maxLength: 32 }),
+    // With `code`: the address to verify (else every address awaiting proof is tried).
+    email: helpers.email
   }, {
-    required: ['appId', 'token']
+    required: ['appId']
   }),
   result: helpers.object({
-    email: helpers.email
+    email: helpers.email,
+    // Set when the proved address became the account's primary email (it had none).
+    primary: helpers.boolean()
   }, {
     required: ['email'],
     additionalProperties: false

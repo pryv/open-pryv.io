@@ -9,8 +9,8 @@ import { createRequire } from 'node:module';
 /**
  * Per-worker parallel-test harness.
  *
- * Consumes the §2D contract documented at
- * `open-pryv.io/docs/storage-isolation-for-parallel-tests.md`:
+ * Implements the contract documented in
+ * `docs/storage-isolation-for-parallel-tests.md`:
  *
  *   - applies a deterministic set of per-worker config overrides
  *     (PG database name, SQLite path, rqlite ports + dataDir, http ports,
@@ -183,11 +183,9 @@ export function isParallelMode (): boolean {
 }
 
 /**
- * Computes the per-worker overrides per §2D. Pure function — exported
- * for unit tests + diagnostics. `workerId === 0` returns the §2D
- * defaults (i.e. exactly the values the standalone dev harness uses);
- * the harness only applies them when `isParallelMode()` is true so
- * sequential mode is untouched.
+ * Computes the overrides of a worker (port band above, per-worker database
+ * name and directories). Changes nothing: the harness applies them, only when
+ * `isParallelMode()` is true, so sequential mode is untouched.
  */
 export function getPerWorkerOverrides (workerId: number = getWorkerId()): WorkerOverrides {
   // Path-typed config values must be absolute so consumers don't
@@ -218,9 +216,9 @@ export function getPerWorkerOverrides (workerId: number = getWorkerId()): Worker
 }
 
 /**
- * Apply the per-worker config overrides via `config.set`. §2A/§2C
- * make these reads lazy, so calling `set` before any factory captures
- * the value is enough to propagate.
+ * Apply the per-worker config overrides via `config.set` (parallel mode
+ * only). These settings are read lazily, so calling `set` before any factory
+ * captures the value is enough to propagate.
  *
  * Idempotent — safe to call multiple times.
  */
@@ -235,18 +233,9 @@ export async function applyParallelWorkerConfig (): Promise<WorkerOverrides> {
   if (!o.isParallel) return o;
 
   config.set('storages:engines:postgresql:database', o.postgresqlDatabase);
-  // Shrink the PG pool in parallel mode so workers
-  // each running DIM-spawned child api-servers don't saturate PG's
-  // default `max_connections=100`.
-  //
-  // 14-worker scaling: compute pool size adaptively from the parallel
-  // job count so a 15-core box (14 workers) doesn't blow past 100 conns.
-  // Per worker we estimate: 2 pools (parent + DIM child) × maxPool
-  // connections each × 2 processes ≈ 4 × maxPool connections. PG default
-  // max_connections=100; reserve 20 for admin/maintenance/replication →
-  // budget is 80 / (workers * 4). Floor at 1 — pg-pool serializes acquire
-  // per pool at max=1, fine for tests since each test awaits its query
-  // sequentially. Cap at 4 to match prior behaviour on low-worker runs.
+  // Shrink the PG pool in parallel mode so workers, each running
+  // DIM-spawned child api-servers, don't saturate PG's `max_connections`
+  // (see computePgPoolMax).
   config.set('storages:engines:postgresql:max', computePgPoolMax());
   config.set('storages:engines:sqlite:path', o.sqlitePath);
   config.set('storages:engines:filesystem:previewsDirPath', o.previewsDirPath);
@@ -258,8 +247,8 @@ export async function applyParallelWorkerConfig (): Promise<WorkerOverrides> {
   config.set('http:previewsPort', o.previewsPort);
   config.set('tcpBroker:port', o.tcpBrokerPort);
 
-  // Per-worker custom-extensions dir. Application.ts:250 reads this key
-  // when resolving customAuthStepFn / future custom hooks; in parallel
+  // Per-worker custom-extensions dir. api-server's application.ts reads this
+  // key when resolving customAuthStepFn; in parallel
   // mode multiple workers would otherwise collide on the shared
   // `<repo>/custom-extensions/` path. Created up front so test fixtures
   // can write into it without a pre-flight mkdir each time.
@@ -292,7 +281,7 @@ export async function applyParallelWorkerConfig (): Promise<WorkerOverrides> {
  *   - `components/cache/src/index.ts` calls `loadConfiguration().catch()`
  *     at module-load — that fires `getConfig().then(c => c.get('tcpBroker:port'))`
  *     and locks the tcp_pubsub broker port BEFORE `mochaHooks.beforeAll`
- *     runs `config.set('tcpBroker:port', 4232)`. With the env mirror set
+ *     runs `config.set('tcpBroker:port', ...)`. With the env mirror set
  *     at parallelWorkerSetup.ts load (transitively required from
  *     `test-helpers/src/index.ts`), boiler's env store has the right
  *     value when the first `getConfig()` resolves.
@@ -306,8 +295,9 @@ export async function applyParallelWorkerConfig (): Promise<WorkerOverrides> {
  *   - `http:port` etc. — `reg-2core` forks with explicit `CORE_PORT` env
  *     and mirroring `http__port` would override that via boiler's env
  *     store, triggering EADDRINUSE.
- *   - PG/SQLite/filesystem — no current subprocess opens those
- *     independent of the parent. Expand selectively if/when needed.
+ *   - SQLite/filesystem: no current subprocess opens those
+ *     independent of the parent. Expand selectively if/when needed. The
+ *     PG database name is set in the environment by `presetWorkerEnv`.
  */
 function applyEnvMirror (o: WorkerOverrides): void {
   process.env.storages__engines__rqlite__url = o.rqliteUrl;
@@ -319,6 +309,20 @@ function applyEnvMirror (o: WorkerOverrides): void {
 // per-worker `tcpBroker:port`. No-op outside parallel mode.
 if (isParallelMode()) {
   applyEnvMirror(getPerWorkerOverrides());
+}
+
+/**
+ * Set this worker's environment (the mirror above and the PostgreSQL database
+ * name, so forked children talk to the database of their parent). To be called
+ * before `boiler.init()`: boiler reads `process.env` once, there. No-op outside
+ * a mocha worker: in the mocha parent it would pin worker 0's ports, which the
+ * workers inherit.
+ */
+export function presetWorkerEnv (): void {
+  if (!isParallelMode() || process.env.MOCHA_WORKER_ID == null) return;
+  const o = getPerWorkerOverrides();
+  applyEnvMirror(o);
+  process.env.storages__engines__postgresql__database = o.postgresqlDatabase;
 }
 
 /**
@@ -368,8 +372,6 @@ export async function spawnWorkerRqlited (o: WorkerOverrides): Promise<void> {
   rqliteChild = child;
 
   // Silently drain stdio so the child doesn't block on a full pipe.
-  // Mocha tests don't need rqlited's chatter; the file pidpath gives
-  // operators a reproducible log target if they want to attach.
   child.stdout?.on('data', () => {});
   child.stderr?.on('data', () => {});
 
@@ -429,8 +431,8 @@ export async function stopWorkerRqlited (): Promise<void> {
 }
 
 /**
- * Convenience composite — apply config overrides + spawn rqlited.
- * Used by mochaHooks.beforeAll in `helpers-base.ts`.
+ * Apply the config overrides, spawn rqlited and create its schema (all
+ * no-ops outside parallel mode). Used by mochaHooks.beforeAll in `helpers-base.ts`.
  */
 export async function setupParallelWorker (): Promise<WorkerOverrides> {
   const o = await applyParallelWorkerConfig();
@@ -466,9 +468,9 @@ async function initWorkerRqliteSchema (o: WorkerOverrides): Promise<void> {
 }
 
 /**
- * Convenience composite — stop rqlited + drop pidfile. Wired into
- * mochaHooks.afterAll. Signal-handler path uses a synchronous-best-
- * effort variant (see `registerCleanupHooks`).
+ * Stop rqlited and drop its pidfile, if `setupParallelWorker` ran. Wired into
+ * mochaHooks.afterAll; process exit and signals use a synchronous best-effort
+ * variant (see `registerCleanupHooks`).
  */
 export async function teardownParallelWorker (): Promise<void> {
   if (!setupDone) return;
@@ -503,7 +505,7 @@ function registerCleanupHooks (): void {
   if (cleanupRegistered) return;
   cleanupRegistered = true;
 
-  // Synchronous best-effort on exit: spawn-sync `kill -SIGTERM <pid>` so
+  // Synchronous best-effort on exit: signal it, so
   // the rqlited process doesn't survive its parent worker.
   process.on('exit', () => {
     if (rqliteChild?.pid != null) {

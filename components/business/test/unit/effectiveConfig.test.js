@@ -133,6 +133,17 @@ describe('[CFGU] effective configuration document', function () {
     assert.deepEqual(viaWildcard, pinned, 'a key of default-config.yml is classified by a wildcard rule: check it is not a secret, then update test/fixtures/effectiveConfig-wildcard-leaves.json');
   });
 
+  it('[CFCL] the account limits are platform-wide, the per-worker limits are not', function () {
+    for (const key of ['limits.account.maxEvents', 'limits.account.maxAttachmentBytes', 'limits.account.maxAccesses', 'limits.fields.maxClientDataBytes',
+      'limits.fields.maxDescriptionBytes', 'limits.accesses.maxPermissions', 'limits.events.maxAttachments', 'limits.events.maxContentBytes']) {
+      assert.equal(findRule(key.split('.'))?.scope, 'platform', key);
+      assert.equal(findRule(key.split('.'))?.class, 'public', key);
+    }
+    for (const key of ['limits.events.maxStreamIds', 'limits.streams.maxDepth', 'limits.requests.maxInflightPerUser']) {
+      assert.equal(findRule(key.split('.'))?.scope, 'core', key);
+    }
+  });
+
   it('[CFC0] the secret and opaque paths are classified as such', function () {
     const secrets = [
       'auth.adminAccessKey', 'auth.accessTokensKey', 'auth.filesReadTokenSecret', 'platform.piiHmacKey', 'letsEncrypt.atRestKey', 'oauth.stateKey',

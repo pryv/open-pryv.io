@@ -398,6 +398,25 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       assert.equal(core.calls[0].body.name, childNameFor(MEMBER, 'acc-membership', 'acc-rel'), 'for the membership that wrote the trigger');
     });
 
+    it('[CSERP4] a recorded child the patient updated (or recorded with a serial by an earlier release) is read by its base id, handed back and recorded under it', async () => {
+      for (const [recorded, rewrites] of [['child-1', 0], ['child-1:1', 1]]) {
+        const mall = fakeMall();
+        // As the handler records a reuse: the serial is the only difference.
+        await ledger.writeRecord({ mall }, 'group', { membershipAccessId: 'acc-membership', member: MEMBER, relationshipAccessId: 'acc-rel', counterparty: PATIENT, scopeStreamId: TEAM, childAccessId: recorded, childName: 'n', expires: CHILD.expires, attribution: 'stamped', grantKey: ledger.grantKeyOf(GRANT_ENDPOINT), state: 'live', stateChangedAt: 1 });
+        const core = fakePatientCore([{ status: 200, body: { access: { ...CHILD, id: 'child-1:2' } } }]);
+        const r = await mint(mall, core, {});
+        assert.equal(r.ok, true, JSON.stringify(r));
+        assert.deepEqual(core.calls.map((c) => c.method + ' ' + c.path), ['GET /accesses/child-1']);
+        assert.equal(r.mintOutcome, 'reused');
+        assert.equal(r.memberAccess.accessId, 'child-1');
+        const rec = await ledger.findRecord({ mall }, 'group', 'acc-membership', 'acc-rel');
+        assert.equal(rec.childAccessId, 'child-1');
+        assert.equal(rec.eventId, ledger.pairEventIdOf('acc-membership', 'acc-rel'));
+        assert.equal(mall.calls.eventsUpdated.length, rewrites, recorded);
+        assert.equal(mall.calls.eventsCreated.length, 1);
+      }
+    });
+
     it('[HMA12] a recorded child about to expire, or without the permissions asked, is deleted and a new one minted', async () => {
       for (const stale of [{ ...CHILD, expires: 1_000_000 + 100 }, { ...CHILD, permissions: [{ streamId: 'notes', level: 'read' }] }]) {
         const mall = fakeMall();

@@ -42,6 +42,7 @@
 // tool with the HF workers stopped.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -85,7 +86,7 @@ require('@pryv/boiler').init({
     const seriesConnection = require('storages').seriesConnection;
     if (seriesConnection == null) {
       console.error('gather-former-series: no series storage configured on this core: nothing to move');
-      process.exit(1);
+      await exitOnceWritten(1);
     }
     const { getUsersLocalIndex } = require('storage');
     const { gatherFormerSeries } = require('business/src/series/namespace.ts');
@@ -96,7 +97,7 @@ require('@pryv/boiler').init({
     if (args.user != null) {
       if (byUsername[args.user] == null) {
         console.error('gather-former-series: no such username on this core: ' + args.user);
-        process.exit(1);
+        await exitOnceWritten(1);
       }
       usernames = [args.user];
     }
@@ -125,10 +126,10 @@ require('@pryv/boiler').init({
     }
     console.log('  failed, left as is              ' + failed.length + '   (re-run to retry)');
     for (const entry of failed) console.log('    ' + entry);
-    process.exit(failed.length > 0 ? 2 : 0);
+    await exitOnceWritten(failed.length > 0 ? 2 : 0);
   } catch (err) {
     console.error('gather-former-series: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

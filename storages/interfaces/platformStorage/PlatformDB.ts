@@ -114,6 +114,18 @@ export interface AccessStateEntry { value: unknown; expiresAt: number }
 
 export interface ExpiredAccessStateEntry { key: string; value: unknown }
 
+/**
+ * How a single-row read may be answered on a store replicated between cores.
+ * Absent: the store's default (as of the leader). `'local'`: from this node's
+ * own copy when it is fresh enough (see the engine), found or not. `'localHit'`:
+ * the same, but a row not found locally is confirmed by a default read (rows a
+ * core reads right after writing them). An engine with one copy ignores it.
+ * Never for a read whose result is written back. Only the engine itself takes
+ * it: the `Platform` wrapper's `getPlatformKv` does not forward it, so a caller
+ * holding the wrapper gets default reads.
+ */
+export type PlatformReadMode = 'local' | 'localHit';
+
 export interface InvitationTokenInfo {
   createdAt: number;
   createdBy: string;
@@ -272,8 +284,15 @@ export interface PlatformDB {
    * single-use nonce/replay markers.
    */
   setAccessStateIfAbsent (key: string, value: unknown, expiresAt: number): Promise<boolean>;
-  getAccessState (key: string): Promise<AccessStateEntry | null>;
+  getAccessState (key: string, read?: PlatformReadMode): Promise<AccessStateEntry | null>;
   deleteAccessState (key: string): Promise<void>;
+  /**
+   * ATOMIC, for a lock whose entry holds its holder's id (a string `value`):
+   * delete the entry, or move its end, ONLY while it holds `value`. True when
+   * this call changed the entry; another holder's is never touched.
+   */
+  deleteAccessStateIfValue (key: string, value: string): Promise<boolean>;
+  extendAccessStateIfValue (key: string, value: string, expiresAt: number): Promise<boolean>;
   /**
    * ATOMIC get-and-delete: return the entry AND delete it in one
    * linearized operation, or null if absent/expired. The single-use
@@ -327,7 +346,7 @@ export interface PlatformDB {
    * read-modify-write updates of indefinite state (retry on false).
    */
   replacePlatformKvIfValue (key: string, expected: string, next: string | null): Promise<boolean>;
-  getPlatformKv (key: string): Promise<string | null>;
+  getPlatformKv (key: string, read?: PlatformReadMode): Promise<string | null>;
   deletePlatformKv (key: string): Promise<void>;
   listPlatformKvKeys (prefix: string): Promise<string[]>;
   /** Keys AND values under a prefix, in one read (same prefix rules as listPlatformKvKeys). */
@@ -479,9 +498,13 @@ const PlatformDB: PlatformDB = {
 
   async setAccessStateIfAbsent (key: string, value: unknown, expiresAt: number): Promise<boolean> { throw new Error('Not implemented'); },
 
-  async getAccessState (key: string): Promise<AccessStateEntry | null> { throw new Error('Not implemented'); },
+  async getAccessState (key: string, read?: PlatformReadMode): Promise<AccessStateEntry | null> { throw new Error('Not implemented'); },
 
   async deleteAccessState (key: string): Promise<void> { throw new Error('Not implemented'); },
+
+  async deleteAccessStateIfValue (key: string, value: string): Promise<boolean> { throw new Error('Not implemented'); },
+
+  async extendAccessStateIfValue (key: string, value: string, expiresAt: number): Promise<boolean> { throw new Error('Not implemented'); },
 
   async consumeAccessState (key: string): Promise<AccessStateEntry | null> { throw new Error('Not implemented'); },
 
@@ -503,7 +526,7 @@ const PlatformDB: PlatformDB = {
 
   async replacePlatformKvIfValue (key: string, expected: string, next: string | null): Promise<boolean> { throw new Error('Not implemented'); },
 
-  async getPlatformKv (key: string): Promise<string | null> { throw new Error('Not implemented'); },
+  async getPlatformKv (key: string, read?: PlatformReadMode): Promise<string | null> { throw new Error('Not implemented'); },
 
   async deletePlatformKv (key: string): Promise<void> { throw new Error('Not implemented'); },
 

@@ -13,10 +13,10 @@ const { USERNAME_REGEXP_STR } = require('api-server/src/schema/helpers.ts');
 /**
  * Middleware to translate the subdomain (i.e. username) in requests (if any) into the URL path,
  * e.g. path "/streams" on host ignace.pryv.io becomes "/ignace/streams".
- * Accepts a list of paths to ignore (e.g. /register, /socket.io), and does not add the
- * username again if it is already present as the path root.
+ * Does not add the username again when it already is the first path segment
+ * (compared without case, as a Host is case-insensitive).
  *
- * @param ignoredPaths Paths for which no translation is needed
+ * @param ignoredPaths Prefixes of the paths left as they are (e.g. `/reg`)
  * @param ignoredSubdomains Host first labels that are never usernames: a fixed
  *   list, or a predicate called with the lowercased label on each request (for
  *   names that change at runtime, e.g. DNS records added after boot)
@@ -44,9 +44,8 @@ export default function (ignoredPaths: readonly string[], ignoredSubdomains?: re
     // Skip core's own subdomain in multi-core mode
     if (isIgnoredSubdomain(firstChunk)) { return next(); }
     // Skip if it is already in the path.
-    const pathPrefix = `/${firstChunk}`;
-    if (req.url.startsWith(pathPrefix)) { return next(); }
-    req.url = pathPrefix + req.url;
+    if (firstSegment(req.url).toLowerCase() === firstChunk.toLowerCase()) { return next(); }
+    req.url = `/${firstChunk}${req.url}`;
     next();
   };
   function isIgnoredPath (url: string): boolean {
@@ -54,6 +53,10 @@ export default function (ignoredPaths: readonly string[], ignoredSubdomains?: re
       return url.startsWith(ignoredPath);
     });
   }
+}
+/** The first path segment of a request URL (`/a/b?c` gives `a`). */
+function firstSegment (url: string): string {
+  return /^\/([^/?]*)/.exec(url)?.[1] ?? '';
 }
 function looksLikeUsername (candidate: string): boolean {
   const reUsername = new RegExp(USERNAME_REGEXP_STR);

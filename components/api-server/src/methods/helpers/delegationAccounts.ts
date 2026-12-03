@@ -39,6 +39,14 @@ const { ready, getLogger } = require('@pryv/boiler');
 const { USERNAME_REGEXP_STR } = require('../../schema/helpers.ts');
 const Deletion = require('business/src/auth/deletion.ts').default;
 const { getStorageLayer } = require('storage');
+const errorsFactory = require('errors').factory;
+const registrationPolicy = require('business/src/emails/registrationPolicy.ts');
+const challenge = require('business/src/emails/challenge.ts');
+const emailsContainer = require('business/src/emails/container.ts');
+const emailsOperations = require('business/src/emails/operations.ts');
+const emailsConstants = require('business/src/emails/constants.ts');
+const timestamp = require('unix-timestamp');
+const { createVerificationMailer } = require('./verificationMail.ts') as typeof import('./verificationMail.ts');
 
 const logger = getLogger('delegations:accounts');
 
@@ -48,7 +56,24 @@ type ProvisionParams = {
   password?: string;
   language?: string;
   invitationToken?: string;
+  /** The registration email-challenge proof for `email`, where registration requires one. */
+  emailProof?: string;
 };
+
+/**
+ * What became of the address given to the creation: `proved` (primary, proved
+ * by code), `asserted` (primary, the platform asks no proof), `pending` (not
+ * the account's email until its holder opens the verification link).
+ */
+type EmailStatus = 'proved' | 'asserted' | 'pending';
+type ProvisionResult = {
+  userId: string;
+  emailStatus?: EmailStatus;
+  /** What waits for the creation to be committed (proof consumption, verification mail). */
+  afterCommit?: () => Promise<{ emailVerificationSent?: boolean }>;
+};
+/** The namespace of the per-address send slot of the creation mails (in place of an account id). */
+const CREATION_MAIL_SLOT = 'delegated-creation';
 
 type ItemLike = { id?: string; data?: { id?: string }; message?: string };
 
@@ -56,6 +81,8 @@ type ItemLike = { id?: string; data?: { id?: string }; message?: string };
 const INVITATION_TOKEN_INVALID = 'invitationToken-invalid';
 const ITEM_ALREADY_EXISTS = 'item-already-exists';
 const FORBIDDEN = 'forbidden';
+/** As a registration answers a missing or wrong email proof. */
+const EMAIL_NOT_VERIFIED = 'Email address not verified: request a verification code and verify it first.';
 
 /** The conflicting fields an "already exists" error names (`data`), else null. */
 function conflictingFields (err: unknown): Record<string, unknown> | null {
@@ -99,6 +126,40 @@ export async function assertDelegatedUsernameAllowed (username: string): Promise
   }
 }
 
+/** As the registration and account.update schemas bound them (schema/helpers.ts). */
+const EMAIL_MAX_LENGTH = 300;
+const LANGUAGE_MIN_LENGTH = 1;
+const LANGUAGE_MAX_LENGTH = 5;
+/** Letters, then subtags (`en`, `pt-BR`): the language also names mail templates and is a mail-service URL segment. */
+const LANGUAGE_TAG = /^[A-Za-z]+(-[A-Za-z0-9]+)*$/;
+/** A registration email proof is a 43-character token; anything much longer is not one. */
+const EMAIL_PROOF_MAX_LENGTH = 256;
+const INVALID_PARAMETERS_FORMAT = 'invalid-parameters-format';
+
+/**
+ * Refuse, with `400 invalid-parameters-format`, an `email`, `emailProof` or
+ * `language` that is not a string within the bounds registration applies.
+ * The method takes no params schema and the core-to-core route passes the
+ * body whole, so both the delegate's core and the creating core check here:
+ * a value that is not what the gate checked must never reach the account.
+ */
+export function assertCreateAccountParams (params: { email?: unknown; emailProof?: unknown; language?: unknown }): void {
+  const delegationError = require('delegation').attach.delegationError;
+  const refuse = (param: string, rule: string) => {
+    throw delegationError(INVALID_PARAMETERS_FORMAT, 'Parameter "' + param + '" must be ' + rule, 400, { param });
+  };
+  if (params.email != null && (typeof params.email !== 'string' || params.email.length > EMAIL_MAX_LENGTH)) {
+    refuse('email', 'a string of at most ' + EMAIL_MAX_LENGTH + ' characters');
+  }
+  if (params.emailProof != null && (typeof params.emailProof !== 'string' || params.emailProof.length > EMAIL_PROOF_MAX_LENGTH)) {
+    refuse('emailProof', 'a string of at most ' + EMAIL_PROOF_MAX_LENGTH + ' characters');
+  }
+  if (params.language != null && (typeof params.language !== 'string' || !LANGUAGE_TAG.test(params.language) ||
+      params.language.length < LANGUAGE_MIN_LENGTH || params.language.length > LANGUAGE_MAX_LENGTH)) {
+    refuse('language', 'a language tag of ' + LANGUAGE_MIN_LENGTH + ' to ' + LANGUAGE_MAX_LENGTH + ' characters');
+  }
+}
+
 /** A random, unguessable password — the passwordless-account marker. */
 function randomPassword (): string {
   return crypto.randomBytes(24).toString('base64url');
@@ -112,7 +173,7 @@ export async function buildSystemCreateAccountDeps (): Promise<{
   mall: unknown;
   now: () => number;
   self: { host: string; hostSlug: string };
-  provisionAccount: (params: ProvisionParams) => Promise<{ userId: string }>;
+  provisionAccount: (params: ProvisionParams) => Promise<ProvisionResult>;
   rollbackAccount: (username: string, userId: string, opts?: { invitationToken?: string }) => Promise<void>;
   logFailure: (err: unknown) => void;
 }> {
@@ -126,13 +187,39 @@ export async function buildSystemCreateAccountDeps (): Promise<{
 
   const host = selfHost(config);
   const self = { host, hostSlug: slug.slugifyHost(host) };
+  const mailer = createVerificationMailer({ config, logger, usersRepository });
 
-  async function provisionAccount (params: ProvisionParams): Promise<{ userId: string }> {
+  async function provisionAccount (params: ProvisionParams): Promise<ProvisionResult> {
     const username = String(params.username || '').trim();
     if (username.length === 0) {
       throw delegationError(DelegationErrorIds.CREATION_FAILED, 'A username for the new account is required', 400);
     }
     await assertDelegatedUsernameAllowed(username);
+    assertCreateAccountParams(params);
+    // The address, where registration on THIS core requires a proved one:
+    // stored as the account's email only with the proof a registration needs;
+    // without it, recorded as pending (it reserves nothing) and a verification
+    // link is mailed. Checked before the invitation token is claimed, so a
+    // refusal claims nothing. Whatever `followRegistrationPolicy` says: that
+    // switch decides who may create accounts, this rule protects the
+    // address (as `account.update { email }` does); the ungated way for an
+    // operator stays system.createUser.
+    const email = typeof params.email === 'string' && params.email.trim() !== '' ? params.email : undefined;
+    let mode: 'none' | EmailStatus = email == null ? 'none' : 'asserted';
+    if (email != null && await registrationPolicy.isRegistrationVerificationRequired()) {
+      if (typeof params.emailProof === 'string' && params.emailProof !== '') {
+        if (!(await challenge.checkProof(email, params.emailProof))) {
+          throw delegationError(FORBIDDEN, EMAIL_NOT_VERIFIED, 403, { emailVerificationRequired: true });
+        }
+        mode = 'proved';
+      } else {
+        // No mail goes to an address another account holds, and none is recorded.
+        if (!(await emailsContainer.isRowFreeFor(username, email))) {
+          throw delegationError(ITEM_ALREADY_EXISTS, 'An account with this email already exists', 409, { email });
+        }
+        mode = 'pending';
+      }
+    }
     // The registration policy of THIS core (the one that creates the
     // account), unless the platform opts out: the invitation token a
     // registration needs here, consumed as a registration consumes it, and
@@ -168,23 +255,26 @@ export async function buildSystemCreateAccountDeps (): Promise<{
       throw delegationError(DelegationErrorIds.USERNAME_TAKEN,
         'The requested username is already taken', 409, { username });
     }
+    let userId: string;
     try {
       const effectivePassword = (typeof params.password === 'string' && params.password.length > 0)
         ? params.password
         : randomPassword();
       const newUser = new User({
         username,
-        email: params.email,
+        // What the gate checked, nothing else; a pending address is not the
+        // account's email (no platform row).
+        email: mode === 'pending' ? undefined : email,
         language: params.language,
         password: effectivePassword,
       });
       // withSession=false: no login session / personal access is created — the
       // account is reachable only through its delegates until a real login.
       await usersRepository.insertOne(newUser, false);
+      userId = newUser.id as string;
       // The first record of its trail. Never throws; a later roll-back treats
       // the trail as an account deletion does (`audit.onUserDelete`).
-      await recordAccountCreated(newUser.id, { source: 'delegation' });
-      return { userId: newUser.id };
+      await recordAccountCreated(userId, { source: 'delegation' });
     } catch (err) {
       // insertOne's own compensateFailedInsert already releases the user-core
       // claim when no local user owns the name; release defensively in case the
@@ -209,6 +299,103 @@ export async function buildSystemCreateAccountDeps (): Promise<{
       throw delegationError(DelegationErrorIds.CREATION_FAILED,
         'Could not create the delegated account', 502);
     }
+
+    // The account exists from here: what follows is not a failed insert.
+    // What may not be undone (the proof consumed, a mail sent) waits for the
+    // creation to be committed (`afterCommit`, called once the delegation
+    // relationship is written): a creation rolled back after this point burns
+    // no proof and mails nobody, and a retry does not mail again.
+    if (mode === 'proved' && email != null) {
+      const proved = email;
+      return {
+        userId,
+        emailStatus: 'proved',
+        afterCommit: async () => {
+          // Best-effort, as in a registration: the proof expires on its own and
+          // consuming it is idempotent; a failed seed leaves the address primary
+          // with registration trust (account.get synthesizes the entry).
+          try {
+            await challenge.consumeProof(proved);
+          } catch (err) {
+            logger.warn('failed to consume the email proof of a controlled-account creation for "' + username + '"',
+              err instanceof Error ? err.message : String(err));
+          }
+          try {
+            await emailsContainer.seedInitial(userId, proved, undefined,
+              { verificationMethod: emailsConstants.METHOD_EMAIL_CODE, verifiedAt: timestamp.now() });
+          } catch (err) {
+            logger.warn('failed to seed the emails of a controlled account "' + username + '"',
+              err instanceof Error ? err.message : String(err));
+          }
+          return {};
+        }
+      };
+    }
+    if (mode === 'pending' && email != null) {
+      let minted: Array<{ value: string; token: string; code?: string | null }>;
+      try {
+        minted = await emailsOperations.addEmails({ errors: errorsFactory, usersRepository },
+          { userId, username, user: { id: userId, username }, accessId: 'system', legacyEmail: null }, [email]);
+      } catch (err) {
+        // The address was taken since the check, or the store failed: the
+        // creation fails as a whole (the roll-back gives the token back).
+        await rollbackAccount(username, userId, tokenClaimed ? { invitationToken: token } : undefined);
+        if ((err as { id?: unknown } | null)?.id === ITEM_ALREADY_EXISTS) {
+          throw delegationError(ITEM_ALREADY_EXISTS, 'An account with this email already exists', 409, { email });
+        }
+        logFailure(err);
+        throw delegationError(DelegationErrorIds.CREATION_FAILED,
+          'Could not create the delegated account', 502);
+      }
+      const pending = email;
+      const language = params.language;
+      return {
+        userId,
+        emailStatus: 'pending',
+        afterCommit: async () => ({ emailVerificationSent: await sendCreationMail(userId, username, pending, language, minted) })
+      };
+    }
+    return mode === 'asserted' ? { userId, emailStatus: 'asserted' } : { userId };
+  }
+
+  /**
+   * The verification mail of a pending address given to a creation. Besides
+   * the budgets of the mail (keyed by the new account, fresh at each
+   * creation), one such mail per address per resend cooldown, whatever the
+   * account: a delegate creating accounts with the same address does not
+   * mail its holder each time. Answers whether the mail went out.
+   */
+  async function sendCreationMail (userId: string, username: string, email: string, language: string | undefined,
+    minted: Array<{ value: string; token: string; code?: string | null }>): Promise<boolean> {
+    // The codes of a mail that is not sent die (the mailer does it for the mails it handles).
+    const dropCodes = async () => {
+      for (const m of minted) if (m.code != null) await emailsOperations.discardCodeQuietly(userId, m.value);
+    };
+    if (!mailer.isLive()) { await dropCodes(); return false; }
+    let reserved: boolean;
+    try {
+      reserved = await emailsOperations.reserveSendSlot(CREATION_MAIL_SLOT, email);
+    } catch (err) {
+      logger.warn('verification mail of a controlled account "' + username + '" not sent: ' +
+        (err instanceof Error ? err.message : String(err)));
+      await dropCodes();
+      return false;
+    }
+    if (!reserved) {
+      logger.info('verification mail of a controlled account "' + username + '" not sent: a creation mailed this address recently');
+      await dropCodes();
+      return false;
+    }
+    let sent = 0;
+    try {
+      // A mail that does not go out never fails the creation.
+      sent = await mailer.send({ id: userId, username, ...(language != null ? { language } : {}) }, minted, false);
+    } catch (err) {
+      logger.warn('verification mail of a controlled account "' + username + '" not sent: ' +
+        (err instanceof Error ? err.message : String(err)));
+    }
+    if (sent === 0) await emailsOperations.releaseSendSlot(CREATION_MAIL_SLOT, email).catch(() => {});
+    return sent > 0;
   }
 
   /** A failure, logged by the error's name and codes (never its message, which may quote the password), never answered. */

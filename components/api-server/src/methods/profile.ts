@@ -13,6 +13,8 @@ const commonFns = require('./helpers/commonFunctions.ts');
 const methodsSchema = require('../schema/profileMethods.ts');
 
 const { getStorageLayer } = require('storage');
+const { ready } = require('@pryv/boiler');
+const { readAccountLimits, fieldRefusal, mergedMap } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 
 type ProfileGetParams = { id?: string };
 type ProfileUpdateParams = { id?: string; update: Record<string, unknown> };
@@ -61,10 +63,18 @@ function withoutReserved (id: string | undefined, data: Record<string, unknown>)
   return out;
 }
 
+/** A profile set without the keys only the server writes: the size limit is about the caller's data. */
+function withoutReservedKeys (id: string | undefined, data: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  const out = { ...(data ?? {}) };
+  if (id === 'private') for (const key of RESERVED_PRIVATE_KEYS) delete out[key];
+  return out;
+}
+
 /**
  * Profile methods implementation.
  */
 export default async function (api: { register: (...args: unknown[]) => void }) {
+  const config = await ready();
   const storageLayer = await getStorageLayer();
   const userProfileStorage = storageLayer.profile;
   // RETRIEVAL / CREATION
@@ -120,6 +130,11 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     }
     userProfileStorage.findOne(context.user, { id: params.id }, null, function (err: Error | null, profileSet: ProfileSet) {
       if (err) return next(errors.unexpectedError(err));
+      // Size limit of the set as merged (limits.fields.maxClientDataBytes),
+      // without the keys only the server writes.
+      const stored = withoutReservedKeys(params.id, profileSet?.data);
+      const refusal = fieldRefusal(readAccountLimits((key: string) => config.get(key)), 'clientData', mergedMap(stored, params.update), stored, 'update');
+      if (refusal != null) return next(refusal);
       if (profileSet) return doUpdate();
       // item missing -> create it
       userProfileStorage.insertOne(context.user, { id: params.id, data: {} }, (function (err: Error | null) {

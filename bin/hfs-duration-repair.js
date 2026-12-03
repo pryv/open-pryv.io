@@ -35,6 +35,7 @@
 // The core may be running.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -78,7 +79,7 @@ require('@pryv/boiler').init({
     const seriesConnection = require('storages').seriesConnection;
     if (seriesConnection == null) {
       console.error('hfs-duration-repair: no series storage configured on this core: durations cannot be checked against the series data');
-      process.exit(1);
+      await exitOnceWritten(1);
     }
     const { getUsersLocalIndex } = require('storage');
     const { getMall } = require('mall');
@@ -95,7 +96,7 @@ require('@pryv/boiler').init({
     if (args.user != null) {
       if (byUsername[args.user] == null) {
         console.error('hfs-duration-repair: no such user on this core: ' + args.user);
-        process.exit(1);
+        await exitOnceWritten(1);
       }
       usernames = [args.user];
     }
@@ -130,10 +131,10 @@ require('@pryv/boiler').init({
     console.log('  check or write failed, skipped  ' + failed.length + '   (left as is; listed below with the error kind)');
     for (const entry of failed) console.log('    ' + entry);
     console.log('  changed under us, skipped       ' + totals.skippedChanged + '   (re-run to retry)');
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('hfs-duration-repair: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

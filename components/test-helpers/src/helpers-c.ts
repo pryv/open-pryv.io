@@ -12,11 +12,14 @@ const require = createRequire(import.meta.url);
  * Loaded by .mocharc.js for node tests
  *
  * Environment variables for test modes:
- * - DISABLE_INTEGRITY_CHECK=1  : per-test opt-out (reg-multicore, default-streams, …)
+ * - DISABLE_INTEGRITY_CHECK=1  : no integrity check (some suites also set it for
+ *                                the time they leave the state inconsistent)
  * - MOCHA_PARALLEL=1           : Parallel mode (also disables caching, cluster_kv IPC,
- *                                and per-test platform/usersIndex integrity hooks —
+ *                                and the platform/usersIndex integrity hooks,
  *                                see helpers-base.ts getMochaHooks for the latter).
  * - PATTERN_C_AUDIT=1          : Enable audit functionality
+ * - STORAGE_ENGINE             : base storage engine (the others follow, see below)
+ * - PRYV_TEST_MANAGED_STORAGE=0: do not mount the managed store
  */
 
 // Signal to helpers-base.ts that this process is an api-server test.
@@ -38,18 +41,12 @@ const testConfig: any = {};
 // Override storage engines via STORAGE_ENGINE env var (e.g. 'postgresql')
 if (process.env.STORAGE_ENGINE) {
   const eng = process.env.STORAGE_ENGINE;
-  // Do NOT override `platform.engine` here. rqlite is the only
-  // supported platform engine; the PG + Mongo PlatformDB impls are
-  // intentionally incomplete. Sequential matrices got
-  // away with the override because the storages barrel always inits
-  // early enough that the default-config value (`rqlite`) wins.
-  // Parallel mode's per-worker `beforeAll` setup pushes
-  // injectTestConfig BEFORE first barrel init, exposing the latent
-  // broken PG/Mongo PlatformDB.
+  // Do NOT override `storages.platform.engine` here: rqlite is the only
+  // platform engine.
   // fileStorage is independently overridable via `storages__file__engine`
   // (honoured by `resolveTestFileEngine`) so the in-process mall agrees
   // with the env source a DIM-forked child server reads — otherwise the
-  // hardcoded 'filesystem' below (forced into the memory scope at :73)
+  // value set below (in the memory scope)
   // shadows the override and the two sides split-brain.
   const { resolveTestFileEngine } = require('./resolveTestFileEngine.ts');
   const { resolveTestSeriesEngine } = require('./resolveTestSeriesEngine.ts');
@@ -126,7 +123,7 @@ base.init({
   ]
 });
 
-// Export mocha hooks. The per-test platform/usersIndex integrity hooks are
+// Export mocha hooks. The platform/usersIndex integrity hooks are
 // skipped in parallel mode pending the cleanup-asymmetry investigation
 // (platform DB vs users repository drift by 1 per test under MOCHA_PARALLEL=1).
 // The clean()-time integrityFinalCheck on events + accesses runs in both modes.

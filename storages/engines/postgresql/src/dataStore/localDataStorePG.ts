@@ -9,6 +9,7 @@
  * PostgreSQL Data Store.
  */
 import { createRequire } from 'node:module';
+import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 import type { LocalTransactionPG as LocalTransactionPGType } from './LocalTransactionPG.ts';
 const require = createRequire(import.meta.url);
 
@@ -67,6 +68,18 @@ const dataStore = ds.createDataStore({
     const events = await userEvents._getStorageInfos(userId);
     const files = await userEvents._getFilesStorageInfos(userId);
     return { streams, events, files };
+  },
+
+  async getLocalUsage (userId: string, bounds: UsageBounds): Promise<LocalUsage> {
+    return await userEvents._getUsage(userId, bounds);
+  },
+
+  async countLocalEvents (userId: string, query: EventCountQuery, max: number): Promise<number> {
+    return await userEvents._countLive(userId, query, max);
+  },
+
+  async getLocalSizes (userId: string, caps: EventSizeCaps): Promise<EventSizes> {
+    return await userEvents._getSizes(userId, caps);
   }
 });
 

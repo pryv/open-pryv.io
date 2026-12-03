@@ -16,18 +16,16 @@ class ChildProcess {
   constructor (launcher: any) {
     this.launcher = launcher;
 
-    // This bit is useful to trace down promise rejections that aren't caught.
     // unhandledRejection's `reason` is genuinely `unknown` per
     // Node's contract; the cast accepts whatever the rejection carried.
     process.on('unhandledRejection', (reason, promise) => this.unhandledRejection(reason as any, promise));
-    // Receives messages from the parent (spawner.js) and dispatches them to the
-    // handler functions below.
+    // Receives messages from the parent (TestServerContext.ts) and dispatches
+    // them to the handler functions below.
     //
     process.on('message', (msg) => this.handleParentMessage(msg as Buffer));
   }
 
-  // Handles promise rejections that aren't caught somewhere. This is very
-  // useful for debugging.
+  // Logs promise rejections that aren't caught somewhere.
   unhandledRejection (reason: any, promise: any) {
     logger.warn(
 
@@ -48,7 +46,7 @@ class ChildProcess {
       this.respondToParent(['ok', msgId, cmd, ret]);
     } catch (err: any) {
       logger.debug('handleParentMessage/catch', err.message);
-      // Using JSON.stringify as message que does nos support Object (just strings)
+      // As a JSON string: the parent makes it the message of an Error.
       this.respondToParent([
         'err',
         msgId,
@@ -93,7 +91,7 @@ class ChildProcess {
     return launcher.launch(injectSettings);
   }
 
-  // Main method to launch the child process.
+  // Nothing to launch: the constructor has set up the message handling.
   //
   run () {
   }

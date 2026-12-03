@@ -24,6 +24,8 @@ const { ApiEndpoint } = require('utils');
 
 const commonFns = require('./helpers/commonFunctions.ts');
 const { streamTreeLimitError } = require('./helpers/streamLimits.ts');
+const { quotaRefusal, quotaAdded } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
+const { readAccountLimits, fieldRefusal, permissionsRefusal, mergedMap } = require('./helpers/accountLimits.ts') as typeof import('./helpers/accountLimits.ts');
 const methodsSchema = require('../schema/accessesMethods.ts');
 const accessSchema = require('../schema/access.ts').default;
 const string = require('./helpers/string.ts');
@@ -444,6 +446,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     applyDefaultsForCreation,
     refuseUnknownFeaturePermissions,
     commonFns.getParamsValidation(methodsSchema.create.params),
+    checkAccessSizesForCreate,
     canonicalizePermissionStreamIds,
     cmcAccessCreateForgePreventionHook,
     cmcAccessInternalPermissionsGuardHook,
@@ -451,7 +454,9 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     delegationAccessCreateLineageHook,
     platformAccessCreateHook,
     dpopBindingCreateGuard,
-    applyPrerequisitesForCreation, applyAccountStreamsValidation,
+    applyPrerequisitesForCreation,
+    checkAccessQuota,
+    applyAccountStreamsValidation,
     refuseAccountFieldNameCollision,
     createDataStructureFromPermissions,
     cleanupPermissions,
@@ -459,6 +464,41 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     cmcAccessProvisionAppScopeHook,
     addIntegrityToContext
   );
+
+  // Size limits (limits.fields, limits.accesses), on what the call sends:
+  // before the server stamps `clientData` and before the creator's
+  // restrictions are appended to `permissions`.
+  function checkAccessSizesForCreate (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
+    const limits = readAccountLimits((key: string) => config.get(key));
+    next(fieldRefusal(limits, 'clientData', params.clientData) ?? permissionsRefusal(limits, params.permissions));
+  }
+
+  // Account quota (limits.account.maxAccesses), once the caller is known to be
+  // allowed to create this access and before any stream or alias is made for
+  // it. An access a platform access creates is the platform's: neither counted
+  // nor refused.
+  async function checkAccessQuota (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
+    const limits = readAccountLimits((key: string) => config.get(key));
+    if (limits.maxAccesses <= 0 || platformAccess.isPlatformAccess(params as never)) return next();
+    next(await quotaRefusal(context.user.id!, limits, { accesses: 1 }));
+  }
+
+  // The same for an update, once the access is loaded: only what the update
+  // carries is checked, against what is stored.
+  function checkAccessSizesForUpdate (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
+    const limits = readAccountLimits((key: string) => config.get(key));
+    const stored = params.targetAccess!;
+    const update = params.update;
+    const refusal = update.clientData === undefined
+      ? null
+      : fieldRefusal(limits, 'clientData', mergedMap(stored.clientData, update.clientData), stored.clientData);
+    next(refusal ?? permissionsRefusal(limits, update.permissions, stored.permissions));
+  }
+
+  // `checkedPermissions` is sent back to accesses.create or update.
+  function checkAccessSizesForCheckApp (context: MethodContext, params: AccessesCheckAppParams, result: AccessesCheckAppResult, next: MethodNext) {
+    next(permissionsRefusal(readAccountLimits((key: string) => config.get(key)), params.requestedPermissions));
+  }
 
   function applyDefaultsForCreation (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
     params.type ??= 'shared';
@@ -907,6 +947,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       const wire = composeWireAccess(newAccess);
       wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
       result.access = wire;
+      if (!platformAccess.isPlatformAccess(newAccess as never)) quotaAdded(context.user.id!, { accesses: 1 });
       // A platform access is invisible to the account's other accesses: no
       // change signal tells them one was created.
       if (!platformAccess.isPlatformAccess(newAccess as never)) {
@@ -948,6 +989,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     delegationAccessUpdateForgePreventionHook,
     platformAccessUpdateForgeHook,
     loadAccessForUpdate,
+    checkAccessSizesForUpdate,
     refuseUnknownFeaturePermissionsForUpdate,
     cmcAccessUpdateStampGuardHook,
     delegationAccessesUpdateGuardHook,
@@ -1558,6 +1600,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     commonFns.basicAccessAuthorizationCheck,
     refuseUnknownFeaturePermissionsForCheckApp,
     commonFns.getParamsValidation(methodsSchema.checkApp.params),
+    checkAccessSizesForCheckApp,
     canonicalizePermissionStreamIdsForCheckApp,
     checkApp
   );

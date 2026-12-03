@@ -12,8 +12,9 @@ const assert = require('node:assert');
 export default request;
 export { request };
 /**
- * Helper for HTTP requests. Returns a SuperAgent request:
- * - that sets the `authorization` header with the given token if any
+ * Helper for HTTP requests to a server. Its `get` / `post` / ... methods take a
+ * path and a token, and return a SuperAgent request:
+ * - that sets the `authorization` header with the given token (else the one `login()` got)
  * - that always succeeds regardless of the HTTP status code (see SuperAgent's `ok()` method)
  * - whose `end()` method calls the given callback function with a single argument if expected
  */
@@ -40,7 +41,8 @@ Request.prototype.execute = function (method: any, path: any, token: any) {
     .set('authorization', authToken);
 };
 /**
- * @param callback (error)
+ * Logs `user` in and keeps the token for the requests made without one.
+ * Calls back with an error unless the login succeeded.
  */
 Request.prototype.login = function (this: any, user: any, callback: any) {
   const targetURL = new URL(user.username + '/auth/login', this.serverURL).href;
@@ -56,7 +58,7 @@ Request.prototype.login = function (this: any, user: any, callback: any) {
     .end((err: any, res: any) => {
       // Wrap assertions in try/catch and forward to callback. Without
       // this, an AssertionError inside the superagent callback throws
-      // synchronously, gets re-raised by boiler/src/logging.ts:153 as
+      // synchronously, gets re-raised by boiler's logging as
       // an unhandledRejection, and kills the whole test runner before
       // mocha can report the failing test.
       // The server's error id and message say WHY a login was refused

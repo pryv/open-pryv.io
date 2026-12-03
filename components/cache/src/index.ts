@@ -253,6 +253,27 @@ function _followUser (userId: string) {
 function _bumpStreamsEpoch (userId: string, storeId: string): void {
   streamsEpochByKey.set(_streamsEpochKey(userId, storeId), ++streamsEpochCounter);
 }
+// Streams writes in progress in this process, per user. A write commits in the
+// database before its invalidation runs here: in between, a read that started
+// before the commit could put its older tree over the one of a read that
+// started after it, and hide the new stream from a caller that has already seen
+// it. No fill is kept while a write is in progress (writes of another process
+// are only covered by their invalidation message).
+const streamsWritesByUserId = new Map<string, number>();
+/**
+ * To call before a write of the user's streams; answers the function to call
+ * once the write is over, after its invalidation (more than one call is harmless).
+ */
+function streamsWriteStarted (userId: string): () => void {
+  streamsWritesByUserId.set(userId, (streamsWritesByUserId.get(userId) ?? 0) + 1);
+  let over = false;
+  return () => {
+    if (over) return;
+    over = true;
+    const left = streamsWritesByUserId.get(userId)! - 1;
+    if (left > 0) streamsWritesByUserId.set(userId, left); else streamsWritesByUserId.delete(userId);
+  };
+}
 function getStreams (userId: string, storeId = 'local') {
   const streams = get(NS.STREAMS_FOR_USERID + storeId, userId);
   if (streams != null && isSynchroActive) synchro!.touchListener(userId);
@@ -263,6 +284,7 @@ function setStreams (userId: string, storeId = 'local', streams?: unknown, expec
   // set-after-unset fence: skip the insert if an invalidation bumped the epoch
   // since the caller captured it (a stale read must not re-poison the cache).
   if (expectedEpoch != null && expectedEpoch !== _peekStreamsEpoch(userId, storeId)) { return; }
+  if (expectedEpoch != null && streamsWritesByUserId.has(userId)) { return; }
   _followUser(userId);
   set(NS.STREAMS_FOR_USERID + storeId, userId, streams);
 }
@@ -397,6 +419,7 @@ const cache = {
   setStreams,
   getStreams,
   getStreamsEpoch,
+  streamsWriteStarted,
   unsetStreams,
   getAccessLogicForId,
   getAccessLogicForToken,

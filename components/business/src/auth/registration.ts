@@ -19,6 +19,7 @@ const { getPlatform } = require('platform');
 const accountStreams = require('business/src/system-streams/index.ts');
 const emailsContainer = require('business/src/emails/container.ts');
 const { foundingVerifyLink } = require('business/src/emails/verifyLink.ts');
+const { discardCodeQuietly } = require('business/src/emails/verificationCode.ts');
 const { isMailKindSwitchedOn } = require('business/src/emails/mailCapability.ts');
 const { User } = require('business/src/users/index.ts');
 const { getLogger, getConfigSync } = require('@pryv/boiler');
@@ -476,6 +477,8 @@ class Registration {
         if (err && !mailing.isLoggedMailFailure(err)) {
           this.logger.error('welcome mail not sent: ' + err.message, { username });
         }
+        // The code of a mail that did not go out dies (best effort).
+        if (err && substitutions.VERIFY_CODE != null) discardCodeQuietly(id as string, email as string).catch(() => {});
       });
     })().catch((err: unknown) => {
       // Defensive: the account exists and the response is sent, so a throw

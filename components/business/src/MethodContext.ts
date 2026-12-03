@@ -172,8 +172,10 @@ class MethodContext {
     // attachment link credential: an attachment read refused or failed before
     // the route replaces the query is audited with it otherwise. `blindedValue`
     // is an external id's claim credential: no route takes it in a query, so
-    // this is a guard for a client that puts it there.
+    // this is a guard for a client that puts it there. `code` (an email
+    // verification code, taken in the body) likewise.
     if (this.originalQuery?.auth) { delete this.originalQuery.auth; }
+    if (this.originalQuery?.code) { delete this.originalQuery.code; }
     if (this.originalQuery?.token) { delete this.originalQuery.token; }
     if (this.originalQuery?.readToken) { delete this.originalQuery.readToken; }
     if (this.originalQuery?.blindedValue) { delete this.originalQuery.blindedValue; }

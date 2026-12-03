@@ -24,6 +24,30 @@ describe('[USRP] Users repository', () => {
   after(async () => {
     await fixtures.clean();
   });
+  describe('[UR00] getUsersRepository()', () => {
+    it('[UR0A] a failed initialisation is not kept: the next call tries again', async function () {
+      // a module instance of its own, whose repository is not initialised yet
+      const fresh = await import('../../../src/users/repository.ts?uninitialised');
+      const { platform } = require('platform');
+      let calls = 0;
+      const init = platform.init;
+      platform.init = async function () {
+        calls++;
+        if (calls === 1) throw new Error('platform store unreachable');
+        return await init.call(platform);
+      };
+      try {
+        await assert.rejects(fresh.getUsersRepository(), /platform store unreachable/);
+        const [first, second] = await Promise.all([fresh.getUsersRepository(), fresh.getUsersRepository()]);
+        assert.ok(first.usersIndex != null, 'the repository is usable');
+        assert.strictEqual(first, second);
+        assert.strictEqual(calls, 2);
+      } finally {
+        delete platform.init;
+      }
+    });
+  });
+
   let username;
   let email;
   let customRegistrationUniqueField;

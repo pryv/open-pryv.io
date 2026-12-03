@@ -169,6 +169,17 @@ storages:
                                       # has waited this long in vain, the next ones fail at once until one is
                                       # answered again. 0 = one attempt. The wait bounds the new attempts,
                                       # not one in progress (a large read is not cut short).
+      localReadFreshnessMs: 1000      # reads that tolerate a short delay (OAuth token introspection: client
+                                      # records, client revocations, the token index) are answered by this
+                                      # core's own copy of the platform DB once it was seen in sync with
+                                      # the leader and while it hears from the leader within this time;
+                                      # otherwise by the leader, as every other read. In normal replication an
+                                      # operator's revoke or suspend then reaches a core that is not the leader
+                                      # after the replication delay (milliseconds); a copy catching up after an
+                                      # outage this process did not notice (a few seconds at most: after 5 s
+                                      # without an answered exchange it checks again) can answer from older
+                                      # data until it has caught up. Whole ms, at most 60000.
+                                      # 0 = always ask the leader (one round trip per read on such a core).
       logFile: null                   # null = the spawned rqlited writes to the master's own stdout/stderr.
                                       # A path (relative to service-core root) = rqlited appends its output
                                       # there instead (rotate with copytruncate). Never piped through the
@@ -727,6 +738,17 @@ account:
   emailVerification:
     tokenMaxAgeMs: 86400000
     resendCooldownMs: 300000
+    # The short code (XXXX-XXXX) printed in verification mails next to the
+    # link, accepted by POST /<username>/account/verify-email; it expires with
+    # the link. `codeMaxAttempts`: wrong tries one code takes before it is dead
+    # (1 to 20). `codeFailuresPerDay`: wrong tries per account and address in a
+    # rolling day (1 to 100; the code cannot be switched off, a value below 1
+    # means the default), after which codes are refused without comparison and new
+    # mails carry the link only. The endpoint takes no access token, so anyone
+    # who knows a username can spend an address's code budget for the day (the
+    # mailed link still works): rate-limit /account/verify-email at the edge.
+    codeMaxAttempts: 5
+    codeFailuresPerDay: 10
     # Registration gate. When true, creating an account requires proving the
     # email address first: the client requests a one-time code
     # (POST {register}/email-challenge), the holder pastes it back
@@ -981,10 +1003,50 @@ limits:
     # maxReadWaitMs 0 refuses at once.
     maxConcurrentReadsPerAccess: 1
     maxReadWaitMs: 30000
+  # Set the account / fields / accesses / events values below (maxStreamIds
+  # excepted) the same on every core of a platform.
+  account:
+    # Quotas of one account, 0 = none (the default). Past one, creating an
+    # event, attaching a file or creating an access answers 403 quota-exceeded;
+    # everything else keeps working (reads, updates, trash, deletions, account
+    # settings, sign-ins, ending a relationship). Approximate: an account can
+    # end above by the calls processed at once, and by what the other API
+    # workers accept within 5 seconds (1 second for files). Ending a
+    # relationship, closing a link, refusing an offer and what a counterparty
+    # delivers pass above it too, in a bounded number of small events (past it:
+    # delete earlier ones, or the relationship's access). Not a
+    # bound on storage: updates always pass, versions and deletion records do
+    # not count, nor do other stores than the account's own.
+    # Events held: trashed ones count; history versions, deletion records,
+    # account fields and high-frequency points do not.
+    maxEvents: 0
+    # Total size of the files attached to those events, in bytes.
+    maxAttachmentBytes: 0
+    # App and shared accesses held: expired ones count; sign-in sessions, OAuth
+    # sessions (their consent grant counts) and the platform's own accesses do
+    # not.
+    maxAccesses: 0
+  # Size limits of stored fields: past one, the write answers 400. New writes
+  # only: a larger item already stored stays readable, and an update of it is
+  # refused only when it makes the field larger. 0 turns one off.
+  fields:
+    # clientData of an event, a stream or an access, or one profile set (UTF-8
+    # bytes of its JSON, as stored after the update).
+    maxClientDataBytes: 65536
+    # description of an event (UTF-8 bytes).
+    maxDescriptionBytes: 65536
+  accesses:
+    # Permission entries of one access, as sent.
+    maxPermissions: 1000
   events:
     # Most distinct streamIds one event may carry; past it events.create /
     # events.update answer 400 invalid-parameters-format. 0 disables it.
     maxStreamIds: 100
+    # Files attached to one event. 0 turns it off.
+    maxAttachments: 100
+    # Content of one event (UTF-8 bytes of its JSON); uploads.maxSizeMb bounds
+    # the request body anyway. Files belong in attachments. 0 turns it off.
+    maxContentBytes: 10485760
   routing:
     # Multi-core: lookups of a /{username}/* name that found no account, per
     # client (IPv4 address or IPv6 /64) and minute, per API worker. Past it the
@@ -1540,6 +1602,15 @@ audit:
     # obligations: 2190 (six years) for HIPAA or when unsure, 1095 otherwise;
     # under 365 the boot warns.
     retentionDays: null
+    # Opt-in: true removes nothing that a recorded export does not hold. The
+    # daily pass (and `node bin/admin.js audit prune`) then cut no further than
+    # the range the exports recorded in the trail (`admin.cli.trail.exported`,
+    # `node bin/admin.js audit export`) cover without a gap from the oldest
+    # record, and never past the retention; with no such export nothing is
+    # removed and a warning is logged. It proves an export was made, not that
+    # it is still kept. Per core, in the configuration files only, like
+    # retentionDays.
+    pruneOnlyExported: false
 
   syslog:
     # Opt-in: containerized deploys typically have no syslog daemon listening

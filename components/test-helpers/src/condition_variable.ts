@@ -34,6 +34,7 @@ class Waiter {
   release () {
     if (this.done) { throw new Error('AF: waiter is not released'); }
     this.done = true;
+    clearTimeout(this.timeout);
     this.resolve();
   }
 }
@@ -61,8 +62,8 @@ class ConditionVariable {
   }
 }
 // A fuse that can be burnt once. As long as it is not burnt, waiters can
-// register to be nofitied when the fuse burns. Once burnt, it always notifies
-// immediately. Like a combination of a boolean and a ConditionVariable.
+// register to be notified when the fuse burns (or rejected after their timeout,
+// if any). Once burnt, it always notifies immediately. Like a combination of a boolean and a ConditionVariable.
 //
 
 class Fuse {

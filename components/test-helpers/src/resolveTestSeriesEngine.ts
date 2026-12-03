@@ -6,7 +6,7 @@
  */
 
 /**
- * The seriesStorage engine for a test run.
+ * The seriesStorage engine for a test run that forces one.
  *
  * Follows the base engine by default, but honours an explicit
  * `storages__series__engine` environment override so a run can pair a base

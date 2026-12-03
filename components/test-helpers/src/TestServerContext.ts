@@ -29,13 +29,11 @@ let spawnCounter = 0;
 /**
  * Spawns child processes that boot a server, one per `spawn()` call.
  *
- * Lazy-fork replacement for the legacy `SpawnContext`: no prespawn pool, no
- * eager env capture at constructor time. Each `spawn()` forks a fresh child
- * with the parent's *current* `process.env`, so per-worker overrides
- * (PG DB name, rqlite URL, etc.) injected by
- * `parallelWorkerSetup.ts` after module load reach the child.
+ * Each `spawn()` forks a fresh child with the parent's *current*
+ * `process.env`, so per-worker overrides (rqlite URL, broker port) that
+ * `parallelWorkerSetup.ts` writes there reach the child.
  *
- * IPC protocol with the child is unchanged: msgpack-encoded
+ * IPC protocol with the child: msgpack-encoded
  * `[msgId, cmd, ...args]` → child handler → msgpack
  * `['ok'|'err', msgId, cmd, retOrErrJson]`. See `child_process.ts`.
  */
@@ -115,9 +113,8 @@ class TestServerContext {
       }
       return arg;
     });
-    // env captured here (per fork), not at constructor time. This is the
-    // material change vs SpawnContext: per-worker env vars applied by
-    // `setupParallelWorker` after module load now propagate to the child.
+    // env captured here (per fork), not at constructor time, so per-worker env
+    // vars applied by `setupParallelWorker` after module load reach the child.
     const newEnv = {
       ...process.env,
       PRYV_BOILER_SUFFIX: '#' + spawnCounter++

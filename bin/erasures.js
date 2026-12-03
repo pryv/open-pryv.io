@@ -25,6 +25,7 @@
 // trigger `ledger-replay`.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -83,13 +84,13 @@ require('@pryv/boiler').init({
       console.log('Note: accountErasure.ledger.enabled is false: no new record is written (the records already there are read).');
     }
 
-    if (args.list) process.exit(await runList(platform, ledger));
-    if (args.check != null) process.exit(await runCheck(platform, ledger, ledger.ledgerKey(config)));
-    if (args.replay) process.exit(await runReplay(config, platform, ledger, ledger.ledgerKey(config)));
+    if (args.list) await exitOnceWritten(await runList(platform, ledger));
+    if (args.check != null) await exitOnceWritten(await runCheck(platform, ledger, ledger.ledgerKey(config)));
+    if (args.replay) await exitOnceWritten(await runReplay(config, platform, ledger, ledger.ledgerKey(config)));
   } catch (err) {
     console.error('Error: ' + (err?.message ?? String(err)));
     if (process.env.DEBUG) console.error(err?.stack);
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

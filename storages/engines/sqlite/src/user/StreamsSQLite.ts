@@ -74,8 +74,10 @@ class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
     // Bust AFTER the write completes (unconditionally) so a concurrent read
     // landing during the write cannot re-cache a pre-mutation tree past the
     // invalidation. Pairs with the streams-cache epoch fence.
+    const writeOver = _internals.cache?.streamsWriteStarted(userId);
     const cb: Callback<StreamItem | null> = (err, res) => {
       if (_internals.cache) _internals.cache.unsetUserData(userId);
+      writeOver?.();
       callback(err, res);
     };
     if (!stream.path) {
@@ -91,10 +93,12 @@ class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
     // Capture the branch choice before delegating, bust after the write (see insertOne).
     const parentIdTouched = typeof updatedData.parentId !== 'undefined';
+    const writeOver = _internals.cache?.streamsWriteStarted(userId);
     const cb: Callback<StreamItem | null> = (err, res) => {
       if (_internals.cache) {
         if (parentIdTouched) { _internals.cache.unsetUserData(userId); } else { _internals.cache.unsetStreams(userId, 'local'); }
       }
+      writeOver?.();
       callback(err, res);
     };
     super.updateOne(userOrUserId, query, updatedData, cb);
@@ -121,8 +125,10 @@ class StreamsSQLite extends BaseStorageSQLite<StreamItem> {
   delete (userOrUserId: UserOrId, query: Query, callback: Callback<{ modifiedCount: number }>): void {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
     // Bust after the soft-delete write completes (see insertOne).
+    const writeOver = _internals.cache?.streamsWriteStarted(userId);
     const cb: Callback<{ modifiedCount: number }> = (err, res) => {
       if (_internals.cache) _internals.cache.unsetUserData(userId);
+      writeOver?.();
       callback(err, res);
     };
     this.updateMany(userOrUserId, query, {

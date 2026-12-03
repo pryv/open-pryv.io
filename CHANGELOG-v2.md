@@ -43,6 +43,116 @@ written: the files are read as before.
   use it (on a rollback to an earlier release, remove them: it does not know them). A core of an earlier
   release ignores the new rows.
 
+### Size limits on stored fields (on by default) and optional account quotas
+
+**Behaviour change.** New writes are now refused when a field is larger than a configurable limit. What
+is already stored is not touched: larger items stay readable, can be trashed, deleted and updated, and
+only an update that makes the field larger is refused.
+
+- An event's `content`: 10 MiB (`limits.events.maxContentBytes`), its `clientData` and `description`:
+  64 KiB each (`limits.fields.maxClientDataBytes`, `limits.fields.maxDescriptionBytes`); a stream's and
+  an access's `clientData`, and one profile set (`profile.update`, `profile.updateApp`): 64 KiB. Sizes
+  are the UTF-8 bytes of the JSON (of the text for a description); on an update, of the merged
+  `clientData` or profile set. Past one: 400 `invalid-parameters-format`, with `data.field` (`update` for
+  a profile set) and `data.maxBytes`.
+- An access's `permissions`: 1000 entries as sent (`limits.accesses.maxPermissions`), on
+  `accesses.create`, `accesses.update` and `accesses.checkApp`; same answer with `data.maxItems`. An
+  event's attachments: 100 files (`limits.events.maxAttachments`), 400 `invalid-operation` with
+  `data.maxAttachments`.
+- `0` turns a limit off. Apps storing pictures or other media as base64 in `content` (`picture/base64`)
+  can pass 10 MiB: use an attachment, or have the operator raise the limit (up to `uploads.maxSizeMb`).
+  Client-side encrypted payloads in `content` count as sent: base64 makes them 4/3 of the plain size.
+- Operators: `node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]...
+  [--json]` lists, per account of a core, what is stored above each limit and the quota figures, before or
+  after the upgrade. Read-only, usernames and counts only.
+- **Boot check:** every `limits.*` key (the ones that existed before included) must be an integer >= 0,
+  or the start is refused; `bin/check-config.js` says it beforehand. Until now an invalid value silently
+  became the default. A key under `limits` that is no setting is a warning.
+- Storage engines kept elsewhere: the `baseStorage` interface goes to **version 3**, two new required methods on
+  the accesses collection (`countHeld`, `permissionCounts`) and one on every collection (`fieldSizes`); an engine
+  declaring 2 is refused at start, as any version mismatch. The data store additions (`getLocalUsage`,
+  `countLocalEvents`, `getLocalSizes`) are optional: with `maxEvents` or `maxAttachmentBytes` set and a local store
+  without the first two, the server refuses to start (the master stops, naming the key and the methods); with no
+  quota nothing changes. See `storages/interfaces/README.md`.
+- The client-side restore of `@pryv/account-backup` goes through the API: it meets these limits and
+  quotas. An owner restoring larger items asks the operator to raise the limit meanwhile. Restores with
+  `bin/backup.js` are not concerned.
+
+**New, off by default: account quotas.** `limits.account.maxEvents`, `maxAttachmentBytes`, `maxAccesses`
+(0 = none). Past one, creating an event, attaching a file or creating an access answers 403
+`quota-exceeded` (`data.quota`: `events`, `attachmentBytes` or `accesses`; `data.limit`). Not a missing
+permission: something must be deleted, or the operator asked. Set the same values on every core.
+
+- **What keeps working:** reads, updates, trash, deletions, account settings, logins.
+- **Ending a relationship is never refused for the quota.** On a full account these still pass, small (16 KiB)
+  and in bounded number: a `consent/revoke-cmc` naming a relationship the account holds and a
+  `consent/invalidate-link-cmc` naming a link still open (20 stored per relationship or link), a
+  `consent/refuse-cmc` (1000 stored). What a counterparty delivers passes too: each type up to 100 stored
+  deliveries of 256 KiB at most per relationship (or per link, for a refusal). Past a bound, delete earlier
+  ones, or end the relationship by deleting its access (`accesses.delete`, never refused). An update turning such an
+  event into another one (another type, other streams, another content, a larger size) is judged like a
+  creation while the account is above its quota: 403 `quota-exceeded`.
+- **What counts:** live events (trashed included), the files attached to them, app and shared accesses
+  (expired ones included, and those made for relationships and OAuth consent grants). Not counted: sign-in
+  and OAuth sessions, the platform's own accesses, account fields, events of other stores (managed, custom).
+- **Approximate:** an account can end above by the calls processed at once, and by what the other API workers
+  accept within 5 seconds (1 second for files). Room freed by a deletion shows within 5 seconds.
+- **Not a bound on storage:** updates always pass, history versions (`versioning.forceKeepHistory`) and
+  deletion records do not count.
+- `account.get` returns `quotas` (`{ events: { limit, used }, ... }`, `used` counted up to one above the limit
+  for events and accesses) when one is set; left out when a figure cannot be counted.
+- **OAuth consent on a full account:** refused before anything is written or withdrawn, 403 `access_denied`
+  with `reason: "quota-exceeded"` (an app-account consent needs room for one event, a registry client's first
+  consent for one access; a consent reusing the client's grant needs none; one replacing it needs none more,
+  and is refused, the grant kept, only while the account is above its quota). A consent the
+  publisher's account has no room to receive leaves no relationship.
+
+### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded
+
+After an `accesses.update` the API returns an access's id as `<base>:<serial>`. Several consent paths compared
+that id with the stored base id and did not find the access:
+
+- **A consent could not be withdrawn through `consent/revoke-cmc`** once its access had been updated (a scope
+  change, a rename), with the id as `accesses.get` returns it: the trigger failed
+  (`cmc-revoke-counterparty-access-not-found`), by the accepter, the requester, a group removing a member or a
+  member leaving (since 2.0.0-rc.10; `accesses.delete` was not affected). The base id now designates the access:
+  a revoke ends the relationship whatever the serial, an outdated one included. The write gate judges that same
+  access: a writer that may not revoke it gets `403` `cmc-revoke-forbidden` at once (it was stored and failed).
+- **A membership narrowed by `accesses.update` swept nothing** (since 2.0.0-rc.53): the accesses minted for the
+  member on patients' accounts, for the teams dropped, lived until their own expiry. They are deleted again and the
+  sweep is recorded (reason `narrowed`). For a membership narrowed on an earlier release: the member keeps those
+  accesses until each expires (at most `cmc.memberAccess.maxTtl` after it was made), the periodic pass does not end
+  them; any later `accesses.update` of the membership (a rename is enough), or revoking it, does.
+- **A member access the patient had updated on its own account was not deleted by an offboarding** (the patient's
+  core answered `409 stale-resource`; residual until its expiry), and a sweep could take one it failed to delete for
+  gone. It is deleted under its current id, and looked for by its base id. The member access ask records and answers
+  the base id.
+- **`consent/scope-update-cmc`** takes `accessId` with its current serial (it was refused with
+  `cmc-scope-update-target-not-counterparty`) or none; an id read before a later `accesses.update` of the grant
+  fails with `stale-access-id`, nothing changed. (A scope update does not change the serial.)
+- **`delegations.detach`**: `keepAccessIds` takes the ids as `accesses.get` returns them (a grant updated since
+  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed). A serial must be the grant's
+  current one: otherwise the call is refused with that same id, `data: { accessId, currentSerial }`, nothing changed
+  (read the grants again, or keep none). Without a serial the grant is kept as it is. A grant named by its serial and
+  updated while the call runs is not kept.
+- **Access references**: a serial is read in plain decimal digits only (`<base>:1e0`, `<base>:0x1`, `<base>: 1` were
+  taken for serial 1 by every method that takes an access id).
+
+### Username in the host, urlencoded `_json`
+
+- **Account names that begin a route name** (DNS-style platforms): on its own host, an account whose name
+  is the start of a path (e.g. `profi` and `/profile/public`, `acces` and `/accesses`) was taken for being
+  in the path already, and the request was read as another account's. Only a first path segment equal to
+  the username (without regard to case) is now left as it is. A path beginning with another account's
+  longer name on an account's host (`alice.<domain>/alice2/events`) is therefore no longer read as that
+  other account.
+- **New usernames that are the first segment of an account route** are refused as reserved words are:
+  `access-info`, `accesses`, `delegations`, `events`, `oauth-apps`, `oauth-publisher`, `shared-secrets`, `streams`,
+  `webhooks` (`account`, `profile` and the others already were). On its own host such an account's
+  `/events` is read as its root. An existing account of that name keeps working by path and restores.
+- **A form body holding `_json` more than once** is refused (400 `invalid-request-structure`), as a
+  repeated `_method` or `_auth` already was; it was ignored, and the form fields taken as the parameters.
+
 ### Platform configuration: restarts from the API, history, validation, files report
 
 Operators: the groundwork for configuring the platform without editing each core's files.
@@ -101,6 +211,80 @@ Operators: the groundwork for configuring the platform without editing each core
   `files: { <key>: { status, reason, layers } }` (the keys and their digests are unchanged; a subtree
   reported as one redacted entry in `keys` is one key in `files`, an array is one key; `files` is left
   out when the report fails, the keys are still answered).
+### Operator tool: tokens left in legacy collector records (security)
+
+- **`node bin/cmc-scrub-credentials.js --legacy-collector`** (`--dry-run` first): removes the access tokens
+  a client library wrote, before 2026-05-27, in plain events: `response/collector-v1` and
+  `invite/collector-v1` (requester's account), `request/collector-client-v1` (the other party's account).
+  Each holds an API endpoint with its token in `content.apiEndpoint`; the token goes, the rest of the URL
+  (scheme, host, port, path) stays. In `request/collector-client-v1` also removed: `content.accessInfo.token`
+  (a stored `access-info` answer, which holds the token) and the user part of any URL in `accessInfo` and
+  `deactivatedDetail`. Any other field stays as it is; those that still hold a credential are counted.
+- Trashed records, deleted records whose content the deletion mode kept, and **version rows** are rewritten
+  too, on PostgreSQL and SQLite; `modified` / `modifiedBy` do not change, the event `integrity` is computed
+  again when the stored one verified (otherwise it is kept and reported).
+- Reported per account, before its first write, and never changed: records per type and state, the accesses
+  of this core that the tokens name (`live` ones listed by account and access id, `not live`, `elsewhere`),
+  and the accesses whose `clientData` holds a copy of a `request/collector-client-v1` event. Tokens are never
+  printed. An error or a signal stops the run between two rows, prints the totals and the account reached,
+  and exits non-zero; of an error only its name, code, account and row id are printed (its message may quote
+  the stored row).
+- **`--report <file>`** (with `--legacy-collector`, dry run or rewrite): the same as JSON Lines, one entry per
+  token and place (account, record type, event id or access id, current or version row, field, the access
+  named and its state, or host and account only when it is elsewhere, copy in `clientData`; layout in the
+  header of the tool). A new file only, mode 0600; the entries of an account are on disk before its first
+  write. **It holds account identifiers**; never a token nor a full endpoint.
+- Not reached: those `clientData` copies (counted only), records on other cores, managed-store events, copies an
+  app made in events of other types, and storage residue (PostgreSQL dead tuples and archived WAL, SQLite free
+  pages and WAL), backups and dumps. Clients that sync with `modifiedSince` do not see the rewrite and
+  keep the copy they have.
+- **Operator action** (only if your platform hosted such an app):
+  1. on EVERY core, `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <file>`, before the
+     first rewrite anywhere; keep the files (after the rewrite the accesses named by the tokens can no longer be
+     listed); check with the app's author that no client still reads a token from these records;
+  2. on each core, the same without `--dry-run` (another report file);
+  3. run the dry run again until it finds 0 to rewrite: a running core may have written meanwhile;
+  4. start a **new full backup**: an incremental one does not carry the rewritten rows (`modified` does not
+     change), and restoring that chain brings the tokens back;
+  5. revoke the live accesses listed that are no longer used.
+
+  On a multi-core joiner add `--config <host-config.yml>`. Without the option the tool handles the CMC records (next
+  entry).
+
+### Operator tool: version rows and deleted CMC records (security)
+
+- `node bin/cmc-scrub-credentials.js` (the CMC records, without `--legacy-collector`) now also removes the tokens
+  kept in **version rows**, on PostgreSQL and SQLite. A core that ran with `versioning.forceKeepHistory` could hold
+  them in the history of an accept, refuse or back-channel record, where the tool only named the record. `modified`
+  does not change and the `integrity` of a row is computed again when the stored one verified (otherwise it is kept
+  and listed). The version rows of a record still mid-flight wait for it: that record is counted as skipped.
+- Deleted records whose content the deletion mode kept are rewritten the same way (the tool did not see them).
+- Output: the lines `version rows scrubbed <n>` and `deleted records scrubbed <n>` when there are any (with
+  `--dry-run`, those it would). `NOT CLEANED` now lists only the live records with a version row that cannot be
+  rewritten (one of another type). Other lines are unchanged.
+- **Operator action** (only if a core ran before 2.0.0-rc.24 with `versioning.forceKeepHistory`, or with a deletion mode that keeps content): run it once on
+  each core, `--dry-run` first, then start a new full backup (an incremental one does not carry the rewritten rows).
+
+### Account emails: one change of the primary email at a time
+
+- Making an address primary in two ways at the same moment (the verification link or code of an account with no
+  primary email, `emails.setPrimary`, `account.update { email }`) could leave two primary entries in
+  `account.get`'s `emails`; `emails.remove` could remove, and release on the platform, the address being made
+  primary; and removing an address while its link or code was used could leave it reserved by the account with no
+  entry, so that nobody else could register it. These changes of one account now run one after the other.
+- **`PUT /account`** (`account.update`) with `email`, `emails.setPrimary` or `emails.remove` (and, on an account whose
+  emails record is being created, `emails.add` or `emails.resend`) that waits more than 10 seconds for another one,
+  or whose turn ends before it writes, is refused with `429 too-many-requests` and `Retry-After: 5`. The operations
+  of one `emails` object are applied in order: those before the refused one stay applied (an `add` and its mail).
+- `POST /account/verify-email` never answers it: an address whose removal comes first answers the same
+  `401 invalid-access-token` as any link or code that is not valid (as does one that could not get its turn: the link
+  can be opened again; a code is spent, so use the link of the same mail or ask for a new one), and an address proved but not made primary answers `200` without `primary`, as before.
+
+### Registration: the invitation token of a failed account creation is given back
+
+- When the account could not be written after its invitation token was checked (a storage failure, or an email
+  taken by another account in between), a registration or a `delegations.createAccount` was refused but the token
+  stayed consumed. It is usable again.
 
 ### Platform trail: retention (off by default) and export
 
@@ -126,11 +310,46 @@ Operators: the groundwork for configuring the platform without editing each core
   the path) when the audit filters keep that id; it is refused when this process cannot write that
   record, and exits with status 1 when the record fails once the files are written. Export before the
   retention removes records you must keep elsewhere.
+- **Export watermark (opt-in)**: new per-core key **`audit.platformTrail.pruneOnlyExported`** (`false`
+  by default; `true` or `false`, anything else refused at boot and by `bin/check-config.js`). When
+  `true`, a removal goes no further than the range the exports recorded in the trail
+  (`admin.cli.trail.exported`) cover without a gap from the oldest record (an export holds
+  `[--since, --until)`, one without `--since` holds everything before its `--until`; consecutive exports
+  join), and never past the retention. With no such export nothing is removed and a warning is logged
+  with the number of records left. The removal record then carries `diff.pruneOnlyExported: true` and
+  `result.exportedUntil`. YAML only, per core, like `retentionDays`; the boot and check-config warn when
+  it is on with no retention (the daily pass then removes nothing) or when the filters drop the export
+  record. It proves that an export was made, not that it is still kept.
+- **`node bin/admin.js audit prune --before <when> --dry-run | --yes`**: removes by hand the records of
+  this core's platform trail older than `<when>` (a duration such as `400d`, or an ISO 8601 date-time),
+  under the rules of the daily pass: oldest first, at most 50,000 per run (run it again for more), the
+  record of the removal (`admin.platformTrail.pruned`, subject `cli` with the OS user, `diff.before`)
+  written and read back before anything goes, the export watermark honoured. Refused when `<when>` is
+  later than the retention allows (with no retention: 30 days ago at the latest), when its record cannot
+  be written or would not be kept, and while another removal of the core runs (the daily pass and the
+  command share a window in the platform store; after a run that was stopped, the window expires within
+  an hour). `--dry-run` prints the cut, the count, the first and last record and what the watermark
+  holds back, and writes nothing. `<when>` (also for `audit tail --since` and `audit export --since /
+  --until`) is now read strictly: a duration, a date (00:00 UTC) or an ISO 8601 date-time with its
+  zone; a date-time without a zone, trailing text or a day the month does not have is refused instead
+  of being guessed.
+- **Residual risk, a new manual deletion path:** the command needs shell access as the server's user
+  and applies the configuration it is started with, so a `--config` file or an environment override
+  can lower a configured retention down to the 30-day floor and turn the watermark off for that run.
+  Whatever the files say, it never removes a record younger than 30 days, only an oldest prefix, and
+  never without writing the record of the removal first (with the `retentionDays` and
+  `pruneOnlyExported` it ran with). Forward the audit syslog channel off the host if the record of a
+  removal must survive a later removal.
+- The removal record now says what started it: `result.trigger` is `pass` (the daily pass) or `cli`
+  (`audit prune`).
 - New audit method ids `admin.platformTrail.pruned` and `admin.cli.trail.exported`, in the
   `admin-acts` group (kept in the platform trail by default).
-- **Operator action:** none unless you set the key. Choose the period with your retention obligations
-  in mind: 2190 days (six years) for HIPAA or when unsure, 1095 otherwise (INSTALL.md, Platform trail:
-  retention and export).
+- **Operator action:** with no key set, nothing is removed automatically, but `audit prune` can remove
+  records older than 30 days by hand on every core: restrict shell access as the server's user, and
+  watch for `admin.platformTrail.pruned` records with `trigger: 'cli'`. Choose the retention period
+  with your obligations in mind: 2190 days (six years) for HIPAA or when unsure, 1095 otherwise
+  (INSTALL.md, Platform trail: retention and export). To keep an archive of everything removed, make a
+  first export without `--since`, export on a schedule after that, and set `pruneOnlyExported: true`.
 
 ### Security: one counterparty per relationship slug (behaviour change)
 
@@ -143,7 +362,7 @@ Operators: the groundwork for configuring the platform without editing each core
   the incoming accept (requester side) fails with `cmc-counterparty-identity-conflict`
   (`failure.detail.cause`: `live-relationship`, `anchor-stream`, `relationship-record`, `own-identity`);
   nothing is created, minted or delivered, and it is not retried. `cmc-counterparty-conflict-check-failed`
-  (retried) is the same check when the account's accesses or streams could not be read.
+  (retried) is the same check when the account's accesses, streams or relationship records could not be read.
 - Identities are compared exactly: user name (lower case) and host (lower case, one trailing dot removed, port
   kept), and only among counterparties of the same slug: `bob@clinic.example.com.` (trailing dot) has another
   slug than `bob@clinic.example.com`, hence other streams, and never counts as the same counterparty for
@@ -159,6 +378,33 @@ Operators: the groundwork for configuring the platform without editing each core
 - Accepter side: when a per-peer stream of a new relationship cannot be created or read back, the accept now
   fails with the retried `cmc-counterparty-conflict-check-failed` and no grant is minted (before, the failure was
   logged and the grant minted anyway).
+### Multi-core: token introspection no longer waits on the platform leader
+
+- On a core whose platform database node is not the leader (a non-voter, or a voter in another region),
+  `POST /oauth2/introspect` read the caller's client record, the token index, the client revocation and the
+  token's client record from the leader: one network round trip each, on every call. These reads are now
+  answered by the core's own copy of the platform database once that copy was seen in sync with the
+  leader, and while it hears from the leader within `storages.engines.rqlite.localReadFreshnessMs` (1000 ms by
+  default); by the leader otherwise. An active token then costs no leader round trip for a `client_secret`
+  caller; a token the core does not find locally is still confirmed by the leader (one round trip).
+- What a resource server sees: a token revoked at `/oauth2/revoke`, a deleted or expired session and a
+  withdrawn consent read `active: false` at once, as before (the token's core checks its own data). An
+  operator's `revoke` or `suspend` of a client, made on another core, is seen after the replication delay
+  (milliseconds in normal operation) instead of immediately. A copy that lost contact with the leader for
+  longer than `localReadFreshnessMs` is not used, and after a read or write of a core process got no answer,
+  or after 5 s without any answered platform exchange, that process uses the copy again only once it was seen
+  in sync (it applied what it missed). What remains: a platform node down and back within those few
+  seconds, between two exchanges of a process, without that process noticing, can answer it from its older
+  copy until it has replayed those seconds of writes. `localReadFreshnessMs: 0` restores the previous
+  behaviour.
+- With an external `rqlited` (`storages.engines.rqlite.external`): its user also needs the `status` permission for
+  these local reads (otherwise they go to the leader, with one warning in the log); behind a load balancer over
+  several nodes, set `localReadFreshnessMs: 0`.
+- With `oauth.perUserIssuer`, the lookup that tells whether an account's host is served by this core (on every
+  OAuth endpoint) uses the routing cache (`cluster.userCoreCache`), like the routing of API requests, instead
+  of a platform read per request; a name the cache does not find is still confirmed by a platform read, so a
+  just-registered account gets its issuer at once. An account moved to another core keeps its issuer on its
+  former core for up to `positiveTtlMs` (30 s by default), where no consent or token can be issued for it.
 
 ### Operators: the platform backup carries the runtime DNS records
 
@@ -357,8 +603,78 @@ Operators: the groundwork for configuring the platform without editing each core
   `data: { email }`, as registration answers it; it was answered `409 delegation-username-taken`.
 - The four `delegation.*` limits accept a positive integer (a decimal string too) or, for the switch, a boolean;
   0 or below means the default; any other value refuses the start (`Invalid delegation configuration`).
-- The address given to `createAccount` is not proved, also when `account.emailVerification.requireAtRegistration`
-  is on (unchanged, now stated).
+
+### Security, behaviour change: `delegations.createAccount` no longer takes an unproved address where registration requires a proved one
+
+- On a platform with `account.emailVerification.requireAtRegistration: true`, the `email` given to
+  `POST /<username>/delegations/controlled` was stored as the new account's email and reserved on the platform with no
+  proof: the address's owner could no longer register with it, and the account's mails went to it. Now, on such a
+  platform (whatever `delegation.accountCreation.followRegistrationPolicy`):
+  - with the new optional parameter `emailProof` (the proof of `POST {register}email-challenge/verify` for that
+    address, as a registration sends it), the address is the account's email, proved; a proof that is not valid
+    answers `403 forbidden` with `data.emailVerificationRequired: true` and nothing is created;
+  - without it, the account is created with no email: the address is recorded as pending (it reserves nothing, as an
+    address added with `emails.add`), and a verification link is mailed to it when the verification mail is on
+    (`services.email.sendVerifyEmail`, `auth.emailVerificationPageURL`). Until its holder opens the link, no password
+    reset mail can be sent for the account.
+- The answer gains `emailStatus` (`proved`, `asserted` when the platform asks no proof, `pending`; absent when no
+  `email` was given) and, with `pending`, `emailVerificationSent`. `false` when the verification mail is off or
+  not configured on the core that created the account, a budget is used, a creation mailed the same address
+  within `account.emailVerification.resendCooldownMs`, or the mail could not be delivered: send it later with
+  `account.update { emails: { resend: [address] } }` and a token of the account.
+- The proof is consumed and the mail sent only once the creation is complete: a creation that fails mails
+  nobody and leaves the proof usable for a retry.
+- `email`, `emailProof` and `language` are refused with `400 invalid-parameters-format` unless they are strings
+  within the bounds registration applies (`email` 300 characters, `language` 1 to 5, and a language tag such as
+  `en` or `pt-BR`); also on the core-to-core route.
+- Platforms that do not require a proved address at registration are unchanged (`emailStatus: "asserted"`).
+- Multi-core: the rule is applied by the core that creates the account; during an upgrade, a core of an earlier
+  release still stores the address as before.
+- `POST /<username>/account/request-password-reset` for an account with no email answers as when the mail is sent,
+  and attempts no mail.
+
+### Email verification: a short code next to the link
+
+- The verification mail of an account address (the welcome mail of an unproved founding address, an added address,
+  a resend, an address given to `delegations.createAccount` that awaits proof) now also carries a short code,
+  `XXXX-XXXX` (8 characters, no `0/O/1/I`), in the new mail variable **`VERIFY_CODE`**.
+  `POST /<username>/account/verify-email` accepts it as `{ appId, code }`, optionally with `email` to name the
+  address; a value of 16 characters or less sent in `token` is read as a code, so a client that posts what the
+  person pasted keeps working. Case, spaces and dashes are ignored. The link and its token are unchanged. Exactly
+  one of `token` and `code`: neither or both answers `400 invalid-parameters-format`.
+- A code works once, expires with the link (`account.emailVerification.tokenMaxAgeMs`), and dies after
+  `account.emailVerification.codeMaxAttempts` wrong tries (5). After `codeFailuresPerDay` wrong tries (10) on one
+  address of an account within a day, codes for it are refused and new mails carry the link only until the day has
+  passed. Every refusal answers `401 invalid-access-token` (`The verification code is invalid or expired.`), with no
+  detail. A verification by code or by link ends both. An address verified by code reads
+  `verificationMethod: "email-code"`. Without `email`, a wrong value costs one try on every address of the account
+  awaiting proof: clients that know the address should send it. A code exists only in a mail that went out: none
+  is minted when the verification mail is off, and one whose mail is not sent (throttled, budget, failure) dies.
+  A code presented while a wrong try on it is being counted is refused once: retry.
+- **Operators:** stored mail templates are not changed by an upgrade. To print the code, set the bundled
+  `verify-email` and `welcome-email` templates again (`node bin/mail.js templates set <type> <lang> html --file
+  components/mail/templates/<type>/<lang>/html.pug`, for `en` and `fr`), or add an `if VERIFY_CODE` block to your
+  own. A template without it keeps printing the long token, which still verifies. With `microservice` or
+  `mandrill` delivery, add `VERIFY_CODE` to the templates held there. The endpoint takes no access token: anyone
+  who knows a username can spend an address's code budget for the day (the link is not affected); rate-limit
+  `/account/verify-email` at the edge.
+
+### Security: the language of a mail cannot change the mail-service URL
+
+- With `services.email.method: microservice`, the account's language is a path segment of the URL the mail is
+  posted to (`<url>/<template>/<language>`), and the language of an account created by a delegate was not
+  validated: a crafted value could post the mail (service key, recipient, link or reset token) to another path of
+  the mail service. A language that is not a language tag (`en`, `pt-BR`) is now replaced by
+  `services.email.defaultLang` (else `en`) for every mail and delivery method.
+
+### Behaviour change: the first proved address of an account without email becomes its email
+
+- `POST /<username>/account/verify-email`: when the account has no primary email, the address the link proves becomes
+  it (no `emails.setPrimary` call needed); the answer then carries `primary: true`. Accounts that have a primary email
+  are unchanged.
+- Account deletion: a controlled account whose only address is still pending verification counts as having no email
+  (`controlledAccountsWithoutEmail`), since no password reset can be sent to it; `hasEmail` of
+  `delegations/controlled-side/status` follows the same rule.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

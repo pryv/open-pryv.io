@@ -81,8 +81,10 @@ class StreamsPG extends BaseStoragePG<StreamLike> {
     // failures) so a concurrent read landing during the write cannot re-cache a
     // pre-mutation tree past the invalidation. Pairs with the streams-cache
     // epoch fence: pre-commit reads are epoch-skipped or removed by this bust.
+    const writeOver = _internals.cache.streamsWriteStarted(userId);
     const cb: Callback<StreamLike | null> = (err, res) => {
       _internals.cache.unsetUserData(userId);
+      writeOver();
       callback(err, res);
     };
     if (!stream.path) {
@@ -112,8 +114,10 @@ class StreamsPG extends BaseStoragePG<StreamLike> {
     // Capture the branch choice BEFORE delegating (super may mutate updatedData),
     // then bust after the write completes (see insertOne).
     const parentIdTouched = typeof updatedData.parentId !== 'undefined';
+    const writeOver = _internals.cache.streamsWriteStarted(userId);
     const cb: Callback<StreamLike | null> = (err, res) => {
       if (parentIdTouched) { _internals.cache.unsetUserData(userId); } else { _internals.cache.unsetStreams(userId, 'local'); }
+      writeOver();
       callback(err, res);
     };
     super.updateOne(userOrUserId, query, updatedData, cb);
@@ -122,8 +126,10 @@ class StreamsPG extends BaseStoragePG<StreamLike> {
   delete (userOrUserId: UserOrId, query: Query, callback: Callback<{ modifiedCount: number }>): void {
     const userId = (typeof userOrUserId === 'string') ? userOrUserId : userOrUserId.id;
     // Bust after the soft-delete write completes (see insertOne).
+    const writeOver = _internals.cache.streamsWriteStarted(userId);
     const cb: Callback<{ modifiedCount: number }> = (err, res) => {
       _internals.cache.unsetUserData(userId);
+      writeOver();
       callback(err, res);
     };
     this.updateMany(userOrUserId, query, {

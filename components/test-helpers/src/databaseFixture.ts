@@ -88,9 +88,9 @@ class DependentsList {
   }
 
   /**
-   * Adds a dependent fixture item and creates it in the DB, before calling the given callback (`cb`) if any.
-   * @template {FixtureItem} T
-   * @param [cb]
+   * Creates the item in the DB and adds it to the list, then calls `cb(item)` if
+   * given. Resolves with the item once the callback and every item it created
+   * below this one are done.
    */
   addAndCreate (fixtureItem: any, cb?: any) {
     const creation = this.createItem(fixtureItem, cb);
@@ -130,10 +130,16 @@ class DependentsList {
     return this.dependentItems.length > 0;
   }
 
+  /** Takes the items matching `predicate` out of the list. */
+  take (predicate: (item: any) => boolean): any[] {
+    const taken = this.dependentItems.filter(predicate);
+    this.dependentItems = this.dependentItems.filter((item) => !predicate(item));
+    return taken;
+  }
+
   /**
-   * Calls function for each dependent item, accumulating the promises returned by the function and
-   * then returning a promise that only resolves once all individual promises
-   * resolve (aka Promise.all).
+   * Calls the function on every dependent item at once; resolves when all its
+   * promises do.
    */
   all (fn: any) {
     return Promise.all(this.dependentItems.map(fn));
@@ -158,8 +164,8 @@ class FixtureItem {
   }
 
   /**
-   * Merges attributes given with generated attributes and returns the
-   * resulting attribute set.
+   * The item's attribute set: generated ones, overridden by `fakeAttributes()`,
+   * overridden by those given.
    */
   attributes (attrs: any) {
     return deepMerge({
@@ -186,7 +192,7 @@ class FixtureItem {
   }
 
   /**
-   * To override if needed.
+   * Must be overridden.
    */
   async remove () {
     throw new Error('Not implemented');
@@ -203,20 +209,25 @@ class DatabaseFixture {
   }
 
   /**
-   * Creates a Pryv user. If a callback is given (`cb`), it is called after
-   * the user is created.
+   * Creates a Pryv user, removing first the one of that name if any. If a
+   * callback is given (`cb`), it is called after the user is created.
    */
   async user (name: any, attrs: any = {}, cb?: any) {
     await initMall();
+    // The same user built again (a `beforeEach`): the earlier item goes first,
+    // else `clean` would remove that user several times at once.
+    for (const earlier of this.dependents.take((item: any) => item.context.userName === name)) await earlier.remove();
     const u = new FixtureUser(this.context.forUser(name), name, attrs);
     await u.remove();
     return await this.dependents.addAndCreate(u, cb);
   }
 
   /**
-   * Cleans all created structures from the database. Usually, you would call
+   * Removes the users created through this fixture. Usually, you would call
    * this in an afterEach function to ensure that the database is clean after
-   * running tests.
+   * running tests. Rejects (after the removal) when the integrity check of all
+   * events and accesses, run first, found a problem; `DISABLE_INTEGRITY_CHECK=1`
+   * skips that check.
    */
   async clean () {
     let integrityError;
@@ -279,8 +290,7 @@ class FixtureUser extends FixtureItem {
   }
 
   /**
-   * Removes all resources belonging to the user, then creates them again,
-   * according to the spec stored here.
+   * Inserts the user (its dependents create themselves).
    */
   async create () {
     const attributes = this.attrs;
@@ -404,8 +414,8 @@ class FixtureEvent extends FixtureItem {
   }
 
   fakeAttributes () {
-    // NOTE no need to worry about streamId, this is enforced by the
-    // constructor.
+    // NOTE no stream ids: `stream.event()` sets them, the caller of
+    // `user.event()` gives them.
     return {
       id: `c${Charlatan.Number.number(15)}`,
       time: Charlatan.Date.backward().getTime() / 1000,

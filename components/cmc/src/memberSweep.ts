@@ -54,6 +54,7 @@ import * as C from './constants.ts';
 import * as ledger from './memberLedger.ts';
 import { revokeRecords, deleteChildThroughGrant } from './handleMemberRevoke.ts';
 import { isAccountGoneError } from './accountWriteGuard.ts';
+import { accessBaseId } from 'business/src/accesses/refs.ts';
 import { peerEndpointOf } from './peerEndpoints.ts';
 import type { CmcAccessLike, CmcLogger, MallLike, OutboundDeps } from './_types.ts';
 import type { StoredLedgerRecord } from './memberLedger.ts';
@@ -116,7 +117,9 @@ function createMemberSweep (deps: SweepDeps) {
   const revokeDeps = { mall: deps.mall, fetch: deps.fetch, timeoutMs: deps.timeoutMs, logger: deps.logger, now };
 
   async function sweepMembership (userId: string, membershipAccess: CmcAccessLike, reason: string, options: SweepOptions = {}): Promise<SweepOutcome> {
-    const membershipAccessId = membershipAccess.id;
+    // As stored: the ledger names the access by its base id, an update hook
+    // hands over the API's `<base>:<serial>`.
+    const membershipAccessId = accessBaseId(membershipAccess.id) ?? membershipAccess.id;
     let records = (await ledger.recordsOfMembership(ledgerDeps, userId, membershipAccessId))
       .filter((r) => r.state === 'live' || r.state === 'residual');
     if (options.recordFilter != null) records = records.filter(options.recordFilter);

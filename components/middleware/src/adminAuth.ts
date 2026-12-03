@@ -40,7 +40,9 @@ import { readPeerAuth, verifyPeerCall, isPeerAuthorization, hostOfUrl } from 'bu
  * Some routes check their own credential (a personal token of the account, a
  * one-time join token) or need none: the gate lets them through.
  *
- * Every refusal answers 404, as an unknown route does (no hint to retry).
+ * Every refusal answers 404, as an unknown route does (no hint to retry),
+ * except a session that holds the permission but lacks the recent second
+ * factor: 403 `stepUp`.
  * The resolved subject `{ kind, userId?, permissions, denied }` is set on the
  * request (`req.adminSubject`) and its method context. The admin key and the
  * setup session hold every permission: a local policy binds role holders,
@@ -49,7 +51,8 @@ import { readPeerAuth, verifyPeerCall, isPeerAuthorization, hostOfUrl } from 'bu
  * Origin rule: a request that carries an `Origin` and is not authenticated by
  * the admin key is accepted only from the core's own origin, the platform's
  * portal origin (`portal.site` with the topology, or `portal.url`) or one listed in
- * `portal.cors.allowedOrigins`, and gets CORS headers for that origin only.
+ * `portal.cors.allowedOrigins`, and gets CORS headers for that origin only;
+ * a signed core-to-core call that carries an `Origin` is refused.
  * Admin-key calls and requests without `Origin` keep the API-wide behaviour.
  */
 
@@ -60,7 +63,7 @@ export type AdminSubject = {
   /** The administrator's account (admin session). */
   userId?: string;
   permissions: ReadonlySet<AdminPermission>;
-  /** Admin session: the permissions of its roles not held on this core, and why (empty for the key and setup). */
+  /** Admin session: the permissions of its roles not held on this core, and why (empty for the other kinds). */
   denied: readonly DeniedPermission[];
   /** Admin session: its row, its role row and its id (the token's SHA-256, for audit records). */
   session?: AdminSession;

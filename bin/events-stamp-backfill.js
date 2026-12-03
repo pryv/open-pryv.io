@@ -31,9 +31,8 @@
 // modes clear these properties on purpose. Writes pass `skipVersioning` and go
 // through the mall, which recomputes the event's integrity.
 //
-// Version rows: REPORTED, NOT REWRITTEN (no supported write path addresses a
-// version row; see bin/cmc-scrub-credentials.js). A core with history off,
-// the default, has none.
+// Version rows: REPORTED, NOT REWRITTEN. A core with history off, the default,
+// has none.
 //
 // Usage:
 //   node bin/events-stamp-backfill.js --dry-run              # report only
@@ -45,6 +44,7 @@
 // Run once per core. Safe to re-run. No restart needed.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -105,7 +105,7 @@ require('@pryv/boiler').init({
     if (args.user != null) {
       if (byUsername[args.user] == null) {
         console.error('events-stamp-backfill: no such user on this core: ' + args.user);
-        process.exit(1);
+        await exitOnceWritten(1);
       }
       usernames = [args.user];
     }
@@ -137,10 +137,10 @@ require('@pryv/boiler').init({
       console.log('    ' + u.username + ': ' + u.rewritten + ' event(s)' +
         (u.versionRows > 0 ? ', ' + u.versionRows + ' version row(s)' : ''));
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('events-stamp-backfill: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 
