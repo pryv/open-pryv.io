@@ -13,7 +13,13 @@ import { getStorageLayer } from 'storage';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { getErasuresLocal } from 'business/src/auth/erasures.ts';
 import { getLogger } from '@pryv/boiler';
+import { pubsub, ACCESS_UPDATED, USERNAME_BASED_ACCESSES_CHANGED } from 'messages';
+import { webhooks } from 'business';
+import { composeWireAccess } from 'business/src/accesses/refs.ts';
+import { reindexAccessNonFatal } from 'platform/src/accessIndex.ts';
 import { deleteAccessChainRecorded, recordAccessWrite } from './accessWriteAudit.ts';
+import { notifyScopedAccessChange } from './accessDeletion.ts';
+import { rescopeWebhooksOfAccess } from './webhookScopes.ts';
 import { reconcileSessionsOfGrant } from './oauthSessionReconcile.ts';
 import { samePermissionKeys } from '../../routes/oauth2/types.ts';
 
@@ -42,7 +48,7 @@ import type { ReservedParentsDeps } from 'cmc/src/reservedParents.ts';
 let cached: MallLike | null = null;
 
 type NodeCallback = (err: Error | null, result?: unknown) => void;
-type PluginAccess = { id: string; type?: string; permissions?: Permissions | null; expires?: number | null; clientData?: { delegation?: unknown } | null };
+type PluginAccess = { id: string; serial?: number | null; type?: string; token?: string; permissions?: Permissions | null; expires?: number | null; clientData?: { delegation?: unknown } | null };
 type Permissions = Parameters<typeof samePermissionKeys>[0];
 
 /** What a record of a changed access is about. */
@@ -84,6 +90,8 @@ async function buildMallForCmc (): Promise<MallLike> {
   const storageLayer = await getStorageLayer();
   const usersRepository = await getUsersRepository();
 
+  const webhooksRepository = new webhooks.Repository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses);
+
   const cmcMallAccessesAdapter = cmc.createMallAccessesAdapter({
     storageAccesses: storageLayer.accesses,
     apiEndpointBuild: ApiEndpoint.build.bind(ApiEndpoint),
@@ -115,6 +123,9 @@ async function buildMallForCmc (): Promise<MallLike> {
   // expiry of one, leaves its audit record (a change of `clientData` alone,
   // the plugin's own marks, does not).
   type AdapterCreate = (userId: string, params: Record<string, unknown>) => Promise<PluginAccess>;
+  // A versioned change (permissions, the adapter's rule) also does what
+  // `accesses.update` does once it is written: the breach-scope index, the
+  // scopes of the access's webhooks, the change notifications.
   type AdapterUpdate = (userId: string, params: { id: string; update: Record<string, unknown> }) => Promise<PluginAccess>;
   const updatable = cmcMallAccessesAdapter as unknown as { create: AdapterCreate; update: AdapterUpdate };
   const adapterCreate = updatable.create.bind(updatable);
@@ -130,11 +141,15 @@ async function buildMallForCmc (): Promise<MallLike> {
       : null;
     const updated = await adapterUpdate(userId, params);
     if (Array.isArray(params?.update?.permissions)) {
+      let username: string | undefined;
       try {
-        const u = await usersRepository.getUserById(userId);
-        if (u?.username != null) await reconcileSessionsOfGrant({ id: userId, username: u.username }, params.id);
+        username = (await usersRepository.getUserById(userId))?.username;
+        if (username != null) await reconcileSessionsOfGrant({ id: userId, username }, params.id);
       } catch (err: unknown) {
         getLogger('cmc:mall-accesses-adapter').warn(`OAuth sessions of access ${params.id} not re-cut after its update: ${(err as Error)?.message ?? err}`);
+      }
+      if (username != null && before != null && (updated.serial ?? null) !== (before.serial ?? null)) {
+        await afterVersionedUpdate({ id: userId, username }, updated);
       }
     }
     // A plugin may write back the permissions an access already has.
@@ -146,6 +161,19 @@ async function buildMallForCmc (): Promise<MallLike> {
     }
     return updated;
   };
+
+  async function afterVersionedUpdate (user: { id: string; username: string }, updated: PluginAccess): Promise<void> {
+    await reindexAccessNonFatal(user.username, updated as Parameters<typeof reindexAccessNonFatal>[1]);
+    try {
+      await rescopeWebhooksOfAccess({ name: 'local-delivery', ip: null }, user, { id: updated.id, token: updated.token }, webhooksRepository, storageLayer);
+    } catch (err: unknown) {
+      getLogger('cmc:mall-accesses-adapter').warn(`webhooks of access ${updated.id} not re-scoped after its update: ${(err as Error)?.message ?? err}`);
+    }
+    const wire = composeWireAccess(updated as Parameters<typeof composeWireAccess>[0]);
+    pubsub.notifications.emit(user.username, USERNAME_BASED_ACCESSES_CHANGED);
+    notifyScopedAccessChange(user.username, wire as Parameters<typeof notifyScopedAccessChange>[1], 'update');
+    pubsub.notifications.emit(user.username, { type: ACCESS_UPDATED, accessId: wire.id, serial: updated.serial });
+  }
 
   // Mall uses class-instance getters for streams/events, so a plain
   // Object.assign would drop them — forward them via getters instead.

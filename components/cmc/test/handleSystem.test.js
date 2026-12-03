@@ -1024,6 +1024,73 @@ describe('[CMCHS] cmc/handleSystem', () => {
       assert.equal(calls.length, 0);
     });
 
+    const VERSIONED_A = { ...GRANT_A, serial: 2 };
+    const STEPS = [{ streamId: 'steps', level: 'read' }];
+
+    it('[HSVR1] the update names the writer of the trigger, its serial, and the serial the answer named', async () => {
+      const mall = mallWith([VERSIONED_A, { ...PERSONAL, serial: null }, { id: 'app-1', type: 'app', serial: 4, permissions: [] }], []);
+      let { r } = await run({ ...answer({ accessId: 'acc-grant-a:2', newPermissions: STEPS }), createdBy: 'app-1 caller-y' }, mall);
+      assert.equal(r.ok, true, JSON.stringify(r));
+      const upd = mall.calls.accessesUpdated[0];
+      assert.equal(upd.update.modifiedBy, 'app-1 caller-y');
+      assert.equal(upd.modifiedBySerial, 4);
+      assert.equal(upd.expectedSerial, 2);
+      ({ r } = await run({ ...answer({ accessId: 'acc-grant-a', newPermissions: STEPS }), createdBy: 'acc-personal' }, mall));
+      assert.equal(r.ok, true);
+      assert.equal('expectedSerial' in mall.calls.accessesUpdated[1], false, 'a bare id names no version');
+      assert.equal(mall.calls.accessesUpdated[1].update.modifiedBy, 'acc-personal');
+    });
+
+    it('[HSVR2] a grant changed between the check and the write is stale, not a failed apply', async () => {
+      const mall = mallWith([VERSIONED_A], []);
+      mall.accesses.update = async () => { throw Object.assign(new Error('stale'), { id: 'stale-resource', currentSerial: 3 }); };
+      const { r, calls } = await run(answer({ accessId: 'acc-grant-a:2', newPermissions: STEPS }), mall);
+      assert.deepEqual(r, { ok: false, reason: 'stale-access-id', detail: { accessId: 'acc-grant-a:2', currentSerial: 3 } });
+      assert.equal(calls.length, 0);
+    });
+
+    it('[HSVR3] a retry of an applied trigger only delivers again: a change made to the grant since stands', async () => {
+      const mall = mallWith([VERSIONED_A], []);
+      const trigger = answer({ accessId: 'acc-grant-a:2', newPermissions: STEPS });
+      const first = await run(trigger, mall, { status: 503, body: {} });
+      assert.equal(first.r.ok, false);
+      assert.equal(mall.calls.accessesUpdated.length, 1);
+      assert.equal(trigger.content.applied, true);
+      const { fetch, calls } = fakeFetch({ status: 201, body: { event: { id: 'r-2' } } });
+      const r = await handleSystemScopeUpdate({
+        userId: 'u1',
+        triggerEvent: trigger,
+        selfIdentity: SELF,
+        deps: { mall, fetch, retryContext: { attempts: 1, lastFailureReason: 'http-5xx', lastFailureDetail: null } },
+      });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.applied, true);
+      assert.equal(r.accessId, 'acc-grant-a');
+      assert.deepEqual(r.newPermissions, STEPS);
+      assert.equal(mall.calls.accessesUpdated.length, 1, 'not applied again');
+      assert.equal(JSON.parse(calls[0].init.body).content.applied, true);
+    });
+
+    it('[HSVR4] `applied` written by the client skips nothing: the change is applied, or the retry applies it', async () => {
+      const mall = mallWith([GRANT_A], []);
+      const trigger = answer({ accessId: 'acc-grant-a', newPermissions: STEPS, applied: true });
+      const update = mall.accesses.update;
+      mall.accesses.update = async () => { throw new Error('storage down'); };
+      const { r } = await run(trigger, mall);
+      assert.equal(r.reason, 'cmc-scope-update-local-apply-failed');
+      assert.equal('applied' in trigger.content, false);
+      mall.accesses.update = update;
+      const { fetch } = fakeFetch({ status: 201, body: {} });
+      const retried = await handleSystemScopeUpdate({
+        userId: 'u1',
+        triggerEvent: trigger,
+        selfIdentity: SELF,
+        deps: { mall, fetch, retryContext: { attempts: 1, lastFailureReason: 'x', lastFailureDetail: null } },
+      });
+      assert.equal(retried.ok, true);
+      assert.equal(mall.calls.accessesUpdated.length, 1);
+    });
+
     it('[HS44] the applied record is written to the trigger before the peer is contacted', async () => {
       const trigger = answer({ scopeRequestEventId: 'req-1', accept: true });
       // The trigger is stored, as on the live path: the outcome is merged onto it.

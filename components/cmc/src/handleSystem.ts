@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
-import type { CmcLogger, OutboundDeps, CmcAccessLike as AccessLike, MallAccessesLike, MallEventsLike } from './_types.ts';
+import type { CmcLogger, OutboundDeps, CmcAccessLike as AccessLike, MallAccessesLike, RetryContext, MallEventsLike } from './_types.ts';
 import type { DeliverResult } from './outbound.ts';
 import { parseAccessRef } from 'business/src/accesses/refs.ts';
 import type { AccessRef } from 'business/src/accesses/refs.ts';
@@ -326,11 +326,13 @@ type ScopeUpdateDeps = {
     canUpdateAccess?: (target: Record<string, unknown>) => boolean | Promise<boolean>;
     canCreateAccess?: (payload: Record<string, unknown>) => boolean | Promise<boolean>;
   };
+  // Set by the retry loop: what the previous attempt reported.
+  retryContext?: RetryContext;
 };
 
 type ScopeUpdateParams = {
   userId: string;
-  triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[] };
+  triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[]; createdBy?: string };
   selfIdentity: Counterparty;
   deps: ScopeUpdateDeps;
 };
@@ -347,11 +349,21 @@ type RequestEventLike = {
 };
 
 type ScopeUpdateTarget =
-  | { ok: true; accessId: string; newPermissions: PermissionList; requestEvent?: RequestEventLike }
+  // `expectedSerial`: the serial the answer names (undefined: none).
+  | { ok: true; accessId: string; newPermissions: PermissionList; requestEvent?: RequestEventLike; expectedSerial?: number | null }
   | { ok: false; reason: string; detail?: unknown };
 
 const isCmcMachinery = (p: Record<string, unknown>): boolean =>
   typeof p?.streamId === 'string' && C.isCmcStreamId(p.streamId);
+
+/** Whether the grant's permissions, the plugin's own aside, are the ones asked. */
+function holdsUserFacing (grant: AccessLike, asked: PermissionList): boolean {
+  const keys = (list: PermissionList): string[] => list.filter((p) => !isCmcMachinery(p))
+    .map((p) => JSON.stringify(Object.entries(p ?? {}).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)))).sort();
+  const held = keys((grant.permissions ?? []) as PermissionList);
+  const wanted = keys(asked);
+  return held.length === wanted.length && held.every((k, i) => k === wanted[i]);
+}
 
 /** The reference an id names, or null when it is none. */
 function accessRefOf (id: string): AccessRef | null {
@@ -483,9 +495,10 @@ async function resolveScopeUpdateTarget (params: {
   if (typeof content.accessId === 'string' && Array.isArray(content.newPermissions)) {
     // The base id names the grant (the API returns an updated access's id as
     // `<base>:<serial>`); a serial that is not its current one is refused, as
-    // by accesses.update: an id read before a later accesses.update of the
-    // grant. A scope update itself does not change the serial, so two of them
-    // naming the same one both apply. Without a serial: no version named.
+    // by accesses.update: an id read before a later accesses.update or scope
+    // update of the grant. Not when the grant already holds what is asked: a
+    // trigger applied, then processed again before its outcome was kept.
+    // Without a serial: no version named.
     const named = accessRefOf(content.accessId);
     const target = named == null ? null : accessList.find((a) => a?.id === named.base) ?? null;
     if (target == null || target.clientData?.cmc?.role !== 'counterparty') {
@@ -495,7 +508,8 @@ async function resolveScopeUpdateTarget (params: {
         detail: { accessId: content.accessId },
       };
     }
-    if (named!.serial != null && named!.serial !== (target.serial ?? null)) {
+    const stale = named!.serial != null && named!.serial !== (target.serial ?? null);
+    if (stale && !holdsUserFacing(target, content.newPermissions as PermissionList)) {
       return {
         ok: false,
         reason: CmcErrorIds.SCOPE_UPDATE_TARGET_STALE,
@@ -514,7 +528,12 @@ async function resolveScopeUpdateTarget (params: {
         detail: { accessId: target.id, triggerStreamId: triggerStream },
       };
     }
-    return { ok: true, accessId: target.id, newPermissions: content.newPermissions as PermissionList };
+    return {
+      ok: true,
+      accessId: target.id,
+      newPermissions: content.newPermissions as PermissionList,
+      ...(named!.serial != null && !stale ? { expectedSerial: named!.serial } : {}),
+    };
   }
 
   if (Array.isArray(content.newPermissions)) {
@@ -603,6 +622,14 @@ async function persistTriggerOutcome (
   }
 }
 
+/** The access that wrote the trigger, as `modifiedBy` / `modifiedBySerial` name it; null when unknown. */
+function writerOf (createdBy: unknown, accessList: AccessLike[]): { ref: string; serial: number | null } | null {
+  if (typeof createdBy !== 'string' || createdBy.length === 0) return null;
+  // `createdBy` is `<accessId>` or `<accessId> <callerId>`.
+  const id = createdBy.split(' ')[0];
+  return { ref: createdBy, serial: accessList.find((a) => a?.id === id)?.serial ?? null };
+}
+
 /**
  * Handle a `consent/scope-update-cmc` trigger.
  *
@@ -623,10 +650,25 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   const { userId, triggerEvent, deps } = params;
   const content = triggerEvent.content ?? {};
   triggerEvent.content = content;
+  // The outcome is this handler's to write. Only a retry's record, made from
+  // the content below, may say the change is applied already.
+  if (deps.retryContext == null) delete content.applied;
 
   const triggerStream = firstCollectorStream(triggerEvent.streamIds);
   if (triggerStream == null) {
     return { ok: false, reason: 'cmc-system-stream-not-collector', detail: { streamIds: triggerEvent.streamIds } };
+  }
+  // Applied by an earlier attempt, whose delivery failed: only the delivery is
+  // made again. Applying it again would undo a change made to the grant since.
+  if (deps.retryContext != null && content.applied === true) {
+    const redelivered = await handleSystemEvent(params);
+    if (!redelivered.ok) return redelivered;
+    return {
+      ...redelivered,
+      accessId: content.accessId as string,
+      newPermissions: content.newPermissions as PermissionList,
+      applied: true,
+    };
   }
   const listed = await deps.mall.accesses.get(userId, {});
   const accessList: AccessLike[] = Array.isArray(listed) ? listed : [];
@@ -718,12 +760,23 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // authoritative notifier for the change.
   try {
     await accessesUpdateHookMod.runWithSuppression(async () => {
+      const writer = writerOf(triggerEvent.createdBy, accessList);
       await deps.mall.accesses.update(userId, {
         id: accessId,
-        update: { permissions: mergedPerms },
+        update: { permissions: mergedPerms, ...(writer != null ? { modifiedBy: writer.ref } : {}) },
+        ...(writer?.serial != null ? { modifiedBySerial: writer.serial } : {}),
+        ...(target.expectedSerial !== undefined ? { expectedSerial: target.expectedSerial } : {}),
       });
     });
   } catch (err: unknown) {
+    // Changed by another writer since the list was read.
+    if ((err as { id?: unknown })?.id === 'stale-resource') {
+      return {
+        ok: false,
+        reason: CmcErrorIds.SCOPE_UPDATE_TARGET_STALE,
+        detail: { accessId: content.accessId, currentSerial: (err as { currentSerial?: number | null }).currentSerial ?? null },
+      };
+    }
     return {
       ok: false,
       reason: CmcErrorIds.SCOPE_UPDATE_LOCAL_APPLY_FAILED,
@@ -734,7 +787,7 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // Record the outcome on the trigger BEFORE delivery: the content is both
   // what gets persisted (completed or failed) and what the collector
   // receives. A delivery failure after this point leaves a truthful
-  // `applied: true` on a failed trigger; a retry re-applies the same set.
+  // `applied: true` on a failed trigger; a retry only delivers again.
   content.accessId = accessId;
   content.newPermissions = userFacing;
   content.applied = true;

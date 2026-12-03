@@ -658,7 +658,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       while (Date.now() - t0 < POLL_TIMEOUT_MS) {
         const r = await coreRequest.get(bob.accessesPath)
           .set('Authorization', bob.token);
-        dataGrantAfter = (r.body?.accesses || []).find((a) => a.id === bobDataGrantId);
+        dataGrantAfter = (r.body?.accesses || []).find((a) => a.id.split(':')[0] === bobDataGrantId);
         const ids = new Set((dataGrantAfter?.permissions || []).map((p) => p.streamId));
         if (ids.has('steps')) break;
         await sleep(POLL_INTERVAL_MS);
@@ -704,7 +704,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
 
     async function grantStreamIds (actor, accessId) {
       const res = await coreRequest.get(actor.accessesPath).set('Authorization', actor.token);
-      const acc = (res.body?.accesses || []).find((a) => a.id === accessId);
+      const acc = (res.body?.accesses || []).find((a) => a.id.split(':')[0] === accessId);
       return new Set((acc?.permissions || []).map((p) => p.streamId));
     }
 

@@ -96,6 +96,82 @@ describe('[MAAD] cmc mall-accesses adapter cache invalidation', () => {
     assert.equal(await adapter.getOne('user-1', { id: 'no-such' }), null);
   });
 
+  describe('[MAAV] a change of permissions is versioned', () => {
+    let history, writes, steal;
+    const READ_A = [{ streamId: 'a', level: 'read' }];
+    const READ_B = [{ streamId: 'b', level: 'read' }];
+    function versionedAdapter () {
+      history = [];
+      writes = [];
+      steal = [];
+      const storage = fakeStorageAccesses(rows);
+      storage.snapshotHead = (user, id, cb) => { history.push(structuredClone(rows[id])); cb(null); };
+      storage.updateOne = (user, query, update, cb) => {
+        const other = steal.shift();
+        if (other != null) other();
+        const row = rows[query.id];
+        if ('serial' in query && (row.serial ?? null) !== query.serial) return cb(null, null);
+        writes.push(structuredClone({ query, update }));
+        Object.assign(row, update);
+        cb(null, row);
+      };
+      return createMallAccessesAdapter({ storageAccesses: storage, apiEndpointBuild: (username, token) => `https://${token}@${username}.test/`, resolveUsername: async () => 'u1' });
+    }
+
+    it('[MAAV1] history row, serial raised, writer stamped; the answer is the new row', async () => {
+      const a = versionedAdapter();
+      let after = await a.update('user-1', { id: 'acc-1', update: { permissions: READ_A, modifiedBy: 'acc-2 caller' }, modifiedBySerial: 3 });
+      assert.equal(after.serial, 1);
+      assert.deepEqual(history.map((h) => [h.serial ?? null, h.permissions]), [[null, []]]);
+      assert.deepEqual([rows['acc-1'].modifiedBy, rows['acc-1'].modifiedBySerial], ['acc-2 caller', 3]);
+      after = await a.update('user-1', { id: 'acc-1', update: { permissions: READ_B, clientData: { cmc: {} } } });
+      assert.equal(after.serial, 2);
+      assert.deepEqual([rows['acc-1'].modifiedBy, rows['acc-1'].modifiedBySerial], ['system', null], 'nobody named: the server');
+      assert.deepEqual(history[1].permissions, READ_A);
+    });
+
+    it('[MAAV2] the same set (any order), a write without permissions, and a personal access are written in place', async () => {
+      const a = versionedAdapter();
+      rows['acc-1'].permissions = [...READ_A, ...READ_B];
+      rows['acc-1'].serial = 5;
+      await a.update('user-1', { id: 'acc-1', update: { permissions: [READ_B[0], { level: 'read', streamId: 'a' }], clientData: { x: 1 }, modifiedBy: 'acc-2' } });
+      await a.update('user-1', { id: 'acc-1', update: { clientData: { x: 2 } } });
+      assert.deepEqual(rows['acc-1'].clientData, { x: 2 });
+      assert.equal(rows['acc-1'].serial, 5);
+      assert.equal(rows['acc-1'].modifiedBy, undefined, 'the contract did not change: its author stays');
+      rows['acc-1'].type = 'personal';
+      await a.update('user-1', { id: 'acc-1', update: { permissions: READ_A } });
+      assert.equal(rows['acc-1'].serial, 5);
+      assert.equal(history.length, 0);
+    });
+
+    it('[MAAV3] overtaken by another writer: made again on the row as it is then, or refused when a serial was named', async () => {
+      const a = versionedAdapter();
+      steal = [() => { rows['acc-1'].serial = 1; rows['acc-1'].permissions = READ_B; }];
+      const after = await a.update('user-1', { id: 'acc-1', update: { permissions: READ_A } });
+      assert.equal(after.serial, 2, 'never the serial the other writer took');
+      steal = [() => { rows['acc-1'].serial = 3; }];
+      await assert.rejects(a.update('user-1', { id: 'acc-1', update: { permissions: READ_B }, expectedSerial: 2 }),
+        (e) => e.id === 'stale-resource' && e.currentSerial === 3);
+      await assert.rejects(a.update('user-1', { id: 'acc-1', update: { permissions: READ_B }, expectedSerial: null }),
+        (e) => e.id === 'stale-resource' && e.currentSerial === 3);
+      assert.deepEqual(rows['acc-1'].permissions, READ_A);
+    });
+
+    it('[MAAV4] two at once in one process: two versions, two history rows', async () => {
+      const a = versionedAdapter();
+      await Promise.all([READ_A, READ_B].map((permissions) => a.update('user-1', { id: 'acc-1', update: { permissions } })));
+      assert.equal(rows['acc-1'].serial, 2);
+      assert.deepEqual(history.map((h) => h.serial ?? null), [null, 1]);
+    });
+
+    it('[MAAV5] a caller cannot set the serial itself', async () => {
+      const a = versionedAdapter();
+      await a.update('user-1', { id: 'acc-1', update: { clientData: {}, serial: 9, modifiedBySerial: 9, headId: 'x' } });
+      assert.deepEqual([rows['acc-1'].serial, rows['acc-1'].modifiedBySerial, rows['acc-1'].headId], [undefined, undefined, undefined]);
+    });
+  });
+
   it('[CAPK1] update never passes a token, an id or an integrity to the storage, top level or under $set / $unset; the rest is written', async () => {
     const written = [];
     const warnings = [];

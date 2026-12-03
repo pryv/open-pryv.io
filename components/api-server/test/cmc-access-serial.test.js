@@ -18,6 +18,8 @@ const require = createRequire(import.meta.url);
  * [CSER3] the write gate judges that same access: no authority is gained.
  * [CSER4] a scope update takes the current serial or none; an older one is
  * refused as by `accesses.update`, nothing changed.
+ * [CSER6] to [CSER9] a scope update versions the grant as `accesses.update`
+ * does; the plugin's own marks do not.
  * [CSER5] an id that is no reference, or names no relationship: as before.
  *
  * Pattern C, one core, the fetch shim of cmc-handshake.
@@ -216,16 +218,143 @@ describe('[CSER] cmc relationship access named by its versioned id', function ()
     assert.strictEqual(current.status, 'completed', JSON.stringify(current));
     assert.strictEqual(current.accessId, h.grant.id);
     assert.deepStrictEqual(await dataOf(), ['notes', 'vitals']);
-    for (const stale of [once.id, h.grant.id + ':99']) {
+    // Its own id is outdated now: the scope update raised the serial.
+    for (const stale of [twice.id, once.id, h.grant.id + ':99']) {
       const refused = await scopeUpdate(stale, ['vitals', 'notes', 'extra']);
       assert.strictEqual(refused.status, 'failed', JSON.stringify(refused));
       assert.strictEqual(refused.failure.reason, 'stale-access-id', JSON.stringify(refused));
-      assert.deepStrictEqual(refused.failure.detail, { accessId: stale, currentSerial: 2 });
+      assert.deepStrictEqual(refused.failure.detail, { accessId: stale, currentSerial: 3 });
       assert.deepStrictEqual(await dataOf(), ['notes', 'vitals'], 'nothing changed');
     }
     const bare = await scopeUpdate(h.grant.id, ['vitals']);
     assert.strictEqual(bare.status, 'completed', JSON.stringify(bare));
     assert.deepStrictEqual(await dataOf(), ['vitals']);
+  });
+
+  const scopeUpdate = async (h, accessId, streamIds) => await settled(bob, (await post(bob, h.collector, 'consent/scope-update-cmc', {
+    accessId, newPermissions: streamIds.map((streamId) => ({ streamId, level: 'read' })),
+  })).id);
+  const grantOf = async (h) => (await relationships(bob, alice, h.scope))[0];
+  const withHistory = async (id) => (await coreRequest.get(bob.accessesPath + '/' + id).set('Authorization', bob.token).query({ includeHistory: true })).body;
+
+  it('[CSER6] a scope update versions the grant: serial, history row, modification stamps, notifications; the peer\'s token follows at once', async function () {
+    const { pubsub } = require('messages');
+    const h = await relate('cser6');
+    assert.strictEqual((await grantOf(h)).id, h.grant.id, 'premise: never updated');
+    const token = new URL(h.grant.apiEndpoint).username;
+    const readable = async (streamId) => (await coreRequest.get(bob.eventsPath).set('Authorization', token).query({ streams: [streamId] })).status === 200;
+    assert.ok(await readable('vitals') && !(await readable('notes')), 'premise');
+    const received = [];
+    const stop = pubsub.notifications.onAndGetRemovable(bob.username, (p) => received.push(p));
+    const before = Date.now() / 1000;
+    const done = await scopeUpdate(h, h.grant.id, ['notes']);
+    stop();
+    assert.strictEqual(done.status, 'completed', JSON.stringify(done));
+    assert.strictEqual(done.accessId, h.grant.id, 'the outcome names the grant by its base id');
+    const grant = await grantOf(h);
+    assert.strictEqual(grant.id, h.grant.id + ':1');
+    const me = (await coreRequest.get('/' + bob.username + '/access-info').set('Authorization', bob.token)).body;
+    assert.strictEqual(grant.modifiedBy, me.id, 'modified by the access that wrote the trigger');
+    assert.ok(grant.modified >= before - 1);
+    assert.strictEqual(grant.createdBy, h.grant.createdBy);
+    assert.ok(await readable('notes') && !(await readable('vitals')), 'the same token, the new permissions');
+    const { access, history } = await withHistory(grant.id);
+    assert.strictEqual(access.id, grant.id);
+    assert.deepStrictEqual(history.map((r) => r.id), [h.grant.id]);
+    assert.deepStrictEqual(history[0].permissions, h.grant.permissions);
+    assert.strictEqual(history[0].integrity, h.grant.integrity, 'the history row verifies as the version it keeps');
+    assert.ok(received.includes(pubsub.USERNAME_BASED_ACCESSES_CHANGED), JSON.stringify(received));
+    assert.ok(received.some((p) => p?.type === pubsub.ACCESS_UPDATED && p.accessId === grant.id && p.serial === 1), JSON.stringify(received));
+    // As after any update: the id read before is refused by accesses.update.
+    const stale = await coreRequest.put(bob.accessesPath + '/' + h.grant.id).set('Authorization', bob.token).send({ name: 'x ' + cuid() });
+    assert.strictEqual(stale.status, 409, JSON.stringify(stale.body));
+    assert.strictEqual(stale.body.error.data.currentSerial, 1);
+    // And the relationship still ends by it.
+    const ended = await settled(bob, (await post(bob, h.collector, 'consent/revoke-cmc', { accessId: h.grant.id })).id);
+    assert.strictEqual(ended.status, 'completed', JSON.stringify(ended));
+  });
+
+  it('[CSER7] an accepted scope request versions the grant; the same set asked again does not; the plugin\'s own marks do not', async function () {
+    const h = await relate('cser7');
+    // The handshake itself wrote the back-channel on the grant, and the access of the requester.
+    assert.ok(!h.grant.id.includes(':') && !h.backChannel.id.includes(':'), JSON.stringify([h.grant.id, h.backChannel.id]));
+    const request = await post(alice, h.backChannel.permissions.find((p) => /:collectors:/.test(p.streamId)).streamId, 'consent/scope-request-cmc', {
+      newPermissions: [{ streamId: 'vitals', level: 'read' }, { streamId: 'notes', level: 'read' }],
+    });
+    const sent = await settled(alice, request.id);
+    assert.strictEqual(sent.status, 'completed', JSON.stringify(sent));
+    const accepted = await settled(bob, (await post(bob, h.collector, 'consent/scope-update-cmc', { scopeRequestEventId: sent.remoteEventId, accept: true })).id);
+    assert.strictEqual(accepted.status, 'completed', JSON.stringify(accepted));
+    assert.strictEqual((await grantOf(h)).id, h.grant.id + ':1');
+    const again = await scopeUpdate(h, h.grant.id, ['notes', 'vitals']);
+    assert.strictEqual(again.status, 'completed', JSON.stringify(again));
+    assert.strictEqual((await grantOf(h)).id, h.grant.id + ':1', 'nothing changed: no new version');
+    assert.strictEqual((await withHistory(h.grant.id + ':1')).history.length, 1);
+    // An outdated id asking for what the grant holds changes nothing, and completes (a trigger processed twice).
+    const held = await scopeUpdate(h, h.grant.id + ':9', ['vitals', 'notes']);
+    assert.strictEqual(held.status, 'completed', JSON.stringify(held));
+    assert.strictEqual((await grantOf(h)).id, h.grant.id + ':1');
+  });
+
+  it('[CSER8] scope updates naming one serial at the same time: one applies, the others are outdated; serials are never reused', async function () {
+    const h = await relate('cser8');
+    const listed = await update(bob, h.grant, widened(h.grant));
+    const asked = [['notes'], ['vitals'], ['extra'], ['notes', 'vitals']];
+    const triggers = await Promise.all(asked.map((streamIds) => post(bob, h.collector, 'consent/scope-update-cmc', {
+      accessId: listed.id, newPermissions: streamIds.map((streamId) => ({ streamId, level: 'read' })),
+    })));
+    const outcomes = await Promise.all(triggers.map((t) => settled(bob, t.id)));
+    assert.deepStrictEqual(outcomes.map((o) => o.status).sort(), ['completed', 'failed', 'failed', 'failed'], JSON.stringify(outcomes));
+    assert.ok(outcomes.filter((o) => o.status === 'failed').every((o) => o.failure.reason === 'stale-access-id'), JSON.stringify(outcomes));
+    const grant = await grantOf(h);
+    assert.strictEqual(grant.id, h.grant.id + ':2');
+    const won = asked[outcomes.findIndex((o) => o.status === 'completed')];
+    assert.deepStrictEqual(grant.permissions.filter((p) => !p.streamId.startsWith(':_cmc:')).map((p) => p.streamId).sort(), won.sort());
+    // Without a serial each applies, one after the other, each its own version.
+    const bare = await Promise.all(asked.map((streamIds) => scopeUpdate(h, h.grant.id, streamIds)));
+    assert.ok(bare.every((o) => o.status === 'completed'), JSON.stringify(bare));
+    const { history } = await withHistory((await grantOf(h)).id);
+    const ids = history.map((r) => r.id);
+    assert.strictEqual(new Set(ids).size, ids.length, JSON.stringify(ids));
+  });
+
+  it('[CSER9] the webhooks made with the grant are re-scoped, and the breach index follows, as after accesses.update', async function () {
+    const h = await relate('cser9');
+    const token = new URL(h.grant.apiEndpoint).username;
+    const hook = await coreRequest.post('/' + bob.username + '/webhooks').set('Authorization', token)
+      .send({ url: 'https://cser9.example/hook', scopes: { v: { kind: 'events', query: { streams: ['vitals'] } } } });
+    assert.strictEqual(hook.status, 201, JSON.stringify(hook.body));
+    const accessIndex = require('platform/src/accessIndex.ts');
+    const platform = await require('platform').getPlatform();
+    const done = await scopeUpdate(h, h.grant.id, ['notes']);
+    assert.strictEqual(done.status, 'completed', JSON.stringify(done));
+    const indexed = await accessIndex.getAccessIndex(platform, h.grant.id);
+    assert.ok(indexed?.lastModified >= (await grantOf(h)).modified - 0.001, JSON.stringify(indexed));
+    const after = (await coreRequest.get('/' + bob.username + '/webhooks/' + hook.body.webhook.id).set('Authorization', token)).body.webhook;
+    assert.strictEqual(after.state, 'inactive', JSON.stringify(after));
+  });
+
+  it('[CSER10] two workers changing one access at the same time: the storage lets one through per serial', async function () {
+    const h = await relate('cser10');
+    const { createMallAccessesAdapter } = require('cmc');
+    const storage = await require('storage').getStorageLayer();
+    const userId = await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(bob.username);
+    // One adapter per worker: nothing shared but the storage.
+    const worker = () => createMallAccessesAdapter({ storageAccesses: storage.accesses, apiEndpointBuild: (u, t) => t, resolveUsername: () => bob.username });
+    const set = (streamId) => h.grant.permissions.filter((p) => p.streamId.startsWith(':_cmc:')).concat([{ streamId, level: 'read' }]);
+    const named = await Promise.allSettled(['notes', 'extra'].map((s) => worker().update(userId, { id: h.grant.id, update: { permissions: set(s) }, expectedSerial: null })));
+    assert.deepStrictEqual(named.map((r) => r.status).sort(), ['fulfilled', 'rejected'], JSON.stringify(named));
+    const { reason } = named.find((r) => r.status === 'rejected');
+    assert.deepStrictEqual([reason.id, reason.currentSerial], ['stale-resource', 1], String(reason));
+    const all = await Promise.all(['vitals', 'notes', 'extra'].map((s) => worker().update(userId, { id: h.grant.id, update: { permissions: set(s) } })));
+    assert.strictEqual(all.length, 3);
+    const grant = await grantOf(h);
+    // Two at least of the three differ from what was there.
+    assert.ok(['2', '3', '4'].includes(grant.id.split(':')[1]), grant.id);
+    const { history } = await withHistory(grant.id);
+    for (let serial = 1; serial < Number(grant.id.split(':')[1]); serial++) {
+      assert.ok(history.some((r) => r.id === h.grant.id + ':' + serial), 'version ' + serial + ' is kept: ' + JSON.stringify(history.map((r) => r.id)));
+    }
   });
 
   it('[CSER5] an id that is no access reference, or names no relationship access, is answered as before', async function () {

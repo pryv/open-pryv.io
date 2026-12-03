@@ -36,7 +36,9 @@ import type { CmcLogger, CmcAccessLike as AccessRow } from './_types.ts';
  *     handleSystem, handleRevoke).
  *   - delete: tear down access pair on revoke.
  *   - update: scope-change application (handleSystemScopeUpdate
- *     local-apply branch).
+ *     local-apply branch), relationship heals, and the plugin's own marks in
+ *     `clientData`. A change of permissions is versioned as by
+ *     `accesses.update` (see `update`).
  */
 
 const require = createRequire(import.meta.url);
@@ -51,6 +53,8 @@ type StorageLayerAccesses = {
   findOne?: (user: UserRef, query: AccessQuery, opts: AccessOptions, cb: Cb<AccessRow | null>) => void;
   find?: (user: UserRef, query: AccessQuery, opts: AccessOptions, cb: Cb<AccessRow[]>) => void;
   updateOne?: (user: UserRef, query: AccessQuery, update: AccessUpdate, cb: Cb<unknown>) => void;
+  // Copies the live row into a history row (both engines have it).
+  snapshotHead?: (user: UserRef, baseId: string, cb: Cb<unknown>) => void;
   removeOne?: (user: UserRef, query: AccessQuery, cb: Cb<unknown>) => void;
 };
 
@@ -95,7 +99,31 @@ const { managedAccessesOf } = require('business/src/accesses/refs.ts');
  * renames a row, and the storage computes `integrity` itself. The one token
  * write is `rotateDelegateToken`, for a delegate token access only.
  */
-const UPDATE_FORBIDDEN_FIELDS = ['token', 'id', 'integrity'];
+const UPDATE_FORBIDDEN_FIELDS = ['token', 'id', 'integrity', 'serial', 'headId', 'modifiedBySerial'];
+
+/** Attempts at a versioned write another writer overtakes, before it is reported. */
+const VERSIONED_UPDATE_ATTEMPTS = 5;
+
+/** The access is not at the serial the caller decided on; `currentSerial` is the one it is at (null: never updated). */
+class StaleAccessError extends Error {
+  id = 'stale-resource' as const;
+  currentSerial: number | null;
+  constructor (accessId: string, currentSerial: number | null) {
+    super('cmc-mall-accesses-adapter: access ' + accessId + ' is not at the expected serial');
+    this.name = 'StaleAccessError';
+    this.currentSerial = currentSerial;
+  }
+}
+
+/** Whether two permission lists hold the same entries, whatever their order. */
+function samePermissions (a: unknown, b: unknown): boolean {
+  const keys = (list: unknown): string[] => (Array.isArray(list) ? list : [])
+    .map((p) => JSON.stringify(Object.entries((p ?? {}) as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))))
+    .sort();
+  const ka = keys(a);
+  const kb = keys(b);
+  return ka.length === kb.length && ka.every((k, i) => k === kb[i]);
+}
 
 /**
  * `clientData.delegation.kind` of a delegate token access (the delegation
@@ -133,6 +161,52 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
   const { storageAccesses, apiEndpointBuild, resolveUsername } = deps;
   // A bearer secret: from node:crypto, not an id library.
   const tokenGen = deps.tokenGen ?? (() => require('storages/interfaces/_shared/secureToken.ts').secureToken());
+
+  // The versioned writes of one access run one after the other in this process.
+  const versionedWrites = new Map<string, Promise<unknown>>();
+  async function oneAtATime<T> (key: string, work: () => Promise<T>): Promise<T> {
+    const run = (versionedWrites.get(key) ?? Promise.resolve()).then(work, work);
+    const settled = run.catch(() => undefined);
+    versionedWrites.set(key, settled);
+    try {
+      return await run;
+    } finally {
+      if (versionedWrites.get(key) === settled) versionedWrites.delete(key);
+    }
+  }
+
+  /**
+   * An update that sets `permissions`. When it changes them, what
+   * `accesses.update` does: the row as it stands is kept as a history row, the
+   * serial is raised and the modification stamped (`modifiedBy`, `system`
+   * unless the caller says who asked). The write is a compare-and-set on the
+   * serial read: overtaken by another writer (an `accesses.update`, another
+   * worker), it is made again on the row as it is then, or refused when the
+   * caller named a serial. When it changes nothing (a delivery made again),
+   * or on a personal access, the rest of the update is written in place.
+   */
+  async function updatePermissions (userId: string, id: string, update: AccessUpdate, expectedSerial: number | null | undefined, modifiedBySerial: number | null): Promise<void> {
+    const user = { id: userId };
+    const { modifiedBy, ...fields } = update;
+    for (let attempt = 1; ; attempt++) {
+      const head = await fromCallback((cb: Cb<AccessRow | null>) =>
+        storageAccesses.findOne!(user, { id }, { projection: { calls: 0, deleted: 0 } }, cb)) as AccessRow | null;
+      const serial = head?.serial ?? null;
+      if (expectedSerial !== undefined && serial !== expectedSerial) throw new StaleAccessError(id, serial);
+      if (head == null || head.type === 'personal' || samePermissions(head.permissions, fields.permissions)) {
+        await fromCallback((cb: Cb<unknown>) => storageAccesses.updateOne!(user, { id }, fields, cb));
+        return;
+      }
+      await fromCallback((cb: Cb<unknown>) => storageAccesses.snapshotHead!(user, id, cb));
+      // A copy: the storage completes the object it is given.
+      const written = await fromCallback((cb: Cb<unknown>) =>
+        storageAccesses.updateOne!(user, { id, serial, deleted: null }, {
+          ...fields, modifiedBy: modifiedBy ?? 'system', modifiedBySerial, serial: (serial ?? 0) + 1,
+        }, cb));
+      if (written != null) return;
+      if (attempt >= VERSIONED_UPDATE_ATTEMPTS) throw new Error('cmc-mall-accesses-adapter: access ' + id + ' is updated by others at the same time');
+    }
+  }
 
   return {
     /**
@@ -206,11 +280,16 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
 
     /**
      * Update an access. Minimal shape: { id, update: { permissions?,
-     * clientData?, name?, expires? } }. Does NOT enforce composite-id
-     * chain rules — CMC handlers requiring chain validation should
-     * call through the api-server's own accesses.update.
+     * clientData?, name?, expires? } }. Does NOT enforce the chain rules of
+     * the api-server's own accesses.update; the caller does.
+     *
+     * A change of `permissions` is versioned as by accesses.update (history
+     * row, serial raised, `update.modifiedBy` / `modifiedBySerial` stamped);
+     * anything else (the plugin's own marks) is written in place. With
+     * `expectedSerial`, refused (`StaleAccessError`, id `stale-resource`)
+     * when the access is at another one.
      */
-    async update (userId: string, params: { id: string; update: AccessUpdate }): Promise<AccessRow> {
+    async update (userId: string, params: { id: string; update: AccessUpdate; expectedSerial?: number | null; modifiedBySerial?: number | null }): Promise<AccessRow> {
       if (storageAccesses.updateOne == null) {
         throw new Error('cmc-mall-accesses-adapter: storageAccesses.updateOne not available');
       }
@@ -222,8 +301,12 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
         });
       }
       const update: AccessUpdate = { ...allowed.update, modified: Date.now() / 1000 };
-      await fromCallback((cb: Cb<unknown>) =>
-        storageAccesses.updateOne!({ id: userId }, { id: params.id }, update, cb));
+      if (Array.isArray(update.permissions) && storageAccesses.findOne != null && storageAccesses.snapshotHead != null) {
+        await oneAtATime(userId + ' ' + params.id, () => updatePermissions(userId, params.id, update, params.expectedSerial, params.modifiedBySerial ?? null));
+      } else {
+        await fromCallback((cb: Cb<unknown>) =>
+          storageAccesses.updateOne!({ id: userId }, { id: params.id }, update, cb));
+      }
       // Re-read the updated access for the caller (also provides the
       // token for cross-worker cache invalidation below). A failed re-read
       // is reported to the caller only after the invalidation: the write
@@ -397,4 +480,5 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
 
 export {
   createMallAccessesAdapter,
+  StaleAccessError,
 };
