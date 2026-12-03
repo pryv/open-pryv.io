@@ -146,6 +146,18 @@ const CmcErrorIds = {
   // network, 5xx, 404 on both well-known URLs). Nothing is minted or
   // delivered; retryable (the retry loop, or the person accepts again).
   COUNTERPARTY_VERIFICATION_UNAVAILABLE: 'cmc-counterparty-verification-unavailable',
+  // The verified counterparty's slug (`<username>--<host slug>`, which drops
+  // a port and maps `.` to `-`) is the one of another counterparty of this
+  // account: a live relationship (any scope), or the per-peer streams of this
+  // scope, belong to a different exact identity. Accepter side (the accept
+  // trigger) and requester side (the incoming accept); nothing is created,
+  // minted or delivered. Detail `{ cause, counterparty, scopeStreamId }`,
+  // `cause`: `live-relationship`, `anchor-stream`, `relationship-record`,
+  // `own-identity`. The other identity is never in the detail. Permanent.
+  COUNTERPARTY_IDENTITY_CONFLICT: 'cmc-counterparty-identity-conflict',
+  // The same check could not be made (the accesses or the streams could not
+  // be read). Nothing created; retried.
+  COUNTERPARTY_CONFLICT_CHECK_FAILED: 'cmc-counterparty-conflict-check-failed',
   // The offer read through a capability URL is not in the offer stream of
   // its own capability (`:_cmc:_internal:offer:<capabilityId>`): it was not
   // minted by the requester's core. Permanent.

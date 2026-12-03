@@ -116,6 +116,10 @@ describe('[CMCRQ] cmc/retryQueue', () => {
     it('[RVEC] an accept refused for an unproved email is not retried (the person accepts again)', () => {
       assert.equal(isRetryableReason('cmc-verified-email-required'), false);
     });
+    it('[SLGCF] a slug conflict is not retried; a conflict check that could not be made is', () => {
+      assert.equal(isRetryableReason('cmc-counterparty-identity-conflict', { cause: 'live-relationship' }), false);
+      assert.equal(isRetryableReason('cmc-counterparty-conflict-check-failed', { cause: 'accesses-unreadable' }), true);
+    });
     it('[RQ03] delivery-failed with peer 5xx / network / timeout is retryable', () => {
       assert.equal(isRetryableReason('cmc-handler-delivery-failed', { peerReason: 'http-5xx' }), true);
       assert.equal(isRetryableReason('cmc-handler-delivery-failed', { peerReason: 'network' }), true);

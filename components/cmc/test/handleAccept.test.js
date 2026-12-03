@@ -38,6 +38,8 @@ function fakeMall (opts = {}) {
       async delete (userId, params) {
         calls.accessesDeleted.push({ userId, ...params });
       },
+      // The account's accesses (the slug conflict check reads them).
+      async get () { return opts.accesses ?? []; },
     },
     events: {
       async updateWithMerge (...a) { return fakeUpdateWithMerge(this, ...a); },
@@ -893,6 +895,95 @@ describe('[CMCHA] cmc/handleAccept', () => {
       const { r, mall } = await acceptOfferFrom('alice', 'other.example.org');
       assert.equal(r.ok, true);
       assert.equal(mall.calls.accessesCreated.length, 1);
+    });
+  });
+
+  describe('[CMCHA-SLUG] one counterparty per slug', () => {
+    const SCOPE = ':_cmc:apps:my-app';
+    const LIVE = { username: 'requester', host: 'ex.ample-com' };
+    const LOOKALIKE = { username: 'requester', host: 'ex-ample.com' };
+    const LEAF_SLUG = 'requester--ex-ample-com';
+
+    async function acceptFrom (who, mall) {
+      const offer = structuredClone(VALID_OFFER);
+      offer.content.requesterUsername = who.username;
+      offer.content.requesterHost = who.host;
+      const { fetch, calls } = fakeFetch([
+        { status: 200, body: { events: [offer] } },
+        { status: 201, body: { event: { id: 'r1' } } },
+      ]);
+      const r = await handleAccept({
+        userId: 'u1',
+        triggerEvent: { id: 'evt-accept-slug', type: 'consent/accept-cmc', streamIds: [SCOPE], content: { capabilityUrl: 'https://Tok@example.com/' } },
+        selfIdentity: { username: 'alice', host: 'recipient.example.com' },
+        deps: { mall, fetch },
+      });
+      return { r, calls };
+    }
+
+    it('[SLGCD] a live grant of an identity with the same slug refuses the accept before anything is made', async () => {
+      const grant = { id: 'grant-live', clientData: { cmc: { role: 'counterparty', scopeStreamId: SCOPE, counterparty: { ...LIVE, verifiedEndpoint: 'https://ex.ample-com' } } } };
+      const mall = fakeMall({ accesses: [grant] });
+      const { r, calls } = await acceptFrom(LOOKALIKE, mall);
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, 'cmc-counterparty-identity-conflict');
+      assert.deepEqual(r.detail, { cause: 'live-relationship', counterparty: LOOKALIKE, scopeStreamId: SCOPE });
+      assert.equal(mall.calls.streamsCreated.length, 0, 'no stream created');
+      assert.equal(mall.calls.accessesCreated.length, 0, 'no access minted');
+      assert.equal(calls.length, 1, 'only the offer read, nothing delivered');
+      // The live identity itself accepts again (a replacement in its scope).
+      const again = await acceptFrom(LIVE, fakeMall({ accesses: [grant] }));
+      assert.equal(again.r.ok, true, JSON.stringify(again.r));
+    });
+
+    it('[SLGCM] the race loser: the leaf another identity just stamped refuses the accept, nothing minted', async () => {
+      const mall = fakeMall();
+      // The check finds no leaf; by the time the leaf is created, the other
+      // identity's accept has stamped it.
+      let raced = false;
+      const baseCreate = mall.streams.create;
+      mall.streams.create = async (userId, params) => {
+        if (params.id.endsWith(':' + LEAF_SLUG)) {
+          raced = true;
+          const e = new Error('exists'); e.id = 'item-already-exists'; throw e;
+        }
+        return baseCreate(userId, params);
+      };
+      mall.streams.getOneWithNoChildren = async (_u, id) => (raced
+        ? { id, clientData: { cmc: { kind: 'channel', counterparty: LIVE } } }
+        : null);
+      const { r, calls } = await acceptFrom(LOOKALIKE, mall);
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, 'cmc-counterparty-identity-conflict');
+      assert.equal(r.detail.cause, 'anchor-stream');
+      assert.equal(mall.calls.accessesCreated.length, 0);
+      assert.equal(calls.length, 1);
+    });
+
+    it('[SLGCT] a per-peer leaf that cannot be made or read for a new relationship: retried, no grant minted', async () => {
+      for (const failure of ['read-null', 'read-throws', 'create-fails']) {
+        const mall = fakeMall();
+        const baseCreate = mall.streams.create;
+        mall.streams.create = async (userId, params) => {
+          if (params.id.endsWith(':' + LEAF_SLUG)) {
+            if (failure === 'create-fails') throw new Error('storage down');
+            const e = new Error('exists'); e.id = 'item-already-exists'; throw e;
+          }
+          return baseCreate(userId, params);
+        };
+        let reads = 0;
+        mall.streams.getOneWithNoChildren = async () => {
+          // The check's own reads (two leaves) find nothing; provisioning's read fails.
+          if (++reads <= 2) return null;
+          if (failure === 'read-throws') throw new Error('storage down');
+          return null;
+        };
+        const { r, calls } = await acceptFrom(LOOKALIKE, mall);
+        assert.equal(r.ok, false, failure);
+        assert.equal(r.reason, 'cmc-counterparty-conflict-check-failed', failure);
+        assert.equal(mall.calls.accessesCreated.length, 0, failure + ': no grant');
+        assert.equal(calls.length, 1, failure + ': nothing delivered');
+      }
     });
   });
 

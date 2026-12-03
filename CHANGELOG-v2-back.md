@@ -89,6 +89,27 @@
   walks `events_time` with a partial sort of ties only (`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`), so no new
   index. Tests `[ATRP7]`, `[PTRC6]`, `[PTRT10]` to `[PTRT14]`, `[PTRE9]` to `[PTRE11]`.
 
+### CMC: one counterparty per slug
+
+- New `cmc/src/counterpartyConflict.ts` `checkCounterpartyConflict`, called by `handleAccept` (after the
+  self check, before any stream is provisioned) and `handleIncomingAccept` (after the grant check, before the
+  relationship lookup): a verified counterparty whose slug is another exact identity's (a live relationship
+  access of the account, any scope; the identity stamp of the scope's per-peer leaves; for a leaf made by an
+  earlier release, the relationship records of the scope) is refused when its relationship is new in the
+  scope. Exemption: same slug, existing access verified on the same endpoint. New error ids
+  `COUNTERPARTY_IDENTITY_CONFLICT` (not retried) and `COUNTERPARTY_CONFLICT_CHECK_FAILED`.
+- `anchorStreams.provisionAnchorStreams` takes `owner`: the per-peer leaves are created with
+  `clientData.cmc = { kind: 'channel', counterparty }`, an existing unstamped one is stamped, and an existing
+  one stamped with another identity refuses a new relationship (`conflict: true`, the race loser of two
+  concurrent accepts). The collectors leaf (the lock) is now provisioned before the chat leaf. A stamp is
+  taken over only when it names a spelling that vouched for the account (`vouchedFor`). A leaf that exists
+  but does not read back, or whose read fails, gives `unverified` / `peerLeafFailed`: a new relationship
+  stops with `COUNTERPARTY_CONFLICT_CHECK_FAILED` (no grant minted on the accepter side).
+- `handleAccept` self check on the exact identity (was the slug); a slug-equal spelling of the account is
+  refused by the new check (`own-identity`).
+- `relationshipRecord`: `findRecord` passes over a record naming another exact identity, `namesCounterparty`
+  compares exact identities. Tests `[SLGC1]` to `[SLGCX]`.
+
 ### CMC: counterparty writes limited to its own channel messages
 
 - `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by

@@ -1383,4 +1383,127 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal(mall.calls.eventsCreated.filter((e) => (e.streamIds ?? []).includes(C.NS_INTERNAL_RETRIES)).length, 0);
     });
   });
+
+  describe('[CMCIA-SLUG] one counterparty per slug', () => {
+    const C = require('../src/constants.ts');
+    const RR = require('../src/relationshipRecord.ts');
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    const SCOPE = ':_cmc:apps:my-app:study-s';
+    const FIRST = { username: 'accepter', host: 'ex.ample-com' };
+    const LOOKALIKE = { username: 'accepter', host: 'ex-ample.com' };
+    const COLLECTOR = SCOPE + ':collectors:accepter--ex-ample-com';
+
+    /** A requester-side mall over stores: capabilities with offer copies, accesses, events, streams. */
+    function storeMall (capabilityIds) {
+      const accesses = capabilityIds.map((capId) => ({
+        id: 'cap-acc-' + capId,
+        clientData: { cmc: { kind: 'capability', capabilityId: capId, requestEventId: 'invite-' + capId, capability: { mode: 'single-use', state: 'open' } } },
+      }));
+      const offers = capabilityIds.map((capId) => ({
+        id: 'offer-' + capId, type: C.ET_REQUEST, streamIds: [C.offerStreamIdFor(capId)], content: { originStreamId: SCOPE, request: { features: { chat: true, systemMessaging: true } } },
+      }));
+      const events = new Map();
+      const streams = new Map();
+      let minted = 0;
+      return {
+        accesses: {
+          list: accesses,
+          async create (_u, params) {
+            const a = { id: 'acc-back-' + (++minted), type: 'shared', apiEndpoint: 'https://back-tok@requester.example.com/', ...structuredClone(params) };
+            accesses.push(a);
+            return a;
+          },
+          async get () { return [...accesses]; },
+          async getOne (_u, { id }) { return accesses.find((a) => a.id === id) ?? null; },
+          async update (_u, params) {
+            const a = accesses.find((x) => x.id === params.id);
+            if (a == null) return null;
+            Object.assign(a, structuredClone(params.update));
+            return a;
+          },
+          async delete (_u, { id }) { const i = accesses.findIndex((a) => a.id === id); if (i >= 0) accesses.splice(i, 1); },
+        },
+        events: {
+          rows: events,
+          async getOne (_u, id) { return events.has(id) ? structuredClone(events.get(id)) : null; },
+          async get (_u, params) {
+            const any = params?.streams?.[0]?.any ?? [];
+            return offers.filter((o) => o.streamIds.some((s) => any.includes(s)));
+          },
+          async create (_u, params) {
+            if (params.id != null && events.has(params.id)) { const e = new Error('exists'); e.id = 'item-already-exists'; throw e; }
+            const id = params.id ?? 'ev-' + Math.random();
+            events.set(id, { ...structuredClone(params), id });
+            return { ...params, id };
+          },
+          async updateWithMerge (_u, id, merge) {
+            const next = merge(structuredClone(events.get(id)));
+            if (next != null) events.set(id, { ...next, id });
+            return next;
+          },
+        },
+        streams: {
+          rows: streams,
+          async create (_u, params) {
+            if (streams.has(params.id)) { const e = new Error('exists'); e.id = 'item-already-exists'; throw e; }
+            streams.set(params.id, structuredClone(params));
+            return { id: params.id };
+          },
+          async getOneWithNoChildren (_u, id) { return streams.has(id) ? structuredClone(streams.get(id)) : null; },
+          async update (_u, params) { streams.set(params.id, { ...streams.get(params.id), ...structuredClone(params) }); return streams.get(params.id); },
+        },
+      };
+    }
+    let seq = 0;
+    const acceptFrom = (mall, capId, from) => handleIncomingAccept({
+      userId: 'u1',
+      acceptEvent: {
+        id: 'accept-slug-' + (++seq),
+        type: 'consent/accept-cmc',
+        streamIds: [':_cmc:_internal:responses:' + capId],
+        createdBy: 'cap-acc-' + capId + ' caller-1',
+        created: Date.now() / 1000 + seq / 1000,
+        content: { grantedAccess: { apiEndpoint: 'https://grant-' + seq + '@' + from.username + '.' + from.host + '/' }, from, capabilityId: capId },
+      },
+      selfIdentity: SELF,
+      deps: { mall },
+    });
+
+    it('[SLGCE] a lookalike of an ended relationship is refused on its stamped streams; the first identity comes back', async () => {
+      const mall = storeMall(['cap-1', 'cap-2', 'cap-3']);
+      const first = await acceptFrom(mall, 'cap-1', FIRST);
+      assert.equal(first.ok, true, JSON.stringify(first));
+      assert.deepEqual(mall.streams.rows.get(COLLECTOR).clientData.cmc.counterparty, FIRST);
+      // The relationship ends (its access deleted, the record ended), the owner trashes the leaf.
+      const backChannel = mall.accesses.list.find((a) => a.id === first.backChannelAccessId);
+      await RR.recordEnd({ userId: 'u1', access: backChannel, endedBy: 'self', deps: { mall } });
+      await mall.accesses.delete('u1', { id: backChannel.id });
+      mall.streams.rows.get(COLLECTOR).trashed = true;
+      const recordBefore = structuredClone([...mall.events.rows.values()].filter((e) => e.type === C.ET_RELATIONSHIP));
+
+      const accessesBefore = mall.accesses.list.length;
+      const refused = await acceptFrom(mall, 'cap-2', LOOKALIKE);
+      assert.equal(refused.ok, false);
+      assert.equal(refused.reason, CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT);
+      assert.equal(refused.detail.cause, 'anchor-stream');
+      assert.equal(mall.accesses.list.length, accessesBefore, 'no access minted');
+      assert.deepEqual([...mall.events.rows.values()].filter((e) => e.type === C.ET_RELATIONSHIP), recordBefore, 'the record is untouched');
+      assert.equal(mall.accesses.list.find((a) => a.id === 'cap-acc-cap-2').clientData.cmc.capability.state, 'open', 'the capability is not consumed');
+      assert.equal(mall.streams.rows.get(COLLECTOR).trashed, true, 'the leaf is untouched');
+
+      const back = await acceptFrom(mall, 'cap-3', FIRST);
+      assert.equal(back.ok, true, JSON.stringify(back));
+      assert.equal(mall.streams.rows.get(COLLECTOR).trashed, false, 'untrashed');
+      assert.equal(mall.events.rows.get(RR.recordIdOf(SCOPE, FIRST)).content.state, 'live');
+    });
+
+    it('[SLGCL] a live relationship of the first identity refuses the lookalike in any scope', async () => {
+      const mall = storeMall(['cap-1', 'cap-2']);
+      assert.equal((await acceptFrom(mall, 'cap-1', FIRST)).ok, true);
+      const r = await acceptFrom(mall, 'cap-2', LOOKALIKE);
+      assert.equal(r.reason, CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT);
+      assert.equal(r.detail.cause, 'live-relationship');
+      assert.equal(mall.accesses.list.filter((a) => a.clientData?.cmc?.role === 'counterparty').length, 1);
+    });
+  });
 });
