@@ -27,6 +27,8 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { validateMailTemplate, assertValidMailTemplate, describe } = require('../components/mail/src/templateValidator.ts');
+const { effectiveTemplates, readShipped, readTemplatesDir, SHIPPED_TEMPLATES_DIR } = require('../components/mail/src/templateSet.ts');
+const { mailTemplateRules, sensitiveMailTypes } = require('../components/business/src/emails/sensitiveTemplates.ts');
 
 if (process.argv.slice(2).some(a => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -87,6 +89,9 @@ async function initPlatformDB () {
   const rqliteUrl = config.get('storages:engines:rqlite:url') || 'http://localhost:4001';
   await waitForRqlite(rqliteUrl, rqliteAuthHeader(config));
   await require('storages').init(config);
+  // The hosts a secret template may link to: also from keys the platform store holds.
+  const { getLogger } = require('@pryv/boiler');
+  await require('../components/business/src/platformConfig/boot.ts').runPlatformConfigBoot({ config, logger: getLogger('mail-cli'), poll: false });
   return require('storages').platformDB;
 }
 
@@ -163,25 +168,40 @@ async function runSet (platformDB, args) {
   requirePositional(args, ['type', 'lang', 'part'], 'templates set');
   if (!args.file) throw new Error('templates set: --file <path> is required');
   const pug = await fs.readFile(args.file, 'utf8');
-  assertValidMailTemplate({ type: args.type, lang: args.lang, part: args.part, pug });
+  const { secretLocals, hosts, warnings } = assertValidMailTemplate({ type: args.type, lang: args.lang, part: args.part, pug }, await templateRules());
   await platformDB.setMailTemplate(args.type, args.lang, args.part, pug);
   console.log(`set ${args.type}/${args.lang}/${args.part} (${pug.length} byte(s))`);
+  if (secretLocals.length > 0) console.log(`secret template: it prints ${secretLocals.join(', ')}`);
+  if (hosts.length > 0) console.log(`hosts it links to or names: ${hosts.join(', ')}`);
+  for (const warning of warnings) console.log(`WARNING: ${warning}`);
   console.log('Running workers keep the previous version until they restart (on every core).');
 }
 
-// Report-only: lists the stored templates that are outside the allowed Pug
-// subset. Those rows are skipped when templates are loaded for sending.
+async function templateRules () {
+  return mailTemplateRules(await require('@pryv/boiler').getConfig());
+}
+
+// Report-only: the stored templates that are not allowed (not used for
+// sending), what is sent in their place, the ones to review (a mail that
+// carries a one-time secret, whose template is not the shipped one), and the
+// addresses of other hosts in the text of a secret template.
 async function runValidate (platformDB) {
-  const rows = await platformDB.getAllMailTemplates();
-  let invalid = 0;
-  for (const row of rows) {
-    const { ok, problems } = validateMailTemplate(row);
-    if (ok) continue;
-    invalid++;
-    console.log(`INVALID ${describe(row)}: ${problems.join('; ')}`);
+  const config = await require('@pryv/boiler').getConfig();
+  const rules = mailTemplateRules(config);
+  const sensitive = sensitiveMailTypes(config);
+  const { status } = await effectiveTemplates(await platformDB.getAllMailTemplates(), rules);
+  const invalid = status.filter((s) => !s.ok);
+  for (const { row, problems } of invalid) console.log(`INVALID ${describe(row)}: ${problems.join('; ')}`);
+  for (const { row, inUse, replacedBy } of status) {
+    if (!inUse && replacedBy != null) console.log(`REPLACED ${describe(row)}: the shipped ${replacedBy} is sent in its place`);
   }
-  console.log(`${rows.length} template row(s) checked, ${invalid} invalid.`);
-  if (invalid > 0) {
+  for (const { row, inUse, secretLocals } of status) {
+    if (!inUse || !(sensitive.has(row.type) || secretLocals.length > 0)) continue;
+    if (await readShipped(row.type, row.lang, row.part, rules) !== row.pug) console.log(`DIFFERS ${describe(row)}: not the shipped template of a mail that carries a secret, review it`);
+  }
+  for (const { row, warnings } of status) for (const warning of warnings) console.log(`HOST ${describe(row)}: ${warning}`);
+  console.log(`${status.length} template row(s) checked, ${invalid.length} invalid.`);
+  if (invalid.length > 0) {
     console.log('Invalid rows are not used for sending: fix them with `templates set` (or delete them).');
     process.exit(2);
   }
@@ -197,27 +217,20 @@ async function runDelete (platformDB, args) {
 async function runSeed (platformDB, args) {
   const root = args.from
     ? path.resolve(args.from)
-    : path.resolve(__dirname, '../components/mail/templates');
+    : SHIPPED_TEMPLATES_DIR;
   try { await fs.access(root); } catch (_) {
     throw new Error(`templates seed: directory not readable at ${root}`);
   }
+  const rules = await templateRules();
   let count = 0;
-  for (const type of await listDirs(root)) {
-    for (const lang of await listDirs(path.join(root, type))) {
-      const langDir = path.join(root, type, lang);
-      for (const file of await fs.readdir(langDir)) {
-        if (!file.endsWith('.pug')) continue;
-        const part = file.replace(/\.pug$/, '');
-        const pug = await fs.readFile(path.join(langDir, file), 'utf8');
-        const { ok, problems } = validateMailTemplate({ type, lang, part, pug });
-        if (!ok) {
-          console.error(`not seeding ${describe({ type, lang, part })}: ${problems.join('; ')}`);
-          continue;
-        }
-        await platformDB.setMailTemplate(type, lang, part, pug);
-        count++;
-      }
+  for (const { type, lang, part, pug } of await readTemplatesDir(root)) {
+    const { ok, problems } = validateMailTemplate({ type, lang, part, pug }, rules);
+    if (!ok) {
+      console.error(`not seeding ${describe({ type, lang, part })}: ${problems.join('; ')}`);
+      continue;
     }
+    await platformDB.setMailTemplate(type, lang, part, pug);
+    count++;
   }
   console.log(`seeded ${count} row(s) from ${root}`);
   console.log('NOTE: this subcommand overwrites existing rows — for empty-only seeding, use the master-boot auto-seed instead.');
@@ -236,7 +249,8 @@ async function runSendTest (platformDB, args) {
     getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
     smtp,
     from,
-    defaultLang: config.get('services:email:defaultLang') || 'en'
+    defaultLang: config.get('services:email:defaultLang') || 'en',
+    rules: () => mailTemplateRules(config)
   });
   const result = await mail.send({
     type: args.type,
@@ -247,11 +261,6 @@ async function runSendTest (platformDB, args) {
   await mail.close();
   console.log(`send-test ok → ${args.recipient}`);
   if (process.env.DEBUG && result.result) console.log(JSON.stringify(result.result, null, 2));
-}
-
-async function listDirs (parent) {
-  const entries = await fs.readdir(parent, { withFileTypes: true });
-  return entries.filter(e => e.isDirectory()).map(e => e.name);
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +305,7 @@ function printUsage (stream) {
   stream.write('  node bin/mail.js templates set <type> <lang> <part> --file <path>\n');
   stream.write('  node bin/mail.js templates delete <type> <lang> [part]\n');
   stream.write('  node bin/mail.js templates seed [--from <dir>]   (default: the bundled template set)\n');
-  stream.write('  node bin/mail.js templates validate   (report-only; exit 2 when a stored row is not allowed)\n');
+  stream.write('  node bin/mail.js templates validate   (report-only: rows not allowed, replaced, to review; exit 2 when one is not allowed)\n');
   stream.write('  node bin/mail.js send-test <type> <lang> <recipient-email>\n');
   stream.write('\n');
   stream.write('<part> is "html" or "subject" (without the .pug suffix).\n');

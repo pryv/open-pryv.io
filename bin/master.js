@@ -406,17 +406,21 @@ if (cluster.isPrimary) {
       try {
         const platformDB = require('../storages/index.ts').platformDB;
         const { seedIfEmpty } = require('../components/mail/src/TemplateSeeder.ts');
+        const rules = require('../components/business/src/emails/sensitiveTemplates.ts').mailTemplateRules(config);
         // Empty `templatesRootDir` means "the template set bundled with the mail component".
         const bundledTemplatesDir = path.resolve(__dirname, '../components/mail/templates');
         const templatesRootDir = config.get('services:email:templatesRootDir') || bundledTemplatesDir;
-        const result = await seedIfEmpty({ platformDB, templatesRootDir });
+        const result = await seedIfEmpty({ platformDB, templatesRootDir, rules });
         if (result.seeded) log(`Mail templates seeded (${result.count} row(s) from ${templatesRootDir})`);
-        // Stored templates outside the allowed Pug subset are skipped when
-        // mail is sent; say so at boot rather than at the first send.
-        const { validateMailTemplate, describe } = require('../components/mail/src/templateValidator.ts');
-        for (const row of await platformDB.getAllMailTemplates()) {
-          const { ok, problems } = validateMailTemplate(row);
-          if (!ok) warn(`mail template ${describe(row)} is not used: ${problems.join('; ')} (fix it with bin/mail.js templates set; list them with bin/mail.js templates validate)`);
+        // Stored templates that are not allowed are replaced by the shipped
+        // ones when mail is sent; say so at boot rather than at the first send.
+        const { describe } = require('../components/mail/src/templateValidator.ts');
+        const { effectiveTemplates } = require('../components/mail/src/templateSet.ts');
+        const { status } = await effectiveTemplates(await platformDB.getAllMailTemplates(), rules);
+        for (const { row, ok, problems, replacedBy } of status) {
+          if (ok) continue;
+          const instead = replacedBy != null ? `the shipped ${replacedBy} (subject and body) is sent in its place` : 'no shipped template replaces it';
+          warn(`mail template ${describe(row)} is not used, ${instead}: ${problems.join('; ')} (fix it with bin/mail.js templates set; list them with bin/mail.js templates validate)`);
         }
         // The registration gate mails a code on every sign-up. If an operator
         // deleted that template through the CLI, every registration would fail
