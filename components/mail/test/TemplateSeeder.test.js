@@ -107,6 +107,22 @@ describe('[MAILSEED] TemplateSeeder', () => {
     }
   });
 
+  it('[MSD7] a file that is not allowed is not seeded, the shipped template is in its place (both parts)', async () => {
+    const dir = await makeTemplatesDir();
+    try {
+      await fs.writeFile(path.join(dir, 'reset-password/en/html.pug'), '| <img src="//other.example/?t=#{RESET_TOKEN}">', 'utf8');
+      const platformDB = fakePlatformDB();
+      const result = await seedIfEmpty({ platformDB, templatesRootDir: dir });
+      assert.strictEqual(result.count, 6);
+      for (const part of ['subject', 'html']) {
+        assert.strictEqual(platformDB.rows.get('reset-password/en/' + part), await fs.readFile(path.join(BUNDLED, 'reset-password/en', part + '.pug'), 'utf8'));
+      }
+      assert.strictEqual(platformDB.rows.get('welcome-email/en/subject'), '| Welcome', 'the allowed files are seeded');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('[MSEED6] does not seed a template outside the allowed Pug subset or with a bad segment', async () => {
     const dir = await makeTemplatesDir();
     try {

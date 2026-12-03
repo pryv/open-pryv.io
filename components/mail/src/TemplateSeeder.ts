@@ -20,26 +20,31 @@ const require = createRequire(import.meta.url);
  * Idempotent: if any `mail-template/*` row already exists, the seeder
  * is a no-op. Re-seeding after the first boot is the job of the admin
  * CLI / admin API that ships in a later slice.
+ *
+ * A file that is not allowed is not seeded: the template shipped with the
+ * release is, in its place (see templateSet.ts).
  */
 
 const fs = require('node:fs/promises');
-const path = require('node:path');
 
 const { getLogger } = require('@pryv/boiler');
-const { validateMailTemplate, describe } = require('./templateValidator.ts');
+const { describe } = require('./templateValidator.ts');
+const { effectiveTemplates, readTemplatesDir } = require('./templateSet.ts');
 const logger = getLogger('mail-template-seeder');
 
 /**
  * @param opts.platformDB     — the PlatformDB instance (setMailTemplate + getAllMailTemplates)
  * @param opts.templatesRootDir — absolute path to the Pug root
+ * @param [opts.rules]: what the configuration says about templates (templateSet.ts)
  */
 type PlatformDBLike = {
   getAllMailTemplates: () => Promise<unknown[]>;
   setMailTemplate: (type: string, lang: string, part: string, pug: string) => Promise<unknown>;
 };
+type TemplateRules = import('./templateSet.ts').TemplateRules;
 type SeedResult = { seeded: boolean; count: number; reason?: string };
 
-async function seedIfEmpty ({ platformDB, templatesRootDir }: { platformDB: PlatformDBLike; templatesRootDir: string }): Promise<SeedResult> {
+async function seedIfEmpty ({ platformDB, templatesRootDir, rules }: { platformDB: PlatformDBLike; templatesRootDir: string; rules?: TemplateRules }): Promise<SeedResult> {
   if (!platformDB) throw new Error('TemplateSeeder: platformDB is required');
   if (!templatesRootDir) {
     return { seeded: false, count: 0, reason: 'templatesRootDir-not-set' };
@@ -58,37 +63,14 @@ async function seedIfEmpty ({ platformDB, templatesRootDir }: { platformDB: Plat
     return { seeded: false, count: 0, reason: 'root-unreadable' };
   }
 
-  let count = 0;
-  let refused = 0;
-  for (const type of await listDirs(templatesRootDir)) {
-    const typeDir = path.join(templatesRootDir, type);
-    for (const lang of await listDirs(typeDir)) {
-      const langDir = path.join(typeDir, lang);
-      const files = await fs.readdir(langDir);
-      for (const file of files) {
-        if (!file.endsWith('.pug')) continue;
-        const part = file.replace(/\.pug$/, '');
-        const pug = await fs.readFile(path.join(langDir, file), 'utf8');
-        const { ok, problems } = validateMailTemplate({ type, lang, part, pug });
-        if (!ok) {
-          logger.warn(`not seeding mail template ${describe({ type, lang, part })}: ${problems.join('; ')}`);
-          refused++;
-          continue;
-        }
-        await platformDB.setMailTemplate(type, lang, part, pug);
-        count++;
-      }
-    }
+  const { templates, status } = await effectiveTemplates(await readTemplatesDir(templatesRootDir), rules);
+  const refused = status.filter((s: { ok: boolean }) => !s.ok);
+  for (const { row, problems, replacedBy } of refused) {
+    logger.warn(`not seeding mail template ${describe(row)}: ${problems.join('; ')}` + (replacedBy != null ? ` (the shipped ${replacedBy} is seeded in its place)` : ''));
   }
-  logger.info(`seeded ${count} mail-template row(s) from ${templatesRootDir}` + (refused > 0 ? ` (${refused} refused)` : ''));
-  return { seeded: true, count };
-}
-
-type DirEntLike = { name: string; isDirectory: () => boolean };
-
-async function listDirs (parent: string): Promise<string[]> {
-  const entries = await fs.readdir(parent, { withFileTypes: true });
-  return (entries as DirEntLike[]).filter((e: DirEntLike) => e.isDirectory()).map((e: DirEntLike) => e.name);
+  for (const { type, lang, part, pug } of templates) await platformDB.setMailTemplate(type, lang, part, pug);
+  logger.info(`seeded ${templates.length} mail-template row(s) from ${templatesRootDir}` + (refused.length > 0 ? ` (${refused.length} refused)` : ''));
+  return { seeded: true, count: templates.length };
 }
 
 export { seedIfEmpty };

@@ -132,6 +132,7 @@ describe('[MAILADAPT] emailTemplatesDelivery', () => {
     }
   });
 
+  // (A stylesheet link is refused by the validator before that.)
   it('[MADP7] never reads a file a rendered template points at (CSS inlining only)', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'madp7-'));
     const secretFile = path.join(root, 'secret.css');
@@ -141,7 +142,7 @@ describe('[MAILADAPT] emailTemplatesDelivery', () => {
         getAllMailTemplates: async () => [
           { type: 'probe', lang: 'en', part: 'subject', pug: '| Probe' },
           // relative to the materialised dir, which sits next to the file
-          { type: 'probe', lang: 'en', part: 'html', pug: '| <link data-inline rel="stylesheet" href="../secret.css">\np body' }
+          { type: 'probe', lang: 'en', part: 'html', pug: '| <img data-inline src="../secret.css">\np body' }
         ],
         smtp: SMTP,
         from: FROM,

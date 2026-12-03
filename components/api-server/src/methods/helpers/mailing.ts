@@ -6,11 +6,12 @@
  */
 import { createRequire } from 'node:module';
 import { isInProcessSmtpMissing } from 'business/src/emails/mailCapability.ts';
+import { mailTemplateRules } from 'business/src/emails/sensitiveTemplates.ts';
 import { meterCallerMail } from './mailBudgets.ts';
 import type { MailClass } from './mailBudgets.ts';
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
-const { getLogger } = require('@pryv/boiler');
+const { getLogger, getConfigSync } = require('@pryv/boiler');
 const logger = getLogger('methods:helpers:mailing');
 
 // Client-facing message for any mail-delivery failure. The diagnostic
@@ -245,7 +246,8 @@ function _sendmailInProcess (emailSettings: EmailSettings, template: string, rec
         getAllMailTemplates: platformDB.getAllMailTemplates.bind(platformDB),
         smtp: emailSettings.smtp,
         from: emailSettings.from,
-        defaultLang: emailSettings.defaultLang || 'en'
+        defaultLang: emailSettings.defaultLang || 'en',
+        rules: () => mailTemplateRules(getConfigSync())
       });
     }
     const result = await mail.send({

@@ -18,7 +18,8 @@ interface EmailTemplatesInstance {
   renderAll (...args: unknown[]): Promise<RenderedMessage>;
 }
 const EmailTemplates: new (config: Record<string, unknown>) => EmailTemplatesInstance = require('email-templates');
-const { validateMailTemplate, describe } = require('./templateValidator.ts');
+const { describe } = require('./templateValidator.ts');
+const { effectiveTemplates } = require('./templateSet.ts');
 
 const { getLogger } = require('@pryv/boiler');
 const logger = getLogger('mail-delivery');
@@ -79,6 +80,8 @@ class PlainSubjectEmailTemplates extends EmailTemplates {
  * @param opts.smtp                  nodemailer-compatible transport config
  * @param opts.from                  default `from` (name + address)
  * @param [opts.tmpDirRoot]          override tmpdir (tests)
+ * @param [opts.rules]               what the configuration says about templates
+ *          (templateSet.ts), read at each refresh
  * @returns delivery handle — { send, templateExists, refresh, close, tmpDir }
  *          (signatures are in the TS types below; tmpDir is the current
  *          directory, it changes on refresh)
@@ -103,13 +106,16 @@ function withTimeouts (smtp: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-type TemplateRow = { type: string; lang: string; part: string; pug: string };
+type TemplateRow = import('./templateSet.ts').TemplateRow;
+type TemplateRules = import('./templateSet.ts').TemplateRules;
+type RowStatus = import('./templateSet.ts').RowStatus;
 type MailFrom = string | { name?: string; address: string };
 type DeliveryOpts = {
   getAllMailTemplates: () => Promise<TemplateRow[]>;
   smtp: Record<string, unknown>;
   from?: MailFrom;
   tmpDirRoot?: string;
+  rules?: () => TemplateRules;
 };
 type DeliveryReturn = {
   send: (...args: unknown[]) => Promise<unknown>;
@@ -132,12 +138,14 @@ async function createEmailTemplatesDelivery (opts: DeliveryOpts): Promise<Delive
     const dir = await fs.mkdtemp(path.join(tmpDirRoot, 'pryv-mail-'));
     logger.info(`materialising templates under ${dir}`);
     try {
-      await materialiseTemplates(dir, getAllMailTemplates);
+      await materialiseTemplates(dir, getAllMailTemplates, opts.rules?.());
       const renderer = new PlainSubjectEmailTemplates({
         message: { from: formatFrom(from) },
         // No compiled-template cache: every refresh brings new file names, so
         // a cache would only grow. Compiling per send is cheap at mail volume.
-        views: { root: dir, locals: { cache: false } },
+        // `pretty` (the default) writes a line break before each block tag, which
+        // templateSecrets.ts relies on for the text alternative.
+        views: { root: dir, locals: { cache: false, pretty: true } },
         transport: withTimeouts(smtp),
         preview: false,
         send: true,
@@ -194,30 +202,28 @@ async function createEmailTemplatesDelivery (opts: DeliveryOpts): Promise<Delive
  * Walk the PlatformDB template rows and write them to disk mirroring the
  * `<type>/<lang>/<part>.pug` layout `email-templates` expects.
  */
-async function materialiseTemplates (tmpDir: string, getAllMailTemplates: () => Promise<TemplateRow[]>): Promise<void> {
+async function materialiseTemplates (tmpDir: string, getAllMailTemplates: () => Promise<TemplateRow[]>, rules?: TemplateRules): Promise<void> {
   const rows = await getAllMailTemplates();
   if (!Array.isArray(rows)) {
     throw new Error('emailTemplatesDelivery: getAllMailTemplates must return an array');
   }
-  let count = 0;
-  for (const row of rows) {
-    if (!row || !row.type || !row.lang || !row.part || typeof row.pug !== 'string') {
-      logger.warn('skipping malformed template row', { row });
-      continue;
-    }
-    // Only allowed templates reach the compiler; their segments are plain
-    // names, so the paths below stay inside tmpDir.
-    const { ok, problems } = validateMailTemplate(row);
-    if (!ok) {
-      logger.warn(`skipping mail template ${describe(row)}: ${problems.join('; ')}`);
-      continue;
-    }
-    const dir = path.join(tmpDir, row.type, row.lang);
-    await fs.mkdir(dir, { recursive: true });
-    await fs.writeFile(path.join(dir, `${row.part}.pug`), row.pug, 'utf8');
-    count++;
+  const wellFormed = rows.filter((row) => {
+    if (row && row.type && row.lang && row.part && typeof row.pug === 'string') return true;
+    logger.warn('skipping malformed template row', { row });
+    return false;
+  });
+  // Only allowed templates reach the compiler; their segments are plain
+  // names, so the paths below stay inside tmpDir.
+  const { templates, status } = await effectiveTemplates(wellFormed, rules) as { templates: TemplateRow[]; status: RowStatus[] };
+  for (const { row, ok, problems, replacedBy } of status) {
+    if (!ok) logger.warn(`mail template ${describe(row)} is not used${replacedBy != null ? `, the shipped ${replacedBy} is sent in its place` : ''}: ${problems.join('; ')}`);
   }
-  logger.debug(`materialised ${count} template file(s)`);
+  for (const { type, lang, part, pug } of templates) {
+    const dir = path.join(tmpDir, type, lang);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, `${part}.pug`), pug, 'utf8');
+  }
+  logger.debug(`materialised ${templates.length} template file(s)`);
 }
 
 function formatFrom (from: MailFrom | undefined): string | undefined {

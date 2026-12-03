@@ -53,6 +53,8 @@ type MailInitOpts = {
   from?: string;
   defaultLang?: string;
   tmpDirRoot?: string;
+  /** What the configuration says about templates (templateSet.ts), read at each refresh. */
+  rules?: () => import('./templateSet.ts').TemplateRules;
 };
 type SendParams = {
   type: string;
@@ -76,10 +78,11 @@ async function init (opts: MailInitOpts): Promise<void> {
     smtp,
     from,
     defaultLang = 'en',
-    tmpDirRoot
+    tmpDirRoot,
+    rules
   } = opts || {};
 
-  const delivery: Delivery = await createEmailTemplatesDelivery({ getAllMailTemplates, smtp, from, tmpDirRoot });
+  const delivery: Delivery = await createEmailTemplatesDelivery({ getAllMailTemplates, smtp, from, tmpDirRoot, rules });
   const templateRepository: TemplateRepositoryLike = new TemplateRepository(defaultLang, delivery.templateExists);
   const sender: SenderLike = new Sender(delivery);
 

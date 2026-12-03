@@ -296,7 +296,12 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [LEAF_KEYS, ['oauth.clientRegistration.**']],
   [BATCH_3, [
     'versioning.**', 'integrity.**', 'uploads.**', 'webhooks.**', 'accessTracking.**', 'user-account.**', 'updates.**',
-    'audit.active', 'services.email.*', 'services.email.from.**',
+    'audit.active',
+    // When moved: `method`, `url`, `key`, `smtp.*`, `from.*`, every `*Template`,
+    // `templatesRootDir` and `templateLinkHosts` must be ownerOnly with a
+    // step-up, as the mail templates that carry a secret are: whoever writes
+    // them decides where one-time secrets are sent.
+    'services.email.*', 'services.email.from.**',
     'letsEncrypt.enabled', 'letsEncrypt.email', 'letsEncrypt.renewBeforeDays', 'letsEncrypt.staging'
   ]],
   [BATCH_4, ['dns.domain', 'dns.staticEntries.**']],

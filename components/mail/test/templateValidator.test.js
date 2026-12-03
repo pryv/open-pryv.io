@@ -104,7 +104,7 @@ describe('[MTVA] mail template validator', () => {
 
   it('[MTVA4] refuses type / lang / part segments outside ^[a-z0-9-]+$', () => {
     const good = { type: 'welcome-email', lang: 'en', part: 'html', pug: 'p Hi' };
-    assert.deepStrictEqual(validateMailTemplate(good), { ok: true, problems: [] });
+    assert.deepStrictEqual(validateMailTemplate(good), { ok: true, problems: [], secretLocals: [], hosts: [], warnings: [] });
     for (const [key, value] of [['type', '../../etc'], ['type', 'a/b'], ['lang', 'EN'], ['lang', '..'],
       ['part', 'html.pug'], ['part', ''], ['type', 'x%2Fy'], ['lang', null]]) {
       const { ok, problems } = validateMailTemplate({ ...good, [key]: value });
@@ -112,6 +112,15 @@ describe('[MTVA] mail template validator', () => {
       assert.match(problems[0], new RegExp('^' + key + ' '));
     }
     assert.strictEqual(segmentProblem('lang', 'pt-br'), null);
+  });
+
+  it('[MTV8] a template nested very deep is answered, never a throw', () => {
+    for (const depth of [100, 1000, 3000, 10000]) {
+      for (const open of ['b: ', 'if A\n']) {
+        const src = open === 'b: ' ? open.repeat(depth) + 'b x' : Array.from({ length: Math.min(depth, 2000) }, (_, i) => ' '.repeat(i) + 'if A').join('\n');
+        assert.strictEqual(typeof validateMailTemplate({ type: 't', lang: 'en', part: 'html', pug: src }).ok, 'boolean');
+      }
+    }
   });
 
   it('[MTVA6] accepts escaped output of one plain string literal', () => {
