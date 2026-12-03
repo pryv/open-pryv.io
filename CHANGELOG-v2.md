@@ -43,7 +43,7 @@
   the incoming accept (requester side) fails with `cmc-counterparty-identity-conflict`
   (`failure.detail.cause`: `live-relationship`, `anchor-stream`, `relationship-record`, `own-identity`);
   nothing is created, minted or delivered, and it is not retried. `cmc-counterparty-conflict-check-failed`
-  (retried) is the same check when the account's accesses or streams could not be read.
+  (retried) is the same check when the account's accesses, streams or relationship records could not be read.
 - Identities are compared exactly: user name (lower case) and host (lower case, one trailing dot removed, port
   kept), and only among counterparties of the same slug: `bob@clinic.example.com.` (trailing dot) has another
   slug than `bob@clinic.example.com`, hence other streams, and never counts as the same counterparty for
@@ -279,8 +279,8 @@
     reset mail can be sent for the account.
 - The answer gains `emailStatus` (`proved`, `asserted` when the platform asks no proof, `pending`; absent when no
   `email` was given) and, with `pending`, `emailVerificationSent`. `false` when the verification mail is off or
-  not configured on the core that created the account, a budget is used, or a creation mailed the same address
-  within `account.emailVerification.resendCooldownMs`: send it later with
+  not configured on the core that created the account, a budget is used, a creation mailed the same address
+  within `account.emailVerification.resendCooldownMs`, or the mail could not be delivered: send it later with
   `account.update { emails: { resend: [address] } }` and a token of the account.
 - The proof is consumed and the mail sent only once the creation is complete: a creation that fails mails
   nobody and leaves the proof usable for a retry.
