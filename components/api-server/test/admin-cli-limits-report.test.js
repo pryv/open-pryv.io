@@ -30,7 +30,8 @@ function runCli (args) {
     cwd: path.resolve(__dirname, '../../../'),
     env: { ...process.env, ...childStorageEngineEnv() },
     encoding: 'utf8',
-    timeout: 90000
+    timeout: 90000,
+    maxBuffer: 1e8
   });
   return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
 }
@@ -136,6 +137,29 @@ describe('[LRPT] bin/admin.js limits report', function () {
     assert.deepStrictEqual(parsed.accounts.find((a) => a.username === big.username).full, ['accesses']);
     assert.strictEqual(parsed.limits['limits.account.maxAccesses'], 1);
     for (const out of [text.stdout, text.stderr, json.stdout, json.stderr]) assert.ok(!out.includes(SECRET));
+  });
+
+  it('[LRPT5] a report longer than a pipe holds is printed whole, whatever the pace of the reader', async () => {
+    const usersRepository = await require('business/src/users/index.ts').getUsersRepository();
+    // every account of the core: enough of them (the report is about 1 KB each in JSON)
+    const missing = 100 - (await usersRepository.getAllUsersIdAndName()).length;
+    for (let i = 0; i < missing; i++) await fixtures.user(cuid(), {});
+    const args = ['limits', 'report', '--json'];
+    const direct = runCli(args);
+    const parsed = JSON.parse(direct.stdout.slice(direct.stdout.indexOf('{')));
+    assert.ok(direct.stdout.length > 80 * 1024, direct.stdout.length + ' characters');
+    assert.ok(parsed.accounts.length + parsed.failed.length >= 100);
+    // through a shell pipe, to a reader that starts late
+    const piped = spawnSync('sh', ['-c', 'node "$0" "$@" | (sleep 3; cat)', CLI, ...args], {
+      cwd: path.resolve(__dirname, '../../../'), env: { ...process.env, ...childStorageEngineEnv() }, encoding: 'utf8', timeout: 90000, maxBuffer: 1e8
+    });
+    assert.strictEqual(JSON.parse(piped.stdout.slice(piped.stdout.indexOf('{'))).totals.accounts, parsed.totals.accounts);
+    // a reader that goes away does not hang the command, nor crash it
+    const cut = spawnSync('sh', ['-c', 'node "$0" "$@" | head -1', CLI, ...args], {
+      cwd: path.resolve(__dirname, '../../../'), env: { ...process.env, ...childStorageEngineEnv() }, encoding: 'utf8', timeout: 90000
+    });
+    assert.strictEqual(cut.error, undefined);
+    assert.ok(!/EPIPE|Unhandled/.test(cut.stderr), cut.stderr);
   });
 
   it('[LRPT4] bad arguments are refused', () => {
