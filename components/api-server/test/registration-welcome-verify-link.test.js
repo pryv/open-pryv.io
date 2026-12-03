@@ -196,6 +196,26 @@ describe('[WELC] welcome mail verification link', function () {
     assert.strictEqual(ev.content.verificationMethod, 'email-code');
   });
 
+  it('[WVLC3] a code that cannot be stored leaves the welcome mail with its link', async function () {
+    const platformDB = require('storages').platformDB;
+    const original = platformDB.setAccessState;
+    platformDB.setAccessState = async function (key, ...rest) {
+      if (String(key).startsWith('email-verify-code')) throw new Error('injected store failure');
+      return original.call(this, key, ...rest);
+    };
+    let mails;
+    try {
+      const res = await request.post('/users').send(registerBody());
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      mails = await welcomeMails();
+    } finally {
+      platformDB.setAccessState = original;
+    }
+    assert.strictEqual(mails.length, 1);
+    assert.match(mergeVar(mails[0], 'VERIFY_LINK') || '', /verifyToken=/);
+    assert.strictEqual(mergeVar(mails[0], 'VERIFY_CODE'), undefined);
+  });
+
   it('[WVLC2] no code in the welcome mail of a registration proved by code', async function () {
     const restore = injectTestConfigSnapshot({ account: { emailVerification: { requireAtRegistration: true } } });
     try {

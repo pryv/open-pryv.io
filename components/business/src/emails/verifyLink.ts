@@ -17,7 +17,7 @@ import * as C from './constants.ts';
 import * as container from './container.ts';
 import { describeVerificationMail } from './mailCapability.ts';
 import { mintToken, hashToken } from './tokens.ts';
-import { mintCode, formatVerifyCode } from './verificationCode.ts';
+import { mintCodeForMail, formatVerifyCode } from './verificationCode.ts';
 
 /**
  * The link to the operator's verification page. It carries the username as
@@ -53,8 +53,8 @@ export async function foundingVerifyLink (userId: string, username: string, emai
   await container.stampVerification(userId, ev, hashToken(token), timestamp.now(maxAgeMs / 1000), now);
   const pageURL = config.get('auth:emailVerificationPageURL') as string;
   // The short code of the same mail; absent (the template prints the link
-  // only) when none could be minted.
-  const code = await mintCode(userId, email, Date.now() + maxAgeMs);
+  // only) when none could be minted; a store error here never drops the link.
+  const code = await mintCodeForMail(userId, email, Date.now() + maxAgeMs);
   return {
     VERIFY_LINK: buildVerifyLink(pageURL, token, username),
     VERIFY_URL: pageURL,

@@ -6,9 +6,15 @@
 
 - `business/src/emails/verificationCode.ts`: one row per (account, address) in the platform TTL store
   (`email-verify-code/<userId>/<keyed hash of the address>`, `{ codeHash, attempts, createdAt }`, expiry = the
-  link's), `codeHash` an HMAC under the store-key secret; never on the container event. Attempts exact under
-  concurrency (consume, then reinstall with `setAccessStateIfAbsent`); daily failures per (account, address) in
-  `email-verify-code-fails/...` (read-modify-write, a soft cap). No platform store: no code.
+  link's), `codeHash` an HMAC under the store-key secret; never on the container event. A try consumes the row
+  before comparing (a try that finds it taken compares nothing, every compared try is counted), then reinstalls
+  it with `setAccessStateIfAbsent`; a generation row (`email-verify-code-gen/...`, written before the code) makes a
+  code replaced meanwhile dead rather than reinstalled. Daily failures per (account, address) in
+  `email-verify-code-fails/...` (read-modify-write, compares serialised by the code row). `probeNothing` runs the
+  same store round trips when no address was tried. No platform store, or the verification mail not live
+  (`mintCodeForMail`): no code; the mailer, the creation mail and the welcome mail discard the code of a mail they
+  did not send; discards after a success are best effort (`discardCodeQuietly`). `codeMaxAttempts` clamped to
+  1..20, `codeFailuresPerDay` to 1..100. `MethodContext` drops a `code` query parameter from the audit.
 - `MintedVerification` gains `code`; `addEmails` / `resendVerification` / `foundingVerifyLink` mint it,
   `verifyToken` / `removeEmails` / a failed delivery discard it; new `operations.verifyCode`.
   `challenge.generateCode(length)`. Tests `[VECD1-F]`, `[WVLC1-2]`, `[WEL08]`, `[VCU01]`.

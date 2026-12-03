@@ -552,7 +552,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
           : await emailsOperations.verifyToken(context.userBusiness!.id, params.token!, context.userBusiness!.username);
         if (value == null) {
           // One uniform failure for unknown / expired / already-verified /
-          // spent — no oracle on which case occurred.
+          // spent: no oracle on which case occurred.
           return next(errors.invalidAccessToken(presented != null
             ? 'The verification code is invalid or expired.'
             : 'The verification token is invalid or expired.'));

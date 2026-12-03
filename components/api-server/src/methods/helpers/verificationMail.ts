@@ -24,7 +24,6 @@ import { formatVerifyCode } from 'business/src/emails/verificationCode.ts';
 
 /** The settings the mail transport takes (`services.email`). */
 type EmailSettings = Parameters<typeof mailing.sendmailMetered>[1];
-
 type LoggerLike = { info: (msg: string) => void; warn: (msg: string) => void };
 type UsersRepositoryLike = { getOnePropertyValue (userId: string, key: string): Promise<unknown> };
 
@@ -78,14 +77,29 @@ export function createVerificationMailer (deps: { config: ConfigLike; logger: Lo
     });
   }
 
+  // A code exists only in a mail that went out: every minted code whose mail
+  // was not delivered (mail off, throttled, budget, failure, an earlier throw)
+  // is discarded, best effort.
   async function send (account: MailAccount, minted: Minted[], fatal: boolean): Promise<number> {
+    const delivered = new Set<Minted>();
+    try {
+      return await sendEach(account, minted, fatal, delivered);
+    } finally {
+      for (const m of minted) {
+        if (m.code != null && !delivered.has(m)) await emailsOperations.discardCodeQuietly(account.id, m.value);
+      }
+    }
+  }
+
+  async function sendEach (account: MailAccount, minted: Minted[], fatal: boolean, delivered: Set<Minted>): Promise<number> {
     if (minted.length === 0) return 0;
     if (!isLive()) return 0;
     const lang = account.language !== undefined
       ? account.language
       : (await usersRepository.getOnePropertyValue(account.id, 'language')) as string | null;
     let sent = 0;
-    for (const { value, token, code } of minted) {
+    for (const entry of minted) {
+      const { value, token, code } = entry;
       // Persistent per-(account, address) throttle that survives remove/re-add,
       // so an add/remove/re-add loop cannot bomb an arbitrary inbox with
       // platform-branded mail. First send to an address always goes; a repeat
@@ -117,16 +131,16 @@ export function createVerificationMailer (deps: { config: ConfigLike; logger: Lo
       }
       try {
         await deliver(value, account.username, lang || getEmail().defaultLang || 'en', token, code ?? null);
+        delivered.add(entry);
         sent++;
       } catch (err) {
         // No mail went out: clear the per-event send timestamp AND release the
         // persistent throttle slot so the user can retry immediately (a real
         // delivery failure must not strand the address behind the cooldown).
-        // The code of the mail that did not go out dies.
+        // Its code dies (see send).
         const ev = await emailsContainer.findRawByValue(account.id, value);
         if (ev != null) await emailsContainer.setContent(account.id, ev, { verificationSentAt: null });
         await emailsOperations.releaseSendSlot(account.id, value);
-        await emailsOperations.discardCode(account.id, value);
         if (fatal) throw (mailing.isRecipientRejected(err) ? mailing.recipientRejectedError(value) : err);
         // A failed send is already logged by sendmail, at its own level.
         if (mailing.isLoggedMailFailure(err)) continue;

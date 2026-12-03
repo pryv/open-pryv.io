@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url);
 
 const nock = require('nock');
 const { useNock } = require('test-helpers/src/nockScope.ts');
-const { withInjectedConfig } = require('test-helpers');
+const { withInjectedConfig, injectTestConfigSnapshot } = require('test-helpers');
 const container = require('business/src/emails/container.ts');
 const operations = require('business/src/emails/operations.ts');
 const { storeKeyHash } = require('business/src/auth/storeKeyHash.ts');
@@ -50,14 +50,18 @@ function wrongCode (code) {
 describe('[VECD] account email verification code', function () {
   this.timeout(30_000);
   useNock();
-  let fixtures, usersRepository, captured;
+  let fixtures, usersRepository, captured, restoreConfig;
 
   before(async function () {
     await initTests();
     await initCore();
     fixtures = getNewFixture();
     usersRepository = await getUsersRepository();
+    // A code is minted only where the verification mail is live.
+    restoreConfig = injectTestConfigSnapshot({ services: { email: { sendVerifyEmail: true } } });
   });
+
+  after(function () { if (restoreConfig != null) restoreConfig(); });
 
   beforeEach(function () {
     captured = [];
@@ -85,6 +89,10 @@ describe('[VECD] account email verification code', function () {
   /** Add a pending address through the business layer: its `{ value, token, code }`. */
   async function addPending (u, email) {
     return (await operations.addEmails({ errors, usersRepository }, ctxOf(u), [email]))[0];
+  }
+
+  function codeKeyOf (u, email) {
+    return 'email-verify-code/' + u.userId + '/' + storeKeyHash(email.trim().toLowerCase());
   }
 
   function newEmail () {
@@ -251,20 +259,128 @@ describe('[VECD] account email verification code', function () {
     });
   });
 
-  it('[VECDB] parallel wrong tries: none is compared without being counted', async function () {
+  it('[VECDB] a try that finds the code taken by a parallel one compares nothing; every compared try is counted', async function () {
     const u = await makeUser();
     const email = newEmail();
     const { code } = await addPending(u, email);
     const answers = await Promise.all(Array.from({ length: 6 }, () => verify(u, { code: wrongCode(code), email })));
     for (const res of answers) assertRefused(res);
-    // A try that found the code taken by a parallel one compared nothing: it
-    // is refused uncounted. Every compared try is counted on the code and on
-    // the address's day.
-    const fails = await require('storages').platformDB.getAccessState('email-verify-code-fails/' + u.userId + '/' + storeKeyHash(email));
+    const platformDB = require('storages').platformDB;
+    const fails = await platformDB.getAccessState('email-verify-code-fails/' + u.userId + '/' + storeKeyHash(email));
     const counted = fails?.value?.count ?? 0;
     assert.ok(counted >= 1 && counted <= 6, JSON.stringify(fails));
+    // The code's own count matches the day's: dead at 5, else `attempts === counted`.
+    const row = await platformDB.getAccessState(codeKeyOf(u, email));
+    if (counted >= 5) assert.strictEqual(row, null);
+    else assert.strictEqual(row?.value?.attempts, counted);
     const right = await verify(u, { code, email });
     assert.strictEqual(right.status === 200, counted < 5, 'counted ' + counted + ', answered ' + right.status);
+  });
+
+  it('[VECDG] with the verification mail off, no code is minted', async function () {
+    const u = await makeUser();
+    const email = newEmail();
+    await withInjectedConfig({ services: { email: { sendVerifyEmail: false } } }, async () => {
+      const minted = await addPending(u, email);
+      assert.strictEqual(minted.code, null);
+      const res = await coreRequest.put('/' + u.username + '/account').set('Authorization', u.token).send({ emails: { add: [newEmail()] } });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    });
+    assert.strictEqual(await require('storages').platformDB.getAccessState(codeKeyOf(u, email)), null);
+    assert.strictEqual(captured.length, 0);
+  });
+
+  it('[VECDH] the code of a mail that is not sent (throttled re-add) dies', async function () {
+    const u = await makeUser();
+    const email = newEmail();
+    const put = (emails) => coreRequest.put('/' + u.username + '/account').set('Authorization', u.token).send({ emails });
+    assert.strictEqual((await put({ add: [email] })).status, 200);
+    assert.strictEqual(captured.length, 1);
+    assert.strictEqual((await put({ remove: [email] })).status, 200);
+    assert.strictEqual((await put({ add: [email] })).status, 200);
+    assert.strictEqual(captured.length, 1, 'the re-add mail is throttled');
+    assert.strictEqual(await require('storages').platformDB.getAccessState(codeKeyOf(u, email)), null, 'no live code without a mail');
+  });
+
+  it('[VECDI] removing and adding the address again does not reset the day\'s wrong tries', async function () {
+    await withInjectedConfig({ account: { emailVerification: { codeFailuresPerDay: 3, resendCooldownMs: 0 } } }, async () => {
+      const u = await makeUser();
+      const email = newEmail();
+      const first = await addPending(u, email);
+      for (let i = 0; i < 3; i++) assertRefused(await verify(u, { code: wrongCode(first.code), email }));
+      await operations.removeEmails({ errors, usersRepository }, ctxOf(u), [email]);
+      captured.length = 0;
+      const res = await coreRequest.put('/' + u.username + '/account').set('Authorization', u.token).send({ emails: { add: [email] } });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.strictEqual(captured.length, 1);
+      assert.ok(mergeVar(captured[0], 'VERIFY_LINK'));
+      assert.strictEqual(mergeVar(captured[0], 'VERIFY_CODE'), undefined);
+    });
+  });
+
+  it('[VECDJ] without `email`, a wrong value costs one try on each address awaiting proof', async function () {
+    const u = await makeUser();
+    const a = newEmail();
+    const b = newEmail();
+    const ma = await addPending(u, a);
+    const mb = await addPending(u, b);
+    await withInjectedConfig({ account: { emailVerification: { codeMaxAttempts: 1 } } }, async () => {
+      assertRefused(await verify(u, { code: 'AAAA-AAAA' }));
+      assertRefused(await verify(u, { code: ma.code, email: a }));
+      assertRefused(await verify(u, { code: mb.code, email: b }));
+    });
+  });
+
+  it('[VECDK] the dispatch boundary: a link token with `email` verifies as a link; 17 characters in `token` are a token', async function () {
+    const u = await makeUser();
+    const email = newEmail();
+    const { token } = await addPending(u, email);
+    const res = await verify(u, { token, email: newEmail() });
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    assert.strictEqual((await entryOf(u, email)).verificationMethod, 'email-link');
+    const long = await verify(u, { token: 'K7QM-2XRD-ABCD-EF' }); // 17 characters
+    assert.strictEqual(long.status, 401, JSON.stringify(long.body));
+    assert.strictEqual(long.body.error.message, 'The verification token is invalid or expired.');
+  });
+
+  it('[VECDM] a code that cannot be discarded after a link proof does not fail the proof nor the promotion', async function () {
+    const { buildSystemCreateAccountDeps } = require('api-server/src/methods/helpers/delegationAccounts.ts');
+    const username = 'vcd' + cuid().toLowerCase().slice(1, 12);
+    const { userId } = await (await buildSystemCreateAccountDeps()).provisionAccount({ username });
+    const u = { username, userId, primaryEmail: null };
+    const email = newEmail();
+    const { token } = await addPending(u, email);
+    const platformDB = require('storages').platformDB;
+    const original = platformDB.deleteAccessState;
+    platformDB.deleteAccessState = async function (key, ...rest) {
+      if (String(key).startsWith('email-verify-code')) throw new Error('injected store failure');
+      return original.call(this, key, ...rest);
+    };
+    let res;
+    try {
+      res = await verify(u, { token });
+    } finally {
+      platformDB.deleteAccessState = original;
+    }
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    assert.deepStrictEqual(withoutMeta(res.body), { email, primary: true });
+    await usersRepository.deleteOne(userId, username);
+  });
+
+  it('[VECDL] a code replaced by a resend never comes back, even put back into its slot', async function () {
+    await withInjectedConfig(NO_COOLDOWN, async () => {
+      const u = await makeUser();
+      const email = newEmail();
+      const platformDB = require('storages').platformDB;
+      const first = await addPending(u, email);
+      const firstRow = await platformDB.getAccessState(codeKeyOf(u, email));
+      const second = await operations.resendVerification({ errors, usersRepository }, ctxOf(u), email);
+      // What a try holding the first row while the resend wrote the second would do.
+      await platformDB.setAccessState(codeKeyOf(u, email), firstRow.value, firstRow.expiresAt);
+      assertRefused(await verify(u, { code: first.code, email }));
+      assert.strictEqual((await entryOf(u, email)).status, 'pending');
+      assert.ok(second.code);
+    });
   });
 
   it('[VECDC] a code minted for one account is refused on another account\'s path', async function () {

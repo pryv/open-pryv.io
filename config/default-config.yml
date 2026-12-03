@@ -728,7 +728,8 @@ account:
     # link, accepted by POST /<username>/account/verify-email; it expires with
     # the link. `codeMaxAttempts`: wrong tries one code takes before it is dead
     # (1 to 20). `codeFailuresPerDay`: wrong tries per account and address in a
-    # rolling day, after which codes are refused without comparison and new
+    # rolling day (1 to 100; the code cannot be switched off, a value below 1
+    # means the default), after which codes are refused without comparison and new
     # mails carry the link only. The endpoint takes no access token, so anyone
     # who knows a username can spend an address's code budget for the day (the
     # mailed link still works): rate-limit /account/verify-email at the edge.

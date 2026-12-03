@@ -25,7 +25,7 @@ import { getLogger } from '@pryv/boiler';
 import timestamp from 'unix-timestamp';
 import { mintToken, hashToken, hashEquals } from './tokens.ts';
 import { storeKeyHash } from '../auth/storeKeyHash.ts';
-import { mintCode, tryCode, discardCode, normalizeVerifyCode } from './verificationCode.ts';
+import { mintCodeForMail, tryCode, discardCode, discardCodeQuietly, probeNothing, normalizeVerifyCode } from './verificationCode.ts';
 
 /**
  * Re-reserve a platform row released by the legacy swap, warning if it fails.
@@ -95,21 +95,16 @@ type Deps = { errors: ErrorsFactory; usersRepository: UsersRepositoryLike };
 type UserContext = { userId: string; username: string; user: unknown; accessId: string; legacyEmail: string | null };
 
 /** A newly minted verification token paired with the address it verifies, and
- *  the short code of the same mail (null when none was minted: no platform
- *  store, or the address's daily code budget is spent). The plaintext token and
- *  code live only in memory long enough for the caller to email them; only
- *  hashes are ever persisted. */
+ *  the short code of the same mail (null when none was minted: the verification
+ *  mail is off, no platform store, or the address's daily code budget is
+ *  spent). The plaintext token and code live only in memory long enough for
+ *  the caller to email them; only hashes are ever persisted. A caller that does
+ *  not send the mail discards the code ({@link discardCode}). */
 type MintedVerification = { value: string; token: string; code: string | null };
 
 /** The code of a verification mail, valid as long as its link; a failure to mint one leaves the link alone. */
 async function mintCodeOrNone (userId: string, value: string, maxAgeMs: number): Promise<string | null> {
-  try {
-    return await mintCode(userId, value, Date.now() + maxAgeMs);
-  } catch (err) {
-    getLogger('business:emails:operations').warn('verification code not minted (the mail carries the link only): ' +
-      (err instanceof Error ? err.message : String(err)));
-    return null;
-  }
+  return await mintCodeForMail(userId, value, Date.now() + maxAgeMs);
 }
 
 /** Seed the container from the legacy primary on first use (existing users). */
@@ -219,7 +214,7 @@ async function removeEmails (deps: Deps, ctx: UserContext, values: string[]): Pr
     }
     await container.releaseRow(ctx.username, value);
     await container.deleteEmailEvent(ctx.userId, ev);
-    await discardCode(ctx.userId, value);
+    await discardCodeQuietly(ctx.userId, value);
   }
 }
 
@@ -291,7 +286,9 @@ async function verifyToken (userId: string, token: string, username: string): Pr
     if (expires != null && now >= expires) return null; // matched but expired
     if (!(await container.reserveRow(username, ev.content.value))) return null; // held by another account
     await container.markVerified(userId, ev.content.value, C.METHOD_EMAIL_LINK);
-    await discardCode(userId, ev.content.value); // the code of the same mail dies with the link
+    // The code of the same mail dies with the link; the address is proved
+    // whatever this answers.
+    await discardCodeQuietly(userId, ev.content.value);
     return ev.content.value;
   }
   return null;
@@ -309,18 +306,25 @@ async function verifyToken (userId: string, token: string, username: string): Pr
  */
 async function verifyCode (userId: string, rawCode: string, username: string, email?: string): Promise<string | null> {
   const code = normalizeVerifyCode(rawCode);
-  if (code == null) return null;
   const wanted = typeof email === 'string' ? email.trim().toLowerCase() : null;
   const events = await container.getRawEvents(userId);
-  for (const ev of events) {
-    if (C.isProvedOwnership(ev.content)) continue;
-    const value = ev.content.value;
-    if (wanted != null && value.toLowerCase() !== wanted) continue;
-    if (!(await tryCode(userId, value, code))) continue;
-    if (!(await container.reserveRow(username, value))) return null; // held by another account; the code is spent
-    await container.markVerified(userId, value, C.METHOD_EMAIL_CODE);
-    return value;
+  let tried = false;
+  if (code != null) {
+    for (const ev of events) {
+      if (C.isProvedOwnership(ev.content)) continue;
+      const value = ev.content.value;
+      if (wanted != null && value.toLowerCase() !== wanted) continue;
+      tried = true;
+      if (!(await tryCode(userId, value, code))) continue;
+      if (!(await container.reserveRow(username, value))) return null; // held by another account; the code is spent
+      await container.markVerified(userId, value, C.METHOD_EMAIL_CODE);
+      await discardCodeQuietly(userId, value);
+      return value;
+    }
   }
+  // Nothing tried (malformed value, no such address awaiting proof): the
+  // same store round trips, so the answer time does not tell which.
+  if (!tried) await probeNothing(userId);
   return null;
 }
 
@@ -502,6 +506,7 @@ export {
   verifyToken,
   verifyCode,
   discardCode,
+  discardCodeQuietly,
   promoteToPrimaryIfNone,
   resendVerification,
   reserveSendSlot,
