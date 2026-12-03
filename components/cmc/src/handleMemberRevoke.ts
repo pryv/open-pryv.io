@@ -37,6 +37,8 @@
 
 import * as C from './constants.ts';
 import * as outbound from './outbound.ts';
+import { deletePeerAccess } from './peerAccessDelete.ts';
+import { accessBaseId } from 'business/src/accesses/refs.ts';
 import * as ledger from './memberLedger.ts';
 import { coveredScopesOf } from './accessesUpdateHook.ts';
 import { CmcErrorIds } from './errorIds.ts';
@@ -67,7 +69,7 @@ function peerErrorIdOf (body: unknown): string | undefined {
 async function deleteChildThroughGrant (grantApiEndpoint: string, childAccessId: string, deps: OutboundDeps): Promise<ChildVerdict> {
   let r: outbound.DeliverResult;
   try {
-    r = await outbound.requestPeer({ apiEndpoint: grantApiEndpoint, method: 'DELETE', path: 'accesses/' + encodeURIComponent(childAccessId), deps });
+    r = await deletePeerAccess({ apiEndpoint: grantApiEndpoint, accessId: childAccessId, deps: () => deps });
   } catch (_e) {
     // Only the endpoint parser can throw here (requestPeer catches its own
     // errors); no message is recorded: `peerErrorId` names a peer's answer.
@@ -93,8 +95,9 @@ async function deleteChildThroughGrant (grantApiEndpoint: string, childAccessId:
 }
 
 /**
- * The ids of the accesses the grant still lists (expired included), or null
- * when the read failed (nothing can be concluded).
+ * The base ids of the accesses the grant still lists (expired included; an
+ * access the patient updated is listed as `<base>:<serial>`), or null when the
+ * read failed (nothing can be concluded).
  */
 async function childrenStillOnGrant (grantApiEndpoint: string, deps: OutboundDeps): Promise<Set<string> | null> {
   try {
@@ -102,7 +105,7 @@ async function childrenStillOnGrant (grantApiEndpoint: string, deps: OutboundDep
     if (!r.ok) return null;
     const list = (r.body as { accesses?: Array<{ id?: unknown }> } | null)?.accesses;
     if (!Array.isArray(list)) return null;
-    return new Set(list.map((a) => a?.id).filter((id): id is string => typeof id === 'string'));
+    return new Set(list.map((a) => accessBaseId(a?.id)).filter((id): id is string => id != null));
   } catch (_e) {
     return null;
   }
@@ -210,7 +213,7 @@ async function revokeRecords (params: {
     if (!readBacks.has(v.grant)) readBacks.set(v.grant, await childrenStillOnGrant(v.grant, peerDeps));
     const still = readBacks.get(v.grant);
     if (still == null) continue;
-    if (!still.has(v.record.childAccessId)) {
+    if (!still.has(accessBaseId(v.record.childAccessId) ?? v.record.childAccessId)) {
       if (v.verdict.result === 'residual' && v.known && v.verdict.reason !== 'peer-rejected' && v.verdict.reason !== 'grant-gone') {
         v.verdict = { result: 'absent', reason: 'not-listed' };
       }
