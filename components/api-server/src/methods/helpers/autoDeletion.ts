@@ -348,9 +348,9 @@ const TRANSFER_MAIL_KINDS: Record<TransferNotice['kind'], AutoDeletionMail> = {
 
 /**
  * Send one transfer mail, to the owner or to the beneficiary (the address of
- * the transfer record). The links are derived from the record's salts; the
- * claim link only while a claim can be made, the decline link only before a
- * claim.
+ * the transfer record). The links are derived from the record's salts and go to
+ * the beneficiary's two mails only: the claim link in `claim`, while a claim
+ * can be made, the decline link in `named` and `claim`, before a claim.
  */
 export async function sendTransferMail (config: ConfigLike, account: UserRef, facts: AccountFacts, notice: TransferNotice): Promise<MailOutcome> {
   const { record, setting } = notice;
@@ -364,8 +364,8 @@ export async function sendTransferMail (config: ConfigLike, account: UserRef, fa
     key != null && salt != null && accountAppUrl !== ''
       ? accountAppLink(accountAppUrl, page, { username: account.username, token: deriveLinkToken(key, kind, account.id, salt) })
       : '';
-  const claimable = record.status === 'open' || record.status === 'claimed';
-  const declinable = record.status === 'named' || record.status === 'open';
+  const claimable = notice.kind === 'claim' && (record.status === 'open' || record.status === 'claimed');
+  const declinable = (notice.kind === 'named' || notice.kind === 'claim') && (record.status === 'named' || record.status === 'open');
   const reason = notice.reason ?? '';
   const operatorName = config.get('service:name');
   const ad = autoDeletionConfig(config);

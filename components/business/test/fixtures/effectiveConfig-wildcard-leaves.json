@@ -198,6 +198,7 @@
   "services.email.sendResetPassword",
   "services.email.sendVerifyEmail",
   "services.email.sendWelcome",
+  "services.email.templateLinkHosts",
   "services.email.verifyEmailTemplate",
   "services.email.welcomeTemplate",
   "services.mfa.attempts.backoff.baseSeconds",

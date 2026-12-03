@@ -16,10 +16,8 @@ import {
 } from 'business/src/platformConfig/index.ts';
 import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
+import { holdsPlatformPermission, isStepUpMissing, STEP_UP_MESSAGE } from './helpers/ownerGate.ts';
 import { reloadAfterWrite, coreIdOf } from 'business/src/platformConfig/boot.ts';
-import { readAdminConfig } from 'business/src/admin/config.ts';
-import { isStepUpFresh } from 'business/src/admin/sessions.ts';
-import { permissionsOf } from 'business/src/admin/roles.ts';
 import { isPermission } from 'business/src/admin/permissions.ts';
 import { lockdownView, lockdownRefusal, lockdownKeyRefusal } from 'business/src/admin/lockdown.ts';
 import { fingerprint, fingerprintKey } from 'business/src/effectiveConfig/redact.ts';
@@ -119,8 +117,6 @@ const UNKNOWN_KEY_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'restart'
 /** A seed always asks a recent second factor, whatever its keys. */
 const SEED_DEF: KeyDef = Object.freeze({ schema: {}, appliesAt: 'live', sensitive: false, stepUp: true, capability: 'config' });
 
-const STEP_UP_MESSAGE = 'This act needs a recent second factor: renew it with POST /system/admin/session/step-up, then repeat the request.';
-
 export default async function (systemAPI: { register: (...args: unknown[]) => void }): Promise<void> {
   const config: ScopedConfig = await ready();
   const logger = getLogger('system-platform-config');
@@ -186,9 +182,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   /** `permission` held from a grant at scope platform (the admin key and the setup session hold every one). */
   function platformPermissionRefusal (key: string, permission: string, subject: AdminSubject | undefined) {
     const message = `Writing "${key}" also needs the permission "${permission}" from a role granted at scope platform.`;
-    if (!isPermission(permission) || subject == null || !subject.permissions.has(permission)) return errors.forbidden(message, { permission });
-    if (subject.kind === 'session' && !permissionsOf(subject.role ?? null, Date.now()).has(permission)) return errors.forbidden(message, { permission });
-    return null;
+    return isPermission(permission) && holdsPlatformPermission(subject, permission) ? null : errors.forbidden(message, { permission });
   }
 
   /** The keyed fingerprint of a sensitive value, for the history (as the audit shows it). */
@@ -257,10 +251,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   }
 
   function stepUpMissing (def: KeyDef, subject: AdminSubject | undefined): boolean {
-    if (!(def.sensitive || def.stepUp === true) || subject?.kind !== 'session') return false;
-    // The gate always sets the session row of a session subject: without it, refuse.
-    if (subject.session == null) return true;
-    return !isStepUpFresh(subject.session, Date.now(), readAdminConfig(config).session.stepUpMs);
+    return (def.sensitive || def.stepUp === true) && isStepUpMissing(subject, config);
   }
 
   /**

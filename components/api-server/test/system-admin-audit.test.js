@@ -206,6 +206,7 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
       assert.deepEqual(rec.content.record.target, { type: 'welcome-email', lang: 'en', part: 'subject' });
       assert.equal(rec.content.record.diff.pug.length, pug.length);
       assert.match(rec.content.record.diff.pug.sha256, /^[0-9a-f]{64}$/);
+      assert.equal(rec.content.record.diff.sensitive, true);
       assert.ok(!JSON.stringify(rec).includes(pug), 'the body is not in the record');
     } finally {
       await coreRequest.delete('/system/admin/mail/templates/welcome-email/en/subject').set('authorization', adminKey);

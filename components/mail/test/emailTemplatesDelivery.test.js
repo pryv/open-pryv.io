@@ -132,6 +132,7 @@ describe('[MAILADAPT] emailTemplatesDelivery', () => {
     }
   });
 
+  // (A stylesheet link is refused by the validator before that.)
   it('[MADP7] never reads a file a rendered template points at (CSS inlining only)', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'madp7-'));
     const secretFile = path.join(root, 'secret.css');
@@ -141,7 +142,7 @@ describe('[MAILADAPT] emailTemplatesDelivery', () => {
         getAllMailTemplates: async () => [
           { type: 'probe', lang: 'en', part: 'subject', pug: '| Probe' },
           // relative to the materialised dir, which sits next to the file
-          { type: 'probe', lang: 'en', part: 'html', pug: '| <link data-inline rel="stylesheet" href="../secret.css">\np body' }
+          { type: 'probe', lang: 'en', part: 'html', pug: '| <img data-inline src="../secret.css">\np body' }
         ],
         smtp: SMTP,
         from: FROM,
@@ -298,6 +299,24 @@ describe('[MAILADAPT] emailTemplatesDelivery', () => {
       _internal.smtpTimeoutMs = saved;
       for (const s of sockets) s.destroy();
       await new Promise((resolve) => silent.close(resolve));
+    }
+  });
+
+  it('[MADP14] a template that fails to render fails its send, with no unhandled rejection (it would end the worker)', async () => {
+    delivery = await createEmailTemplatesDelivery({ getAllMailTemplates: async () => STUB_TEMPLATES, smtp: SMTP, from: FROM });
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    const savedListeners = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection');
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      // A symbol cannot be printed: the render throws.
+      await assert.rejects(() => delivery.send({ message: { to: 'madp14@example.com' }, template: 'welcome-email/en', locals: { username: Symbol('x') } }), /Symbol/);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.deepStrictEqual(unhandled, []);
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+      for (const l of savedListeners) process.on('unhandledRejection', l);
     }
   });
 

@@ -410,6 +410,7 @@ describe('[ACTR] account transfer', function () {
         assert.ok(vars.WINDOW_END.length > 0);
         const started = captured.find((m) => m.template_name === 'account-transfer-started');
         assert.equal(started.message.to[0].email, u.email);
+        assert.deepEqual([varsOf(started).CLAIM_LINK, varsOf(started).DECLINE_LINK], ['', ''], 'the beneficiary\'s links are not mailed to the holder');
         assert.deepEqual(record.claimMailsSent.length, 1, 'recorded as sent');
       });
     });

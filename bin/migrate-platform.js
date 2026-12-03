@@ -71,7 +71,8 @@ function main () {
       const source = await buildPlatformDB(args.from, config);
       const target = await buildPlatformDB(args.to, config);
 
-      await migrate(source, target, args);
+      const { templateLinkHosts } = require('../components/business/src/emails/sensitiveTemplates.ts');
+      await migrate(source, target, { ...args, linkHosts: templateLinkHosts(config) });
       process.exit(0);
     } catch (err) {
       console.error('migrate-platform failed: ' + (err && err.message ? err.message : err));
@@ -105,7 +106,7 @@ async function buildPlatformDB (engine, config) {
   return db;
 }
 
-async function migrate (source, target, { dryRun, force, log = console.log }) {
+async function migrate (source, target, { dryRun, force, linkHosts = [], log = console.log }) {
   const verb = dryRun ? 'would migrate' : 'migrating';
 
   // Refuse to write into a non-empty target unless forced: rows of any family
@@ -169,14 +170,16 @@ async function migrate (source, target, { dryRun, force, log = console.log }) {
   if (!dryRun) for (const { key, value } of observability) await target.setObservabilityValue(key, value);
   report('observability values', observability.length);
 
-  // Templates outside the allowed Pug subset are not copied (they are never
-  // used for sending either).
-  const { validateMailTemplate, describe } = require('../components/mail/src/templateValidator.ts');
+  // Templates that are not allowed are copied and reported: the target core
+  // sends the shipped ones in their place, as the source core does. A row
+  // whose name is not valid is never read: it is left behind.
+  const { validateMailTemplate, segmentProblem, describe } = require('../components/mail/src/templateValidator.ts');
   const mailTemplates = [];
   for (const row of await source.getAllMailTemplates()) {
-    const { ok, problems } = validateMailTemplate(row);
-    if (ok) mailTemplates.push(row);
-    else log(`skipping mail template ${describe(row)}: ${problems.join('; ')}`);
+    const { ok, problems } = validateMailTemplate(row, { linkHosts });
+    const named = ['type', 'lang', 'part'].every((key) => segmentProblem(key, row[key]) == null);
+    if (named) mailTemplates.push(row);
+    if (!ok) log(`${named ? 'copying, not used for sending:' : 'skipping'} mail template ${describe(row)}: ${problems.join('; ')}`);
   }
   if (!dryRun) for (const { type, lang, part, pug } of mailTemplates) await target.setMailTemplate(type, lang, part, pug);
   report('mail templates', mailTemplates.length);

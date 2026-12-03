@@ -43,6 +43,48 @@ written: the files are read as before.
   use it (on a rollback to an earlier release, remove them: it does not know them). A core of an earlier
   release ignores the new rows.
 
+### Mail templates that carry a one-time secret (BREAKING, Security)
+
+Mail templates that carry a one-time secret (password reset, address verification, welcome, registration
+code, account transfer) can now be written or removed only by an administrator holding `config:security`,
+with a recent second factor. In such a template a secret variable (`*_TOKEN`, `*_CODE`, `*_LINK`,
+`*_SECRET`, `*_KEY`, or the suffix alone as `CODE`) may only be printed as text standing alone or, for a link, as
+the whole `href` of an `a`; the address of a link counts as printed at its end (the text alternative shows it
+there); raw HTML, `style` and form tags are refused there, and literal links and images must point at the
+platform's own hosts or at a host listed in `services.email.templateLinkHosts`. In every template, tags that
+load external resources are now also refused when written as raw HTML. A stored template that does not comply
+is no longer skipped: for the mails the release ships, the shipped template is sent in its place and the core
+says so at start. Run `node bin/mail.js templates validate` after the upgrade.
+
+- **BREAKING for a client that edits these templates as `operator`:** `PUT` / `DELETE
+  /system/admin/mail/templates/:type/:lang/:part` answer 403 `forbidden` with `data.permission:
+  'config:security'`, or `data.stepUp: true` to an owner without a recent second factor. The types are the
+  ones named by `services.email.resetPasswordTemplate`, `verifyEmailTemplate`, `welcomeTemplate`,
+  `emailChallengeTemplate`, `accountTransferNamedTemplate` and `accountTransferClaimTemplate`, their default
+  names, and any type whose source, or a stored row, prints a secret variable. The admin key is unchanged.
+- New refusals on `PUT` (400 `invalid-parameters-format`, `data.problems`): the rules above; in every
+  template, also the `form` tag, `on...` attributes, dotted variables (`#{USERNAME.x}`: no variable has
+  properties), a void tag (`br`, `img`...) with content, and a source above 65536 characters.
+- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
+  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
+  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
+- A mail template that fails to render fails its send only; it could also end the worker.
+- `PUT` accepts `validateOnly: true`: the same permission (no second factor asked), every check, nothing
+  stored nor recorded (`system.mailTemplates.validate`); answers `{ valid, problems, warnings, sensitive,
+  secretLocals, hosts, stepUp }`. A core of an earlier release ignores it and writes.
+- `GET /system/admin/mail/templates` also answers, per row, `sha256`, `sensitive`, `secretLocals`, `inUse`,
+  `problems` and `warnings`.
+- New key `services.email.templateLinkHosts` (list of host names, default empty, files only).
+- `bin/mail.js templates validate` also lists what replaces a refused row, the templates of these mails that
+  are not the shipped ones, and the addresses of other hosts in their text (same exit codes); `templates set`
+  says when a template prints a secret and which hosts it names.
+- `bin/migrate-platform.js` copies the templates that are not allowed and reports them (it left them behind):
+  the target sends the shipped ones in their place.
+- The platform trail's record of a write also holds the digest of the row it replaces or removes, whether
+  the template is sensitive, its secret variables and its hosts (never the text).
+- Every core of a platform must run this release for the rule to hold: a core of an earlier one still accepts
+  an `operator`'s edit, which the upgraded cores then check when they send.
+
 ### Size limits on stored fields (on by default) and optional account quotas
 
 **Behaviour change.** New writes are now refused when a field is larger than a configurable limit. What

@@ -8,6 +8,8 @@
 // The lexer and parser `pug` itself compiles with.
 import pugLex from 'pug-lexer';
 import pugParse from 'pug-parser';
+import { children, inspectTemplate, rawText } from './templateSecrets.ts';
+import type { PugNode } from './templateSecrets.ts';
 
 /**
  * Mail templates are Pug, and Pug compiles to JavaScript: a stored template
@@ -21,10 +23,15 @@ import pugParse from 'pug-parser';
  *     `else` / `unless` on a local;
  *   - escaped output of one plain string literal: `= 'text'`, `= "text"`,
  *     `= \`text\``, with no `${`, `#{` or `!{` in it;
- * where a local is a dotted identifier path (`USERNAME`, `user.name`) that
- * names no JavaScript global. Everything else (code lines, `!{}`, `!=`,
- * `include`, `extends`, blocks, mixins, filters, loops, `case`,
- * `&attributes`, interpolated tag names) is refused.
+ * where a local is one identifier (`USERNAME`) that names no JavaScript
+ * global. Everything else (code lines, `!{}`, `!=`, `include`, `extends`,
+ * blocks, mixins, filters, loops, `case`, `&attributes`, interpolated tag
+ * names, dotted paths) is refused, as is what cannot render: a void tag
+ * (`br`, `img`...) with content, a source above `MAX_SOURCE_LENGTH`.
+ *
+ * Text may hold raw HTML, with the same tags refused and no `on...` attribute.
+ * A template that prints a one-time secret must also satisfy the placement
+ * rule of templateSecrets.ts.
  *
  * The `type`, `lang` and `part` of a template become directory and file
  * names: each must match `^[a-z0-9-]+$`.
@@ -32,16 +39,21 @@ import pugParse from 'pug-parser';
 
 export const SEGMENT_PATTERN = /^[a-z0-9-]+$/;
 
-const LOCAL_PATH = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
-const FORBIDDEN_SEGMENTS = new Set(['constructor', '__proto__', 'prototype']);
-const FORBIDDEN_ROOTS = new Set(['this', 'arguments', 'locals', 'self', 'require', 'module', 'exports',
-  'process', 'global', 'globalThis']);
+/** Lexing and parsing cost more than linearly: a larger source is refused before. */
+export const MAX_SOURCE_LENGTH = 64 * 1024;
+
+// No dotted path: every variable given is a text, and reading a property of
+// an absent one fails the render.
+const LOCAL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const FORBIDDEN_NAMES = new Set(['constructor', '__proto__', 'prototype', 'this', 'arguments', 'locals',
+  'self', 'require', 'module', 'exports', 'process', 'global', 'globalThis']);
 const STRING_LITERAL = /^(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')$/;
 // A backtick literal; `${` is refused separately, so it has no substitution.
 const TEMPLATE_LITERAL = /^`(?:[^`\\]|\\[\s\S])*`$/;
 const ATTRIBUTE_NAME = /^[A-Za-z_:][-A-Za-z0-9_:.]*$/;
 // Tags whose content a renderer or a mail client would fetch or execute.
-const FORBIDDEN_TAGS = new Set(['script', 'link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base', 'meta']);
+const FORBIDDEN_TAGS = new Set(['script', 'link', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base', 'meta', 'form']);
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 
 // Token types that carry no expression.
 const STRUCTURAL_TOKENS = new Set([
@@ -61,7 +73,18 @@ type PugToken = {
 };
 
 export type MailTemplateInput = { type: unknown; lang: unknown; part: unknown; pug: unknown };
-export type ValidationResult = { ok: boolean; problems: string[] };
+/** `linkHosts`: the hosts a secret template may link to (see `isAllowedHost`); none when absent. */
+export type ValidationOptions = { linkHosts?: readonly string[] };
+export type ValidationResult = {
+  ok: boolean;
+  problems: string[];
+  /** The secret variables the template names (empty: not a secret template). */
+  secretLocals: string[];
+  /** The hosts of its literal links, images and text addresses. */
+  hosts: string[];
+  /** What an administrator should look at, not refused. */
+  warnings: string[];
+};
 
 /** Why `value` cannot be a template path segment, or null. */
 export function segmentProblem (name: string, value: unknown): string | null {
@@ -70,16 +93,12 @@ export function segmentProblem (name: string, value: unknown): string | null {
 }
 
 /** True when `expr` names a template local (and nothing else). */
-export function isLocalPath (expr: unknown): boolean {
+export function isLocalName (expr: unknown): boolean {
   if (typeof expr !== 'string') return false;
-  const path = expr.trim();
-  if (!LOCAL_PATH.test(path)) return false;
-  const segments = path.split('.');
-  const root = segments[0];
-  if (FORBIDDEN_ROOTS.has(root) || root.startsWith('pug')) return false;
+  const name = expr.trim();
+  if (!LOCAL_NAME.test(name) || FORBIDDEN_NAMES.has(name) || name.startsWith('pug')) return false;
   // Undeclared names resolve to globals inside a compiled template.
-  if (root in globalThis) return false;
-  return !segments.some((s) => FORBIDDEN_SEGMENTS.has(s));
+  return !(name in globalThis);
 }
 
 /**
@@ -100,25 +119,70 @@ function isConditionOnLocal (expr: unknown): boolean {
   if (typeof expr !== 'string') return false;
   const e = expr.trim();
   const negated = /^!\((.*)\)$/.exec(e) ?? /^!(.*)$/.exec(e);
-  return isLocalPath(negated != null ? negated[1] : e);
+  return isLocalName(negated != null ? negated[1] : e);
 }
 
-/** Problems found in a Pug source; empty when it is allowed. */
+/** Problems found in a Pug source, whatever its part; empty when it is allowed. */
 export function pugSourceProblems (pug: unknown): string[] {
-  if (typeof pug !== 'string') return ['template source must be a string'];
+  return parseSource(pug).problems;
+}
+
+function parseSource (pug: unknown): { ast: PugNode | null; problems: string[] } {
+  if (typeof pug !== 'string') return { ast: null, problems: ['template source must be a string'] };
+  if (pug.length > MAX_SOURCE_LENGTH) return { ast: null, problems: [`template is too large (${pug.length} characters, ${MAX_SOURCE_LENGTH} at most)`] };
   let tokens: PugToken[];
+  let ast: PugNode;
   try {
     tokens = pugLex(pug, { filename: 'template.pug' });
     // The parser consumes the array it is given.
-    pugParse(tokens.slice(), { filename: 'template.pug', src: pug });
+    ast = pugParse(tokens.slice(), { filename: 'template.pug', src: pug }) as PugNode;
   } catch (err) {
-    return ['template does not parse: ' + firstLine(err)];
+    return { ast: null, problems: ['template does not parse: ' + firstLine(err)] };
   }
   const problems: string[] = [];
   for (const tok of tokens) {
     const problem = tokenProblem(tok);
     if (problem != null) problems.push(`line ${tok.loc?.start?.line ?? '?'}: ${problem}`);
   }
+  problems.push(...checked(() => [...rawHtmlProblems(rawText(ast)), ...voidTagProblems(ast)], [UNCHECKABLE]));
+  return { ast, problems };
+}
+
+const UNCHECKABLE = 'the template cannot be checked (nested too deep)';
+
+/** The result of `check`, or `otherwise` when it throws (the stack, on a template nested very deep). */
+function checked<T> (check: () => T, otherwise: T): T {
+  try { return check(); } catch { return otherwise; }
+}
+
+/** The tag and attribute rules applied to the raw HTML of text (`raw`: see `rawText`). */
+function rawHtmlProblems (raw: string): string[] {
+  const problems: string[] = [];
+  // A tag name cut by a variable or a branch could be completed into any name.
+  if (/<\/?[A-Za-z0-9-]*\0/.test(raw)) problems.push('a raw HTML tag cut by a variable or a condition is not allowed'); // eslint-disable-line no-control-regex
+  const html = raw.replaceAll('\0', '');
+  for (const m of html.matchAll(/<[\s/]*([A-Za-z][A-Za-z0-9-]*)/g)) {
+    if (FORBIDDEN_TAGS.has(m[1].toLowerCase())) problems.push(`tag '${m[1]}' is not allowed (raw HTML)`);
+  }
+  let inTag = false;
+  for (const [found] of html.matchAll(/[<>]|[\s/"']on[a-z]+\s*=/gi)) {
+    if (found === '<' || found === '>') inTag = found === '<';
+    else if (inTag) {
+      problems.push('an on... attribute is not allowed (raw HTML)');
+      break;
+    }
+  }
+  return problems;
+}
+
+/** A void tag with content: Pug fails on it at each render, not when parsing. */
+function voidTagProblems (node: PugNode): string[] {
+  const problems: string[] = [];
+  if (node.type === 'Tag' && (node.selfClosing === true || VOID_TAGS.has(String(node.name))) &&
+    (node.block?.nodes ?? []).some((n) => n.type !== 'Text' || String(n.val).trim() !== '')) {
+    problems.push(`line ${node.line ?? '?'}: '${node.name}' holds no content`);
+  }
+  for (const child of children(node)) problems.push(...voidTagProblems(child));
   return problems;
 }
 
@@ -129,17 +193,18 @@ function tokenProblem (tok: PugToken): string | null {
       return null;
     case 'interpolated-code':
       if (tok.mustEscape !== true) return 'unescaped interpolation !{} is not allowed';
-      return isLocalPath(tok.val) ? null : `interpolation of ${JSON.stringify(tok.val)} is not allowed (only a local, e.g. #{USERNAME})`;
+      return isLocalName(tok.val) ? null : `interpolation of ${JSON.stringify(tok.val)} is not allowed (only a local, e.g. #{USERNAME})`;
     case 'code':
       if (tok.buffer !== true) return 'code lines are not allowed';
       if (tok.mustEscape !== true) return 'unescaped output != is not allowed';
-      if (isLocalPath(tok.val) || isPlainStringLiteral(tok.val)) return null;
+      if (isLocalName(tok.val) || isPlainStringLiteral(tok.val)) return null;
       return `output of ${JSON.stringify(tok.val)} is not allowed (only a local or a plain string literal)`;
     case 'attribute':
       if (typeof tok.name !== 'string' || !ATTRIBUTE_NAME.test(tok.name)) return `attribute name ${JSON.stringify(tok.name)} is not allowed`;
+      if (/^on/i.test(tok.name)) return `attribute ${tok.name} is not allowed`;
       if (tok.mustEscape !== true) return `unescaped attribute ${tok.name}!= is not allowed`;
       if (tok.val === true || tok.val === false) return null;
-      if (typeof tok.val === 'string' && (STRING_LITERAL.test(tok.val.trim()) || isLocalPath(tok.val))) return null;
+      if (typeof tok.val === 'string' && (STRING_LITERAL.test(tok.val.trim()) || isLocalName(tok.val))) return null;
       return `attribute ${tok.name}=${JSON.stringify(tok.val)} is not allowed (use a string literal or a local)`;
     case 'if':
     case 'else-if':
@@ -150,21 +215,34 @@ function tokenProblem (tok: PugToken): string | null {
   }
 }
 
-/** Check a template row (path segments and Pug source). */
-export function validateMailTemplate (row: MailTemplateInput): ValidationResult {
+/** Check a template row (path segments, Pug source, where it prints secrets). */
+export function validateMailTemplate (row: MailTemplateInput, opts: ValidationOptions = {}): ValidationResult {
   const problems: string[] = [];
   for (const [name, value] of [['type', row.type], ['lang', row.lang], ['part', row.part]] as const) {
     const problem = segmentProblem(name, value);
     if (problem != null) problems.push(problem);
   }
-  problems.push(...pugSourceProblems(row.pug));
-  return { ok: problems.length === 0, problems };
+  const source = parseSource(row.pug);
+  problems.push(...source.problems);
+  const { ast } = source;
+  const inspection = ast != null
+    ? checked(() => inspectTemplate(ast, row.part, opts.linkHosts ?? []), { secretLocals: [], hosts: [], warnings: [], problems: [UNCHECKABLE] })
+    : null;
+  problems.push(...(inspection?.problems ?? []));
+  return {
+    ok: problems.length === 0,
+    problems,
+    secretLocals: inspection?.secretLocals ?? [],
+    hosts: inspection?.hosts ?? [],
+    warnings: inspection?.warnings ?? []
+  };
 }
 
-/** Throw an Error listing the problems when the template is not allowed. */
-export function assertValidMailTemplate (row: MailTemplateInput): void {
-  const { ok, problems } = validateMailTemplate(row);
-  if (!ok) throw new Error(`mail template ${describe(row)} is not allowed: ${problems.join('; ')}`);
+/** The validation of an allowed template; throws an Error listing the problems of another. */
+export function assertValidMailTemplate (row: MailTemplateInput, opts: ValidationOptions = {}): ValidationResult {
+  const result = validateMailTemplate(row, opts);
+  if (!result.ok) throw new Error(`mail template ${describe(row)} is not allowed: ${result.problems.join('; ')}`);
+  return result;
 }
 
 /** `type/lang/part` for messages (values JSON-quoted when not segments). */

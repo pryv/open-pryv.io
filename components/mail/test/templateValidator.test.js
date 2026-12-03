@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  validateMailTemplate, pugSourceProblems, segmentProblem, isLocalPath, isPlainStringLiteral
+  validateMailTemplate, pugSourceProblems, segmentProblem, isLocalName, isPlainStringLiteral, MAX_SOURCE_LENGTH
 } = require('../src/templateValidator.ts');
 
 const BUNDLED = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../templates');
@@ -44,14 +44,14 @@ describe('[MTVA] mail template validator', () => {
     const src = [
       'doctype html',
       '//- a comment',
-      'h1.title#main Hello #{USERNAME}, #{user.name}',
+      'h1.title#main Hello #{USERNAME}, #{NAME}',
       'p= USERNAME',
       'p',
       '  a(href=VERIFY_LINK target="_blank" rel=\'noopener\' download) link',
       '  | text #[strong #{EMAIL}]',
       'if SHOW_CODE',
       '  code #{CODE}',
-      'else if other.flag',
+      'else if OTHER',
       '  p other',
       'else',
       '  p none',
@@ -61,6 +61,7 @@ describe('[MTVA] mail template validator', () => {
       '  li: a(href=ITEM_URL) item',
       'p.',
       '  plain block text',
+      'br  ',
       '<b>inline html</b>'
     ].join('\n');
     assert.deepStrictEqual(pugSourceProblems(src), []);
@@ -93,7 +94,16 @@ describe('[MTVA] mail template validator', () => {
     'condition with a global': 'if process.env.X\n  p x',
     'script tag': 'script alert(1)',
     'link tag': 'link(rel="stylesheet" href="/etc/passwd")',
-    'syntax error': 'p(href="x"'
+    'syntax error': 'p(href="x"',
+    // What would fail at each render only.
+    'dotted path in interpolation': 'p #{USERNAME.a.b}',
+    'dotted path in output': 'p= USERNAME.length',
+    'dotted path as an attribute': 'a(href=user.LINK) x',
+    'dotted path in a condition': 'if A.b.c\n  p x',
+    'void tag with text': 'br x',
+    'void tag with a tag': 'p\n  img(src="x"): b x',
+    'void tag with output': 'hr= NAME',
+    'self-closed tag with content': 'p/\n  | x'
   };
   for (const [label, src] of Object.entries(FORBIDDEN)) {
     it(`[MTVA3] refuses: ${label}`, () => {
@@ -104,7 +114,7 @@ describe('[MTVA] mail template validator', () => {
 
   it('[MTVA4] refuses type / lang / part segments outside ^[a-z0-9-]+$', () => {
     const good = { type: 'welcome-email', lang: 'en', part: 'html', pug: 'p Hi' };
-    assert.deepStrictEqual(validateMailTemplate(good), { ok: true, problems: [] });
+    assert.deepStrictEqual(validateMailTemplate(good), { ok: true, problems: [], secretLocals: [], hosts: [], warnings: [] });
     for (const [key, value] of [['type', '../../etc'], ['type', 'a/b'], ['lang', 'EN'], ['lang', '..'],
       ['part', 'html.pug'], ['part', ''], ['type', 'x%2Fy'], ['lang', null]]) {
       const { ok, problems } = validateMailTemplate({ ...good, [key]: value });
@@ -112,6 +122,23 @@ describe('[MTVA] mail template validator', () => {
       assert.match(problems[0], new RegExp('^' + key + ' '));
     }
     assert.strictEqual(segmentProblem('lang', 'pt-br'), null);
+  });
+
+  it('[MTV8] a template nested very deep is answered, never a throw', () => {
+    for (const depth of [100, 1000, 3000, 10000]) {
+      for (const open of ['b: ', 'if A\n']) {
+        const src = open === 'b: ' ? open.repeat(depth) + 'b x' : Array.from({ length: Math.min(depth, 2000) }, (_, i) => ' '.repeat(i) + 'if A').join('\n');
+        assert.strictEqual(typeof validateMailTemplate({ type: 't', lang: 'en', part: 'html', pug: src }).ok, 'boolean');
+      }
+    }
+  });
+
+  it('[MTV9] a template above the size bound is refused before it is parsed', () => {
+    const src = '| x\n'.repeat(MAX_SOURCE_LENGTH / 4);
+    assert.deepStrictEqual(pugSourceProblems(src), []);
+    const problems = pugSourceProblems(src + 'p(');
+    assert.strictEqual(problems.length, 1);
+    assert.match(problems[0], /too large/);
   });
 
   it('[MTVA6] accepts escaped output of one plain string literal', () => {
@@ -207,11 +234,11 @@ describe('[MTVA] mail template validator', () => {
     }
   });
 
-  it('[MTVA5] a local is a dotted identifier path that names no global', () => {
-    for (const ok of ['USERNAME', 'user.name', 'CODE_MAX_AGE_MINUTES', 'token']) assert.ok(isLocalPath(ok), ok);
-    for (const bad of ['process', 'globalThis', 'require', 'this', 'locals', 'pug_mixins', 'Buffer', 'URL', 'a.__proto__',
+  it('[MTVA5] a local is one identifier that names no global', () => {
+    for (const ok of ['USERNAME', 'CODE_MAX_AGE_MINUTES', 'token']) assert.ok(isLocalName(ok), ok);
+    for (const bad of ['process', 'globalThis', 'require', 'this', 'locals', 'pug_mixins', 'Buffer', 'URL', 'user.name', 'constructor', 'a.__proto__',
       'a.prototype', 'a[0]', 'a b', '1a', '']) {
-      assert.ok(!isLocalPath(bad), bad);
+      assert.ok(!isLocalName(bad), bad);
     }
   });
 });
