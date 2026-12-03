@@ -447,6 +447,20 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
     return secureToken();
   }
 
+  /**
+   * App and shared accesses the account holds (no deletion record, no history
+   * version; expired ones count), counted up to `max` + 1. Those whose
+   * `clientData` has the key `exceptKey` do not count.
+   */
+  async countHeld (userOrUserId: UserOrId, max: number, exceptKey: string): Promise<number> {
+    const res = await this.db.query(
+      `SELECT COUNT(*)::int AS cnt FROM (SELECT 1 FROM ${this.tableName}
+       WHERE user_id = $1 AND head_id IS NULL AND deleted IS NULL AND type IN ('app', 'shared')
+         AND NOT COALESCE(jsonb_exists(client_data, $2), FALSE) LIMIT $3) held`,
+      [this.getUserIdFromUserOrUserId(userOrUserId), exceptKey, max + 1]);
+    return res.rows[0].cnt as number;
+  }
+
   /** Query-shaped deletion lookup (accesses-specific; the base
    *  findDeletions keeps its deletedSince signature). */
   findDeletionRecords (userOrUserId: UserOrId, query: Query, options: Options, callback: Callback<Array<AccessItem | null>>): void {

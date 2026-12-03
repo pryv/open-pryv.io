@@ -576,6 +576,20 @@ UserDatabase.prototype.countEvents = function (this: UserDatabaseInstance): numb
   return (res?.count as number) || 0;
 };
 
+/** Live events (no history version, no deletion record), counted up to `limit`. */
+UserDatabase.prototype.countHeldEvents = function (this: UserDatabaseInstance, limit: number): number {
+  const res = this.db.prepare('SELECT count(*) AS count FROM (SELECT 1 FROM events WHERE headId IS NULL AND deleted IS NULL LIMIT ?)').get(limit);
+  return (res?.count as number) || 0;
+};
+
+/** Total size of the files attached to the live events. */
+UserDatabase.prototype.sumAttachmentBytes = function (this: UserDatabaseInstance): number {
+  const res = this.db.prepare(
+    "SELECT COALESCE(SUM(json_extract(a.value, '$.size')), 0) AS bytes FROM events e, json_each(e.attachments) a " +
+    'WHERE e.headId IS NULL AND e.deleted IS NULL AND e.attachments IS NOT NULL').get();
+  return (res?.bytes as number) || 0;
+};
+
 UserDatabase.prototype.createEvent = async function (this: UserDatabaseInstance, event: DomainEvent): Promise<void> {
   const dbEvent = eventsSchema.toDB(event);
   this.logger.debug(`(async) CREATE event: ${JSON.stringify(dbEvent)}`);

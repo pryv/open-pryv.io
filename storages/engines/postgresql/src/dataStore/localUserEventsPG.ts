@@ -10,6 +10,7 @@ import type { Readable as ReadableType } from 'node:stream';
 import type { NormalizedCondition } from '../../../../shared/contentQueryConditions.ts';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
+import type { LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -594,6 +595,34 @@ const USER_EVENTS_IMPL = {
       [userId]
     );
     return { count: res.rows[0].cnt as number };
+  },
+
+  /**
+   * What the account holds against its quotas: live events (history versions
+   * and deletion records excluded, trashed ones included), counted up to
+   * `maxEvents` + 1, and the total size of the files attached to them. Only
+   * the figures asked for are read.
+   */
+  async _getUsage (this: Store, userId: string, bounds: UsageBounds): Promise<LocalUsage> {
+    const usage: LocalUsage = {};
+    if (bounds.maxEvents != null) {
+      const res = await this.db.query(
+        `SELECT COUNT(*)::int AS cnt FROM (SELECT 1 FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND deleted IS NULL LIMIT $2) held`,
+        [userId, bounds.maxEvents + 1]
+      );
+      usage.events = res.rows[0].cnt as number;
+    }
+    if (bounds.attachmentBytes === true) {
+      const res = await this.db.query(
+        `SELECT COALESCE(SUM(CASE WHEN jsonb_typeof(a.file->'size') = 'number' THEN (a.file->>'size')::numeric ELSE 0 END), 0)::float8 AS bytes
+         FROM ${this.t.events} e
+         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.attachments) = 'array' THEN e.attachments ELSE '[]'::jsonb END) AS a(file)
+         WHERE e.user_id = $1 AND e.head_id IS NULL AND e.deleted IS NULL AND e.attachments IS NOT NULL`,
+        [userId]
+      );
+      usage.attachmentBytes = res.rows[0].bytes as number;
+    }
+    return usage;
   },
 
   async _getFilesStorageInfos (this: Store, userId: string): Promise<{ sizeKb: number }> {

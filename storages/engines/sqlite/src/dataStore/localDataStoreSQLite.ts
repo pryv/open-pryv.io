@@ -9,6 +9,7 @@
  * Local Data Store.
  */
 import { createRequire } from 'node:module';
+import type { LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 const ds = require('@pryv/datastore');
@@ -82,6 +83,10 @@ const dataStore = ds.createDataStore({
     const events = await userEvents._getStorageInfos(uid);
     const files = await userEvents._getFilesStorageInfos(uid);
     return { streams, events, files };
+  },
+
+  async getLocalUsage (uid: string, bounds: UsageBounds): Promise<LocalUsage> {
+    return await userEvents._getUsage(uid, bounds);
   }
 });
 

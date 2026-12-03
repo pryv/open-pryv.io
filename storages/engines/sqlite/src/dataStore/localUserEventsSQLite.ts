@@ -6,6 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
+import type { LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 import type { Readable as ReadableType } from 'node:stream';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
@@ -70,6 +71,8 @@ type UserDbLike = {
   deleteEventHistory: (eventId: string) => Promise<void>;
   deleteEvents: (params: { query: unknown[]; options?: unknown }) => Promise<{ changes: number } | null>;
   countEvents: () => number | Promise<number>;
+  countHeldEvents: (limit: number) => number;
+  sumAttachmentBytes: () => number;
 };
 type DeletionsOptions = { sortAscending?: boolean; limit?: number | null; skip?: number | null };
 type StorageFactory = { forUser: (userId: string) => Promise<UserDbLike> };
@@ -314,6 +317,15 @@ const USER_EVENTS_IMPL = {
     const db = await this.storage.forUser(userId);
     const count = await db.countEvents();
     return { count };
+  },
+
+  /** See the PostgreSQL engine's `_getUsage`: the same figures. */
+  async _getUsage (this: Store, userId: string, bounds: UsageBounds): Promise<LocalUsage> {
+    const db = await this.storage.forUser(userId);
+    const usage: LocalUsage = {};
+    if (bounds.maxEvents != null) usage.events = db.countHeldEvents(bounds.maxEvents + 1);
+    if (bounds.attachmentBytes === true) usage.attachmentBytes = db.sumAttachmentBytes();
+    return usage;
   },
 
   async _getFilesStorageInfos (this: Store, userId: string): Promise<{ sizeKb: number }> {

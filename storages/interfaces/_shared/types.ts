@@ -73,6 +73,12 @@ export type FindOptions = {
   projection?: Record<string, number | boolean>;
 } | null | undefined;
 
+// ---- Usage of one account ----
+
+/** The figures to read: events counted up to `maxEvents` + 1, the size of attached files. */
+export type UsageBounds = { maxEvents?: number; attachmentBytes?: boolean };
+export type LocalUsage = { events?: number; attachmentBytes?: number };
+
 // ---- Logging ----
 
 /** Structural logger contract for storages/interfaces/** (the contract files

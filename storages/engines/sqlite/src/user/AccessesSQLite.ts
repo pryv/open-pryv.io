@@ -824,6 +824,20 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     return copy;
   }
 
+  /** See the PostgreSQL engine's `countHeld`: the same figure. */
+  countHeld (userOrUserId: UserOrId, max: number, exceptKey: string): Promise<number> {
+    return new Promise((resolve, reject) => {
+      const callback = (err: Error | null, count?: number) => { if (err != null) reject(err); else resolve(count ?? 0); };
+      this._userDbAnd(userOrUserId, callback, (udb) => {
+        const row = udb.db.prepare<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM (SELECT 1 FROM ${this.tableName}
+           WHERE head_id IS NULL AND deleted IS NULL AND json_extract(data, '$.type') IN ('app', 'shared')
+             AND json_type(data, ?) IS NULL LIMIT ?)`).get(`$.clientData."${exceptKey}"`, max + 1);
+        callback(null, row?.cnt ?? 0);
+      });
+    });
+  }
+
   generateToken (): string {
     return secureToken();
   }

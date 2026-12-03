@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 
 import type { Mall as MallContract, MallEvents, MallStreams, DataStore, StoreDescription } from './types.ts';
+import type { LocalUsage, UsageBounds } from '../../../storages/interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 const storeDataUtils = require('./helpers/storeDataUtils.ts');
@@ -127,6 +128,20 @@ class Mall implements MallContract {
       }
     }
     return storageInfos;
+  }
+
+  /**
+   * What the account holds in its local store against its quotas (live events,
+   * bytes of the files attached to them): only the figures `bounds` asks for.
+   */
+  async localUsage (userId: string, bounds: UsageBounds): Promise<LocalUsage> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    try {
+      if (store.getLocalUsage == null) throw new Error('the local store reports no usage');
+      return await store.getLocalUsage(userId, bounds);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
   }
 
   async newTransaction () {
