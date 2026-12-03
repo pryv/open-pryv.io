@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.99 - 2026-12-03
 
 ### Platform configuration foundations
 
@@ -131,6 +131,7 @@
   refused by the new check (`own-identity`).
 - `relationshipRecord`: `findRecord` passes over a record naming another exact identity, `namesCounterparty`
   compares exact identities. Tests `[SLGC1]` to `[SLGCX]`.
+
 ### Emails: the short verification code
 
 - `business/src/emails/verificationCode.ts`: one row per (account, address) in the platform TTL store
@@ -165,6 +166,7 @@
 - `assertCreateAccountParams` (both entries): `email`, `emailProof`, `language` types and bounds.
 - `mailing.ts` `mailLanguage`: the language passed to every transport is a language tag or the default.
   Tests `[DCEP1-16]` (`[DCEP13]` in `delegation-account-deletion.test.js`), `[DCEV1-4]`, `[DCEM1-4]`, `[MLNG1-2]`.
+
 ### rqlite engine: node-local single-row reads (`PlatformReadMode`)
 
 - `getPlatformKv(key, read?)` and `getAccessState(key, read?)` take `'local'` or `'localHit'`: one attempt at
@@ -231,9 +233,8 @@
   stored value, and `deliverChatToPeer` takes either shape. `createChatServerOwnedFieldsHook` takes
   `acceptsPseudonymSentBy` (events.ts validates a sample against the type repository) and drops a peer's
   `{ pseudonym }` on an account holding a `member` access.
-- The bundled catalogues carry `message/chat-cmc` 1.6.0; `scripts/event-types-pending.json` lists the two
-  replacements (type description, `sentBy`) so the drift guard compares them with the published 1.5.0 until 1.6.0
-  is published (then remove those two entries). The vendored `version` stays 1.5.0 until the re-vendor.
+- The bundled catalogues are 1.6.0, the published catalogue; `scripts/event-types-pending.json` holds no
+  `message/chat-cmc` entry.
 - Read projection: `hooks.chatEventForReader(access, event)` (exported by the plugin) gives a counterparty reader
   the forwarded shape of a chat's `sentBy`; applied in `events.ts` (`checkIfAuthorized`, the history, and the
   `cmcChatResultForReader` step closing the create, update, delete and deleteAttachment chains) and in
@@ -310,35 +311,9 @@
   anchor.
 - `business/src/admin/registrationGate.ts`: the setup predicate shared by `auth.register` and
   `delegations.createAccount`. `POST /system/delegation/create-account` error answers carry `data`.
-- Tests: unit `[DRDS1-5]`, `[DRDS7]`, `[DEXP1-6]`, `[DEXP8]`, `[DCAP1-7]`, `[DCAP10-12]`, `[DCAP14]`,
-  `[DCAL11-12]`, `[DLIM1]`; integration (both engines) `[ICAP1-3]` (an account holding more than 1000 pending
-  invites), `[DRDS6]`, `[DRDS8-9]`, `[DEXP7]`, `[DCAP8-9]`, `[DCAP13]`, `[DCAL1-10]`, `[DCAL13]`.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Tests: unit `[DRDS1-5]`, `[DRDS7]`, `[DEXP1-4]`, `[DEXP6]`, `[DEXP8]`, `[DCAP1-5]`, `[DCAP7]`,
+  `[DCAP10-11]`, `[DCAP14]`, `[DCAL11-12]`, `[DLIM1]`; integration (both engines) `[ICAP1-3]` (an account holding
+  more than 1000 pending invites), `[DRDS6]`, `[DRDS8-9]`, `[DEXP7]`, `[DCAP8-9]`, `[DCAP13]`, `[DCAL1-10]`, `[DCAL13]`.
 
 ### Tests (SQLite): user directories of deleted test accounts are removed
 
