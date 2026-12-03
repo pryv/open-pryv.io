@@ -22,7 +22,7 @@ import { guardRoute } from '../src/routes.ts';
 import { buildDiscoveryDocument } from '../src/wellKnown.ts';
 import { persistClient, getClient } from '../src/clientRegistry.ts';
 import { mintSecret } from '../src/clientSecret.ts';
-import { setSessionIndex, setRefresh, getRefresh, getRefreshConsumed, getSessionIndex, hashSecret, setClient } from '../src/storage.ts';
+import { setSessionIndex, setRefresh, getRefresh, getRefreshConsumed, getSessionIndex, hashSecret, setClient, deleteClient } from '../src/storage.ts';
 
 const ISSUER = 'https://core.example.com';
 const CORE_ID = 'core-a';
@@ -67,7 +67,42 @@ function fakePlatform (cores = [CORE_ID]) {
     async listPlatformKvEntries (p) { return [...kv.entries()].filter(([k]) => k.startsWith(p)).map(([key, value]) => ({ key, value })); },
     async getAllCoreInfos () { return cores.map((id) => ({ id })); },
     _state: state,
+    _kv: kv,
   };
+}
+
+/** `platform` with every single-row read recorded as `[key, read mode]`. */
+function recording (platform) {
+  const reads = [];
+  return Object.assign(Object.create(platform), {
+    reads,
+    async getPlatformKv (k, read) { reads.push([k, read]); return await platform.getPlatformKv(k); },
+    async getAccessState (k, read) { reads.push([k, read]); return await platform.getAccessState(k); },
+  });
+}
+
+/**
+ * `live` whose node-local reads (a read mode given) answer from a snapshot
+ * taken at `catchUp()`, as a lagging replica: a `localHit` miss falls through
+ * to the live store, a `local` miss is the answer.
+ */
+function lagging (live) {
+  let kv, state;
+  const catchUp = () => { kv = new Map(live._kv); state = new Map(live._state); };
+  catchUp();
+  return Object.assign(Object.create(live), {
+    catchUp,
+    async getPlatformKv (k, read) {
+      if (read == null) return await live.getPlatformKv(k);
+      if (kv.has(k)) return kv.get(k);
+      return read === 'localHit' ? await live.getPlatformKv(k) : null;
+    },
+    async getAccessState (k, read) {
+      if (read == null) return await live.getAccessState(k);
+      if (state.has(k)) return state.get(k);
+      return read === 'localHit' ? await live.getAccessState(k) : null;
+    },
+  });
 }
 
 function fakeRes () {
@@ -253,6 +288,57 @@ describe('[OXINT] OAuth2: token introspection and revocation', () => {
     assert.equal((await introspect(platform)).body.active, true);
     await setClient(platform, { ...REGISTRY_CLIENT, regions: ['elsewhere'], updatedAt: Date.now() });
     assert.deepEqual((await introspect(platform)).body, { active: false });
+  });
+
+  it('[OXI09] the platform reads of an introspection ask for node-local answers: client rows and the token index `localHit`, revocations `local`', async () => {
+    const platform = recording(await seeded());
+    const res = await introspect(platform);
+    assert.equal(res.body.active, true, res.raw);
+    const index = 'oauth-at/' + hashSecret('session-token-1');
+    assert.deepEqual(platform.reads, [
+      ['oauth-client/resource-srv', 'localHit'],
+      [index, 'localHit'],
+      ['oauth-client-revoked/reg-app', 'local'],
+      ['oauth-client/reg-app', 'localHit'],
+    ]);
+    // A derived token adds the actor's revocation and row.
+    await setSessionIndex(platform, 'derived-token', {
+      userId: USER_ID,
+      accessId: 'session-d',
+      clientId: 'resource-srv',
+      coreId: CORE_ID,
+      expiresAt: Date.now() + 1e6,
+      exchange: { subjectClientId: 'reg-app', subjectAccessId: 'session-1' },
+    });
+    platform.reads.length = 0;
+    const derived = await introspect(platform, { token: 'derived-token', session: { ...SESSION, subjectCreated: SESSION.created } });
+    assert.equal(derived.body.active, true, derived.raw);
+    assert.deepEqual(platform.reads, [
+      ['oauth-client/resource-srv', 'localHit'],
+      ['oauth-at/' + hashSecret('derived-token'), 'localHit'],
+      ['oauth-client-revoked/resource-srv', 'local'],
+      ['oauth-client/resource-srv', 'localHit'],
+      ['oauth-client-revoked/reg-app', 'local'],
+      ['oauth-client/reg-app', 'localHit'],
+    ]);
+  });
+
+  it('[OXI10] a lagging copy: an operator revoke shows once replicated, a session ended at home at once, a fresh token is found', async () => {
+    const live = await seeded();
+    const platform = lagging(live);
+    await deleteClient(live, 'reg-app');
+    assert.equal((await introspect(platform)).body.active, true, 'not yet replicated: the copy still has the client');
+    platform.catchUp();
+    assert.deepEqual((await introspect(platform)).body, { active: false });
+    // The session re-read is the home core's own: immediate, whatever the copy.
+    const otherLive = await seeded();
+    const other = lagging(otherLive);
+    assert.deepEqual((await introspect(other, { session: null })).body, { active: false });
+    // A token indexed after the copy was taken: the local miss is confirmed live.
+    await setSessionIndex(otherLive, 'fresh-token', {
+      userId: USER_ID, accessId: 'session-f', clientId: 'reg-app', coreId: CORE_ID, expiresAt: Date.now() + 1e6,
+    });
+    assert.equal((await introspect(other, { token: 'fresh-token' })).body.active, true);
   });
 
   it('[OXI04] a session indexed by another core answers 421 with that core\'s URL', async () => {

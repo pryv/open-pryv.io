@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### rqlite engine: node-local single-row reads (`PlatformReadMode`)
+
+- `getPlatformKv(key, read?)` and `getAccessState(key, read?)` take `'local'` or `'localHit'`: one attempt at
+  `level=none&freshness=<localReadFreshnessMs>ms&freshness_strict`; a refused, unanswered or failed attempt,
+  and (`localHit`) a row not found, fall back to the default-level read with its usual wait. Default calls are
+  unchanged. Never for a read-modify-write. Used by `oauth2/src/introspection.ts` through `storage.getClient`,
+  `getSessionIndex` (`localHit`) and `getRevokedAt` (`local`). rqlited answers a refused read with HTTP 200
+  `{"results":[],"error":"stale read"}`.
+- New config key `storages.engines.rqlite.localReadFreshnessMs` (per-core, default 1000, 0 = off): default
+  config, engine manifest, effective-config classification, the `bin/init.js` appendix, `INSTALL.md`.
+- `routes/oauth2/perUserIssuer.ts` reads through `getUserCoreForRouting`.
+- Tests `[RQLR1]` to `[RQLR6]`, `[RQLI1]` to `[RQLI4]` (new `local-reads-integration.test.js`, two real rqlited
+  nodes), `[OXI09]`, `[OXI10]`, `[PUIR1]`.
+
 ### CMC: counterparty writes limited to its own channel messages
 
 - `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by

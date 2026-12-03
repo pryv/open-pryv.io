@@ -32,6 +32,12 @@
  * carries as `client_id`, and the resource server holding it as `act`
  * (`{ client_id }`, RFC 8693 § 4.1); it has no `aud`. Both clients must be
  * available for it to be active.
+ *
+ * The client records, the client revocations and the token index are read
+ * from this core's own copy of the platform database when it is fresh
+ * (`storages.engines.rqlite.localReadFreshnessMs`): on a core that is not the
+ * store's leader, an operator's change reaches these answers after the
+ * replication delay. The session re-read is the core's own and immediate.
  */
 
 import type { Request, Response } from 'express';
@@ -109,7 +115,7 @@ export function handleIntrospect (deps: IntrospectDeps) {
         { 'WWW-Authenticate': 'Basic realm="oauth2"' });
     };
     if (clientId === '' || (basic != null && bodyClientId !== '' && bodyClientId !== basic.client_id)) return refuse();
-    const caller = await getClient(deps.platform, clientId);
+    const caller = await getClient(deps.platform, clientId, 'localHit');
     if (caller == null || !isConfidentialClient(caller) || caller.canIntrospect !== true || clientUnavailable(caller, null) != null) {
       return refuse();
     }
@@ -151,7 +157,7 @@ type Answer = {
 };
 
 async function introspectToken (deps: IntrospectDeps, token: string, issuer: string): Promise<Answer> {
-  const row: OAuthSessionIndex | null = await storage.getSessionIndex(deps.platform, token);
+  const row: OAuthSessionIndex | null = await storage.getSessionIndex(deps.platform, token, 'localHit');
   if (row == null) return { status: 200, body: INACTIVE };
   const coreId = String(deps.config.get('core:id') ?? 'single');
   if (row.coreId !== coreId) {
@@ -173,14 +179,14 @@ async function introspectToken (deps: IntrospectDeps, token: string, issuer: str
   const tokenClientId = exchange?.subjectClientId ?? row.clientId;
   if (exchange != null) {
     if (await revokedSince(deps, row.clientId, session.created)) return { status: 200, body: INACTIVE };
-    const actor = await getClient(deps.platform, row.clientId);
+    const actor = await getClient(deps.platform, row.clientId, 'localHit');
     if (actor == null || clientUnavailable(actor, null) != null) return { status: 200, body: INACTIVE };
   }
   // A derived token carries the subject session's authorization: the subject
   // client's revoke epoch is compared with the subject session's creation.
   const authorizedAt = exchange != null ? (session.subjectCreated ?? session.created) : session.created;
   if (await revokedSince(deps, tokenClientId, authorizedAt)) return { status: 200, body: INACTIVE };
-  const client = await getClient(deps.platform, tokenClientId);
+  const client = await getClient(deps.platform, tokenClientId, 'localHit');
   if (client == null || clientUnavailable(client, deps.config) != null) return { status: 200, body: INACTIVE };
 
   // The stored session permissions without the session-only selfRevoke
@@ -250,7 +256,7 @@ async function introspectToken (deps: IntrospectDeps, token: string, issuer: str
 
 /** Whether `clientId` was revoked by the operator after a session created at `createdSeconds`. */
 async function revokedSince (deps: IntrospectDeps, clientId: string, createdSeconds: number): Promise<boolean> {
-  const revokedAt = await storage.getRevokedAt(deps.platform, clientId);
+  const revokedAt = await storage.getRevokedAt(deps.platform, clientId, 'local');
   return storage.issuedBeforeClientRevoke(createdSeconds * 1000, revokedAt);
 }
 

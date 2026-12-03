@@ -27,7 +27,8 @@
  * consent's check (oauth2 audienceAccount.ts `issuerAccountRefusal`).
  *
  * Read per request from the live configuration (DNS topology, `dns.domain`):
- * one PlatformDB read per request on an account host, none elsewhere.
+ * one cached routing lookup per request on an account host (the name-to-core
+ * cache of request routing, `cluster.userCoreCache`), none elsewhere.
  */
 
 import type { PerUserIssuer, PerUserIssuerOf } from 'oauth2/src/perUserIssuer.ts';
@@ -39,8 +40,15 @@ import { addressedLabelOf, perUserAddressingFor } from '../../addressedAccount.t
 type ConfigReader = { get: (key: string) => unknown };
 type LoggerLike = { warn: (msg: string) => void };
 
-/** The platform slice the lookup needs (injected by tests). */
-export type IssuerPlatform = { coreId: string; getUserCore: (name: string) => Promise<string | null> };
+/**
+ * The platform slice the lookup needs (injected by tests). The cached routing
+ * read is used when present (`cluster.userCoreCache`, as request routing).
+ */
+export type IssuerPlatform = {
+  coreId: string;
+  getUserCore: (name: string) => Promise<string | null>;
+  getUserCoreForRouting?: (name: string) => Promise<string | null>;
+};
 
 export function perUserIssuerResolver (config: ConfigReader, logger: LoggerLike, deps: { platform?: IssuerPlatform } = {}): PerUserIssuerOf {
   return async function perUserIssuerOf (req: unknown): Promise<PerUserIssuer | null> {
@@ -55,7 +63,9 @@ export function perUserIssuerResolver (config: ConfigReader, logger: LoggerLike,
     const platform: IssuerPlatform = deps.platform ?? await getPlatform();
     let coreId: string | null;
     try {
-      coreId = await platform.getUserCore(label);
+      coreId = platform.getUserCoreForRouting != null
+        ? await platform.getUserCoreForRouting(label)
+        : await platform.getUserCore(label);
     } catch (err: unknown) {
       logger.warn('oauth2: placement lookup failed on a per-user host, the configured issuer answers: ' +
         ((err as Error)?.message ?? String(err)));

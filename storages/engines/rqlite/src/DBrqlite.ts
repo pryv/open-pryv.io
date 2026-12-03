@@ -12,7 +12,8 @@ import type {
   CoreInfo,
   DnsRecord,
   InvitationTokenInfo,
-  PlatformIntegrityReport
+  PlatformIntegrityReport,
+  PlatformReadMode
 } from '../../../interfaces/platformStorage/PlatformDB.ts';
 import { anyCaseLikePattern, TRIMMED_CHARS } from '../../../interfaces/platformStorage/anyCase.ts';
 import { parseUserRowEntry } from '../../../interfaces/platformStorage/userRowKey.ts';
@@ -30,6 +31,8 @@ type RqliteResult = { columns?: string[]; values?: RqliteCell[][]; rows_affected
 // `linearizable` gives the same up-to-date guarantee without a Raft log entry
 // and serves the cached name→core routing read (getUserCore with purpose
 // 'routing'). At every level, no answer is an error, never "no row".
+// Single-row reads may ask for a node-local answer (`PlatformReadMode`),
+// bounded by `localReadFreshnessMs`, see `#readRows`.
 type ReadLevel = 'none' | 'weak' | 'linearizable' | 'strong';
 
 /** Pause between two attempts of a read that got no answer. */
@@ -75,6 +78,12 @@ class DBrqlite {
    */
   readWaitMs: number = 3000;
   /**
+   * Bound of a node-local read (`PlatformReadMode`): rqlite answers it only when
+   * this node heard from the leader, and applied what it received, within this
+   * time; otherwise the read goes to the leader. 0 = no node-local reads.
+   */
+  localReadFreshnessMs: number = 1000;
+  /**
    * Set when a read used its whole wait without an answer: later reads make
    * one attempt only, until a read is answered again (a long outage fails fast).
    */
@@ -86,16 +95,15 @@ class DBrqlite {
    * @param [options.auth] credentials on the HTTP API (`readAuthConfig` of
    *   `storages.engines.rqlite.auth`); null or absent: none sent.
    */
-  constructor (url?: string, options?: { readWaitMs?: number, auth?: { username: string, password: string } | null }) {
+  constructor (url?: string, options?: { readWaitMs?: number, localReadFreshnessMs?: number, auth?: { username: string, password: string } | null }) {
     this.url = url || 'http://localhost:4001';
     this.closed = false;
     if (options?.auth != null) this.#authHeader = basicAuthHeader(options.auth);
     if (options?.readWaitMs != null) {
-      const readWaitMs = options.readWaitMs;
-      if (typeof readWaitMs !== 'number' || !Number.isFinite(readWaitMs) || readWaitMs < 0) {
-        throw new Error(`storages.engines.rqlite.readWaitMs must be a number of milliseconds, 0 or more (got ${JSON.stringify(readWaitMs)})`);
-      }
-      this.readWaitMs = readWaitMs;
+      this.readWaitMs = checkMs('readWaitMs', options.readWaitMs);
+    }
+    if (options?.localReadFreshnessMs != null) {
+      this.localReadFreshnessMs = checkMs('localReadFreshnessMs', options.localReadFreshnessMs);
     }
   }
 
@@ -199,9 +207,32 @@ class DBrqlite {
     }
   }
 
-  async #queryOnce (sql: string, params: unknown[] | undefined, level: ReadLevel | undefined): Promise<Row[]> {
+  /**
+   * A single-row read that may be answered by this node (see PlatformReadMode).
+   * The local attempt is made once, never retried: refused as stale, not
+   * answered or failed, the default-level read (with its own wait) decides.
+   */
+  async #readRows (sql: string, params: unknown[], read?: PlatformReadMode): Promise<Row[]> {
+    if (read == null || this.localReadFreshnessMs === 0) return await this.query(sql, params);
+    let rows: Row[] | null = null;
+    try {
+      rows = await this.#queryOnce(sql, params, 'none', this.localReadFreshnessMs);
+    } catch (err) {
+      if (err instanceof RqliteAuthError) throw err;
+    }
+    if (rows != null && (rows.length > 0 || read === 'local')) return rows;
+    return await this.query(sql, params);
+  }
+
+  /**
+   * @param [freshnessMs] with level `none` only: rqlite answers from this
+   *   node's copy only when it heard from the leader, and applied what it
+   *   received, within this time (`freshness` + `freshness_strict`).
+   */
+  async #queryOnce (sql: string, params: unknown[] | undefined, level: ReadLevel | undefined, freshnessMs?: number): Promise<Row[]> {
     const body = params ? [[sql, ...params]] : [[sql]];
-    const url = this.url + '/db/query?timings' + (level ? `&level=${level}` : '');
+    const url = this.url + '/db/query?timings' + (level ? `&level=${level}` : '') +
+      (level === 'none' && freshnessMs ? `&freshness=${freshnessMs}ms&freshness_strict` : '');
     const noAnswer = (detail: string) =>
       new RqliteNoAnswerError(`rqlite query got no result at level ${level ?? 'default'}: ${detail}`);
     let res: Response;
@@ -770,9 +801,9 @@ class DBrqlite {
     return (result?.rows_affected ?? 0) > 0;
   }
 
-  async getAccessState (key: string) {
+  async getAccessState (key: string, read?: PlatformReadMode) {
     const storeKey = getAccessStateKey(key);
-    const rows = await this.query('SELECT value FROM keyValue WHERE key = ?', [storeKey]);
+    const rows = await this.#readRows('SELECT value FROM keyValue WHERE key = ?', [storeKey], read);
     if (rows.length === 0) return null;
     const parsed = JSON.parse(rows[0].value);
     if (typeof parsed.expiresAt === 'number' && Date.now() > parsed.expiresAt) {
@@ -932,8 +963,8 @@ class DBrqlite {
     return (result?.rows_affected ?? 0) > 0;
   }
 
-  async getPlatformKv (key: string): Promise<string | null> {
-    const rows = await this.query('SELECT value FROM keyValue WHERE key = ?', [key]);
+  async getPlatformKv (key: string, read?: PlatformReadMode): Promise<string | null> {
+    const rows = await this.#readRows('SELECT value FROM keyValue WHERE key = ?', [key], read);
     return rows.length === 0 ? null : rows[0].value;
   }
 
@@ -1018,6 +1049,14 @@ function getMailTemplateKey (type: string, lang: string, part: string) {
 
 function getAccessStateKey (key: string) {
   return 'access-state/' + key;
+}
+
+/** A duration option of `storages.engines.rqlite`: a finite number of ms, 0 or more. */
+function checkMs (name: string, value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(`storages.engines.rqlite.${name} must be a number of milliseconds, 0 or more (got ${JSON.stringify(value)})`);
+  }
+  return value;
 }
 
 export { DBrqlite, RqliteNoAnswerError, RqliteAuthError };

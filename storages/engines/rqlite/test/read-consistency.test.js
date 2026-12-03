@@ -282,3 +282,112 @@ describe('[RQNA] rqlite writes without a result', () => {
     assert.equal(calls, 1);
   });
 });
+
+// Reads that tolerate a short delay may be answered by this node's own copy
+// when it is fresh (`level=none&freshness=...&freshness_strict`); a refused,
+// unanswered or failed attempt, and a row not found in `localHit` mode, fall
+// back to the default-level read.
+describe('[RQLR] node-local reads', () => {
+  const LOCAL = /[?&]level=none&freshness=1000ms&freshness_strict(&|$)/;
+  const row = (value) => ({ results: [{ columns: ['value'], values: [[value]] }] });
+  const NO_ROW = { results: [{ columns: ['value'] }] };
+  let db, originalFetch, calls, urls;
+
+  function answer (bodies) {
+    calls = 0;
+    urls = [];
+    global.fetch = async (url) => {
+      urls.push(url);
+      const body = bodies[Math.min(calls++, bodies.length - 1)];
+      if (body === 'connection') throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+      if (typeof body === 'number') return { ok: false, status: body, async text () { return 'refused'; } };
+      return { ok: true, async json () { return body; }, async text () { return ''; } };
+    };
+  }
+
+  beforeEach(() => { db = new DBrqlite('http://localhost:4001'); originalFetch = global.fetch; });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it('[RQLR1] localHit: a row found locally is the answer, one request', async () => {
+    answer([row('v1')]);
+    assert.equal(await db.getPlatformKv('oauth-client/x', 'localHit'), 'v1');
+    assert.equal(calls, 1);
+    assert.match(urls[0], LOCAL);
+  });
+
+  it('[RQLR2] localHit: no row locally is confirmed by a default-level read', async () => {
+    answer([NO_ROW, row('v2')]);
+    assert.equal(await db.getPlatformKv('oauth-client/x', 'localHit'), 'v2');
+    assert.equal(calls, 2);
+    assert.match(urls[0], LOCAL);
+    assert.doesNotMatch(urls[1], /[?&]level=/);
+    answer([NO_ROW, NO_ROW]);
+    assert.equal(await db.getPlatformKv('oauth-client/x', 'localHit'), null);
+    assert.equal(calls, 2);
+  });
+
+  it('[RQLR3] local: no row locally is the answer, one request', async () => {
+    answer([NO_ROW, row('never read')]);
+    assert.equal(await db.getPlatformKv('oauth-client-revoked/x', 'local'), null);
+    assert.equal(calls, 1);
+    assert.match(urls[0], LOCAL);
+  });
+
+  it('[RQLR4] a refused, unanswered or failed local attempt is made once, then the default read at once; 401 is final', async () => {
+    db.readWaitMs = 3000;
+    const REFUSALS = [{ results: [], error: 'stale read' }, { results: [{ error: 'stale read' }] }, 503, 'connection'];
+    for (const refusal of REFUSALS) {
+      for (const mode of ['local', 'localHit']) {
+        answer([refusal, row('leader')]);
+        const started = Date.now();
+        assert.equal(await db.getPlatformKv('k', mode), 'leader', JSON.stringify(refusal));
+        assert.ok(Date.now() - started < 90, 'no retry pause after the local attempt');
+        assert.equal(calls, 2, JSON.stringify(refusal));
+        assert.match(urls[0], LOCAL);
+        assert.doesNotMatch(urls[1], /[?&]level=/);
+        // The fail-fast flag is untouched: a default read still waits.
+        answer([{ results: [] }, row('x')]);
+        assert.equal(await db.getPlatformKv('k'), 'x');
+        assert.equal(calls, 2);
+      }
+    }
+    answer([401, row('never read')]);
+    await assert.rejects(db.getPlatformKv('k', 'localHit'), { name: 'RqliteAuthError' });
+    assert.equal(calls, 1);
+  });
+
+  it('[RQLR5] getAccessState localHit: same request; an expired row found locally reads null and is deleted', async () => {
+    const live = JSON.stringify({ value: { a: 1 }, expiresAt: Date.now() + 60_000 });
+    answer([row(live)]);
+    assert.deepEqual((await db.getAccessState('oauth-at/x', 'localHit')).value, { a: 1 });
+    assert.equal(calls, 1);
+    assert.match(urls[0], LOCAL);
+    answer([row(JSON.stringify({ value: {}, expiresAt: 1 })), { results: [{ rows_affected: 1 }] }]);
+    assert.equal(await db.getAccessState('oauth-at/x', 'localHit'), null);
+    assert.equal(calls, 2);
+    assert.match(urls[0], LOCAL);
+    assert.match(urls[1], /\/db\/execute/);
+  });
+
+  it('[RQLR6] no mode keeps the default level; 0 turns node-local reads off; the bound is checked', async () => {
+    const state = row(JSON.stringify({ value: 'v', expiresAt: Date.now() + 60_000 }));
+    answer([state]);
+    await db.getPlatformKv('k');
+    await db.getAccessState('k');
+    assert.equal(calls, 2);
+    for (const url of urls) assert.doesNotMatch(url, /[?&]level=/);
+    const off = new DBrqlite('http://localhost:4001', { localReadFreshnessMs: 0 });
+    answer([state]);
+    await off.getPlatformKv('k', 'localHit');
+    await off.getAccessState('k', 'local');
+    for (const url of urls) assert.doesNotMatch(url, /[?&]level=/);
+    assert.equal(new DBrqlite('http://localhost:4001').localReadFreshnessMs, 1000);
+    for (const bad of [-1, NaN, '1s']) {
+      assert.throws(() => new DBrqlite('http://localhost:4001', { localReadFreshnessMs: bad }), /localReadFreshnessMs must be a number/);
+    }
+    const quick = new DBrqlite('http://localhost:4001', { localReadFreshnessMs: 250 });
+    answer([row('v')]);
+    await quick.getPlatformKv('k', 'local');
+    assert.match(urls[0], /[?&]level=none&freshness=250ms&freshness_strict(&|$)/);
+  });
+});

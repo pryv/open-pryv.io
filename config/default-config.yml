@@ -169,6 +169,13 @@ storages:
                                       # has waited this long in vain, the next ones fail at once until one is
                                       # answered again. 0 = one attempt. The wait bounds the new attempts,
                                       # not one in progress (a large read is not cut short).
+      localReadFreshnessMs: 1000      # reads that tolerate a short delay (OAuth token introspection: client
+                                      # records, client revocations, the token index) are answered by this
+                                      # core's own copy of the platform DB when it heard from the leader, and
+                                      # applied what it received, within this time; otherwise by the leader, as
+                                      # every other read. It bounds how long after an operator's revoke or
+                                      # suspend a core that is not the leader can still answer `active: true`.
+                                      # 0 = always ask the leader (one round trip per read on such a core).
       logFile: null                   # null = the spawned rqlited writes to the master's own stdout/stderr.
                                       # A path (relative to service-core root) = rqlited appends its output
                                       # there instead (rotate with copytruncate). Never piped through the

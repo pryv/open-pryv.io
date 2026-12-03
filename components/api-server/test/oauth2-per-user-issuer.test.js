@@ -488,4 +488,31 @@ describe('[OPIS] OAuth issuer derived from the request host', function () {
       assert.equal(await of(req(hostOf('alice'))), null);
     });
   });
+
+  it('[PUIR1] the host reader uses the cached routing lookup when the platform has it, the plain one otherwise; a failed lookup keeps the configured issuer', async function () {
+    const warnings = [];
+    const logger = { warn: (m) => warnings.push(m) };
+    const req = (host) => ({ headers: { host }, socket: { remoteAddress: '10.1.2.3' } });
+    const calls = [];
+    const routing = {
+      coreId: 'core-a',
+      async getUserCore (name) { calls.push(['getUserCore', name]); return 'core-a'; },
+      async getUserCoreForRouting (name) {
+        calls.push(['getUserCoreForRouting', name]);
+        if (name === 'failing') throw new Error('store down');
+        return { alice: 'core-a', bobby: 'core-b' }[name] ?? null;
+      },
+    };
+    const of = perUserIssuerResolver(getConfigUnsafe(true), logger, { platform: routing });
+    assert.deepEqual(await of(req(hostOf('alice'))), { issuer: issuerOf('alice'), label: 'alice' });
+    assert.equal(await of(req(hostOf('bobby'))), null);
+    assert.equal(await of(req(hostOf('failing'))), null);
+    assert.match(warnings.at(-1), /placement lookup failed/);
+    assert.deepEqual(calls, [['getUserCoreForRouting', 'alice'], ['getUserCoreForRouting', 'bobby'], ['getUserCoreForRouting', 'failing']]);
+    calls.length = 0;
+    const plain = { coreId: 'core-a', async getUserCore (name) { calls.push(['getUserCore', name]); return 'core-a'; } };
+    const ofPlain = perUserIssuerResolver(getConfigUnsafe(true), logger, { platform: plain });
+    assert.deepEqual(await ofPlain(req(hostOf('alice'))), { issuer: issuerOf('alice'), label: 'alice' });
+    assert.deepEqual(calls, [['getUserCore', 'alice']]);
+  });
 });

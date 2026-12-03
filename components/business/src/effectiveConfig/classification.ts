@@ -77,6 +77,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['storages.engines.rqlite.external', P, c],
   ['storages.engines.rqlite.readyTimeoutMs', P, c],
   ['storages.engines.rqlite.readWaitMs', P, c],
+  ['storages.engines.rqlite.localReadFreshnessMs', P, c],
   ['storages.engines.rqlite.logFile', P, c],
   ['storages.engines.rqlite.tls.**', P, c],
   // The same credentials on every core; `enforce` differs between cores during a rollout.

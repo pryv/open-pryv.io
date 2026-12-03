@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Multi-core: token introspection no longer waits on the platform leader
+
+- On a core whose platform database node is not the leader (a non-voter, or a voter in another region),
+  `POST /oauth2/introspect` read the caller's client record, the token index, the client revocation and the
+  token's client record from the leader: one network round trip each, on every call. These reads are now
+  answered by the core's own copy of the platform database when it is fresh (it heard from the leader, and
+  applied what it received, within `storages.engines.rqlite.localReadFreshnessMs`, 1000 ms by default), and by
+  the leader otherwise. An active token then costs no leader round trip for a `client_secret` caller; a token
+  the core does not find locally is still confirmed by the leader (one round trip).
+- What a resource server sees: a token revoked at `/oauth2/revoke`, a deleted or expired session and a
+  withdrawn consent read `active: false` at once, as before (the token's core checks its own data). An
+  operator's `revoke` or `suspend` of a client, made on another core, is seen after the replication delay
+  (milliseconds, at most the freshness bound) instead of immediately. `localReadFreshnessMs: 0` restores the
+  previous behaviour.
+- With `oauth.perUserIssuer`, the lookup that tells whether an account's host is served by this core uses the
+  routing cache (`cluster.userCoreCache`), like the routing of API requests, instead of a platform read per
+  request.
+
 ### Security: a counterparty changes only the messages it wrote (behaviour change)
 
 - A CMC counterparty access (the peer's token on this account: the back-channel of a relationship, or the
