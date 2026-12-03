@@ -10,6 +10,10 @@
   the username (without regard to case) is now left as it is. A path beginning with another account's
   longer name on an account's host (`alice.<domain>/alice2/events`) is therefore no longer read as that
   other account.
+- **New usernames that are the first segment of an account route** are refused as reserved words are:
+  `access-info`, `accesses`, `delegations`, `events`, `oauth-apps`, `oauth-publisher`, `shared-secrets`, `streams`,
+  `webhooks` (`account`, `profile` and the others already were). On its own host such an account's
+  `/events` is read as its root. An existing account of that name keeps working by path and restores.
 - **A form body holding `_json` more than once** is refused (400 `invalid-request-structure`), as a
   repeated `_method` or `_auth` already was; it was ignored, and the form fields taken as the parameters.
 

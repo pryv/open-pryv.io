@@ -41,6 +41,26 @@ const DNS_SERVICE_NAMES = new Set(['reg', 'access', 'mfa', 'lsc']);
 // trail of the administration acts, audit storage). Refused for new names only,
 // so the command-line tools that take an id or a name never meet both.
 const INTERNAL_ACCOUNT_IDS = new Set(['platform-trail']);
+
+/**
+ * First path segments of an account's own routes (`/<username>/events`). On a
+ * platform with the username in the host, an account under such a name would
+ * have that route of its own read as its root. Refused for a new account or a
+ * new name; an account that holds one keeps working by path and restores.
+ * The other ones (`account`, `audit`, `auth`, `mfa`, `profile`, `service`)
+ * are in the reserved words list.
+ */
+const ACCOUNT_ROUTE_SEGMENTS = new Set([
+  'access-info',
+  'accesses',
+  'delegations',
+  'events',
+  'oauth-apps',
+  'oauth-publisher',
+  'shared-secrets',
+  'streams',
+  'webhooks'
+]);
 // The shape of a minted alias: refused as a new username, so no account can
 // take a name an alias may later be minted as.
 const { ALIAS_SHAPE_RE } = require('business/src/users/aliasShape.ts');
@@ -2011,7 +2031,7 @@ class Platform {
   isUsernameInReservedList (username: string): boolean {
     if (this.isUsernameRoutingReserved(username)) return true;
     const lower = username.toLowerCase();
-    return reservedWords.has(lower) || INTERNAL_ACCOUNT_IDS.has(lower);
+    return reservedWords.has(lower) || INTERNAL_ACCOUNT_IDS.has(lower) || ACCOUNT_ROUTE_SEGMENTS.has(lower);
   }
 
   /**
