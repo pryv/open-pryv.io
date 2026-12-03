@@ -8,7 +8,7 @@
 import { createRequire } from 'node:module';
 
 import type { Mall as MallContract, MallEvents, MallStreams, DataStore, StoreDescription } from './types.ts';
-import type { LocalUsage, UsageBounds } from '../../../storages/interfaces/_shared/types.ts';
+import type { EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../storages/interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 const storeDataUtils = require('./helpers/storeDataUtils.ts');
@@ -139,6 +139,17 @@ class Mall implements MallContract {
     try {
       if (store.getLocalUsage == null) throw new Error('the local store reports no usage');
       return await store.getLocalUsage(userId, bounds);
+    } catch (error) {
+      return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
+    }
+  }
+
+  /** Field sizes of the live events of the local store, against `caps`. */
+  async localSizes (userId: string, caps: EventSizeCaps): Promise<EventSizes> {
+    const store = this.storesById.get(storeDataUtils.LocalStoreId)!;
+    try {
+      if (store.getLocalSizes == null) throw new Error('the local store reports no sizes');
+      return await store.getLocalSizes(userId, caps);
     } catch (error) {
       return storeDataUtils.throwAPIError(error, storeDataUtils.LocalStoreId);
     }

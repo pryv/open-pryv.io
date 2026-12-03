@@ -6,6 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
+import type { EventSizeCaps, EventSizes } from '../../../../interfaces/_shared/types.ts';
 import type { Logger } from '@pryv/boiler';
 import type { Readable as NodeReadable } from 'node:stream';
 import type { NormalizedCondition, ScalarValue } from '../../../../shared/contentQueryConditions.ts';
@@ -588,6 +589,22 @@ UserDatabase.prototype.sumAttachmentBytes = function (this: UserDatabaseInstance
     "SELECT COALESCE(SUM(json_extract(a.value, '$.size')), 0) AS bytes FROM events e, json_each(e.attachments) a " +
     'WHERE e.headId IS NULL AND e.deleted IS NULL AND e.attachments IS NOT NULL').get();
   return (res?.bytes as number) || 0;
+};
+
+/** Field sizes of the live events, against `caps` (bytes of the stored text; attachments counted). */
+UserDatabase.prototype.eventSizes = function (this: UserDatabaseInstance, caps: EventSizeCaps): EventSizes {
+  const measures = {
+    content: 'length(CAST(content AS BLOB))',
+    clientData: 'length(CAST(clientData AS BLOB))',
+    description: 'length(CAST(description AS BLOB))',
+    attachments: 'CASE WHEN attachments IS NULL THEN 0 ELSE json_array_length(attachments) END'
+  };
+  const names = Object.keys(measures) as Array<keyof EventSizeCaps>;
+  const row = this.db.prepare(
+    'SELECT ' + names.map((name) => `COALESCE(SUM(${name}_size > ?), 0) AS ${name}_over, COALESCE(MAX(${name}_size), 0) AS ${name}_max`).join(', ') +
+    ' FROM (SELECT ' + names.map((name) => `${measures[name]} AS ${name}_size`).join(', ') +
+    ' FROM events WHERE headId IS NULL AND deleted IS NULL)').get(...names.map((name) => caps[name])) as Record<string, number>;
+  return Object.fromEntries(names.map((name) => [name, { over: row[`${name}_over`], max: row[`${name}_max`] }])) as EventSizes;
 };
 
 UserDatabase.prototype.createEvent = async function (this: UserDatabaseInstance, event: DomainEvent): Promise<void> {

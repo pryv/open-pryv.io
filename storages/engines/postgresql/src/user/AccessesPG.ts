@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { Callback, UserOrId, Query, UpdateData, FindOptions } from 'storages/interfaces/_shared/types.ts';
+import type { Callback, UserOrId, Query, UpdateData, FindOptions, SizeFigure } from 'storages/interfaces/_shared/types.ts';
 import type { StoredAccess } from 'storages/interfaces/_shared/domain.ts';
 import type { PgDbLike } from './BaseStoragePG.ts';
 import type { TokenProtection, ExportAccessesOptions } from '../../../../interfaces/_shared/tokenProtection.ts';
@@ -459,6 +459,11 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
          AND NOT COALESCE(jsonb_exists(client_data, $2), FALSE) LIMIT $3) held`,
       [this.getUserIdFromUserOrUserId(userOrUserId), exceptKey, max + 1]);
     return res.rows[0].cnt as number;
+  }
+
+  /** Permission entries of the live accesses, against `cap`. */
+  async permissionCounts (userOrUserId: UserOrId, cap: number): Promise<SizeFigure> {
+    return await this._figureOf(userOrUserId, "jsonb_array_length(CASE WHEN jsonb_typeof(permissions) = 'array' THEN permissions ELSE '[]'::jsonb END)", cap);
   }
 
   /** Query-shaped deletion lookup (accesses-specific; the base

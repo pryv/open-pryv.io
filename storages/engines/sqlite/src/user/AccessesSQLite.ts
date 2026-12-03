@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { Callback, UserOrId, UpdateData, FindOptions } from '../../../../interfaces/_shared/types.ts';
+import type { Callback, UserOrId, UpdateData, FindOptions, SizeFigure } from '../../../../interfaces/_shared/types.ts';
 import type { StoredAccess } from '../../../../interfaces/_shared/domain.ts';
 import type { DbRow } from './BaseStorageSQLite.ts';
 import type { SqliteDb, SqlParam } from '../types.ts';
@@ -836,6 +836,11 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
         callback(null, row?.cnt ?? 0);
       });
     });
+  }
+
+  /** Permission entries of the live accesses, against `cap`. */
+  async permissionCounts (userOrUserId: UserOrId, cap: number): Promise<SizeFigure> {
+    return await this._figureOf(userOrUserId, 'json_array_length(data, ?)', '$.permissions', cap);
   }
 
   generateToken (): string {

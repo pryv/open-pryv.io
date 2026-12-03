@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
+import type { EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 import type { Readable as ReadableType } from 'node:stream';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
@@ -73,6 +73,7 @@ type UserDbLike = {
   countEvents: () => number | Promise<number>;
   countHeldEvents: (limit: number) => number;
   sumAttachmentBytes: () => number;
+  eventSizes: (caps: EventSizeCaps) => EventSizes;
 };
 type DeletionsOptions = { sortAscending?: boolean; limit?: number | null; skip?: number | null };
 type StorageFactory = { forUser: (userId: string) => Promise<UserDbLike> };
@@ -326,6 +327,12 @@ const USER_EVENTS_IMPL = {
     if (bounds.maxEvents != null) usage.events = db.countHeldEvents(bounds.maxEvents + 1);
     if (bounds.attachmentBytes === true) usage.attachmentBytes = db.sumAttachmentBytes();
     return usage;
+  },
+
+  /** See the PostgreSQL engine's `_getSizes`: the same figures, on the stored JSON text. */
+  async _getSizes (this: Store, userId: string, caps: EventSizeCaps): Promise<EventSizes> {
+    const db = await this.storage.forUser(userId);
+    return db.eventSizes(caps);
   },
 
   async _getFilesStorageInfos (this: Store, userId: string): Promise<{ sizeKb: number }> {

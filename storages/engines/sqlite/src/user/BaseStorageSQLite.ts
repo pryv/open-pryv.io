@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { Callback, UserOrId, Query, UpdateData, QueryOp, FindOptions, StoredItem as StoredItemBase } from '../../../../interfaces/_shared/types.ts';
+import type { Callback, UserOrId, Query, UpdateData, QueryOp, FindOptions, StoredItem as StoredItemBase, SizeFigure } from '../../../../interfaces/_shared/types.ts';
 import type { UserStorage } from '../../../../interfaces/baseStorage/UserStorage.ts';
 import type { JsonGuard, JsonSet } from '../../../../interfaces/_shared/jsonPath.ts';
 
@@ -520,6 +520,25 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
       const { sql: where, params } = this.buildWhere(q, udb.userId);
       const row = udb.db.prepare<DbRow>(`SELECT COUNT(*) AS cnt FROM ${this.tableName} ${where}`).get(...params);
       callback(null, row?.cnt ?? 0);
+    });
+  }
+
+  /** Bytes of a JSON field (its stored text) of the live items, against `cap`. */
+  async fieldSizes (userOrUserId: UserOrId, field: string, cap: number): Promise<SizeFigure> {
+    return await this._figureOf(userOrUserId, 'length(CAST(json_extract(data, ?) AS BLOB))', '$.' + field, cap);
+  }
+
+  /** How many live items have the integer SQL expression `measure` (of the JSON path `path`) above `cap`, and its largest value. */
+  protected _figureOf (userOrUserId: UserOrId, measure: string, path: string, cap: number): Promise<SizeFigure> {
+    return new Promise((resolve, reject) => {
+      const callback = (err: Error | null, figure?: SizeFigure) => { if (err != null) reject(err); else resolve(figure!); };
+      this._userDbAnd(userOrUserId, callback, (udb) => {
+        const { sql: where, params } = this.buildWhere(this.addImplicitFilters({}), udb.userId);
+        const row = udb.db.prepare<{ n_over: number; n_max: number }>(
+          `SELECT COALESCE(SUM(size > ?), 0) AS n_over, COALESCE(MAX(size), 0) AS n_max FROM (SELECT ${measure} AS size FROM ${this.tableName} ${where})`)
+          .get(cap, path, ...params);
+        callback(null, { over: row?.n_over ?? 0, max: row?.n_max ?? 0 });
+      });
     });
   }
 

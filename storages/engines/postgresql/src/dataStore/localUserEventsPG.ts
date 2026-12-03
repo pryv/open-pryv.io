@@ -10,7 +10,7 @@ import type { Readable as ReadableType } from 'node:stream';
 import type { NormalizedCondition } from '../../../../shared/contentQueryConditions.ts';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
-import type { LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
+import type { EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -623,6 +623,27 @@ const USER_EVENTS_IMPL = {
       usage.attachmentBytes = res.rows[0].bytes as number;
     }
     return usage;
+  },
+
+  /** Field sizes of the live events, against `caps` (the `jsonb` text form, attachments counted). */
+  async _getSizes (this: Store, userId: string, caps: EventSizeCaps): Promise<EventSizes> {
+    const measures = {
+      content: 'octet_length(content::text)',
+      clientData: 'octet_length(client_data::text)',
+      description: 'octet_length(description)',
+      attachments: "jsonb_array_length(CASE WHEN jsonb_typeof(attachments) = 'array' THEN attachments ELSE '[]'::jsonb END)"
+    };
+    const names = Object.keys(measures) as Array<keyof EventSizeCaps>;
+    const res = await this.db.query(
+      'SELECT ' + names.map((name, i) => `COUNT(*) FILTER (WHERE ${name}_size > $${i + 2})::int AS ${name}_over, COALESCE(MAX(${name}_size), 0)::int AS ${name}_max`).join(', ') +
+      ' FROM (SELECT ' + names.map((name) => `${measures[name]} AS ${name}_size`).join(', ') +
+      ` FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND deleted IS NULL) sizes`,
+      [userId, ...names.map((name) => caps[name])]
+    );
+    const row = res.rows[0];
+    // unquoted aliases come back in lower case
+    return Object.fromEntries(names.map((name) => [name,
+      { over: row[`${name}_over`.toLowerCase()] as number, max: row[`${name}_max`.toLowerCase()] as number }])) as EventSizes;
   },
 
   async _getFilesStorageInfos (this: Store, userId: string): Promise<{ sizeKb: number }> {

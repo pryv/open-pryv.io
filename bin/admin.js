@@ -26,6 +26,8 @@
 //   node bin/admin.js managed-storage status <username>
 //   node bin/admin.js managed-storage root create <username>   # the root access (its token printed)
 //   node bin/admin.js managed-storage root delete <username>   # the root and its children; the data stays
+//   node bin/admin.js limits report [--account <userId | username>] [--assume <limit>=<value>]... [--json]
+//                                                # what the accounts hold against the account limits (read-only)
 //
 // A multi-core joiner that layers a host-config file passes it with
 // `--config <file>`, as for bin/master.js. A code is printed once and never
@@ -108,6 +110,7 @@ require('@pryv/boiler').init({
       case 'sessions': status = await sessionsCommand(ctx, args); break;
       case 'audit': status = args.sub === 'export' ? await auditExportCommand(ctx, args) : args.sub === 'prune' ? await auditPruneCommand(ctx, args) : await auditTailCommand(ctx, args); break;
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
+      case 'limits': status = await limitsReportCommand(ctx, args); break;
       default: throw new Error('unknown command');
     }
     process.exit(status);
@@ -730,6 +733,27 @@ async function managedStorageCommand ({ config }, a) {
   return 0;
 }
 
+/**
+ * `limits report`: per account of this core, the figures of the account quotas
+ * and the stored items larger than each size limit, under the configured
+ * limits or the ones given with `--assume`. Reads only, prints usernames and
+ * counts only.
+ */
+async function limitsReportCommand ({ config }, a) {
+  const { buildLimitsReport, assumedLimits, reportLines } = require('../components/api-server/src/methods/helpers/limitsReport.ts');
+  const limits = assumedLimits((key) => config.get(key), a.assume);
+  let accounts = null;
+  if (a.account != null) {
+    const id = await resolveAccountId(a.account);
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    accounts = [{ id, username: await (await getUsersRepository()).getUsernameForUserId(id) }];
+  }
+  const report = await buildLimitsReport(accounts, limits);
+  if (a.json) console.log(JSON.stringify(report, null, 2));
+  else for (const line of reportLines(report)) console.log(line);
+  return report.failed.length > 0 ? 1 : 0;
+}
+
 // ------------------------------------------------------------ helpers
 
 /** A user id given as is, or the id of a username of this core. */
@@ -942,7 +966,7 @@ async function storeAct (config, act, fields, result) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, config: null };
+  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, config: null, json: false, assume: [] };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -969,11 +993,18 @@ function parseArgs (list) {
     else if (a === '--username') out.username = value();
     else if (a === '--account') out.account = value();
     else if (a === '--config') out.config = value();
+    else if (a === '--json') out.json = true;
+    else if (a === '--assume') out.assume.push(value());
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
   out.command = rest.shift() ?? null;
+  if (out.command !== 'limits' && (out.json || out.assume.length > 0)) throw new Error('--json and --assume are options of limits report');
   switch (out.command) {
+    case 'limits':
+      out.sub = rest.shift() ?? null;
+      if (out.sub === 'report' && rest.length === 0) break;
+      throw new Error('limits report [--account <userId | username>] [--assume <limit>=<value>]... [--json]');
     case 'setup-code':
       if (out.new && out.hash) throw new Error('--new and --hash are exclusive');
       if (!out.hash && rest.length > 0) throw new Error('setup-code takes no argument (a code is hashed with --hash <code>)');
@@ -1079,6 +1110,15 @@ function printUsage (stream) {
     '  node bin/admin.js managed-storage root delete <username>',
     '                                                delete the root access and the accesses it created; the',
     '                                                managed data stays',
+    '',
+    '  node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]... [--json]',
+    '                                                what each account of this core holds against its quotas',
+    '                                                (limits.account), and the stored items larger than each',
+    '                                                size limit (limits.fields, accesses, events); --assume',
+    '                                                evaluates another value (repeatable), for example',
+    '                                                --assume events.maxContentBytes=1000000; read-only,',
+    '                                                usernames and counts only; run it on every core, as the',
+    '                                                OS user the server runs as',
     '',
     'Roles: owner, operator, support, auditor, app-reviewer, viewer.',
     'Scopes: platform, region:<id>, zone:<id>, hosting:<id>, core:<id>.',

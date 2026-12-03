@@ -78,6 +78,11 @@ export type FindOptions = {
 /** The figures to read: events counted up to `maxEvents` + 1, the size of attached files. */
 export type UsageBounds = { maxEvents?: number; attachmentBytes?: boolean };
 export type LocalUsage = { events?: number; attachmentBytes?: number };
+/** How many values are above a size, and the largest one (bytes of the stored form, or a count). */
+export type SizeFigure = { over: number; max: number };
+/** The size each field of the account's live events is compared with, and the figures. */
+export type EventSizeCaps = { content: number; clientData: number; description: number; attachments: number };
+export type EventSizes = Record<keyof EventSizeCaps, SizeFigure>;
 
 // ---- Logging ----
 
