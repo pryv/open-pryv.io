@@ -336,17 +336,26 @@ node bin/platform-config.js seed
   the core keeps answering (two API workers or more: no request is refused; with one, the port is shared by the
   old and the new worker during the swap). The answer comes at once; `GET /system/admin/core/restart-workers`
   gives the state (`running`, `done`, or `failed` with the reason: a replacement that dies or does not listen
-  within 2 minutes stops the run, the old worker keeps serving). The worker running the webhooks service and the
-  CMC retry loop hands them to its replacement: both run them for at most about 10 seconds. A planned replacement
-  is not counted as a crash by the restart back-off.
+  within 2 minutes stops the run, the old worker keeps serving; after a start the state is never `idle` again
+  unless the service restarted, which `masterStartedAt` tells). Each old worker stops taking connections once its
+  replacement listens, gets 10 seconds to finish its requests, then is ended (a request still running then is
+  cut; live socket connections drop and reconnect). The worker running the webhooks service and the CMC retry loop
+  hands them to its replacement: both run them for at most about 10 seconds, so in that window a webhook can be
+  called twice, and a CMC message the retry loop resends can be sent twice (the loop does not claim a pending record
+  before sending it). A planned replacement is not counted as a crash by the restart back-off. A replacement that
+  fails gives the roles back to the worker it replaced. A service stop during a run ends the run and every worker,
+  the ones still finishing their requests included.
 - History: the last 100 changes (`GET /system/admin/platform-config/history`, `node bin/platform-config.js
   history`), each with the values before and after (a sensitive value as a fingerprint). A change is reverted by
   writing its `before` value back (the portal's "Revert", through the normal write and its checks; or `node
   bin/platform-config.js revert <rev>`, refused when the row changed since or for a sensitive value).
-- `PUT /system/admin/platform-config/<key>?validateOnly=true` runs every check of a write (schema, permissions,
-  lockdown, pin, the boot checks of the key's area with the value applied) and writes nothing; it asks no second
-  factor (`stepUp` in the answer says whether the write will). A value the boot checks of its area refuse is
-  refused at write (400 `platform-config-cross-check`, with the problems).
+- `PUT /system/admin/platform-config/<key>` with `{ "value": ..., "validateOnly": true }` (or
+  `?validateOnly=true`) runs every check of a write (schema, permissions, lockdown, pin, the boot checks of the
+  key's area with the value applied) and writes nothing; it asks no second factor (`stepUp` in the answer says
+  whether the write will) and is not recorded in the trail. Put it in the body: a core of an earlier release
+  refuses the unknown body parameter, where it would ignore the query parameter and write. A value the boot checks
+  of its area refuse is refused at write (400 `platform-config-cross-check`, with the problems), also by `node
+  bin/platform-config.js set`, `import` and `revert` unless `--force`.
 - Keys marked `ownerOnly` (in the list) also need the permission `config:security` (owner only, at scope platform).
   None in this release; the sign-in policy and allow-lists will be.
 - Slimming a core's files: `node bin/platform-config.js files-report` lists every key set in this core's files,

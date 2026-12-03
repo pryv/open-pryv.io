@@ -18,26 +18,48 @@ Operators: the groundwork for configuring the platform without editing each core
   a time, each once its replacement listens; the core keeps answering. Answered at once (409
   `core-restart-running` while a run goes on, 503 `core-restart-unavailable` without a master);
   `GET /system/admin/core/restart-workers` (`cores:read`) gives the state (`running`, `done`, `failed`
-  with the reason). A planned replacement is not counted as a crash by the restart back-off.
+  with the reason; once a run started the state is never `idle` again on that master, and every state
+  carries `masterStartedAt`: `idle` with a `masterStartedAt` later than the start means the service
+  restarted since). A planned replacement is not counted as a crash by the restart back-off. Each old
+  worker gets 10 seconds to finish its requests; during that window a webhook or a resent CMC message
+  can go out twice (see INSTALL.md). A service stop during a run ends every worker, the ones finishing
+  their requests included. A master that does not answer within 3 s: 503 `core-restart-unavailable`
+  with "did not answer: read the state" (the run may still start).
 - **History and revert:** `GET /system/admin/platform-config/history` (`config:read`) lists the last
   100 changes, newest first: `{ rev, at, updatedBy, changes: [{ key, before, after, revertible,
   notRevertible? }] }`, values as `{ value }`, a sensitive one as `{ set: true, fingerprint? }`, `null`
-  for no row. A revert is the `before` value written back through `PUT` (or `DELETE` for `null`).
-  `bin/platform-config.js history` and `revert <rev>` do the same from a core's shell.
-- **`PUT /system/admin/platform-config/<key>?validateOnly=true`**: every check of the write, nothing
-  written, no second factor asked; answers `{ valid: true, key, appliesAt, stepUp }`. A value the boot
-  checks of its area refuse is now refused at write: 400 `platform-config-cross-check`, `data.problems`.
+  for no row; a key this release does not know is kept as a sensitive one. A revert is the `before`
+  value written back through `PUT` (or `DELETE` for `null`). `bin/platform-config.js history` and
+  `revert <rev>` do the same from a core's shell. A write of the value a row holds already changes
+  nothing (no revision, no history entry, no restart asked).
+- **`validateOnly: true` in the body of `PUT /system/admin/platform-config/<key>`** (or
+  `?validateOnly=true`, which wins over the body): every check of the write, nothing written, no second
+  factor asked; answers `{ valid: true, key, appliesAt, stepUp }`. Send it in the body: a core that does
+  not know it refuses an unknown body parameter (400), where it would ignore a query parameter and
+  write. Its own method id (`system.platformConfig.validate`), not recorded by the audit. A value the
+  boot checks of its area refuse is now refused at write: 400
+  `platform-config-cross-check`, `data.problems`; `bin/platform-config.js` `set`, `import` and `revert`
+  refuse it too, unless `--force`.
 - **New permission `config:security`** (owner only, platform-only): needed besides `config:write` to
-  write or delete a key marked `ownerOnly` (shown in the list and get answers). No key of this release
-  is marked; the sign-in policy and allow-lists of later releases will be.
+  write or delete a key marked `ownerOnly` (shown in the list and get answers), and to delete the row of
+  a key this release does not know (a later release may mark it owner-only). No key of this release is
+  marked; the sign-in policy and allow-lists of later releases will be.
 - **Secret drift without values:** each core's platform row carries `secretFingerprints` (8 hex
   characters of `HMAC-SHA-256(secret, "pryv-secret-fingerprint:" + key)` for the platform-wide secrets
-  of its files). `GET /system/admin/cores` lists them per core, with the core's `release`.
+  of its files), only for a secret the production rule accepts (16 characters at least, not a
+  placeholder nor a published development value, whatever `NODE_ENV`): a shorter one has none. `GET
+  /system/admin/cores` lists them per core to `config:security` holders only (`{}` for other roles),
+  with the core's `release` (64 characters at most).
+- **Configuration checks:** `letsEncrypt.atRestKey` is held to the rule of the other required secrets
+  when Let's Encrypt is on (a published development value or, in production, a value shorter than 16
+  characters refuses the boot; a 32-byte base64 key passes).
 - **Files report:** `node bin/platform-config.js files-report` says, for every key set in this core's
   files, environment or command line, whether the line is `removable` (equal to the default or to the
   store value this core applies), `movable` (the store can hold it) or `floor` (it stays, with the
   reason); no value printed. `GET /system/admin/config/effective` gives the same beside `keys`:
-  `files: { <key>: { status, reason, layers } }` (the keys and their digests are unchanged).
+  `files: { <key>: { status, reason, layers } }` (the keys and their digests are unchanged; a subtree
+  reported as one redacted entry in `keys` is one key in `files`, an array is one key; `files` is left
+  out when the report fails, the keys are still answered).
 
 ### DNS: the zone in the platform store (bare domain, MX, CAA, generated NS and SOA)
 

@@ -117,6 +117,10 @@ describe('[WRRS] rolling restart of the workers', function () {
       });
       assert.equal(done.reply.started, true, 'the request is answered at once, the run starts');
       assert.equal(done.reply.state.state, 'running');
+      // The master's start time: `idle` after a start means a master started since.
+      assert.equal(typeof done.reply.state.masterStartedAt, 'number');
+      assert.ok(done.reply.state.masterStartedAt <= done.reply.state.startedAt);
+      assert.equal(done.state.masterStartedAt, done.reply.state.masterStartedAt);
       assert.equal(done.againStarted, false, 'one run at a time');
       assert.equal(done.state.state, 'done', JSON.stringify(done.state));
       assert.deepEqual({ total: done.state.total, replaced: done.state.replaced }, { total: 2, replaced: 2 });

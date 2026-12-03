@@ -70,6 +70,13 @@ export type RunState = {
   total?: number;
   replaced?: number;
   error?: string;
+  /**
+   * When this master started: the state lives in the master, so `idle` after
+   * a start the caller made means the master restarted since (the service
+   * was restarted, which replaced every worker), when this is later than the
+   * start; else no run was ever started on it.
+   */
+  masterStartedAt?: number;
 };
 
 /**
@@ -262,15 +269,17 @@ export function createRollingRestart (opts: RollingRestartOptions): RollingResta
     }
   }
 
+  const masterStartedAt = now();
+  const view = (): RunState => ({ ...current, masterStartedAt });
   return {
     start () {
-      if (current.state === 'running' || stopping) return { started: false, state: { ...current } };
+      if (current.state === 'running' || stopping) return { started: false, state: view() };
       current = { state: 'running', startedAt: now() };
       // After the answer: nothing of the run happens in the caller's turn.
       running = new Promise<void>((resolve) => setImmediate(resolve)).then(run).finally(() => { running = null; });
-      return { started: true, state: { ...current } };
+      return { started: true, state: view() };
     },
-    state: () => ({ ...current }),
+    state: view,
     isPlannedExit: (id) => planned.has(id),
     handleExit (worker) {
       if (!planned.has(worker.id)) return false;

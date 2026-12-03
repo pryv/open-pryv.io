@@ -64,10 +64,12 @@ import { platform } from 'platform';
  * grant at scope platform). A write is refused when the key's `crossCheck`
  * (the boot checks of its area) finds a problem with the value applied that
  * it does not find without it (400 `platform-config-cross-check`).
- * `validateOnly` (PUT query, method `system.platformConfig.validate`, not
- * recorded by the audit): every check of a write, nothing written, no second
- * factor asked (`stepUp` in the answer says whether the write needs one). In
- * the body it is refused: a client that put it there must not get a write.
+ * `validateOnly: true` (PUT body, or query; method
+ * `system.platformConfig.validate`, not recorded by the audit): every check
+ * of a write, nothing written, no second factor asked (`stepUp` in the answer
+ * says whether the write needs one). The body is the form clients use: a
+ * core that does not know the parameter refuses it there, where it would
+ * ignore it in the query and write.
  *
  * `restartPending` / `hostRestartPending` (list): the cores to restart for a
  * change of a key read at boot, by their workers (`POST
@@ -310,8 +312,9 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }));
 
   /**
-   * PUT of a key: `system.platformConfig.set`, or with `?validateOnly=true`
-   * `system.platformConfig.validate` (the route picks the id from the query):
+   * PUT of a key: `system.platformConfig.set`, or with `validateOnly: true`
+   * `system.platformConfig.validate` (the route picks the id from the same
+   * parameter, body or query):
    * a dry run has a method id of its own, which the audit does not record (a
    * live form check would fill the trail with records named like writes).
    */
@@ -328,7 +331,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     if (!rev.ok) return errors.invalidParametersFormat('`ifRev` must be a revision (a non-negative integer).', { key });
     const validateOnly = validateOnlyParam(params);
     if (validateOnly == null) return errors.invalidParametersFormat('`validateOnly` must be `true` or `false`.', { key });
-    if (validateOnly !== dryRun) return errors.invalidParametersFormat('`validateOnly` goes in the query string (`?validateOnly=true`).', { key });
+    // The route picks the method from the same parameter: a mismatch is a wiring fault, never a write.
+    if (validateOnly !== dryRun) return errors.invalidParametersFormat('`validateOnly` must be `true` or `false`.', { key });
     // The key's own capability (the lockdown step checked `config` and the read-only keys).
     const locked = lockdownRefusal(config, def.capability);
     if (locked != null) return locked;

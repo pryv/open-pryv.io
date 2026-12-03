@@ -18,7 +18,7 @@ import { contentType, setMethodId } from 'middleware';
  *   GET    /system/admin/platform-config          config:read
  *   GET    /system/admin/platform-config/history  config:read
  *   GET    /system/admin/platform-config/:key     config:read
- *   PUT    /system/admin/platform-config/:key     config:write, body { value, ifRev? }, query ?validateOnly=true
+ *   PUT    /system/admin/platform-config/:key     config:write, body { value, ifRev?, validateOnly? } (or ?validateOnly=true)
  *   DELETE /system/admin/platform-config/:key     config:write, query ?ifRev=
  *   GET    /system/admin/core/restart-workers     cores:read, the state of this core's last workers restart
  *   POST   /system/admin/core/restart-workers     cores:write (step-up): replace this core's workers one at a time
@@ -48,14 +48,20 @@ export default function systemAdminConfig (expressApp: Application, app: { syste
   expressApp.get(base + '/:key', setMethodId('system.platformConfig.get'), (req: PryvRequest, res: Response, next: NextFunction) => {
     call(req, res, next, { key: req.params.key });
   });
-  // `?validateOnly=true` (any value but `false`, a malformed one is refused
-  // by the method): a dry run, under a method id of its own (not audited).
-  const validateOnlyOf = (req: PryvRequest): unknown => (req.query as Record<string, unknown> | undefined)?.validateOnly;
+  // `validateOnly: true` in the body (the form to use: a core that does not
+  // know it refuses an unknown body parameter, where it would ignore an
+  // unknown query parameter and write), or `?validateOnly=true` (the query
+  // wins over the body). Any value but false is a dry run (a malformed one is
+  // refused by the method), under a method id of its own (not audited).
+  const validateOnlyOf = (req: PryvRequest): unknown => {
+    const query = (req.query as Record<string, unknown> | undefined)?.validateOnly;
+    return query !== undefined ? query : body(req).validateOnly;
+  };
   const setId = setMethodId('system.platformConfig.set');
   const validateId = setMethodId('system.platformConfig.validate');
   expressApp.put(base + '/:key', contentType.json, (req: PryvRequest, res: Response, next: NextFunction) => {
     const validateOnly = validateOnlyOf(req);
-    (validateOnly !== undefined && validateOnly !== 'false' ? validateId : setId)(req, res, next);
+    (validateOnly !== undefined && validateOnly !== false && validateOnly !== 'false' ? validateId : setId)(req, res, next);
   }, (req: PryvRequest, res: Response, next: NextFunction) => {
     const validateOnly = validateOnlyOf(req);
     call(req, res, next, Object.assign({}, body(req), { key: req.params.key }, validateOnly === undefined ? {} : { validateOnly }));

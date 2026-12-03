@@ -229,7 +229,8 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       assert.equal((await put('auth.passwordComplexityMinLength', { value: 31 })).status, 200);
       assert.equal((await coreRequest.delete(BASE + '/auth.passwordComplexityMinLength').set('authorization', adminKey)).status, 200);
       assert.equal((await coreRequest.get(BASE).set('authorization', adminKey)).status, 200);
-      // A dry run (the portal's live form check): not recorded.
+      // A dry run (the portal's live form check), in the body or the query: not recorded.
+      assert.equal((await put('service.name', { value: 'Checked only', validateOnly: true })).status, 200);
       assert.equal((await coreRequest.put(BASE + '/service.name?validateOnly=true').set('authorization', adminKey).send({ value: 'Checked only' })).status, 200);
       for (let i = 0; i < 20 && records.length < 4; i++) await new Promise((resolve) => setTimeout(resolve, 50));
     } finally {
@@ -512,8 +513,16 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
     assert.equal(await platformConfig.getEntry(db, 'service.eventTypes'), null, 'nothing written');
     assert.equal((await putQ('service.eventTypes', '?validateOnly=true', { value: 'http://types.example.com/index.json' })).status, 400, 'the schema');
     assert.equal((await putQ('service.name', '?validateOnly=maybe', { value: 'x' })).status, 400);
-    assert.equal((await put('service.name', { value: 'x', validateOnly: true })).status, 400, 'in the body: refused, never a write');
-    assert.equal(await platformConfig.getEntry(db, 'service.name'), null);
+    // In the body (the form clients use: an older core refuses an unknown body parameter rather than write).
+    const inBody = await put('service.eventTypes', { value: 'https://types.example.com/index.json', validateOnly: true }, stale);
+    assert.equal(inBody.status, 200, JSON.stringify(inBody.body));
+    assert.deepEqual({ valid: inBody.body.valid, stepUp: inBody.body.stepUp }, { valid: true, stepUp: true });
+    assert.equal(await platformConfig.getEntry(db, 'service.eventTypes'), null, 'nothing written');
+    assert.equal((await put('service.name', { value: 'x', validateOnly: 'maybe' })).status, 400);
+    assert.equal((await put('service.name', { value: 'x', validateOnly: false })).status, 200, 'false: a write');
+    assert.equal((await platformConfig.getEntry(db, 'service.name')).value, 'x');
+    assert.equal((await putQ('service.name', '?validateOnly=true', { value: 'y', validateOnly: false })).status, 200, 'the query wins');
+    assert.equal((await platformConfig.getEntry(db, 'service.name')).value, 'x', 'the query asked a dry run');
     const area = await putQ('test-only.checked', '?validateOnly=true', { value: 'refused-by-area' });
     assert.equal(area.status, 400, JSON.stringify(area.body));
     assert.equal(area.body.error.id, 'platform-config-cross-check');

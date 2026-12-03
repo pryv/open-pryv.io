@@ -28,6 +28,30 @@
   (route table, audit lists, `[AUG8]` lists the two as acts no access calls), `helpers/workersRestart.ts`;
   `[SYPC20]` to `[SYPC28]`, `[MC07B]`; conformance
   `[PLATCFG15]` to `[PLATCFG17]` on both platform engines.
+- Review fixes: `workerRollingRestart.ts` gains `createWorkerRoles` (the master's webhooks / CMC loop
+  roles; a failed replacement hands them back to the worker it replaced, whichever of its `exit` and
+  the run's abort comes first), `handleExit` (replaces `forget`), `isBeingReplaced`, `retiring()`,
+  `stop()`, `onReplacedDied` (an old worker that died while its replacement booted is replaced through
+  the back-off when the replacement fails) and `guardWorkerErrors` (a worker `error` listener at fork:
+  a message to a worker the run disconnected no longer ends the master). `masterShutdown.ts`:
+  `beforeStop` and `otherWorkers` (the run stops forking, the draining workers are ended and waited
+  for). `bin/master.js` uses them; `[WRRS]` now runs the fixture primary wired the same way (one and two
+  workers, roles, a message to a draining worker, a shutdown during a run, `[WRRS5]`).
+  `platformConfig/master.ts`: a start without the store records `bootRev` / `hostBootRev` 0 once it
+  answers; `afterWorkersRestart` records only when a load at the end succeeds; `stop()`
+  (`[PLCM1]`). `runPlatformConfigBoot` answers what it loaded (null when the store did not answer).
+  `recordBootRevs`. `setEntry` of the value a row holds: no write, no revision (`[PLCM2]`); a change
+  whose revision bump failed still raises the restart revision. History keeps an unknown key's value
+  as a sensitive one. Files report stops at `secret` / `opaque` subtrees (`[PLCF4]`); the effective
+  configuration answers `keys` when the report fails. `secretFingerprints` only for a secret
+  `weakSecretReason(v, { production: true })` accepts; `system.listCores` answers them to
+  `config:security` holders (`[MC07C]`). `UNKNOWN_KEY_DEF.ownerOnly`. `system.platformConfig.validate`
+  (route picks it from `validateOnly`, body or query, `notAudited`). `askMaster` tells `no-master` from
+  `no-answer`. `RunState.masterStartedAt`. Worker
+  IPC sends (`dns:updateRecords`, `mail:template-invalidate`, `platform-config:invalidate`) only on a
+  connected channel, with a callback. CLI: cross-check with `--force`, `revert` writes with `ifRev` and
+  prints the reverted and not reverted keys when it stops. `letsEncrypt:atRestKey` in `SECRET_PATHS`
+  (`[CVWS2B]`).
 
 ### CMC: counterparty writes limited to its own channel messages
 
