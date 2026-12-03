@@ -49,6 +49,7 @@ type EmailsUserContext = {
 const errors = require('errors').factory;
 const { isAccessAlias } = require('business/src/accesses/aliasAddressing.ts') as typeof import('business/src/accesses/aliasAddressing.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
+const { accountQuotasView, readAccountLimits } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
 const mailing = require('./helpers/mailing.ts');
 const methodsSchema = require('../schema/accountMethods.ts');
 
@@ -124,6 +125,8 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         // legacy field for users whose container has not been seeded yet.
         account.emails = await emailsContainer.listViews(
           context.user.id, account.email as string | null);
+        const quotas = await accountQuotasView(context.user.id!, readAccountLimits((key: string) => config.get(key)));
+        if (quotas != null) account.quotas = quotas;
         result.account = account;
         next();
       } catch (err) {
