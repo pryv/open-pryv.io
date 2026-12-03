@@ -44,4 +44,18 @@ describe('[PLRR] reserved usernames: routing names vs the word list', () => {
     }
     assert.equal(platform.isUsernameReserved('platform-trails'), false);
   });
+
+  it('[PLRR4] the first segments of the account routes are refused as new usernames, not routing-reserved', () => {
+    const platform = new Platform();
+    const segments = ['access-info', 'accesses', 'account', 'audit', 'auth', 'delegations', 'events', 'mfa', 'oauth-apps',
+      'oauth-publisher', 'profile', 'service', 'shared-secrets', 'streams', 'webhooks'];
+    for (const name of [...segments, 'Events']) {
+      assert.equal(platform.isUsernameReserved(name), true, name);
+      assert.equal(platform.isUsernameInReservedList(name), true, name);
+    }
+    for (const name of ['accesses', 'events', 'shared-secrets', 'webhooks']) {
+      assert.equal(platform.isUsernameRoutingReserved(name), false, 'a restore of such an account is not refused: ' + name);
+    }
+    assert.equal(platform.isUsernameReserved('webhooks-of-mine'), false);
+  });
 });

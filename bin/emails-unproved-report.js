@@ -29,6 +29,7 @@
 // Containers are per-core: run it on every core.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -128,10 +129,10 @@ require('@pryv/boiler').init({
     console.log(`unproved addresses          ${totals.unproved}`);
     console.log(`  of which holding a row    ${totals.rowsHeldUnproved}`);
     console.log(`orphan email rows           ${totals.orphanRows}`);
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('emails-unproved-report: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

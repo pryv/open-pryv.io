@@ -274,6 +274,7 @@ node bin/admin.js roles revoke <userId|username> [--role <r>] [--scope <s>] [--f
 node bin/admin.js sessions revoke <userId|username>
 node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]
 node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
+node bin/admin.js audit prune --before <when> --dry-run | --yes
 ```
 
 `--config <file>` layers a host-config file as for `bin/master.js`. A username is looked up on the core the tool
@@ -323,11 +324,12 @@ claim code minted, role claimed or revoked) is recorded with the audit's "withou
 subject, the administrator's id and a short session id; never a code or a token), and in the acting
 administrator's own trail when the account is on the core. Reads are not audited. Each `bin/admin.js` act
 (code replaced, setup finished, claim code minted, role granted or revoked, sessions revoked, a managed store root
-access created or deleted, the platform trail exported) writes one line, never a code, to the tool's log and,
+access created or deleted, the platform trail exported or pruned) writes one line, never a code, to the tool's log and,
 when `audit.syslog.active`, to the audit syslog channel (notice level): the act, the role and scope, the target
 account id, the operating-system user and the core id; and one record in the core's platform trail
-(`admin.cli.*`, subject `cli` with the operating-system user). An act whose record this process cannot write
-there is refused before it is done.
+(`admin.cli.*`, subject `cli` with the operating-system user; a removal by `audit prune` is recorded as
+`admin.platformTrail.pruned` with `trigger: 'cli'`). An act whose record this process cannot write there is refused
+before it is done.
 
 The platform trail of a core is kept until the operator sets `audit.platformTrail.retentionDays` (per core, in the
 configuration files only; null by default, else 30 to 36500 days). With a retention, the pass that follows the
@@ -335,7 +337,11 @@ account auto-deletion sweep removes, once a day, the records older than that, ol
 record of the removal in the trail (`admin.platformTrail.pruned`); a removal whose record cannot be written is not
 done. `bin/admin.js audit export` writes the trail (or a time range of it) as JSON Lines with a manifest holding
 its SHA-256, and records the export in the trail (`admin.cli.trail.exported`): export what must be kept before the
-retention removes it (INSTALL.md, "Platform trail: retention and export").
+retention removes it. With `audit.platformTrail.pruneOnlyExported: true` (per core, files only, false by default) no
+removal goes past what the recorded exports cover, and with no export nothing is removed. `bin/admin.js audit prune
+--before <when>` removes by hand under the same rules (never past the retention, or 30 days ago when there is none;
+the record first; never while the daily pass runs); `--dry-run` shows what would go (INSTALL.md, "Platform trail:
+retention and export").
 
 ## Moving the platform store between engines
 

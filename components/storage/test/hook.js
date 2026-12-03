@@ -21,9 +21,8 @@ require('test-helpers/src/api-server-tests-config.ts');
 
 // Export mochaHooks so per-worker rqlited spawns via
 // `setupParallelWorker`. Without this storage tests run in parallel
-// mode against the shared host rqlited instead of the worker's own
-// (worker ports start at 4011), so concurrent workers race on one
-// platform DB.
+// mode against the shared host rqlited instead of the worker's own, so
+// concurrent workers race on one platform DB.
 const base = require('test-helpers/src/helpers-base.ts');
 base.init({});
 export const mochaHooks = base.getMochaHooks(true);

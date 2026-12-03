@@ -16,6 +16,7 @@
 import assert from 'node:assert';
 import { INTERFACE_VERSIONS } from '../interfaces/versions.ts';
 import { REQUIRED_EXPORTS } from '../pluginLoader.ts';
+import { validateAccessesStorage } from '../interfaces/baseStorage/AccessesStorage.ts';
 import { validateDeletionNoticesLocalDB } from '../interfaces/baseStorage/DeletionNoticesLocalDB.ts';
 import { validateErasuresLocalDB } from '../interfaces/baseStorage/ErasuresLocalDB.ts';
 import { validateExternalIdsLocalDB } from '../interfaces/baseStorage/ExternalIdsLocalDB.ts';
@@ -33,9 +34,13 @@ import { validateManagedStorage } from '../interfaces/managedStorage/ManagedStor
 
 const PINS = {
   baseStorage: {
-    version: 2,
+    version: 3,
     exports: ['getTokensAtRest', 'getUserAccountStorage', 'getUsersLocalIndex', 'initStorageLayer'],
     interfaces: {
+      AccessesStorage: [
+        'countHeld',
+        'permissionCounts'
+      ],
       DeletionNoticesLocalDB: [
         'countPending',
         'delete',
@@ -120,6 +125,7 @@ const PINS = {
         'countAll',
         'delete',
         'exportAll',
+        'fieldSizes',
         'find',
         'findDeletions',
         'findOne',
@@ -162,7 +168,7 @@ const PINS = {
     interfaces: {}
   },
   platformStorage: {
-    version: 2,
+    version: 3,
     exports: ['createPlatformDB'],
     interfaces: {
       PlatformDB: [
@@ -175,6 +181,7 @@ const PINS = {
         'consumeAccessState',
         'createInvitationToken',
         'deleteAccessState',
+        'deleteAccessStateIfValue',
         'deleteAll',
         'deleteCertificate',
         'deleteCoreRowIfValue',
@@ -187,6 +194,7 @@ const PINS = {
         'deleteUserIndexedField',
         'deleteUserUniqueField',
         'exportAll',
+        'extendAccessStateIfValue',
         'getAccessState',
         'getAcmeAccount',
         'getAllCoreInfos',
@@ -365,6 +373,7 @@ const LIVE = {
     // No validator: engines build it from this prototype object
     // (createUserAccountStorage), so its own methods are the contract.
     UserAccountStorage: () => Object.getOwnPropertyNames(UserAccountStorage),
+    AccessesStorage: () => methodsCheckedBy(validateAccessesStorage),
     UserStorage: () => methodsCheckedBy(validateUserStorage),
     UsersLocalIndexDB: () => methodsCheckedBy(validateUsersLocalIndexDB)
   },

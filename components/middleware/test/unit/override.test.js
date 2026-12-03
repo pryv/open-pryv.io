@@ -56,7 +56,7 @@ describe('[OVRD] urlencoded override fields', function () {
     }
   });
 
-  it('[OVR3] a repeated `_auth` or `_method` field is refused', function () {
+  it('[OVR3] a repeated `_auth`, `_method` or `_json` field is refused', function () {
     const auth = run({ _auth: ['tok-a', 'tok-b'] });
     assert.ok(auth.err != null);
     assert.strictEqual(auth.err.id, 'invalid-request-structure');
@@ -64,6 +64,12 @@ describe('[OVRD] urlencoded override fields', function () {
     const method = run({ _method: ['PUT', 'DELETE'] });
     assert.ok(method.err != null);
     assert.strictEqual(method.req.method, 'POST');
+    for (const value of [['{"name":"a"}', '{"name":"b"}'], ['', ''], { a: '1' }]) {
+      const json = run({ _json: value });
+      assert.ok(json.err != null, JSON.stringify(value));
+      assert.strictEqual(json.err.id, 'invalid-request-structure');
+      assert.deepStrictEqual(json.req.body, { _json: value }, 'the body is not replaced');
+    }
   });
 
   it('[OVR4] a single `_auth` string replaces the Authorization header', function () {

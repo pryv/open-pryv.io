@@ -29,6 +29,7 @@
 // PlatformDB is shared by all cores: run it on one core. Safe to re-run.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 const USERNAME = 'backloop';
 
@@ -79,7 +80,7 @@ require('@pryv/boiler').init({
 
     if (await usersRepository.usernameExists(USERNAME)) {
       console.error('platform-backloop-cleanup: an account named "' + USERNAME + '" exists on this core; nothing done.');
-      process.exit(1);
+      await exitOnceWritten(1);
     }
 
     const before = await listRows(storages.platformDB, platform);
@@ -92,16 +93,16 @@ require('@pryv/boiler').init({
       console.log('  rows removed           ' + (before.total - after.total));
       if (after.total > 0) {
         console.log('  NOT REMOVED            ' + after.total + ' row(s); re-run, then check PlatformDB by hand');
-        process.exit(1);
+        await exitOnceWritten(1);
       }
     } else if (!args.apply && before.total > 0) {
       console.log('');
       console.log('  Re-run with --apply to release these rows.');
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('platform-backloop-cleanup: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

@@ -42,6 +42,7 @@
 //   node bin/backfill-access-index.js --dry-run
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -128,7 +129,7 @@ require('@pryv/boiler').init({
           console.log(`    ${entry.accessId} type=${entry.type} created=${entry.created} deleted=${entry.deleted ?? '-'}`);
         }
       }
-      process.exit(0);
+      await exitOnceWritten(0);
     }
 
     const counts = { users: usernames.length, accesses: 0, written: 0, tombstoned: 0, skipped: 0 };
@@ -162,10 +163,10 @@ require('@pryv/boiler').init({
     console.log('  index rows written ' + counts.written);
     console.log('  tombstones written ' + counts.tombstoned);
     console.log('  skipped (present)  ' + counts.skipped);
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('backfill-access-index: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

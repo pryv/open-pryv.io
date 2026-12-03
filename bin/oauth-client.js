@@ -34,6 +34,7 @@
 //   node bin/oauth-client.js reject-submission <clientId> --digest <submission digest> --reason <text>
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 // The program runs only when this file is executed (see the end of the file);
 // the command functions are exported for tests, run against a fake platform.
@@ -75,7 +76,7 @@ async function run () {
     const args = parseArgs(process.argv.slice(2));
     if (args.command == null) {
       printUsage(process.stderr);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
 
     const platform = await initPlatform();
@@ -145,14 +146,14 @@ async function run () {
       default:
         console.error('Unknown command: ' + args.command);
         printUsage(process.stderr);
-        process.exit(1);
+        await exitOnceWritten(1);
     }
 
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('Error: ' + (err.message ?? err));
     if (process.env.DEBUG === '1') console.error(err.stack);
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 }
 
@@ -519,7 +520,7 @@ async function runShow (platform, args, getClient, computeThumbprint) {
   const client = await getClient(platform, clientId);
   if (!client) {
     console.error('NOT FOUND: ' + clientId);
-    process.exit(2);
+    await exitOnceWritten(2);
   }
   // Never print full key material for the inline JWK Set — replace it with a
   // per-key RFC 7638 thumbprint summary (kid, if any). The public coordinates

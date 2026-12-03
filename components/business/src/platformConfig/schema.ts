@@ -337,7 +337,8 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'setup.codeTtlHours', 'setup.registrationWhilePending', 'portal.customCapabilities',
     'admin.session.ttlMinutes', 'admin.session.stepUpMinutes', 'admin.session.requireMfa',
     'audit.onUserDelete', 'managedStorage.onUserDelete', 'managedStorage.retentionDays',
-    'oauth.**', 'sharedSecrets.**', 'delegation.**', 'cmc.**'
+    'oauth.**', 'sharedSecrets.**', 'delegation.**', 'cmc.**',
+    'limits.account.**', 'limits.fields.**', 'limits.accesses.**', 'limits.events.maxAttachments', 'limits.events.maxContentBytes'
   ]]
 ];
 

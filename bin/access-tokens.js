@@ -25,6 +25,7 @@
 // `--config <file>`, so it reads and writes that core's own storage with its keys.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 const fs = require('fs');
 const yaml = require('js-yaml');
 
@@ -136,7 +137,7 @@ require('@pryv/boiler').init({
     const args = parseArgs(argv);
     if (args.command == null) {
       process.stderr.write(USAGE);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
     let candidates = null;
     if (args.command === 'rekey') {
@@ -193,12 +194,12 @@ require('@pryv/boiler').init({
       }
       case 'seal-records': {
         const res = await recordPass((r) => r.walk.sealRecords(r.mall, r.userIds, r.progress));
-        if (res == null) process.exit(2);
+        if (res == null) await exitOnceWritten(2);
         console.log(`Sealed the credentials of ${res.records} delegation record(s).`);
         const left = await recordPass((r) => r.walk.countRecords(r.mall, r.userIds, r.tp.kid, r.progress));
         if (left == null || left.clear > 0) {
           if (left != null) console.error(`${left.clear} delegation record value(s) are still in clear (see the errors above), run again.`);
-          process.exit(2);
+          await exitOnceWritten(2);
         }
         if (left.historyClear > 0) {
           console.log(`${left.historyClear} record(s) keep a history version with a clear value ` +
@@ -250,7 +251,7 @@ require('@pryv/boiler').init({
           const listed = unreadable.length + peerUnreadable.length + secretsUnreadable.length + recUnreadable.length;
           console.error('Rows or delegation record values remain under a key other than the configured one (see `status`)' +
             (listed > 0 ? ', the ones above included' : ': the given previous key is not theirs') + '.');
-          process.exit(2);
+          await exitOnceWritten(2);
         }
         break;
       }
@@ -292,13 +293,13 @@ require('@pryv/boiler').init({
       }
       default:
         process.stderr.write('Unknown command: ' + args.command + '\n' + USAGE);
-        process.exit(1);
+        await exitOnceWritten(1);
     }
-    process.exit(recordsIncomplete ? 2 : 0);
+    await exitOnceWritten(recordsIncomplete ? 2 : 0);
   } catch (err) {
     console.error('Error:', err.message);
     if (process.env.DEBUG) console.error(err.stack);
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

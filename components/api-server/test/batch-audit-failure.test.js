@@ -35,6 +35,7 @@ describe('[BAUF] audit-write failures inside a batch', function () {
   let username, token, streamId;
   let originalValidApiCall, originalErrorApiCall;
   let rejections = [];
+  let batchesSent = 0;
   const onRejection = (reason) => { rejections.push(reason); };
 
   before(async function () {
@@ -75,6 +76,7 @@ describe('[BAUF] audit-write failures inside a batch', function () {
   });
 
   function batch (calls) {
+    batchesSent++;
     return coreRequest.post('/' + username).set('Authorization', token).send(calls);
   }
 
@@ -103,6 +105,16 @@ describe('[BAUF] audit-write failures inside a batch', function () {
     };
   }
 
+  /** The records of the batch envelopes, each written after its answer: waits until every batch sent has one. */
+  async function envelopeRows () {
+    let rows = await auditRows('callBatch');
+    for (let i = 0; i < 250 && rows.valid + rows.error < batchesSent; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      rows = await auditRows('callBatch');
+    }
+    return rows;
+  }
+
   function syncLogSize () {
     try { return fs.statSync(SYNC_LOG).size; } catch (_e) { return 0; }
   }
@@ -128,7 +140,7 @@ describe('[BAUF] audit-write failures inside a batch', function () {
       return originalErrorApiCall.call(audit, context, err);
     };
     const beforeCreate = await auditRows('events.create');
-    const beforeBatch = await auditRows('callBatch');
+    const beforeBatch = await envelopeRows();
     const logOffset = syncLogSize();
 
     const res = await batch([
@@ -152,7 +164,7 @@ describe('[BAUF] audit-write failures inside a batch', function () {
     const afterCreate = await auditRows('events.create');
     assert.strictEqual(afterCreate.error, beforeCreate.error, 'no error record for a succeeded call');
     assert.strictEqual(afterCreate.valid, beforeCreate.valid, 'the failed writes left no record');
-    const afterBatch = await auditRows('callBatch');
+    const afterBatch = await envelopeRows();
     assert.strictEqual(afterBatch.valid, beforeBatch.valid + 1, 'the batch envelope is audited');
 
     const logged = syncLogSince(logOffset);
@@ -208,19 +220,14 @@ describe('[BAUF] audit-write failures inside a batch', function () {
 
   it('[BAUF4] without a failure each batched call is audited once, as valid', async function () {
     const beforeCreate = await auditRows('events.create');
-    const beforeBatch = await auditRows('callBatch');
+    const beforeBatch = await envelopeRows();
     const res = await batch([
       { method: 'events.create', params: { streamIds: [streamId], type: 'note/txt', content: 'bauf4-' + cuid.slug() } }
     ]);
     assert.strictEqual(res.status, 200, JSON.stringify(res.body));
     assert.ok(res.body.results[0].event?.id, JSON.stringify(res.body.results[0]));
     const afterCreate = await auditRows('events.create');
-    // The record of the envelope is written after the answer.
-    let afterBatch = await auditRows('callBatch');
-    for (let i = 0; i < 100 && afterBatch.valid === beforeBatch.valid; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      afterBatch = await auditRows('callBatch');
-    }
+    const afterBatch = await envelopeRows();
     assert.strictEqual(afterCreate.valid, beforeCreate.valid + 1, 'one valid record for the call');
     assert.strictEqual(afterCreate.error, beforeCreate.error, 'no error record');
     assert.strictEqual(afterBatch.valid, beforeBatch.valid + 1, 'one valid record for the envelope');

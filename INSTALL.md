@@ -635,6 +635,58 @@ calls): keep it under the same retention policy as the trail. With SQLite audit 
 file does not shrink after a removal (its free pages are reused); run `VACUUM` on it with the core
 stopped if the space matters.
 
+To remove nothing that is not in an export ("archive six years, keep one year online"), turn on
+the export watermark:
+
+```yaml
+audit:
+  platformTrail:
+    retentionDays: 365
+    pruneOnlyExported: true   # default false
+```
+
+A removal then goes no further than the range the recorded exports (`admin.cli.trail.exported`)
+cover without a gap from the oldest record, and never past the retention. An export without
+`--since` covers everything before its `--until`; exports that tile (`--since` of one is the
+`--until` of the previous) join; a missing month stops the cut at its start until an export of it
+is recorded. **Make the first export without `--since`**: coverage starts at the oldest record of
+the trail, so a first export that starts later covers nothing and the watermark holds everything
+back. With no such export, nothing is removed and the log says how many records wait. The
+removal record then holds `pruneOnlyExported: true` and `exportedUntil`. The watermark proves an
+export was made and recorded, not that the file is still kept or readable: that stays yours.
+`bin/check-config.js` warns when it is on with no retention (the daily pass removes nothing; the
+command below still honours it) or when the audit filters drop `admin.cli.trail.exported`.
+
+To remove by hand (with no retention set, or to drain a backlog without waiting for the next
+pass):
+
+```
+node bin/admin.js audit prune --before 2025-01-01T00:00:00Z --dry-run
+node bin/admin.js audit prune --before 2025-01-01T00:00:00Z --yes
+```
+
+`--before` takes a duration (`400d`), a date (`2025-01-01`, read as 00:00 UTC) or an ISO 8601
+date-time with its zone (`2025-01-01T00:00:00Z`, `...+01:00`); anything else is refused, as for the
+`--since` and `--until` of `audit tail` and `audit export`. The records strictly older go,
+oldest first. The rules are the daily pass's: at most 50,000 records a run (the command says when
+more are due: run it again), the record of the removal written and read back first
+(`admin.platformTrail.pruned`, `trigger: 'cli'`, subject `cli` with the OS user, `before` in its
+`diff`), the watermark honoured. It is refused when `--before` is later than the retention allows
+(with `retentionDays: null`, later than 30 days ago), when the record cannot be written or the
+audit filters would not keep it, and while another removal of the core runs (the daily pass or
+another `audit prune`: they share a window in the platform store; a run that was stopped before its
+end leaves that window for at most one hour). `--dry-run` shows the cut, the count, the first and
+last record and what the watermark holds back, and writes nothing. Run it as the server's user,
+like the export.
+
+This is a deletion path that exists with no key set. The command applies the configuration it is
+started with, so whoever runs it as the server's user can lower a configured retention down to the
+30-day floor, or turn the watermark off, for that run (a `--config` file, an environment override).
+What holds whatever the files say: never a record younger than 30 days, only an oldest prefix, and
+never without the record of the removal written first (holding the `retentionDays` and
+`pruneOnlyExported` the run used). Restrict shell access accordingly, and forward the audit syslog
+channel off the host if the record of a removal must survive a later removal.
+
 
 ## Running — standalone with HTTPS
 

@@ -272,11 +272,12 @@ function checkPlatformTrailFilter (config, problems) {
  * `audit.platformTrail.retentionDays`: null (kept) or a whole number of days
  * from 30 to 36500. 0 is refused (null is the only spelling of "keep"), and
  * the floor stops a typo from emptying the trail at the next pass.
+ * `audit.platformTrail.pruneOnlyExported`: true or false.
  */
 function checkPlatformTrailRetention (config, problems) {
   const { describePlatformTrailRetention } = require('../../components/audit/src/platformTrailRetention.ts');
   for (const p of describePlatformTrailRetention(config).problems) {
-    problems.push({ message: p.message, path: p.path, payload: { value: config.get('audit:platformTrail:retentionDays') } });
+    problems.push({ message: p.message, path: p.path, payload: { value: config.get(p.path.join(':')) } });
   }
 }
 
@@ -711,6 +712,15 @@ function checkPasswordCheckLimit (config, problems) {
   }
 }
 
+// limits.*: integers >= 0. A typo must not silently turn a limit off, nor
+// back to its default.
+function checkAccountLimits (config, problems) {
+  const { describeLimits } = require('../../components/business/src/limits/accountLimits.ts');
+  for (const p of describeLimits((key) => config.get(key)).problems) {
+    problems.push({ message: p.path.join('.') + ' ' + p.message + '.', path: p.path, payload: { value: config.get(p.path.join(':')) } });
+  }
+}
+
 // storages.engines.postgresql.statementTimeoutMs / idleInTransactionTimeoutMs:
 // integers >= 0. A typo must not silently drop the limit.
 function checkPgTimeLimits (config, problems) {
@@ -926,6 +936,7 @@ async function validate (config) {
   checkStorageUsed(config, problems);
   checkPasswordCheckLimit(config, problems);
   checkPgTimeLimits(config, problems);
+  checkAccountLimits(config, problems);
   checkUserDataRootPersistence(config, problems);
   checkCoreIdentity(config, problems);
   checkPeerAuth(config, problems);
@@ -1099,6 +1110,8 @@ function collectWarnings (config) {
   warnings.push(...describeErasureLedgerConfig(config.get('accountErasure:ledger')).warnings);
   const { describePgTimeLimits } = require('../../storages/engines/postgresql/src/timeLimits.ts');
   warnings.push(...describePgTimeLimits(config.get('storages:engines:postgresql')).warnings);
+  const { describeLimits } = require('../../components/business/src/limits/accountLimits.ts');
+  warnings.push(...describeLimits((key) => config.get(key)).warnings);
   warnings.push(...auditEngineWarnings(config));
   warnings.push(...auditFilterWarnings(config));
   const { describePlatformTrailRetention } = require('../../components/audit/src/platformTrailRetention.ts');
@@ -1325,6 +1338,7 @@ module.exports = {
   checkErasureLedger,
   checkManagedStorageRetention,
   checkPgTimeLimits,
+  checkAccountLimits,
   checkUserDataRootPersistence,
   checkCoreIdentity,
   checkPeerAuth,

@@ -1277,6 +1277,7 @@ const NON_RETRYABLE_REASONS = new Set([
   'cmc-scope-request-invalid',
   'cmc-scope-update-target-not-counterparty',
   'cmc-scope-update-target-stream-mismatch',
+  CmcErrorIds.SCOPE_UPDATE_TARGET_STALE,
   'cmc-scope-update-nothing-to-apply',
   // Group accounts. The mint type is never queued at all (dispatch
   // NEVER_ENQUEUE_TYPES); its reasons are listed as belt and braces. A

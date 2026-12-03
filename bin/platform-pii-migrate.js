@@ -51,6 +51,7 @@
 //   node bin/platform-pii-migrate.js up --dry-run
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -79,7 +80,7 @@ const USERNAME_FIELD = 'username';
     const args = parseArgs(process.argv.slice(2));
     if (args.command == null) {
       printUsage(process.stderr);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
@@ -87,11 +88,11 @@ const USERNAME_FIELD = 'username';
     const piiMode = config.get('platform:piiMode') || 'cleartext';
     if (piiMode !== 'hashed') {
       console.error('platform-pii-migrate: refusing to run while platform.piiMode is "' + piiMode + '"; flip the config to "hashed" before invoking this tool so the cluster post-migration writes match this script\'s output.');
-      process.exit(2);
+      await exitOnceWritten(2);
     }
     if (typeof pepper !== 'string' || pepper === '' || pepper === 'REPLACE ME') {
       console.error('platform-pii-migrate: platform.piiHmacKey is unset or still the placeholder; cannot derive HMAC tokens.');
-      process.exit(2);
+      await exitOnceWritten(2);
     }
     const { PiiHasher } = require('platform/src/PiiHasher.ts');
     const hasher = new PiiHasher(pepper);
@@ -116,15 +117,15 @@ const USERNAME_FIELD = 'username';
     if (extIdNote != null) console.log(extIdNote);
 
     if (args.command === 'status') {
-      process.exit(0);
+      await exitOnceWritten(0);
     }
     if (args.command !== 'up') {
       printUsage(process.stderr);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
     if (args.dryRun) {
       console.log('--dry-run: not writing.');
-      process.exit(0);
+      await exitOnceWritten(0);
     }
 
     const counts = await applyPlan({ platformDB, hasher, plan });
@@ -134,10 +135,10 @@ const USERNAME_FIELD = 'username';
     console.log('  user-indexed/   ' + counts.userIndexed);
     console.log('  access-index/   ' + counts.accessIndex);
     if (extIdNote != null) console.log(extIdNote);
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('platform-pii-migrate: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

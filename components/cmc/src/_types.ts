@@ -121,6 +121,8 @@ export type CmcClientData = {
 /** Access as seen through the CMC mall view (mallAccessesAdapter output). */
 export type CmcAccessLike = {
   id: string;
+  // The version of an updated access; the stored `id` is always the base id.
+  serial?: number | null;
   type?: string;
   name?: string;
   token?: string;

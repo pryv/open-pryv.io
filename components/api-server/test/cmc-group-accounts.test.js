@@ -732,6 +732,100 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       });
     });
 
+    /** One accesses.update by the account owner; the access as accesses.get now returns it. */
+    async function updated (owner, accessId, change) {
+      const res = await coreRequest.put(owner.accessesPath + '/' + accessId).set('Authorization', owner.token).send(change);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return res.body.access;
+    }
+
+    it('[CSERG1] the group removes a member whose membership was updated (named as accesses.get returns it): the child dies, the sweep is recorded', async function () {
+      const m = await joinGroup('team-ser-rev');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const child = await liveChild(m, p);
+      const membership = await updated(group, m.membershipAccess.id, { name: 'renamed ' + cuid() });
+      assert.strictEqual(membership.id, m.membershipAccess.id + ':1', 'premise: a versioned id');
+      const rev = await coreRequest.post(group.eventsPath).set('Authorization', group.token).send({
+        streamIds: [m.teamStream], type: 'consent/revoke-cmc', content: { accessId: membership.id },
+      });
+      assert.strictEqual(rev.status, 201, JSON.stringify(rev.body));
+      await pollTokenDead(group, m.membershipToken, 'CSERG1 membership');
+      await pollTokenDead(patient, child.token, 'CSERG1 child');
+      const sweep = await sweepRecordFor(m.membershipAccess.id, 'revoke');
+      assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: child.accessId, result: 'deleted' }]);
+    });
+
+    it('[CSERG2] a membership narrowed by accesses.update: the children of the team it no longer holds die, the sweep is recorded; the others live', async function () {
+      const m = await joinGroup('team-ser-narrow');
+      const kept = await invitePatient(m.teamStream, group.token, { sub: 'kept' });
+      const dropped = await invitePatient(m.teamStream, group.token, { sub: 'dropped' });
+      const childOf = async (p) => {
+        const { res } = await mint(m.teamStream, m.membershipToken, { scopeStreamId: p.inviteStream });
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        return { token: new URL(res.body.memberAccess.apiEndpoint).username, accessId: res.body.memberAccess.accessId };
+      };
+      const keptChild = await childOf(kept);
+      const droppedChild = await childOf(dropped);
+      const permissions = m.membershipAccess.permissions.map((x) => x.streamId === m.teamStream ? { ...x, streamId: kept.inviteStream } : x);
+      await updated(group, m.membershipAccess.id, { permissions });
+      await pollTokenDead(patient, droppedChild.token, 'CSERG2 child');
+      const sweep = await sweepRecordFor(m.membershipAccess.id, 'narrowed');
+      assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: droppedChild.accessId, result: 'deleted' }]);
+      assert.ok((await tokenLivesOn(patient, keptChild.token)) != null, 'the child of the team still held lives');
+    });
+
+    it('[CSERG5] a membership narrowed without a sweep (as on an earlier release): any later update of it, a rename, sweeps', async function () {
+      const m = await joinGroup('team-ser-late');
+      const p = await invitePatient(m.teamStream, group.token, { sub: 'dropped' });
+      const keptTeam = await invitePatient(m.teamStream, group.token, { sub: 'kept' });
+      const { res } = await mint(m.teamStream, m.membershipToken, { scopeStreamId: p.inviteStream });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const childToken = new URL(res.body.memberAccess.apiEndpoint).username;
+      const { fromCallback } = require('utils');
+      const userId = await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(group.username);
+      const permissions = m.membershipAccess.permissions.map((x) => x.streamId === m.teamStream ? { ...x, streamId: keptTeam.inviteStream } : x);
+      // Written below the API: no hook runs.
+      const storage = await require('storage').getStorageLayer();
+      await fromCallback((cb) => storage.accesses.updateOne({ id: userId }, { id: m.membershipAccess.id }, { permissions }, cb));
+      assert.ok((await tokenLivesOn(patient, childToken)) != null, 'premise: the child lives');
+      await updated(group, m.membershipAccess.id, { name: 'renamed ' + cuid() });
+      await pollTokenDead(patient, childToken, 'CSERG5 child');
+      const sweep = await sweepRecordFor(m.membershipAccess.id, 'narrowed');
+      assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: res.body.memberAccess.accessId, result: 'deleted' }]);
+    });
+
+    it('[CSERG3] a member access the patient updated on its own core: the offboarding still deletes it, and the ask that finds it records its base id', async function () {
+      const m = await joinGroup('team-ser-child');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const child = await liveChild(m, p);
+      await updated(patient, child.accessId, { name: 'renamed by the patient ' + cuid() });
+      const again = (await mint(m.teamStream, m.membershipToken)).res;
+      assert.strictEqual(again.status, 201, JSON.stringify(again.body));
+      assert.strictEqual(new URL(again.body.memberAccess.apiEndpoint).username, child.token, 'the same access is handed back');
+      assert.strictEqual(again.body.memberAccess.accessId, child.accessId);
+      await updated(patient, child.accessId + ':1', { name: 'renamed again ' + cuid() });
+      const rev = await coreRequest.post(group.eventsPath).set('Authorization', group.token).send({
+        streamIds: [m.teamStream], type: 'consent/revoke-cmc', content: { accessId: m.membershipAccess.id },
+      });
+      assert.strictEqual(rev.status, 201, JSON.stringify(rev.body));
+      await pollTokenDead(patient, child.token, 'CSERG3 child');
+      const sweep = await sweepRecordFor(m.membershipAccess.id, 'revoke');
+      assert.deepStrictEqual(sweep.content.outcome, [{ childAccessId: child.accessId, result: 'deleted' }]);
+      assert.deepStrictEqual(sweep.content.residuals, []);
+    });
+
+    it('[CSERG4] the member leaves naming its updated back-channel as accesses.get returns it', async function () {
+      const m = await joinGroup('team-ser-leave');
+      const { accesses } = await accessesOf(member);
+      const backChannel = accesses.find((a) => a.clientData?.cmc?.role === 'counterparty' && a.clientData.cmc.counterparty?.username === group.username && a.clientData.cmc.scopeStreamId === m.teamStream);
+      const listed = await updated(member, backChannel.id, { name: 'renamed ' + cuid() });
+      const rev = await coreRequest.post(member.eventsPath).set('Authorization', member.token).send({
+        streamIds: [m.teamStream], type: 'consent/revoke-cmc', content: { accessId: listed.id },
+      });
+      assert.strictEqual(rev.status, 201, JSON.stringify(rev.body));
+      await pollTokenDead(group, m.membershipToken, 'CSERG4 membership');
+    });
+
     it('[GA21] the member leaves (revokes its back-channel): the group deletes the membership and sweeps', async function () {
       const m = await joinGroup('team-leave');
       const p = await invitePatient(m.teamStream, m.membershipToken);
@@ -1474,10 +1568,13 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       const now = await deliver('With the pseudonym.');
       assert.strictEqual(now.status, 201, JSON.stringify(now.body));
       assert.deepStrictEqual(now.body.event.content.sentBy, { pseudonym });
-      // The catalogue in force: the published 1.5.0 `sentBy` (kept in the drift guard's pending file).
+      // The catalogue in force: the `sentBy` of the catalogue 1.5.0 (the member's account only).
       const seed = require('business/src/types/event-types.default.json');
-      const pending = require('../../../scripts/event-types-pending.json');
-      const older = pending.entries.find((e) => e.type === 'message/chat-cmc' && e.path.join('.') === 'properties.sentBy').value;
+      const older = {
+        type: 'object',
+        properties: { username: { type: 'string', minLength: 1 }, host: { type: 'string', minLength: 1 } },
+        required: ['username', 'host']
+      };
       const current = seed.types['message/chat-cmc'];
       seed.types['message/chat-cmc'] = { ...current, properties: { ...current.properties, sentBy: older } };
       try {

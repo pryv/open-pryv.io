@@ -7,17 +7,18 @@
 
 /**
  * Recursively merge source objects into target, mutating target in place.
- * Mirrors lodash's `_.merge` semantics for the call patterns used in this
- * codebase: plain-object values are merged recursively; arrays, primitives
- * and class instances replace the target value.
+ * Returns target (a new object when it is null).
  *
- * Drop-in replacement for `_.merge(target, ...sources)`. Returns target.
+ * Plain-object values are merged recursively; arrays, primitives and class
+ * instances replace the target value, and an undefined source value is
+ * skipped. A plain object assigned to the target is a copy (at every depth),
+ * so merging a later source never writes into an earlier one. Unlike lodash's
+ * `_.merge`, arrays are not merged by index and, like class instances, not
+ * cloned: they are shared with their source.
  *
  * Prototype safe: an own `__proto__` key (which `JSON.parse` creates) is
  * skipped, and the merge only recurses into the target's OWN properties, so
  * no source can write into `Object.prototype` or a class prototype.
- *
- * @template T
  */
 function deepMerge (target: Record<string, unknown> | null | undefined, ...sources: Array<Record<string, unknown> | null | undefined>): Record<string, unknown> {
   if (target == null) target = {};
@@ -32,10 +33,12 @@ function deepMerge (target: Record<string, unknown> | null | undefined, ...sourc
       // wipe the existing value.
       if (sv === undefined) continue;
       const tv = Object.hasOwn(target, key) ? target[key] : undefined;
-      if (isPlainObject(sv) && isPlainObject(tv)) {
-        deepMerge(tv, sv);
-      } else {
+      if (!isPlainObject(sv)) {
         target[key] = sv;
+      } else if (!isPlainObject(tv)) {
+        target[key] = deepMerge(Object.create(Object.getPrototypeOf(sv)), sv);
+      } else if (tv !== sv) {
+        deepMerge(tv, sv);
       }
     }
   }

@@ -86,6 +86,8 @@
 
 import * as C from './constants.ts';
 import * as outbound from './outbound.ts';
+import { deletePeerAccess } from './peerAccessDelete.ts';
+import { accessBaseId } from 'business/src/accesses/refs.ts';
 import * as slugMod from './slug.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import * as ledger from './memberLedger.ts';
@@ -579,7 +581,7 @@ async function handleMemberAccess (params: {
   const ledgerDeps = { mall, logger: deps.logger, now };
   const deleteChild = async (childAccessId: string): Promise<outbound.DeliverResult> => {
     try {
-      return await outbound.requestPeer({ apiEndpoint: t.grantApiEndpoint, method: 'DELETE', path: 'accesses/' + encodeURIComponent(childAccessId), deps: peerDeps() });
+      return await deletePeerAccess({ apiEndpoint: t.grantApiEndpoint, accessId: childAccessId, deps: peerDeps });
     } catch (_e) {
       return { ok: false, reason: 'network', status: 0, error: 'request failed' };
     }
@@ -628,7 +630,8 @@ async function handleMemberAccess (params: {
   if (record != null && record.state === 'live' && !ledger.isOfOtherGrant(record, grantKey)) {
     let read: outbound.DeliverResult;
     try {
-      read = await outbound.requestPeer({ apiEndpoint: t.grantApiEndpoint, method: 'GET', path: 'accesses/' + encodeURIComponent(record.childAccessId), deps: peerDeps() });
+      // By its base id: with a serial, the answer may be an earlier version.
+      read = await outbound.requestPeer({ apiEndpoint: t.grantApiEndpoint, method: 'GET', path: 'accesses/' + encodeURIComponent(accessBaseId(record.childAccessId) ?? record.childAccessId), deps: peerDeps() });
     } catch (_e) {
       return unreachable();
     }
@@ -770,7 +773,7 @@ async function handleMemberAccess (params: {
   /**
    * The ledger record first, then the membership re-read, then the token.
    */
-  async function finish (child: { id: string; token: string; name: string; expires: number; attribution: string; viaAccessId: string | null }, mintOutcome: 'minted' | 'reused', copyPrevious = false): Promise<MemberAccessResult> {
+  async function finish (reported: { id: string; token: string; name: string; expires: number; attribution: string; viaAccessId: string | null }, mintOutcome: 'minted' | 'reused', copyPrevious = false): Promise<MemberAccessResult> {
     // The record, before the token leaves. A record that cannot be written,
     // or whose pair was taken by another worker meanwhile (compare-and-set
     // on the child it names), means this child is untracked: deleted, and
@@ -781,6 +784,10 @@ async function handleMemberAccess (params: {
     // `copyPrevious`: the record's previous child is copied first, as
     // `residual` / `grant-replaced` (ledger.displace); a copy that cannot be
     // written leaves the new child untracked like a failed record write.
+    // The child is recorded and named by its base id (the patient's core
+    // reports one the patient updated as `<base>:<serial>`). A record an
+    // earlier release wrote with a serial is written again, under the base.
+    const child = { ...reported, id: accessBaseId(reported.id) ?? reported.id };
     let eventId: string | null = null;
     let writeError: unknown = null;
     const unchanged = mintOutcome === 'reused' && record != null && record.state === 'live' &&

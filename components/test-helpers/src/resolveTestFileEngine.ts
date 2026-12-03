@@ -6,13 +6,13 @@
  */
 
 /**
- * The fileStorage engine for a test run.
+ * The fileStorage engine for a test run that forces one.
  *
  * Defaults to 'filesystem' (the historical test default), but honours an
  * explicit `storages__file__engine` environment override so a run can
  * exercise the PostgreSQL-backed fileStorage.
  *
- * Why this matters: both `helpers-c.ts` and `helpers-base.ts` force the
+ * Why this matters: `helpers-c.ts` and `testStorageEngines.ts` force the
  * fileStorage engine into the **memory** nconf scope (highest priority)
  * via `config.set()` so it survives `injectTestConfig({})` resets. If
  * that forced value ignored the environment, it would shadow the boiler

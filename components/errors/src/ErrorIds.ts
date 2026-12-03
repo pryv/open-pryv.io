@@ -74,6 +74,11 @@ const ErrorIds = {
    */
   PayloadTooLarge: 'payload-too-large',
   /**
+   * The account reached one of its quotas (`limits.account`): nothing can be
+   * added until something is deleted. `data.quota` says which one.
+   */
+  QuotaExceeded: 'quota-exceeded',
+  /**
    * The external id is held by another account (`data.reason: 'value-taken'`),
    * or this account already holds another id in that namespace
    * (`data.reason: 'namespace-taken'`). Never says which account holds it.

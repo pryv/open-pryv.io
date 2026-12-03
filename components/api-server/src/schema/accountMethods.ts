@@ -34,12 +34,30 @@ const emailEntry = helpers.object({
   additionalProperties: false
 });
 
+// One quota set on the platform: its limit, and what the account holds (counted
+// up to one above the limit).
+const quota = helpers.object({
+  limit: helpers.number(),
+  used: helpers.number()
+}, {
+  required: ['limit', 'used'],
+  additionalProperties: false
+});
+
 const accountDetails = helpers.object({
   username: user.properties.username,
   email: user.properties.email,
   language: user.properties.language,
   storageUsed: user.properties.storageUsed,
-  emails: helpers.array(emailEntry)
+  emails: helpers.array(emailEntry),
+  // Present only when at least one account quota is set (limits.account).
+  quotas: helpers.object({
+    events: quota,
+    attachmentBytes: quota,
+    accesses: quota
+  }, {
+    additionalProperties: false
+  })
 }, {
   required: ['username', 'email', 'storageUsed', 'language'],
   additionalProperties: false

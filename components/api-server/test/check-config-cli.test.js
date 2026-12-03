@@ -233,6 +233,23 @@ audit:
     assert.match(short.stdout, /retentionDays is 90: shorter than a year/);
   });
 
+  it('[PTRC9] audit.platformTrail.pruneOnlyExported gets the boot check: not a boolean is a problem, on with no retention a warning', () => {
+    const text = runCheck(BASE + `
+audit:
+  platformTrail:
+    pruneOnlyExported: 'yes'
+`);
+    assert.strictEqual(text.status, 1, text.stdout + text.stderr);
+    assert.match(text.stderr, /audit\.platformTrail\.pruneOnlyExported must be true or false/);
+    const noRetention = runCheck(BASE + `
+audit:
+  platformTrail:
+    pruneOnlyExported: true
+`);
+    assert.strictEqual(noRetention.status, 0, noRetention.stdout + noRetention.stderr);
+    assert.match(noRetention.stdout, /pruneOnlyExported is true and audit\.platformTrail\.retentionDays is null: the daily pass removes nothing/);
+  });
+
   it('[CKCF7] a plain services.email.enabled: true inherits sendVerifyEmail: a missing page URL is a warning, as at boot', () => {
     const res = runCheck(BASE + `
 services:
@@ -256,6 +273,20 @@ letsEncrypt:
     const placeholder = runCheck(BASE + le + "  email: 'REPLACE ME'\n");
     assert.strictEqual(placeholder.status, 1, placeholder.stdout + placeholder.stderr);
     assert.match(placeholder.stdout + placeholder.stderr, /letsEncrypt\.email holds a placeholder/);
+  });
+
+  it('[CKCFB] letsEncrypt.atRestKey gets the rule of the boot while Let\'s Encrypt is on: a published or a short value', () => {
+    const le = (key) => `\nletsEncrypt:\n  enabled: true\n  atRestKey: '${key}'\n`;
+    const published = runCheck(BASE + le('changeme'));
+    assert.match(published.stdout + published.stderr, /letsEncrypt\.atRestKey /);
+    assert.doesNotMatch(published.stdout + published.stderr, /letsEncrypt\.atRestKey missing/);
+    const short = runCheck(BASE + le('abcdEFGH1234'));
+    assert.match(short.stdout, /letsEncrypt\.atRestKey .*a production core refuses to boot with it/);
+    const off = runCheck(BASE + le('changeme').replace('enabled: true', 'enabled: false'));
+    assert.doesNotMatch(off.stdout + off.stderr, /atRestKey/);
+    const own = runCheck(BASE + le('k3J9vQx2Lm8Pz4Rt6Wy1Ab5Cd7Ef0Gh2Ij4Kl6Mn8='));
+    assert.strictEqual(own.status, 0, own.stdout + own.stderr);
+    assert.doesNotMatch(own.stdout + own.stderr, /atRestKey/);
   });
 });
 
@@ -1140,5 +1171,61 @@ describe('[CKPT] bin/check-config.js storages.engines.postgresql time limits', f
       assert.strictEqual(problems.length, 1, String(bad));
       assert.deepStrictEqual(problems[0].path, ['storages', 'engines', 'postgresql', 'idleInTransactionTimeoutMs']);
     }
+  });
+});
+
+describe('[CKLM] bin/check-config.js limits', function () {
+  this.timeout(0);
+  const { ACCOUNT_LIMIT_KEYS, OTHER_LIMIT_KEYS } = require('business/src/limits/accountLimits.ts');
+  const keys = [...Object.values(ACCOUNT_LIMIT_KEYS), ...OTHER_LIMIT_KEYS];
+  const boot = require('../../../config/plugins/config-validation.js');
+  const asConfig = (values) => ({ get: (key) => values[key.split(':').join('.')] });
+  /** The same values as YAML. */
+  function yamlOf (values) {
+    const tree = {};
+    for (const [key, value] of Object.entries(values)) {
+      const [group, name] = key.split('.').slice(1);
+      (tree[group] ??= {})[name] = value;
+    }
+    return BASE + '\n' + require('js-yaml').dump({ limits: tree });
+  }
+
+  it('[CKLM1] every limits key is an integer >= 0: a negative, fractional or quoted value is a problem, at boot too', () => {
+    for (const ok of [0, 1]) {
+      const problems = [];
+      boot.checkAccountLimits(asConfig(Object.fromEntries(keys.map((k) => [k, ok]))), problems);
+      assert.deepStrictEqual(problems, []);
+    }
+    for (const bad of [-1, 1.5, '10']) {
+      const values = Object.fromEntries(keys.map((k) => [k, bad]));
+      const problems = [];
+      boot.checkAccountLimits(asConfig(values), problems);
+      assert.deepStrictEqual(problems.map((p) => p.path.join('.')).sort(), [...keys].sort(), String(bad));
+      const res = runCheck(yamlOf(values));
+      assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+      for (const key of keys) assert.ok(res.stderr.includes(key + ' must be an integer >= 0'), key + ' ' + bad);
+    }
+    const res = runCheck(yamlOf(Object.fromEntries(keys.map((k) => [k, 1000]))));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+  });
+
+  it('[CKLM2] every limits key of default-config.yml is checked', () => {
+    const defaults = require('js-yaml').load(fs.readFileSync(path.join(REPO_ROOT, 'config/default-config.yml'), 'utf8')).limits;
+    const shipped = Object.entries(defaults).flatMap(([group, leaves]) => Object.keys(leaves).map((k) => `limits.${group}.${k}`));
+    assert.deepStrictEqual(shipped.sort(), [...keys].sort());
+  });
+
+  it('[CKLM3] warns on a content limit above the request body, and on fewer attachments per event than per request', () => {
+    const res = runCheck(yamlOf({ 'limits.events.maxContentBytes': 60 * 1024 * 1024, 'limits.events.maxAttachments': 5, 'limits.batch.maxTotalItems': 0 }));
+    assert.strictEqual(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /limits\.events\.maxContentBytes \(62914560\) is above uploads\.maxSizeMb \(50 MB\)/);
+    assert.match(res.stdout, /limits\.events\.maxAttachments \(5\) is below uploads\.maxFiles \(10\)/);
+    assert.match(res.stdout, /limits\.batch\.maxTotalItems is 0/);
+    const typo = runCheck(BASE + '\nlimits:\n  acount:\n    maxEvents: 5\n  events:\n    maxContentByte: 5\n');
+    assert.strictEqual(typo.status, 0, typo.stdout + typo.stderr);
+    assert.match(typo.stdout, /limits\.acount is not a setting/);
+    assert.match(typo.stdout, /limits\.events\.maxContentByte is not a setting/);
+    const quiet = runCheck(yamlOf({ 'limits.events.maxContentBytes': 0, 'limits.events.maxAttachments': 0 }));
+    assert.doesNotMatch(quiet.stdout, /limits\./);
   });
 });

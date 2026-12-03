@@ -6,7 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
-import type { Callback, UserOrId, StoredItem, Query, UpdateData, QueryOp, FindOptions } from '../../../../interfaces/_shared/types.ts';
+import type { Callback, UserOrId, StoredItem, Query, UpdateData, QueryOp, FindOptions, SizeFigure } from '../../../../interfaces/_shared/types.ts';
 import type { UserStorage } from '../../../../interfaces/baseStorage/UserStorage.ts';
 import type { JsonGuard, JsonSet } from '../../../../interfaces/_shared/jsonPath.ts';
 const require = createRequire(import.meta.url);
@@ -811,6 +811,24 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     this.db.query(sql, where.params)
       .then((res: PGResult) => callback(null, res.rows[0].cnt as number))
       .catch(callback);
+  }
+
+  /** Bytes of a JSON field (its `jsonb` text form) of the live items, against `cap`. */
+  async fieldSizes (userOrUserId: UserOrId, field: string, cap: number): Promise<SizeFigure> {
+    const col = checkedColumn(this.toCol(field), field, `${this.tableName} sizes`);
+    return await this._figureOf(userOrUserId, `octet_length(${col}::text)`, cap);
+  }
+
+  /** How many live items have the integer SQL expression `measure` above `cap`, and its largest value. */
+  async _figureOf (userOrUserId: UserOrId, measure: string, cap: number): Promise<SizeFigure> {
+    const query: Query = {};
+    if (this.hasDeletedCol) query.deleted = null;
+    if (this.hasHeadIdCol) query.headId = null;
+    const where = this.buildWhere(this.getUserIdFromUserOrUserId(userOrUserId), query);
+    const res = await this.db.query(
+      `SELECT COUNT(*) FILTER (WHERE size > $${where.nextIdx})::int AS n_over, COALESCE(MAX(size), 0)::int AS n_max FROM (SELECT ${measure} AS size FROM ${this.tableName} ${where.text}) sizes`,
+      [...where.params, cap]);
+    return { over: res.rows[0].n_over as number, max: res.rows[0].n_max as number };
   }
 
   countAll (userOrUserId: UserOrId, callback: Callback<number>): void {

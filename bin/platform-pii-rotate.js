@@ -40,6 +40,7 @@
 //   node bin/platform-pii-rotate.js up     --old-pepper <BASE64> --dry-run
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -67,23 +68,23 @@ const USERNAME_FIELD = 'username';
     const args = parseArgs(process.argv.slice(2));
     if (args.command == null || args.oldPepper == null) {
       printUsage(process.stderr);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
     const { getConfig } = require('@pryv/boiler');
     const config = await getConfig();
     const piiMode = config.get('platform:piiMode') || 'cleartext';
     if (piiMode !== 'hashed') {
       console.error('platform-pii-rotate: refusing to run when platform.piiMode is "' + piiMode + '" — pepper rotation only applies to hashed-mode deployments.');
-      process.exit(2);
+      await exitOnceWritten(2);
     }
     const newPepper = config.get('platform:piiHmacKey');
     if (typeof newPepper !== 'string' || newPepper === '' || newPepper === 'REPLACE ME') {
       console.error('platform-pii-rotate: platform.piiHmacKey (new pepper) is unset or still the placeholder.');
-      process.exit(2);
+      await exitOnceWritten(2);
     }
     if (newPepper === args.oldPepper) {
       console.error('platform-pii-rotate: --old-pepper is identical to platform.piiHmacKey — nothing to rotate.');
-      process.exit(2);
+      await exitOnceWritten(2);
     }
     const { PiiHasher } = require('platform/src/PiiHasher.ts');
     const oldHasher = new PiiHasher(args.oldPepper);
@@ -124,15 +125,15 @@ const USERNAME_FIELD = 'username';
       console.log('platform-pii-rotate: would refresh ' + ext.refreshed + ' external id(s) of this core (' +
         ext.fresh + ' already on the new pepper, ' + ext.namespaceMissing + ' matching no namespace).');
       console.log('platform-pii-rotate: dns-record/* rows are stored in clear, not under the pepper: nothing to rotate.');
-      process.exit(0);
+      await exitOnceWritten(0);
     }
     if (args.command !== 'up') {
       printUsage(process.stderr);
-      process.exit(1);
+      await exitOnceWritten(1);
     }
     if (args.dryRun) {
       console.log('--dry-run: not writing.');
-      process.exit(0);
+      await exitOnceWritten(0);
     }
 
     let userCoreCount = 0;
@@ -196,10 +197,10 @@ const USERNAME_FIELD = 'username';
         ' held by another core, ' + ext.corrupt + ' corrupt; run `node bin/reconcile-user-cores.js --ext-ids` and read its report');
     }
     console.log('  dns-record rows: stored in clear, unchanged (nothing to do).');
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('platform-pii-rotate: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

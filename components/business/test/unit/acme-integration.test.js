@@ -37,8 +37,7 @@ const { AcmeOrchestrator } = require('../../src/acme/AcmeOrchestrator.ts');
 const { CertRenewer, PlatformDBDnsWriter } = require('../../src/acme/CertRenewer.ts');
 const { FileMaterializer } = require('../../src/acme/FileMaterializer.ts');
 
-// In parallel mode, use the per-worker rqlited URL (worker N at port
-// 4011 + N*10). Otherwise multi-worker ACMEINT concurrent-init races on
+// In parallel mode, use the per-worker rqlited URL. Otherwise multi-worker ACMEINT concurrent-init races on
 // worker-0's rqlited cause leader-election 503 ("leader not found") in
 // `DBrqlite.init()`. The boiler config resolves the env mirror
 // (`storages__engines__rqlite__url`, which `helpers-base.ts` populates per

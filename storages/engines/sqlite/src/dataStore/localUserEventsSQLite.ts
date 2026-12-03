@@ -6,6 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
+import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 import type { Readable as ReadableType } from 'node:stream';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
@@ -61,6 +62,8 @@ type UserDbLike = {
   getAllStatesPage: (afterId: string | null, limit: number) => EventLike[];
   getUnstampedPage: (afterId: string | null, limit: number) => EventLike[];
   countUnstampedVersionRows: () => number;
+  getRowsOfTypesPage: (types: string[], afterId: string | null, limit: number) => EventLike[];
+  rewriteRowContent: (rowId: string, rewrite: (row: EventLike) => { content: unknown, integrity?: string | null } | null) => Promise<boolean>;
   createEvent: (event: EventLike) => Promise<void>;
   updateEvent: (eventId: string, eventData: EventLike, onlyIfNotTrashed?: boolean) => Promise<EventLike | null>;
   updateEventAtomic: (eventId: string, fn: (stored: EventLike) => { next: EventLike, versionItem?: EventLike } | null) => Promise<EventLike | null | false>;
@@ -68,6 +71,10 @@ type UserDbLike = {
   deleteEventHistory: (eventId: string) => Promise<void>;
   deleteEvents: (params: { query: unknown[]; options?: unknown }) => Promise<{ changes: number } | null>;
   countEvents: () => number | Promise<number>;
+  countHeldEvents: (limit: number) => number;
+  sumAttachmentBytes: () => number;
+  eventSizes: (caps: EventSizeCaps) => EventSizes;
+  countLiveEvents: (query: EventCountQuery, max: number) => number;
 };
 type DeletionsOptions = { sortAscending?: boolean; limit?: number | null; skip?: number | null };
 type StorageFactory = { forUser: (userId: string) => Promise<UserDbLike> };
@@ -161,7 +168,7 @@ const USER_EVENTS_IMPL = {
    * One page (keyset on the id, like `_getAllStatesPage`) of the user's event
    * rows missing any of `created` / `createdBy` / `modified` / `modifiedBy`.
    * Deleted rows are excluded: the deletion modes clear these columns on
-   * purpose. Version rows are excluded: no supported write path addresses one
+   * purpose. Version rows are excluded, they are counted only
    * (see `_countUnstampedVersionRows`). Trashed rows are included.
    */
   async _getUnstampedPage (this: Store, userId: string, afterId: string | null, limit: number): Promise<EventLike[]> {
@@ -173,6 +180,30 @@ const USER_EVENTS_IMPL = {
   async _countUnstampedVersionRows (this: Store, userId: string): Promise<number> {
     const db = await this.storage.forUser(userId);
     return db.countUnstampedVersionRows();
+  },
+
+  /**
+   * One page (keyset on the row id) of the user's event rows of `types`:
+   * heads in any state (trashed and deleted included) and version rows, each
+   * with its own id and, for a version row, its `headId`.
+   */
+  async _getRowsOfTypesPage (this: Store, userId: string, types: string[], afterId: string | null, limit: number): Promise<EventLike[]> {
+    const db = await this.storage.forUser(userId);
+    return db.getRowsOfTypesPage(types, afterId, limit);
+  },
+
+  /**
+   * Replace the content and the integrity of one row, a head or a version row
+   * (`rowId` is the row's own id): `rewrite` receives the row as stored now,
+   * in an immediate transaction, and returns the two values, or null to write
+   * nothing. No version row is added and no other column changes. For
+   * maintenance tools removing something from stored rows; `rewrite` must be
+   * synchronous.
+   * @returns whether the row was written
+   */
+  async _rewriteRowContent (this: Store, userId: string, rowId: string, rewrite: (row: EventLike) => { content: unknown, integrity?: string | null } | null): Promise<boolean> {
+    const db = await this.storage.forUser(userId);
+    return await db.rewriteRowContent(rowId, rewrite);
   },
 
   async create (this: Store, userId: string, event: EventLike, _transaction: unknown): Promise<EventLike> {
@@ -288,6 +319,27 @@ const USER_EVENTS_IMPL = {
     const db = await this.storage.forUser(userId);
     const count = await db.countEvents();
     return { count };
+  },
+
+  /** See the PostgreSQL engine's `_getUsage`: the same figures. */
+  async _getUsage (this: Store, userId: string, bounds: UsageBounds): Promise<LocalUsage> {
+    const db = await this.storage.forUser(userId);
+    const usage: LocalUsage = {};
+    if (bounds.maxEvents != null) usage.events = db.countHeldEvents(bounds.maxEvents + 1);
+    if (bounds.attachmentBytes === true) usage.attachmentBytes = db.sumAttachmentBytes();
+    return usage;
+  },
+
+  /** See the PostgreSQL engine's `_countLive`: the same count. */
+  async _countLive (this: Store, userId: string, query: EventCountQuery, max: number): Promise<number> {
+    const db = await this.storage.forUser(userId);
+    return db.countLiveEvents(query, max);
+  },
+
+  /** See the PostgreSQL engine's `_getSizes`: the same figures, on the stored JSON text. */
+  async _getSizes (this: Store, userId: string, caps: EventSizeCaps): Promise<EventSizes> {
+    const db = await this.storage.forUser(userId);
+    return db.eventSizes(caps);
   },
 
   async _getFilesStorageInfos (this: Store, userId: string): Promise<{ sizeKb: number }> {

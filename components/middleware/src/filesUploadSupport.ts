@@ -9,27 +9,19 @@ import type { Request, Response, NextFunction } from 'express';
 const require = createRequire(import.meta.url);
 
 const errors = require('errors').factory;
-/** Transparently handles multipart requests for uploading file attachments.
- *
- * Files uploaded, if any, will be in req.files. All other field parts are
- * reunited in the body object by multer; after the execution of this middleware,
- * the `req.body` is replaced by its only child object. If there is more than
- * one such object in `req.body`, an error is thrown.
+/**
+ * Unwraps the body of a multipart request already parsed by multer: the files
+ * are elsewhere (`req.files`), the non-file parts are string fields of
+ * `req.body`. At most one such part is accepted, and it must hold JSON:
+ * `req.body` is replaced by its parsed value. More than one part, or a part
+ * that is not JSON, is refused as an invalid request structure.
  *
  * @example
- *    {
- *      event: { foo: 'bar' }
- *    }
+ *    { event: '{"foo":"bar"}' }
  *
  *    // is turned into
  *
- *    {
- *      foo: 'bar'
- *    }
- *
- * @param req  request object
- * @param res  response object
- * @param next  callback for next middleware in chain
+ *    { foo: 'bar' }
  */
 function validateFileUpload (req: Request, res: Response, next: NextFunction) {
   const body = req.body;

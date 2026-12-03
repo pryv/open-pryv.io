@@ -122,6 +122,19 @@ describe('[RGRC] Register records admin endpoint', () => {
       }
     });
 
+    it('[RR10] a form body holding `_json` twice is refused as it is read', async () => {
+      const sub = '_acme-twice-' + cuid();
+      const json = JSON.stringify({ subdomain: sub, records: { txt: ['token'] } });
+      const res = await coreRequest.post('/reg/records')
+        .set('Authorization', adminAccessKey)
+        .type('form')
+        .send('_json=' + encodeURIComponent(json) + '&_json=' + encodeURIComponent(json));
+      assert.strictEqual(res.status, 400);
+      assert.strictEqual(res.body.error.id, 'invalid-request-structure');
+      assert.match(res.body.error.message, /"_json" must be a single string/);
+      assert.strictEqual(await platform.getDnsRecord(sub), null);
+    });
+
     it('[RR05] must reject request with missing records', async () => {
       const res = await coreRequest.post('/reg/records')
         .set('Authorization', adminAccessKey)

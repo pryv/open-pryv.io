@@ -61,6 +61,7 @@ type AccessRow = {
   name?: string;
   type?: string;
   expires?: number | null;
+  serial?: number | null;
   clientData?: { delegation?: Record<string, unknown> } | null;
 };
 

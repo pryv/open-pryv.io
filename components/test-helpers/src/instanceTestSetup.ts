@@ -15,13 +15,15 @@ export { set, clear, execute };
 const logger = require('@pryv/boiler').getLogger('instance-test-setup');
 
 /**
- * @param settings The main configuration settings
- * @param setup Must have method `execute()` and be self-contained (i.e. no reference
- *                       to outside scope, except for possible module dependencies e.g. mocking
- *                       lib which must then be declared in the current module's package).
- *                       Possible context must be passed via property `context`.
- *                       A `messagingSocket` property will be injected into `context` at execution
- *                       time to allow passing messages back to the test process.
+ * Serializes `setup` into the settings of the server to start.
+ *
+ * @param setup Its `execute` property must be a `function` expression (not an arrow,
+ *   async or shorthand method, which are not restored) and self-contained (no
+ *   reference to outside scope, except for module dependencies, e.g. a mocking lib,
+ *   which must then be declared in the current module's package).
+ *   Possible context must be passed via property `context`, to which a
+ *   `testNotifier` property is added at execution time, to pass messages back to
+ *   the test process.
  */
 function set (settings: any, setup: any) {
   if (!settings || !setup) {
@@ -35,6 +37,7 @@ function clear (settings: any) {
 }
 
 /**
+ * Runs a serialized setup, in the server process.
  * @throws Any error encountered deserializing or calling the setup function
  */
 function execute (testSetup: any, testNotifier: any) {

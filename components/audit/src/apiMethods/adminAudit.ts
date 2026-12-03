@@ -20,8 +20,10 @@ export const all: readonly string[] = Object.freeze([
   'system.audit.read',
   // The removal of the oldest records of the trail past
   // `audit.platformTrail.retentionDays`, written by the server's pass
-  // (`subject: { via: 'system' }`) BEFORE the records go: what is removed
-  // (cut-off, count, first and last record), never a removal unrecorded.
+  // (`subject: { via: 'system' }`, `trigger: 'pass'`) or by `bin/admin.js
+  // audit prune` (`subject: { via: 'cli', osUser }`, `trigger: 'cli'`) BEFORE
+  // the records go: what is removed (cut-off, count, first and last record),
+  // never a removal unrecorded.
   'admin.platformTrail.pruned',
   // An export of the trail by `bin/admin.js audit export`, written by the tool
   // (`subject: { via: 'cli', osUser }`): the range, the count and the SHA-256

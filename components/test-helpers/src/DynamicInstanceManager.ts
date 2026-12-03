@@ -7,11 +7,6 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
-/**
- * DynamicInstanceManager - Instance manager with dynamic port allocation
- * Enables parallel test execution by allocating unique ports per instance
- */
-
 const { EventEmitter } = require('events');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -27,8 +22,8 @@ const { getPerWorkerOverrides, isParallelMode } = require('./parallelWorkerSetup
 let spawnCounter = 0;
 
 /**
- * Manages test server instances with dynamic port allocation.
- * Unlike InstanceManager, this allocates ports dynamically enabling parallel testing.
+ * Runs one test server as a child process, on a port allocated at its first
+ * start (and kept for the later ones), so that test processes can run in parallel.
  *
  * Usage:
  *   const manager = new DynamicInstanceManager({ serverFilePath: '...' });
@@ -43,7 +38,8 @@ let spawnCounter = 0;
  *   a test's stub upstream; any key left out gets a port that drops every
  *   connection, so an api-server's dispatchers never proxy to itself or to a
  *   foreign process.
- * @param options Optional: { messagePrefix: string } for message filtering
+ * @param options Optional `messagePrefix`: only the notifications whose name
+ *   starts with it are taken (`test-server-ready` included)
  */
 class DynamicInstanceManager extends EventEmitter {
   url?: string;
@@ -123,7 +119,7 @@ class DynamicInstanceManager extends EventEmitter {
     return !!this.serverProcess;
   }
 
-  /** Allocate ports and start the server. */
+  /** Start the server (stopping it first if it runs); calls back once it is ready or failed. */
   ensureStarted (inputSettings: any, callback: any) {
     const settingsCopy = structuredClone(inputSettings);
 
@@ -184,7 +180,7 @@ class DynamicInstanceManager extends EventEmitter {
     this.ensureStarted(this.serverSettings, callback);
   }
 
-  /** Start the server process. @api private */
+  /** Internal: start the child process with the settings `ensureStarted` prepared. */
   start (callback: any) {
     if (this.isRunning()) {
       throw new Error('Server is already running; stop it first.');
@@ -299,14 +295,14 @@ class DynamicInstanceManager extends EventEmitter {
     })();
   }
 
-  /** Check if the server crashed. */
+  /** False while the server runs; null once it is stopped or has exited, even by a crash. */
   crashed () {
     return this.serverProcess && this.serverProcess.exitCode > 0;
   }
 
   /**
-   * Stop the server (async version that waits for process to exit).
-   * @param callback - Called when server has stopped
+   * Stop the server (SIGTERM, then SIGKILL after 5 s); calls back once it has
+   * exited or cannot be killed, without error either way.
    */
   stop (callback?: any) {
     if (!this.isRunning()) {
@@ -360,12 +356,11 @@ class DynamicInstanceManager extends EventEmitter {
     }, 5000).unref();
   }
 
-  /** Force kill (for cleanup after errors). */
+  /** Kill the server at once (SIGKILL), without waiting for its exit. */
   forceKill () {
     this.cleanup();
   }
 
-  /** Get allocated HTTP port. */
   getPort () {
     return this.allocatedHttpPort;
   }

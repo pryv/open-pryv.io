@@ -111,4 +111,26 @@ describe('[CUCB] wrong-core check: routing cache and per-client miss budget', fu
     assert.equal(readUnknownNamesPerMinute(() => 0), 0);
     assert.equal(readUnknownNamesPerMinute(() => -5), 60);
   });
+
+  it('[CUCB5] a platform that fails to initialise once is tried again by the next request', async function () {
+    require('test-helpers/src/api-server-tests-config.ts'); // the platform module logs at load
+    const { platform } = require('platform');
+    const working = makePlatform({ alice: 'core-b' });
+    let calls = 0;
+    // an own property, hiding the class method, removed below
+    platform.init = async () => {
+      calls++;
+      if (calls === 1) throw new Error('platform store unreachable');
+      return working;
+    };
+    try {
+      checkUserCore._resetPlatformCache();
+      assert.equal((await run(request('alice'))).nextArg?.message, 'platform store unreachable');
+      assert.equal((await run(request('alice'))).res.statusCode, 421);
+      assert.equal((await run(request('alice'))).res.statusCode, 421);
+      assert.equal(calls, 2, 'a success stays cached');
+    } finally {
+      delete platform.init;
+    }
+  });
 });

@@ -1,6 +1,6 @@
 {
   "storageTypes": ["platformStorage"],
-  "interfaceVersions": { "platformStorage": 2 },
+  "interfaceVersions": { "platformStorage": 3 },
   "entrypoint": "src/index.ts",
   "requiredInternals": [],
   "configuration": {

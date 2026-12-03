@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url);
  *       await ctx.init();
  *       // ctx.user - test user
  *       // ctx.token - personal access token
- *       // ctx.request - supertest instance for API calls
+ *       // ctx.request - to call the in-process API (the global `coreRequest`, set by initCore())
  *       // ctx.fixtures - databaseFixture for creating more data
  *     });
  *
@@ -59,15 +59,12 @@ function createTestContext (options: any = {}) {
     user: null,
     fixtures: null,
     request: null,
-    server: null,
-    serverUrl: null,
 
     /**
-     * Initialize the test context
-     * For Pattern C tests (in-process), just creates fixtures
-     * For Pattern A tests, also starts a server
+     * Creates the user and its personal token.
+     * Pattern C tests (in-process): `ctx.request` is the global `coreRequest`.
      */
-    async init (serverOptions: any) {
+    async init () {
       // Get StorageLayer (engine-agnostic)
       const storageLayer = await storage.getStorageLayer();
       ctx.fixtures = databaseFixture(storageLayer);
@@ -84,35 +81,9 @@ function createTestContext (options: any = {}) {
       });
       await ctx.user.session(ctx.token);
 
-      // If server options provided, start a dynamic server (Pattern A)
-      if (serverOptions) {
-        const DynamicInstanceManager = require('./DynamicInstanceManager.ts');
-        const { getConfig } = require('@pryv/boiler');
-
-        const config = await getConfig();
-        const settings = config.get();
-
-        ctx.server = new DynamicInstanceManager({
-          serverFilePath: serverOptions.serverFilePath
-        });
-
-        await ctx.server.ensureStartedAsync(settings);
-        ctx.serverUrl = ctx.server.url;
-
-        // Create superagent-based request helper for real HTTP
-        const superagent = require('superagent');
-        ctx.request = {
-          get: (path: any) => superagent.get(ctx.serverUrl + path),
-          post: (path: any) => superagent.post(ctx.serverUrl + path),
-          put: (path: any) => superagent.put(ctx.serverUrl + path),
-          del: (path: any) => superagent.del(ctx.serverUrl + path),
-          delete: (path: any) => superagent.delete(ctx.serverUrl + path)
-        };
-      } else {
-        // Pattern C - use global coreRequest if available
-        if ((global as any).coreRequest) {
-          ctx.request = (global as any).coreRequest;
-        }
+      // Pattern C - use global coreRequest if available
+      if ((global as any).coreRequest) {
+        ctx.request = (global as any).coreRequest;
       }
 
       return ctx;
@@ -127,7 +98,7 @@ function createTestContext (options: any = {}) {
     },
 
     /**
-     * Create an event for the test user
+     * Create an event for the test user, in a stream created for it with the given id
      */
     async createEvent (streamId: any, eventData: any = {}) {
       const stream = await ctx.createStream({ id: streamId });
@@ -139,7 +110,7 @@ function createTestContext (options: any = {}) {
     },
 
     /**
-     * Create an additional access token
+     * Create an additional access (default: app type, read on all streams); resolves with its token
      */
     async createAccess (accessData: any = {}) {
       const token = accessData.token || cuid();
@@ -153,22 +124,16 @@ function createTestContext (options: any = {}) {
       return token;
     },
 
-    /**
-     * Get the base path for API requests
-     */
     basePath (suffix = '') {
       return `/${ctx.username}${suffix}`;
     },
 
     /**
-     * Cleanup test data and stop server
+     * Cleanup test data
      */
     async cleanup () {
       if (ctx.fixtures) {
         await ctx.fixtures.clean();
-      }
-      if (ctx.server) {
-        ctx.server.stop();
       }
     }
   };

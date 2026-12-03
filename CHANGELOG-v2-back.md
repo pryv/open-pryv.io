@@ -29,6 +29,73 @@
   and copies refused rows (the load replaces them).
 - Tests: `[MTPP]`, `[MTST]`, `[MTRU]`, `[MSVC]`, `[MAST]`, `[MSD7]`, `[MCL11]`, `[MCL12]`, `[MPK6]`.
 
+### Account limits: field sizes and quotas
+
+- `business/src/limits/accountLimits.ts`: defaults, keys, `readAccountLimits`, `describeLimits` (the boot
+  check `checkAccountLimits` of `config-validation.js`, `bin/check-config.js`: every `limits` key; warnings
+  for `maxContentBytes` above `uploads.maxSizeMb`, `maxAttachments` below `uploads.maxFiles`,
+  `batch.maxTotalItems: 0`). `limits.account.**`, `limits.fields.**`, `limits.accesses.**`,
+  `limits.events.maxAttachments` and `maxContentBytes` are of scope platform in the effective configuration
+  (not in the platform store: files only).
+- `api-server/src/methods/helpers/accountLimits.ts`: sizes measured without recursion and stopped at the
+  limit (`jsonBytesOver`), `capRefusal` (over the limit and larger than what is stored), one step per method
+  chain (`events.create` / `update`, `streams.create` / `update`, `accesses.create` / `update` / `checkApp`,
+  `profile.update` / `updateApp`). Storage-direct and mall-direct writers never pass there.
+- `api-server/src/methods/helpers/accountQuotas.ts`: `UsageCache` (per worker, 5000 accounts; a figure trusted
+  60 s, 10 s for bytes, 5 s / 1 s near the quota, and counted again once the worker added a tenth of the room),
+  `quotaRefusal` (fails closed: the count's own error, 503 for a cancelled statement, 500 otherwise),
+  `passesFullAccount` (what a full account may still write or be sent, bounded by `mall.countLocalEvents`),
+  `leavesFullAccountClass` (updates of those events). Engine functions: `getLocalUsage` (`mall.localUsage`),
+  `countLocalEvents` and the accesses storage's `countHeld`, bounded counts on both engines. `countHeld` leaves out
+  the platform's accesses and the OAuth sessions (`app`, created by `system`, named `oauth:`, no `clientData.cmc`).
+- `routes/oauth2/grants.ts`: `requireRoom` before the first write of a consent; a grant withdrawn to be replaced
+  gives its room back to the figure.
+- `bin/admin.js limits report`: `helpers/limitsReport.ts`, `getLocalSizes` (`mall.localSizes`), `fieldSizes` and
+  `permissionCounts` on both engines.
+- Storage interface: `baseStorage` version 3 (`fieldSizes` in `UserStorage`, `countHeld` / `permissionCounts` in the
+  new `AccessesStorage`; validators, pins, conformance `[US15]`, `[ASCF]`); `dataStore` stays 1 (optional
+  `getLocalUsage`, `countLocalEvents`, `getLocalSizes`; `quotaStoreProblem` stops the master, where a worker
+  refusing to start was only restarted, `[QTAUF]`).
+- `utils/src/exitOnceWritten.ts`: the command-line tools that print lists exit once their output was written
+  (`process.exit` cut an output above 64 KB in a pipe): `bin/admin.js`, `access-scope-audit`, `access-tokens`,
+  `backfill-access-index`, `backup`, `dns-records`, `emails-unproved-report`, `erasures`, `events-stamp-backfill`, `gather-former-series`,
+  `hfs-author-scrub`, `hfs-duration-repair`, `integrity-check`, `mail`, `oauth-client`, `platform-backloop-cleanup`,
+  `platform-config`, `platform-pii-migrate`, `platform-pii-rotate`, `reconcile-user-cores`. `[LRPT5]`, `[EXOW]`.
+- `bin/init.js` appendix: the `limits` paragraph; `eventFiles.attachmentSizeMaxKB` is gone (nothing read it, the
+  size of an attached file is bounded by `uploads.maxSizeMb`).
+- Error id `quota-exceeded` (`errors.quotaExceeded`). Tests `[FSZU]`, `[FSZE]`, `[FSZS]`, `[LUSG]`, `[QTAU]`,
+  `[QTAE]`, `[QTAX]`, `[LRPT]`, `[CKLM]`, `[CFCL]`, `[INWZL]`, `[OEQT]`, `[OEQU]`, `[OPSQ]`, `[MGQT]`.
+
+### CMC: versioned access ids
+
+- `business/src/accesses/refs.ts`: `accessBaseId(ref)` (base of a reference or null). `handleRevoke.relationshipAccessById`
+  (shared with the revoke gate), `handleSystem.resolveScopeUpdateTarget`, `memberSweep.sweepMembership`,
+  `delegation/src/detach.ts` `parseKeepList`, the OAuth accept's grant lookup and `hooks.ts` `accessBaseOf` use the one
+  parser; `CmcAccessLike.serial`.
+- `cmc/src/peerAccessDelete.ts` (`deletePeerAccess`): base id first, then the serial a `409 stale-resource` names (at most
+  three times). The sweep's read-back compares base ids. `[CSER*]`, `[CSERG*]`, `[CSERD1]`, `[CSERP*]`.
+
+### Small fixes in utils, middleware and test helpers
+
+- `utils/deepMerge`: a plain object assigned to the target is copied at every depth. It was shared with its
+  source, so `deepMerge({}, a, b)` wrote `b` into `a` (`[DMRG6]`, `[DMRG7]`). Arrays and class instances
+  are still shared.
+- `middleware/checkUserCore`: a platform initialisation that failed is tried again by the next request; its
+  rejection was kept for the life of the worker (`[CUCB5]`). `getUsersRepository()`: a failed initialisation
+  no longer leaves every later caller waiting on the "initialising" flag, and concurrent first calls run one
+  initialisation (`[UR0A]`).
+- `utils/jsonValidator`: `params` of a `MULTIPLE_OF` error holds the schema's `multipleOf` instead of `null`
+  (`[JSVP1]`). Seen by a client only with an event type that uses the keyword.
+- Parallel tests: `helpers-base` and the hfs-server helpers set the worker's environment through
+  `presetWorkerEnv()` (`parallelWorkerSetup.ts`), hence the port band of `[PWP]`, before boiler reads it; they
+  had kept former fixed ports, which are the host services of this or another checkout (`[PWP4]` to
+  `[PWP6]`). Sequential mode is unchanged.
+- Test helpers: the default `dynData` prefix is random and unique in the process (it was the timestamp part
+  of a cuid, `[DY06]`); `resetUsers` (`data.ts`, `dynData.ts`) no longer carries a property of one user to the
+  next (`[DY24]`); `clusterFixture.stop()` ends when a worker has already exited, a released
+  `ConditionVariable` waiter clears its timer (`[THFX1]`, `[THFX2]`). Removed, without caller: the server
+  option of `parallelTestHelper`, `data.getStructure`, `treeUtils.flattenSimpleObject`.
+
 ### Platform configuration foundations
 
 - `bin/master.js` runs `runPlatformConfigBoot({ poll: true })` right after `storages.init`, reloads its
@@ -79,6 +146,64 @@
   connected channel, with a callback. CLI: cross-check with `--force`, `revert` writes with `ifRev` and
   prints the reverted and not reverted keys when it stops. `letsEncrypt:atRestKey` in `SECRET_PATHS`
   (`[CVWS2B]`).
+### Legacy collector records: token removal
+
+- `bin/cmc-scrub-credentials.js --legacy-collector` (`--report <file>`), `components/cmc/src/legacyCollectorScrub.ts`
+  (pure part: shapes, rewrite, tokens found, state, copies in `clientData`) and `legacyCollectorRun.ts` (the run:
+  read, resolve, report, then write, per account; a row whose tokens are not those reported is left for the next
+  run, one the tokens found do not account for is refused); not used by the running core.
+- `storages/interfaces/_shared/credentialStrings.ts`: `takeUrlUserinfo` gives the user parts it removes;
+  `withoutUrlUserinfo` is its value (same result).
+- New local-store methods on PostgreSQL and SQLite: `_getRowsOfTypesPage` (keyset on the row id; heads in
+  any state and version rows, each with its own id and `headId`) and `_rewriteRowContent` (content and
+  integrity of one row by its own id, read-modify-write under a row lock / immediate transaction, no version
+  row added): the first write path that addresses a version row. SQLite: `UserDatabase.getRowsOfTypesPage` /
+  `rewriteRowContent`.
+- Tests: cmc `[LGU1]`..`[LGUD]`, `[LGR1]`..`[LGRD]`, api-server `[LGC1]`..`[LGC9]`, `[LGCD]`, `[LGCE]`, mall `[LGE1]`..`[LGE4]` (the store methods).
+- The scrub and backfill tools no longer say that no write path addresses a version row: `hfs-author-scrub.js` and
+  `events-stamp-backfill.js` do not rewrite them.
+
+### CMC records: version rows and deleted records rewritten by the plain scrub run
+
+- `bin/cmc-scrub-credentials.js` `scrubRows`: the version rows of the target types and the rows of deleted records,
+  through `_getRowsOfTypesPage` / `_rewriteRowContent` (`legacyCollectorRun.integrityFor`, now exported, decides the
+  integrity). Scope: the versions of the live records the run visits, plus the rows in `:_cmc:apps:*` /
+  `:_cmc:inbox` of deleted records or whose record changed type; not the versions of a record still mid-flight (which
+  is counted as skipped when only its history holds a credential; it was counted as clean). `getHistory` still finds
+  the version rows of another type to report. Tests api-server `[CSV1]`..`[CSV6]`.
+
+### Account emails: the primary lock
+
+- `business/src/emails/primaryLock.ts` `withPrimaryLock` (the platform-store key `email-promote/<userId>`): one holder
+  value per acquisition, renewed every 5 s while the work runs and released by compare; `assertHeld` refuses a write
+  when the lock is lost or within 10 s of its 30 s end; waited for (50 ms doubling to 500 ms, with jitter) for 10 s,
+  then `too-many-requests`. Taken by `promoteToPrimaryIfNone` (which gave up when it was held), `setPrimary`,
+  `removeEmails`, `ensureSeeded` (checked again under it; not the seeding of a new account, which nothing can race),
+  the stamping of a proved address (`stampProved`, for `verifyToken` and `verifyCode`, after the token or code matched)
+  and `account.update { email }`, whose three steps are now one (`writeAccountFields` in `methods/account.ts`).
+- A work that has not ended after 2 minutes is no longer renewed: its lock counts as lost and ends by itself.
+- **`platformStorage` interface version 3**: new required `PlatformDB` methods, on PostgreSQL and rqlite:
+  `deleteAccessStateIfValue`, `extendAccessStateIfValue` (atomic, for an entry whose value names its holder). An
+  engine maintained elsewhere must implement both and declare 3. `getAccessState` and `sweepExpiredAccessStates` drop an expired row only
+  as read, so a key taken again meanwhile is kept.
+- Tests `[DCEW1-8]`, `[DCEL1-11]`, platform conformance `[AS19]`, `[AS20]`.
+
+### Failed account insert: the invitation stays the claimer's to give back
+
+- `usersRepository.compensateFailedInsert` deletes the platform rows of the name without `platform.deleteUser`, which
+  also reassigned the consumed invitation to a deleted account: the release that followed (registration,
+  `provisionAccount`) matched nothing. Tests `[LG59]`, `[DCEP18]` (an address taken between the check and the write
+  of a controlled-account creation that has a proof); `[DCEP17]` pins the same without a proof (a pending address),
+  which gave the token back already.
+
+### Streams cache: no fill while a write is in progress
+
+- `cache.streamsWriteStarted(userId)` (called by the streams writes of both engines, ended after their
+  invalidation): `setStreams` with an epoch keeps nothing meanwhile. Between a commit and its invalidation, a read
+  started before the commit could store its older tree over a newer one, so a concurrent create under a stream the
+  caller had just seen was refused `unknown-referenced-resource` (seen on the first delegation records of an
+  account created at the same time). Within a process; a write of another worker is covered by its invalidation
+  message, as before. Tests `[SEP7]`, `[SB07]`.
 
 ### Platform trail retention: prefix removal on the audit engines, the pass, the export
 
@@ -115,6 +240,21 @@
   capped pass (50 statements of 1000, terms refilled each) in about 1.3 s, 35 ms at worst per statement; the plan
   walks `events_time` with a partial sort of ties only (`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`), so no new
   index. Tests `[ATRP7]`, `[PTRC6]`, `[PTRT10]` to `[PTRT14]`, `[PTRE9]` to `[PTRE11]`.
+- Export watermark and removal by hand: `planPrune` (the cut, the range, what the watermark holds back; nothing
+  written) and `exportedUntil` (the end of the gapless union of the recorded export ranges from the oldest record,
+  newest 10,000 export records read, an older one not seen so the cut stops there (fails closed); malformed or
+  refused export records ignored; a failed read fails the run) in `platformTrailRetention.ts`;
+  `prunePlatformTrail` takes `before`, `pruneOnlyExported` and `trigger`, refuses a cut later than
+  `latestCutAllowed` (the retention, else 30 days), and records `trigger` (checked on read-back) and, with the
+  watermark, `exportedUntil`. A second expiring key `trail-prune-run/<coreId>` (1 h, released at the end of the
+  run) is taken by the pass (after its day key, which it gives back when the run key is held) and by
+  `bin/admin.js audit prune` (run key only), so the two never run at once and a removal by hand never takes the
+  pass's day; the run window holds a token and is released only while it is still the run's. `bin/admin.js`:
+  `audit prune`, `--before`, `--dry-run`, `--yes`; `announceAct` split out of `recordAct` for a record written by
+  the removal itself; `parseSince` (all `<when>` options of `audit`) strict (`parseIsoInstant`); the pass and the
+  tool name the core `core.id ?? 'single'`. Classification row
+  `audit.platformTrail.pruneOnlyExported` (public, core). Tests `[PTRC7]` to `[PTRC9]`, `[PTRT15]`, `[PTRT16]`,
+  `[PTRW1]` to `[PTRW7]`, `[PTRP1]` to `[PTRP8]`, `[PTRE12]`.
 
 ### CMC retry loop handed over without overlap at a rolling restart
 

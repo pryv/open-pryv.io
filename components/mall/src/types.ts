@@ -19,6 +19,7 @@
 
 import type { Readable } from 'node:stream';
 import type { StoredEvent, StoredStream } from '../../../storages/interfaces/_shared/domain.ts';
+import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../storages/interfaces/_shared/types.ts';
 import type { StoreSupports } from '../../../storages/shared/contentQueryConditions.ts';
 
 export type { StoredEvent, StoredStream, StoreSupports };
@@ -31,6 +32,12 @@ export type DataStore = {
   deleteUser: (userId: string) => Promise<unknown>;
   /** `files.sizeKb` is in BYTES despite its name (published pryv-datastore contract name, kept). */
   getUserStorageInfos?: (userId: string) => Promise<{ streams?: { count: number }; events?: { count: number }; files?: { sizeKb: number } }>;
+  /** Undocumented, the built-in local store only (see `Mall.localUsage`). */
+  getLocalUsage?: (userId: string, bounds: UsageBounds) => Promise<LocalUsage>;
+  /** The same (see `Mall.countLocalEvents`). */
+  countLocalEvents?: (userId: string, query: EventCountQuery, max: number) => Promise<number>;
+  /** The same (see `Mall.localSizes`). */
+  getLocalSizes?: (userId: string, caps: EventSizeCaps) => Promise<EventSizes>;
   /** Capability announcement (content-query support, …) — see
    *  pryv-datastore's DataStore.supports. */
   supports?: () => StoreSupports;
@@ -132,5 +139,10 @@ export interface Mall {
   init (): Promise<Mall>;
   deleteUser (userId: string): Promise<void>;
   getUserStorageInfos (userId: string): Promise<Record<string, unknown>>;
+  /** The optional methods the local store lacks to count what an account holds (empty: it counts). */
+  missingLocalUsageMethods (): string[];
+  localUsage (userId: string, bounds: UsageBounds): Promise<LocalUsage>;
+  countLocalEvents (userId: string, query: EventCountQuery, max: number): Promise<number>;
+  localSizes (userId: string, caps: EventSizeCaps): Promise<EventSizes>;
   newTransaction (): Promise<MallTransactionLike>;
 }

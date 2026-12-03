@@ -41,6 +41,7 @@ const ErrorMessages = {
   [ErrorIds.ForbiddenToEditNoneditableAccountFields]: 'It is forbidden to edit non-editable acccount fields.',
   [ErrorIds.ForbiddenAccountEmailEvent]: 'The account email cannot be modified through the events API. Use account.update (its email field or emails operations).',
   [ErrorIds.UnexpectedError]: 'Unexpected error',
+  [ErrorIds.QuotaExceeded]: 'The account reached one of its quotas.',
   [ErrorIds.NewPasswordFieldIsRequired]: 'newPassword field is required.',
   [ErrorIds.TooManyAttempts]: 'Too many failed MFA attempts for this account. Please try again later.',
   IndexedParameterInvalidFormat: 'Indexed parameters must be numbers or strings if required.'

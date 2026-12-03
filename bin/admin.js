@@ -22,9 +22,12 @@
 //   node bin/admin.js sessions revoke <userId | username>
 //   node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since 1h] [--limit 50]
 //   node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
+//   node bin/admin.js audit prune --before <when> --dry-run | --yes
 //   node bin/admin.js managed-storage status <username>
 //   node bin/admin.js managed-storage root create <username>   # the root access (its token printed)
 //   node bin/admin.js managed-storage root delete <username>   # the root and its children; the data stays
+//   node bin/admin.js limits report [--account <userId | username>] [--assume <limit>=<value>]... [--json]
+//                                                # what the accounts hold against the account limits (read-only)
 //
 // A multi-core joiner that layers a host-config file passes it with
 // `--config <file>`, as for bin/master.js. A code is printed once and never
@@ -35,6 +38,7 @@
 
 const path = require('path');
 const fs = require('fs');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 const argv = process.argv.slice(2);
 
@@ -105,14 +109,15 @@ require('@pryv/boiler').init({
       case 'claim-code': status = await claimCodeCommand(ctx, args); break;
       case 'roles': status = await rolesCommand(ctx, args); break;
       case 'sessions': status = await sessionsCommand(ctx, args); break;
-      case 'audit': status = args.sub === 'export' ? await auditExportCommand(ctx, args) : await auditTailCommand(ctx, args); break;
+      case 'audit': status = args.sub === 'export' ? await auditExportCommand(ctx, args) : args.sub === 'prune' ? await auditPruneCommand(ctx, args) : await auditTailCommand(ctx, args); break;
       case 'managed-storage': status = await managedStorageCommand(ctx, args); break;
+      case 'limits': status = await limitsReportCommand(ctx, args); break;
       default: throw new Error('unknown command');
     }
-    process.exit(status);
+    await exitOnceWritten(status);
   } catch (err) {
     console.error('admin: ' + ((err && err.message) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 
@@ -455,16 +460,185 @@ async function auditExportCommand ({ config, storages }, a) {
   return 0;
 }
 
-/** `90m`, `12h`, `30d` ago, or an ISO 8601 date-time: milliseconds since the epoch, not in the future. */
+/**
+ * `audit prune --before <when> --dry-run | --yes`: removes by hand the records
+ * of this core's platform trail older than <when>, under the rules of the
+ * daily pass of audit.platformTrail.retentionDays: an oldest prefix, at most
+ * 50 000 records a run, the record of the removal (`admin.platformTrail.pruned`,
+ * `trigger: 'cli'`, subject cli with the OS user) written in the trail and
+ * read back before anything goes, never at the same time as the daily pass
+ * of the core, never past what the retention allows (with no retention: 30
+ * days ago), nor, with audit.platformTrail.pruneOnlyExported, past what the
+ * recorded exports cover. `--dry-run` prints what would go and writes nothing;
+ * `--yes` removes.
+ */
+async function auditPruneCommand ({ config, storages }, a) {
+  const trail = require('../components/api-server/src/methods/systemAdminAudit.ts');
+  const retention = require('../components/audit/src/platformTrailRetention.ts');
+  const now = Date.now();
+  const before = parseSince(a.before, now, '--before') / 1000;
+  if (config.get('audit:active') !== true || !trail.keepsPlatformTrail(storages.auditStorage)) {
+    console.error('admin: this core keeps no platform trail: audit is off, or its audit storage does not keep the trail.');
+    return 1;
+  }
+  const problems = retention.describePlatformTrailRetention(config).problems;
+  if (problems.length > 0) {
+    console.error('admin: refused, nothing done: ' + problems.map((p) => p.message).join(' '));
+    return 1;
+  }
+  const retentionDays = retention.platformTrailRetentionDays(config);
+  const pruneOnlyExported = retention.platformTrailPruneOnlyExported(config);
+  const allowed = retention.latestCutAllowed(retentionDays, now);
+  if (before > allowed) {
+    console.error('admin: refused, nothing done: --before must be ' + iso(allowed * 1000) + ' or earlier: ' + (retentionDays != null
+      ? 'audit.platformTrail.retentionDays is ' + retentionDays + ' on this core, and a removal by hand never goes past the retention'
+      : 'this core has no retention (audit.platformTrail.retentionDays: null), and a removal by hand keeps the last ' + retention.RETENTION_MIN_DAYS + ' days') + '.');
+    return 1;
+  }
+  // Never create the trail's file (nor its journal) as another user than the server's.
+  const fileProblem = trail.trailFileProblem(storages.auditStorage);
+  if (fileProblem?.absent === true) {
+    console.log('No record in the platform trail of this core: nothing to remove.');
+    return 0;
+  }
+  if (fileProblem?.otherOwner != null) {
+    console.error('admin: the platform trail ' + fileProblem.path + ' belongs to the OS user with uid ' + fileProblem.otherOwner +
+      ': run this command as that user (reading it as another one could leave files the server cannot write).');
+    return 1;
+  }
+  const platformDB = storages.platformDB;
+  if (!a.dryRun) {
+    // No removal without its record: refused before the trail is opened.
+    if (refusedUnrecorded(config, 'trail.pruned')) return 1;
+    if (trailRecordPlan(config, 'trail.pruned') == null || !retention.platformTrailKeeps(config, retention.PRUNED_METHOD_ID)) {
+      console.error('admin: refused, nothing done: the audit filters (audit.storage.filter, audit.platformTrail.filter) do not keep ' +
+        retention.PRUNED_METHOD_ID + ', the record a removal writes first.');
+      return 1;
+    }
+    if (typeof platformDB?.setAccessStateIfAbsent !== 'function' || typeof platformDB.deleteAccessState !== 'function') {
+      console.error('admin: refused, nothing done: the platform store keeps no expiring state, so this removal could run at the same time as the daily pass.');
+      return 1;
+    }
+  }
+  const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+  const handle = await storages.auditStorage.forUser(PLATFORM_TRAIL_USER_ID);
+  if (typeof handle.pruneRange !== 'function' || typeof handle.pruneThrough !== 'function' || typeof handle.getEvents !== 'function') {
+    console.error('admin: the audit storage of this core cannot remove records of the platform trail.');
+    return 1;
+  }
+  const cap = retention.PRUNE_BATCH * retention.PRUNE_MAX_BATCHES;
+  const limitLine = 'the latest cut allowed is ' + iso(allowed * 1000) + ' (' +
+    (retentionDays != null ? 'retention ' + retentionDays + ' days' : 'no retention: ' + retention.RETENTION_MIN_DAYS + ' days kept') + ')';
+  if (a.dryRun) {
+    const plan = await retention.planPrune(handle, { allowedCutoff: before, pruneOnlyExported, cap });
+    console.log('Dry run: nothing removed, nothing recorded.');
+    console.log('  cut         ' + iso(plan.cutoffTime * 1000) + ' (the records older than this would be removed)');
+    console.log('  asked       --before ' + iso(before * 1000) + '; ' + limitLine);
+    console.log('  watermark   ' + (!pruneOnlyExported
+      ? 'off (audit.platformTrail.pruneOnlyExported: false)'
+      : plan.exportedUntil != null
+        ? 'on: the recorded exports cover the trail until ' + iso(plan.exportedUntil * 1000)
+        : 'on: no recorded export covers the oldest record'));
+    console.log('  records     ' + plan.range.count + (plan.range.first != null && plan.range.last != null
+      ? ', from ' + iso(plan.range.first.time * 1000) + ' to ' + iso(plan.range.last.time * 1000)
+      : '') + (plan.capped ? ' (one run removes at most ' + cap + ': run it again after)' : ''));
+    if (pruneOnlyExported) console.log('  held back   ' + plan.heldBack + ' (older than --before, no recorded export covers them)');
+    return 0;
+  }
+  let written = null;
+  const outcome = await retention.prunePlatformTrail({
+    retentionDays,
+    before,
+    pruneOnlyExported,
+    trigger: 'cli',
+    trail: handle,
+    state: platformDB,
+    // The same window as the daily pass of this core (named as the pass names it).
+    coreId: String(config.get('core:id') ?? 'single'),
+    record: async (record) => {
+      const plan = trailRecordPlan(config, 'trail.pruned');
+      if (plan == null || plan.problem != null) return false;
+      await require('../components/api-server/src/methods/helpers/shellActTrail.ts').writeShellRecord(plan, 'admin-cli', record);
+      written = record;
+      // Before the read-back: if that then fails, the log and syslog hold a line
+      // for a removal that was not done (overstating is the accepted direction).
+      await announceAct(config, 'trail.pruned', {}, { cutoffTime: record.result.cutoffTime, removed: record.result.removed, trigger: 'cli' });
+      return true;
+    },
+    logger: require('@pryv/boiler').getLogger('platform-trail-retention')
+  });
+  const heldBack = outcome.heldBack ?? 0;
+  const heldLine = (out = console.log) => out(heldBack + ' record(s) older than ' + iso(before * 1000) + ' are left: no recorded export covers them ' +
+    '(audit.platformTrail.pruneOnlyExported). Export them first (node bin/admin.js audit export), then run this again.');
+  switch (outcome.status) {
+    case 'pruned': {
+      const result = written?.result ?? {};
+      console.log('Removed ' + outcome.removed + ' record(s) of the platform trail of this core older than ' + iso(result.cutoffTime * 1000) + '.');
+      console.log('  recorded    ' + retention.PRUNED_METHOD_ID + ' (first ' + iso(result.first.time * 1000) + ', last ' + iso(result.last.time * 1000) + ')');
+      console.log('  export      ' + (result.exportRef != null
+        ? 'sha256 ' + result.exportRef.sha256 + ' holds them'
+        : result.exportedUntil != null
+          ? 'the recorded exports hold them (they cover the trail until ' + iso(result.exportedUntil * 1000) + ')'
+          : 'no single recorded export holds them all'));
+      if (outcome.capped) console.log('More are due (one run removes at most ' + cap + '): run the same command again.');
+      if (heldBack > 0) heldLine();
+      return 0;
+    }
+    case 'nothing':
+      console.log('No record older than ' + iso(before * 1000) + ' in the platform trail of this core: nothing removed.');
+      return 0;
+    case 'unexported':
+      console.error('admin: nothing removed.');
+      heldLine(console.error);
+      return 1;
+    case 'busy':
+      console.error('admin: refused, nothing done: a removal of this core\'s platform trail is running (the daily pass, or another audit prune), ' +
+        'or one was stopped before its end: its window expires at most one hour after it started. Try again later.');
+      return 1;
+    case 'unrecorded':
+      console.error('admin: nothing removed: the record of the removal could not be written in the trail, or was not found there once written (see above).');
+      return 1;
+    case 'refused':
+      console.error('admin: refused, nothing done: ' + limitLine + '.');
+      return 1;
+    default:
+      console.error(written != null
+        ? 'admin: the removal failed after ' + outcome.removed + ' record(s) (see above); its record is in the trail; run it again.'
+        : 'admin: the removal failed before anything was recorded (see above): nothing was removed nor recorded.');
+      return 1;
+  }
+}
+
+/**
+ * `90m`, `12h`, `30d` ago, a date (`2025-01-01`: 00:00 UTC) or an ISO 8601
+ * date-time with its zone (`2025-01-01T12:00:00Z`, `...+01:00`): milliseconds
+ * since the epoch, not in the future. Anything else is refused, never guessed
+ * (a date-time without a zone, trailing text, a day the month does not have).
+ */
 function parseSince (raw, now, option = '--since') {
   const s = String(raw).trim();
   const m = /^(\d+)\s*([mhd])$/i.exec(s);
   const at = m != null
     ? now - Number(m[1]) * { m: 60000, h: 3600000, d: 86400000 }[m[2].toLowerCase()]
-    : (/^\d{4}-\d{2}-\d{2}/.test(s) ? Date.parse(s) : NaN);
-  if (!Number.isFinite(at)) throw new Error(option + ' must be a duration (90m, 12h, 30d) or an ISO 8601 date-time');
+    : parseIsoInstant(s);
+  if (!Number.isFinite(at)) {
+    throw new Error(option + ' must be a duration (90m, 12h, 30d), a date (2025-01-01, read as 00:00 UTC) or an ISO 8601 date-time ' +
+      'with its zone (2025-01-01T00:00:00Z, 2025-01-01T01:00:00+01:00)');
+  }
   if (at > now) throw new Error(option + ' must not be in the future');
   return at;
+}
+
+/** A strict ISO 8601 date (UTC midnight) or date-time with an explicit zone: milliseconds since the epoch, else NaN. */
+function parseIsoInstant (s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-](\d{2}):(\d{2})))?$/.exec(s);
+  if (m == null) return NaN;
+  const [, y, mo, d, h, mi, sec, , zh, zm] = m;
+  const day = new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
+  if (day.getUTCFullYear() !== Number(y) || day.getUTCMonth() !== Number(mo) - 1 || day.getUTCDate() !== Number(d)) return NaN;
+  if (h != null && (Number(h) > 23 || Number(mi) > 59 || Number(sec ?? 0) > 59)) return NaN;
+  if (zh != null && (Number(zh) > 23 || Number(zm) > 59)) return NaN;
+  return Date.parse(h == null ? s + 'T00:00:00Z' : s);
 }
 
 async function sessionsCommand (ctx, a) {
@@ -558,6 +732,27 @@ async function managedStorageCommand ({ config }, a) {
   console.log('Deleted: the root access ' + deleted.accessDeletion.id + ' of ' + account.username + ' and ' + deleted.relatedDeletions.length +
     ' access(es) it created. The managed data stays. A running core may still accept a deleted token until its access cache expires (one minute by default).');
   return 0;
+}
+
+/**
+ * `limits report`: per account of this core, the figures of the account quotas
+ * and the stored items larger than each size limit, under the configured
+ * limits or the ones given with `--assume`. Reads only, prints usernames and
+ * counts only.
+ */
+async function limitsReportCommand ({ config }, a) {
+  const { buildLimitsReport, assumedLimits, reportLines } = require('../components/api-server/src/methods/helpers/limitsReport.ts');
+  const limits = assumedLimits((key) => config.get(key), a.assume);
+  let accounts = null;
+  if (a.account != null) {
+    const id = await resolveAccountId(a.account);
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    accounts = [{ id, username: await (await getUsersRepository()).getUsernameForUserId(id) }];
+  }
+  const report = await buildLimitsReport(accounts, limits);
+  if (a.json) console.log(JSON.stringify(report, null, 2));
+  else for (const line of reportLines(report)) console.log(line);
+  return report.failed.length > 0 ? 1 : 0;
 }
 
 // ------------------------------------------------------------ helpers
@@ -659,7 +854,9 @@ const ACT_METHOD_IDS = Object.freeze({
   'sessions.revoked': 'admin.cli.sessions.revoked',
   'managed-storage.root.created': 'admin.cli.managedStorage.rootCreated',
   'managed-storage.root.deleted': 'admin.cli.managedStorage.rootDeleted',
-  'trail.exported': 'admin.cli.trail.exported'
+  'trail.exported': 'admin.cli.trail.exported',
+  // The same id as the daily pass's removals (`trigger: 'cli'` in its result).
+  'trail.pruned': 'admin.platformTrail.pruned'
 });
 
 /**
@@ -672,6 +869,12 @@ const ACT_METHOD_IDS = Object.freeze({
  */
 async function recordAct (config, act, fields, result) {
   const stored = await storeAct(config, act, fields, result);
+  await announceAct(config, act, fields, result);
+  return stored;
+}
+
+/** The line of an act (never a code): the tool's log and, when `audit.syslog.active`, the audit syslog channel. */
+async function announceAct (config, act, fields, result) {
   let osUser = 'unknown';
   try { osUser = require('os').userInfo().username; } catch (_e) { /* no passwd entry in some containers */ }
   const parts = ['admin-cli', act];
@@ -680,7 +883,7 @@ async function recordAct (config, act, fields, result) {
   parts.push('osUser:' + osUser, 'core:' + String(config.get('core:id') ?? 'single'));
   const line = parts.join(' ');
   require('@pryv/boiler').getLogger('admin-cli').info(line);
-  if (config.get('audit:syslog:active') !== true) return stored;
+  if (config.get('audit:syslog:active') !== true) return;
   try {
     const winston = require('winston');
     require('winston-syslog');
@@ -696,7 +899,6 @@ async function recordAct (config, act, fields, result) {
   } catch (err) {
     console.error('admin: the syslog line was not sent: ' + err.message);
   }
-  return stored;
 }
 
 /**
@@ -765,7 +967,7 @@ async function storeAct (config, act, fields, result) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, out: null, limit: null, username: null, account: null, config: null };
+  const out = { command: null, sub: null, action: null, target: null, positional: [], new: false, hash: false, force: false, role: null, scope: null, ttl: null, expires: null, method: null, since: null, until: null, before: null, dryRun: false, yes: false, out: null, limit: null, username: null, account: null, config: null, json: false, assume: [] };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -784,16 +986,26 @@ function parseArgs (list) {
     else if (a === '--method') out.method = value();
     else if (a === '--since') out.since = value();
     else if (a === '--until') out.until = value();
+    else if (a === '--before') out.before = value();
+    else if (a === '--dry-run') out.dryRun = true;
+    else if (a === '--yes') out.yes = true;
     else if (a === '--out') out.out = value();
     else if (a === '--limit') out.limit = value();
     else if (a === '--username') out.username = value();
     else if (a === '--account') out.account = value();
     else if (a === '--config') out.config = value();
+    else if (a === '--json') out.json = true;
+    else if (a === '--assume') out.assume.push(value());
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
   out.command = rest.shift() ?? null;
+  if (out.command !== 'limits' && (out.json || out.assume.length > 0)) throw new Error('--json and --assume are options of limits report');
   switch (out.command) {
+    case 'limits':
+      out.sub = rest.shift() ?? null;
+      if (out.sub === 'report' && rest.length === 0) break;
+      throw new Error('limits report [--account <userId | username>] [--assume <limit>=<value>]... [--json]');
     case 'setup-code':
       if (out.new && out.hash) throw new Error('--new and --hash are exclusive');
       if (!out.hash && rest.length > 0) throw new Error('setup-code takes no argument (a code is hashed with --hash <code>)');
@@ -817,9 +1029,15 @@ function parseArgs (list) {
       throw new Error('sessions revoke <userId | username>');
     case 'audit':
       out.sub = rest.shift() ?? null;
+      if (rest.length === 0 && (out.sub === 'tail' || out.sub === 'export') && (out.before != null || out.dryRun || out.yes)) {
+        throw new Error('--before, --dry-run and --yes are options of audit prune');
+      }
       if (out.sub === 'tail' && rest.length === 0 && out.out == null && out.until == null) break;
       if (out.sub === 'export' && rest.length === 0 && out.out != null && out.method == null && out.limit == null && out.username == null && out.account == null) break;
-      throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>] | audit export --out <file> [--since <when>] [--until <when>]');
+      if (out.sub === 'prune' && rest.length === 0 && out.before != null && out.dryRun !== out.yes && out.out == null && out.since == null && out.until == null &&
+        out.method == null && out.limit == null && out.username == null && out.account == null) break;
+      if (out.sub === 'prune' && out.dryRun === out.yes) throw new Error('audit prune removes records for good: give --dry-run (see what would go) or --yes (remove them), one of the two');
+      throw new Error('audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>] | audit export --out <file> [--since <when>] [--until <when>] | audit prune --before <when> --dry-run | --yes');
     case 'managed-storage':
       out.sub = rest.shift() ?? null;
       if (out.sub === 'status' && rest.length === 1) { out.target = rest[0]; break; }
@@ -859,7 +1077,10 @@ function printUsage (stream) {
     '                                                refuse every administrator session opened until now',
     '  node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]',
     '                                                the last records of this core\'s platform trail (default',
-    '                                                20, at most 1000); <when>: 90m, 12h, 30d or an ISO date-time;',
+    '                                                20, at most 1000); <when> (here, for audit export and',
+    '                                                audit prune): 90m, 12h, 30d ago, a date (2025-01-01,',
+    '                                                read as 00:00 UTC) or an ISO 8601 date-time with its zone',
+    '                                                (2025-01-01T08:00:00Z, ...+01:00); anything else refused;',
     '                                                --account: the acts on that account, by its id;',
     '                                                --username: the same by its name (matched by the keyed',
     '                                                hash of its name: the trail never holds the name); a name',
@@ -874,6 +1095,14 @@ function printUsage (stream) {
     '                                                overwritten; the export is recorded in the trail. Export',
     '                                                before audit.platformTrail.retentionDays removes records',
     '                                                you must keep',
+    '  node bin/admin.js audit prune --before <when> --dry-run | --yes',
+    '                                                remove the records of this core\'s platform trail older',
+    '                                                than <when>, as the daily retention pass does: oldest',
+    '                                                first, at most 50000 a run, after recording the removal',
+    '                                                in the trail; never past the retention (none set: 30 days',
+    '                                                ago at the latest), nor, with audit.platformTrail.',
+    '                                                pruneOnlyExported, past what recorded exports cover;',
+    '                                                --dry-run shows what would go, --yes removes it',
     '  node bin/admin.js managed-storage status <username>',
     '                                                the account\'s managed store: enabled (root access), counts',
     '  node bin/admin.js managed-storage root create <username>',
@@ -882,6 +1111,15 @@ function printUsage (stream) {
     '  node bin/admin.js managed-storage root delete <username>',
     '                                                delete the root access and the accesses it created; the',
     '                                                managed data stays',
+    '',
+    '  node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]... [--json]',
+    '                                                what each account of this core holds against its quotas',
+    '                                                (limits.account), and the stored items larger than each',
+    '                                                size limit (limits.fields, accesses, events); --assume',
+    '                                                evaluates another value (repeatable), for example',
+    '                                                --assume events.maxContentBytes=1000000; read-only,',
+    '                                                usernames and counts only; run it on every core, as the',
+    '                                                OS user the server runs as',
     '',
     'Roles: owner, operator, support, auditor, app-reviewer, viewer.',
     'Scopes: platform, region:<id>, zone:<id>, hosting:<id>, core:<id>.',

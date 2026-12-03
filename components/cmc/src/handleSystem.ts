@@ -7,6 +7,8 @@
 import { createRequire } from 'node:module';
 import type { CmcLogger, OutboundDeps, CmcAccessLike as AccessLike, MallAccessesLike, MallEventsLike } from './_types.ts';
 import type { DeliverResult } from './outbound.ts';
+import { parseAccessRef } from 'business/src/accesses/refs.ts';
+import type { AccessRef } from 'business/src/accesses/refs.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -351,6 +353,15 @@ type ScopeUpdateTarget =
 const isCmcMachinery = (p: Record<string, unknown>): boolean =>
   typeof p?.streamId === 'string' && C.isCmcStreamId(p.streamId);
 
+/** The reference an id names, or null when it is none. */
+function accessRefOf (id: string): AccessRef | null {
+  try {
+    return parseAccessRef(id);
+  } catch (_e) {
+    return null;
+  }
+}
+
 function firstCollectorStream (streamIds: unknown): string | null {
   if (!Array.isArray(streamIds)) return null;
   for (const sid of streamIds) {
@@ -470,12 +481,25 @@ async function resolveScopeUpdateTarget (params: {
   }
 
   if (typeof content.accessId === 'string' && Array.isArray(content.newPermissions)) {
-    const target = accessList.find((a) => a?.id === content.accessId) ?? null;
+    // The base id names the grant (the API returns an updated access's id as
+    // `<base>:<serial>`); a serial that is not its current one is refused, as
+    // by accesses.update: an id read before a later accesses.update of the
+    // grant. A scope update itself does not change the serial, so two of them
+    // naming the same one both apply. Without a serial: no version named.
+    const named = accessRefOf(content.accessId);
+    const target = named == null ? null : accessList.find((a) => a?.id === named.base) ?? null;
     if (target == null || target.clientData?.cmc?.role !== 'counterparty') {
       return {
         ok: false,
         reason: CmcErrorIds.SCOPE_UPDATE_TARGET_NOT_COUNTERPARTY,
         detail: { accessId: content.accessId },
+      };
+    }
+    if (named!.serial != null && named!.serial !== (target.serial ?? null)) {
+      return {
+        ok: false,
+        reason: CmcErrorIds.SCOPE_UPDATE_TARGET_STALE,
+        detail: { accessId: content.accessId, currentSerial: target.serial ?? null },
       };
     }
     // The peer notified is resolved from the trigger stream: the grant changed

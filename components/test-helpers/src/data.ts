@@ -11,7 +11,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = require('path').dirname(__filename);
 
 /**
- * Regroups shared test data and related  helper functions.
+ * Regroups shared test data and related helper functions.
  */
 
 const childProcess = require('child_process');
@@ -47,7 +47,7 @@ export const resetUsers = async () => {
   // webhooks are reset by the callers (resetAccesses, resetProfile, ...).
   await usersRepository.deleteAll({ keepUserCollections: true });
   for (const user of users) {
-    const userObj = new User(deepMerge(customAccountProperties, user)); // might alter storage "dump data" script
+    const userObj = new User(deepMerge({}, customAccountProperties, user)); // might alter storage "dump data" script
     userLocalDirectory.forgetErasedTestOnly(userObj.id); // fixed ids, possibly erased by an earlier test
     await usersRepository.insertOne(userObj, false, true);
   }
@@ -105,12 +105,9 @@ function addCorrectAttachmentIds (allEvents: any) {
 export { addCorrectAttachmentIds };
 
 export const resetEvents = function resetEvents (done: any, user: any) {
-  // deleteData(storage.user.events, user || defaultUser, events, done);
   user = user || defaultUser;
-  // Lazy-attach integrity to fixture events — the static .map() at
-  // data/events.ts module-load no longer does this (dropped with the
-  // TypeScript migration) because integrity computation needs
-  // post-boiler-init algorithm.
+  // Integrity is attached here and not when data/events.ts loads: computing it
+  // needs the loaded configuration.
   ensureEventsIntegrity();
   const eventsToWrite = events.map((e: any) => structuredClone(e));
   (async () => {
@@ -195,10 +192,8 @@ const attachments = {
 };
 export { attachments };
 
-// following https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity
-// compute sri with openssl
-// cat FILENAME.js | openssl dgst -sha384 -binary | openssl base64 -A
-// replaces: 'sha256 ' + crypto.createHash('sha256').update(data).digest('hex');
+// SHA-256 hash of the file in the format of
+// https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity
 function getSubresourceIntegrity (filePath: any) {
   const algorithm = 'sha256';
   return (algorithm +
@@ -220,14 +215,6 @@ function getAttachmentInfo (id: any, filename: any, type: any) {
     integrity
   };
 }
-
-/**
- * Fetches the database structure for a given version
- *
- */
-export const getStructure = function (version: any) {
-  return require(path.join(__dirname, '/structure/', version));
-};
 
 function buildCustomAccountProperties () {
   const customStreams = getConfigUnsafe(true).get('custom:systemStreams:account');

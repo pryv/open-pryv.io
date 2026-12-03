@@ -8,15 +8,12 @@ import { createRequire } from 'node:module';
 import type { Request, Response, NextFunction } from 'express';
 const require = createRequire(import.meta.url);
 
-/**
- * Just validates that the request is of one of the specified content types; otherwise returns a
- * 415 error.
- */
-
 const errors = require('errors').factory;
 
 /**
- * Accepts a variable number of content types as arguments.
+ * Middleware that refuses a request of none of the accepted content types
+ * (`unsupportedContentType`), or without a `Content-Type` header
+ * (`missingHeader`). Without accepted types, every request passes.
  */
 function checkContentType (...acceptedTypes: string[]) {
   const count = acceptedTypes.length;

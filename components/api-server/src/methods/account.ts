@@ -49,6 +49,7 @@ type EmailsUserContext = {
 const errors = require('errors').factory;
 const { isAccessAlias } = require('business/src/accesses/aliasAddressing.ts') as typeof import('business/src/accesses/aliasAddressing.ts');
 const commonFns = require('./helpers/commonFunctions.ts');
+const { accountQuotasView, readAccountLimits } = require('./helpers/accountQuotas.ts') as typeof import('./helpers/accountQuotas.ts');
 const mailing = require('./helpers/mailing.ts');
 const methodsSchema = require('../schema/accountMethods.ts');
 
@@ -124,6 +125,13 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         // legacy field for users whose container has not been seeded yet.
         account.emails = await emailsContainer.listViews(
           context.user.id, account.email as string | null);
+        try {
+          const quotas = await accountQuotasView(context.user.id!, readAccountLimits((key: string) => config.get(key)));
+          if (quotas != null) account.quotas = quotas;
+        } catch (err) {
+          // a figure that cannot be counted now: the account is answered without it
+          logger.warn('account.get: the quotas could not be counted: ' + (err as Error).message);
+        }
         result.account = account;
         next();
       } catch (err) {
@@ -142,9 +150,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     validateThatAllFieldsAreEditable,
     countEmailLookups,
     refuseUnprovedLegacyEmail,
-    updateDataOnPlatform,
-    updateAccount,
-    syncLegacyEmailToContainer,
+    writeAccountFields,
     applyEmailsOperations,
     addUserBusinessToContext,
     buildResultData
@@ -622,46 +628,58 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     });
   }
 
-  async function updateDataOnPlatform (context: MethodContext, params: { update: Record<string, unknown> }, _result: ResultBag, next: Next) {
+  // The singular fields: platform rows, account, then the emails container. A
+  // change of `email` is one change of the primary: the three steps run under
+  // the lock the other ones take.
+  async function writeAccountFields (context: MethodContext, params: { update: Record<string, unknown> }, _result: ResultBag, next: Next) {
     if (Object.keys(params.update).length === 0) return next();
+    const write = async (assertHeld: () => void) => {
+      const prepared = await platformOperations(context, params);
+      assertHeld();
+      await platform.updateUser(context.user.username, prepared);
+      await updateAccount(context, params);
+      await syncLegacyEmailToContainer(context, params);
+    };
     try {
-      const accountMap = accountStreams.accountMap;
-      const operations: Array<Record<string, unknown>> = [];
-      for (const [key, value] of Object.entries(params.update)) {
-        // get previous value of the field;
-        const previousValue = await usersRepository.getOnePropertyValue(context.user.id, key);
-        // Stash the previous email so the container sync knows the old primary.
-        if (key === 'email') { context.previousEmail = (previousValue as string | null) ?? null; }
-        operations.push({
-          action: 'update',
-          key,
-          value,
-          previousValue,
-          isUnique: accountMap[accountStreams.toStreamId(key)].isUnique,
-          isActive: true
-        });
+      if (Object.prototype.hasOwnProperty.call(params.update, 'email')) {
+        await emailsOperations.withPrimaryLock(context.user.id as string, write);
+      } else {
+        await write(() => {});
       }
-      await platform.updateUser(context.user.username, operations);
     } catch (err) {
       return next(err);
     }
     next();
   }
 
-  async function updateAccount (context: MethodContext, params: { update: Record<string, unknown> }, _result: ResultBag, next: Next) {
-    if (Object.keys(params.update).length === 0) return next();
-    try {
-      const accessId = context.access?.id
-        ? context.access.id
-        : UserRepositoryOptions.SYSTEM_USER_ACCESS_ID;
-      await usersRepository.updateOne(context.user, params.update, accessId);
-      pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
-      // account fields are events too (and a new primary changes its `verification/email`)
-      pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
-    } catch (err) {
-      return next(err);
+  async function platformOperations (context: MethodContext, params: { update: Record<string, unknown> }): Promise<Array<Record<string, unknown>>> {
+    const accountMap = accountStreams.accountMap;
+    const operations: Array<Record<string, unknown>> = [];
+    for (const [key, value] of Object.entries(params.update)) {
+      // get previous value of the field;
+      const previousValue = await usersRepository.getOnePropertyValue(context.user.id, key);
+      // Stash the previous email so the container sync knows the old primary.
+      if (key === 'email') { context.previousEmail = (previousValue as string | null) ?? null; }
+      operations.push({
+        action: 'update',
+        key,
+        value,
+        previousValue,
+        isUnique: accountMap[accountStreams.toStreamId(key)].isUnique,
+        isActive: true
+      });
     }
-    next();
+    return operations;
+  }
+
+  async function updateAccount (context: MethodContext, params: { update: Record<string, unknown> }): Promise<void> {
+    const accessId = context.access?.id
+      ? context.access.id
+      : UserRepositoryOptions.SYSTEM_USER_ACCESS_ID;
+    await usersRepository.updateOne(context.user, params.update, accessId);
+    pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_ACCOUNT_CHANGED);
+    // account fields are events too (and a new primary changes its `verification/email`)
+    pubsub.notifications.emit(context.user.username, pubsub.USERNAME_BASED_EVENTS_CHANGED);
   }
 
   // A completed reset leaves no previously issued personal credential valid:
@@ -720,19 +738,14 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
 
   // After the legacy email swap, mirror the change into the multi-email
   // container (promote/create the new primary, keep the old one as verified).
-  async function syncLegacyEmailToContainer (context: MethodContext, params: { update: Record<string, unknown> }, _result: ResultBag, next: Next) {
-    if (!Object.prototype.hasOwnProperty.call(params.update, 'email')) return next();
-    try {
-      const oldValue = context.previousEmail ?? null;
-      const newValue = params.update.email as string;
-      const ctx = await emailsContext(context);
-      ctx.legacyEmail = oldValue; // seed from the pre-change primary if needed
-      await emailsOperations.reconcileLegacyPrimaryChange(
-        { errors, usersRepository }, ctx, oldValue, newValue);
-    } catch (err) {
-      return next(err);
-    }
-    next();
+  async function syncLegacyEmailToContainer (context: MethodContext, params: { update: Record<string, unknown> }): Promise<void> {
+    if (!Object.prototype.hasOwnProperty.call(params.update, 'email')) return;
+    const oldValue = context.previousEmail ?? null;
+    const newValue = params.update.email as string;
+    const ctx = await emailsContext(context);
+    ctx.legacyEmail = oldValue; // seed from the pre-change primary if needed
+    await emailsOperations.reconcileLegacyPrimaryChange(
+      { errors, usersRepository }, ctx, oldValue, newValue);
   }
 
   // Apply the `emails` operations object, in the order add, setPrimary, remove,

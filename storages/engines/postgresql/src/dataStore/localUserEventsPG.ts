@@ -10,6 +10,7 @@ import type { Readable as ReadableType } from 'node:stream';
 import type { NormalizedCondition } from '../../../../shared/contentQueryConditions.ts';
 
 import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
+import type { EventCountQuery, EventSizeCaps, EventSizes, LocalUsage, UsageBounds } from '../../../../interfaces/_shared/types.ts';
 const require = createRequire(import.meta.url);
 
 /**
@@ -277,7 +278,7 @@ const USER_EVENTS_IMPL = {
    * One page (keyset on the id, like `_getAllStatesPage`) of the user's event
    * rows missing any of `created` / `createdBy` / `modified` / `modifiedBy`.
    * Deleted rows are excluded: the deletion modes clear these columns on
-   * purpose. Version rows are excluded: no supported write path addresses one
+   * purpose. Version rows are excluded, they are counted only
    * (see `_countUnstampedVersionRows`). Trashed rows are included.
    */
   async _getUnstampedPage (this: Store, userId: string, afterId: string | null, limit: number): Promise<EventLike[]> {
@@ -298,6 +299,40 @@ const USER_EVENTS_IMPL = {
       [userId]
     );
     return Number(res.rows[0]?.n ?? 0);
+  },
+
+  /**
+   * One page (keyset on the row id) of the user's event rows of `types`:
+   * heads in any state (trashed and deleted included) and version rows, each
+   * with its own id and, for a version row, its `headId`.
+   */
+  async _getRowsOfTypesPage (this: Store, userId: string, types: string[], afterId: string | null, limit: number): Promise<EventLike[]> {
+    const res = await this.db.query(
+      `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND type = ANY($2::text[]) AND id > $3 ORDER BY id ASC LIMIT $4`,
+      [userId, types, afterId ?? '', limit]
+    );
+    return res.rows.map(rowToEvent).filter((e): e is EventLike => e !== null);
+  },
+
+  /**
+   * Replace the content and the integrity of one row, a head or a version row
+   * (`rowId` is the row's own id): `rewrite` receives the row as stored now,
+   * under a row lock, and returns the two values, or null to write nothing.
+   * No version row is added and no other column changes. For maintenance
+   * tools removing something from stored rows; `rewrite` must be synchronous.
+   * @returns whether the row was written
+   */
+  async _rewriteRowContent (this: Store, userId: string, rowId: string, rewrite: (row: EventLike) => { content: unknown, integrity?: string | null } | null): Promise<boolean> {
+    return await this.db.withTransaction(async (client) => {
+      const res = await client.query(`SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2 FOR UPDATE`, [userId, rowId]);
+      const row = rowToEvent(res.rows[0]);
+      if (row == null) return false;
+      const next = rewrite(row);
+      if (next == null) return false;
+      const upd = await client.query(`UPDATE ${this.t.events} SET content = $3, integrity = $4 WHERE user_id = $1 AND id = $2`,
+        [userId, rowId, toPGValue('content', next.content), next.integrity ?? null]);
+      return upd.rowCount === 1;
+    });
   },
 
   async create (this: Store, userId: string, event: EventLike, transaction: Transaction): Promise<EventLike> {
@@ -560,6 +595,74 @@ const USER_EVENTS_IMPL = {
       [userId]
     );
     return { count: res.rows[0].cnt as number };
+  },
+
+  /**
+   * What the account holds against its quotas: live events (history versions
+   * and deletion records excluded, trashed ones included), counted up to
+   * `maxEvents` + 1, and the total size of the files attached to them. Only
+   * the figures asked for are read. The count stops at its bound in matches,
+   * not in rows read: deletion records and versions are read past.
+   */
+  async _getUsage (this: Store, userId: string, bounds: UsageBounds): Promise<LocalUsage> {
+    const usage: LocalUsage = {};
+    if (bounds.maxEvents != null) {
+      const res = await this.db.query(
+        `SELECT COUNT(*)::int AS cnt FROM (SELECT 1 FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND deleted IS NULL LIMIT $2) held`,
+        [userId, bounds.maxEvents + 1]
+      );
+      usage.events = res.rows[0].cnt as number;
+    }
+    if (bounds.attachmentBytes === true) {
+      const res = await this.db.query(
+        `SELECT COALESCE(SUM(CASE WHEN jsonb_typeof(a.file->'size') = 'number' THEN (a.file->>'size')::numeric ELSE 0 END), 0)::float8 AS bytes
+         FROM ${this.t.events} e
+         CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(e.attachments) = 'array' THEN e.attachments ELSE '[]'::jsonb END) AS a(file)
+         WHERE e.user_id = $1 AND e.head_id IS NULL AND e.deleted IS NULL AND e.attachments IS NOT NULL`,
+        [userId]
+      );
+      usage.attachmentBytes = res.rows[0].bytes as number;
+    }
+    return usage;
+  },
+
+  /** Live events matching `query`, counted up to `max` + 1. */
+  async _countLive (this: Store, userId: string, query: EventCountQuery, max: number): Promise<number> {
+    const conditions = ['user_id = $1', 'type = $2', 'head_id IS NULL', 'deleted IS NULL'];
+    const params: unknown[] = [userId, query.type];
+    const param = (value: unknown) => '$' + params.push(value);
+    if (query.createdBy != null) {
+      const by = param(query.createdBy) + '::text';
+      conditions.push(`(created_by = ${by} OR starts_with(created_by, ${by} || ' '))`);
+    }
+    if (query.content != null) conditions.push(`content->>${param(query.content.key)}::text = ${param(query.content.value)}::text`);
+    if (query.streamPrefix != null) {
+      conditions.push(`EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(stream_ids) = 'array' THEN stream_ids ELSE '[]'::jsonb END) AS s(id) WHERE starts_with(s.id, ${param(query.streamPrefix)}::text))`);
+    }
+    const res = await this.db.query(
+      `SELECT COUNT(*)::int AS cnt FROM (SELECT 1 FROM ${this.t.events} WHERE ${conditions.join(' AND ')} LIMIT ${param(max + 1)}) live`, params);
+    return res.rows[0].cnt as number;
+  },
+
+  /** Field sizes of the live events, against `caps` (the `jsonb` text form, attachments counted). */
+  async _getSizes (this: Store, userId: string, caps: EventSizeCaps): Promise<EventSizes> {
+    const measures = {
+      content: 'octet_length(content::text)',
+      clientData: 'octet_length(client_data::text)',
+      description: 'octet_length(description)',
+      attachments: "jsonb_array_length(CASE WHEN jsonb_typeof(attachments) = 'array' THEN attachments ELSE '[]'::jsonb END)"
+    };
+    const names = Object.keys(measures) as Array<keyof EventSizeCaps>;
+    const res = await this.db.query(
+      'SELECT ' + names.map((name, i) => `COUNT(*) FILTER (WHERE ${name}_size > $${i + 2})::int AS ${name}_over, COALESCE(MAX(${name}_size), 0)::int AS ${name}_max`).join(', ') +
+      ' FROM (SELECT ' + names.map((name) => `${measures[name]} AS ${name}_size`).join(', ') +
+      ` FROM ${this.t.events} WHERE user_id = $1 AND head_id IS NULL AND deleted IS NULL) sizes`,
+      [userId, ...names.map((name) => caps[name])]
+    );
+    const row = res.rows[0];
+    // unquoted aliases come back in lower case
+    return Object.fromEntries(names.map((name) => [name,
+      { over: row[`${name}_over`.toLowerCase()] as number, max: row[`${name}_max`.toLowerCase()] as number }])) as EventSizes;
   },
 
   async _getFilesStorageInfos (this: Store, userId: string): Promise<{ sizeKb: number }> {

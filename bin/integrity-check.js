@@ -27,6 +27,7 @@
 // tool with the same `--config <file>`, so it checks that core's own storage.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 const { describePlatformIntegrity } = require('../storages/interfaces/platformStorage/PlatformDB.ts');
 
 // Before boiler init: its argv parser would otherwise answer `--help` itself.
@@ -79,7 +80,7 @@ require('@pryv/boiler').init({
 
     if (args.help) {
       printUsage();
-      process.exit(args.usageError ? 1 : 0);
+      await exitOnceWritten(args.usageError ? 1 : 0);
     }
 
     // Initialize storage
@@ -108,7 +109,7 @@ require('@pryv/boiler').init({
       if (args.platform) {
         if (args.json) console.log(JSON.stringify(platformReport, null, 2));
         else printPlatformReport(platformReport);
-        process.exit(platformReport.ok ? 0 : 1);
+        await exitOnceWritten(platformReport.ok ? 0 : 1);
       }
     }
 
@@ -155,11 +156,11 @@ require('@pryv/boiler').init({
     // Exit: 1 if any errors (users or platform DB), else 2 if any user could not be verified, else 0.
     const hasErrors = reports.some(r => !r.ok) || (platformReport != null && !platformReport.ok);
     const anyUnverified = reports.some(r => !r.verified);
-    process.exit(hasErrors ? 1 : (anyUnverified ? 2 : 0));
+    await exitOnceWritten(hasErrors ? 1 : (anyUnverified ? 2 : 0));
   } catch (err) {
     console.error('Error:', err.message);
     if (process.env.DEBUG) console.error(err.stack);
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

@@ -29,6 +29,7 @@
 // (as the API does), unless `--force`.
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 const fs = require('fs');
 
 const argv = process.argv.slice(2);
@@ -91,10 +92,10 @@ require('@pryv/boiler').init({
       case 'files-report': status = await filesReportCommand(ctx); break;
       default: throw new Error('unknown command');
     }
-    process.exit(status);
+    await exitOnceWritten(status);
   } catch (err) {
     console.error('platform-config: ' + ((err && err.message) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

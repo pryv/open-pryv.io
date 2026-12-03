@@ -108,6 +108,7 @@
 // that could not be read or reconciled).
 
 const path = require('path');
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 // The settle delay an erasure of a named account (--apply --user-id) needs
 // at least: below it the second look comes too soon to see a registration or
@@ -180,8 +181,8 @@ require('@pryv/boiler').init({
         forceEmptyLocal: args.forceEmptyLocal
       });
       printRegistrationsSummary(s, platform.coreId);
-      if (s.refusedEmptyLocal === true) process.exit(3);
-      process.exit(s.noPassword.some((c) => c.status === 'failed') ? 1 : 0);
+      if (s.refusedEmptyLocal === true) await exitOnceWritten(3);
+      await exitOnceWritten(s.noPassword.some((c) => c.status === 'failed') ? 1 : 0);
     }
 
     if (args.fields) {
@@ -192,13 +193,13 @@ require('@pryv/boiler').init({
         forceEmptyLocal: args.forceEmptyLocal
       });
       printFieldsSummary(s, platform.coreId);
-      process.exit(fieldsExitCode(s));
+      await exitOnceWritten(fieldsExitCode(s));
     }
 
     if (args.cmcRetries) {
       const s = await usersRepository.reconcileCmcRetryOrphans({ apply: args.apply, forceEmptyLocal: args.forceEmptyLocal });
       printCmcRetriesSummary(s, platform.coreId);
-      process.exit(s.refusedEmptyLocal === true ? 3 : 0);
+      await exitOnceWritten(s.refusedEmptyLocal === true ? 3 : 0);
     }
 
     if (args.extIds) {
@@ -234,14 +235,14 @@ require('@pryv/boiler').init({
           'this core. That is more likely a lost table (a partial restore, a wrong --config) than ids ' +
           'nobody holds, and deleting the rows would free every id of this core. Nothing was deleted. ' +
           'Check the core\'s storage; if the table is really meant to be empty, run again with --force-empty-local.');
-        process.exit(3);
+        await exitOnceWritten(3);
       }
       if (s.namespaceMissing > 0) {
         console.log('    ! some local ids match no namespace: after a pepper rotation or a switch from ' +
           'hashed to cleartext mode, run again with --old-pepper <retired pepper>; otherwise restore the ' +
           'namespace row (with its salt) from a backup, or release those ids');
       }
-      process.exit(0);
+      await exitOnceWritten(0);
     }
 
     if (args.addressAliasShape) {
@@ -255,7 +256,7 @@ require('@pryv/boiler').init({
           'aliases on, each is read as an address alias of its account (listed, counted in its budget, ' +
           'deletable by the owner, adoptable by an OAuth consent)');
       }
-      process.exit(0);
+      await exitOnceWritten(0);
     }
 
     if (args.emails) {
@@ -276,9 +277,9 @@ require('@pryv/boiler').init({
       }
       if (s.failed.length > 0) {
         console.log('  could not be read        ' + s.failed.length + ': ' + s.failed.join(', ') + ' (see the log; run again)');
-        process.exit(1);
+        await exitOnceWritten(1);
       }
-      process.exit(0);
+      await exitOnceWritten(0);
     }
 
     const summary = await usersRepository.reconcileUserCoreMap(args.dryRun,
@@ -306,12 +307,12 @@ require('@pryv/boiler').init({
         'with no account left, and deleting the rows would unroute every name of this core. Nothing was ' +
         'deleted. Check the core\'s storage; if the index is really meant to be empty, run again with ' +
         '--force-empty-local.');
-      process.exit(3);
+      await exitOnceWritten(3);
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
     console.error('reconcile-user-cores: ' + ((err && err.stack) || err));
-    process.exit(1);
+    await exitOnceWritten(1);
   }
 })();
 

@@ -6,6 +6,7 @@
  */
 
 import { createRequire } from 'node:module';
+import type { EventCountQuery, EventSizeCaps, EventSizes } from '../../../../interfaces/_shared/types.ts';
 import type { Logger } from '@pryv/boiler';
 import type { Readable as NodeReadable } from 'node:stream';
 import type { NormalizedCondition, ScalarValue } from '../../../../shared/contentQueryConditions.ts';
@@ -576,6 +577,57 @@ UserDatabase.prototype.countEvents = function (this: UserDatabaseInstance): numb
   return (res?.count as number) || 0;
 };
 
+/** Live events (no history version, no deletion record), counted up to `limit`. */
+UserDatabase.prototype.countHeldEvents = function (this: UserDatabaseInstance, limit: number): number {
+  const res = this.db.prepare('SELECT count(*) AS count FROM (SELECT 1 FROM events WHERE headId IS NULL AND deleted IS NULL LIMIT ?)').get(limit);
+  return (res?.count as number) || 0;
+};
+
+/** Total size of the files attached to the live events. */
+UserDatabase.prototype.sumAttachmentBytes = function (this: UserDatabaseInstance): number {
+  const res = this.db.prepare(
+    "SELECT COALESCE(SUM(json_extract(a.value, '$.size')), 0) AS bytes FROM events e, json_each(e.attachments) a " +
+    'WHERE e.headId IS NULL AND e.deleted IS NULL AND e.attachments IS NOT NULL').get();
+  return (res?.bytes as number) || 0;
+};
+
+/** Live events matching `query`, counted up to `max` + 1. */
+UserDatabase.prototype.countLiveEvents = function (this: UserDatabaseInstance, query: EventCountQuery, max: number): number {
+  const conditions = ['type = ?', 'headId IS NULL', 'deleted IS NULL'];
+  const params: Array<string | number> = [query.type];
+  if (query.createdBy != null) {
+    conditions.push("(createdBy = ? OR substr(createdBy, 1, length(?) + 1) = ? || ' ')");
+    params.push(query.createdBy, query.createdBy, query.createdBy);
+  }
+  if (query.content != null) {
+    conditions.push('json_extract(content, ?) = ?');
+    params.push(`$."${query.content.key}"`, query.content.value);
+  }
+  if (query.streamPrefix != null) {
+    // stored as ids joined by a space
+    conditions.push("instr(' ' || streamIds, ' ' || ?) > 0");
+    params.push(query.streamPrefix);
+  }
+  const res = this.db.prepare(`SELECT count(*) AS count FROM (SELECT 1 FROM events WHERE ${conditions.join(' AND ')} LIMIT ?)`).get(...params, max + 1);
+  return (res?.count as number) || 0;
+};
+
+/** Field sizes of the live events, against `caps` (bytes of the stored text; attachments counted). */
+UserDatabase.prototype.eventSizes = function (this: UserDatabaseInstance, caps: EventSizeCaps): EventSizes {
+  const measures = {
+    content: 'length(CAST(content AS BLOB))',
+    clientData: 'length(CAST(clientData AS BLOB))',
+    description: 'length(CAST(description AS BLOB))',
+    attachments: 'CASE WHEN attachments IS NULL THEN 0 ELSE json_array_length(attachments) END'
+  };
+  const names = Object.keys(measures) as Array<keyof EventSizeCaps>;
+  const row = this.db.prepare(
+    'SELECT ' + names.map((name) => `COALESCE(SUM(${name}_size > ?), 0) AS ${name}_over, COALESCE(MAX(${name}_size), 0) AS ${name}_max`).join(', ') +
+    ' FROM (SELECT ' + names.map((name) => `${measures[name]} AS ${name}_size`).join(', ') +
+    ' FROM events WHERE headId IS NULL AND deleted IS NULL)').get(...names.map((name) => caps[name])) as Record<string, number>;
+  return Object.fromEntries(names.map((name) => [name, { over: row[`${name}_over`], max: row[`${name}_max`] }])) as EventSizes;
+};
+
 UserDatabase.prototype.createEvent = async function (this: UserDatabaseInstance, event: DomainEvent): Promise<void> {
   const dbEvent = eventsSchema.toDB(event);
   this.logger.debug(`(async) CREATE event: ${JSON.stringify(dbEvent)}`);
@@ -697,8 +749,8 @@ const UNSTAMPED = '(created IS NULL OR createdBy IS NULL OR modified IS NULL OR 
 /**
  * Up to `limit` event rows missing any tracking property, whose id sorts after
  * `afterId`, in id order (keyset paging). Deleted rows are excluded (the
- * deletion modes clear these columns on purpose), and so are version rows (no
- * supported write path addresses one; see `countUnstampedVersionRows`).
+ * deletion modes clear these columns on purpose), and so are version rows
+ * (counted only, see `countUnstampedVersionRows`).
  */
 UserDatabase.prototype.getUnstampedPage = function (this: UserDatabaseInstance, afterId: string | null, limit: number): DomainEvent[] {
   return this.db.prepare(`SELECT * FROM events WHERE headId IS NULL AND deleted IS NULL AND ${UNSTAMPED} AND eventid > ? ORDER BY eventid ASC LIMIT ?`)
@@ -710,6 +762,46 @@ UserDatabase.prototype.getUnstampedPage = function (this: UserDatabaseInstance, 
 UserDatabase.prototype.countUnstampedVersionRows = function (this: UserDatabaseInstance): number {
   const row = this.db.prepare(`SELECT COUNT(*) AS n FROM events WHERE headId IS NOT NULL AND ${UNSTAMPED}`).get() as { n: number } | undefined;
   return Number(row?.n ?? 0);
+};
+
+/**
+ * Up to `limit` event rows of `types` whose id sorts after `afterId`, in id
+ * order (keyset paging): heads in any state and version rows (with their own
+ * id and `headId`). A row that does not read throws, naming it (`rowId`).
+ */
+UserDatabase.prototype.getRowsOfTypesPage = function (this: UserDatabaseInstance, types: string[], afterId: string | null, limit: number): DomainEvent[] {
+  return this.db.prepare(`SELECT * FROM events WHERE type IN (${types.map(() => '?').join(', ')}) AND eventid > ? ORDER BY eventid ASC LIMIT ?`)
+    .all(...types, afterId ?? '', limit)
+    .map((row) => {
+      const rowId = row.eventid;
+      try {
+        return eventsSchema.fromDB(row);
+      } catch (_e) {
+        // The parse error quotes the stored text: only the row is named.
+        throw Object.assign(new Error('event row not readable'), { name: 'UnreadableRowError', rowId });
+      }
+    });
+};
+
+/**
+ * Replace the content and the integrity of one row (head or version row, by
+ * its own id) in one immediate transaction; see the store's `_rewriteRowContent`.
+ */
+UserDatabase.prototype.rewriteRowContent = async function (this: UserDatabaseInstance, rowId: string, rewrite: (row: DomainEvent) => { content: unknown, integrity?: string | null } | null): Promise<boolean> {
+  let written = false;
+  const run = this.db.transaction(() => {
+    written = false;
+    const row = this.db.prepare('SELECT * FROM events WHERE eventid = ?').get(rowId);
+    if (row == null) return;
+    const next = rewrite(eventsSchema.fromDB(row));
+    if (next == null) return;
+    const res = this.db.prepare('UPDATE events SET content = ?, integrity = ? WHERE eventid = ?')
+      .run(next.content == null ? null : JSON.stringify(next.content), next.integrity ?? null, rowId);
+    written = res.changes === 1;
+  });
+  // A retry after SQLITE_BUSY re-runs the whole (rolled back) transaction.
+  await concurrentSafeWrite.execute(() => { run.immediate(); });
+  return written;
 };
 
 UserDatabase.prototype.minimizeEventHistory = async function (this: UserDatabaseInstance, eventId: string, fieldsToRemove: string[]): Promise<void> {

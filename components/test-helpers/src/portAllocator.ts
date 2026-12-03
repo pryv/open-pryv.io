@@ -22,7 +22,7 @@ function getLog () {
       const { getLogger } = require('@pryv/boiler');
       logger = getLogger('port-allocator');
     } catch (e) {
-      // Boiler not initialized yet, use console
+      // Boiler not available: no log
       logger = { debug: () => {} };
     }
   }
@@ -44,8 +44,8 @@ let nextPort = BASE_PORT_MIN + Math.floor(Math.random() * (BASE_PORT_MAX - BASE_
 const DEFAULT_HOST = '127.0.0.1';
 
 /**
- * Allocates a free port for testing
- * @param host - The address the server will bind
+ * A port free on `host` (the address the server will bind) when probed; it is
+ * not held, so bind it soon
  */
 async function allocatePort (host: string = DEFAULT_HOST) {
   // Keep trying until we find a free port, wrapping around the range once.
@@ -64,9 +64,7 @@ async function allocatePort (host: string = DEFAULT_HOST) {
 }
 
 /**
- * Checks if a port is available by attempting to bind to it
- * @param port - The port to check
- * @param host - The address the server will bind
+ * Checks if a port is available by attempting to bind to it on `host`
  */
 function isPortAvailable (port: any, host: string = DEFAULT_HOST) {
   return new Promise((resolve) => {
@@ -85,10 +83,6 @@ function isPortAvailable (port: any, host: string = DEFAULT_HOST) {
   });
 }
 
-/**
- * Allocates multiple ports at once
- * @param count - Number of ports to allocate
- */
 async function allocatePorts (count: any) {
   const ports: number[] = [];
   for (let i = 0; i < count; i++) {
@@ -98,8 +92,7 @@ async function allocatePorts (count: any) {
 }
 
 /**
- * Resets the port allocator (useful for test setup)
- * @param basePort - Starting port number (defaults to random in range)
+ * Moves the next port tried to `basePort` (default: random in range)
  */
 function reset (basePort: any) {
   nextPort = basePort || (BASE_PORT_MIN + Math.floor(Math.random() * (BASE_PORT_MAX - BASE_PORT_MIN)));
