@@ -265,6 +265,8 @@ node bin/admin.js claim-code [--role owner] [--scope platform] [--ttl 15m]
 node bin/admin.js roles list
 node bin/admin.js roles revoke <userId|username> [--role <r>] [--scope <s>] [--force]
 node bin/admin.js sessions revoke <userId|username>
+node bin/admin.js audit tail [--method <id>] [--account <userId> | --username <name|->] [--since <when>] [--limit <n>]
+node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]
 ```
 
 `--config <file>` layers a host-config file as for `bin/master.js`. A username is looked up on the core the tool
@@ -316,6 +318,14 @@ administrator's own trail when the account is on the core. Reads are not audited
 (code replaced, setup finished, claim code minted, role revoked, sessions revoked) writes one line, never a code,
 to the tool's log and, when `audit.syslog.active`, to the audit syslog channel (notice level): the act, the role and
 scope, the target account id, the operating-system user and the core id.
+
+The platform trail of a core is kept until the operator sets `audit.platformTrail.retentionDays` (per core, in the
+configuration files only; null by default, else 30 to 36500 days). With a retention, the pass that follows the
+account auto-deletion sweep removes, once a day, the records older than that, oldest first, after writing the
+record of the removal in the trail (`admin.platformTrail.pruned`); a removal whose record cannot be written is not
+done. `bin/admin.js audit export` writes the trail (or a time range of it) as JSON Lines with a manifest holding
+its SHA-256, and records the export in the trail (`admin.cli.trail.exported`): export what must be kept before the
+retention removes it (INSTALL.md, Audit).
 
 ## Moving the platform store between engines
 

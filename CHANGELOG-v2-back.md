@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Platform trail retention: prefix removal on the audit engines, the pass, the export
+
+- `UserAuditDatabase` gains two optional methods (feature-detected, not in `REQUIRED_METHODS`, no interface
+  version change), implemented by both audit engines: `pruneRange(beforeTime, maxCount)` reads the oldest prefix
+  (count, first, last in the order `time, id`) and `pruneThrough(boundary, limit)` removes the oldest rows up to and
+  including that boundary, at most `limit`, in one statement. PostgreSQL: ranges of `idx_audit_time_id`, the
+  delete by row comparison `(time, eventid) <= (...)` on the write pool, `audit_event_streams` kept by its delete
+  trigger. SQLite: the `time` index, one `concurrentSafeWrite` transaction per call, the full-text index kept by its
+  trigger and the terms table refilled when rows went. Conformance cases `[ATRP1]` to `[ATRP6]`.
+- `audit/src/platformTrailRetention.ts`: the key's reader and boot check (`describePlatformTrailRetention`, used by
+  `config-validation.js` and `bin/check-config.js`), `platformTrailKeeps` (the audit filters keep a method's record)
+  and the pass `prunePlatformTrail` (injected trail, expiring state, record writer and clock): window key
+  `trail-prune/<coreId>` for 23 h in the platform store, released on a failure or at the cap (1000 per statement,
+  50 statements); range read, record, then removal of at most the recorded count. Wired by
+  `api-server/src/methods/helpers/platformTrailPrune.ts` (record through `recordAdminAct`, subject `system`) in
+  `startAccountAutoDeletionSweep` after `purgeExpiredManagedData`. Tests `[PTRT1]` to `[PTRT9]`, `[PTRC1]` to
+  `[PTRC5]`.
+- `audit/src/platformTrailExport.ts`: canonical line (`exportLine`: fixed top-level key order, nested keys sorted),
+  `writeTrailExport` (ties on `time` ordered by id, temporary file renamed, manifest last, 0600). `bin/admin.js`:
+  `audit export`, `--out` and `--until`; `recordAct` / `storeAct` take an optional `result`. Tests `[PTRE1]` to
+  `[PTRE8]`.
+- Classification row `audit.platformTrail.retentionDays` (public, core); method ids in
+  `audit/src/apiMethods/adminAudit.ts` (`all`, `withoutUser`).
+
 ### CMC: counterparty writes limited to its own channel messages
 
 - `hooks.ts` `counterpartyNotAuthorRefusal`, called first (after the personal-token pass) by
