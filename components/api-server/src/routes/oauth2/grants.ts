@@ -43,6 +43,7 @@ import { ADDRESS_ALIAS_UNAVAILABLE, addressAliasesOfAccount } from '../../method
 import { isAddressAliasShape } from 'business/src/users/aliasShape.ts';
 import { canonicalStreamId, parseStoreIdAndStoreItemId } from 'mall/src/helpers/storeDataUtils.ts';
 import { getMall } from 'mall';
+import { quotaAdded, quotaRefusal, readAccountLimits } from '../../methods/helpers/accountQuotas.ts';
 // The CMC relationship rule a consent follows: one live grant per (role,
 // counterparty, scope stream); a newer accept ends the older ones.
 import { relationshipGrantsOf } from 'cmc/src/replacedGrants.ts';
@@ -108,6 +109,13 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
     }
   }
 
+  // A consent that cannot complete because the account is at a quota is
+  // refused before its first write: nothing granted, nothing withdrawn.
+  async function requireRoom (context: Ctx, demand: { events?: number; accesses?: number }): Promise<void> {
+    const refusal = await quotaRefusal(context.user.id, readAccountLimits((key) => env.config.get(key)), demand, { fresh: true });
+    if (refusal != null) throw refusal;
+  }
+
   // The durable consent record for a granular OAuth grant is the CMC
   // data-grant on the user's account, keyed by the offer event id.
   function dataGrantOfOffer (accesses: DataGrant[], offerEventId: string): DataGrant | null {
@@ -136,6 +144,8 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
       // so poll for the data-grant (keyed by the accept event id the
       // plugin stamps on it) while watching the trigger for failure.
       const scopeStreamId = OAUTH_CMC_PARENT + ':' + clientId;
+      // (the accept trigger; the data-grant itself is the server's write)
+      await requireRoom(context, { events: 1 });
       await ensureStream(context, OAUTH_CMC_PARENT, ':_cmc:apps', 'OAuth2 grants');
       await ensureStream(context, scopeStreamId, OAUTH_CMC_PARENT, clientId);
       const created = await apiWrite(context, 'events.create', {
@@ -263,19 +273,24 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
     // /accept always hands the final set (the default forbids included): a
     // grant is never written without it.
     if (next == null) throw new Error('oauth2.createAccess: a registry consent needs the grant\'s final permissions');
+    await requireRoomForRegistryGrant(context, clientId, (grant) => replaces(grant));
     let current = await findRegistryGrant(context, clientId);
-    const currentAlias = typeof current?.alias === 'string' && current.alias.length > 0 ? current.alias : null;
-    const replace = adopt != null
-      ? currentAlias !== adopt
-      : (currentAlias != null) !== wantAlias || (atUsername && currentAlias != null && isAddressAliasShape(currentAlias));
-    if (current != null && replace) {
+    if (current != null && replaces(current)) {
       // Defence in depth: only a change of subject mode /accept checked (and
       // the user acknowledged) may replace the grant; a concurrent consent
       // that changed the grant in between is refused.
       if (subjectChange == null) throw new Error('oauth2.createAccess: the grant\'s subject mode changed during the consent');
       await deleteAccessChainRecorded({ id: context.user.id, username: context.user.username }, { id: parseAccessRef(current.id).base },
         { source: 'oauth2', cause: 'consent-subject-changed', ...askedBy(context) });
+      quotaAdded(context.user.id, { accesses: -1 });
       current = null;
+    }
+    /** Whether the consent needs another grant than this one (another subject). */
+    function replaces (grant: DataGrant): boolean {
+      const alias = typeof grant.alias === 'string' && grant.alias.length > 0 ? grant.alias : null;
+      return adopt != null
+        ? alias !== adopt
+        : (alias != null) !== wantAlias || (atUsername && alias != null && isAddressAliasShape(alias));
     }
     // A changed grant re-cuts its live sessions: accesses.update does it
     // (reconcileSessionsOfGrant), for this write as for the owner's own.
@@ -440,6 +455,7 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
         await deleteAccessChainRecorded({ id: context.user.id, username: context.user.username },
           { id: parseAccessRef(grant.id).base, keepAddressAliases: true },
           { source: 'oauth2', cause: 'grant-expired-or-client-revoked', ...askedBy(context) });
+        quotaAdded(context.user.id, { accesses: -1 });
       }
       grant = null;
     }
@@ -447,6 +463,17 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
       await sessions.setGrantOf(context.user.id, context.user.username, grant.id, clientId);
     }
     return grant;
+  }
+
+  /** Room for the registry grant a consent is about to create: none needed when it reuses the current one, none more when it takes the place of one. */
+  async function requireRoomForRegistryGrant (context: Ctx, clientId: string, replaces: (grant: DataGrant) => boolean): Promise<void> {
+    if (readAccountLimits((key) => env.config.get(key)).maxAccesses <= 0) return;
+    const usable = await findRegistryGrant(context, clientId, { repair: false });
+    if (usable != null && !replaces(usable)) return;
+    const all = await apiRead(context, 'accesses.get', { includeExpired: true });
+    const takesPlace = (all?.accesses ?? []).some((a) =>
+      a?.type === 'app' && a?.name === REGISTRY_GRANT_PREFIX + clientId && a?.deviceName === REGISTRY_GRANT_DEVICE);
+    await requireRoom(context, { accesses: takesPlace ? 0 : 1 });
   }
 
   // The revoke epoch (ms) is read from the platform store at every consent

@@ -525,6 +525,97 @@ describe('[OPSE] pseudonymous OAuth subjects (alias on grants and sessions, alia
     assert.equal(info.status, 200, JSON.stringify(info.body));
   });
 
+  // Registry consents and the access quota. (Flat, not a nested suite: those
+  // run after the last test here, which deletes the account.)
+  const { NOT_HELD } = require('../src/methods/helpers/accountQuotas.ts');
+  const held = () => storageLayer.accesses.countHeld(userId, 100000, NOT_HELD);
+  const withQuota = (maxAccesses, fn) => withInjectedConfig({ limits: { account: { maxAccesses } } }, fn);
+  const plain = (permissions) => permissions.map(({ currentlyGranted: _c, currentLevel: _l, ...p }) => p);
+  async function ask (cid, scope, acknowledge) {
+    const flow = await authorize(scope, cid);
+    const o = await offer(flow, true);
+    return { flow, res: await accept(flow, plain(o.offer.permissions), { shownDigest: o.shownDigest, ...(acknowledge ? { acknowledgeSubjectChange: true } : {}) }) };
+  }
+  function assertFull (res) {
+    assert.equal(res.status, 403, JSON.stringify(res.body));
+    assert.equal(res.body.error, 'access_denied');
+    assert.equal(res.body.reason, 'quota-exceeded');
+  }
+
+  /** A client of its own, and something held whichever tests ran before (a quota of 0 is off). */
+  async function quotaClient () {
+    const own = await coreRequest.post('/' + who.username + '/accesses').set('Authorization', who.token)
+      .send({ type: 'shared', name: cuid(), permissions: [{ streamId: 'health', level: 'read' }] });
+    assert.equal(own.status, 201, JSON.stringify(own.body));
+    return await registry('Quota');
+  }
+
+  it('[OPSQ1] full: a first consent is refused, nothing granted; a re-authorization of a grant is accepted, sessions are not counted', async () => {
+    const cid = await quotaClient();
+    const base = await held();
+    await withQuota(base, async () => {
+      assertFull((await ask(cid, 'read/health')).res);
+      assert.equal(await grantOf(cid), null);
+      assert.equal(await held(), base);
+    });
+    await withQuota(base + 1, async () => {
+      const first = await ask(cid, 'read/health');
+      await exchange(first.flow, first.res);
+      for (let i = 0; i < 3; i++) {
+        const again = await ask(cid, 'read/health');
+        await exchange(again.flow, again.res);
+      }
+      assert.ok((await sessionsOf(cid)).length >= 4);
+      assert.equal(await held(), base + 1);
+    });
+    // above the quota: a consent that adds nothing is accepted
+    await withQuota(base, async () => {
+      const again = await ask(cid, 'read/health');
+      await exchange(again.flow, again.res);
+    });
+  });
+
+  it('[OPSQ2] a change of subject takes the place of the grant when the account is full, and is refused with the grant left when it is above', async () => {
+    const cid = await quotaClient();
+    const first = await ask(cid, 'read/health ctx/user');
+    const session = await exchange(first.flow, first.res);
+    const old = await grantOf(cid);
+    const base = await held();
+    const alive = () => coreRequest.get('/' + who.username + '/access-info').set('Authorization', session.access_token);
+    await withQuota(base - 1, async () => {
+      assertFull((await ask(cid, 'read/health ctx/user ctx/pseudo', true)).res);
+      assert.equal(baseOf((await grantOf(cid)).id), baseOf(old.id), 'the grant is left');
+      assert.equal((await alive()).status, 200, 'and its session');
+    });
+    await withQuota(base, async () => {
+      const change = await ask(cid, 'read/health ctx/user ctx/pseudo', true);
+      assert.equal(change.res.status, 200, JSON.stringify(change.res.body));
+      assert.notEqual(baseOf((await grantOf(cid)).id), baseOf(old.id));
+      assert.equal(await held(), base);
+    });
+  });
+
+  it('[OPSQ3] an expired grant is replaced when the account is full, and left when it is above', async () => {
+    const cid = await quotaClient();
+    const first = await ask(cid, 'read/health');
+    await exchange(first.flow, first.res);
+    const old = await grantOf(cid);
+    await new Promise((resolve, reject) => storageLayer.accesses.updateOne({ id: userId, username: who.username }, { id: baseOf(old.id) },
+      { expires: Date.now() / 1000 - 10, modified: Date.now() / 1000 }, (err) => (err != null ? reject(err) : resolve())));
+    const stored = () => new Promise((resolve, reject) => storageLayer.accesses.findOne({ id: userId, username: who.username }, { id: baseOf(old.id) }, null, (err, a) => (err != null ? reject(err) : resolve(a))));
+    const base = await held();
+    await withQuota(base - 1, async () => {
+      assertFull((await ask(cid, 'read/health')).res);
+      assert.ok(await stored() != null, 'left as it was');
+    });
+    await withQuota(base, async () => {
+      const again = await ask(cid, 'read/health');
+      assert.equal(again.res.status, 200, JSON.stringify(again.res.body));
+      assert.equal(await stored(), null);
+      assert.equal(await held(), base);
+    });
+  });
+
   // A grant may hold a feature name stored before the set of names was closed.
   async function addStoredUnknownFeature (grant) {
     const { integrity } = require('business');
