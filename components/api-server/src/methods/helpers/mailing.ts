@@ -128,6 +128,15 @@ export const sendmailMetered = function (mailClass: MailClass, emailSettings: Em
     });
 };
 
+/** A language tag (`en`, `fr`, `pt-BR`, `zh-Hant`): letters, then subtags of letters and digits. */
+const LANGUAGE_TAG = /^[A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*$/;
+
+/** `lang` when it is a language tag, else the default language (`en` without one). */
+export function mailLanguage (lang: unknown, defaultLang?: string): string {
+  if (typeof lang === 'string' && LANGUAGE_TAG.test(lang)) return lang;
+  return typeof defaultLang === 'string' && LANGUAGE_TAG.test(defaultLang) ? defaultLang : 'en';
+}
+
 /**
  * Helper function that modularizes the sending of an email,
  * should it be via Mandrill, the Pryv service-mail microservice, or
@@ -139,7 +148,11 @@ export const sendmailMetered = function (mailClass: MailClass, emailSettings: Em
  * @param lang: user prefered language
  * @param callback(err,res): called once the email is sent
  */
-export const sendmail = function (emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, lang: string, callback: MailCallback): void {
+export const sendmail = function (emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, requestedLang: string, callback: MailCallback): void {
+  // The language comes from account data: it names a template, and is a path
+  // segment of the mail-service URL, so anything but a language tag is
+  // replaced by the default (it could otherwise walk that URL elsewhere).
+  const lang = mailLanguage(requestedLang, emailSettings.defaultLang);
   const mailingMethod = emailSettings.method;
   switch (mailingMethod) {
     case 'in-process':

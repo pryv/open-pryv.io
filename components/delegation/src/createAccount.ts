@@ -57,8 +57,26 @@ type CoreResolution = {
   coreBaseUrl?: string;  // set when cross-core
 };
 
+/**
+ * What became of the address given to the creation: `proved` (the account's
+ * email, proved by code), `asserted` (the account's email, the platform asks
+ * no proof), `pending` (not the account's email until its holder opens the
+ * verification link).
+ */
+type EmailStatus = 'proved' | 'asserted' | 'pending';
+
 /** The account-provisioning result on the target core. */
-type ProvisionResult = { userId: string };
+type ProvisionResult = {
+  userId: string;
+  emailStatus?: EmailStatus;
+  emailVerificationSent?: boolean;
+  /**
+   * What may not be undone (a proof consumed, a mail sent): called once the
+   * relationship is written, never for a creation rolled back. Its outcome is
+   * merged into the answer; its failure does not fail the creation.
+   */
+  afterCommit?: () => Promise<{ emailVerificationSent?: boolean }>;
+};
 
 /** Params the target core needs to claim + create the account. */
 type ProvisionParams = {
@@ -68,12 +86,27 @@ type ProvisionParams = {
   language?: string;
   /** The invitation token, where the creating core's registration needs one. */
   invitationToken?: string;
+  /** The registration email-challenge proof for `email`, where the creating core requires one. */
+  emailProof?: string;
 };
 
 /** Ids of the target core's refusals answered to the delegate as they are (registration ids). */
 const INVITATION_TOKEN_INVALID = 'invitationToken-invalid';
 const ITEM_ALREADY_EXISTS = 'item-already-exists';
 const FORBIDDEN = 'forbidden';
+const EMAIL_NOT_VERIFIED = 'Email address not verified: request a verification code and verify it first.';
+
+function isEmailStatus (v: unknown): v is EmailStatus {
+  return v === 'proved' || v === 'asserted' || v === 'pending';
+}
+
+/** The email outcome fields of an answer, only those well formed (a peer's answer is not trusted further). */
+function emailOutcome (body: { emailStatus?: unknown; emailVerificationSent?: unknown }): { emailStatus?: EmailStatus; emailVerificationSent?: boolean } {
+  return {
+    ...(isEmailStatus(body.emailStatus) ? { emailStatus: body.emailStatus } : {}),
+    ...(typeof body.emailVerificationSent === 'boolean' ? { emailVerificationSent: body.emailVerificationSent } : {}),
+  };
+}
 
 type CreateAccountDeps = {
   mall: MallLike;
@@ -128,6 +161,7 @@ type CreateAccountPayload = {
   password?: string;
   language?: string;
   invitationToken?: string;
+  emailProof?: string;
   delegate: { username: string; hostSlug: string; userId?: string };
   notifyApiEndpoint?: string;
 };
@@ -136,6 +170,8 @@ type CreateAccountResponse = {
   controlApiEndpoint: string;
   relId: string;
   controlledHostSlug: string;
+  emailStatus?: EmailStatus;
+  emailVerificationSent?: boolean;
 };
 
 // ------------------------------------------------------------------ error type
@@ -162,7 +198,8 @@ async function createAccount (deps: CreateAccountDeps, params: {
   core?: string;
   language?: string;
   invitationToken?: string;
-}): Promise<{ delegation: Record<string, unknown>; apiEndpoint?: string }> {
+  emailProof?: string;
+}): Promise<{ delegation: Record<string, unknown>; apiEndpoint?: string; emailStatus?: EmailStatus; emailVerificationSent?: boolean }> {
   const { mall, now, idGen, self } = deps;
   const username = String(params.username || '').trim();
   if (username.length === 0) {
@@ -198,13 +235,14 @@ async function createAccount (deps: CreateAccountDeps, params: {
     notifyApiEndpoint,
   };
   if (typeof params.invitationToken === 'string') payload.invitationToken = params.invitationToken;
+  if (typeof params.emailProof === 'string') payload.emailProof = params.emailProof;
 
   let peer: PeerResult;
   try {
     peer = await deps.callCreateAccount(target, payload);
   } catch {
     // No detail in the answer: the call carries the notify endpoint, the new
-    // account's password and invitation token, which what it throws may
+    // account's password, invitation token and email proof, which what it throws may
     // quote. The host logs it.
     await sweepNotify(mall, params.aUserId, relId);
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
@@ -242,6 +280,9 @@ async function createAccount (deps: CreateAccountDeps, params: {
       status: C.STATUS.ACTIVE,
       activatedAt,
     },
+    // Absent when no email was given, or when the creating core runs an
+    // earlier release.
+    ...emailOutcome(body),
   };
 }
 
@@ -251,6 +292,13 @@ function mapCreateFailure (peer: PeerResult): DelegationError {
   const bodyId = body?.error?.id || body?.id;
   if (bodyId === INVITATION_TOKEN_INVALID) {
     return delegationError(INVITATION_TOKEN_INVALID, 'Invalid invitation token', 400);
+  }
+  // The email proof given for the address is not valid on the creating core.
+  if (bodyId === FORBIDDEN && peer.status === 403) {
+    const raw = body?.error?.data ?? body?.data;
+    if (raw != null && typeof raw === 'object' && (raw as { emailVerificationRequired?: unknown }).emailVerificationRequired === true) {
+      return delegationError(FORBIDDEN, EMAIL_NOT_VERIFIED, 403, { emailVerificationRequired: true });
+    }
   }
   // Registration closed on the creating core (its setup is pending).
   if (bodyId === FORBIDDEN && peer.status === 403) {
@@ -311,16 +359,20 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
 
   // 1. Claim the username platform-wide + create the user (optional email,
   //    optional password → random hash). Throws username-taken / creation-failed.
-  const { userId } = await deps.provisionAccount({
+  const provisioned = await deps.provisionAccount({
     username: payload.username,
     email: payload.email,
     password: payload.password,
     language: payload.language,
     ...(typeof payload.invitationToken === 'string' ? { invitationToken: payload.invitationToken } : {}),
+    // Passed as received: the host refuses a value that is not a string.
+    ...(payload.emailProof != null ? { emailProof: payload.emailProof } : {}),
   });
+  const userId = provisioned.userId;
 
   // 2. Provision the delegation substrate on B: control access + active anchor.
   //    Any failure here rolls the freshly-created account fully back.
+  let controlApiEndpoint: string;
   try {
     await store.ensureParents(mall, userId);
 
@@ -353,8 +405,7 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
       controlAccessId: control.id,
     };
     await store.createAnchor(mall, userId, anchorContent, now);
-
-    return { controlApiEndpoint: control.apiEndpoint, relId, controlledHostSlug: self.hostSlug };
+    controlApiEndpoint = control.apiEndpoint;
   } catch (err) {
     // Roll the whole account back: release the platform claim + delete the user
     // data. Best-effort — the original failure must surface.
@@ -369,6 +420,17 @@ async function handleSystemCreateAccount (deps: SystemCreateAccountDeps, payload
     throw delegationError(DelegationErrorIds.CREATION_FAILED,
       'Could not provision the delegation relationship for the new account', 502);
   }
+
+  // 3. Committed: what may not be undone (a proof consumed, a mail sent).
+  let committed: { emailVerificationSent?: boolean } = {};
+  if (provisioned.afterCommit != null) {
+    try {
+      committed = await provisioned.afterCommit();
+    } catch (err) {
+      try { deps.logFailure?.(err); } catch (_e) { /* the account stands */ }
+    }
+  }
+  return { controlApiEndpoint, relId, controlledHostSlug: self.hostSlug, ...emailOutcome({ ...provisioned, ...committed }) };
 }
 
 export { createAccount, handleSystemCreateAccount };
@@ -380,4 +442,5 @@ export type {
   CoreResolution,
   ProvisionParams,
   ProvisionResult,
+  EmailStatus,
 };
