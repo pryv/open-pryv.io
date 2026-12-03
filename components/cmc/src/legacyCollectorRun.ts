@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import {
-  LEGACY_COLLECTOR_TYPES, takeLegacyCollector, endpointNotUnderstood, leftoverFields,
+  LEGACY_COLLECTOR_TYPES, takeLegacyCollector, accountedFor, endpointNotUnderstood, leftoverFields,
   legacyCollectorState, collectorRecordInClientData, endpointUsernames, isOwnEndpoint, endpointAccount
 } from './legacyCollectorScrub.ts';
 import type { FoundCredential, EndpointConfig, Taken } from './legacyCollectorScrub.ts';
@@ -190,7 +190,8 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
     const entry = (kind: string, field: string): Record<string, unknown> =>
       ({ kind, account: { userId, username }, type, eventId, row: isVersion ? 'version' : 'current', eventState, recordState: state, field });
 
-    const { cleaned, found: credentials, consistent } = take(type, row.content);
+    const taken = take(type, row.content);
+    const { cleaned, found: credentials } = taken;
     for (const credential of credentials) {
       bucket.tokens.add(credential.token);
       const n = named.get(credential.token) ?? { hints: [], eventIds: new Set<string>() };
@@ -209,7 +210,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
       notUnderstood.push(label);
       found.push({ entry: entry('notUnderstood', 'apiEndpoint'), token: null });
     }
-    if (!consistent) {
+    if (!accountedFor(taken)) {
       refused.push(label);
       found.push({ entry: entry('refused', 'content'), token: null });
       if (!isVersion) account.left++;
@@ -329,9 +330,10 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
     let left = false;
     const written = await deps.events._rewriteRowContent(userId, id, (stored) => {
       left = false; // the callback may run again (a retried transaction)
-      const { cleaned, found: now, consistent } = take(stored.type, stored.content);
-      if (cleaned == null && consistent) return null;
-      if (cleaned == null || !consistent || now.length !== credentials || now.some((c) => !named.has(c.token))) {
+      const taken = take(stored.type, stored.content);
+      const { cleaned, found: now } = taken;
+      if (cleaned == null) return null;
+      if (!accountedFor(taken) || now.length !== credentials || now.some((c) => !named.has(c.token))) {
         left = true;
         return null;
       }

@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
 const {
-  LEGACY_COLLECTOR_TYPES, takeLegacyCollector, scrubLegacyCollector, legacyCollectorCredentials, endpointNotUnderstood,
+  LEGACY_COLLECTOR_TYPES, takeLegacyCollector, accountedFor, scrubLegacyCollector, legacyCollectorCredentials, endpointNotUnderstood,
   leftoverFields, legacyCollectorState, collectorRecordInClientData, endpointUsernames, isOwnEndpoint, endpointAccount,
 } = require('../src/legacyCollectorScrub.ts');
 
@@ -135,7 +135,9 @@ describe('[LGCU] cmc/legacyCollectorScrub', () => {
       for (const [type, content] of [[INVITE, { apiEndpoint: text }], [REQUEST, { deactivatedDetail: { deep: [text] } }], [REQUEST, { accessInfo: { x: text } }]]) {
         const taken = takeLegacyCollector(type, content);
         assert.deepEqual(taken.found.map((c) => c.token), tokens, text);
-        assert.equal(taken.consistent, true, text);
+        assert.equal(accountedFor(taken), true, text);
+        assert.equal(taken.changed, 1, text);
+        assert.equal(accountedFor({ ...taken, found: [] }), false, text);
         assert.ok(tokens.every((t) => !JSON.stringify(taken.cleaned).includes(t)), text);
         assert.ok(taken.found.every((c) => c.endpoint == null || !tokens.some((t) => c.endpoint.includes(t) && t === c.token)), text + ': no token in its own endpoint');
         if (host != null) assert.equal(endpointAccount(taken.found[0].endpoint).host, host, text);

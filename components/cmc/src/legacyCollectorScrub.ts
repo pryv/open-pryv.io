@@ -73,10 +73,15 @@ type FoundCredential = { token: string; endpoint: string | null; field: string; 
 /**
  * `cleaned`: the content without its tokens, null when there is nothing to
  * remove. `found`: the tokens removed. `changed`: the strings that differ or
- * are gone, counted on the result, independently of `found`: `consistent` is
- * false when some of them has no token found, and the row must be left.
+ * are gone, counted on the result, independently of `found`: when some of them
+ * has no token found (`accountedFor` is false), the row must be left.
  */
-type Taken = { cleaned: Bag | null; found: FoundCredential[]; changed: number; consistent: boolean };
+type Taken = { cleaned: Bag | null; found: FoundCredential[]; changed: number };
+
+/** Whether the tokens found account for every string the removal changes. */
+function accountedFor (taken: Taken): boolean {
+  return taken.changed === 0 ? taken.found.length === 0 : taken.found.length >= taken.changed;
+}
 
 function isBag (value: unknown): value is Bag {
   return value != null && typeof value === 'object' && !Array.isArray(value);
@@ -93,7 +98,7 @@ function urlFields (type: string): string[] {
  * input is not mutated.
  */
 function takeLegacyCollector (type: unknown, content: Content): Taken {
-  const none: Taken = { cleaned: null, found: [], changed: 0, consistent: true };
+  const none: Taken = { cleaned: null, found: [], changed: 0 };
   if (typeof type !== 'string' || !LEGACY_COLLECTOR_TYPES.includes(type) || !isBag(content)) return none;
   const found: FoundCredential[] = [];
   const said = saidOfEndpoint(type, content);
@@ -123,8 +128,7 @@ function takeLegacyCollector (type: unknown, content: Content): Taken {
     });
   }
   const changed = changedStrings(content, next);
-  if (changed === 0) return found.length === 0 ? none : { ...none, found, consistent: false };
-  return { cleaned: next, found, changed, consistent: found.length >= changed };
+  return { cleaned: changed === 0 ? null : next, found, changed };
 }
 
 /** What a request record says of the access its endpoint names. */
@@ -307,6 +311,7 @@ function hostOf (url: unknown): string | null {
 export {
   LEGACY_COLLECTOR_TYPES,
   takeLegacyCollector,
+  accountedFor,
   scrubLegacyCollector,
   legacyCollectorCredentials,
   endpointNotUnderstood,

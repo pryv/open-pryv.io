@@ -247,7 +247,7 @@ describe('[LGCR] cmc/legacyCollectorRun', () => {
         // A finder that misses the token of e2.
         take: (type, content) => {
           const taken = takeLegacyCollector(type, content);
-          return content.name === 'missed' ? { ...taken, found: [], consistent: taken.changed === 0 } : taken;
+          return content.name === 'missed' ? { ...taken, found: [] } : taken;
         }
       }
     });
