@@ -51,6 +51,8 @@ function fakeMall () {
         };
       },
       async delete (userId, params) { calls.accessesDeleted.push({ userId, ...params }); },
+      // The account's accesses (the slug conflict check reads them).
+      async get () { return []; },
     },
     events: {
       // Reads the store first, then a `getOne` a test installs (an invite it

@@ -1210,6 +1210,9 @@ const NON_RETRYABLE_REASONS = new Set([
   // of the stored event and of the peer's published template. (The
   // verification-unavailable reason is retryable.)
   CmcErrorIds.COUNTERPARTY_UNVERIFIED,
+  // Another counterparty of the account holds the slug: re-running finds it
+  // again. (The check-failed reason is retryable.)
+  CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT,
   CmcErrorIds.CAPABILITY_OFFER_NOT_MINTED,
   CmcErrorIds.BACK_CHANNEL_ENDPOINT_MISMATCH,
   CmcErrorIds.INCOMING_ACCEPT_GRANT_MISMATCH,

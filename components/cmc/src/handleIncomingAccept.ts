@@ -69,6 +69,7 @@ const { featuresFromOffer, resolveFeatures }: typeof import('./features.ts') = r
 const replacedGrants: typeof import('./replacedGrants.ts') = require('./replacedGrants.ts');
 const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./relationshipRecord.ts');
 const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
+const counterpartyConflict: typeof import('./counterpartyConflict.ts') = require('./counterpartyConflict.ts');
 const crypto = require('node:crypto');
 
 type Counterparty = { username: string; host: string };
@@ -266,6 +267,32 @@ async function handleIncomingAccept (params: {
     return counterpartyIdentity.grantFailureOf(grantVerdict);
   }
 
+  // The account's accesses, read once: the slug conflict check and the
+  // reuse lookup below. A failed read leaves the check to read on its own
+  // (and fail closed).
+  let accessList: AccessLike[] | undefined;
+  if (typeof mall.accesses.get === 'function') {
+    try {
+      accessList = await mall.accesses.get(userId, {});
+    } catch (_e) {
+      accessList = undefined;
+    }
+  }
+  // One counterparty per slug on this account: a new relationship with an
+  // identity whose slug is another counterparty's (a live relationship, or
+  // the per-peer streams of this scope) is refused before anything is
+  // written or delivered.
+  const conflict = await counterpartyConflict.checkCounterpartyConflict({
+    userId,
+    counterparty,
+    verifiedEndpoint,
+    selfIdentity,
+    scopeStreamId,
+    accesses: Array.isArray(accessList) ? accessList : undefined,
+    deps: { mall, logger: deps.logger },
+  });
+  if (!conflict.ok) return conflict;
+
   // Compute the relevant slugs + stream-ids. The peer's stream-ids
   // mirror the structure on their account (both sides derive from
   // app-scope + counterparty slug — deterministic).
@@ -277,11 +304,10 @@ async function handleIncomingAccept (params: {
   // duplicated under the new name. Looked up here: its features cap the
   // resolution that follows.
   let existingForScope: AccessLike | null = null;
-  if (typeof mall.accesses.get === 'function' && typeof mall.accesses.update === 'function') {
+  if (Array.isArray(accessList) && typeof mall.accesses.update === 'function') {
     try {
-      const existingList = await mall.accesses.get(userId, {});
       existingForScope = relationshipKey.selectRelationshipAccess({
-        accesses: existingList,
+        accesses: accessList,
         counterparty: {
           username: counterparty.username,
           hostSlug: slugMod.slugifyHost(counterparty.host),
@@ -369,7 +395,27 @@ async function handleIncomingAccept (params: {
     peerSlug,
     mall,
     chat: negotiatedFeatures.chat,
+    owner: { counterparty, enforce: conflict.isNew, vouchedFor: conflict.vouchedFor, stamp: conflict.stamp },
+    logger: deps.logger,
   });
+  if (provisioned.conflict === true) {
+    // Another counterparty's accept stamped the leaf first (concurrent
+    // accepts on one scope).
+    return {
+      ok: false,
+      reason: CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT,
+      detail: { cause: 'anchor-stream', counterparty: { username: counterparty.username, host: counterparty.host }, scopeStreamId },
+    };
+  }
+  if (provisioned.unverified === true) {
+    // The per-peer leaf exists but could not be read back: whose it is was
+    // not established. Retried.
+    return {
+      ok: false,
+      reason: CmcErrorIds.COUNTERPARTY_CONFLICT_CHECK_FAILED,
+      detail: { cause: 'anchor-stream-unverified', streamId: provisioned.failedStreamId ?? null },
+    };
+  }
   if (!provisioned.ok) {
     return {
       ok: false,
