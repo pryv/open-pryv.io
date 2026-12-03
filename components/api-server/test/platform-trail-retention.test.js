@@ -70,6 +70,18 @@ describe('[PTRC] platform trail retention: the setting', function () {
     assert.match(retention.describePlatformTrailRetention(publicKept).warnings.join('\n'), /kept with no limit/);
     const publicLimited = reader(2190, { methods: { include: ['all'], exclude: [] } });
     assert.deepStrictEqual(retention.describePlatformTrailRetention(publicLimited).warnings, []);
+    // An exclude-only filter selects every call without an account but the excluded ones.
+    const excludeOnly = reader(null, { methods: { include: [], exclude: ['auth.register'] } });
+    assert.match(retention.describePlatformTrailRetention(excludeOnly).warnings.join('\n'), /kept with no limit/);
+  });
+
+  it('[PTRC6] a retention that can never apply is reported: audit off, or filters that drop the record of a removal', () => {
+    const dropped = reader(2190, { methods: { include: ['admin-acts'], exclude: [retention.PRUNED_METHOD_ID] } });
+    assert.match(retention.describePlatformTrailRetention(dropped).warnings.join('\n'), /is 2190 but nothing will be removed/);
+    const off = { get: (key) => (key === 'audit:active' ? false : reader(2190).get(key)) };
+    assert.match(retention.describePlatformTrailRetention(off).warnings.join('\n'), /nothing will be removed/);
+    assert.deepStrictEqual(retention.describePlatformTrailRetention(reader(2190)).warnings, [], 'the defaults keep it');
+    assert.deepStrictEqual(retention.describePlatformTrailRetention(reader(null, { methods: { include: ['admin-acts'], exclude: [retention.PRUNED_METHOD_ID] } })).warnings, [], 'no retention: nothing to report');
   });
 
   it('[PTRC3] per core, in the files only: classified core, unknown to the platform configuration store', () => {
@@ -205,6 +217,7 @@ describe('[PTRT] platform trail retention: the pass', function () {
     const id = await writeOld(40);
     const broken = {
       pruneRange: (...a) => trail.pruneRange(...a),
+      getEvents: (...a) => trail.getEvents(...a),
       pruneThrough: async () => { throw new Error('removal failed'); }
     };
     const outcome = await prunePlatformTrailPass(at30(), { trail: broken });
@@ -257,5 +270,93 @@ describe('[PTRT] platform trail retention: the pass', function () {
     } finally {
       await fixtures.clean();
     }
+  });
+
+  it('[PTRT10] the record is read back before any removal: a writer that reports success and stores nothing removes nothing', async () => {
+    const id = await writeOld(40);
+    assert.deepStrictEqual(await prunePlatformTrailPass(at30(), { record: async () => true }), { status: 'unrecorded', removed: 0, capped: false });
+    assert.ok(await exists(id), 'not removed');
+    assert.strictEqual((await prunePlatformTrailPass(at30())).status, 'pruned', 'the window was released');
+  });
+
+  /** An export record in the trail, dated two days ago (removed by `reset`, never by a 30-day pass). */
+  async function writeExportRecord (result, n) {
+    const time = Date.now() / 1000 - 2 * DAY + n;
+    await trail.createEvent({
+      id: 'ptrt-export-' + Date.now().toString(36) + '-' + n,
+      streamIds: ['access-admin-cli', 'action-' + retention.EXPORTED_METHOD_ID],
+      type: 'audit-log/pryv-api',
+      time,
+      endTime: time,
+      created: time,
+      createdBy: 'system',
+      modified: time,
+      modifiedBy: 'system',
+      content: { action: retention.EXPORTED_METHOD_ID, source: { name: 'admin-cli' }, record: { subject: { via: 'cli', osUser: 'test' }, result } }
+    });
+  }
+
+  it('[PTRT11] exportRef: the newest recorded export whose range covers the removed records; none covering: null', async () => {
+    const since = await seenPruned();
+    await writeOld(45);
+    await writeOld(40);
+    const now = Date.now() / 1000;
+    await writeExportRecord({ fromTime: null, toTime: now - 35 * DAY, count: 7, first: null, last: null, sha256: 'a'.repeat(64) }, 0);
+    // Newer, but starts after the first record removed: does not cover.
+    await writeExportRecord({ fromTime: now - 41 * DAY, toTime: now - 35 * DAY, count: 1, first: null, last: null, sha256: 'b'.repeat(64) }, 1);
+    assert.strictEqual((await prunePlatformTrailPass(at30())).status, 'pruned');
+    const [r] = await prunedRecords(since);
+    const ref = r.content.record.result.exportRef;
+    assert.strictEqual(ref.sha256, 'a'.repeat(64));
+    assert.strictEqual(ref.fromTime, null);
+    assert.ok(Math.abs(ref.toTime - (now - 35 * DAY)) < 1);
+    assert.strictEqual(ref.count, 7);
+    assert.ok(typeof ref.recordId === 'string');
+    await reset();
+    const since2 = await seenPruned();
+    await writeOld(45);
+    await writeExportRecord({ fromTime: null, toTime: Date.now() / 1000 - 50 * DAY, count: 1, first: null, last: null, sha256: 'c'.repeat(64) }, 2);
+    await prunePlatformTrailPass(at30());
+    assert.strictEqual((await prunedRecords(since2))[0].content.record.result.exportRef, null, 'ends before the last record removed');
+  });
+
+  it('[PTRT12] never more removed than recorded: older records written after the range read wait for the next pass', async () => {
+    const since = await seenPruned();
+    for (const d of [45, 40, 35]) await writeOld(d);
+    let injected = false;
+    const racing = {
+      pruneRange: async (...a) => {
+        const range = await trail.pruneRange(...a);
+        if (!injected) {
+          injected = true;
+          await writeOld(60);
+          await writeOld(59);
+        }
+        return range;
+      },
+      pruneThrough: (...a) => trail.pruneThrough(...a),
+      getEvents: (...a) => trail.getEvents(...a)
+    };
+    const outcome = await prunePlatformTrailPass(at30(), { trail: racing });
+    const recorded = (await prunedRecords(since))[0].content.record.result.removed;
+    assert.strictEqual(recorded, 3);
+    assert.deepStrictEqual(outcome, { status: 'pruned', removed: 3, capped: false });
+    assert.strictEqual((await trail.pruneRange(Date.now() / 1000 - 30 * DAY, 100)).count, 2, 'two records due at the next pass');
+  });
+
+  it('[PTRT13] two passes at once: one runs, the other finds the window held; one record', async () => {
+    const since = await seenPruned();
+    await writeOld(40);
+    const outcomes = await Promise.all([prunePlatformTrailPass(at30()), prunePlatformTrailPass(at30())]);
+    assert.deepStrictEqual(outcomes.map((o) => o.status).sort(), ['busy', 'pruned']);
+    assert.strictEqual((await prunedRecords(since)).length, 1);
+  });
+
+  it('[PTRT14] a storage that does not keep the trail, or cannot remove from it: no pass', async () => {
+    const id = await writeOld(40);
+    assert.strictEqual(await prunePlatformTrailPass(at30(), { storage: { acceptsPlatformTrail: () => false, forUser: async () => trail } }), null);
+    const readOnly = { getEvents: (...a) => trail.getEvents(...a) };
+    assert.strictEqual(await prunePlatformTrailPass(at30(), { storage: { acceptsPlatformTrail: () => true, forUser: async () => readOnly } }), null);
+    assert.ok(await exists(id));
   });
 });

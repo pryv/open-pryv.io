@@ -25,7 +25,7 @@ import type { AdminAuditContext } from './adminAudit.ts';
 
 const NO_TRACING = Object.freeze({ startSpan () {}, finishSpan () {}, logForSpan () {} });
 
-type TrailStorage = { acceptsPlatformTrail?: () => boolean; forUser: (userId: string) => Promise<Partial<PrunableTrail>> };
+export type TrailStorage = { acceptsPlatformTrail?: () => boolean; forUser: (userId: string) => Promise<Partial<PrunableTrail>> };
 
 /** The record of a removal, through the audit; false when it would not be kept or was not written. */
 async function recordPruned (config: ConfigLike, record: PrunedRecord): Promise<boolean> {
@@ -45,26 +45,28 @@ async function recordPruned (config: ConfigLike, record: PrunedRecord): Promise<
  * One pass on this core (null when the retention is off). `options` are for
  * tests: the clock, the batch size and count, the record writer.
  */
-export async function prunePlatformTrailPass (config: ConfigLike, options: { now?: () => number; batchSize?: number; maxBatches?: number; record?: (record: PrunedRecord) => Promise<boolean>; trail?: PrunableTrail } = {}): Promise<PruneOutcome | null> {
+export async function prunePlatformTrailPass (config: ConfigLike, options: { now?: () => number; batchSize?: number; maxBatches?: number; record?: (record: PrunedRecord) => Promise<boolean>; trail?: PrunableTrail; storage?: TrailStorage } = {}): Promise<PruneOutcome | null> {
   const retentionDays = platformTrailRetentionDays(config);
   if (retentionDays == null || config.get('audit:active') !== true) return null;
   const logger = getLogger('platform-trail-retention');
-  const storage = storages.auditStorage as unknown as TrailStorage | null;
+  const storage = options.storage ?? (storages.auditStorage as unknown as TrailStorage | null);
   if (storage == null || storage.acceptsPlatformTrail?.() !== true) return null;
   let trail: PrunableTrail | undefined = options.trail;
   if (trail == null) {
     const handle = await storage.forUser(PLATFORM_TRAIL_USER_ID);
-    if (typeof handle.pruneRange !== 'function' || typeof handle.pruneThrough !== 'function') {
+    if (typeof handle.pruneRange !== 'function' || typeof handle.pruneThrough !== 'function' || typeof handle.getEvents !== 'function') {
       logger.warn('the audit storage cannot remove records of the platform trail: audit.platformTrail.retentionDays is not applied');
       return null;
     }
     trail = handle as PrunableTrail;
   }
-  const state = storages.platformDB as unknown as Partial<ExpiringState> | null;
+  const platformDB = storages.platformDB as unknown as Partial<ExpiringState> | null;
+  const state = typeof platformDB?.setAccessStateIfAbsent === 'function' && typeof platformDB.deleteAccessState === 'function' ? platformDB as ExpiringState : null;
+  if (state == null) logger.warn('the platform store keeps no expiring state: the platform trail retention pass runs at every sweep, with no window of a day');
   return await prunePlatformTrail({
     retentionDays,
     trail,
-    state: typeof state?.setAccessStateIfAbsent === 'function' && typeof state.deleteAccessState === 'function' ? state as ExpiringState : null,
+    state,
     coreId: String(config.get('core:id') || 'single'),
     record: options.record ?? ((record) => recordPruned(config, record)),
     logger,

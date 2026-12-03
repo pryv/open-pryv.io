@@ -631,6 +631,17 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn, engi
           assert.deepStrictEqual(await ids(otherDb), RECORDS.map(([id]) => id).sort());
         });
 
+        it('[ATRP7] a record without a time is never in a prefix; history and deleted rows are part of it', async () => {
+          await pruneDb.createEvent({ ...record('p-notime', 0, 0), time: undefined });
+          await pruneDb.createEvent({ ...record('p-deleted', 150, 0), deleted: 160 });
+          await pruneDb.createEvent({ ...record('p-version', 150, 0), headId: 'p-a' });
+          assert.deepStrictEqual(await pruneDb.pruneRange(1e12, 100), { count: 9, first: { time: 100, id: 'p-a' }, last: { time: 500, id: 'p-g' } });
+          assert.deepStrictEqual(await pruneDb.pruneRange(200, 100), { count: 3, first: { time: 100, id: 'p-a' }, last: { time: 150, id: 'p-version' } });
+          assert.deepStrictEqual(await pruneDb.pruneThrough({ time: 1e12, id: '￿' }, 1000), { removed: 9 });
+          assert.ok((await pruneDb.getOneEvent('p-notime')) != null, 'the record without a time stays');
+          assert.deepStrictEqual(await pruneDb.pruneRange(1e12, 100), { count: 0, first: null, last: null });
+        });
+
         it('[ATRP6] a removed record is no longer listed by its access or action stream', async () => {
           await pruneDb.pruneThrough({ time: 200, id: 'p-d' }, 1000);
           const byAction = await pruneDb.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-prune.p-b'] }]] }] });

@@ -187,7 +187,9 @@ export interface UserAuditDatabase {
   // read beforehand with `pruneRange`: never a selection. A hash chain of the
   // records stays verifiable after such a cut from an anchor at the boundary;
   // a selective delete would break it. Never add a selective delete for a
-  // retention.
+  // retention. A record written between the two calls with a time older than
+  // the prefix's first (no writer of a trail backdates: every record takes the
+  // time of its write) would be part of the prefix removed.
 
   /**
    * The oldest records with `time < beforeTime`, at most `maxCount` of them,

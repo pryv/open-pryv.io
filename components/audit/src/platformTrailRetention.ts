@@ -95,10 +95,28 @@ export function describePlatformTrailRetention (config: ConfigReader): { problem
     warnings.push('audit.platformTrail.filter keeps calls besides the administration acts (public calls, with the caller\'s IP address) ' +
       'and audit.platformTrail.retentionDays is null: they are kept with no limit. Set a retention, or keep that traffic in syslog only.');
   }
+  if (value != null) {
+    let keeps = true;
+    try {
+      keeps = platformTrailKeeps(config, PRUNED_METHOD_ID);
+    } catch {
+      keeps = true; // an invalid filter is a problem of its own check
+    }
+    if (!keeps) {
+      warnings.push(`audit.platformTrail.retentionDays is ${value as number} but nothing will be removed: audit is off, or the audit filters ` +
+        `(audit.storage.filter, audit.platformTrail.filter) do not keep ${PRUNED_METHOD_ID}, the record a removal writes first. ` +
+        'Keep that record in the trail, or set the retention to null.');
+    }
+  }
   return { problems, warnings };
 }
 
-/** Whether the platform trail filter names anything besides the administration acts. */
+/**
+ * Whether the platform trail filter selects anything besides the
+ * administration acts: an id or group other than `admin-acts` in `include`,
+ * or an exclude-only filter (`include: []`, which selects every call without
+ * an account but the excluded ones).
+ */
 function keepsPublicCalls (config: ConfigReader): boolean {
   let filter: unknown;
   try {
@@ -106,20 +124,28 @@ function keepsPublicCalls (config: ConfigReader): boolean {
   } catch {
     return false;
   }
-  const include = (filter as FilterParam | null)?.methods?.include;
-  return Array.isArray(include) && include.some((m) => m !== ADMIN_ACTS);
+  const methods = (filter as FilterParam | null)?.methods;
+  const include = methods?.include;
+  if (Array.isArray(include) && include.some((m) => m !== ADMIN_ACTS)) return true;
+  const exclude = methods?.exclude;
+  return Array.isArray(include) && include.length === 0 && Array.isArray(exclude) && exclude.length > 0;
 }
+
+const ALL_FILTER: FilterParam = { methods: { include: ['all'], exclude: [] } };
 
 /**
  * Whether a record of `methodId` written now would be kept in the platform
  * trail: audit on, and the audit filters (storage and platform trail) select
- * it. The pass removes nothing when its record would not be kept.
+ * it. The pass removes nothing when its record would not be kept. A key the
+ * configuration does not give reads as its shipped default (bin/check-config.js
+ * reads a file without the defaults under it).
  */
 export function platformTrailKeeps (config: ConfigReader, methodId: string): boolean {
-  if (config.get('audit:active') !== true) return false;
+  const active = config.get('audit:active');
+  if (active != null && active !== true) return false;
   const filter = new AuditFilter({
-    syslogFilter: config.get('audit:syslog:filter') as FilterParam,
-    storageFilter: config.get('audit:storage:filter') as FilterParam,
+    syslogFilter: (config.get('audit:syslog:filter') as FilterParam | undefined) ?? ALL_FILTER,
+    storageFilter: (config.get('audit:storage:filter') as FilterParam | undefined) ?? ALL_FILTER,
     platformTrailFilter: (config.get('audit:platformTrail:filter') as FilterParam | undefined) ?? null
   });
   const channels = filter.isAudited(methodId);
@@ -129,10 +155,49 @@ export function platformTrailKeeps (config: ConfigReader, methodId: string): boo
 // ------------------------------------------------------------------ the pass
 
 export type TrailBoundary = { time: number; id: string };
+type TrailEvent = { id?: string; time?: number; type?: string; content?: { record?: { result?: Record<string, unknown> } } };
+type TrailQuery = { query: unknown[]; options?: { sort?: Record<string, number>; limit?: number } };
 export type PrunableTrail = {
   pruneRange: (beforeTime: number, maxCount: number) => Promise<{ count: number; first: TrailBoundary | null; last: TrailBoundary | null }>;
   pruneThrough: (boundary: TrailBoundary, limit: number) => Promise<{ removed: number }>;
+  /** The trail's ordinary read: the record of a removal is read back, the exports looked up. */
+  getEvents: (params: TrailQuery) => TrailEvent[] | null | Promise<TrailEvent[] | null>;
 };
+/** The recorded export that holds a removed range (`admin.cli.trail.exported`). */
+export type ExportRef = { recordId: string; sha256: string; fromTime: number | null; toTime: number; count: number };
+
+/** Records read at most when looking for a removal record or a covering export. */
+const READ_BACK_LIMIT = 20;
+const EXPORT_LOOKUP_LIMIT = 100;
+
+/** The newest records of a method id in the trail, newest first. */
+async function newestOf (trail: PrunableTrail, methodId: string, limit: number): Promise<TrailEvent[]> {
+  return (await trail.getEvents({
+    query: [{ type: 'streamsQuery', content: [[{ any: ['action-' + methodId] }]] }],
+    options: { sort: { time: -1 }, limit }
+  })) ?? [];
+}
+
+const sameBoundary = (a: unknown, b: TrailBoundary | null): boolean =>
+  b != null && a != null && typeof a === 'object' && (a as TrailBoundary).time === b.time && (a as TrailBoundary).id === b.id;
+
+/**
+ * The newest export recorded in the trail whose range covers `[first, last]`
+ * (`fromTime <= first.time`, or no lower bound, and `last.time < toTime`), a
+ * done act only. Null when none does.
+ */
+export async function coveringExport (trail: PrunableTrail, first: TrailBoundary, last: TrailBoundary): Promise<ExportRef | null> {
+  for (const e of await newestOf(trail, EXPORTED_METHOD_ID, EXPORT_LOOKUP_LIMIT)) {
+    if (String(e.type ?? '').includes('error')) continue;
+    const r = e.content?.record?.result;
+    if (r == null || typeof r.sha256 !== 'string' || typeof r.toTime !== 'number' || typeof r.count !== 'number') continue;
+    const fromTime = typeof r.fromTime === 'number' ? r.fromTime : null;
+    if ((fromTime == null || fromTime <= first.time) && last.time < r.toTime) {
+      return { recordId: String(e.id), sha256: r.sha256, fromTime, toTime: r.toTime, count: r.count };
+    }
+  }
+  return null;
+}
 export type ExpiringState = {
   setAccessStateIfAbsent: (key: string, value: unknown, expiresAt: number) => Promise<boolean>;
   deleteAccessState: (key: string) => Promise<void>;
@@ -148,8 +213,8 @@ export type PrunedRecord = {
     first: TrailBoundary | null;
     last: TrailBoundary | null;
     capped: boolean;
-    /** The export that holds the removed records: reserved (null), see the operator docs. */
-    exportRef: null;
+    /** The newest recorded export whose range covers the removed records, null when none does (they went nowhere the trail knows of). */
+    exportRef: ExportRef | null;
     /** Reserved for a hash chain of the trail: the signed anchor at the cut. */
     anchor: null;
   };
@@ -207,16 +272,32 @@ export async function prunePlatformTrail (deps: PruneDeps): Promise<PruneOutcome
     const range = await deps.trail.pruneRange(cutoffTime, cap);
     if (range.count === 0 || range.last == null) return { status: 'nothing', removed: 0, capped: false };
     const capped = range.count >= cap && (await deps.trail.pruneRange(cutoffTime, cap + 1)).count > cap;
-    // ⚑ The record first: no record, no removal.
+    let exportRef: ExportRef | null = null;
+    try {
+      if (range.first != null) exportRef = await coveringExport(deps.trail, range.first, range.last);
+    } catch (err) {
+      logger.warn('platform trail retention: the recorded exports could not be read (exportRef left null): ' + (err instanceof Error ? err.message : String(err)));
+    }
+    // ⚑ The record first: no record, no removal. Written, then read back from
+    // the trail: a writer that reports success without storing is caught here.
     let recorded = false;
     try {
       recorded = await deps.record({
         target: { trail: 'platform-trail' },
         diff: { retentionDays: deps.retentionDays },
-        result: { cutoffTime, removed: range.count, first: range.first, last: range.last, capped, exportRef: null, anchor: null }
+        result: { cutoffTime, removed: range.count, first: range.first, last: range.last, capped, exportRef, anchor: null }
       });
+      if (recorded) {
+        const last = range.last;
+        recorded = (await newestOf(deps.trail, PRUNED_METHOD_ID, READ_BACK_LIMIT)).some((e) => {
+          const r = e.content?.record?.result;
+          return r != null && r.cutoffTime === cutoffTime && r.removed === range.count && sameBoundary(r.last, last);
+        });
+        if (!recorded) logger.error('platform trail retention: the record of the removal was reported written but is not in the trail');
+      }
     } catch (err) {
       logger.error('platform trail retention: the record of the removal was not written', err);
+      recorded = false;
     }
     if (!recorded) {
       logger.error(`platform trail retention: ${range.count} record(s) older than ${deps.retentionDays} days NOT removed: ` +
