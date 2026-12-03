@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### CMC: versioned access ids
+
+- `business/src/accesses/refs.ts`: `accessBaseId(ref)` (base of a reference or null). `handleRevoke.relationshipAccessById`
+  (shared with the revoke gate), `handleSystem.resolveScopeUpdateTarget`, `memberSweep.sweepMembership`,
+  `delegation/src/detach.ts` `parseKeepList`, the OAuth accept's grant lookup and `hooks.ts` `accessBaseOf` use the one
+  parser; `CmcAccessLike.serial`.
+- `cmc/src/peerAccessDelete.ts` (`deletePeerAccess`): base id first, then the serial a `409 stale-resource` names (at most
+  three times). The sweep's read-back compares base ids. `[CSER*]`, `[CSERG*]`, `[CSERD1]`, `[CSERP*]`.
+
 ### Small fixes in utils, middleware and test helpers
 
 - `utils/deepMerge`: a plain object assigned to the target is copied at every depth. It was shared with its

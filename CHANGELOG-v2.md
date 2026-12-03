@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded
+
+After an `accesses.update` the API returns an access's id as `<base>:<serial>`. Several consent paths compared
+that id with the stored base id and did not find the access:
+
+- **A consent could not be withdrawn through `consent/revoke-cmc`** once its access had been updated (a scope
+  change, a rename), with the id as `accesses.get` returns it: the trigger failed
+  (`cmc-revoke-counterparty-access-not-found`), by the accepter, the requester, a group removing a member or a
+  member leaving (since 2.0.0-rc.10; `accesses.delete` was not affected). The base id now designates the access:
+  a revoke ends the relationship whatever the serial, an outdated one included. The write gate judges that same
+  access: a writer that may not revoke it gets `403` `cmc-revoke-forbidden` at once (it was stored and failed).
+- **A membership narrowed by `accesses.update` swept nothing** (since 2.0.0-rc.53): the accesses minted for the
+  member on patients' accounts, for the teams dropped, lived until their own expiry. They are deleted again and the
+  sweep is recorded (reason `narrowed`). Narrow a membership again, or revoke it, if one was narrowed meanwhile.
+- **A member access the patient had updated on its own account was not deleted by an offboarding** (the patient's
+  core answered `409 stale-resource`; residual until its expiry), and a sweep could take one it failed to delete for
+  gone. It is deleted under its current id, and looked for by its base id. The member access ask records and answers
+  the base id.
+- **`consent/scope-update-cmc`** takes `accessId` with its current serial (it was refused with
+  `cmc-scope-update-target-not-counterparty`) or none; an outdated serial fails with `stale-access-id`, nothing
+  changed, as `accesses.update` refuses one.
+- **`delegations.detach`**: `keepAccessIds` takes the ids as `accesses.get` returns them (a grant updated since
+  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed); any serial names the grant.
+
 ### Username in the host, urlencoded `_json`
 
 - **Account names that begin a route name** (DNS-style platforms): on its own host, an account whose name
