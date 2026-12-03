@@ -73,7 +73,27 @@ const REFUSED = {
   'an inline image': bodyWith('img(src="data:image/png;base64,AA")'),
   'a comment with markup': bodyWith('// x --><img src="https://other.example/'),
   'a doctype with markup': bodyWith('doctype html><img src="https://other.example/?t='),
-  'a secret through a condition only, with raw HTML': 'if RESET_TOKEN\n  | <b>x</b>'
+  'a secret through a condition only, with raw HTML': 'if RESET_TOKEN\n  | <b>x</b>',
+  // The text alternative prints the address of a link, without `mailto:`.
+  'an empty mail link then a secret': 'p\n  a(href="mailto:https://other.example/?t=")\n  = RESET_TOKEN',
+  'a secret then an empty mail link holding a host': 'p\n  = RESET_TOKEN\n  a(href="mailto:.other.example/x")',
+  'a secret then an empty mail link holding an address end': 'p\n  = RESET_TOKEN\n  a(href="mailto:@other.example")',
+  'a secret then an empty link to a mail address': 'p\n  = RESET_TOKEN\n  a(href="mailto:x@other.example")',
+  'an address then an empty secret link': 'p\n  | https://other.example/?u=\n  a(href=RESET_LINK)',
+  'an empty secret link then a host': 'p\n  a(href=RESET_LINK)\n  | .other.example/x',
+  'an empty link to the platform domain then a secret': 'p\n  a(href="https://other.pryv.example/?t=")\n  = RESET_TOKEN',
+  'a mail link with a text, then a secret': 'p\n  a(href="mailto:https://other.example/?t=") x \n  = RESET_TOKEN',
+  'a link with a text, then a secret': 'p\n  a(href="https://other.pryv.example/?t=") x \n  = RESET_TOKEN',
+  'a secret link with a text, then a host': 'p\n  a(href=RESET_LINK) x \n  | .other.example/x',
+  'a secret then an empty link': 'p\n  = RESET_TOKEN\n  a(href="https://other.pryv.example/")',
+  'a secret then a link whose text may be empty': 'p\n  = RESET_TOKEN\n  a(href="https://other.pryv.example/")\n    if USERNAME\n      |  x',
+  'an address then a secret link whose text may be empty': 'p\n  | https://other.example/?u=\n  a(href=RESET_LINK) #{USERNAME}',
+  'an address then a secret link whose text is a blank': 'p\n  | https://other.example/?u=\n  a(href=RESET_LINK) \u200b',
+  'an address then a secret link whose text is a blank entity': 'p\n  | https://other.example/?u=\n  a(href=RESET_LINK) &#8203;',
+  'an address then a secret link whose text is a comment': 'p\n  | https://other.example/?u=\n  a(href=RESET_LINK)\n    //-\n      x',
+  'a link inside a link': 'p\n  a(href="https://other.pryv.example/?t=")\n    a(href=RESET_LINK)',
+  'a link without an address': bodyWith('a(href) x'),
+  'a mail link that is not an address': bodyWith('a(href="mailto:help@other.example?body=x") x')
 };
 
 describe('[MTPP] where a mail template may print a secret', () => {
@@ -133,6 +153,10 @@ describe('[MTPP] where a mail template may print a secret', () => {
     'an image on an allowed host': bodyWith('img(src="https://account.example.com/logo.png" alt="logo" width="40")'),
     'an attached image': bodyWith('img(src="cid:logo")'),
     'a mail address': bodyWith('a(href="mailto:help@other.example") x'),
+    'a link then a secret': 'p\n  a(href="https://account.example.com/help") Help\n  |\n  | #{RESET_TOKEN}',
+    'a text glued to a link without a secret': 'p\n  | Site\n  a(href="https://account.example.com/help")\n  |\n  | #{RESET_TOKEN}',
+    'a secret link with a tag as text, after a text': 'p\n  | Reset:\n  a(href=RESET_LINK): b Reset',
+    'an image after a secret (not in the text alternative)': 'p\n  = RESET_TOKEN\n  img(src="cid:logo" alt=".other.example")',
     'a layout': 'doctype html\n//- note\nhtml(lang="en")\n  head\n    title Hi\n  body\n    table(width="100%" cellpadding="0")\n      tr\n        td Your code:\n        td(style="padding:4px" bgcolor="#fff") #{CODE}'
   };
   for (const [label, src] of Object.entries(ACCEPTED)) {
@@ -176,9 +200,56 @@ describe('[MTPP] where a mail template may print a secret', () => {
     }
   });
 
-  it('[MTPR4] a refused template is never rendered with the secret; the shipped one is', async () => {
-    const SECRET = 'S3CR3TVALUE';
-    const locals = { RESET_TOKEN: SECRET, RESET_LINK: 'https://account.example.com/reset?resetToken=' + SECRET, VERIFY_CODE: SECRET, USERNAME: 'ada', RESET_URL: 'https://account.example.com/reset' };
+  const SECRET = 'S3CR3TVALUE';
+  const LINK = 'https://account.example.com/reset?resetToken=' + SECRET;
+  /** In both renderings of a mail, the secret is a word of its own or the genuine link (which the text alternative puts in brackets). */
+  function assertSecretAlone (m, label) {
+    const html = m.html.replace(/<[^>]*>/g, (t) => (/^<\/?(p|div|br|td|tr|table|code|body|html)\b/.test(t) ? ' ' : ''));
+    for (const word of [...html.split(/\s+/), ...m.text.split(/\s+/)].filter((w) => w.includes(SECRET))) {
+      assert.ok(/^[([]?(S3CR3TVALUE|https:\/\/account\.example\.com\/reset\?resetToken=S3CR3TVALUE)[)\].,]*$/.test(word), label + ': ' + word);
+    }
+  }
+
+  it('[MTPR5] whatever is accepted around a link, the secret stands alone in the mail rendered', async function () {
+    this.timeout(60000);
+    const before = ['', '| Text\n|', '| https://other.example/?t=', '= RESET_TOKEN', '| #{RESET_TOKEN}\n|', '= EMPTY', 'b x', 'br'];
+    const links = ['a(href=RESET_LINK)', 'a(href=RESET_LINK) Reset', 'a(href=RESET_LINK) #{EMPTY}', 'a(href=RESET_LINK) #{RESET_LINK}', 'a(href=RESET_LINK): b Reset',
+      'a(href=RESET_LINK) \u200b', 'a(href=RESET_LINK) &#8203;', 'a(href=RESET_URL)', 'a(href="https://x.pryv.example/?t=")', 'a(href="https://x.pryv.example/?t=") x ',
+      'a(href="mailto:x@other.example")', 'a(href="mailto:x@other.example") x', 'a(href="mailto:.other.example/x")', 'a(href="mailto:https://other.example/?t=") x',
+      'a(href=RESET_LINK)\n  if EMPTY\n    | x', 'a(href=RESET_LINK)\n  br', 'a(href="https://x.pryv.example/")\n  a(href=RESET_LINK)', 'a(href) x', 'a(href=RESET_LINK)\n  p Reset',
+      'a(href=RESET_LINK): title x', 'a(href=RESET_LINK): head: title x', 'a(href=RESET_LINK): body x', 'a(href=RESET_LINK): table: tr: td x', 'a(href=RESET_LINK): ul: li x',
+      'a(href="https://x.pryv.example/"): pre x', 'a(href="https://x.pryv.example/"): img(src="cid:x" alt=".other.example")', 'a(href="https://x.pryv.example/") &nbsp;x'];
+    const after = ['', '= RESET_TOKEN', '| .other.example/x', '| .', '|\n| #{RESET_TOKEN}.', 'b .other.example', '| ok', 'br\n= RESET_TOKEN'];
+    const rows = [];
+    for (const b of before) {
+      for (const l of links) {
+        for (const a of after) {
+          const pug = 'p\n' + [b, l, a].filter((x) => x !== '').join('\n').replace(/^/gm, '  ') + '\np #{RESET_TOKEN}';
+          if (check(pug).ok) rows.push({ type: 't' + rows.length, lang: 'en', part: 'html', pug });
+        }
+      }
+    }
+    assert.ok(rows.length > 100 && rows.length < before.length * links.length * after.length / 2, 'accepted: ' + rows.length);
+    const delivery = await createEmailTemplatesDelivery({
+      getAllMailTemplates: async () => [...rows, ...rows.map((r) => ({ ...r, part: 'subject', pug: '| x' }))],
+      smtp: { jsonTransport: true },
+      from: 'test@example.com',
+      rules: () => ({ linkHosts: LINK_HOSTS })
+    });
+    try {
+      for (const { type, pug } of rows) {
+        const locals = { RESET_TOKEN: SECRET, RESET_LINK: LINK, RESET_URL: 'https://account.example.com/reset', EMPTY: '' };
+        const m = JSON.parse((await delivery.send({ message: { to: 'ada@example.com' }, template: type + '/en', locals })).message);
+        assertSecretAlone(m, JSON.stringify(pug));
+      }
+    } finally {
+      await delivery.close();
+    }
+  });
+
+  it('[MTPR4] a refused template is never rendered with the secret; the shipped one is', async function () {
+    this.timeout(60000);
+    const locals = { RESET_TOKEN: SECRET, RESET_LINK: LINK, VERIFY_CODE: SECRET, USERNAME: 'ada', RESET_URL: 'https://account.example.com/reset' };
     let pug;
     const delivery = await createEmailTemplatesDelivery({
       getAllMailTemplates: async () => [
@@ -203,12 +274,7 @@ describe('[MTPP] where a mail template may print a secret', () => {
         await delivery.refresh();
         const m = JSON.parse((await delivery.send({ message: { to: 'ada@example.com' }, template: 'reset-password/en', locals: { ...locals, CODE: SECRET, VERIFY_TOKEN: SECRET, CLAIM_LINK: locals.RESET_LINK } })).message);
         assert.strictEqual(m.subject, 'Stored', label);
-        // In both renderings, the secret is a word of its own or the genuine link.
-        for (const body of [m.html.replace(/<[^>]*>/g, (t) => (/^<\/?(p|div|br|td|tr|table|code|body|html)\b/.test(t) ? ' ' : '')), m.text]) {
-          for (const word of body.split(/[\s[\]()]+/).filter((w) => w.includes(SECRET))) {
-            assert.ok(/^(S3CR3TVALUE|https:\/\/account\.example\.com\/reset\?resetToken=S3CR3TVALUE)[.,]?$/.test(word), label + ': ' + word);
-          }
-        }
+        assertSecretAlone(m, label);
       }
     } finally {
       await delivery.close();

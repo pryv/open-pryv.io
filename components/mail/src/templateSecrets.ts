@@ -16,7 +16,8 @@
  *   - literal `href` / `src` on an allowed host (or `mailto:`, `cid:`), no
  *     `style` that fetches;
  *   - a secret printed standing alone: white space, the start or the end of a
- *     block on each side (or closing punctuation after), never glued to text;
+ *     block on each side (or closing punctuation after), never glued to text.
+ *     The text alternative also prints the `href` of an `a`, at its end;
  *   - no secret in the subject.
  * The walk follows the Pug AST, where the text a reader sees is in order.
  */
@@ -33,6 +34,7 @@ export type PugNode = {
   consequent?: PugNode | null;
   alternate?: PugNode | null;
   attrs?: Array<{ name: string; val: unknown; line?: number }>;
+  selfClosing?: boolean;
 };
 
 const SECRET_NAME = /(^|_)(TOKEN|LINK|CODE|SECRET|KEY)$/;
@@ -73,6 +75,8 @@ const ALLOWED_TAGS = new Set([...BLOCK_TAGS, ...START_ONLY_TAGS, ...INLINE_TAGS]
 const ALLOWED_ATTRIBUTES = new Set(['href', 'src', 'style', 'class', 'id', 'target', 'rel', 'title', 'alt', 'width', 'height',
   'align', 'valign', 'border', 'cellpadding', 'cellspacing', 'colspan', 'rowspan', 'bgcolor', 'color', 'face', 'size', 'dir', 'lang', 'role']);
 const ALLOWED_DOCTYPE = /^(html|xml|transitional|strict|frameset|1\.1|basic|mobile)?$/i;
+// One address, or several, and nothing else: the text alternative drops `mailto:`.
+const MAIL_ADDRESS = /^mailto:[^\s/:?#]+@[^\s/:?#]+$/i;
 const FETCHING_STYLE = /url\s*\(|image-set\s*\(|@import|expression\s*\(/i;
 const TEXT_URL = /\/\/([^\s/?#"'<>\\]+)/g;
 const SPACE = ' \\t\\r\\n';
@@ -89,10 +93,18 @@ function hostOf (url: string): string | null {
   try { return new URL(url).hostname.toLowerCase(); } catch { return null; }
 }
 
-function children (node: PugNode): PugNode[] {
+export function children (node: PugNode): PugNode[] {
   const out = [...(node.nodes ?? [])];
   for (const child of [node.block, node.consequent, node.alternate]) if (child != null) out.push(child);
   return out;
+}
+
+/** True when a node prints some text whatever the variables are (an entity may be a blank: it does not count). */
+function alwaysPrintsText (node: PugNode): boolean {
+  return children(node).some((child) => {
+    if (child.type === 'Text') return /[\p{L}\p{N}]/u.test(String(child.val ?? '').replace(/&[#\w]*;?/g, ''));
+    return (child.type === 'Tag' || child.type === 'Block') && alwaysPrintsText(child);
+  });
 }
 
 export type TemplateInspection = {
@@ -147,6 +159,7 @@ function placementProblems (ast: PugNode, linkHosts: readonly string[]): string[
   let before = false;
   let after = false;
   let preDepth = 0;
+  let inLink = false;
   const glued = (line: number | undefined) => refuse(line, 'a secret variable next to other text (leave white space around it) is not allowed');
   const separate = () => { before = after = false; };
 
@@ -174,7 +187,10 @@ function placementProblems (ast: PugNode, linkHosts: readonly string[]): string[
     if (!ALLOWED_ATTRIBUTES.has(name) || (name === 'href' && tag !== 'a') || (name === 'src' && tag !== 'img')) {
       return refuse(line, `attribute '${name}' of '${tag}' is not allowed`);
     }
-    if (typeof val !== 'string') return;
+    if (typeof val !== 'string') {
+      if (name === 'href') refuse(line, "a 'href' without a value is not allowed");
+      return;
+    }
     if (!isLiteral(val)) {
       if (name !== 'href' || !/^[A-Za-z0-9_]*_(LINK|URL)$/.test(val.trim())) {
         refuse(line, `variable ${JSON.stringify(val)} as '${name}' (only a *_LINK or *_URL variable as the href of an 'a') is not allowed`);
@@ -184,7 +200,7 @@ function placementProblems (ast: PugNode, linkHosts: readonly string[]): string[
     const value = literalText(val);
     if (value.includes('\\')) return refuse(line, `a backslash in '${name}' is not allowed`);
     if (name === 'style' && FETCHING_STYLE.test(value)) return refuse(line, 'a style that loads a resource is not allowed');
-    if (name === 'href' && /^mailto:/i.test(value)) return;
+    if (name === 'href' && MAIL_ADDRESS.test(value)) return;
     if (name === 'src' && /^cid:/i.test(value)) return;
     if (name === 'href' || name === 'src') {
       const host = hostOf(value);
@@ -202,11 +218,27 @@ function placementProblems (ast: PugNode, linkHosts: readonly string[]): string[
     const block = BLOCK_TAGS.has(name);
     const startSeparates = (block || START_ONLY_TAGS.has(name)) && (preDepth === 0 || name === 'br');
     if (startSeparates) separate();
+    // The text alternative leaves images out (see the renderer's options).
     if (name === 'img') before = true;
+    // It prints the address of a link at its end: alone when the link has no
+    // text, else as ` [address]`.
+    const href = name === 'a' ? (node.attrs ?? []).find((attr) => attr.name === 'href') : undefined;
+    const secretHref = href != null && !isLiteral(href.val) && secretOf(href.val) != null;
+    const outerLink = inLink;
+    if (href != null) {
+      if (inLink) refuse(node.line, 'a link inside a link is not allowed');
+      if (!alwaysPrintsText(node) && (after || (before && secretHref))) glued(node.line);
+      inLink = true;
+    }
     if (name === 'pre') preDepth++;
     for (const child of children(node)) walk(child);
     if (name === 'pre') preDepth--;
     if (startSeparates && block) separate();
+    inLink = outerLink;
+    if (href != null) {
+      before = true;
+      after = after || secretHref;
+    }
   }
 
   function conditional (node: PugNode): void {
