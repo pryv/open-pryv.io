@@ -255,10 +255,12 @@ configuration decides: `null` (the default) lets anyone register, `[]` closes re
   creation past it answers 409 `invitations-limit`).
 - An account creating a controlled account (`delegations.createAccount`) follows the same rule, on the core that
   creates the account: it passes an `invitationToken` where a registration needs one (a stored token is consumed),
-  and is refused while the platform setup is pending, as registration is. Set
-  `delegation.accountCreation.followRegistrationPolicy: false` to let any account create controlled accounts
-  whatever the registration policy; `delegation.accountCreation.maxPerDay` (20) limits how many one account creates
-  a day either way.
+  and is refused while the platform setup is pending, as registration is (checked by the core the request reaches
+  and again by the core that creates the account). Set `delegation.accountCreation.followRegistrationPolicy: false`
+  to let any account create controlled accounts whatever the registration policy;
+  `delegation.accountCreation.maxPerDay` (20) limits how many one account creates a day either way. A creation
+  refused for a wrong token or for an email held by another account counts against that limit; other failures do
+  not.
 - A list in the configuration is copied to the platform store at the first boot that finds it empty. Those tokens
   were chosen by a person, so the administration listing shows a still unused one under an id keyed with this core's
   erasure ledger key (`accountErasure.ledger.hmacKey`, else derived from `auth.adminAccessKey`). On cores with

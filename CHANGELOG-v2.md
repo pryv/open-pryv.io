@@ -219,12 +219,18 @@ called on each core).
   20 sent (`delegation.maxPendingInvitesSent`). `POST /<username>/delegations/attach-request` answers
   `429 delegation-too-many-pending-invites` past either, with `data.side` `received` (the delegate must answer
   some) or `sent` (cancel some; `data.limit` gives the limit). It answered `503 delegation-delivery-failed` for any
-  refusal by the delegate's core. Invites sent for an account transfer are outside both limits.
+  refusal by the delegate's core. Invites sent for an account transfer are outside both limits. Known disclosure:
+  `data.side: 'received'` tells the requesting account that the named account is at its limit.
+- **Behaviour change:** an account that already holds 1000 or more pending invites (written before this release)
+  is refused every new invite with `429 delegation-too-many-pending-invites`, whatever the configured limit, until
+  enough of them have expired and been deleted (at most 200 per write, see below).
 - **Behaviour change:** an invite not answered within its 30 days is no longer listed by `listControlled` /
-  `listDelegates` (an account-transfer invite stays listed for its owner), is deleted on each account at its next
-  delegation write, no longer blocks a new request to the same delegate (was `409 delegation-already-exists` until
-  cancelled), and its accept answers `410 delegation-invite-expired`. Invites made by earlier releases follow the
-  same rule from the day they were made.
+  `listDelegates` (an account-transfer invite stays listed for its owner), no longer blocks a new request to the
+  same delegate (was `409 delegation-already-exists` until cancelled), and its accept answers
+  `410 delegation-invite-expired` and deletes it (with its notify access). Expired invites are deleted, at most 200
+  per write, on the requesting account by its next `attach-request`, and on the delegate's account by the next
+  invite it receives, accepts or refuses; other calls (`cancelInvite`, the lists) delete nothing. Invites made by
+  earlier releases follow the same rule from the day they were made.
 - `listControlled` and `listDelegates` answer `truncated: true` when an account holds more relationships of one
   status than one answer carries (20 000); the key is absent otherwise.
 - **Behaviour change:** `refuseAttach` (`POST /<username>/delegations/controlled/<controlled>/refuse`) refuses
@@ -239,13 +245,17 @@ called on each core).
 - On a platform where registration needs an invitation token, `POST /<username>/delegations/controlled` needs one
   too: new optional parameter `invitationToken`, `400 invitationToken-invalid` without a valid one (it created the
   account before). A stored token is consumed by the creation and given back when the creation fails. While the
-  platform setup is pending, the method answers `403 forbidden`, as registration does.
-  `delegation.accountCreation.followRegistrationPolicy: false` keeps the previous behaviour.
+  platform setup is pending, the method (and the core-to-core route of the core that creates the account) answers
+  `403 forbidden`, as registration does. `delegation.accountCreation.followRegistrationPolicy: false` keeps the
+  previous behaviour.
 - **New limit:** one account creates at most 20 accounts a day (`delegation.accountCreation.maxPerDay`):
   `429 delegation-too-many-accounts-created` with `Retry-After` and `data: { limit, retryAfterSeconds }` past it.
-  A failed creation does not count, except one with a wrong invitation token.
+  A failed creation does not count, except one refused for a wrong invitation token or for an email held by
+  another account (both count, which bounds token guessing and address probing through this method).
 - **Fixed:** an email already held by another account is answered `409 item-already-exists` with
   `data: { email }`, as registration answers it; it was answered `409 delegation-username-taken`.
+- The four `delegation.*` limits accept a positive integer (a decimal string too) or, for the switch, a boolean;
+  0 or below means the default; any other value refuses the start (`Invalid delegation configuration`).
 - The address given to `createAccount` is not proved, also when `account.emailVerification.requireAtRegistration`
   is on (unchanged, now stated).
 

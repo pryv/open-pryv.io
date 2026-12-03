@@ -1209,8 +1209,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 
 # # delegation.*: account delegation limits. Pending invites one account may
 # # hold, received as a delegate and sent to delegates (past either: 429
-# # delegation-too-many-pending-invites; not a positive integer = the default,
-# # at most 500). accountCreation: delegations.createAccount follows the
+# # delegation-too-many-pending-invites; 0 or below = the default, at most 500,
+# # not an integer refuses the start). accountCreation: delegations.createAccount follows the
 # # registration policy (an invitation token where registration needs one,
 # # closed while the setup is pending) unless followRegistrationPolicy is
 # # false, and one account creates at most maxPerDay accounts a day.

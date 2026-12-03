@@ -96,13 +96,19 @@
 - `methods/helpers/delegationInvites.ts`: `delegationLimits(config)` (call-time read, defaults, clamp) and
   `buildSystemInviteDeps()`, the one builder of the invite handler's deps (same-core delivery and
   `POST /system/delegation/invite`).
-- Account deletion: the guard reads active relationships by status; the teardown pages to the end.
+- Account deletion: the guard reads active relationships by status; the teardown reads every record before it
+  visits the first (`store.eachStoredRecord`): a release whose notice comes back from another core deletes records
+  of the account during the walk, which shifted later pages.
+- `delegationLimits` reads its defaults from the plugin constants; `describeDelegationLimits` reports malformed
+  values, which refuse the start of the delegation methods. The setup gate of `createAccount` is also checked in
+  `provisionAccount` (the creating core), and `mapCreateFailure` passes `forbidden` through.
   `seal-records` visits every record (it read the newest 1000 of each kind). Auto-deletion reads one active
   anchor.
 - `business/src/admin/registrationGate.ts`: the setup predicate shared by `auth.register` and
   `delegations.createAccount`. `POST /system/delegation/create-account` error answers carry `data`.
-- Tests: `[DRDS1-6]`, `[DEXP1-7]`, `[DCAP1-14]`, `[DCAL1-12]`, `[ICAP1-3]` (an account holding more than
-  1000 pending invites; both engines).
+- Tests: unit `[DRDS1-5]`, `[DRDS7]`, `[DEXP1-6]`, `[DEXP8]`, `[DCAP1-7]`, `[DCAP10-12]`, `[DCAP14]`,
+  `[DCAL11-12]`, `[DLIM1]`; integration (both engines) `[ICAP1-3]` (an account holding more than 1000 pending
+  invites), `[DRDS6]`, `[DRDS8-9]`, `[DEXP7]`, `[DCAP8-9]`, `[DCAP13]`, `[DCAL1-10]`, `[DCAL13]`.
 
 ### Accesses: `none` entries in checkApp and stream provisioning
 

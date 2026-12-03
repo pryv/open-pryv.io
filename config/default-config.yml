@@ -1797,8 +1797,9 @@ sharedSecrets:
 # guard wiring entirely.
 delegation:
   active: true
-  # Pending invites one account may hold. A value that is not a positive
-  # integer means the default (not "off"); above 500 counts as 500.
+  # Pending invites one account may hold. 0 or below means the default (not
+  # "off"); above 500 counts as 500; a value that is not an integer refuses
+  # the start (as does a switch below that is not true or false).
   maxPendingInvitesReceived: 50  # received as a delegate; past it the requester gets 429 delegation-too-many-pending-invites
   maxPendingInvitesSent: 20      # sent by an account asking for delegates; same answer
   accountCreation:
