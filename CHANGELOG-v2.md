@@ -8,20 +8,24 @@
   default: kept as before; else a whole number of days from 30 to 36500). When set, each core removes,
   at most once a day, the records of its platform trail older than that many days, oldest first, and
   first writes one record of the removal in the trail itself (`admin.platformTrail.pruned`: the
-  cut-off, how many records, the first and last removed, with `exportRef` and `anchor` reserved as
-  `null`). A removal whose record cannot be written (audit storage failure, or audit filters that would
-  not keep it) is not done. At most 50,000 records go per pass; a larger backlog goes over the
-  following sweep passes. Accounts' own audit trails are not affected. YAML only, on each core (never
-  through `/system/admin/platform-config`); the boot and `bin/check-config.js` refuse `0` and any value
-  outside the range, and warn under 365 days, or when public calls are kept in the trail with no
-  retention.
+  cut-off, how many records, the first and last removed, `exportRef`: the latest recorded export whose
+  range covers them, or `null`; `anchor` reserved as `null`), and reads it back. A removal whose
+  record cannot be written or read back (audit storage failure, or audit filters that would not keep
+  it) is not done. At most 50,000 records go per pass; a larger backlog goes over the following sweep
+  passes. Accounts' own audit trails are not affected. YAML only, on each core (never through
+  `/system/admin/platform-config`); the boot and `bin/check-config.js` refuse `0` and any value outside
+  the range, and warn under 365 days, when the retention can never apply (audit off, or filters that
+  drop the removal record), or when public calls are kept in the trail with no retention.
 - **`node bin/admin.js audit export --out <file> [--since <when>] [--until <when>]`**: writes the
-  platform trail of this core (or a time range of it, `--since` included, `--until` excluded) as JSON
-  Lines, oldest first, the same bytes for the same records on either audit engine, with
+  platform trail of this core (or a time range of it, `--since` included, `--until` excluded and at
+  least 60 s ago, by default 60 s ago, so that a record still being written is left to the next export)
+  as JSON Lines, oldest first, the same bytes for the same records on either audit engine, with
   `<file>.manifest.json` holding the range, count, first and last record and the SHA-256 of the file.
-  Both files mode 0600, never overwritten. The export is recorded in the trail
-  (`admin.cli.trail.exported`: range, count, digest; never the path), and refused when this process
-  cannot write that record. Export before the retention removes records you must keep elsewhere.
+  Both files mode 0600, never overwritten (also by an export of the same name running at the same
+  time). The export is recorded in the trail (`admin.cli.trail.exported`: range, count, digest; never
+  the path) when the audit filters keep that id; it is refused when this process cannot write that
+  record, and exits with status 1 when the record fails once the files are written. Export before the
+  retention removes records you must keep elsewhere.
 - New audit method ids `admin.platformTrail.pruned` and `admin.cli.trail.exported`, in the
   `admin-acts` group (kept in the platform trail by default).
 - **Operator action:** none unless you set the key. Choose the period with your retention obligations

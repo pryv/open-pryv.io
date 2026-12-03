@@ -25,6 +25,18 @@
   `[PTRE8]`.
 - Classification row `audit.platformTrail.retentionDays` (public, core); method ids in
   `audit/src/apiMethods/adminAudit.ts` (`all`, `withoutUser`).
+- Hardening: the pass reads its record back from the trail (`getEvents` on the trail handle, part of
+  `PrunableTrail`) before the first removal, and fills `exportRef` from the newest `admin.cli.trail.exported`
+  record covering the removed range (`coveringExport`); `platformTrailKeeps` reads an absent key as its default
+  (check-config reads a file without the defaults) and backs the new "retention can never apply" warning; a WARN
+  when the platform store has no expiring state. The export publishes with `linkSync` (exclusive copy where hard
+  links fail), removes its data file when the manifest cannot be published, fsyncs the manifest and the directory,
+  clears `.partial-<pid>` files of dead processes (`removeStalePartials`), keeps `toTime` at least
+  `EXPORT_SETTLE_MS` (60 s) in the past; `recordAct` / `storeAct` resolve whether the record was written. Measured
+  on a generated SQLite trail of 1 million rows (90 % due): `pruneRange` with a cap of 50,000 in about 90 ms, a
+  capped pass (50 statements of 1000, terms refilled each) in about 1.3 s, 35 ms at worst per statement; the plan
+  walks `events_time` with a partial sort of ties only (`USE TEMP B-TREE FOR LAST TERM OF ORDER BY`), so no new
+  index. Tests `[ATRP7]`, `[PTRC6]`, `[PTRT10]` to `[PTRT14]`, `[PTRE9]` to `[PTRE11]`.
 
 ### CMC: counterparty writes limited to its own channel messages
 
