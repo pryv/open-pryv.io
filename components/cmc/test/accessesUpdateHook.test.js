@@ -193,6 +193,10 @@ describe('[CMCAU] cmc/accessesUpdateHook', () => {
       const r = await run([]);
       assert.deepEqual([r.ran, r.peerNotified, r.localAuditEventId], [true, false, 'ev-1']);
       assert.equal(calls.length, 0);
+      // The rule is the recorded identity host, not only the URL: `x.me` lets
+      // `<label>.me` be contacted, it does not allow `pryv.me`.
+      assert.equal((await run(['x.me'])).peerNotified, false);
+      assert.equal(calls.length, 0);
       assert.equal((await run(['pryv.me'])).peerNotified, true);
       assert.equal(calls.length, 1);
     });

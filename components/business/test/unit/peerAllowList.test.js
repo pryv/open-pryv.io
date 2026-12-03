@@ -83,7 +83,7 @@ describe('[CAPH] cmc allowed peer hosts', () => {
       'https://[2001:db8::1]:3000/bob/',
     ]) assert.equal(p.urlAllowed(yes), true, yes);
     for (const no of [
-      'https://other.example/', 'https://xh.example/bob/', 'https://h.example.evil.example/bob/', 'https://a.b.d.example/', 'https://d.example.evil.example/',
+      'https://other.example/', 'https://xh.example/bob/', 'https://xyh.example/bob/', 'https://h.example.evil.example/bob/', 'https://a.b.d.example/', 'https://d.example.evil.example/',
       'https://own.example.evil.example/', 'https://p.example/bob/', 'https://p.example:8444/', 'https://h.example:8443/bob/',
       'https://h.example@evil.example/bob/', 'https://gw2.other.example/bob/', 'https://insecure.other.example/bob/',
       'https://other.example/h.example', 'https://a.gw.other.example/pryv/bob/', 'https://users.other.example/',
