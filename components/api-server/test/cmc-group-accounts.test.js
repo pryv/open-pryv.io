@@ -1474,10 +1474,13 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       const now = await deliver('With the pseudonym.');
       assert.strictEqual(now.status, 201, JSON.stringify(now.body));
       assert.deepStrictEqual(now.body.event.content.sentBy, { pseudonym });
-      // The catalogue in force: the published 1.5.0 `sentBy` (kept in the drift guard's pending file).
+      // The catalogue in force: the `sentBy` of the catalogue 1.5.0 (the member's account only).
       const seed = require('business/src/types/event-types.default.json');
-      const pending = require('../../../scripts/event-types-pending.json');
-      const older = pending.entries.find((e) => e.type === 'message/chat-cmc' && e.path.join('.') === 'properties.sentBy').value;
+      const older = {
+        type: 'object',
+        properties: { username: { type: 'string', minLength: 1 }, host: { type: 'string', minLength: 1 } },
+        required: ['username', 'host']
+      };
       const current = seed.types['message/chat-cmc'];
       seed.types['message/chat-cmc'] = { ...current, properties: { ...current.properties, sentBy: older } };
       try {
