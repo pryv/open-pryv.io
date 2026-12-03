@@ -56,7 +56,7 @@ const KEYWORD_TO_ZSCHEMA_CODE: Record<string, string> = {
   const: 'VALUE_NOT_EQUAL'
 };
 
-type AjvError = { keyword?: string; instancePath?: string; message?: string; params?: Record<string, unknown> & { missingProperty?: string; pattern?: string; type?: string; allowedValues?: unknown[]; limit?: number; additionalProperty?: string; allowedValue?: unknown } };
+type AjvError = { keyword?: string; instancePath?: string; message?: string; params?: Record<string, unknown> & { missingProperty?: string; pattern?: string; type?: string; allowedValues?: unknown[]; limit?: number; multipleOf?: number; additionalProperty?: string; allowedValue?: unknown } };
 type ZSchemaError = { code: string; params: unknown[]; message?: string; path: string };
 type JsonSchema = Record<string, unknown>;
 type ValidatorCb = (errs: ZSchemaError[] | null) => void;
@@ -78,8 +78,8 @@ function paramsToArray (params: AjvError['params'] | null | undefined, keyword: 
     case 'maximum':
     case 'exclusiveMinimum':
     case 'exclusiveMaximum':
-    case 'multipleOf':
       return [params.limit];
+    case 'multipleOf': return [params.multipleOf];
     case 'additionalProperties': return [params.additionalProperty];
     case 'const': return [params.allowedValue];
     default: return Object.values(params);

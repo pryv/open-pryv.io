@@ -102,43 +102,6 @@ function flattenRecursiveWithoutParents<T extends TreeItem> (originalArray: T[],
 }
 
 /**
- * Hoists the properties of nested objects to the top level:
- * {
- *  username: myusername,
- *  storageUsed: {
- *    dbDocuments: 1,
- *    attachedFiles: 3
- *  }
- * }
- *
- * becomes:
- * {
- *  username: myusername,
- *  dbDocuments: 1,
- *  attachedFiles: 3
- * }
- */
-function flattenSimpleObject (object: Record<string, unknown>): Record<string, unknown> {
-  if (!(object instanceof Object)) {
-    throw new Error('Invalid argument: expected an object');
-  }
-  const result: Record<string, unknown> = {};
-  flattenRecursiveSimpleObject(object, result);
-  return result as Record<string, unknown>;
-}
-
-function flattenRecursiveSimpleObject (originalObject: Record<string, unknown>, resultArray: Record<string, unknown>): void {
-  Object.keys(originalObject).forEach(function (key: string) {
-    const value = structuredClone(originalObject[key]);
-    if (typeof value === 'object') {
-      flattenRecursiveSimpleObject(value as Record<string, unknown>, resultArray);
-    } else {
-      resultArray[key] = value;
-    }
-  });
-}
-
-/**
  * Flat array of the items and all their descendants, without `children` and with
  * `parentId` set to the parent in the tree (a root item keeps its own, null by default).
  * The result is made from copies of the original items (which are left untouched).
@@ -366,7 +329,6 @@ function debug<T extends TreeItem> (streams: T[], properties?: string[], depth?:
 const treeUtils = {
   buildTree,
   flattenTreeWithoutParents,
-  flattenSimpleObject,
   flattenTree,
   findById,
   findInTree,
@@ -386,7 +348,6 @@ export {
   treeUtils,
   buildTree,
   flattenTreeWithoutParents,
-  flattenSimpleObject,
   flattenTree,
   findById,
   findInTree,

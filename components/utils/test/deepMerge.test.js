@@ -55,4 +55,35 @@ describe('[DMRG] deepMerge prototype safety', function () {
     deepMerge(target, { a: { c: { e: 2 } }, keep: undefined }, { f: [1] });
     assert.deepEqual(target, { a: { b: 1, c: { d: 1, e: 2 } }, keep: 'x', f: [1] });
   });
+
+  it('[DMRG6] a source is never written into, nor shared: a plain object assigned is a copy at every depth', () => {
+    const a = { nested: { deep: { x: 1 } } };
+    const b = { nested: { deep: { y: 2 } } };
+    const merged = deepMerge({}, a, b);
+    assert.deepEqual(merged, { nested: { deep: { x: 1, y: 2 } } });
+    assert.deepEqual(a, { nested: { deep: { x: 1 } } });
+    assert.deepEqual(b, { nested: { deep: { y: 2 } } });
+    merged.nested.deep.x = 3;
+    assert.equal(a.nested.deep.x, 1);
+    // replacing a value that is no plain object copies as well
+    const overList = deepMerge({ nested: [1] }, a);
+    assert.notEqual(overList.nested, a.nested);
+    assert.deepEqual(overList, a);
+  });
+
+  it('[DMRG7] arrays and class instances are shared; an object without prototype keeps none; a shared value is left', () => {
+    class Holder {}
+    const source = { list: [{}], holder: new Holder(), date: new Date(0), bare: Object.assign(Object.create(null), { a: 1 }) };
+    const merged = deepMerge({}, source);
+    assert.equal(merged.list, source.list);
+    assert.equal(merged.holder, source.holder);
+    assert.equal(merged.date, source.date);
+    assert.notEqual(merged.bare, source.bare);
+    assert.equal(Object.getPrototypeOf(merged.bare), null);
+    assert.equal(merged.bare.a, 1);
+    const cyclic = {};
+    cyclic.self = cyclic;
+    const target = { key: cyclic };
+    assert.equal(deepMerge(target, { key: cyclic }).key, cyclic);
+  });
 });

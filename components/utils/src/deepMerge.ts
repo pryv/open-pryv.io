@@ -11,9 +11,10 @@
  *
  * Plain-object values are merged recursively; arrays, primitives and class
  * instances replace the target value, and an undefined source value is
- * skipped. Unlike lodash's `_.merge`, arrays are not merged by index and
- * values are not cloned: an object or array assigned to the target is shared
- * with its source.
+ * skipped. A plain object assigned to the target is a copy (at every depth),
+ * so merging a later source never writes into an earlier one. Unlike lodash's
+ * `_.merge`, arrays are not merged by index and, like class instances, not
+ * cloned: they are shared with their source.
  *
  * Prototype safe: an own `__proto__` key (which `JSON.parse` creates) is
  * skipped, and the merge only recurses into the target's OWN properties, so
@@ -32,10 +33,12 @@ function deepMerge (target: Record<string, unknown> | null | undefined, ...sourc
       // wipe the existing value.
       if (sv === undefined) continue;
       const tv = Object.hasOwn(target, key) ? target[key] : undefined;
-      if (isPlainObject(sv) && isPlainObject(tv)) {
-        deepMerge(tv, sv);
-      } else {
+      if (!isPlainObject(sv)) {
         target[key] = sv;
+      } else if (!isPlainObject(tv)) {
+        target[key] = deepMerge(Object.create(Object.getPrototypeOf(sv)), sv);
+      } else if (tv !== sv) {
+        deepMerge(tv, sv);
       }
     }
   }
