@@ -265,4 +265,57 @@ describe('[CMCBRL] cmc/bootRetryLoop', () => {
     // top-level reference). The [CMCRS] suite covers the loop behavior.
     assert.equal(ticked.length, 0);
   });
+
+  it('[BRL11] a replacement of a rolling restart (PRYV_CMC_LOOP_AFTER_PID) starts the loop, the ledger and the outbox passes once the worker it replaces ended; a stop meanwhile starts nothing; a process that stays does not stop the loop for good', async () => {
+    const { predecessorGone } = require('../src/bootRetryLoop.ts');
+    assert.equal(predecessorGone({}), null, 'first fork, or the replacement of a crashed worker');
+    assert.equal(predecessorGone({ PRYV_CMC_LOOP_AFTER_PID: '' }), null);
+    assert.equal(predecessorGone({ PRYV_CMC_LOOP_AFTER_PID: 'x' }), null);
+
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const build = (startAfter, passes) => startRetryLoopIfEnabled({
+      ...STUB_DEPS,
+      mall: { events: { async get () { return []; } } },
+      config: fakeConfig({ cmc: { retryLoop: { enabled: true, intervalMs: 60_000 } } }),
+      userIdsProvider: () => ['u1'],
+      isLoopWorker: () => true,
+      memberSweep: { async runLedgerPass () { passes.push('ledger'); return { swept: 0, expired: 0, residuals: 0, pruned: 0, records: 0 }; } },
+      deletionOutbox: async () => { passes.push('outbox'); return { async listDue () { return []; }, async countPending () { return 0; }, async pruneFailedBefore () { return 0; } }; },
+      startAfter,
+    });
+
+    // A real process, as the old worker.
+    const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+    const passes = [];
+    const sched = build(predecessorGone({ PRYV_CMC_LOOP_AFTER_PID: String(child.pid) }, { pollMs: 10 }), passes);
+    try {
+      await pause(60);
+      assert.deepEqual(passes, [], 'the old worker runs: no pass');
+      assert.equal(sched.stats().running, false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+    await new Promise((resolve) => child.on('exit', resolve));
+    for (let i = 0; i < 100 && passes.length < 2; i++) await pause(10);
+    assert.deepEqual([...passes].sort(), ['ledger', 'outbox']);
+    assert.equal(sched.stats().running, true);
+    await sched.stopAll();
+
+    let alive = true;
+    const stoppedPasses = [];
+    const stopped = build(predecessorGone({ PRYV_CMC_LOOP_AFTER_PID: '999999' }, { isRunning: () => alive, pollMs: 5 }), stoppedPasses);
+    await stopped.stopAll();
+    alive = false;
+    await pause(40);
+    assert.deepEqual(stoppedPasses, [], 'stopped before the old worker ended');
+    assert.equal(stopped.stats().running, false);
+
+    const warned = [];
+    const keptPasses = [];
+    const kept = build(predecessorGone({ PRYV_CMC_LOOP_AFTER_PID: '999999' }, { isRunning: () => true, pollMs: 5, maxWaitMs: 30, logger: { info () {}, warn: (m) => warned.push(m), debug () {} } }), keptPasses);
+    for (let i = 0; i < 100 && keptPasses.length < 2; i++) await pause(10);
+    assert.equal(kept.stats().running, true);
+    assert.equal(warned.length, 1);
+    await kept.stopAll();
+  });
 });

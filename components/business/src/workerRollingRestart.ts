@@ -26,9 +26,10 @@
  *
  * The worker running the core's background loops (webhooks service, CMC
  * retry loop) is replaced like the others: its replacement takes the roles
- * at fork (`WorkerRoles`, the master's `fork`), and both run them for at
- * most the drain period plus the time the old one takes to finish its
- * current tick. A replacement that fails hands them back to the old worker
+ * at fork (`WorkerRoles`, the master's `fork`), and both run the webhooks
+ * service for at most the drain period plus the time the old one takes to
+ * end; the replacement starts the CMC retry loop once the old one ended
+ * (cmc/src/bootRetryLoop.ts `predecessorGone`). A replacement that fails hands them back to the old worker
  * (or frees them when it is gone), whichever of its exit and the run's
  * abort comes first.
  *

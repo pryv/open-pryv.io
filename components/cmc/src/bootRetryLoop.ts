@@ -54,6 +54,9 @@ type BootDeps = {
   // Optional: a cluster worker id check. Defaults to checking the
   // node:cluster module if available.
   isLoopWorker?: () => boolean;
+  // Resolves when the loop may start (see `predecessorGone`); `cancelled`
+  // turns true at `stopAll`. Null: at once.
+  startAfter?: ((cancelled: () => boolean) => Promise<void>) | null;
   // Account delegation, forwarded to the dispatch (see handleAccept.ts): a
   // retried accept given through a delegation must still find its lineage
   // and its relationship.
@@ -97,6 +100,49 @@ function defaultIsLoopWorker (env: Record<string, string | undefined> = process.
   } catch (_e) {
     return true;
   }
+}
+
+/** The old worker is ended at most 15 s after its replacement listens, which takes at most 120 s (business/src/workerRollingRestart.ts). */
+const PREDECESSOR_MAX_WAIT_MS = 180_000;
+const PREDECESSOR_POLL_MS = 500;
+
+/** Whether this pid is a running process of ours (EPERM: the pid went to another user's process). */
+function isRunning (pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The wait of a replacement forked by a rolling restart: the master names the
+ * pid of the worker it replaces in `PRYV_CMC_LOOP_AFTER_PID` when it hands the
+ * loop over. The loop does not claim a record before it sends it, so the two
+ * must not run together: the replacement starts its loop once the old worker
+ * ended. Null without the variable (first fork, replacement of a crashed one).
+ * A process still there after `maxWaitMs` does not stop the loop for good.
+ */
+function predecessorGone (
+  env: Record<string, string | undefined> = process.env,
+  opts: { isRunning?: (pid: number) => boolean; pollMs?: number; maxWaitMs?: number; logger?: CmcLogger } = {}
+): ((cancelled: () => boolean) => Promise<void>) | null {
+  const pid = Number(env.PRYV_CMC_LOOP_AFTER_PID);
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
+  const alive = opts.isRunning ?? isRunning;
+  const pollMs = opts.pollMs ?? PREDECESSOR_POLL_MS;
+  const maxWaitMs = opts.maxWaitMs ?? PREDECESSOR_MAX_WAIT_MS;
+  return async (cancelled) => {
+    const until = Date.now() + maxWaitMs;
+    while (alive(pid) && !cancelled()) {
+      if (Date.now() >= until) {
+        opts.logger?.warn?.('cmc/bootRetryLoop: the replaced worker is still there, the loop starts anyway', { pid, maxWaitMs });
+        return;
+      }
+      await new Promise<void>((resolve) => { setTimeout(resolve, pollMs).unref(); });
+    }
+  };
 }
 
 /**
@@ -180,8 +226,10 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
       return summary;
     },
   });
-  scheduler.start(intervalMs);
-  deps.logger?.info?.('cmc/bootRetryLoop: started', { intervalMs, perUserLimit });
+  const starts: Array<() => void> = [() => {
+    scheduler.start(intervalMs);
+    deps.logger?.info?.('cmc/bootRetryLoop: started', { intervalMs, perUserLimit });
+  }];
 
   // The member ledger pass: expired memberships swept, settled records
   // pruned. Its own scheduler (its own interval), eager first run.
@@ -198,12 +246,14 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
         return { processed: r.swept + r.expired + r.residuals + r.pruned, succeeded: r.swept + r.residuals, rescheduled: 0, failedPermanent: 0, skipped: 0, pendingTotal: r.records };
       },
     });
-    ledgerScheduler.start(sweepIntervalMs);
-    ledgerScheduler.tick().catch((err: unknown) => {
-      deps.logger?.warn?.('cmc/bootRetryLoop: the first member ledger pass failed', { error: String((err as Error)?.message || err) });
+    starts.push(() => {
+      ledgerScheduler.start(sweepIntervalMs);
+      ledgerScheduler.tick().catch((err: unknown) => {
+        deps.logger?.warn?.('cmc/bootRetryLoop: the first member ledger pass failed', { error: String((err as Error)?.message || err) });
+      });
+      deps.logger?.info?.('cmc/bootRetryLoop: member ledger pass started', { sweepIntervalMs });
     });
     (scheduler as { ledgerScheduler?: unknown }).ledgerScheduler = ledgerScheduler;
-    deps.logger?.info?.('cmc/bootRetryLoop: member ledger pass started', { sweepIntervalMs });
   }
   // The deletion outbox pass: not per user (the accounts are gone), so its
   // scheduler visits one sentinel id and the pass reads the outbox itself.
@@ -218,15 +268,32 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
         return { processed: r.processed, succeeded: r.succeeded + r.settled, rescheduled: r.rescheduled, failedPermanent: r.failedPermanent, skipped: 0, pendingTotal: r.pendingTotal };
       },
     });
-    outboxScheduler.start(intervalMs);
-    outboxScheduler.tick().catch((err: unknown) => {
-      deps.logger?.warn?.('cmc/bootRetryLoop: the first deletion outbox pass failed', { error: String((err as Error)?.message || err) });
+    starts.push(() => {
+      outboxScheduler.start(intervalMs);
+      outboxScheduler.tick().catch((err: unknown) => {
+        deps.logger?.warn?.('cmc/bootRetryLoop: the first deletion outbox pass failed', { error: String((err as Error)?.message || err) });
+      });
+      deps.logger?.info?.('cmc/bootRetryLoop: deletion outbox pass started', { intervalMs });
     });
     (scheduler as { outboxScheduler?: unknown }).outboxScheduler = outboxScheduler;
-    deps.logger?.info?.('cmc/bootRetryLoop: deletion outbox pass started', { intervalMs });
+  }
+  let stopped = false;
+  const startAll = () => {
+    if (stopped) return;
+    for (const start of starts) start();
+  };
+  const startAfter = deps.startAfter !== undefined ? deps.startAfter : predecessorGone(process.env, { logger: deps.logger });
+  if (startAfter == null) {
+    startAll();
+  } else {
+    deps.logger?.info?.('cmc/bootRetryLoop: waits for the worker it replaces to end');
+    startAfter(() => stopped).then(startAll).catch((err: unknown) => {
+      deps.logger?.warn?.('cmc/bootRetryLoop: not started', { error: String((err as Error)?.message || err) });
+    });
   }
   // One handle to stop them all at shutdown (the in-flight tick is awaited).
   (scheduler as { stopAll?: () => Promise<void> }).stopAll = async () => {
+    stopped = true;
     await scheduler.stop();
     const others = scheduler as { ledgerScheduler?: { stop: () => Promise<void> }; outboxScheduler?: { stop: () => Promise<void> } };
     if (others.ledgerScheduler != null) await others.ledgerScheduler.stop();
@@ -269,6 +336,7 @@ function idleBackoff (provider: () => Promise<string[]> | string[], now: () => n
 export {
   startRetryLoopIfEnabled,
   defaultIsLoopWorker,
+  predecessorGone,
   idleBackoff,
   IDLE_RECHECK_MS,
 };

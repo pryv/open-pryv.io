@@ -877,7 +877,8 @@ if (cluster.isPrimary) {
     }
 
     // `replacing`: the worker a rolling restart replaces (it still runs until
-    // its replacement listens): the replacement takes its roles at once.
+    // its replacement listens): the replacement takes its roles at once (the
+    // CMC retry loop only runs in it once the old worker ended).
     function forkApiWorker (replacing = null) {
       const id = apiWorkerId++;
       const roles = workerRoles.forFork(replacing != null ? replacing.id : null);
@@ -888,6 +889,9 @@ if (cluster.isPrimary) {
         PRYV_BOILER_SUFFIX: `-w${id}`,
         PRYV_WEBHOOKS_WORKER: runsWebhooks ? '1' : '0',
         PRYV_CMC_LOOP_WORKER: runsCmcLoop ? '1' : '0',
+        // The loop of the worker it replaces ends with that worker: the new
+        // one starts its own after it (cmc/src/bootRetryLoop.ts).
+        PRYV_CMC_LOOP_AFTER_PID: runsCmcLoop && replacing != null ? String(replacing.process.pid) : '',
         ...observabilityEnv
       });
       workerTypes.set(worker.id, 'api');
