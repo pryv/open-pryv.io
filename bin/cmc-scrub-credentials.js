@@ -203,6 +203,9 @@ const SETTLED = new Set(['completed', 'failed']);
 // Rows read per query by the `--legacy-collector` run.
 const PAGE_SIZE = 1000;
 
+// Set before the first stored row is read: see `crash`.
+let readingRows = false;
+
 (async () => {
   try {
     const args = parseArgs(process.argv.slice(2));
@@ -235,6 +238,7 @@ const PAGE_SIZE = 1000;
       usernames = [args.user];
     }
 
+    readingRows = true;
     if (args.legacyCollector) {
       process.exit(await scrubLegacyCollectorRecords({ args, config, mall, usersIndex, byUsername, usernames }));
     }
@@ -340,9 +344,12 @@ const PAGE_SIZE = 1000;
   }
 })();
 
-/** Never a message or a stack: it may quote a stored row. */
+/**
+ * Once rows are read, never a message or a stack: it may quote a stored row.
+ * Before (configuration, storage not reachable), the message says what to fix.
+ */
 function crash (err) {
-  console.error('cmc-scrub-credentials: ' + describe(err));
+  console.error('cmc-scrub-credentials: ' + (readingRows ? describe(err) : (err?.message ?? err)));
   process.exit(1);
 }
 
