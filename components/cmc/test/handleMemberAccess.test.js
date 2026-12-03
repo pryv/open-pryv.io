@@ -417,6 +417,16 @@ describe('[CMCMA] cmc group accounts: the member access mint', () => {
       }
     });
 
+    it('[SLGE9] a member whose name holds a double hyphen: the child is named and minted', async () => {
+      const member = { username: 'ab--cd', host: 'xn--p1ai.example' };
+      const membership = { ...MEMBERSHIP, clientData: { cmc: { ...MEMBERSHIP.clientData.cmc, counterparty: { ...member, apiEndpoint: 'https://m-bc@xn--p1ai.example/' } } } };
+      const mall = fakeMall({ accesses: [membership, RELATIONSHIP] });
+      const core = fakePatientCore([created201()]);
+      const r = await mint(mall, core, {});
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.match(core.calls.find((c) => c.method === 'POST').body.name, /^cmc-member--ab---cd--xn---p1ai-example--[0-9a-f]{12}$/);
+    });
+
     it('[HMA12] a recorded child about to expire, or without the permissions asked, is deleted and a new one minted', async () => {
       for (const stale of [{ ...CHILD, expires: 1_000_000 + 100 }, { ...CHILD, permissions: [{ streamId: 'notes', level: 'read' }] }]) {
         const mall = fakeMall();

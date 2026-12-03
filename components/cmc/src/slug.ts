@@ -8,12 +8,21 @@
 /**
  * CMC plugin — counterparty slug helpers.
  *
- *   counterpartySlug = <username> '--' <host-slug>
- *   host-slug        = <host with '.' replaced by '-'>
+ *   counterpartySlug = esc(<username>) '--' esc(<host-slug>)
+ *   host-slug        = <host without port, lower case, '.' replaced by '-'>
+ *   esc(piece)       = each run of n >= 2 hyphens written with n + 1 hyphens
  *
- * The load-bearing separator is `--`. Usernames and host-slugs use single
- * hyphens; the double-hyphen is reserved as the delimiter so the slug
- * round-trips deterministically.
+ * A user name and a host may hold `--` themselves (`ab--cd`, a punycode host
+ * `xn--...`). In a slug, a run of 1 hyphen is a hyphen of a name, the single
+ * run of exactly 2 is the separator, and a run of n >= 3 is a run of n - 1
+ * hyphens of a name (`ab--cd` on `pryv.me`: `ab---cd--pryv-me`). A name
+ * without `--` is written as it is.
+ *
+ * Slug equality is exactly "same user name (lower case) and same host slug".
+ * Only the host slug is lossy (port dropped, `.` and `-` merged): that is
+ * what counterpartyConflict.ts covers. Both cores of a relationship compute
+ * the slug on their own (it is never sent), so the rule is a cross-core
+ * contract, mirrored in the client library.
  *
  * No collector slug — the app-code and request scope live in the stream
  * PATH (`:_cmc:apps:<app-code>:<...>:chats:<counterparty-slug>` etc.),
@@ -54,11 +63,16 @@ function assertSlugPiece (label: string, value: string): void {
       'cmc-slug: ' + label + ' "' + value + '" must match ' + SLUG_PIECE_RE.toString()
     );
   }
-  if (value.includes(SEPARATOR)) {
-    throw new Error(
-      'cmc-slug: ' + label + ' "' + value + '" must not contain the double-hyphen separator'
-    );
-  }
+}
+
+/** One more hyphen in every run of two or more. */
+function escapePiece (piece: string): string {
+  return piece.replace(/-{2,}/g, (run) => run + '-');
+}
+
+/** The reverse of escapePiece, on a piece that holds no run of exactly two. */
+function unescapePiece (piece: string): string {
+  return piece.replace(/-{3,}/g, (run) => run.slice(1));
 }
 
 function counterpartySlug (params: { username: string; host: string }): string {
@@ -66,16 +80,49 @@ function counterpartySlug (params: { username: string; host: string }): string {
   assertSlugPiece('username', username);
   const hostSlug = slugifyHost(params.host);
   assertSlugPiece('host-slug', hostSlug);
-  return username + SEPARATOR + hostSlug;
+  // The separator is found back as the run of exactly two hyphens, so a name
+  // must not touch it with a hyphen of its own. No verified identity does.
+  // Without `--` inside a name the plain concatenation is kept (a relationship
+  // recorded before identities were verified may hold one).
+  if (username.includes(SEPARATOR) || hostSlug.includes(SEPARATOR)) {
+    if (username.endsWith('-')) {
+      throw new Error('cmc-slug: username "' + username + '" must not end with a hyphen when a name holds a double hyphen');
+    }
+    if (hostSlug.startsWith('-')) {
+      throw new Error('cmc-slug: host-slug "' + hostSlug + '" must not start with a hyphen when a name holds a double hyphen');
+    }
+  }
+  return escapePiece(username) + SEPARATOR + escapePiece(hostSlug);
 }
 
+/** `counterpartySlug`, or null for an identity that cannot be slugged. */
+function counterpartySlugOrNull (params: { username: string; host: string }): string | null {
+  try {
+    return counterpartySlug(params);
+  } catch (_e) {
+    return null;
+  }
+}
+
+/** The names of a slug, unescaped (`username` lower case, `hostSlug`). */
 function parseCounterpartySlug (slug: string): { username: string; hostSlug: string } {
   assertNonEmpty('slug', slug);
+  const separators = [...slug.matchAll(/-+/g)].filter((run) => run[0] === SEPARATOR);
+  if (separators.length === 1) {
+    const at = separators[0].index;
+    const left = slug.slice(0, at);
+    const right = slug.slice(at + SEPARATOR.length);
+    assertSlugPiece('slug piece', left);
+    assertSlugPiece('slug piece', right);
+    return { username: unescapePiece(left), hostSlug: unescapePiece(right) };
+  }
+  // No run of exactly two: a name that touches the separator with a hyphen of
+  // its own (`bob` and `-x`: `bob---x`), read as it always was.
   const pieces = slug.split(SEPARATOR);
   if (pieces.length !== 2) {
     throw new Error(
-      'cmc-slug: counterparty slug "' + slug + '" must have exactly 2 ' +
-      'double-hyphen-separated pieces, got ' + pieces.length
+      'cmc-slug: counterparty slug "' + slug + '" must hold exactly one ' +
+      'double-hyphen separator'
     );
   }
   for (const piece of pieces) {
@@ -89,5 +136,6 @@ export {
   slugifyHost,
   unslugifyHostHint,
   counterpartySlug,
+  counterpartySlugOrNull,
   parseCounterpartySlug,
 };

@@ -43,8 +43,8 @@ The parent streams `:_cmc:`, `:_cmc:inbox`, and `:_cmc:apps` always exist (plugi
 
 Cross-platform identity is required in the slug, `alice` on `example.com` and `alice` on another host are different people:
 
-- **`<counterparty-slug>`** = `<username>--<host-slug>` where `host-slug` replaces `.` with `-`. Double-hyphen (`--`) is the load-bearing separator; usernames and host-slugs use single hyphens so `--` is unambiguous.
-  - Examples: `alice--example-com`, `bob--my-host-example-org`.
+- **`<counterparty-slug>`** = `<username>--<host-slug>` where `host-slug` replaces `.` with `-`. Double-hyphen (`--`) is the load-bearing separator. A name may hold `--` too (a user name `ab--cd`, a punycode host `xn--...`): there a run of two or more hyphens is written with one more, so the separator is the only run of exactly two (`ab--cd` on `pryv.me`: `ab---cd--pryv-me`). Never split a slug on `--`: use the helpers, which return the names unescaped.
+  - Examples: `alice--example-com`, `bob--my-host-example-org`, `ab---cd--pryv-me`.
 - The same `<counterparty-slug>` shape is used both for chat (`:chats:<counterparty-slug>`) and for system/collector relationships (`:collectors:<counterparty-slug>`), the app-code and any per-request scoping live in the stream PATH, not in the slug.
 - Helper `counterpartySlug({username, host})` ships in the [`@pryv/cmc`](https://github.com/pryv/lib-js/tree/master/components/cmc) package (sibling to `@pryv/monitor` and `@pryv/socket.io`; install alongside `pryv` ≥ 3.3.0).
 
@@ -1222,6 +1222,10 @@ const counterparty = cmc.counterpartySlug({ username: 'alice', host: 'pryv.me' }
 // And the inverse:
 const parsed = cmc.parseCounterpartySlug('alice--pryv-me');
 // → { username: 'alice', hostSlug: 'pryv-me' }
+
+// A name that holds `--` is escaped, and read back unescaped:
+cmc.counterpartySlug({ username: 'ab--cd', host: 'pryv.me' });
+// → 'ab---cd--pryv-me'
 ```
 
 ## Why the host is in every slug

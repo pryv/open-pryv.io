@@ -263,8 +263,43 @@ describe('[SLGC] cmc/counterpartyConflict', () => {
     assert.notEqual(counterpartySlug(A), counterpartySlug(B));
     const side = fakeMall({ accesses: [relationship('acc-a', A, SCOPE_A, 'https://a.ef.gh')] });
     assert.equal((await check(side, B, { endpoint: 'https://b.cd-ef.gh' })).ok, true);
-    // A user name holding the separator cannot be slugged at all.
-    await assert.rejects(() => check(mall, { username: 'ab--cd', host: 'ef' }), /double-hyphen/);
+    // A name outside the slug's characters cannot be slugged at all.
+    await assert.rejects(() => check(mall, { username: 'ab_cd', host: 'ef' }), /cmc-slug/);
+  });
+
+  it('[SLGE6] a name that holds `--`: the refusal covers it as any other', async () => {
+    const LIVE = { username: 'ab--cd', host: 'clinic.example.com' };
+    const NEWCOMER = { username: 'ab--cd', host: 'clinic-example.com' };
+    const EP_LIVE = 'https://ab--cd.clinic.example.com';
+    const EP_NEW = 'https://ab--cd.clinic-example.com';
+    const log = logger();
+    const mall = fakeMall({ accesses: [relationship('acc-live', LIVE, SCOPE_A, EP_LIVE)] });
+    for (const scope of [SCOPE_A, SCOPE_B]) {
+      const r = await check(mall, NEWCOMER, { scope, endpoint: EP_NEW, log });
+      assert.equal(r.ok, false, scope);
+      assert.equal(r.reason, CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT);
+      assert.equal(r.detail.cause, 'live-relationship');
+    }
+    assert.ok(log.lines.warn.some((l) => l.ctx.foreignAccessIds?.includes('acc-live')));
+    // Its own relationship is found back.
+    assert.deepEqual(await check(mall, LIVE, { endpoint: EP_LIVE }), { ok: true, isNew: false, vouchedFor: [], stamp: 'write' });
+    // This account's own slug under another spelling.
+    const own = await check(fakeMall(), NEWCOMER, { endpoint: EP_NEW, self: LIVE });
+    assert.equal(own.ok, false);
+    assert.equal(own.detail.cause, 'own-identity');
+    // A punycode host, whose slug holds `--` too.
+    const PUNY = { username: 'bob', host: 'xn--p1ai.example' };
+    const PUNY_DASHED = { username: 'bob', host: 'xn--p1ai-example' };
+    const puny = fakeMall({ accesses: [relationship('acc-puny', PUNY, SCOPE_A, 'https://bob.xn--p1ai.example')] });
+    assert.equal((await check(puny, PUNY_DASHED, { endpoint: 'https://bob.xn--p1ai-example' })).detail.cause, 'live-relationship');
+    // A stamped leaf of a `--` name is another identity's as well.
+    const leaf = fakeMall({ streams: { [collectorLeaf(SCOPE_A, LIVE)]: stamped(LIVE) } });
+    assert.equal((await check(leaf, NEWCOMER, { endpoint: EP_NEW })).detail.cause, 'anchor-stream');
+    // Two `--` names that the escape keeps apart live side by side.
+    const X = { username: 'ab--cd', host: 'ef.gh' };
+    const Y = { username: 'ab', host: 'cd--ef.gh' };
+    assert.notEqual(counterpartySlug(X), counterpartySlug(Y));
+    assert.equal((await check(fakeMall({ accesses: [relationship('acc-x', X, SCOPE_A, 'https://x.ef.gh')] }), Y, { endpoint: 'https://y.ef.gh' })).ok, true);
   });
 
   it('[SLGCI] without a scope the check is the account-wide one', async () => {

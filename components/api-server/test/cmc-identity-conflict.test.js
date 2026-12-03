@@ -261,6 +261,26 @@ describe('[SLGCX] cmc one counterparty per slug', function () {
     assert.strictEqual(again[0].clientData.cmc.counterparty.host, HOST_DOT);
   });
 
+  it('[SLGEC] requester side, a user name that holds `--`: the lookalike host is refused as for any other name', async function () {
+    const user = 'slge--peer';
+    const REAL = { username: user, host: HOST_DOT };
+    const LOOK = { username: user, host: HOST_DASH };
+    const scope1 = APP_ROOT + ':slgec1-' + cuid().slice(-6);
+    const scope2 = APP_ROOT + ':slgec2-' + cuid().slice(-6);
+    const first = await remoteAccepts(scope1, REAL);
+    assert.strictEqual(first.content.status, 'completed', JSON.stringify(first.content));
+    const rel = (await bobRelationships(user))[0];
+    const leaf = await streamOf(bob, scope1 + ':collectors:slge---peer--' + HOST_SLUG);
+    assert.deepStrictEqual(leaf?.clientData?.cmc?.counterparty, REAL);
+    for (const scope of [scope2, scope1]) {
+      const live = await remoteAccepts(scope, LOOK);
+      assert.strictEqual(live.content.status, 'failed', JSON.stringify(live.content));
+      assert.strictEqual(live.content.failure.reason, CmcErrorIds.COUNTERPARTY_IDENTITY_CONFLICT);
+      assert.strictEqual(live.content.failure.detail.cause, 'live-relationship');
+    }
+    assert.deepStrictEqual((await bobRelationships(user)).map((a) => a.id), [rel.id], 'no second relationship');
+  });
+
   // ---- accepter side (patient) ----
 
   function remoteOffer ({ claimUser, claimHost, scope }) {

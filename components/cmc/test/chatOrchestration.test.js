@@ -59,6 +59,13 @@ describe('[CMCCO] cmc/chatOrchestration', () => {
       });
     });
 
+    it('[SLGE8] parses the leaf of a name that holds a double hyphen, unescaped', () => {
+      const r = parseChatStreamId(':_cmc:apps:my-app:study-A:chats:ab---cd--xn---p1ai-example');
+      assert.equal(r.counterpartySlug, 'ab---cd--xn---p1ai-example');
+      assert.deepEqual(r.counterparty, { username: 'ab--cd', hostSlug: 'xn--p1ai-example' });
+      assert.equal(parseChatStreamId(':_cmc:apps:my-app:chats:a--b--c'), null);
+    });
+
     it('[CHO02] parses nested-under-path: :_cmc:apps:my-app:study-A:chats:alice--example-com', () => {
       const r = parseChatStreamId(':_cmc:apps:my-app:study-A:chats:alice--example-com');
       assert.deepEqual(r, {

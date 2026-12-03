@@ -20,6 +20,7 @@ const assert = require('node:assert/strict');
 const {
   scopeOfAccess,
   scopeOfChannelStream,
+  parseChannelStream,
   selectRelationshipAccess,
 } = require('../src/relationshipKey.ts');
 
@@ -61,6 +62,17 @@ describe('[CMCRK] cmc/relationshipKey', () => {
       assert.equal(scopeOfChannelStream(undefined), null);
       assert.equal(scopeOfChannelStream(42), null);
     });
+  });
+
+  it('[SLGE7] the channel stream of a `--` name names it unescaped, and selects its access', () => {
+    for (const kind of ['chats', 'collectors']) {
+      const parsed = parseChannelStream(SCOPE_A + ':' + kind + ':ab---cd--pryv-me');
+      assert.deepEqual(parsed, { appCode: 'my-app', scopeStreamId: SCOPE_A, counterparty: { username: 'ab--cd', hostSlug: 'pryv-me' } });
+      const other = access('other', { appCode: 'my-app', scopeStreamId: SCOPE_A, counterparty: { username: 'ab---cd', host: 'pryv.me' } });
+      const mine = access('mine', { appCode: 'my-app', scopeStreamId: SCOPE_A, counterparty: { username: 'ab--cd', host: 'pryv.me' } });
+      const chosen = selectRelationshipAccess({ accesses: [other, mine], appCode: parsed.appCode, scopeStreamId: parsed.scopeStreamId, counterparty: parsed.counterparty });
+      assert.equal(chosen.id, 'mine');
+    }
   });
 
   describe('[CMCRK-OF] scopeOfAccess precedence', () => {

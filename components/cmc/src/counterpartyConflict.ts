@@ -41,7 +41,7 @@
 
 import * as C from './constants.ts';
 import { CmcErrorIds } from './errorIds.ts';
-import { SEPARATOR, counterpartySlug, slugifyHost } from './slug.ts';
+import { counterpartySlug, counterpartySlugOrNull } from './slug.ts';
 import { scopeOfAccess } from './relationshipKey.ts';
 import { recordIdOf } from './relationshipRecord.ts';
 import { sameIdentity, recordedEndpointIdentity, endpointIdentity } from './counterpartyIdentity.ts';
@@ -69,15 +69,6 @@ type ConflictMall = {
 // How many record ids of one (scope, slug) exist (relationshipRecord: the id
 // and its suffixes `_1` to `_3`).
 const RECORD_IDS = 4;
-
-/** The slug a stored counterparty names, or null when it cannot be computed. */
-function slugOfStored (cp: { username: string; host: string }): string | null {
-  try {
-    return cp.username.toLowerCase() + SEPARATOR + slugifyHost(cp.host);
-  } catch (_e) {
-    return null;
-  }
-}
 
 /** The identity a per-peer stream is stamped with, or null. */
 function streamStampOf (stream: unknown): Identity | null {
@@ -127,7 +118,7 @@ async function checkCounterpartyConflict (params: {
 
   // This account's own slug under another spelling (an exact self is the
   // caller's: `cmc-self-accept-forbidden`).
-  if (selfIdentity != null && slugOfStored(selfIdentity) === slug && !sameIdentity(counterparty, selfIdentity)) {
+  if (selfIdentity != null && counterpartySlugOrNull(selfIdentity) === slug && !sameIdentity(counterparty, selfIdentity)) {
     return refuse('own-identity');
   }
 
@@ -156,7 +147,7 @@ async function checkCounterpartyConflict (params: {
     if (typeof cmc?.role !== 'string' || !C.RELATIONSHIP_ROLES.includes(cmc.role)) continue;
     const cp = cmc.counterparty;
     if (typeof cp?.username !== 'string' || typeof cp?.host !== 'string') continue;
-    if (slugOfStored({ username: cp.username, host: cp.host }) !== slug) continue;
+    if (counterpartySlugOrNull({ username: cp.username, host: cp.host }) !== slug) continue;
     if (sameIdentity(cp, counterparty)) { mine.push(acc); continue; }
     const recorded = recordedEndpointIdentity(acc);
     if (verifiedEndpoint != null && recorded != null && recorded === verifiedEndpoint) {

@@ -113,6 +113,12 @@ describe('[CMCHS] cmc/handleSystem', () => {
       assert.deepEqual(r.counterparty, { username: 'provider-a', hostSlug: 'provider-example-org' });
     });
 
+    it('[SLGEH] parses the leaf of a name that holds a double hyphen, unescaped', () => {
+      const r = parseCollectorStreamId(':_cmc:apps:my-app:campaign-2026:collectors:ab---cd--xn---p1ai-example');
+      assert.equal(r.counterpartySlug, 'ab---cd--xn---p1ai-example');
+      assert.deepEqual(r.counterparty, { username: 'ab--cd', hostSlug: 'xn--p1ai-example' });
+    });
+
     it('[HS02] parses nested path :_cmc:apps:<app>:<path>:collectors:<slug>', () => {
       const r = parseCollectorStreamId(':_cmc:apps:my-app:campaign-2026:collectors:provider-a--provider-example-org');
       assert.equal(r.appCode, 'my-app');

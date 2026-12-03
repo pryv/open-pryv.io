@@ -334,6 +334,16 @@
   ledger pass and the deletion outbox pass once it ended (polled every 500 ms, at most 180 s), so a pending record is
   not sent by two workers. Test `[BRL11]`.
 
+### CMC: names that hold `--`
+
+- `cmc/src/slug.ts`: run-length escape of hyphens in a name (`escapePiece` / `unescapePiece`), the separator read
+  back as the single run of exactly two, the plain form kept for what was accepted before (`[SLGE1]` to `[SLGE5]`:
+  frozen vectors, exhaustive injectivity on small alphabets; the vector tables are a cross-core contract, copied in
+  the client library's test). New `counterpartySlugOrNull`.
+- `counterpartyConflict.ts` compares stored counterparties through `counterpartySlugOrNull` (it concatenated the raw
+  names, which would have switched the conflict refusal off for names holding `--`, `[SLGE6]`).
+- `[SLGEA]` (whole life of a relationship, both roles), `[SLGEB]` (punycode platform), `[SLGEC]`.
+
 ### CMC: one counterparty per slug
 
 - New `cmc/src/counterpartyConflict.ts` `checkCounterpartyConflict`, called by `handleAccept` (after the

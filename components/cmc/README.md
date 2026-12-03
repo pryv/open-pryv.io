@@ -140,8 +140,8 @@ The `:_cmc:` namespace has three plugin-managed regions plus user-creatable scop
 
 **Slug conventions:**
 - `<counterparty-slug>` = `<username>--<host-slug>` where `host-slug` replaces `.` with `-`. Examples: `alice--example-com`, `bob--my-host-example-org`. Same slug shape is used both for chat (`:chats:<counterparty-slug>`) and for system/collector relationships (`:collectors:<counterparty-slug>`), the app-code and any per-request scoping live in the stream PATH, not in the slug.
-- Double-hyphen (`--`) is the load-bearing separator; usernames and host-slugs use single hyphens so `--` is unambiguous.
-- Helper `counterpartySlug({username, host})` ships in the [`@pryv/cmc`](https://github.com/pryv/lib-js/tree/master/components/cmc) package.
+- Double-hyphen (`--`) is the load-bearing separator. A name may hold `--` too (a user name `ab--cd`, a punycode host `xn--...`): there a run of two or more hyphens is written with one more, so the separator is the only run of exactly two (`ab--cd` on `pryv.me`: `ab---cd--pryv-me`). Never split a slug on `--`: use the helpers, which return the names unescaped. Each core computes the slug on its own (it is never sent): both platforms of a relationship with such a name must know the rule.
+- Helpers `counterpartySlug({username, host})` and `parseCounterpartySlug(slug)` ship in the [`@pryv/cmc`](https://github.com/pryv/lib-js/tree/master/components/cmc) package.
 
 **Cross-platform identity in slugs is required.** `alice@example.com` and `alice@example.com` are different people; the host is part of the slug.
 

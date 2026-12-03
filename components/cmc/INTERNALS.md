@@ -485,10 +485,12 @@ flowchart LR
     A --> B[counterpartySlug<br/>= 'alice--pryv-me']
     C[appCode lives in stream PATH<br/>:_cmc:apps:&lt;app&gt;:&lt;...&gt;:chats:&lt;slug&gt;<br/>not in the slug itself]
     D[Inverse:<br/>parseCounterpartySlug input]
-    D --> E[Split on '--']
-    E --> F{2 segments?}
-    F -- yes --> G[username, host-slug]
+    D --> E[Find the runs of exactly 2 hyphens]
+    E --> F{one run?}
+    F -- yes --> G[username, host-slug<br/>each run of n >= 3 read as n - 1]
 ```
+
+Names may hold `--` (`ab--cd`, a punycode host): in a name, a run of n >= 2 hyphens is written with n + 1 (`slug.ts`, `escapePiece`), so the separator is the only run of exactly 2 and the pair (user name, host slug) is recovered from the string alone. A name without `--` is written as it is, so no slug minted before changes. A name that touches the separator with a hyphen of its own (no verified identity does) keeps the plain form when no name holds `--`, and is refused otherwise. Slug equality is therefore exactly "same user name (lower case) and same host slug"; stored counterparties are compared through the same function (`counterpartySlugOrNull` in `counterpartyConflict.ts`), never by concatenation.
 
 **Why app-code is in the stream PATH, not the slug**: this is what lets the user's access be scoped at the `:_cmc:apps:<app-code>:*` level (whole-app) OR at `:_cmc:apps:<app-code>:<request-slug>:*` (per-request) via natural prefix matching. Putting the app-code into the slug would break that.
 

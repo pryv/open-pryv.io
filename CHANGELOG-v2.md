@@ -336,6 +336,344 @@ that id with the stored base id and did not find the access:
   taken by another account in between), a registration or a `delegations.createAccount` was refused but the token
   stayed consumed. It is usable again.
 
+### Fix (CMC): accounts and platforms whose name holds `--`
+
+- An account whose user name holds a double hyphen (`ab--cd`), and a platform whose host does (a punycode
+  host, `xn--...`), could not accept or receive a consent: the relationship slug `<username>--<host slug>`
+  refused the name. The slug now writes a run of two or more hyphens of a name with one more hyphen
+  (`ab--cd` on `pryv.me`: `ab---cd--pryv-me`); the separator is the only run of exactly two. Every slug and
+  stream id that exists is unchanged, and nothing is migrated.
+- Both platforms of such a relationship must run this release: against an older core the handshake still
+  fails (on the older side), and a grant minted by the newer accepter stays without its back-channel until
+  then (revoke it, or accept again once the other platform is upgraded).
+- Clients: use `counterpartySlug` / `parseCounterpartySlug` of `@pryv/cmc` (the release that follows 3.26.0);
+  never split a slug on `--`.
+
+### Security: one counterparty per relationship slug (behaviour change)
+
+- A CMC counterparty is named in stream ids by its slug, `<username>--<host slug>`, which drops a port and
+  maps every `.` of the host to `-`: `bob@clinic.example.com`, `bob@clinic-example.com` and
+  `bob@clinic.example.com:8443` share one. An account related to two such counterparties gave both the same
+  per-peer chat and collector streams and the same relationship key. Now a new relationship is refused when
+  its counterparty's slug is the one of another counterparty of the account: one with a live relationship
+  (any scope), or the one the per-peer streams of that scope belong to. The accept trigger (accepter side) or
+  the incoming accept (requester side) fails with `cmc-counterparty-identity-conflict`
+  (`failure.detail.cause`: `live-relationship`, `anchor-stream`, `relationship-record`, `own-identity`);
+  nothing is created, minted or delivered, and it is not retried. `cmc-counterparty-conflict-check-failed`
+  (retried) is the same check when the account's accesses, streams or relationship records could not be read.
+- Identities are compared exactly: user name (lower case) and host (lower case, one trailing dot removed, port
+  kept), and only among counterparties of the same slug: `bob@clinic.example.com.` (trailing dot) has another
+  slug than `bob@clinic.example.com`, hence other streams, and never counts as the same counterparty for
+  them. The same account reached on the same endpoint under another host spelling of the same slug is not a
+  conflict. Accepting again with the same counterparty, after a revoke included, works as before.
+- The per-peer streams `…:chats:<slug>` and `…:collectors:<slug>` now carry
+  `clientData.cmc.counterparty: { username, host }`, written when they are created or next used. Stream
+  ids are unchanged and nothing is migrated. Two counterparties that already shared a slug on an account
+  before this release keep their relationships; the core logs a warning naming the accesses.
+- To relate to the refused counterparty, end every relationship with the other one; for `anchor-stream` /
+  `relationship-record`, also delete the per-peer streams of that scope (`streams.delete`, allowed once no
+  relationship uses them).
+- Accepter side: when a per-peer stream of a new relationship cannot be created or read back, the accept now
+  fails with the retried `cmc-counterparty-conflict-check-failed` and no grant is minted (before, the failure was
+  logged and the grant minted anyway).
+### Multi-core: token introspection no longer waits on the platform leader
+
+- On a core whose platform database node is not the leader (a non-voter, or a voter in another region),
+  `POST /oauth2/introspect` read the caller's client record, the token index, the client revocation and the
+  token's client record from the leader: one network round trip each, on every call. These reads are now
+  answered by the core's own copy of the platform database once that copy was seen in sync with the
+  leader, and while it hears from the leader within `storages.engines.rqlite.localReadFreshnessMs` (1000 ms by
+  default); by the leader otherwise. An active token then costs no leader round trip for a `client_secret`
+  caller; a token the core does not find locally is still confirmed by the leader (one round trip).
+- What a resource server sees: a token revoked at `/oauth2/revoke`, a deleted or expired session and a
+  withdrawn consent read `active: false` at once, as before (the token's core checks its own data). An
+  operator's `revoke` or `suspend` of a client, made on another core, is seen after the replication delay
+  (milliseconds in normal operation) instead of immediately. A copy that lost contact with the leader for
+  longer than `localReadFreshnessMs` is not used, and after a read or write of a core process got no answer,
+  or after 5 s without any answered platform exchange, that process uses the copy again only once it was seen
+  in sync (it applied what it missed). What remains: a platform node down and back within those few
+  seconds, between two exchanges of a process, without that process noticing, can answer it from its older
+  copy until it has replayed those seconds of writes. `localReadFreshnessMs: 0` restores the previous
+  behaviour.
+- With an external `rqlited` (`storages.engines.rqlite.external`): its user also needs the `status` permission for
+  these local reads (otherwise they go to the leader, with one warning in the log); behind a load balancer over
+  several nodes, set `localReadFreshnessMs: 0`.
+- With `oauth.perUserIssuer`, the lookup that tells whether an account's host is served by this core (on every
+  OAuth endpoint) uses the routing cache (`cluster.userCoreCache`), like the routing of API requests, instead
+  of a platform read per request; a name the cache does not find is still confirmed by a platform read, so a
+  just-registered account gets its issuer at once. An account moved to another core keeps its issuer on its
+  former core for up to `positiveTtlMs` (30 s by default), where no consent or token can be issued for it.
+
+### Operators: the platform backup carries the runtime DNS records
+
+- A whole-core `bin/backup.js` run (no `--user`) now writes the runtime DNS records of the platform store with its
+  platform rows: every `bin/dns-records.js` / `/reg/records` record, the bare domain's row `@` included. The ACME
+  challenge records (`_acme-challenge`, `_acme-challenge.<name>`) are left out: they are transient. Before, a platform
+  store rebuilt from a backup had none of them, and every core served its own files again (for a platform that serves
+  its bare domain from `@`: the MX, CAA, NS and SOA of the files).
+- A restore of a whole backup (no `--user`) writes the records the platform store does not hold; the bare domain's row
+  is written with the time of the restore (its SOA serial). A record present in the store is kept, also when its value
+  differs from the backup's (listed in the report; `bin/dns-records.js load` replaces it). A record the embedded DNS
+  would not serve, or under a name an account holds, is skipped and listed. A restore with `--user` writes none. The
+  restore report has a new line, `DNS records of the platform: … restored, … already present, … present with another
+  value (kept …), … skipped`.
+- ⚠ Backups written by earlier releases hold no DNS records: a platform rebuilt from one gets them back only from an
+  export. Keep a `node bin/dns-records.js export <file>` next to those backups (restore it with
+  `node bin/dns-records.js load <file>`), or take a new whole-core backup once this release runs.
+- Correction: the DNS records are keyed by their name in clear also with `platform.piiMode: hashed` (they are
+  operator names, not account data), as they have been since hashing became the default. `INSTALL.md` and the
+  configuration written by `bin/init.js` said otherwise, and `bin/platform-pii-rotate.js` told operators to write the
+  runtime DNS records again after a rotation: not needed, a rotation leaves them as they are.
+
+### Security: a counterparty changes only the messages it wrote (behaviour change)
+
+- A CMC counterparty access (the peer's token on this account: the back-channel of a relationship, or the
+  consent grant used by the requester's core to deliver) may update, trash, delete, or add or delete attachments of
+  a chat or system message (`message/chat-cmc`, `notification/alert-cmc`, `notification/ack-cmc`, the scope request
+  and update) or of any event on a `chats` / `collectors` stream, only when it created that event (its `createdBy`
+  names that access, any serial or caller id). Any other such target answers `403 forbidden` with
+  `error.data.id: 'cmc-counterparty-not-author'` and nothing changes. Before, the patient's core could edit or trash
+  a group member's reply on the group's copy of the conversation, and such an edit re-stamped its `content.from` as
+  the patient. A peer still edits and trashes the messages it delivered (no core uses this today: deliveries are
+  creates only). Access permission levels are unchanged. Data events written through a consent grant are not
+  concerned.
+
+### Group accounts: what a member's chat reply discloses to the patient (`memberAttribution`)
+
+- New methods `account.getGroupSettings` and `account.setGroupSettings` (`GET` / `PUT /<username>/account/group-settings`,
+  body `{ memberAttribution }`, answer `{ groupSettings: { memberAttribution } }`). Personal token only: the account
+  owner's, or a delegate administrator's; a membership, an app or a shared access is refused `403 forbidden`. Another
+  value: `400 invalid-parameters-format`. Both methods are audited, and every change is kept as a version of the
+  setting.
+- `memberAttribution` decides the `sentBy` a member's reply carries to the patient: `member` (default, unchanged
+  behaviour, also for every group that never set it): `{ username, host }`; `pseudonym`: `{ pseudonym }` only, a
+  stable id of the member within the group (`mp_` and 22 base64url characters, the same across the group's patients,
+  unrelated between groups, never an account); `none`: no `sentBy`. The group's own copy always keeps the member's
+  account, with `sentBy.disclosure` (`pseudonym` or `none`) and `sentBy.pseudonym` in the two new modes, so the group
+  maps a pseudonym back with a query on its chat streams. The mode is applied when the member writes; delivery and
+  its retries follow what the message recorded, so a change of setting applies to new messages only. A setting or
+  key that cannot be read refuses the member's write (`500 unexpected-error`) rather than disclosing more, and a
+  stored setting this release does not know reads as `none`.
+- A counterparty access (the patient's back-channel, which holds `contribute` on the group's chat stream for that
+  patient) reads a chat's `sentBy` only in the shape the group forwards: `events.get`, `events.getOne` (history
+  included) and the `events.create` / `update` / `delete` / `deleteAttachment` responses. Other readers are
+  unchanged.
+- Receiving core: a delivered `sentBy: { pseudonym }` is kept when well formed, and dropped (never refused) when it
+  has another key, when the receiving account is a group (a `member` access, or the group's key or member ledger
+  once its memberships ended), or when the event-type catalogue in force does not accept it. Readers must not
+  assume `sentBy.username`. A patient core of rc.97 or rc.98 drops a `{ pseudonym }` (the message arrives without
+  `sentBy`). An older core validates it against the published catalogue and refuses it (`400`) until catalogue
+  1.6.0 is published; the group's core then sends the message once more without `sentBy`, so it arrives
+  unattributed. **Data-types catalogue 1.6.0 must be published before groups enable `pseudonym`.**
+- A group account restored from a backup or re-created gets a new pseudonym key (new pseudonyms for its members).
+- The setting covers chat only: a member who opens a patient's data still gets a `member-child` access that names
+  the member on the patient's core.
+- Event types: `message/chat-cmc` `sentBy` gains `pseudonym` and `disclosure`, and requires either `username` and
+  `host` or `pseudonym`; `username` and `host` go together, `disclosure` needs both, and `disclosure: 'pseudonym'`
+  needs `pseudonym` (catalogue 1.6.0, additive: every content valid before stays valid). The bundled copies carry
+  it; until the catalogue is published, a core that downloads the published 1.5.0 drops a delivered pseudonym.
+
+### Security: a CMC counterparty is verified against the host it names
+
+- In the consent handshake a peer names itself (`user@host`): in the offer the accepter reads through
+  the invite link, and in the accept (`from`) the requester receives. That name was taken as written, so
+  any server could present itself as an account of another host, in both directions, and could then
+  receive data meant for that account or have a relationship recorded in its name.
+- The identity is now taken only when the endpoint the traffic uses (the invite link, the granted
+  `apiEndpoint`, the back-channel endpoint) is the one the named host's platform gives that user: this
+  platform's own `service.api` for its own accounts; for another host, the `api` template it publishes at
+  `https://<host>/reg/service/info` (then `https://reg.<host>/service/info`), which must sit on that host
+  (or `{username}.<host>`); or a `cmc.trustedPeers` pin. Nothing is provisioned, minted or delivered
+  before. A core is still trusted about its own users; it can no longer speak for another host's.
+- An offer is valid only in the offer stream of its own invite link (where the requester's core mints
+  it): an event of the offer's type written anywhere else and read through a shared access is refused.
+- The identity fields of an offer (`requesterUsername`, `requesterHost`, `requesterUserId`) are always
+  stamped by the requester's core; a request is refused when this core cannot read its own account's
+  identity, instead of being minted without it.
+- An app or shared access can no longer create or update an access with a permission under
+  `:_cmc:_internal` (the invite links' offer and response streams), whatever its own `*` permission. No
+  token, a personal one included, can create an event in an offer stream or move one in or out of it
+  (`403`, `cmc-protected-event-write`): the plugin writes the offer itself.
+- An endpoint with a query or a fragment is not taken as a counterparty's endpoint (`invalid-claim`).
+- Endpoint equality names the account, not the token. Before an incoming accept records, heals or re-pairs
+  a relationship, the requester's core reads `access-info` with the granted token and requires the grant
+  to be the one the accepter's core minted for this account: `clientData.cmc.role` (`counterparty`, or
+  `member` for a membership), `clientData.cmc.counterparty` exactly the identity this account stamped on its
+  own offer (username and host compared, case aside; every 2.0 release stamps the offer's
+  `requesterHost` there), `clientData.cmc.scopeStreamId` the invite's scope when the grant names one, and
+  the account it opens the named accepter. Otherwise `cmc-incoming-accept-grant-mismatch` (permanent;
+  nothing recorded, an existing pairing untouched); `cmc-incoming-accept-grant-unreadable` while the check
+  cannot be made (5xx, 404, 408, 429, network; retried). An invite minted by an earlier release that could
+  not stamp its own identity on the offer yields a grant named after the link's host and is refused: issue
+  it again. This closes a holder of an invite link recording a relationship in another
+  account's name on a grant that account gave the holder (or re-pairing one onto it), and the dead
+  relationships of a token that opens nothing.
+- New ids: `cmc-counterparty-unverified` (accept trigger, incoming accept; permanent; detail `{ claimed,
+  endpoint (no token), cause }`, cause `invalid-claim`, `service-info-invalid`, `host-not-anchored`,
+  `endpoint-mismatch`, `destination-refused` or `no-verifier`), `cmc-counterparty-verification-unavailable`
+  (the named host's service information could not be read; retried), `cmc-capability-offer-not-minted`
+  (accept trigger; permanent), `cmc-back-channel-endpoint-mismatch` (incoming back-channel; permanent),
+  `cmc-mint-identity-unavailable` (API error on `events.create` of a request with a link),
+  `cmc-protected-stream-grant` (403 on `accesses.create` / `accesses.update`),
+  `cmc-incoming-accept-grant-mismatch` (incoming accept; permanent; detail `{ cause }`: `role`,
+  `not-for-this-account`, `other-scope`, `other-account`, `token-invalid`, `invalid-endpoint`,
+  `destination-refused`, `no-confirmer`) and `cmc-incoming-accept-grant-unreadable` (retried).
+
+### Behaviour change (CMC): handshakes the identity check refuses, and `cmc.trustedPeers`
+
+- **Refused now:** an accept whose offer names an account the invite link does not belong to; an
+  incoming accept whose granted endpoint is not the named account's, or whose granted access was not
+  minted for this account (one more `access-info` read per incoming accept); a back-channel on another endpoint
+  than the relationship's; a peer platform whose identity host does not carry its `api` template, or
+  whose service information is at neither well-known URL (a reverse proxy with a path prefix, an identity
+  host unrelated to the `api` host), or cannot be reached from this core. Peers of earlier releases keep
+  working when their service information answers at one of the two URLs (every stock core does).
+- **`cmc.trustedPeers`** (default `[]`, checked at boot): `[{ host, api }]`, `host` as the peer names
+  itself, `api` its URL template with `{username}` once (https, http only with
+  `cluster.allowInsecurePeerUrl`). A pin replaces the lookup for that host; the endpoint must still be the
+  pin's. It is the only way to admit a non-standard platform: there is no switch that turns the check off.
+- **Replacement:** a newer accept of the same account ends an older grant of the same relationship only
+  when both name the same endpoint; a grant recorded without any endpoint (never paired, made before this
+  release) is left in place, and lingers until revoked.
+- **Relationships recorded before this release are not re-verified.** The verified endpoint is stamped on
+  new grants and back-channels (`clientData.cmc.counterparty.verifiedEndpoint`, server-owned); an older
+  grant is verified when its back-channel arrives.
+
+### OAuth review: a membership's member id is recorded for verified members only
+
+- The member's account id a membership records (`clientData.cmc.membership.memberUserId`, since
+  2.0.0-rc.98) is now recorded by the owner's core only for a member of this platform verified on its own
+  endpoint (see "a CMC counterparty is verified against the host it names" above): when the account is on
+  the owner's core with that id, or the platform places it on another of its cores (an id from another core
+  is as good as that core: it holds once every core of the platform runs this release). A member of another
+  platform is recorded by name only. A membership whose recorded id is not the reviewer's while its verified
+  name resolves to the reviewer counts as the reviewer's (`member-of-owner`).
+- A membership is what the owner's side recorded of the offer it accepted, and that offer is now checked:
+  it must sit in the offer stream of its own invite link and be served from the named member's own
+  endpoint, so an owner can no longer record a reviewer of this platform who never asked to join (the limit
+  2.0.0-rc.98 stated). Memberships recorded before this release are not re-verified. `suspend`, another
+  reviewer and the admin key stay open; every refusal is in the platform trail.
+
+### Security, behaviour change: pending delegation invites are bounded, expire, and no longer hide active relationships
+
+- An account that received more than 1000 delegation invites (any account can send them) lost its older
+  relationships from `delegations.getToken`, `acceptAttach`, `refuseAttach`, `listControlled` and from the checks
+  made when it is deleted. Relationships are now read by status and by relationship id: an active one is always
+  found, whatever the number of pending invites.
+- **New limit:** an account holds at most 50 pending invites received (`delegation.maxPendingInvitesReceived`) and
+  20 sent (`delegation.maxPendingInvitesSent`). `POST /<username>/delegations/attach-request` answers
+  `429 delegation-too-many-pending-invites` past either, with `data.side` `received` (the delegate must answer
+  some) or `sent` (cancel some; `data.limit` gives the limit). It answered `503 delegation-delivery-failed` for any
+  refusal by the delegate's core. Invites sent for an account transfer are outside both limits. Known disclosure:
+  `data.side: 'received'` tells the requesting account that the named account is at its limit.
+- **Behaviour change:** an account that already holds 1000 or more pending invites (written before this release)
+  is refused every new invite with `429 delegation-too-many-pending-invites`, whatever the configured limit, until
+  enough of them have expired and been deleted (at most 200 per write, see below).
+- **Behaviour change:** an invite not answered within its 30 days is no longer listed by `listControlled` /
+  `listDelegates` (an account-transfer invite stays listed for its owner), no longer blocks a new request to the
+  same delegate (was `409 delegation-already-exists` until cancelled), and its accept answers
+  `410 delegation-invite-expired` and deletes it (with its notify access). Expired invites are deleted, at most 200
+  per write, on the requesting account by its next `attach-request`, and on the delegate's account by the next
+  invite it receives, accepts or refuses; other calls (`cancelInvite`, the lists) delete nothing. Invites made by
+  earlier releases follow the same rule from the day they were made.
+- `listControlled` and `listDelegates` answer `truncated: true` when an account holds more relationships of one
+  status than one answer carries (20 000); the key is absent otherwise.
+- **Behaviour change:** `refuseAttach` (`POST /<username>/delegations/controlled/<controlled>/refuse`) refuses
+  pending invites only: on an active or stale relationship it answers `404 delegation-not-found`. It removed the
+  delegate's record of an active relationship, leaving the controlled account with an active delegate nobody could
+  use.
+- Account deletion: the "controlled accounts without email" check holds the deletion (`data.unavailable: true`)
+  when the account controls too many accounts to check them.
+
+### Security, behaviour change: `delegations.createAccount` follows the registration policy
+
+- On a platform where registration needs an invitation token, `POST /<username>/delegations/controlled` needs one
+  too: new optional parameter `invitationToken`, `400 invitationToken-invalid` without a valid one (it created the
+  account before). A stored token is consumed by the creation and given back when the creation fails. While the
+  platform setup is pending, the method (and the core-to-core route of the core that creates the account) answers
+  `403 forbidden`, as registration does. `delegation.accountCreation.followRegistrationPolicy: false` keeps the
+  previous behaviour.
+- **New limit:** one account creates at most 20 accounts a day (`delegation.accountCreation.maxPerDay`):
+  `429 delegation-too-many-accounts-created` with `Retry-After` and `data: { limit, retryAfterSeconds }` past it.
+  A failed creation does not count, except one refused for a wrong invitation token or for an email held by
+  another account (both count, which bounds token guessing and address probing through this method).
+- **Fixed:** an email already held by another account is answered `409 item-already-exists` with
+  `data: { email }`, as registration answers it; it was answered `409 delegation-username-taken`.
+- The four `delegation.*` limits accept a positive integer (a decimal string too) or, for the switch, a boolean;
+  0 or below means the default; any other value refuses the start (`Invalid delegation configuration`).
+
+### Security, behaviour change: `delegations.createAccount` no longer takes an unproved address where registration requires a proved one
+
+- On a platform with `account.emailVerification.requireAtRegistration: true`, the `email` given to
+  `POST /<username>/delegations/controlled` was stored as the new account's email and reserved on the platform with no
+  proof: the address's owner could no longer register with it, and the account's mails went to it. Now, on such a
+  platform (whatever `delegation.accountCreation.followRegistrationPolicy`):
+  - with the new optional parameter `emailProof` (the proof of `POST {register}email-challenge/verify` for that
+    address, as a registration sends it), the address is the account's email, proved; a proof that is not valid
+    answers `403 forbidden` with `data.emailVerificationRequired: true` and nothing is created;
+  - without it, the account is created with no email: the address is recorded as pending (it reserves nothing, as an
+    address added with `emails.add`), and a verification link is mailed to it when the verification mail is on
+    (`services.email.sendVerifyEmail`, `auth.emailVerificationPageURL`). Until its holder opens the link, no password
+    reset mail can be sent for the account.
+- The answer gains `emailStatus` (`proved`, `asserted` when the platform asks no proof, `pending`; absent when no
+  `email` was given) and, with `pending`, `emailVerificationSent`. `false` when the verification mail is off or
+  not configured on the core that created the account, a budget is used, a creation mailed the same address
+  within `account.emailVerification.resendCooldownMs`, or the mail could not be delivered: send it later with
+  `account.update { emails: { resend: [address] } }` and a token of the account.
+- The proof is consumed and the mail sent only once the creation is complete: a creation that fails mails
+  nobody and leaves the proof usable for a retry.
+- `email`, `emailProof` and `language` are refused with `400 invalid-parameters-format` unless they are strings
+  within the bounds registration applies (`email` 300 characters, `language` 1 to 5, and a language tag such as
+  `en` or `pt-BR`); also on the core-to-core route.
+- Platforms that do not require a proved address at registration are unchanged (`emailStatus: "asserted"`).
+- Multi-core: the rule is applied by the core that creates the account; during an upgrade, a core of an earlier
+  release still stores the address as before.
+- `POST /<username>/account/request-password-reset` for an account with no email answers as when the mail is sent,
+  and attempts no mail.
+
+### Email verification: a short code next to the link
+
+- The verification mail of an account address (the welcome mail of an unproved founding address, an added address,
+  a resend, an address given to `delegations.createAccount` that awaits proof) now also carries a short code,
+  `XXXX-XXXX` (8 characters, no `0/O/1/I`), in the new mail variable **`VERIFY_CODE`**.
+  `POST /<username>/account/verify-email` accepts it as `{ appId, code }`, optionally with `email` to name the
+  address; a value of 16 characters or less sent in `token` is read as a code, so a client that posts what the
+  person pasted keeps working. Case, spaces and dashes are ignored. The link and its token are unchanged. Exactly
+  one of `token` and `code`: neither or both answers `400 invalid-parameters-format`.
+- A code works once, expires with the link (`account.emailVerification.tokenMaxAgeMs`), and dies after
+  `account.emailVerification.codeMaxAttempts` wrong tries (5). After `codeFailuresPerDay` wrong tries (10) on one
+  address of an account within a day, codes for it are refused and new mails carry the link only until the day has
+  passed. Every refusal answers `401 invalid-access-token` (`The verification code is invalid or expired.`), with no
+  detail. A verification by code or by link ends both. An address verified by code reads
+  `verificationMethod: "email-code"`. Without `email`, a wrong value costs one try on every address of the account
+  awaiting proof: clients that know the address should send it. A code exists only in a mail that went out: none
+  is minted when the verification mail is off, and one whose mail is not sent (throttled, budget, failure) dies.
+  A code presented while a wrong try on it is being counted is refused once: retry.
+- **Operators:** stored mail templates are not changed by an upgrade. To print the code, set the bundled
+  `verify-email` and `welcome-email` templates again (`node bin/mail.js templates set <type> <lang> html --file
+  components/mail/templates/<type>/<lang>/html.pug`, for `en` and `fr`), or add an `if VERIFY_CODE` block to your
+  own. A template without it keeps printing the long token, which still verifies. With `microservice` or
+  `mandrill` delivery, add `VERIFY_CODE` to the templates held there. The endpoint takes no access token: anyone
+  who knows a username can spend an address's code budget for the day (the link is not affected); rate-limit
+  `/account/verify-email` at the edge.
+
+### Security: the language of a mail cannot change the mail-service URL
+
+- With `services.email.method: microservice`, the account's language is a path segment of the URL the mail is
+  posted to (`<url>/<template>/<language>`), and the language of an account created by a delegate was not
+  validated: a crafted value could post the mail (service key, recipient, link or reset token) to another path of
+  the mail service. A language that is not a language tag (`en`, `pt-BR`) is now replaced by
+  `services.email.defaultLang` (else `en`) for every mail and delivery method.
+
+### Behaviour change: the first proved address of an account without email becomes its email
+
+- `POST /<username>/account/verify-email`: when the account has no primary email, the address the link proves becomes
+  it (no `emails.setPrimary` call needed); the answer then carries `primary: true`. Accounts that have a primary email
+  are unchanged.
+- Account deletion: a controlled account whose only address is still pending verification counts as having no email
+  (`controlledAccountsWithoutEmail`), since no password reset can be sent to it; `hasEmail` of
+  `delegations/controlled-side/status` follows the same rule.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
