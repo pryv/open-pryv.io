@@ -363,4 +363,12 @@ describe('[DCEP] controlled-account creation and the email proof policy', functi
       assert.ok(await nameIsFree(username));
     });
   });
+
+  it('[DCEP12] the rule holds also where account creation does not follow the registration policy', async function () {
+    const parent = await makeActor('dcep');
+    const res = await withInjectedConfig({ ...GATE_ON, delegation: { accountCreation: { followRegistrationPolicy: false } } },
+      async () => await create(parent, { username: newName(), email: newEmail() }));
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    assert.strictEqual(res.body.emailStatus, 'pending');
+  });
 });

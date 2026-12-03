@@ -184,7 +184,7 @@
 - On a platform with `account.emailVerification.requireAtRegistration: true`, the `email` given to
   `POST /<username>/delegations/controlled` was stored as the new account's email and reserved on the platform with no
   proof: the address's owner could no longer register with it, and the account's mails went to it. Now, on such a
-  platform:
+  platform (whatever `delegation.accountCreation.followRegistrationPolicy`):
   - with the new optional parameter `emailProof` (the proof of `POST {register}email-challenge/verify` for that
     address, as a registration sends it), the address is the account's email, proved; a proof that is not valid
     answers `403 forbidden` with `data.emailVerificationRequired: true` and nothing is created;

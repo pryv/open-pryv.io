@@ -13,7 +13,7 @@
   returns `{ userId, emailStatus?, emailVerificationSent? }`; a pending address is recorded with `addEmails` (a
   failure rolls the account back). The delegation plugin carries `emailProof` in the payload and the two answer
   fields back (unknown values from a peer dropped); `mapCreateFailure` keeps the `emailVerificationRequired` refusal.
-  Tests `[DCEP1-11]`, `[DCEV1-4]`, `[DCEM1-3]`.
+  Tests `[DCEP1-12]`, `[DCEV1-4]`, `[DCEM1-3]`.
 
 ### CMC: counterparty writes limited to its own channel messages
 

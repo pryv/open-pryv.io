@@ -158,7 +158,10 @@ export async function buildSystemCreateAccountDeps (): Promise<{
     // stored as the account's email only with the proof a registration needs;
     // without it, recorded as pending (it reserves nothing) and a verification
     // link is mailed. Checked before the invitation token is claimed, so a
-    // refusal claims nothing.
+    // refusal claims nothing. Whatever `followRegistrationPolicy` says: that
+    // switch decides who may create accounts, this rule protects the
+    // address (as `account.update { email }` does); the ungated way for an
+    // operator stays system.createUser.
     const email = typeof params.email === 'string' && params.email.trim() !== '' ? params.email : undefined;
     let mode: 'none' | EmailStatus = email == null ? 'none' : 'asserted';
     if (email != null && await registrationPolicy.isRegistrationVerificationRequired()) {
