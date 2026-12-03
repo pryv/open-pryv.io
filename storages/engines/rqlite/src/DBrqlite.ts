@@ -89,16 +89,29 @@ class DBrqlite {
    * goes to the leader. In normal replication the copy is then at most the
    * replication delay behind; a node catching up after an outage can still be
    * applying older entries, which is why node-local reads also wait until the
-   * node once reported itself in sync (`/readyz?sync`, see `syncLocalReads`).
-   * 0 = no node-local reads.
+   * node reported itself in sync (`/readyz?sync`, see `syncLocalReads`) since
+   * this process last lost contact or went `localSyncIdleMs` without an
+   * answered exchange. What remains is an outage this process did not notice,
+   * shorter than that. 0 = no node-local reads.
    */
   localReadFreshnessMs: number = 1000;
   /**
+   * How long this process may go without an answered platform exchange before
+   * the in-sync mark is no longer trusted (an outage it did not see may have
+   * happened meanwhile): the next node-local read then checks again.
+   */
+  localSyncIdleMs: number = 5000;
+  /**
    * Set once this node answered `/readyz?sync` (it applied the leader's commit
-   * index); cleared whenever a read or write gets no answer (contact lost).
+   * index); cleared whenever a read or write gets no answer or cannot connect
+   * (contact lost), and after `localSyncIdleMs` without an answered exchange.
    * Node-local reads are used only while it is set.
    */
   #localSynced: boolean = false;
+  /** Bumped at every clearing: a check started before it cannot set the mark. */
+  #syncGeneration: number = 0;
+  /** When this process last had an answered exchange with its platform node (ms). */
+  #lastAnswerAt: number = 0;
   /** The `/readyz?sync` check in progress, if any. */
   #syncCheck: Promise<boolean> | null = null;
   /**
@@ -137,18 +150,39 @@ class DBrqlite {
    * is read. Not blocking for reads: until it passes, they go to the leader.
    */
   async syncLocalReads (): Promise<boolean> {
-    if (this.#localSynced) return true;
+    if (this.#isLocalSynced()) return true;
     if (this.#syncCheck == null) {
+      const generation = this.#syncGeneration;
       this.#syncCheck = (async () => {
         try {
           const res = await fetch(this.url + '/readyz?sync&timeout=' + SYNC_CHECK_TIMEOUT, { headers: this.#headers() });
-          if (res.ok) this.#localSynced = true;
+          // Contact lost while the check was answered: it says nothing any more.
+          if (res.ok && generation === this.#syncGeneration) {
+            this.#localSynced = true;
+            this.#answered();
+          }
         } catch { /* not in sync, or not reachable: checked again at the next node-local read */ }
         this.#syncCheck = null;
         return this.#localSynced;
       })();
     }
     return await this.#syncCheck;
+  }
+
+  /** The in-sync mark, dropped when this process went `localSyncIdleMs` without an answered exchange. */
+  #isLocalSynced (): boolean {
+    if (this.#localSynced && Date.now() - this.#lastAnswerAt > this.localSyncIdleMs) this.#lostContact();
+    return this.#localSynced;
+  }
+
+  /** Contact with the platform node or its leader is in doubt: node-local reads wait for a new check. */
+  #lostContact (): void {
+    this.#localSynced = false;
+    this.#syncGeneration++;
+  }
+
+  #answered (): void {
+    this.#lastAnswerAt = Date.now();
   }
 
   async init () {
@@ -190,15 +224,22 @@ class DBrqlite {
    */
   async execute (sql: string, params?: unknown[]): Promise<RqliteResult> {
     const body = params ? [[sql, ...params]] : [[sql]];
-    const res = await fetch(this.url + '/db/execute?timings', {
-      method: 'POST',
-      headers: this.#headers(),
-      body: JSON.stringify(body)
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.url + '/db/execute?timings', {
+        method: 'POST',
+        headers: this.#headers(),
+        body: JSON.stringify(body)
+      });
+    } catch (err) {
+      // rqlited not reachable (or the write's fate unknown): rethrown as is.
+      this.#lostContact();
+      throw err;
+    }
     if (!res.ok) {
       if (res.status === 401) throw this.#authError();
       const message = `rqlite execute failed (${res.status}): ${await res.text()}`;
-      if (res.status === 503) this.#localSynced = false;
+      if (res.status === 503) this.#lostContact();
       throw res.status === 503 ? new RqliteNoAnswerError(message) : new Error(message);
     }
     const data = await res.json();
@@ -207,9 +248,10 @@ class DBrqlite {
       throw new Error(`rqlite SQL error: ${result.error}`);
     }
     if (data.error != null || result == null) {
-      this.#localSynced = false;
+      this.#lostContact();
       throw new RqliteNoAnswerError(`rqlite execute got no result: ${data.error ?? 'no leader yet?'}`);
     }
+    this.#answered();
     return result;
   }
 
@@ -240,11 +282,14 @@ class DBrqlite {
         const rows = await this.#queryOnce(sql, params, level);
         // A node-local read (`none`) is answered without a leader: it says
         // nothing about the outage.
-        if (level !== 'none') this.#readsFailFast = false;
+        if (level !== 'none') {
+          this.#readsFailFast = false;
+          this.#answered();
+        }
         return rows;
       } catch (err) {
         if (!(err instanceof RqliteNoAnswerError)) throw err;
-        this.#localSynced = false;
+        this.#lostContact();
         if (Date.now() + READ_RETRY_MS > deadline) {
           if (wait > 0) this.#readsFailFast = true;
           throw err;
@@ -263,17 +308,19 @@ class DBrqlite {
    */
   async #readRows (sql: string, params: unknown[], read?: PlatformReadMode): Promise<Row[]> {
     if (read == null || this.localReadFreshnessMs === 0) return await this.query(sql, params);
-    if (!this.#localSynced) {
+    if (!this.#isLocalSynced()) {
       this.syncLocalReads().catch(() => {});
       return await this.query(sql, params);
     }
     let rows: Row[] | null = null;
     try {
       rows = await this.#queryOnce(sql, params, 'none', this.localReadFreshnessMs);
+      // Accepted under `freshness`: the node heard from the leader within it.
+      this.#answered();
     } catch (err) {
       if (err instanceof RqliteAuthError) throw err;
       // Refused as stale or not answered: contact with the leader is in doubt.
-      if (err instanceof RqliteNoAnswerError) this.#localSynced = false;
+      if (err instanceof RqliteNoAnswerError) this.#lostContact();
     }
     if (rows != null && (rows.length > 0 || read === 'local')) return rows;
     return await this.query(sql, params);

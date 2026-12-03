@@ -293,6 +293,8 @@ describe('[RQLR] node-local reads', () => {
   const row = (value) => ({ results: [{ columns: ['value'], values: [[value]] }] });
   const NO_ROW = { results: [{ columns: ['value'] }] };
   let db, originalFetch, calls, urls, bodies, syncChecks, syncStatus;
+  // When set, `/readyz` answers only once this promise resolves.
+  let syncHeld = null;
 
   // `/readyz` requests are answered `syncStatus` and counted apart.
   function answer (answers) {
@@ -303,6 +305,7 @@ describe('[RQLR] node-local reads', () => {
     global.fetch = async (url, init) => {
       if (url.includes('/readyz')) {
         syncChecks.push(url);
+        if (syncHeld != null) await syncHeld;
         return { ok: syncStatus === 200, status: syncStatus, async text () { return ''; } };
       }
       urls.push(url);
@@ -461,5 +464,50 @@ describe('[RQLR] node-local reads', () => {
       assert.equal(await fresh.getPlatformKv('k', 'local'), 'leader');
       assert.doesNotMatch(urls[0], /[?&]level=/);
     }
+  });
+
+  it('[RQLR8] the in-sync mark: lost when a write cannot connect, after an idle spell, and never set by a check answered across a loss', async () => {
+    const notLocal = async (d) => {
+      syncStatus = 503;
+      answer([row('leader')]);
+      assert.equal(await d.getPlatformKv('k', 'local'), 'leader');
+      assert.equal(calls, 1);
+      assert.doesNotMatch(urls[0], /[?&]level=/);
+      syncStatus = 200;
+    };
+    // A write whose connection fails: the error is rethrown as is, the mark is lost.
+    answer(['connection']);
+    await assert.rejects(db.setPlatformKv('k', 'v'), { name: 'TypeError' });
+    await notLocal(db);
+
+    // Answered exchanges keep the mark; an idle spell longer than localSyncIdleMs drops it.
+    db.localSyncIdleMs = 150;
+    answer([]);
+    assert.equal(await db.syncLocalReads(), true);
+    for (let i = 0; i < 4; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      answer([row('local')]);
+      assert.equal(await db.getPlatformKv('k', 'local'), 'local');
+      assert.match(urls[0], LOCAL, 'still in sync after ' + i);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await notLocal(db);
+
+    // A check answered OK while contact was lost does not set the mark.
+    const across = new DBrqlite('http://localhost:4001', { readWaitMs: 0 });
+    let release;
+    syncHeld = new Promise((resolve) => { release = resolve; });
+    try {
+      answer([{ results: [] }]);
+      const check = across.syncLocalReads();
+      await assert.rejects(across.getPlatformKv('other'), { name: 'RqliteNoAnswerError' });
+      release();
+      assert.equal(await check, false);
+    } finally {
+      syncHeld = null;
+    }
+    await notLocal(across);
+    answer([]);
+    assert.equal(await across.syncLocalReads(), true, 'a new check sets it');
   });
 });

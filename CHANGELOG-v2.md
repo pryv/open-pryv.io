@@ -15,10 +15,12 @@
   withdrawn consent read `active: false` at once, as before (the token's core checks its own data). An
   operator's `revoke` or `suspend` of a client, made on another core, is seen after the replication delay
   (milliseconds in normal operation) instead of immediately. A copy that lost contact with the leader for
-  longer than `localReadFreshnessMs` is not used, and after a read or write of the core got no answer, the
-  copy is used again only once it reports itself in sync (it replayed what it missed); a platform node that
-  comes back from an outage without the core noticing it can answer from its older copy until it has caught
-  up. `localReadFreshnessMs: 0` restores the previous behaviour.
+  longer than `localReadFreshnessMs` is not used, and after a read or write of a core process got no answer,
+  or after 5 s without any answered platform exchange, that process uses the copy again only once it reports
+  itself in sync (it replayed what it missed). What remains: a platform node down and back within those few
+  seconds, between two exchanges of a process, without that process noticing, can answer it from its older
+  copy until it has replayed those seconds of writes. `localReadFreshnessMs: 0` restores the previous
+  behaviour.
 - With `oauth.perUserIssuer`, the lookup that tells whether an account's host is served by this core (on every
   OAuth endpoint) uses the routing cache (`cluster.userCoreCache`), like the routing of API requests, instead
   of a platform read per request; a name the cache does not find is still confirmed by a platform read, so a

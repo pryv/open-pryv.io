@@ -1525,8 +1525,8 @@ ${PLATFORM_DISKLESS_BLOCK}${ATTACHMENTS_BLOCK}
 # # within this time (default 1000 ms, at most 60000); otherwise by the leader.
 # # In normal replication an operator's revoke or suspend reaches a core that is
 # # not the leader after the replication delay; a copy catching up after an
-# # outage the core did not notice can answer from older data until it has
-# # caught up. 0 = always ask the leader.
+# # outage this process did not notice (a few seconds at most) can answer from
+# # older data until it has caught up. 0 = always ask the leader.
 # # storages:
 # #   engines:
 # #     rqlite:

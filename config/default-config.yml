@@ -176,8 +176,9 @@ storages:
                                       # otherwise by the leader, as every other read. In normal replication an
                                       # operator's revoke or suspend then reaches a core that is not the leader
                                       # after the replication delay (milliseconds); a copy catching up after an
-                                      # outage the core did not notice can answer from older data until it has
-                                      # caught up. Whole ms, at most 60000.
+                                      # outage this process did not notice (a few seconds at most: after 5 s
+                                      # without an answered exchange it checks again) can answer from older
+                                      # data until it has caught up. Whole ms, at most 60000.
                                       # 0 = always ask the leader (one round trip per read on such a core).
       logFile: null                   # null = the spawned rqlited writes to the master's own stdout/stderr.
                                       # A path (relative to service-core root) = rqlited appends its output
