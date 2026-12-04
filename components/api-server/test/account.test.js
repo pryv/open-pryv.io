@@ -510,7 +510,7 @@ describe('[ACCO] account', function () {
         execute: function () {
           require('nock')(this.context.url).post('')
             .reply(200, function (uri, body) {
-              const token = body.message.global_merge_vars[0].content; // HACK, assume structure
+              const token = body.message.global_merge_vars.find((v) => v.name === 'RESET_TOKEN').content;
               this.context.testNotifier.emit('password-reset-token', token);
             }.bind(this));
         }
@@ -733,7 +733,7 @@ describe('[ACCO] account', function () {
           execute: function () {
             require('nock')(this.context.url).post('')
               .reply(200, function (uri, body) {
-                const token = body.message.global_merge_vars[0].content; // HACK, assume structure
+                const token = body.message.global_merge_vars.find((v) => v.name === 'RESET_TOKEN').content;
                 this.context.testNotifier.emit('password-reset-token', token);
               }.bind(this));
           }
