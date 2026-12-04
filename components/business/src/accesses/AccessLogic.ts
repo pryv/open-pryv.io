@@ -1000,7 +1000,8 @@ class AccessLogic {
   /**
    * Whether this access may give a child this feature permission: when it is
    * not restricted on the feature itself (for `selfAudit`: carries no setting
-   * for it), or the child asks the setting it carries. Undefined (read as a
+   * for it), or the child asks the setting it carries (for `selfAudit`, also
+   * `forbidden`, which only narrows the child). Undefined (read as a
    * refusal) for a feature not handled here.
    */
   _canCreateAccessWithFeaturePermission (featurePermission: FeaturePermission) {
@@ -1027,8 +1028,12 @@ class AccessLogic {
         featurePermission.setting === this.featurePermissionsMap.accessCreation?.setting;
     }
     if (featurePermission.feature === 'selfAudit') {
-      // true if this access has no setting for selfAudit or if requested setting is identical to this access
-      return this.featurePermissionsMap.selfAudit == null || featurePermission.setting === this.featurePermissionsMap.selfAudit.setting;
+      // true if this access has no setting for selfAudit, if the requested
+      // setting is identical to this access's, or if it only narrows the
+      // child (`forbidden`)
+      return this.featurePermissionsMap.selfAudit == null ||
+        featurePermission.setting === 'forbidden' ||
+        featurePermission.setting === this.featurePermissionsMap.selfAudit.setting;
     }
   }
 
