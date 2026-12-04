@@ -558,4 +558,45 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
       'personal rewrites': 200, 'personal creates': 403, 'personal moves': 403, 'app creates': 403, 'app moves': 403, sent: [],
     });
   });
+
+  it('[CAPHW] an OAuth client whose consent offer is on a host outside the list: authorize answers invalid_scope, the offer is not read', async function () {
+    const storage = require('oauth2/src/storage.ts');
+    const { clearOfferCache } = require('oauth2/src/offerResolver.ts');
+    const { platformDB } = require('storages');
+    const clientId = 'caphw-' + cuid();
+    const redirectUri = 'https://caphw.app.example/cb';
+    await storage.setClient(platformDB, {
+      clientId,
+      redirectUris: [redirectUri],
+      scope: ['cmc:study'],
+      cmcOffers: { study: { capabilityUrl: 'https://' + cuid() + '@' + REMOTE + '/caphwanda/' } },
+      grantTypes: ['authorization_code'],
+      clientName: 'CAPHW',
+      updatedAt: Date.now(),
+    });
+    const authorize = () => {
+      clearOfferCache();
+      return coreRequest.get('/oauth2/authorize').query({
+        client_id: clientId, redirect_uri: redirectUri, response_type: 'code', state: 'caphw', code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM', code_challenge_method: 'S256', scope: 'cmc:study',
+      });
+    };
+    const restoreOauth = injectTestConfigSnapshot({ oauth: { consentUrl: 'https://auth.test/oauth2-authorize', stateKey: 'caphw-state-key-' + 'a1B2c3D4e5'.repeat(2) } });
+    try {
+      setAllowed([]);
+      const refused = await authorize();
+      assert.strictEqual(refused.status, 302, JSON.stringify(refused.body));
+      const location = new URL(refused.headers.location);
+      assert.strictEqual(location.origin + location.pathname, redirectUri);
+      assert.strictEqual(location.searchParams.get('error'), 'invalid_scope', refused.headers.location);
+      assert.deepStrictEqual(remoteCalls, [], 'the offer was not read');
+      // A listed host: the offer is read (here it is no offer, which is another answer).
+      setAllowed([REMOTE]);
+      await authorize();
+      assert.ok(remoteCalls.some((c) => c.host === REMOTE && c.method === 'GET'), JSON.stringify(remoteCalls));
+    } finally {
+      unsetAllowed();
+      restoreOauth();
+      await storage.deleteClient(platformDB, clientId);
+    }
+  });
 });

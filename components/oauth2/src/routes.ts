@@ -242,6 +242,8 @@ export type Deps = {
    * the configured issuer on every host.
    */
   perUserIssuerOf?: PerUserIssuerOf;
+  /** Whether a consent offer's URL may be read (`cmc.allowedPeerHosts`); absent: always. */
+  offerUrlAllowed?: (url: string) => boolean;
 };
 
 /**
@@ -344,7 +346,9 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
 
   // Every async handler goes through `guardRoute` (see there).
   const perUser = deps.perUserIssuerOf != null ? { perUserIssuerOf: deps.perUserIssuerOf } : {};
-  const authorize = guardRoute(handleAuthorize({ config: deps.config, platform: deps.platform, ...perUser }));
+  // The platforms a consent offer may be read from (`cmc.allowedPeerHosts`).
+  const offerHosts = deps.offerUrlAllowed != null ? { offerUrlAllowed: deps.offerUrlAllowed } : {};
+  const authorize = guardRoute(handleAuthorize({ config: deps.config, platform: deps.platform, ...perUser, ...offerHosts }));
   app.get!('/oauth2/authorize', authorize);
   app.post!('/oauth2/authorize', authorize);
 
