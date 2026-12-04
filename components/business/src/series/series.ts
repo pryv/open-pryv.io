@@ -97,7 +97,8 @@ class Series {
   }
 
   /** Queries the series for the points with `from <= deltaTime < to`
-   * (seconds; an absent or zero bound sets no limit), in time order, and
+   * (seconds; an absent bound sets no limit, a zero `to` matches no point
+   * since deltaTimes are never negative), in time order, and
    * resolves to a data matrix.
    */
   query (query: SeriesQuery) {
@@ -141,10 +142,11 @@ class Series {
   buildExpression (query: SeriesQuery): string[] {
     const subConditions: string[] = [];
     // A bound outside the stored range holds for every point: no condition.
+    // A zero `from` holds for every point too; a zero `to` for none.
     if (query.from && query.from >= -MAX_DELTA_TIME_S) {
       subConditions.push(`time >= ${timestampToDateString(query.from)}`);
     }
-    if (query.to && query.to <= MAX_DELTA_TIME_S) {
+    if (query.to != null && query.to <= MAX_DELTA_TIME_S) {
       subConditions.push(`time < ${timestampToDateString(query.to)}`);
     }
     return subConditions;
