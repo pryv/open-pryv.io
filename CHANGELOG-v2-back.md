@@ -4,6 +4,12 @@
 
 ### Business component: doc comments checked against the code, and the fixes it found
 
+- The doc blocks and prose comments of `components/business/src` (accesses, ACME, admin, auth, auto-deletion,
+  backup, bootstrap, emails, MFA, observability, outbound, platform configuration, series, types, users,
+  webhooks, `MethodContext`) were read against the code: wrong or stale statements fixed, blocks on the wrong
+  declaration moved, dead references removed (MongoDB, removed files and helpers, review labels). Comments only:
+  every changed file prints identically with TypeScript `removeComments`. `AGENTS.md` names `deriveHostnames.ts`.
+  The API-facing fixes found are in `CHANGELOG-v2.md`.
 - **ACME: one issuance at a time.** `AcmeOrchestrator.forceRenew` (the admin force-renew) ran its ACME order
   beside the renew ticks' single-flight: a tick could start a second order while it ran (every 60 s before the
   first certificate), and it could start while a tick's order ran. It now goes through the same single-flight,
