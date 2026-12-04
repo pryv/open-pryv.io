@@ -10,6 +10,7 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 import timestamp from 'unix-timestamp';
 import { describeMailCapability, isMailKindSwitchedOn } from 'business/src/emails/mailCapability.ts';
 import { getUsersRepository } from 'business/src/users/index.ts';
+import { isStoredEmailHeldElsewhere } from 'business/src/emails/heldAddress.ts';
 import { sendmail, isLoggedMailFailure } from './mailing.ts';
 
 /**
@@ -32,7 +33,7 @@ export const ADMIN_RELEASE_ACTION = 'account.externalIds.adminRelease';
 /**
  * Send the notice and say whether it went out. 'mail' when the send
  * succeeded, 'audit-only' otherwise (mail not configured, the class switched
- * off, no address, or the send failed).
+ * off, no address, an address another account holds, or the send failed).
  */
 export async function notifyExternalIdReleased (
   config: ConfigLike, user: UserRef, details: { namespaceLabel: string; reason: string },
@@ -45,6 +46,7 @@ export async function notifyExternalIdReleased (
     const account = await (await getUsersRepository()).getUserByUsername(user.username);
     const email = account?.email;
     if (typeof email !== 'string' || email === '') return 'audit-only';
+    if (await isStoredEmailHeldElsewhere(user.username, email, 'external-id release notice', logger)) return 'audit-only';
     const substitutions: Record<string, string> = {
       USERNAME: user.username,
       NAMESPACE_LABEL: details.namespaceLabel,

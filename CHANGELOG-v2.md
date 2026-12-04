@@ -7,6 +7,9 @@
 - **`auth.extIdCores` is refused inside a batch call or over socket.io** (`invalid-operation`), as the
   address lookups are: through them, the per-address budget of `POST /reg/ext-id/cores` did not apply,
   and one request could test whether many blinded ids are claimed.
+- **The notice of an administrator's release of an external id is not mailed to an address another
+  account holds now** (an account restored from an older backup): `notified: 'audit-only'`, as the
+  password reset and the MFA change notice already do.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

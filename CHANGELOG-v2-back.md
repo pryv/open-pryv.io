@@ -7,6 +7,7 @@
 - The doc comments of `components/api-server/src/methods/**` read against the code: wrong ones fixed,
   signature restatements deleted (comments only, checked by a comment-free print of each file).
 - `auth.extIdCores`: `refuseGenericDispatch` first. Test `[XIDLU4]`.
+- `notifyExternalIdReleased` checks `isStoredEmailHeldElsewhere` before sending. Test `[XIDAR8]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

@@ -333,6 +333,32 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
       }
     });
 
+    it('[XIDAR8] the address of the holder now held by another account is not mailed: audit only', async function () {
+      const { platform } = require('platform');
+      const restore = injectTestConfigSnapshot({ services: { email: { sendExternalIdReleased: true } } });
+      const holder = await userWithEmail();
+      const email = holder.username + '@release.example.com';
+      const other = 'xidar' + cuid().toLowerCase().slice(1, 10);
+      try {
+        const v = blinded();
+        assert.strictEqual((await claim(holder, { namespace: ns, blindedValue: v })).status, 201);
+        // The address changed hands (e.g. the account was restored from an older backup).
+        await platform.deleteUserUniqueField('email', email);
+        await platform.setUserUniqueField(other, 'email', email);
+        const captured = [];
+        nock(MANDRILL).post(MANDRILL_PATH).reply(200, (uri, body) => { captured.push(body); return {}; });
+        const res = await release({ namespace: ns, blindedValue: v, reason: 'wrong patient' });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.body.notified, 'audit-only');
+        assert.strictEqual(captured.length, 0, 'no mail to the address another account holds');
+      } finally {
+        restore();
+        nock.cleanAll();
+        await platform.deleteUserUniqueField('email', email);
+        await platform.setUserUniqueField(holder.username, 'email', email);
+      }
+    });
+
     it('[XIDAR4] nobody holds it: 404; unknown namespace, no reason, no admin key: refused, never echoing the value', async function () {
       const v = blinded();
       const none = await release({ namespace: ns, blindedValue: v, reason: 'r' });
