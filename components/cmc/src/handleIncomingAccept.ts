@@ -863,7 +863,12 @@ async function handleIncomingAccept (params: {
   // back-channel access is already created so the app can be notified
   // separately even if this mirror fails (e.g. inbox stream not yet
   // provisioned and lazy-provision didn't run on this code path).
-  if (acceptEvent.streamIds?.includes(C.NS_INBOX) !== true && deps.mall.events != null) {
+  // A re-run writes the mirror once: an earlier run of this accept (cut after
+  // its mirror) left one, which is kept as it is.
+  const mirrorWritten = isRetry && access.id != null
+    ? await hasInboxMirror({ userId, mall, backChannelAccessId: access.id, acceptEvent, inviteEventId, logger: deps.logger })
+    : false;
+  if (acceptEvent.streamIds?.includes(C.NS_INBOX) !== true && deps.mall.events != null && !mirrorWritten) {
     try {
       // Augment the mirror's content with handles the doctor's app can
       // only discover via the requester side:
@@ -1115,6 +1120,41 @@ function judgeConsumed (
     acceptEventId: acceptEvent.id ?? null, capabilityId,
   });
   return { ok: false, reason: CmcErrorIds.CAPABILITY_CONSUMED };
+}
+
+/**
+ * Whether the inbox already holds this accept's mirror: an inbox accept on
+ * the same relationship (`backChannelAccessId`) answering the same accept
+ * (`acceptEventId`, when the delivered accept carries one; else the same
+ * invite). A read that fails answers false: a second mirror is the lesser
+ * fault than none.
+ */
+async function hasInboxMirror (params: {
+  userId: string;
+  mall: MallLike;
+  backChannelAccessId: string;
+  acceptEvent: { content?: Record<string, unknown> };
+  inviteEventId: string | null;
+  logger?: CmcLogger;
+}): Promise<boolean> {
+  const { userId, mall, backChannelAccessId, acceptEvent, inviteEventId } = params;
+  if (mall.events?.get == null) return false;
+  const acceptEventId = typeof acceptEvent.content?.acceptEventId === 'string' && acceptEvent.content.acceptEventId.length > 0
+    ? acceptEvent.content.acceptEventId
+    : null;
+  try {
+    const inbox = await mall.events.get(userId, { streams: [{ any: [C.NS_INBOX] }], types: [C.ET_ACCEPT], limit: 100 }) as Array<{ type?: string; content?: Record<string, unknown> }>;
+    return (Array.isArray(inbox) ? inbox : []).some((e) => {
+      const c = e?.content;
+      if (e?.type !== C.ET_ACCEPT || c?.backChannelAccessId !== backChannelAccessId) return false;
+      return acceptEventId != null ? c.acceptEventId === acceptEventId : (c.inviteEventId ?? null) === inviteEventId;
+    });
+  } catch (err: unknown) {
+    params.logger?.warn?.('cmc/handleIncomingAccept: the inbox could not be read for an earlier mirror (writing one)', {
+      error: String((err as Error)?.message || err),
+    });
+    return false;
+  }
 }
 
 /** The retryable failure of a re-run that could not read what it is judged against. */

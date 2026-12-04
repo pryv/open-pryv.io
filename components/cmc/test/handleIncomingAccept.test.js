@@ -1757,6 +1757,42 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal((await run(resumeStore({ mode: 'open-link', relationships: [] }), { retryContext: RETRY, claimAccept: notAsked })).r.ok, true);
     });
 
+    it('[IA40] a retry writes the inbox mirror once: kept when an earlier run wrote it, written when absent or when the inbox cannot be read; live reads nothing', async () => {
+      // An earlier run of this accept was cut after its mirror (and its consume).
+      const mall = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      mall.events.rows.set('mirror-0', { id: 'mirror-0', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-1' } });
+      // Another accept's mirror on the same relationship (an older accept): not this one's.
+      mall.events.rows.set('mirror-old', { id: 'mirror-old', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-0' } });
+      const first = await run(mall, { retryContext: RETRY });
+      assert.equal(first.r.ok, true, JSON.stringify(first.r));
+      assert.equal(mirrorsOf(mall).length, 2, 'no second mirror of this accept');
+      assert.equal(first.posted.length, 1, 'the back-channel is still posted');
+      const read = mall.calls.eventsGot.find((p) => p.types != null);
+      assert.deepEqual(read.streams, [{ any: [C.NS_INBOX] }]);
+      assert.deepEqual(read.types, [C.ET_ACCEPT]);
+
+      // Only the older accept's mirror: this one's is written.
+      const absent = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      absent.events.rows.set('mirror-old', { id: 'mirror-old', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-0' } });
+      assert.equal((await run(absent, { retryContext: RETRY })).r.ok, true);
+      assert.equal(mirrorsOf(absent).length, 2);
+      assert.equal(mirrorsOf(absent).filter((m) => m.content.acceptEventId === 'alice-accept-1').length, 1);
+
+      // The inbox cannot be read: written (a duplicate is the lesser fault).
+      const unreadable = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      unreadable.events.rows.set('mirror-0', { id: 'mirror-0', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-1' } });
+      const get = unreadable.events.get;
+      unreadable.events.get = async (u, p) => { if (p?.types != null) throw new Error('storage down'); return get(u, p); };
+      assert.equal((await run(unreadable, { retryContext: RETRY })).r.ok, true);
+      assert.equal(mirrorsOf(unreadable).length, 2);
+
+      // Live: no inbox read.
+      const live = resumeStore({ relationships: [] });
+      assert.equal((await run(live, {})).r.ok, true);
+      assert.equal(live.calls.eventsGot.some((p) => p.types != null), false);
+      assert.equal(mirrorsOf(live).length, 1);
+    });
+
     it('[IA41] on a retry a capability that cannot be read is a retryable failure, nothing written; live, the re-read failure is only logged', async () => {
       for (const failing of ['first', 'second']) {
         const mall = resumeStore({ relationships: [] });
