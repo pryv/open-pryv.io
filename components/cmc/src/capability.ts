@@ -26,7 +26,8 @@ const require = createRequire(import.meta.url);
  * can inject fakes. Issues no HTTP calls — that's the job of outbound.ts.
  */
 
-const { randomBytes } = require('node:crypto');
+const crypto = require('node:crypto');
+const { randomBytes } = crypto;
 const C = require('./constants.ts');
 const slug = require('./slug.ts');
 const { createUnderReservedParent }: typeof import('./reservedParents.ts') = require('./reservedParents.ts');
@@ -432,17 +433,34 @@ async function findCapabilityAccess (params: {
 }
 
 /**
+ * The reference a consumed single-use link keeps of the relationship that
+ * consumed it (`clientData.cmc.capability.consumedBy`): a one-way digest of
+ * the relationship access id, never the id itself. The capability access's
+ * `clientData` is returned by `access-info` to whoever holds the link, so it
+ * must name nothing a link holder could use.
+ */
+function consumedByRef (relationshipAccessId: string): string {
+  return crypto.createHash('sha256').update('cmc-consumed-by:' + relationshipAccessId).digest('hex').slice(0, 32);
+}
+
+/**
  * Transition a capability access from `state: 'open'` to
  * `state: 'consumed'`. Called by the responder-side handler after a
  * successful accept lands (single-use mode). Idempotent — calling on
- * an already-consumed access is a no-op (no-op write). Open-link mode
+ * an already-consumed access is a no-op (no-op write): `consumedBy` is
+ * written by the first consume only, never overwritten. Open-link mode
  * callers should NOT call this; their consumption tracking is via the
  * open-link capability lifecycle.
+ *
+ * `consumedBy` is the relationship access the accept made (its id): stored as
+ * `consumedByRef(id)`. An accept re-run on the consumed link passes only for
+ * that relationship (handleIncomingAccept).
  */
 async function markCapabilityConsumed (params: {
   userId: string;
   capabilityId: string;
   accessId?: string | null;
+  consumedBy?: string | null;
   deps: { mall: MallLike; now?: () => number; logger?: { warn?: (msg: string, ctx?: unknown) => void } };
 }): Promise<{ ok: boolean; reason?: string; skipped?: string }> {
   const { userId, capabilityId, accessId, deps } = params;
@@ -475,6 +493,9 @@ async function markCapabilityConsumed (params: {
             ...(cmcCd?.capability || {}),
             state: 'consumed',
             stateChangedAt: now(),
+            ...(typeof params.consumedBy === 'string' && params.consumedBy.length > 0
+              ? { consumedBy: consumedByRef(params.consumedBy) }
+              : {}),
           },
         },
       },
@@ -611,6 +632,7 @@ export {
   mintCapability,
   gcCapability,
   findCapabilityAccess,
+  consumedByRef,
   markCapabilityConsumed,
   findLiveRelationshipForCapability,
   markCapabilityInvalidated,
