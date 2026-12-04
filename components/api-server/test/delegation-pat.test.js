@@ -391,6 +391,76 @@ describe('[DPAT] delegate PAT (in-process integration)', function () {
     });
   });
 
+  describe('[DPAT-MARK] the do-not-expand marker on a plugin-internal root', function () {
+    // The marker is a trailing `!` (the stream alone, not its children); `#` is
+    // no marker. Both are tried, on both plugins' internal roots, in every query
+    // form, with an event filed directly on each root (the plugins file none
+    // there; it is the only event such a query could reach).
+    const ROOTS = [':_cmc:_internal', ':_delegation:_internal'];
+    let tokens, rootEventIds;
+
+    async function provisionCmc (actor) {
+      const res = await coreRequest.get(actor.eventsPath).set('Authorization', actor.token).query({ streams: [':_cmc:inbox'] });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    }
+
+    before(async function () {
+      const pat = await delegatePat();
+      await provisionCmc(alice);
+      await provisionCmc(bob);
+      const { getMall } = require('mall');
+      const mall = await getMall();
+      rootEventIds = [];
+      for (const [actor, roots] of [[alice, ROOTS], [bob, [':_cmc:_internal']]]) {
+        for (const root of roots) {
+          const ev = await mall.events.create(actor.username, { streamIds: [root], type: 'note/txt', content: 'on ' + root });
+          rootEventIds.push(ev.id);
+        }
+      }
+      tokens = { personal: [alice, alice.token], delegate: [bob, pat.token] };
+      for (const type of ['app', 'shared']) {
+        const res = await coreRequest.post(alice.accessesPath).set('Authorization', alice.token)
+          .send({ type, name: 'mark-' + type + '-' + cuid().slice(-6), permissions: [{ streamId: '*', level: 'read' }] });
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        tokens[type] = [alice, res.body.access.token];
+      }
+    });
+
+    function shapes () {
+      const out = [];
+      for (const root of ROOTS) {
+        for (const marked of [root + '!', root + '#']) {
+          out.push(marked, [marked], JSON.stringify([{ any: [marked] }]), JSON.stringify([{ any: ['*'], all: [marked] }]),
+            JSON.stringify([{ any: [marked], not: [':_cmc:inbox'] }]));
+        }
+      }
+      return out;
+    }
+
+    it('[DPAT-15] events.get with a marked internal root returns no event of it, for every token class (personal, delegate, app and shared with `*` read)', async function () {
+      for (const [tokenClass, [actor, token]] of Object.entries(tokens)) {
+        for (const streams of shapes()) {
+          const res = await coreRequest.get(actor.eventsPath).set('Authorization', token).query({ streams, limit: 1000 });
+          const label = tokenClass + ' ' + JSON.stringify(streams);
+          assert.ok([200, 400, 403].includes(res.status), label + ': ' + res.status + ' ' + JSON.stringify(res.body));
+          const ids = (res.body.events || []).map((e) => e.id);
+          for (const id of rootEventIds) assert.ok(!ids.includes(id), label + ': the internal root event ' + id + ' was returned');
+          assert.strictEqual((res.body.events || []).filter((e) => (e.streamIds || []).some((s) => ROOTS.some((r) => String(s).startsWith(r)))).length, 0,
+            label + ': an internal event was returned');
+        }
+      }
+    });
+
+    it('[DPAT-16] events.getOne of an event filed on an internal root is unknown, for every token class', async function () {
+      for (const [tokenClass, [actor, token]] of Object.entries(tokens)) {
+        for (const id of rootEventIds) {
+          const res = await coreRequest.get(actor.eventsPath + '/' + id).set('Authorization', token);
+          assert.ok(res.body.event == null, tokenClass + ' ' + id + ': ' + JSON.stringify(res.body));
+        }
+      }
+    });
+  });
+
   describe('[DPRN] a delegate token whose session ended is renewed', function () {
     // Its own pair of accounts: these tests end the delegate token's session.
     let owner, delegate;

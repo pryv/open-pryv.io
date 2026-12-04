@@ -26,7 +26,11 @@
   Tests `[WHRF]` (through the callers), `[WHRP]`.
 - `scopeQueryUtils.refusePluginInternalStreams` (a prep step after `coerceStreamsParam`, with the plugins'
   `isCmcInternalStreamId` / `isDelegationInternalStreamId`); `reprepareWebhookScopes` logs each dropped
-  scope (its name and the refusal id, never its query). Test `[WHSI]`.
+  scope (its name and the refusal id, never its query). The do-not-expand marker (`!`) is left out
+  before the test. Test `[WHSI]`. `events.get` with a marked internal root (`:_cmc:_internal!`,
+  `:_delegation:_internal!`, any query form, any token class) returns nothing of it: the shared `not`
+  exclusion of both internal roots covers it (the plugin hooks do not need to). Tests `[DPAT-15]`,
+  `[DPAT-16]`.
 - `webhooks.ts`: `mayChangeWebhook` (the same rule as `mayShowWebhookCredentials`) on update, delete and
   test. Test `[ADCR12]` rewritten (it asserted the delegate's update of an owner webhook).
 - `oauthReviewNotice.mailNotice` checks `isStoredEmailHeldElsewhere`. Test `[ADRV10]`.
