@@ -300,6 +300,7 @@ export default async function produceWebhooksApiMethods (api: { register: (...ar
       if (!isWebhookInScope(webhook, currentAccess)) {
         return next(errors.forbidden('The webhook was not created by this app access.'));
       }
+      if (!(await mayChangeWebhook(context, webhook))) return next(delegateRefusal());
       // Its stored signing secret does not open: it makes no call, so an
       // activation would be a success that does nothing.
       if (update.state === 'active' && webhook.secretUnreadable) {
@@ -360,6 +361,7 @@ export default async function produceWebhooksApiMethods (api: { register: (...ar
       if (!isWebhookInScope(webhook, currentAccess)) {
         return next(errors.forbidden('The webhook was not created by this app access.'));
       }
+      if (!(await mayChangeWebhook(context, webhook))) return next(delegateRefusal());
       await webhook.delete();
       result.webhookDeletion = {
         id: webhook.id,
@@ -406,6 +408,7 @@ export default async function produceWebhooksApiMethods (api: { register: (...ar
       if (!isWebhookInScope(webhook, currentAccess)) {
         return next(errors.forbidden('The webhook was not created by this app access.'));
       }
+      if (!(await mayChangeWebhook(context, webhook))) return next(delegateRefusal());
       // Same pace as the deliveries: one test call per minIntervalMs.
       // Invariant: the access check resolved the account, so user.id is set.
       const retryAfterSeconds = await reserveWebhookTestCall(user.id!, webhook.id, webhook.minIntervalMs);
@@ -433,8 +436,22 @@ export default async function produceWebhooksApiMethods (api: { register: (...ar
   }
 
   /**
-   * Whether the access may handle the webhook: a personal access (a delegate's included) any webhook of
+   * Whether the access may change (update, delete, test, rotate the secret of) a webhook it may see: a
+   * delegated personal access only the webhooks of its own accesses (as for their credentials), so a
+   * delegate cannot point the owner's webhooks elsewhere; every other caller each webhook in scope.
+   */
+  async function mayChangeWebhook (context: MethodContext, webhook: WebhookInstance): Promise<boolean> {
+    return await mayShowWebhookCredentials(context, webhook);
+  }
+
+  function delegateRefusal () {
+    return errors.forbidden('A delegated access may change only the webhooks it created.');
+  }
+
+  /**
+   * Whether the access may see the webhook: a personal access (a delegate's included) any webhook of
    * the account, any other access only the webhooks bound to it (`accessId`, the access that created them).
+   * A delegate's changes are narrowed further (`mayChangeWebhook`).
    */
   function isWebhookInScope (webhook: WebhookInstance, access: AccessLike): boolean {
     if (access.isPersonal()) { return true; }

@@ -27,6 +27,8 @@
 - `scopeQueryUtils.refusePluginInternalStreams` (a prep step after `coerceStreamsParam`, with the plugins'
   `isCmcInternalStreamId` / `isDelegationInternalStreamId`); `reprepareWebhookScopes` logs each dropped
   scope (its name and the refusal id, never its query). Test `[WHSI]`.
+- `webhooks.ts`: `mayChangeWebhook` (the same rule as `mayShowWebhookCredentials`) on update, delete and
+  test. Test `[ADCR12]` rewritten (it asserted the delegate's update of an owner webhook).
 
 ### CMC: the answer to a delivered accept waits for its handling
 

@@ -39,6 +39,10 @@
   sets its scopes. `events.get` never returns those records, and a scope's match (with its content
   conditions) told about them. A stored webhook scope on one is dropped at the webhook's next rescope (a
   stream change, an update of its access), logged; a webhook left without scopes is set `inactive`.
+- **Behaviour change: a delegated personal access (account delegation) may update, delete or test only the
+  webhooks it created** (those of the accesses it created): on the owner's webhooks `webhooks.update`,
+  `webhooks.delete` and `webhooks.test` answer 403 `forbidden`, as `webhooks.rotateSecret` already did. It
+  still lists and reads every webhook (URL credentials reduced). The owner's own access is unchanged.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

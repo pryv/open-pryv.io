@@ -324,11 +324,22 @@ describe('[ADCR] accesses: credentials and a delegated personal access', functio
       assert.strictEqual(asOwner.body.webhook.url, 'https://hook:' + RECEIVER_SECRET + '@hook.example/path?token=' + RECEIVER_SECRET + '#f', 'the owner reads the stored url');
     });
 
-    it('[ADCR12] webhooks.update returns the reduced url to the delegate', async function () {
-      const res = await coreRequest.put(`/${username}/webhooks/${ownerHookId}`).set('Authorization', delegateToken)
-        .send({ state: 'active' });
-      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
-      assert.strictEqual(res.body.webhook.url, 'https://hook.example/path');
+    it('[ADCR12] webhooks.update, delete and test: refused 403 to the delegate on an owner webhook, nothing changed; allowed on its own; the owner unchanged', async function () {
+      const upd = await coreRequest.put(`/${username}/webhooks/${ownerHookId}`).set('Authorization', delegateToken)
+        .send({ state: 'inactive' });
+      assert.strictEqual(upd.status, 403, JSON.stringify(upd.body));
+      const del = await coreRequest.delete(`/${username}/webhooks/${ownerHookId}`).set('Authorization', delegateToken);
+      assert.strictEqual(del.status, 403, JSON.stringify(del.body));
+      const test = await coreRequest.post(`/${username}/webhooks/${ownerHookId}/test`).set('Authorization', delegateToken);
+      assert.strictEqual(test.status, 403, JSON.stringify(test.body));
+      const still = await coreRequest.get(`/${username}/webhooks/${ownerHookId}`).set('Authorization', ownerToken);
+      assert.strictEqual(still.status, 200, 'not deleted: ' + JSON.stringify(still.body));
+      assert.strictEqual(still.body.webhook.url, 'https://hook:' + RECEIVER_SECRET + '@hook.example/path?token=' + RECEIVER_SECRET + '#f', 'not changed');
+
+      const own = await coreRequest.put(`/${username}/webhooks/${ownHookId}`).set('Authorization', delegateToken).send({ state: 'active' });
+      assert.strictEqual(own.status, 200, JSON.stringify(own.body));
+      const asOwner = await coreRequest.put(`/${username}/webhooks/${ownerHookId}`).set('Authorization', ownerToken).send({ state: 'active' });
+      assert.strictEqual(asOwner.status, 200, JSON.stringify(asOwner.body));
     });
 
     it('[WHSR3] webhooks.rotateSecret: forbidden to the delegate on an owner webhook, allowed on its own; the owner may', async function () {
