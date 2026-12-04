@@ -106,12 +106,11 @@ export function recipientRefusal (err: unknown): 'rejected' | 'deferred' | null 
  * mail breaker of `mailClass` first (`services.email.maxPerHour`, see
  * mailBudgets.ts). Past it
  * the callback gets a 429 too-many-requests, already logged.
- * A throw from `sendmail`, or from the callback when it is called
- * synchronously (a breaker refusal, a bad method or mail-service URL), is
- * caught and logged here (it would otherwise be an unhandled rejection, which
- * ends the worker); the callback still gets an error if it was not called yet.
- * A throw from the callback once the send has completed asynchronously is not
- * caught here.
+ * A throw from `sendmail`, or from the callback when it is called on a
+ * breaker refusal, is caught and logged here (it would otherwise be an
+ * unhandled rejection, which ends the worker); the callback still gets an
+ * error if it was not called yet. `sendmail` itself logs a throw from the
+ * callback on its own paths.
  */
 export const sendmailMetered = function (mailClass: MailClass, emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, lang: string, callback: MailCallback): void {
   let called = false;
@@ -146,9 +145,11 @@ export function mailLanguage (lang: unknown, defaultLang?: string): string {
  * microservice, or the in-process `mail` component (an unknown method is an
  * error). The callback gets every failure already logged (see
  * isLoggedMailFailure); on the in-process path with no SMTP host set, the mail
- * is skipped and the callback gets no error.
+ * is skipped and the callback gets no error. A throw from the callback is
+ * logged (`guardedCallback`).
  */
-export const sendmail = function (emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, requestedLang: string, callback: MailCallback): void {
+export const sendmail = function (emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, requestedLang: string, givenCallback: MailCallback): void {
+  const callback = guardedCallback(givenCallback);
   // The language comes from account data: it names a template, and is a path
   // segment of the mail-service URL, so anything but a language tag is
   // replaced by the default (it could otherwise walk that URL elsewhere).
@@ -218,6 +219,23 @@ export const sendmail = function (emailSettings: EmailSettings, template: string
     }
   }
 };
+
+/**
+ * The caller's callback, called from promise handlers on every path: a throw
+ * from it (or the rejection of the promise it returns) is logged, never left
+ * as an unhandled rejection, which ends the worker.
+ */
+function guardedCallback (callback: MailCallback): MailCallback {
+  const report = (e: unknown) => logger.error('The callback of a mail send failed: ' + (e instanceof Error ? (e.stack ?? e.message) : String(e)));
+  return (err, res) => {
+    try {
+      const returned = callback(err, res) as unknown;
+      if (returned != null && typeof (returned as Promise<unknown>).catch === 'function') (returned as Promise<unknown>).catch(report);
+    } catch (e) {
+      report(e);
+    }
+  };
+}
 
 /**
  * Route a send through the in-process `mail` component, initialising it in

@@ -40,6 +40,9 @@
   `invalidRequestStructure`. Test `[IPAU10]`.
 - Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
   power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
+- `mailing.sendmail` guards its callback (`guardedCallback`): a throw from it, or the rejection of the
+  promise it returns, is logged instead of becoming an unhandled rejection that ends the worker (no caller
+  throws today). Test `[MLCB]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 
