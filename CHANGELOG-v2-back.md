@@ -372,6 +372,11 @@
   plugins for `cmc` as for `managed-storage`; method id `admin.cli.cmc.peersAudited` (`audit/src/apiMethods/adminOps.ts`).
 - Tests `[CAPH*]` (unit, `cmc-allowed-peer-hosts.test.js`, check-config), `[CMAP*]` (`cmc-peers-audit.test.js`, admin CLI).
 
+### Portal default version 0.7.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.7.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ## 2.0.0-rc.99 - 2026-12-04
 
 ### Platform configuration foundations

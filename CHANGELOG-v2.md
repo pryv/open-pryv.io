@@ -613,6 +613,18 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   One not answered within its 30 days stays listed for its owner by `listDelegates` and is not deleted with the
   expired invites on the owner's account: the transfer withdraws it itself.
 
+### Portal: platform portal 0.7.0
+
+- The default portal entry serves the published platform portal 0.7.0
+  (https://pryv.github.io/app-web-platform-portal/0.7.0/): the platform configuration page edits the sign-in pages,
+  allow-lists, consent page and the portal's own keys this release adds to the platform store (owner-only keys
+  read-only without `config:security`); a change of `portal.site`, `portal.url` or `portal.cors.allowedOrigins` is
+  checked on every core first, and the cores that would no longer accept the portal's address are named before
+  anything is asked; "Take over from the files" copies a core's file values of a section to the platform store
+  (`POST /system/admin/platform-config/seed`); a store value a core does not apply is named per core; the mail
+  templates that carry a one-time secret are read-only without `config:security`, and each stored template says
+  whether it carries a secret and, when the core does not use it, why. Contract 1, unchanged.
+
 ## 2.0.0-rc.99 - 2026-12-04
 
 ### Operator notices for this release
