@@ -1842,7 +1842,7 @@ Run `node bin/reconcile-user-cores.js --ext-ids` (add `--dry-run` to only report
 ### Hashed-mode caveats
 
 - `GET /reg/:email/username` and `GET /reg/:email/uid` (legacy v1 email→username recovery) return **410 Gone** in hashed mode. Recovery flows must accept the username as user input instead; full two-hop recovery (hash email → identify home core → fetch cleartext username) is on the backlog.
-- The single-core "find username by email" path in `auth.cores` surfaces "unknown" rather than attempting a HMAC username against the local users index.
+- `GET /reg/cores?email=` answers a core URL only, in both modes: the core of the account holding the address on a multi-core platform, this core otherwise (a single core, an unknown address). It never names the account.
 - Admin endpoints under `/reg/admin/servers/:server/users` return `username` fields as HMAC tokens — clients consuming these need to recognise the hashed shape.
 
 ## Unfinished registrations

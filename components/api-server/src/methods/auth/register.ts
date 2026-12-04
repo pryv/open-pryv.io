@@ -127,7 +127,9 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     }
   }
 
-  // Username check
+  // Username check. Kept without a budget and callable in a batch, unlike the
+  // email check: usernames are public by design (every API endpoint holds
+  // one), so telling whether one is taken discloses nothing more.
   api.register('auth.usernameCheck',
     setAuditAccessId(AuditAccessIds.PUBLIC),
     commonFns.getParamsValidation(methodsSchema.usernameCheck.params),
@@ -320,33 +322,35 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       return next(errors.invalidParametersFormat('provide only "username" or "email", not both'));
     }
 
-    // The two checks above guarantee username xor email is present.
-    let username: string | null | undefined = params.username;
-    // True when `username` came from the email→PlatformDB lookup and is
-    // therefore already in PlatformDB storage form (HMAC token in hashed
-    // mode). Determines whether subsequent platform calls use the
-    // plaintext-taking or pre-hashed Platform variants.
-    let usernameIsPreHashed = false;
+    // This core's own URL (the answer for an address that names no account).
+    const selfUrl = () => (withTrailingSlash(platform.coreUrl || ApiEndpoint.build('', null)) || '') as string;
 
-    // Resolve email → username via PlatformDB unique field. The returned
-    // value is the row VALUE: plaintext username in cleartext mode,
-    // HMAC-username token in hashed mode (the chained-lookup contract). In
-    // cleartext mode the address is found in any case, as hashed mode does.
+    // By email the answer is a core URL only, never an endpoint naming the
+    // account: on a multi-core platform the core of the account holding the
+    // address (found in any case, PlatformDB row value: plaintext username in
+    // cleartext mode, HMAC token in hashed mode); otherwise (unknown address,
+    // a single core) this core. Which account holds an address is answered by
+    // the username recovery routes only.
     if (params.email != null) {
-      username = await platform.getUniqueValueOwner('email', params.email);
-      if (username == null) {
-        // Unknown email: return self URL (client can attempt registration)
-        result.core = { url: (withTrailingSlash(platform.coreUrl || ApiEndpoint.build('', null)) || '') as string };
-        return next();
+      const owner = await platform.getUniqueValueOwner('email', params.email);
+      if (owner != null && !platform.isSingleCore) {
+        const ownerCoreId = platform.piiModeIsHashed
+          ? await platform.getUserCoreByPreHashedUsername(owner)
+          : await platform.getUserCore(owner);
+        if (ownerCoreId != null) {
+          result.core = { url: platform.coreIdToUrl(ownerCoreId) };
+          return next();
+        }
       }
-      usernameIsPreHashed = platform.piiModeIsHashed;
+      result.core = { url: selfUrl() };
+      return next();
     }
 
+    // The checks above guarantee a username here.
+    const username = params.username!;
     // Multi-core: look up which core hosts this user via shared PlatformDB.
     if (!platform.isSingleCore) {
-      const userCoreId = usernameIsPreHashed
-        ? await platform.getUserCoreByPreHashedUsername(username!)
-        : await platform.getUserCore(username!);
+      const userCoreId = await platform.getUserCore(username);
       if (userCoreId != null) {
         result.core = { url: platform.coreIdToUrl(userCoreId) };
         return next();
@@ -355,17 +359,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       return next(errors.unknownResource('user', username));
     }
 
-    // Single-core: check local users_index. The repository wants a
-    // PLAINTEXT username; in hashed mode the email→username path
-    // can't supply that (cleartext lives only on the home core's
-    // user-account storage), so we degrade to "unknown" rather than
-    // double-look up against a HMAC token.
-    if (usernameIsPreHashed) {
-      // Hashed-mode single-core: there is no plaintext to feed
-      // usersRepository.usernameExists; surface unknown so the client
-      // re-tries with username input instead of email.
-      return next(errors.unknownResource('user', '<hashed>'));
-    }
+    // Single-core: check local users_index.
     if (!(await usersRepository.usernameExists(username))) {
       return next(errors.unknownResource('user', username));
     }

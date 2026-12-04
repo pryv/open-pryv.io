@@ -61,6 +61,12 @@
   personal access): the local store is streamed too, at most `skip + limit` events read, the account events
   merged in order; it was read into memory first. Same events, same order. As on every other `events.get`
   path, a store failure after the answer started ends the answer early instead of a clean error.
+- **Behaviour change: `GET /reg/cores?email=` (`auth.cores` by email) answers a core URL only**, never an
+  API endpoint naming the account: on a multi-core platform the core of the account holding the address (as
+  before), otherwise this core's own URL, for a known address as for an unknown one. A single core in
+  cleartext mode answered `ApiEndpoint` of the account (its username), and in hashed mode 404 for a known
+  address. No client of the reference apps or `pryv` (lib-js) reads the username from it; the username
+  recovery routes (`/reg/{email}/username`, `/uid`) are unchanged. Lookups by username are unchanged.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

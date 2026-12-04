@@ -816,6 +816,19 @@ describe('[RGMC] register: multi-core', function () {
         .query({ username: 'nonexistent' + cuid.slug() });
       assert.strictEqual(res.status, 404);
     });
+
+    it('[MC02C] by email: the core URL of the account holding the address, never an endpoint naming it', async function () {
+      const email = testUser + '@mc02.example';
+      await platform.setUserUniqueField(testUser, 'email', email);
+      try {
+        const res = await request.get('/reg/cores').query({ email });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.strictEqual(res.body.core.url, buildCoreUrl(CORE_B));
+        assert.ok(!JSON.stringify(res.body).includes(testUser), JSON.stringify(res.body));
+      } finally {
+        await platform.deleteUserUniqueField('email', email);
+      }
+    });
   });
 
   // ----------------------------------------------------------------

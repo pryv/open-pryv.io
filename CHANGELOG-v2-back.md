@@ -46,6 +46,9 @@
 - `eventsGetUtils.readAccountAndLocalStores`: one path, `mergeSortedInto(stream, accountEvents, sortDir,
   skip, limit)`; the in-memory merge and its hand-written file read token loop removed (the local store's
   `SetFileReadTokenStream` sets them). Test `[EGAM2]`.
+- `auth.cores` (`coresLookup`): the email branch answers a core URL in every case; `INSTALL.md` hashed-mode
+  note updated; `auth.usernameCheck` says why it keeps no budget. Tests `[ELAC2]` (rewritten: it asserted
+  the account endpoint), `[MC02C]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

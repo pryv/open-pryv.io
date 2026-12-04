@@ -96,17 +96,17 @@ describe('[ELAC] email lookups find the address in any case in cleartext piiMode
     assert.strictEqual(unknown.status, 404, JSON.stringify(unknown.body));
   });
 
-  it('[ELAC2] the core lookup by email answers the account for another case of its address, not the unknown-address answer', async function () {
+  it('[ELAC2] the core lookup by email answers this core\'s URL, in any case of the address, never an endpoint naming the account', async function () {
     const u = await registered('emlk2-' + slug() + '@case.example');
     const byName = await coreRequest.get('/reg/cores').query({ username: u.username });
     assert.strictEqual(byName.status, 200, JSON.stringify(byName.body));
     const unknown = await coreRequest.get('/reg/cores').query({ email: 'emlk2u-' + slug() + '@case.example' });
     assert.strictEqual(unknown.status, 200, JSON.stringify(unknown.body));
-    assert.notDeepStrictEqual(byName.body.core, unknown.body.core, 'the account answer differs from the unknown-address one');
     for (const spelling of [u.email, u.email.toUpperCase()]) {
       const byEmail = await coreRequest.get('/reg/cores').query({ email: spelling });
       assert.strictEqual(byEmail.status, 200, spelling + ': ' + JSON.stringify(byEmail.body));
-      assert.deepStrictEqual(byEmail.body.core, byName.body.core, spelling);
+      assert.deepStrictEqual(byEmail.body.core, unknown.body.core, spelling + ': a single core answers its own URL');
+      assert.ok(!JSON.stringify(byEmail.body).includes(u.username), spelling + ': the answer names no account: ' + JSON.stringify(byEmail.body));
     }
   });
 
