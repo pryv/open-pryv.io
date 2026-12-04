@@ -309,14 +309,17 @@ describe('[WSV01] webhooks', function () {
         await awaiting.event(notificationsServer, 'received');
         await awaiting.event(notificationsServer, 'received');
         await awaiting.event(notificationsServer, 'received');
-        /**
-         * The webhook running for this test is activated by other actions and might be run more than 6 times.
-         */
-        await awaiting.delay(300);
-        res = await apiServer.request()
-          .get(`/${username}/webhooks`)
-          .set('Authorization', appAccessToken);
-        const webhook = res.body.webhooks[0];
+        // The webhook can be run more than 6 times by other actions, and its new state is
+        // written after the last failed call: read it until it shows, within a bound.
+        let webhook = null;
+        for (let i = 0; i < 50; i++) {
+          res = await apiServer.request()
+            .get(`/${username}/webhooks`)
+            .set('Authorization', appAccessToken);
+          webhook = res.body.webhooks[0];
+          if (webhook?.state === 'inactive') break;
+          await awaiting.delay(100);
+        }
         assert.strictEqual(webhook.state, 'inactive');
       });
 
