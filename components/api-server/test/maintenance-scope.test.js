@@ -204,8 +204,8 @@ describe('[STMC] a statement stopped by the database time limit, through the API
     const ev = await coreRequest.post('/' + username + '/events').set('Authorization', token).send({ streamIds: [streamId], type: 'note/txt', content: 'x' });
     assert.strictEqual(ev.status, 201, JSON.stringify(ev.body));
     const eventId = ev.body.event.id;
-    const original = databasePG.pool.query.bind(databasePG.pool);
-    sinon.stub(databasePG.pool, 'query').callsFake(async (text, params) => {
+    const original = databasePG.query.bind(databasePG);
+    sinon.stub(databasePG, 'query').callsFake(async (text, params) => {
       if (Array.isArray(params) && params.includes(eventId)) {
         const err = new Error('canceling statement due to statement timeout');
         err.code = '57014';

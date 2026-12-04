@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### PostgreSQL: a failed statement no longer closes its connection
+
+- `DatabasePG.query` took its statements through the pool's own `query`, which discards the client on ANY error: every
+  duplicate key, trigger refusal, invalid statement or `statement_timeout` cancellation closed a pooled connection and
+  the next statement opened a new one (a TCP and authentication round trip each; a burst of such errors could exhaust
+  the host's ephemeral ports, seen under a synthetic load of concurrent stream creates). It now checks a client out,
+  and releases it to the pool when the error was reported by the server for the statement alone (`sessionSurvives`:
+  a server severity of ERROR, and a SQLSTATE outside 08, 53, 57P, 58 and XX; 57014 cancellations included, the server
+  answers them and stays ready). Anything else is discarded as before: errors without a server severity (network,
+  protocol, a broken client, a client-side timeout), FATAL or PANIC (terminated backend, idle-in-transaction timeout),
+  and those classes. A text sent without parameters that may have opened a transaction (`BEGIN` / `START
+  TRANSACTION`, multi-statement simple protocol) is rolled back before reuse, and discarded if the rollback fails;
+  statements with parameters run one per call over the extended protocol and never leave one open. The client is
+  guarded while checked out (a backend lost mid-statement no longer relies on the pool's listener).
+- `queryIterable`: a cursor statement the server refuses (DECLARE or FETCH, a time-limit cancellation included) now
+  rolls the transaction back and returns the client, instead of discarding it; a broken connection is discarded as
+  before. `_doConnect` discards the client of a failed first `SELECT 1`.
+- Applies to every `DatabasePG`: main, audit and audit-read, attachments (`EventPGFiles`), managed store. Tests
+  `[PGQE1]`-`[PGQE5]` (`storages/engines/postgresql/test/pool-query-errors.test.js`); `[STMC2]` now stubs
+  `DatabasePG.query` instead of the pool's `query`, which the engine no longer calls.
+
 ### Streams cache: no tree served while a write is in progress
 
 - `cache.getStreams` answers nothing while `streamsWriteStarted` counts a write of the user in this process (the

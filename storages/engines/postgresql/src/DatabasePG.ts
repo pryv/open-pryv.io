@@ -67,6 +67,42 @@ function tagCancelled (err: unknown, text: string): void {
   }
 }
 
+/**
+ * SQLSTATE classes and codes after which the session is not reused: 08
+ * connection exception, 53 insufficient resources, 57P shutdown and
+ * cannot-connect (57014, a statement cancelled by `statement_timeout`, is not
+ * one of them), 58 system error, XX internal error.
+ */
+const SESSION_ENDING_CODE = /^(08|53|57P|58|XX)/;
+
+/**
+ * Whether a failed statement left its connection fit for the next one, so the
+ * client can go back to the pool. Yes for an error the server reported for the
+ * statement alone (a constraint or a trigger's refusal, a syntax error, a
+ * statement cancelled by `statement_timeout`): the server answered it and is
+ * ready for the next statement. Discarding the connection for those made a
+ * burst of ordinary errors reopen as many connections. No for anything else:
+ * an error without a server severity (network, protocol, a client already
+ * broken, a client-side timeout that leaves the reply unread), a FATAL or
+ * PANIC (the server ends the session: terminated backend, idle-in-transaction
+ * timeout), or a code of `SESSION_ENDING_CODE`.
+ */
+function sessionSurvives (err: unknown): boolean {
+  if (err == null || typeof err !== 'object') return false;
+  const { code, severity } = err as PgError;
+  if (typeof code !== 'string' || typeof severity !== 'string') return false;
+  if (severity === 'FATAL' || severity === 'PANIC') return false;
+  return !SESSION_ENDING_CODE.test(code);
+}
+
+/**
+ * A statement text that may open a transaction block. Sent without parameters
+ * (simple protocol), a text can hold several statements, and a failure after a
+ * `BEGIN` leaves the session in an aborted transaction. A PL/pgSQL `BEGIN`
+ * matches too: the rollback is then a no-op.
+ */
+const MAY_OPEN_TRANSACTION = /\b(BEGIN|START\s+TRANSACTION)\b/i;
+
 /** Every cursor name in this process is distinct (one transaction holds one). */
 let cursorSeq = 0;
 
@@ -111,6 +147,8 @@ interface PgQueryResult {
 
 interface PgError extends Error {
   code?: string;
+  // Set on the errors the server reports (ERROR, FATAL, PANIC).
+  severity?: string;
   constraint?: string;
   isDuplicate?: boolean;
   isDuplicateIndex?: (key: string) => boolean;
@@ -276,11 +314,15 @@ class DatabasePG {
     }
 
     const client = await this.pool!.connect();
+    let failed: unknown;
     try {
       await client.query('SELECT 1');
       this.logger.debug(`Connected to PostgreSQL at ${this.poolConfig.host}:${this.poolConfig.port}/${this.poolConfig.database}`);
+    } catch (err) {
+      failed = err;
+      throw err;
     } finally {
-      client.release();
+      client.release(failed);
     }
 
     await this._initSchemaOnce();
@@ -302,16 +344,40 @@ class DatabasePG {
   }
 
   /**
-   * Execute a parameterised query.
+   * Execute a parameterised query. A client whose statement failed goes back
+   * to the pool when the connection is fine (see `sessionSurvives`); the
+   * pool's own `query` would discard it on any error.
    */
   async query (text: string, params?: unknown[]): Promise<PgQueryResult> {
     await this.ensureConnect();
     this.logger.debug('Query:', text.replace(/\s+/g, ' ').trim());
+    const client = this._guardClient(await this._poolForCall().connect());
+    let discard: Error | undefined;
     try {
-      return await this._poolForCall().query(text, params);
+      return await client.query(text, params);
     } catch (err) {
-      tagCancelled(err, text);
+      discard = await this._afterFailedQuery(client, text, params, err);
       throw err;
+    } finally {
+      client.release(discard);
+    }
+  }
+
+  /**
+   * After a failed statement of `query`: undefined when the client can go back
+   * to the pool, else why it is discarded. Statements with parameters go over
+   * the extended protocol, one statement each, and never leave a transaction
+   * open; a text without parameters that may have opened one is rolled back
+   * first.
+   */
+  async _afterFailedQuery (client: PgClient, text: string, params: unknown[] | undefined, err: unknown): Promise<Error | undefined> {
+    if (!sessionSurvives(err)) return new Error('PostgreSQL connection failed during a statement; discarding client');
+    if ((Array.isArray(params) && params.length > 0) || !MAY_OPEN_TRANSACTION.test(text)) return undefined;
+    try {
+      await client.query('ROLLBACK');
+      return undefined;
+    } catch (_rollbackErr) {
+      return new Error('rollback after a failed statement failed; discarding client');
     }
   }
 
@@ -369,9 +435,12 @@ class DatabasePG {
     const cursorName = 'pryv_cursor_' + (++cursorSeq);
     const rowsPerFetch = Number.isFinite(batchSize) ? Math.max(1, Math.floor(batchSize)) : 1000;
     const fetchSql = `FETCH ${rowsPerFetch} FROM ${cursorName}`;
-    // Set by any failure of the transaction's own statements (BEGIN, DECLARE,
-    // FETCH): the connection is then in an unknown state and is discarded,
-    // which also ends the transaction server-side.
+    // Set by a failure of the transaction's own statements (BEGIN, DECLARE,
+    // FETCH) that left the connection in an unknown state (see
+    // `sessionSurvives`): it is then discarded, which also ends the transaction
+    // server-side. A failure the server reported for the statement alone (a
+    // statement cancelled by the time limit, an invalid query) leaves an
+    // aborted transaction on a sound connection: rolled back below and reused.
     let cursorFailed = false;
     let completed = false;
     try {
@@ -379,7 +448,7 @@ class DatabasePG {
         await client.query('BEGIN; SET LOCAL idle_in_transaction_session_timeout = 0; SET LOCAL cursor_tuple_fraction = 1');
         await client.query(`DECLARE ${cursorName} NO SCROLL CURSOR FOR ${text}`, params);
       } catch (err) {
-        cursorFailed = true;
+        cursorFailed = !sessionSurvives(err);
         tagCancelled(err, text);
         throw err;
       }
@@ -388,8 +457,8 @@ class DatabasePG {
         try {
           rows = (await client.query(fetchSql)).rows;
         } catch (err) {
-          // Only a statement failure means the connection is in an unknown state.
-          cursorFailed = true;
+          // Only a statement failure can mean the connection is in an unknown state.
+          cursorFailed = !sessionSurvives(err);
           tagCancelled(err, text);
           throw err;
         }
@@ -410,12 +479,13 @@ class DatabasePG {
       // `Readable.from`'s destroy never completes and the response chain never
       // settles either. A discarded client has no transaction worth ending.
       //
-      // Two ways to know it is not worth trying: a statement of ours failed
-      // (`cursorFailed`), or the client reported the loss to our listener while
-      // the generator was parked at a yield (`connectionLost`) — the second is
-      // the path an aborting consumer takes, where nothing was mid-read. The
-      // race covers the remainder, a backend that dies during an otherwise
-      // healthy round trip. A consumer that stopped early rolls back (the
+      // Two ways to know it is not worth trying: a statement of ours failed in
+      // a way that broke the connection (`cursorFailed`), or the client
+      // reported the loss to our listener while the generator was parked at a
+      // yield (`connectionLost`); the second is the path an aborting consumer
+      // takes, where nothing was mid-read. The race covers the remainder, a
+      // backend that dies during an otherwise healthy round trip. A consumer
+      // that stopped early, or a statement the server refused, rolls back (the
       // cursor goes with it); a complete read commits.
       let endFailed = false;
       if (!cursorFailed && !connectionLost) {
