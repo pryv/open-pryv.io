@@ -160,6 +160,8 @@
 // Run once per core: it walks THIS core's local users.
 
 const path = require('path');
+// What is printed reaches a pipe whole (`... | less`), above 64 KB too.
+const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 
 if (process.argv.slice(2).some((a) => a === '--help' || a === '-h')) {
   printUsage(process.stdout);
@@ -247,14 +249,14 @@ let readingRows = false;
     if (args.user != null) {
       if (byUsername[args.user] == null) {
         console.error('cmc-scrub-credentials: no such user on this core: ' + args.user);
-        process.exit(1);
+        await exitOnceWritten(1);
       }
       usernames = [args.user];
     }
 
     readingRows = true;
     if (args.legacyCollector) {
-      process.exit(await scrubLegacyCollectorRecords({ args, config, mall, usersIndex, byUsername, usernames }));
+      await exitOnceWritten(await scrubLegacyCollectorRecords({ args, config, mall, usersIndex, byUsername, usernames }));
     }
 
     const counts = {
@@ -381,9 +383,9 @@ let readingRows = false;
       console.log('  NOT CLEANED: ' + dirtyDeleted.length + ' deleted record(s) keep a credential this run cannot remove.');
       for (const entry of dirtyDeleted) console.log('    ' + entry);
     }
-    process.exit(0);
+    await exitOnceWritten(0);
   } catch (err) {
-    crash(err);
+    await crash(err);
   }
 })();
 
@@ -446,9 +448,9 @@ async function scrubRows ({ mall, cmc, inScope, userId, heads, dryRun }) {
  * Once rows are read, never a message or a stack: it may quote a stored row.
  * Before (configuration, storage not reachable), the message says what to fix.
  */
-function crash (err) {
+async function crash (err) {
   console.error('cmc-scrub-credentials: ' + (readingRows ? describe(err) : (err?.message ?? err)));
-  process.exit(1);
+  await exitOnceWritten(1);
 }
 
 function describe (err) {
@@ -477,7 +479,9 @@ async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, by
   }
   const { accesses } = await getStorageLayer();
 
-  // Stop between two rows; a second signal ends the process at once.
+  // Stop between two rows (the totals are printed, then the run exits with the
+  // signal's code once they are written); a second signal ends the process at
+  // once, whatever is still to be written.
   let stopCode = null;
   const requestStop = (code) => {
     if (stopCode != null) process.exit(code);

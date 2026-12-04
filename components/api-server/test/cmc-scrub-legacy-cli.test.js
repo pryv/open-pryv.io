@@ -456,4 +456,30 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
       await mall.events.delete(doctor, await mall.events.getOne(doctor, id));
     }
   });
+
+  it('[LGCF] an output longer than a pipe holds reaches a slow reader whole, the totals last, the status kept', async function () {
+    const owner = 'lgf' + cuid.slug().toLowerCase();
+    await (await fixtures.user(owner)).stream({ id: 'col-error', name: 'error' + cuid.slug() });
+    const count = 800;
+    const odd = [];
+    for (let i = 0; i < count; i += 50) {
+      await Promise.all(Array.from({ length: Math.min(50, count - i) }, async () => {
+        const id = cuid();
+        odd.push(id);
+        await mall.events.create(owner, { id, time: T0, created: 1500, createdBy: 'a-old', modified: 1600, modifiedBy: 'a-old', type: INVITE, streamIds: ['col-error'], content: { name: 'Odd', apiEndpoint: 'odd-' + i + '@host.example/' } });
+      }));
+    }
+    const res = spawnSync('sh', ['-c', '{ node "$0" --user "$1" --legacy-collector --dry-run; echo "status $?" >&3; } | (sleep 1; cat)', CLI, owner], {
+      cwd: path.resolve(__dirname, '../../../'),
+      env: { ...process.env, ...childStorageEngineEnv(), service__api: ApiEndpoint.build('{username}') },
+      encoding: 'utf8',
+      timeout: 90000,
+      maxBuffer: 1e8,
+      stdio: ['ignore', 'pipe', 'pipe', 'pipe']
+    });
+    assert.ok(res.stdout.length > 64 * 1024, 'the output is longer than a pipe holds: ' + res.stdout.length);
+    for (const id of odd) assert.ok(res.stdout.includes('NOT UNDERSTOOD: apiEndpoint of event ' + id + ' '), id);
+    assert.match(res.stdout, /integrity not verifying \(kept as stored\)\s+0\n/);
+    assert.strictEqual(res.output[3], 'status 0\n', res.stderr);
+  });
 });

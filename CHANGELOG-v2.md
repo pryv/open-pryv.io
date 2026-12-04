@@ -362,8 +362,8 @@ that id with the stored base id and did not find the access:
 - A relationship that exists with a host outside the list is kept: it stays readable, either side can revoke
   it (the notice is delivered and enforced), and the access the counterparty holds, with those it made
   through it, keeps its data permissions until revoked. The revoke such a counterparty sends is taken on
-  `:_cmc:inbox` without its text (no reason, protocol fields only); one that names an earlier accept than the
-  current one ends nothing and is refused. An `accesses.update` by the owner still changes what the
+  `:_cmc:inbox` without its text (no reason, protocol fields only) and ends the relationship, every access of it
+  that counterparty holds, whatever accept or date it names. An `accesses.update` by the owner still changes what the
   counterparty may read; it is not told. `node bin/admin.js cmc audit-peers` lists these relationships.
 - The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`, or
   `<label>.<domain>` for a listed `x.<domain>` whose domain has two labels or more: a listed `x.co.uk` opens

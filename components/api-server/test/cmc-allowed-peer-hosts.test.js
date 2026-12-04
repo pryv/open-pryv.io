@@ -415,9 +415,16 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
     return { mall, chat, access };
   }
 
-  it('[CAPHT] the revoke of a counterparty outside the list: refused when it would end nothing or is not on the inbox; else enforced, and nothing it words is kept', async function () {
+  it('[CAPHT] the revoke of a counterparty outside the list: refused off the inbox or with an attachment; else it ends the relationship, whatever accept it names, and nothing it words is kept', async function () {
     const scope = APP_ROOT + ':capht';
     const { mall, chat, access } = await requesterSide('caphkate', scope);
+    // Another access of the same relationship, made after the date the notice will claim.
+    const later = await mall.accesses.create(bob.id, {
+      type: 'shared',
+      name: 'caph-bc2-' + cuid().slice(-8),
+      permissions: [{ streamId: ':_cmc:inbox', level: 'create-only' }, { streamId: chat, level: 'contribute' }],
+      clientData: { cmc: { role: 'counterparty', appCode: APP, capabilityId: null, scopeStreamId: scope, peerAcceptEventId: 'caphaccept1', counterparty: { username: 'caphkate', host: REMOTE } } },
+    });
     const words = 'capht-words';
     setAllowed([]);
     const revoke = (stream, content, more = {}) => coreRequest.post(bob.eventsPath).set('Authorization', access.token)
@@ -425,20 +432,16 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
     const multipart = await coreRequest.post(bob.eventsPath).set('Authorization', access.token)
       .field('event', JSON.stringify({ streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc', content: { accessId: 'theirs' } }))
       .attach('file', Buffer.from(words), words + '.txt');
-    for (const res of [
-      await revoke(':_cmc:inbox', { accessId: 'theirs', acceptEventId: words, reason: { en: words } }),
-      await revoke(':_cmc:inbox', { accessId: 'theirs', acceptEventId: 'caphaccept0' }),
-      await revoke(chat, { accessId: 'theirs', reason: { en: words } }),
-      multipart,
-    ]) {
+    for (const res of [await revoke(chat, { accessId: 'theirs', reason: { en: words } }), multipart]) {
       assert.strictEqual(res.status, 403, JSON.stringify(res.body));
       assert.strictEqual(res.body.error?.data?.id, NOT_ALLOWED, JSON.stringify(res.body));
     }
-    assert.strictEqual((await relationshipsOf(bob, 'caphkate')).length, 1);
+    assert.strictEqual((await relationshipsOf(bob, 'caphkate')).length, 2);
     for (const stream of [':_cmc:inbox', chat]) assert.strictEqual(JSON.stringify(await eventsIn(bob, stream, 'consent/revoke-cmc')).includes('caphkate'), false, 'nothing stored on ' + stream);
 
+    // It names an earlier accept than the recorded one, and a date before the other access was made.
     const taken = await revoke(':_cmc:inbox',
-      { accessId: 'theirs', acceptEventId: 'caphaccept1', scopeStreamId: scope, revokedAt: 12.5, reason: { en: words }, appCode: words, offerEventId: words, inviteEventId: words, note: words },
+      { accessId: 'theirs', acceptEventId: 'caphaccept0', scopeStreamId: scope, revokedAt: 12.5, reason: { en: words }, appCode: words, offerEventId: words, inviteEventId: words, note: words },
       { description: words, clientData: { note: words }, id: ':caph:' + words });
     assert.strictEqual(taken.status, 201, JSON.stringify(taken.body));
     await pollUntil('the relationship ended', async () => (await relationshipsOf(bob, 'caphkate')).length === 0);
@@ -447,13 +450,17 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
       return e?.content?.revokedAccessIds != null ? e : null;
     });
     assert.strictEqual(JSON.stringify(stored).includes(words), false, JSON.stringify(stored));
-    const { status, ...kept } = stored.content;
+    const { status, revokedAccessIds, ...kept } = stored.content;
     assert.ok(status == null || status === 'delivered', status);
+    assert.deepStrictEqual(revokedAccessIds.sort(), [access.id, later.id].sort());
     assert.deepStrictEqual(kept, {
-      accessId: 'theirs', acceptEventId: 'caphaccept1', scopeStreamId: scope, revokedAt: 12.5, from: { username: 'caphkate', host: REMOTE }, backChannelAccessId: access.id, revokedAccessIds: [access.id],
+      accessId: 'theirs', scopeStreamId: scope, from: { username: 'caphkate', host: REMOTE }, backChannelAccessId: access.id,
     });
-    // Its token is gone: there is no second one.
-    assert.strictEqual((await revoke(':_cmc:inbox', { accessId: 'theirs' })).body.error?.id, 'invalid-access-token');
+    // Its tokens are gone: there is no second one.
+    for (const token of [access.token, later.token]) {
+      const again = await coreRequest.post(bob.eventsPath).set('Authorization', token).send({ streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc', content: { accessId: 'theirs' } });
+      assert.strictEqual(again.body.error?.id, 'invalid-access-token');
+    }
   });
 
   it('[CAPHTB] without a list, or from a listed host: the revoke is kept as sent, and one written on the per-peer chat ends the relationship too', async function () {

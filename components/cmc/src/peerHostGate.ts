@@ -29,7 +29,6 @@
 import * as C from './constants.ts';
 import { CmcErrorIds } from './errorIds.ts';
 import * as relationshipKey from './relationshipKey.ts';
-import { namesEarlierAccept } from './handleIncomingRevoke.ts';
 import { truncated } from 'business/src/outbound/peerIdentity.ts';
 import { accessBaseId, managingAccessBase, SYSTEM_CREATED_BY } from 'business/src/accesses/refs.ts';
 import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
@@ -171,9 +170,12 @@ const ID_RE = /^[A-Za-z0-9_-]{1,40}(:[0-9]{1,9})?$/;
 /**
  * The revoke a counterparty of a host that is not allowed delivers, reduced to
  * what the protocol needs to end the relationship it is written through; null
- * when it would end none (a notice of an earlier relationship, an attachment):
- * refused as any other write. Nothing the sender words is kept: no reason, no
- * description, no field of its own, no id that does not read as one.
+ * when it carries an attachment: refused as any other write. Nothing the
+ * sender words is kept: no reason, no description, no field of its own, no id
+ * that does not read as one. Nor what could keep any of its accesses alive:
+ * the accept it names (a notice of an earlier accept would end nothing) and
+ * when it was issued (an access made since would be kept). Such a counterparty
+ * can only lose access: its revoke ends the relationship.
  */
 function revokeToEnforce (context: HookContext): EventLike | null {
   const event = context.newEvent!;
@@ -185,14 +187,11 @@ function revokeToEnforce (context: HookContext): EventLike | null {
   // Not an object: left to the content validation, which refuses it.
   if (sent == null || typeof sent !== 'object' || Array.isArray(sent)) return event;
   const s = sent as Record<string, unknown>;
-  if (namesEarlierAccept(s, access!.clientData!.cmc)) return null;
   const isId = (v: unknown): v is string => typeof v === 'string' && ID_RE.test(v);
   const content: Record<string, unknown> = {};
   // Required, and naming the sender's own access: one that does not read as an
   // id is replaced by the access the revoke ends here.
   if (typeof s.accessId === 'string' && s.accessId.length > 0) content.accessId = isId(s.accessId) ? s.accessId : access!.id;
-  if (isId(s.acceptEventId)) content.acceptEventId = s.acceptEventId;
-  if (typeof s.revokedAt === 'number') content.revokedAt = s.revokedAt;
   if (typeof s.scopeStreamId === 'string' && s.scopeStreamId === relationshipKey.scopeOfAccess(access as never)) content.scopeStreamId = s.scopeStreamId;
   const { streamIds, type, time, created, createdBy, modified, modifiedBy } = event;
   return { streamIds, type, time, content, created, createdBy, modified, modifiedBy };

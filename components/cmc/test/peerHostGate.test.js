@@ -91,7 +91,7 @@ describe('[CMCPH] cmc/peerHostGate', () => {
     assert.equal(await outcome(createPeerHostAccessGateHook({ errors, peerPolicy: peerPolicyOf(null), mall: mallOf() }), { access: relationship() }), undefined);
   });
 
-  it('[CAPHR] the revoke of such a counterparty passes with protocol fields only; one that would end nothing is refused', async () => {
+  it('[CAPHR] the revoke of such a counterparty passes with what ends the relationship only: no text, no accept named, no date', async () => {
     const gate = createPeerHostGateHook({ errors, peerPolicy: peerPolicyOf([]), mall: mallOf() });
     const access = relationship();
     access.clientData.cmc.scopeStreamId = SCOPE;
@@ -108,25 +108,21 @@ describe('[CMCPH] cmc/peerHostGate', () => {
     assert.deepEqual(await taken(
       { accessId: 'c123:4', acceptEventId: 'accept-1', revokedAt: 7, scopeStreamId: SCOPE, reason: { en: 'text' }, appCode: 'text', offerEventId: 'text', from: { username: 'text' }, text: 'text' },
       { id: ':text:' + 'text'.repeat(20), description: 'text', clientData: { text: 'text' }, duration: 3 }
-    ), { ...tracked, content: { accessId: 'c123:4', acceptEventId: 'accept-1', revokedAt: 7, scopeStreamId: SCOPE } });
+    ), { ...tracked, content: { accessId: 'c123:4', scopeStreamId: SCOPE } });
     // No pairing sent, as an older core does.
     assert.deepEqual((await taken({ accessId: 'theirs' })).content, { accessId: 'theirs' });
     // Text where an id, a number or this relationship's scope belongs.
     assert.deepEqual((await taken({ accessId: 'call me: 555 12', revokedAt: 'text', scopeStreamId: SCOPE + ':text' })).content, { accessId: 'rel' });
     assert.deepEqual((await taken({ accessId: 'x'.repeat(41) })).content, { accessId: 'rel' });
-    // A pairing that is not recorded here: kept as an id, dropped as text.
-    const unpaired = { ...access, clientData: { cmc: { ...access.clientData.cmc, peerAcceptEventId: undefined } } };
-    for (const [acceptEventId, kept] of [['accept-9', { acceptEventId: 'accept-9' }], ['some words here', {}]]) {
-      const context = { ...revoke({ accessId: 'a', acceptEventId }), access: unpaired };
-      assert.equal(await outcome(gate, context), undefined);
-      assert.deepEqual(context.newEvent.content, { accessId: 'a', ...kept });
+    // The accept it names, the paired one or another, and when it was issued: dropped (nothing then keeps an access of it alive).
+    for (const acceptEventId of ['accept-1', 'accept-0', 'some words here']) {
+      assert.deepEqual((await taken({ accessId: 'a', acceptEventId, revokedAt: 1 })).content, { accessId: 'a' }, acceptEventId);
     }
     // Left to the content validation.
     for (const content of [null, 'text', ['text']]) assert.deepEqual((await taken(content)).content, content);
     assert.deepEqual((await taken({ reason: { en: 'text' } })).content, {}, 'no accessId is made up');
 
     const refused = async (context, label) => assert.equal((await outcome(gate, context))?.data?.id, 'cmc-peer-host-not-allowed', label);
-    await refused(revoke({ accessId: 'a', acceptEventId: 'accept-0' }), 'a notice of an earlier accept');
     await refused({ ...revoke({ accessId: 'a' }), uploadedFiles: [{ path: '/tmp/x' }] }, 'an attachment');
     await refused({ ...revoke({ accessId: 'a' }), oldEvent: {} }, 'an update');
 

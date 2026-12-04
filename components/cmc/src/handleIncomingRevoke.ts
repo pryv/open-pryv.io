@@ -518,4 +518,4 @@ async function tearDownRelationship (params: {
   return { deleted, failed };
 }
 
-export { handleIncomingRevoke, namesEarlierAccept };
+export { handleIncomingRevoke };
