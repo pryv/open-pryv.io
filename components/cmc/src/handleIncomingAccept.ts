@@ -425,7 +425,7 @@ async function handleIncomingAccept (params: {
   // the inbox-mirror enrichment, and the state-flip block. The accepter's
   // plugin only knows `capabilityId` from the URL/cap-id; only the requester
   // (here) can read `clientData.cmc.requestEventId`, which is the original
-  // invite trigger event id from `consent/request-cmc` — the one the doctor's
+  // invite trigger event id from `consent/request-cmc`, the one the doctor's
   // app uses with `cmc.revokeRelationship({inviteEventId})`.
   let capabilityAccess: { id?: string; token?: string; [k: string]: unknown } | null = null;
   if (typeof capabilityIdToConsume === 'string' && capabilityIdToConsume.length > 0) {

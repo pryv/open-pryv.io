@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### CMC: a received accept is recorded before it is handled; a re-run is judged
+
+- `dispatch` writes a pending trigger record for an accept received through an invite link before its `delivered`
+  stamp (`enqueueRetry({ notBeforeMs: INCOMING_ACCEPT_RESUME_AFTER_MS })`, 120 s), settles it once the handling
+  reached a verdict (`settleRecord`, `settledReason: 'handled-live'`) and re-arms it with the real reason after a
+  retryable failure (`rearmRecord`, instead of a second `enqueueRetry`). Live only, and only with queueing on.
+- `handleIncomingAccept`: the first capability read moved before the anchor streams; `judgeConsumed` on both reads
+  (`capability.consumedBy`, written by `markCapabilityConsumed({ consumedBy })` as `consumedByRef(accessId)`); on a
+  retry the link's claim (`claimAccept`, the hook's key `accepterClaimKey`, now exported), a capability read that
+  fails or an access that is gone refuses, and the inbox copy is written only when none exists for the same
+  relationship and accept (`hasInboxMirror`). `claimAccept` is wired into the dispatch deps of the middleware and the
+  retry loop (`BootDeps.claimAccept`).
+- `handleAccept`: `cmc-capability-already-accepted-by-you` after a delivery that may have landed keeps the grant like
+  `cmc-capability-consumed`.
+- Tests: `acceptResume.test.js` (`[CD40]` to `[CD42]`: a process cut after each of its writes in turn, then a restart
+  running the loop, single-use and open links), `[IA36]` to `[IA42]`, `[CSA49]`, `[RQ34]` to `[RQ36]`, `[CC39]`,
+  `cmc-accept-resumed.test.js` (`[CAR1]`, `[CAR2]`, both engines). Two relationship-record tests re-accepted through
+  a consumed link; they use a new invite.
+
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
 
 - `pg-protocol` before 1.15.0 serialises every message of the process through shared buffers: a statement parameter
