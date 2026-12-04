@@ -27,6 +27,9 @@
 - **Operator tool `bin/platform-config.js seed <keys>`: a key outside the schema refuses the whole seed before
   anything is written.** The keys listed before it were written, without a revision bump nor a history entry,
   and the command failed.
+- **HF series query with `toDeltaTime=0` (behaviour change)**: answers no point, as the bound is exclusive and a
+  stored deltaTime is never negative. A zero `toDeltaTime` was read as "no bound" and every point was answered.
+  `fromDeltaTime=0` still matches every point.
 
 ### Fixes found while checking the methods' doc comments
 
