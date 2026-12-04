@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Business component: doc comments checked against the code, and the fixes it found
+
+- **ACME: one issuance at a time.** `AcmeOrchestrator.forceRenew` (the admin force-renew) ran its ACME order
+  beside the renew ticks' single-flight: a tick could start a second order while it ran (every 60 s before the
+  first certificate), and it could start while a tick's order ran. It now goes through the same single-flight,
+  which waits for an issuance in progress; the ticks skip while it runs. Test `[ACSF1]`.
+
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
 
 - `pg-protocol` before 1.15.0 serialises every message of the process through shared buffers: a statement parameter

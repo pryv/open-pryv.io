@@ -89,6 +89,7 @@ class AcmeOrchestrator {
   #materializeTimer: NodeJS.Timeout | null = null;
   #currentRenewIntervalMs = 0;
   #renewInFlight = false;
+  #issuing: Promise<unknown> | null = null;
 
   /**
    * @param opts.hostSpec           - output of deriveHostnames()
@@ -275,7 +276,9 @@ class AcmeOrchestrator {
     }
     const target = hostname ?? this.#hostSpec.commonName;
     this.#log(`forceRenew: ${target} (skipping expiry check)`);
-    return this.#issue(target);
+    // Through the same single-flight as the renew ticks: it waits for an
+    // issuance in progress, and the ticks skip while it runs.
+    return this.#withInFlight(() => this.#issue(target));
   }
 
   /**
@@ -326,11 +329,21 @@ class AcmeOrchestrator {
     return this.#withInFlight(() => this.#issue());
   }
 
+  /**
+   * Runs one issuance at a time: waits for the one in progress (whatever its
+   * outcome), then runs `work` with `#renewInFlight` set.
+   */
   async #withInFlight<T> (work: () => Promise<T>): Promise<T> {
+    while (this.#issuing != null) {
+      try { await this.#issuing; } catch { /* its caller reports it */ }
+    }
+    const run = work();
+    this.#issuing = run;
     this.#renewInFlight = true;
     try {
-      return await work();
+      return await run;
     } finally {
+      this.#issuing = null;
       this.#renewInFlight = false;
     }
   }

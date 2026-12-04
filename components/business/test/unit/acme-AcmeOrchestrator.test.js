@@ -224,6 +224,54 @@ describe('[ACMEORCH] AcmeOrchestrator', function () {
       assert.deepEqual(renewer._calls[0].altNames, []);
       assert.equal(renewer._calls[0].challengePriority, undefined);
     });
+
+    it('[ACSF1] one issuance at a time: a tick skips while forceRenew runs, forceRenew waits for a running issuance', async () => {
+      const renewer = makeFakeRenewer();
+      const gates = [];
+      let running = 0;
+      let maxRunning = 0;
+      const plainRenew = renewer.renew;
+      renewer.renew = async (opts) => {
+        running++;
+        maxRunning = Math.max(maxRunning, running);
+        await new Promise((resolve) => gates.push(resolve));
+        try { return await plainRenew(opts); } finally { running--; }
+      };
+      const orch = new AcmeOrchestrator({
+        hostSpec,
+        certRenewer: renewer,
+        fileMaterializer: makeFakeFm(),
+        dnsWriter: dummyDnsWriter,
+        isRenewer: true,
+        log: () => {}
+      });
+      const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+      // forceRenew first: a renew tick (no cert stored yet) skips meanwhile.
+      const forced = orch.forceRenew();
+      await tick();
+      assert.deepEqual(await orch.triggerRenewCheck(), { skipped: true, reason: 'in-flight' });
+      gates.shift()();
+      assert.equal((await forced).renewed, true);
+      assert.equal(renewer._calls.length, 1);
+
+      // An issuance in progress (the cert is due): forceRenew waits for it.
+      renewer._setStored(null);
+      const ticked = orch.triggerRenewCheck();
+      await tick();
+      assert.equal(gates.length, 1);
+      const forcedAfter = orch.forceRenew();
+      await tick();
+      assert.equal(gates.length, 1, 'forceRenew did not start a second order beside the first');
+      gates.shift()();
+      assert.equal((await ticked).renewed, true);
+      await tick();
+      assert.equal(gates.length, 1, 'forceRenew starts once the first one ended');
+      gates.shift()();
+      assert.equal((await forcedAfter).renewed, true);
+      assert.equal(maxRunning, 1);
+      assert.equal(renewer._calls.length, 3);
+    });
   });
 
   describe('start() / stop()', () => {
