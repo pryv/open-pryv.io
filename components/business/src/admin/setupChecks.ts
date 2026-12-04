@@ -77,14 +77,15 @@ export function setupChecks (input: SetupChecksInput): SetupCheck[] {
   // --- DNS delegation (DNS topology) --- //
   if (!dnsLess && domain != null) {
     if (config.get('dns:active') === true) {
+      // The master stops the boot DNS bootstrap (no `core.<domain>` record)
+      // and does not start certificate issuance without dns.publicIp, even
+      // when core.ip is set.
       const publicIp = str(config.get('dns:publicIp'));
-      const coreIp = str(config.get('core:ip'));
-      const answerIp = publicIp ?? coreIp;
-      if (answerIp == null) {
-        add('dns', 'blocking', 'DNS delegation', 'The embedded DNS server is on but neither dns.publicIp nor core.ip is set: it has no address to answer for this core, and certificate issuance is skipped.');
+      if (publicIp == null) {
+        add('dns', 'blocking', 'DNS delegation', 'The embedded DNS server is on but dns.publicIp is not set: core.' + domain + ' is not published and certificate issuance is skipped (core.ip does not replace it).');
       } else {
         add('dns', 'info', 'DNS delegation',
-          `At the registrar of ${domain}, the NS records must name this core's DNS server (glue address ${answerIp}); until the delegation is in place, ${domain} and its subdomains do not resolve and the DNS-01 certificate cannot be issued.`);
+          `At the registrar of ${domain}, the NS records must name this core's DNS server (glue address ${publicIp}); until the delegation is in place, ${domain} and its subdomains do not resolve and the DNS-01 certificate cannot be issued.`);
       }
       const port = Number(config.get('dns:port'));
       if (Number.isFinite(port) && port !== 53) {
