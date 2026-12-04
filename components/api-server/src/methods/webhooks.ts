@@ -30,6 +30,7 @@ type DuplicateError = Error & { isDuplicateIndex (field: string): boolean };
 type AccessLike = { id: string; isPersonal (): boolean };
 
 const errors = require('errors').factory;
+const { APIError } = require('errors');
 
 const commonFns = require('./helpers/commonFunctions.ts');
 const webhookSchema = require('../schema/webhook.ts').default;
@@ -323,7 +324,8 @@ export default async function produceWebhooksApiMethods (api: { register: (...ar
       // The running copy was built from the previous scopes.
       if (scopesChanged) reloadRunningWebhook(user.username, { id: webhook.id });
     } catch (e) {
-      return next(errors.unexpectedError(e));
+      // A refused scope (or access) is answered as is, as on create.
+      return next(e instanceof APIError ? e : errors.unexpectedError(e));
     }
     next();
   }

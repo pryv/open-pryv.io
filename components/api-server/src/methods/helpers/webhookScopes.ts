@@ -115,8 +115,9 @@ const rescopeInFlight = new Map<string, { again: boolean; running: Promise<void>
  * (a stream created, moved, trashed or deleted): a scope on a stream covers
  * the children created since. Changed scopes are stored and the running
  * webhook reloaded. An access that can no longer be used is left alone (its
- * update or the fire-time check handles it). A scope that fails to resolve for
- * a reason other than a refusal ends the pass with that error.
+ * update or the fire-time check handles it). A webhook whose scopes fail to
+ * resolve for a reason other than a refusal keeps its stored scopes; the pass
+ * goes on with the others and then throws the first such error.
  */
 async function rescopeUserWebhooks (source: MethodContext['source'], user: { id: string; username: string }, repository: WebhooksRepositoryLike, storageLayer: unknown): Promise<void> {
   const inFlight = rescopeInFlight.get(user.id);
@@ -140,24 +141,49 @@ async function rescopeUserWebhooksOnce (source: MethodContext['source'], user: {
   const hooks = (await repository.get(user, { isPersonal: () => true }))
     .filter((w) => w.scopes != null && Object.values(w.scopes).some((s) => s.kind === 'events' || s.kind === 'streams'));
   const contexts = new Map<string, MethodContext | null>();
+  const failures = new FirstFailure();
   for (const hook of hooks) {
-    if (!contexts.has(hook.accessId)) {
-      const access = await repository._findAccess(user, hook.accessId);
-      let ctx: MethodContext | null = null;
-      if (access != null && access.deleted == null && typeof access.token === 'string') {
-        try { ctx = await contextForAccess(source, user.username, access.token, storageLayer); } catch (err) { ctx = null; }
+    await failures.run(async () => {
+      if (!contexts.has(hook.accessId)) {
+        const access = await repository._findAccess(user, hook.accessId);
+        let ctx: MethodContext | null = null;
+        if (access != null && access.deleted == null && typeof access.token === 'string') {
+          try { ctx = await contextForAccess(source, user.username, access.token, storageLayer); } catch (err) { ctx = null; }
+        }
+        contexts.set(hook.accessId, ctx);
       }
-      contexts.set(hook.accessId, ctx);
+      const ctx = contexts.get(hook.accessId);
+      if (ctx == null) return;
+      const scopes = await reprepareWebhookScopes(ctx, hook.scopes!);
+      if (canonical(scopes) === canonical(hook.scopes)) return;
+      const update: Record<string, unknown> = { scopes };
+      if (Object.keys(scopes).length === 0) update.state = 'inactive';
+      hook.scopes = scopes;
+      await hook.update(update);
+      reloadRunningWebhook(user.username, { id: hook.id });
+    });
+  }
+  failures.throwIfAny();
+}
+
+/**
+ * Runs the per-webhook steps of a pass: a webhook that fails keeps what is
+ * stored and the pass goes on with the others; the first failure is thrown
+ * once the pass is over (the caller logs it).
+ */
+class FirstFailure {
+  private first: unknown = undefined;
+  private failed = false;
+  async run (step: () => Promise<void>): Promise<void> {
+    try {
+      await step();
+    } catch (err) {
+      if (!this.failed) { this.failed = true; this.first = err; }
     }
-    const ctx = contexts.get(hook.accessId);
-    if (ctx == null) continue;
-    const scopes = await reprepareWebhookScopes(ctx, hook.scopes!);
-    if (canonical(scopes) === canonical(hook.scopes)) continue;
-    const update: Record<string, unknown> = { scopes };
-    if (Object.keys(scopes).length === 0) update.state = 'inactive';
-    hook.scopes = scopes;
-    await hook.update(update);
-    reloadRunningWebhook(user.username, { id: hook.id });
+  }
+
+  throwIfAny (): void {
+    if (this.failed) throw this.first;
   }
 }
 
@@ -173,9 +199,11 @@ function canonical (value: unknown): string {
  * permissions changed: a scope now out of its reach is dropped (a webhook left
  * with none is set inactive), the others are resolved against the narrower
  * access. An access that can no longer be used keeps no scope. Throws when
- * the webhooks cannot be read or written, or the access fails to load with
- * an error other than an API error, or a scope fails to resolve for a reason
- * other than a refusal (the caller logs it; see `reprepareWebhookScopes`).
+ * the webhooks cannot be read, or the access fails to load with an error
+ * other than an API error (the caller logs it). A webhook that cannot be
+ * written, or whose scopes fail to resolve for a reason other than a refusal
+ * (see `reprepareWebhookScopes`), keeps what is stored; the others are
+ * handled, then the first such error is thrown.
  */
 async function rescopeWebhooksOfAccess (source: MethodContext['source'], user: { id: string; username: string },
   access: { id: string; token?: string | null }, repository: AccessWebhooksReader, storageLayer: unknown): Promise<void> {
@@ -193,14 +221,18 @@ async function rescopeWebhooksOfAccess (source: MethodContext['source'], user: {
       accessContext = null;
     }
   }
+  const failures = new FirstFailure();
   for (const hook of hooks) {
-    const scopes = accessContext == null ? {} : await reprepareWebhookScopes(accessContext, hook.scopes!);
-    const update: Record<string, unknown> = { scopes };
-    if (Object.keys(scopes).length === 0) update.state = 'inactive';
-    hook.scopes = scopes;
-    await hook.update(update);
-    reloadRunningWebhook(user.username, { id: hook.id });
+    await failures.run(async () => {
+      const scopes = accessContext == null ? {} : await reprepareWebhookScopes(accessContext, hook.scopes!);
+      const update: Record<string, unknown> = { scopes };
+      if (Object.keys(scopes).length === 0) update.state = 'inactive';
+      hook.scopes = scopes;
+      await hook.update(update);
+      reloadRunningWebhook(user.username, { id: hook.id });
+    });
   }
+  failures.throwIfAny();
 }
 
 /**

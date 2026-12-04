@@ -25,6 +25,15 @@
   the account events into it. It is now streamed, the account events merged in order; same events, same
   order, `skip` applied to the merged sequence.
 
+### Review fixes and decisions on the methods (2026-12-04)
+
+- **Webhook and notification scopes**: an invalid `content` or `clientData` condition in a scope is refused
+  400 `invalid-parameters-format` (as by `events.get`), at `webhooks.create` and `webhooks.update`; both
+  answered 500. `webhooks.update` now answers any refusal of its scopes as such (it wrapped every error into
+  500). A store failure while a scope is prepared fails the call instead of leaving it waiting. When the
+  scopes of an account's webhooks are resolved again, a webhook whose scopes fail for a reason other than a
+  refusal keeps them and the other webhooks are handled all the same (the first failure is logged).
+
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 
 - **Behaviour change, no wire change.** A core now handles an accept delivered through an invite link before it

@@ -18,6 +18,13 @@
   ahead of local events of the same time, as the in-memory sort did); with a limit, the in-memory merge of
   at most skip + limit events stays. Test `[EGAM]`.
 
+### Methods: review fixes and decisions (2026-12-04)
+
+- `scopeQueryUtils`: `runStep` rejects on an async step's rejection; the scope conditions are wrapped into
+  `invalid-parameters-format`. `webhookScopes`: the two rescope loops run each webhook apart
+  (`FirstFailure`) and throw the first failure at the end. `webhooks.update` passes an `APIError` through.
+  Tests `[WHRF]` (through the callers), `[WHRP]`.
+
 ### CMC: the answer to a delivered accept waits for its handling
 
 - `cmc/src/dispatch.ts` `createDispatchMiddleware`: an accept on a responses stream (`isIncomingAccept`, the stream

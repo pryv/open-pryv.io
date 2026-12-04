@@ -59,7 +59,14 @@ function runStep (
   context: MethodContext, params: unknown, result: unknown
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    step(context, params, result, (err?: unknown) => (err != null ? reject(err) : resolve()));
+    try {
+      // An async step that throws rejects its promise instead of calling back:
+      // without this the preparation would wait forever.
+      const returned = step(context, params, result, (err?: unknown) => (err != null ? reject(err) : resolve())) as unknown;
+      if (returned != null && typeof (returned as Promise<unknown>).then === 'function') (returned as Promise<unknown>).then(undefined, reject);
+    } catch (err) {
+      reject(err);
+    }
   });
 }
 
@@ -127,12 +134,21 @@ async function prepareScopeQuery (context: MethodContext, rawScope: RawScopeQuer
     streams: toStreamGroups(params.arrayOfStreamQueriesWithStoreId as Parameters<typeof toStreamGroups>[0])
   };
   if (Array.isArray(rawScope.types) && rawScope.types.length > 0) prepared.types = rawScope.types;
-  if (rawScope.content != null) prepared.content = validateAndNormalizeConditions(rawScope.content, 'content') as NormalizedCondition[];
+  if (rawScope.content != null) prepared.content = validConditions(rawScope.content, 'content');
   // Same rule as events.get: on shared-secret items, conditions on readable metadata only.
   const refusal = sharedSecrets.contentQueryRefusal(params.arrayOfStreamQueriesWithStoreId, prepared.content, errors);
   if (refusal != null) throw refusal;
-  if (rawScope.clientData != null) prepared.clientData = validateAndNormalizeConditions(rawScope.clientData, 'clientData') as NormalizedCondition[];
+  if (rawScope.clientData != null) prepared.clientData = validConditions(rawScope.clientData, 'clientData');
   return prepared;
+}
+
+/** The normalized conditions, or the refusal events.get answers for them (`invalid-parameters-format`). */
+function validConditions (raw: unknown, field: 'content' | 'clientData'): NormalizedCondition[] {
+  try {
+    return validateAndNormalizeConditions(raw, field) as NormalizedCondition[];
+  } catch (e) {
+    throw errors.invalidParametersFormat((e as Error).message, field);
+  }
 }
 
 /**
