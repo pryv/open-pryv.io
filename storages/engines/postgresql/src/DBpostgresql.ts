@@ -290,6 +290,10 @@ class DBpostgresql {
     return rows.map((row) => JSON.parse(row.value));
   }
 
+  async deleteCoreInfo (coreId: string): Promise<void> {
+    await this.#delete('core-info/' + coreId);
+  }
+
   // --- Invitation tokens --- //
 
   async createInvitationToken (token: string, info: InvitationTokenInfo): Promise<void> {
