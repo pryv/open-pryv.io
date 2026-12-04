@@ -9,6 +9,9 @@ import type { MethodContext } from 'business/src/MethodContext.ts';
 import { factory as errors, APIError } from 'errors';
 import { pubsub, WEBHOOKS_CREATE, WEBHOOKS_DELETE } from 'messages';
 import { prepareScopeQuery, prepareAccessScopeQuery } from './scopeQueryUtils.ts';
+import { getLogger } from '@pryv/boiler';
+
+const logger = getLogger('methods:webhook-scopes');
 
 type StoredScopes = Record<string, { kind: string; query: unknown; prepared: unknown }>;
 
@@ -50,7 +53,7 @@ function ownEntry (target: StoredScopes, key: string, value: StoredScopes[string
  * unexpected error) is thrown: the caller logs it and the stored scopes stay
  * as they are, rather than a passing failure removing them for good.
  */
-async function reprepareWebhookScopes (context: MethodContext, stored: StoredScopes): Promise<StoredScopes> {
+async function reprepareWebhookScopes (context: MethodContext, stored: StoredScopes, webhookId?: string): Promise<StoredScopes> {
   const kept: StoredScopes = {};
   for (const [key, s] of Object.entries(stored)) {
     try {
@@ -58,7 +61,9 @@ async function reprepareWebhookScopes (context: MethodContext, stored: StoredSco
       if (one != null && Object.hasOwn(one, key)) ownEntry(kept, key, one[key]);
     } catch (err) {
       if (!isRefusal(err)) throw err;
-      // refused to the access now: dropped
+      // refused to the access now: dropped (the scope's name and the refusal
+      // only, never its query)
+      logger.info('webhook ' + (webhookId ?? '?') + ': scope ' + JSON.stringify(key) + ' dropped (' + (err as APIError).id + ')');
     }
   }
   return kept;
@@ -154,7 +159,7 @@ async function rescopeUserWebhooksOnce (source: MethodContext['source'], user: {
       }
       const ctx = contexts.get(hook.accessId);
       if (ctx == null) return;
-      const scopes = await reprepareWebhookScopes(ctx, hook.scopes!);
+      const scopes = await reprepareWebhookScopes(ctx, hook.scopes!, hook.id);
       if (canonical(scopes) === canonical(hook.scopes)) return;
       const update: Record<string, unknown> = { scopes };
       if (Object.keys(scopes).length === 0) update.state = 'inactive';
@@ -224,7 +229,7 @@ async function rescopeWebhooksOfAccess (source: MethodContext['source'], user: {
   const failures = new FirstFailure();
   for (const hook of hooks) {
     await failures.run(async () => {
-      const scopes = accessContext == null ? {} : await reprepareWebhookScopes(accessContext, hook.scopes!);
+      const scopes = accessContext == null ? {} : await reprepareWebhookScopes(accessContext, hook.scopes!, hook.id);
       const update: Record<string, unknown> = { scopes };
       if (Object.keys(scopes).length === 0) update.state = 'inactive';
       hook.scopes = scopes;

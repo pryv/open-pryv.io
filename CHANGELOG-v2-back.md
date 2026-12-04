@@ -24,6 +24,9 @@
   `invalid-parameters-format`. `webhookScopes`: the two rescope loops run each webhook apart
   (`FirstFailure`) and throw the first failure at the end. `webhooks.update` passes an `APIError` through.
   Tests `[WHRF]` (through the callers), `[WHRP]`.
+- `scopeQueryUtils.refusePluginInternalStreams` (a prep step after `coerceStreamsParam`, with the plugins'
+  `isCmcInternalStreamId` / `isDelegationInternalStreamId`); `reprepareWebhookScopes` logs each dropped
+  scope (its name and the refusal id, never its query). Test `[WHSI]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

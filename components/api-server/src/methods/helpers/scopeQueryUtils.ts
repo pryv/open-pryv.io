@@ -20,8 +20,8 @@ const { storeDataUtils } = require('mall');
  *
  * Stream resolution reuses the `events.get` stream-query middleware
  * (permission check + `*`-replacement + forced/forbidden streams + recursive
- * expansion + hidden streams, STREAM_PREP_STEPS below; not the plugin read
- * guards), so a scope is bound to what the registering token can read and
+ * expansion + hidden streams, STREAM_PREP_STEPS below; the plugins' read
+ * guards as a refusal of a scope naming a plugin-internal stream), so a scope is bound to what the registering token can read and
  * matches streams recursively, as `events.get` does. A scope with no `streams`
  * defaults to `[{ any: ['*'] }]`, which the permission step keeps for a token
  * that reads `*` and otherwise replaces with the token's readable permission
@@ -41,8 +41,40 @@ type RawScopeQuery = {
   accessIds?: string[]; // accesses-kind only
 };
 
+const { isCmcInternalStreamId } = require('cmc');
+const { isDelegationInternalStreamId } = require('delegation');
+
+/** Whether `id` lies in the CMC or the account-delegation plugin-internal subtree. */
+function isPluginInternalStreamId (id: unknown): boolean {
+  return typeof id === 'string' && (isCmcInternalStreamId(id) || isDelegationInternalStreamId(id));
+}
+
+/**
+ * The plugins' read guards of events.get, as a refusal: a scope naming a
+ * plugin-internal stream (bare id, `streamId`, `any` or `all`) is refused,
+ * since a scope's match (and its content conditions) would tell about
+ * records events.get never returns. A `not` on one excludes nothing that could
+ * match anyway and is accepted.
+ */
+function refusePluginInternalStreams (_context: MethodContext, params: { streams?: unknown }, _result: unknown, next: (err?: unknown) => void) {
+  const named: unknown[] = [];
+  for (const s of Array.isArray(params.streams) ? params.streams : [params.streams]) {
+    if (s != null && typeof s === 'object') {
+      const q = s as { streamId?: unknown; any?: unknown; all?: unknown };
+      named.push(q.streamId, ...(Array.isArray(q.any) ? q.any : [q.any]), ...(Array.isArray(q.all) ? q.all : [q.all]));
+    } else {
+      named.push(s);
+    }
+  }
+  if (named.some(isPluginInternalStreamId)) {
+    return next(errors.invalidParametersFormat('A notification scope cannot name a plugin-internal stream.', 'streams'));
+  }
+  next();
+}
+
 const STREAM_PREP_STEPS = [
   eventsGetUtils.coerceStreamsParam,
+  refusePluginInternalStreams,
   eventsGetUtils.applyDefaultsForRetrieval,
   eventsGetUtils.transformArrayOfStringsToStreamsQuery,
   eventsGetUtils.validateStreamsQueriesAndSetStore,

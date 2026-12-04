@@ -33,6 +33,12 @@
   500). A store failure while a scope is prepared fails the call instead of leaving it waiting. When the
   scopes of an account's webhooks are resolved again, a webhook whose scopes fail for a reason other than a
   refusal keeps them and the other webhooks are handled all the same (the first failure is logged).
+- **Behaviour change: a webhook or socket.io notification scope cannot name a CMC or account-delegation
+  internal stream** (`:_cmc:_internal…`, `:_delegation:_internal…`, as a bare id, `streamId`, `any` or
+  `all`): refused 400 `invalid-parameters-format` at `webhooks.create` / `webhooks.update` and when a socket
+  sets its scopes. `events.get` never returns those records, and a scope's match (with its content
+  conditions) told about them. A stored webhook scope on one is dropped at the webhook's next rescope (a
+  stream change, an update of its access), logged; a webhook left without scopes is set `inactive`.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 
