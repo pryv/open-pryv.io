@@ -1,0 +1,258 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * CMC: an accept received through an invite link whose handling is cut on the
+ * requester's core (a worker stopped or crashed between two of its writes) is
+ * finished by the retry loop, from the record written before it was handled.
+ * The cut is simulated by a peer call that never answers: the requester's
+ * handling stops there for good, as a process gone would. The loop is driven
+ * by hand, its clock past the resume delay.
+ */
+
+/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+
+const { buildFetchShim, resolveSupertestPath } = require('./cmc-fetch-shim.cjs');
+
+function sleep (ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+const never = () => new Promise(() => {});
+
+describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry loop', function () {
+  this.timeout(60_000);
+
+  let alice, bob, carol, originalFetch, fixtures, cmc, mall;
+  // Requests that never answer while set: (path, parsed body) => boolean.
+  let cutWhen = null;
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    cmc = require('cmc');
+    mall = await require('api-server/src/methods/helpers/cmcMall.ts').buildMallForCmc();
+    originalFetch = globalThis.fetch;
+    const shim = buildFetchShim(originalFetch, global.coreServer);
+    globalThis.fetch = async (url, init) => {
+      let path = null;
+      try { path = resolveSupertestPath(new URL(url)); } catch (_e) { /* not a URL of this core */ }
+      let body = null;
+      try { body = init?.body != null ? JSON.parse(init.body) : null; } catch (_e) { /* not JSON */ }
+      if (path != null && cutWhen != null && cutWhen(path.split('?')[0], body, (init?.method ?? 'GET').toUpperCase())) return never();
+      return shim(url, init);
+    };
+    fixtures = getNewFixture();
+    alice = await makeActor('alice-' + cuid().slice(-8));
+    bob = await makeActor('bob-' + cuid().slice(-8));
+    carol = await makeActor('carol-' + cuid().slice(-8));
+  });
+
+  after(async function () {
+    cutWhen = null;
+    if (originalFetch != null) globalThis.fetch = originalFetch;
+    if (fixtures != null) {
+      try { await fixtures.clean(); } catch (_e) { /* best-effort */ }
+    }
+  });
+
+  async function ensureStream (path, token, params) {
+    const res = await coreRequest.post(path).set('Authorization', token).send(params);
+    if (res.status !== 201 && res.body?.error?.id !== 'item-already-exists') {
+      throw new Error('ensureStream(' + params.id + ') failed: ' + res.status + ' ' + JSON.stringify(res.body));
+    }
+  }
+
+  async function makeActor (username) {
+    const token = cuid();
+    const u = await fixtures.user(username);
+    await u.access({ token, type: 'personal' });
+    await u.session(token);
+    const { getUsersRepository } = require('business/src/users/index.ts');
+    const id = await (await getUsersRepository()).getUserIdForUsername(username);
+    const actor = { id, username, token, eventsPath: '/' + username + '/events', streamsPath: '/' + username + '/streams' };
+    await ensureStream(actor.streamsPath, token, { id: ':_cmc:apps:my-app', parentId: ':_cmc:apps', name: 'My App' });
+    return actor;
+  }
+
+  async function invite (studyId) {
+    const triggerStreamId = ':_cmc:apps:my-app:' + studyId;
+    await ensureStream(alice.streamsPath, alice.token, { id: triggerStreamId, parentId: ':_cmc:apps:my-app', name: studyId });
+    const res = await coreRequest.post(alice.eventsPath).set('Authorization', alice.token).send({
+      streamIds: [triggerStreamId],
+      type: 'consent/request-cmc',
+      content: {
+        to: null,
+        capabilityRequested: true,
+        request: {
+          title: { en: studyId },
+          description: { en: 'an accept finished after a cut' },
+          consent: { en: 'I consent.' },
+          permissions: [{ streamId: 'fertility', level: 'read' }],
+        },
+        requesterMeta: { username: alice.username, appId: 'my-app' },
+      },
+    });
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    const capabilityUrl = res.body.event.content.capabilityUrl;
+    const info = await coreRequest.get('/' + alice.username + '/access-info').set('Authorization', new URL(capabilityUrl).username);
+    const capabilityId = info.body?.clientData?.cmc?.capabilityId;
+    assert.ok(typeof capabilityId === 'string' && capabilityId.length > 0, JSON.stringify(info.body));
+    return { requestEventId: res.body.event.id, capabilityUrl, capabilityId };
+  }
+
+  async function accept (actor, capabilityUrl, studyId) {
+    const res = await coreRequest.post(actor.eventsPath).set('Authorization', actor.token).send({
+      streamIds: [':_cmc:apps:my-app'],
+      type: 'consent/accept-cmc',
+      content: { capabilityUrl, accessName: 'cmc-grant-' + studyId + '-' + Date.now() },
+    });
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    return res.body.event.id;
+  }
+
+  async function settledTrigger (actor, eventId) {
+    const t0 = Date.now();
+    let last;
+    while (Date.now() - t0 < 20_000) {
+      const res = await coreRequest.get(actor.eventsPath + '/' + eventId).set('Authorization', actor.token);
+      last = res.body?.event?.content;
+      if (last?.status === 'completed' || last?.status === 'failed') return last;
+      await sleep(50);
+    }
+    throw new Error('trigger ' + eventId + ' never settled: ' + JSON.stringify(last));
+  }
+
+  async function capabilityOf (capabilityUrl) {
+    const info = await coreRequest.get('/' + alice.username + '/access-info').set('Authorization', new URL(capabilityUrl).username);
+    assert.strictEqual(info.status, 200, JSON.stringify(info.body));
+    return info.body?.clientData?.cmc?.capability;
+  }
+
+  async function grantOf (actor, accessId) {
+    const res = await coreRequest.get('/' + actor.username + '/accesses').set('Authorization', actor.token);
+    return (res.body?.accesses || []).find((a) => a.id === accessId) ?? null;
+  }
+
+  async function aliceRelationships (capabilityId) {
+    const res = await coreRequest.get('/' + alice.username + '/accesses').set('Authorization', alice.token);
+    return (res.body?.accesses || []).filter((a) => a.clientData?.cmc?.role === 'counterparty' && a.clientData?.cmc?.capabilityId === capabilityId);
+  }
+
+  async function aliceInboxAccepts () {
+    const res = await coreRequest.get(alice.eventsPath).query({ streams: [':_cmc:inbox'], types: ['consent/accept-cmc'], limit: 100 }).set('Authorization', alice.token);
+    return res.body?.events ?? [];
+  }
+
+  async function aliceRetryRecords () {
+    const rows = await mall.events.get(alice.id, { streams: [{ any: [':_cmc:_internal:retries'] }], limit: 200 });
+    return rows.filter((e) => e.type === 'cmc-internal/retry-cmc')
+      .map((e) => ({ ...e, opened: cmc.retryQueue.openRecord(alice.id, e).record.content }));
+  }
+
+  /** One pass of alice's retry loop as the designated worker runs it, its clock past the resume delay. */
+  async function runAliceLoop () {
+    const { cmcSelfIdentityFor } = require('api-server/src/methods/helpers/cmcMemberSweep.ts');
+    const helpers = require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts');
+    const { claimSingleUseAccept } = require('api-server/src/methods/helpers/cmcAcceptClaim.ts');
+    const { peerFetch } = require('business/src/outbound/peerFetch.ts');
+    return await cmc.retryQueue.runRetryLoop({
+      userId: alice.id,
+      deps: {
+        mall,
+        dispatch: cmc.dispatch.dispatch,
+        dispatchDeps: {
+          mall,
+          fetch: (url, init) => peerFetch(url, init),
+          selfIdentityFor: cmcSelfIdentityFor,
+          verifyCounterparty: helpers.cmcCounterpartyVerifier(),
+          confirmGrant: helpers.cmcGrantConfirmer(),
+          peerPolicy: helpers.cmcPeerPolicy(),
+          claimAccept: claimSingleUseAccept,
+          enqueueRetries: false,
+        },
+        now: () => Date.now() + cmc.dispatch.INCOMING_ACCEPT_RESUME_AFTER_MS + 1000,
+      },
+    });
+  }
+
+  it('[CAR1] cut before its back-channel left: the accepter is answered, its grant unpaired; the loop finishes the pairing, the inbox copy written once', async function () {
+    const { requestEventId, capabilityUrl, capabilityId } = await invite('resumed-1');
+    // The requester's back-channel post to bob's inbox never answers: its
+    // handling stops there, after the consume, the invite stamp and the copy.
+    cutWhen = (path, body, method) => method === 'POST' && path === bob.eventsPath && body?.type === 'consent/back-channel-cmc';
+    let trigger;
+    try {
+      const acceptEventId = await accept(bob, capabilityUrl, 'resumed-1');
+      trigger = await settledTrigger(bob, acceptEventId);
+    } finally {
+      cutWhen = null;
+    }
+    assert.strictEqual(trigger.status, 'completed', JSON.stringify(trigger));
+    const cap = await capabilityOf(capabilityUrl);
+    assert.strictEqual(cap.state, 'consumed');
+    // What access-info gives the link holder names no access of alice.
+    const rels = await aliceRelationships(capabilityId);
+    assert.strictEqual(rels.length, 1);
+    assert.match(cap.consumedBy, /^[0-9a-f]{32}$/);
+    assert.strictEqual(JSON.stringify(cap).includes(rels[0].id), false, 'the link holder never sees the relationship access id');
+    assert.strictEqual((await grantOf(bob, trigger.dataGrantAccessId))?.clientData?.cmc?.backChannelApiEndpoint ?? null, null, 'not paired: the back-channel never left');
+    const pendingBefore = (await aliceRetryRecords()).filter((r) => r.opened.status === 'pending');
+    assert.strictEqual(pendingBefore.length, 1, 'the record of the cut accept is pending');
+    assert.strictEqual(pendingBefore[0].opened.lastFailureReason, 'cmc-incoming-accept-unfinished');
+
+    const pass = await runAliceLoop();
+    assert.strictEqual(pass.succeeded, 1, JSON.stringify(pass));
+    const grant = await grantOf(bob, trigger.dataGrantAccessId);
+    assert.ok(typeof grant?.clientData?.cmc?.backChannelApiEndpoint === 'string', 'paired: ' + JSON.stringify(grant?.clientData?.cmc));
+    const copies = (await aliceInboxAccepts()).filter((e) => e.content?.backChannelAccessId === rels[0].id);
+    assert.strictEqual(copies.length, 1, 'one inbox copy');
+    const invited = await coreRequest.get(alice.eventsPath + '/' + requestEventId).set('Authorization', alice.token);
+    assert.strictEqual(invited.body?.event?.content?.status, 'accepted');
+    assert.strictEqual((await aliceRelationships(capabilityId)).length, 1);
+    assert.strictEqual((await aliceRetryRecords()).filter((r) => r.opened.status === 'pending').length, 0);
+  });
+
+  it('[CAR2] cut before its relationship was made, another account taking the link meanwhile: one relationship only, the cut accept refused as consumed when run again', async function () {
+    const { capabilityUrl, capabilityId } = await invite('resumed-2');
+    // The requester's check of bob's grant never answers: bob's accept stops
+    // before anything is minted.
+    cutWhen = (path, body, method) => method === 'GET' && path === '/' + bob.username + '/access-info';
+    let bobTrigger;
+    try {
+      const bobAccept = await accept(bob, capabilityUrl, 'resumed-2');
+      bobTrigger = await settledTrigger(bob, bobAccept);
+    } finally {
+      cutWhen = null;
+    }
+    assert.strictEqual(bobTrigger.status, 'completed', 'answered at the budget: ' + JSON.stringify(bobTrigger));
+    assert.strictEqual((await capabilityOf(capabilityUrl)).state, 'open');
+    // Bob's claim on the link runs out (as it does a minute later).
+    const { createHash } = require('node:crypto');
+    const { clientFor } = require('messages/src/cluster_kv.ts');
+    await clientFor().delete('cmc-accept-claim/' + createHash('sha256').update(alice.id + '/' + capabilityId).digest('hex').slice(0, 32));
+    // Carol takes the link.
+    const carolTrigger = await settledTrigger(carol, await accept(carol, capabilityUrl, 'resumed-2'));
+    assert.strictEqual(carolTrigger.status, 'completed', JSON.stringify(carolTrigger));
+    const cap = await capabilityOf(capabilityUrl);
+    assert.strictEqual(cap.state, 'consumed');
+    const rels = await aliceRelationships(capabilityId);
+    assert.deepStrictEqual(rels.map((a) => a.clientData.cmc.counterparty.username), [carol.username]);
+
+    // Bob's cut accept, run again: refused, nothing made for bob.
+    const pass = await runAliceLoop();
+    assert.strictEqual(pass.failedPermanent, 1, JSON.stringify(pass));
+    const records = await aliceRetryRecords();
+    const bobs = records.filter((r) => r.opened.originalContent?.from?.username === bob.username || r.content?.originalContent?.from?.username === bob.username);
+    assert.strictEqual(bobs.length, 1, JSON.stringify(records.map((r) => r.content)));
+    assert.strictEqual(bobs[0].content.status, 'failed-permanent');
+    assert.strictEqual(bobs[0].content.lastFailureReason, 'cmc-capability-consumed');
+    const after = await aliceRelationships(capabilityId);
+    assert.deepStrictEqual(after.map((a) => a.clientData.cmc.counterparty.username), [carol.username], 'one relationship, carol\'s');
+    assert.strictEqual((await capabilityOf(capabilityUrl)).consumedBy, cap.consumedBy, 'the link still names carol\'s');
+  });
+});
