@@ -11,6 +11,8 @@
 - `accesses.getOne`: the history rows go through the same `forCaller` as the head (one line). Test `[ADCR13]`.
 - `webhookScopes.reprepareWebhookScopes` drops a scope on an `APIError` below 500 only and throws
   anything else to its callers (which log it). Test `[WHRP]` (unit).
+- `eventsGetUtils.findEventsFromStore`: one `forReader` (shared-secret redaction, then
+  `cmc.chatEventForReader`) on the streamed and the merged paths. Test `[EGMR]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

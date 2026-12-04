@@ -17,6 +17,9 @@
   webhook's access changed): only a scope the access is refused now (an error answer below 500) is
   dropped. Any other failure (storage, an unexpected error) dropped the scope too, for good, and could set
   the webhook `inactive`; it is now logged and the stored scopes are kept.
+- **`events.get` reading the account and local stores together** (a personal access, or an access holding
+  a permission on an account field, with `*` or ids of both): a counterparty access now reads a chat's
+  `sentBy` in the shape the group forwards on that path too, as when only local streams are read.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

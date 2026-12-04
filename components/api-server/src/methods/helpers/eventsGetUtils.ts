@@ -670,6 +670,13 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
     paramsByStoreId[storeId].streams.push(streamQuery);
   }
   // out> paramsByStoreId = { local: {fromTime: 2, streams: [{any: '*}]}, _audit: {fromTime: 2, streams: [{any: 'access-gagsg'}, {any: 'action-events.get}]}
+  // An event as this reader may see it, on the streamed and the merged paths
+  // alike: a shared-secret item without its secret, signature value and key
+  // hash; a chat's `sentBy` in the shape the group forwards to a counterparty,
+  // never the member account of a group's copy.
+  function forReader<T> (event: T): T {
+    return cmc.chatEventForReader(context.access, redactSharedSecret(event));
+  }
   /**
    * Will be called by "mall" for each store of events that need to be streamed to result
    */
@@ -682,14 +689,10 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         filesReadTokenSecret
       }));
     }
-    // A shared-secret item reads without its secret, signature value and key
-    // hash; a counterparty reads a chat's `sentBy` in the shape the group
-    // forwards, never the member account of a group's copy.
-    const reader = context.access;
     stream = utils.pipeThrough(stream, new Transform({
       objectMode: true,
       transform (event: unknown, _enc: unknown, cb: (e?: Error | null, v?: unknown) => void) {
-        cb(null, cmc.chatEventForReader(reader, redactSharedSecret(event)));
+        cb(null, forReader(event));
       }
     }));
     const counted = countingStream(stream);
@@ -786,7 +789,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         if (origLimit != null) merged = merged.slice(0, origLimit);
         // Materialised set: count directly (always complete, no stream to abort).
         context.auditRecordCount = (typeof context.auditRecordCount === 'number' ? context.auditRecordCount : 0) + merged.length;
-        result.addToConcatArrayStream('events', Readable.from(merged.map(redactSharedSecret)));
+        result.addToConcatArrayStream('events', Readable.from(merged.map(forReader)));
         delete paramsByStoreId[localStoreId];
       } else {
       // Only account store, no local store: skip/limit were removed from the
@@ -795,7 +798,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         if (accountSkip) selected = selected.slice(accountSkip);
         if (accountLimit != null) selected = selected.slice(0, accountLimit);
         context.auditRecordCount = (typeof context.auditRecordCount === 'number' ? context.auditRecordCount : 0) + selected.length;
-        result.addToConcatArrayStream('events', Readable.from(selected.map(redactSharedSecret)));
+        result.addToConcatArrayStream('events', Readable.from(selected.map(forReader)));
       }
     }
   }
