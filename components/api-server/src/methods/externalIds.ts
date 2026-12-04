@@ -17,6 +17,7 @@ import { factory as errors, APIError } from 'errors';
 import { basicAccessAuthorizationCheck, getParamsValidation, requirePersonalAccess, refuseGenericDispatch } from './helpers/commonFunctions.ts';
 import * as methodsSchema from '../schema/accountMethods.ts';
 import { getExternalIdsService } from 'business/src/external-ids/service.ts';
+import { extIdLookupBudget, extIdAccountBudget, tooManyExtIdProbes } from '../routes/reg/extIdLookupBudget.ts';
 
 type MethodContext = BaseMethodContext & { externalIdCreated?: boolean };
 type Api = { register: (...args: unknown[]) => void };
@@ -32,11 +33,36 @@ function userIdOf (context: MethodContext): string {
   return id;
 }
 
+/**
+ * Step of the claim methods: an address or an account past its external-id
+ * probe budget is refused (429) before the claim runs. Counted here, not on
+ * the route, so a batch call or socket.io counts the same.
+ */
+async function refuseOverProbeBudget (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
+  try {
+    const waits = [await extIdLookupBudget.check(context.source?.ip), await extIdAccountBudget.check(userIdOf(context))];
+    const retryAfter = Math.max(...waits.map((w) => w ?? 0));
+    if (retryAfter > 0) return next(tooManyExtIdProbes(retryAfter));
+    next();
+  } catch (err) {
+    next(asApiError(err));
+  }
+}
+
+/** A claim refusal (the value or the namespace taken) counts for the address and the account. */
+async function countRefusal (context: MethodContext, err: unknown): Promise<void> {
+  if ((err as { id?: string } | null)?.id !== 'external-id-already-claimed') return;
+  // Counted before the answer, so the next call (a batch runs them in turn) sees it.
+  await extIdLookupBudget.reserve(context.source?.ip).catch(() => null);
+  await extIdAccountBudget.reserve(userIdOf(context)).catch(() => null);
+}
+
 export default async function (api: Api) {
   api.register('account.externalIds.claim',
     basicAccessAuthorizationCheck,
     getParamsValidation(methodsSchema.externalIdsClaim.params),
     requirePersonalAccess,
+    refuseOverProbeBudget,
     async function claimExternalId (context: MethodContext, params: { namespace: string, blindedValue: string }, result: ResultBag, next: Next) {
       try {
         const { externalId, created } = await (await getExternalIdsService()).claim(userIdOf(context), params.namespace, params.blindedValue);
@@ -44,6 +70,7 @@ export default async function (api: Api) {
         result.externalId = externalId;
         next();
       } catch (err) {
+        await countRefusal(context, err);
         next(asApiError(err));
       }
     }
@@ -82,6 +109,7 @@ export default async function (api: Api) {
     basicAccessAuthorizationCheck,
     getParamsValidation(methodsSchema.externalIdsClaim.params),
     requirePersonalAccess,
+    refuseOverProbeBudget,
     async function replaceExternalId (context: MethodContext, params: { namespace: string, blindedValue: string }, result: ResultBag, next: Next) {
       try {
         const { externalId, created } = await (await getExternalIdsService()).replace(userIdOf(context), params.namespace, params.blindedValue);
@@ -89,6 +117,7 @@ export default async function (api: Api) {
         result.externalId = externalId;
         next();
       } catch (err) {
+        await countRefusal(context, err);
         next(asApiError(err));
       }
     }

@@ -49,6 +49,10 @@
 - `auth.cores` (`coresLookup`): the email branch answers a core URL in every case; `INSTALL.md` hashed-mode
   note updated; `auth.usernameCheck` says why it keeps no budget. Tests `[ELAC2]` (rewritten: it asserted
   the account endpoint), `[MC02C]`.
+- External ids: the claim methods check and count the budgets themselves (`refuseOverProbeBudget`,
+  `countRefusal`, awaited so the next call of a batch sees it); the route no longer counts;
+  `extIdAccountBudget` (`ext-id-probe-account/`, keyed by account id); `extIdLookupBudget.clear` drops both
+  (tests). `[IPAU0]` lists one in-process caller less. Tests `[XIDLU5]`, `[XIDLU6]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

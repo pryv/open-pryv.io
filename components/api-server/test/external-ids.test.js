@@ -464,6 +464,26 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
       }
     });
 
+    it('[XIDLU5] claim refusals inside a batch call count in the same budget', async function () {
+      const calls = [];
+      for (let i = 0; i < 11; i++) calls.push({ method: 'account.externalIds.claim', params: { namespace: ns, blindedValue: held } });
+      const res = await coreRequest.post('/' + users.a.username).set('Authorization', users.a.token).send(calls);
+      assert.strictEqual(res.status, 200, res.text);
+      const ids = res.body.results.map((r) => r.error?.id);
+      assert.deepStrictEqual(ids.slice(0, 10), Array(10).fill('external-id-already-claimed'), JSON.stringify(ids));
+      assert.strictEqual(ids[10], 'too-many-attempts', JSON.stringify(ids));
+    });
+
+    it('[XIDLU6] claim refusals count per account too: another address does not reset them', async function () {
+      const claimFrom = (address, value) => coreRequest.post(`/${users.b.username}/account/external-ids`)
+        .set('Authorization', users.b.token).set('X-Forwarded-For', address).send({ namespace: ns, blindedValue: value });
+      for (let i = 0; i < 10; i++) {
+        assert.strictEqual((await claimFrom('203.0.113.' + (10 + i), held)).status, 409, 'refusal ' + i);
+      }
+      const over = await claimFrom('203.0.113.99', blinded());
+      assert.strictEqual(over.status, 429, JSON.stringify(over.body));
+    });
+
     it('[XIDLU4] the lookup is refused inside a batch call, where the budget would not apply', async function () {
       const calls = [];
       for (let i = 0; i < 12; i++) calls.push({ method: 'auth.extIdCores', params: { namespace: ns, blindedValue: i === 0 ? held : blinded() } });

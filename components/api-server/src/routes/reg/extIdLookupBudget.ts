@@ -4,19 +4,42 @@
  * This file is part of Pryv.io and released under BSD-Clause-3 License
  * Refer to LICENSE file
  */
+import { factory as errors } from 'errors';
 import { createAddressBudget } from './addressBudget.ts';
+import type { AddressBudget } from './addressBudget.ts';
 
 /**
- * Per-address budget of the external-id probes: `POST /reg/ext-id/cores`
+ * Budgets of the external-id probes. Per address: `POST /reg/ext-id/cores`
  * (each lookup counts) and the claim refusals of `account.externalIds.claim` /
- * `.replace` (each 409 counts, a successful claim does not). Whoever holds a
- * namespace key can compute candidate values for a low-entropy id space; the
- * budget bounds how fast an address can test them.
+ * `.replace` (each 409 counts, a successful claim does not). Per account: the
+ * same claim refusals. Whoever holds a namespace key can compute candidate
+ * values for a low-entropy id space; the budgets bound how fast an address, or
+ * an account, can test them. The claim methods count their refusals
+ * themselves, whatever the transport (HTTP, batch call, socket.io).
  */
 
 const PROBES_PER_WINDOW = 10;
 const WINDOW_MS = 60 * 1000;
 
-const extIdLookupBudget = createAddressBudget({ namespace: 'ext-id-probe-ip/', perWindow: PROBES_PER_WINDOW, windowMs: WINDOW_MS });
+const addressBudget = createAddressBudget({ namespace: 'ext-id-probe-ip/', perWindow: PROBES_PER_WINDOW, windowMs: WINDOW_MS });
+const extIdAccountBudget = createAddressBudget({ namespace: 'ext-id-probe-account/', perWindow: PROBES_PER_WINDOW, windowMs: WINDOW_MS, keyIsAddress: false });
 
-export { extIdLookupBudget, PROBES_PER_WINDOW, WINDOW_MS };
+/** The per-address budget; its `clear` (tests) drops the per-account counters too. */
+const extIdLookupBudget: AddressBudget = {
+  reserve: (ip) => addressBudget.reserve(ip),
+  check: (ip) => addressBudget.check(ip),
+  async clear () {
+    await addressBudget.clear();
+    await extIdAccountBudget.clear();
+  }
+};
+
+/** The 429 of an address or an account over its external-id probe budget. */
+function tooManyExtIdProbes (retryAfterSeconds: number) {
+  return errors.tooManyAttempts(retryAfterSeconds, {
+    message: `Too many external-id lookups or refused claims; retry in ${retryAfterSeconds} s.`,
+    data: { retryAfterSeconds }
+  });
+}
+
+export { extIdLookupBudget, extIdAccountBudget, tooManyExtIdProbes, PROBES_PER_WINDOW, WINDOW_MS };

@@ -231,7 +231,6 @@ describe('[IPAU] audit records of in-process API calls', function () {
       'api-server/src/methods/helpers/auditedCall.ts': 1,
       'api-server/src/methods/utility.ts': 1,
       'api-server/src/socket-io/Manager.ts': 1,
-      'api-server/src/routes/externalIds.ts': 1,
       'api-server/src/routes/oauth2.ts': 1,
       'api-server/src/routes/sso.ts': 1
     };
