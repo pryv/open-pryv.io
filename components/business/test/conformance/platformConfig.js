@@ -197,6 +197,13 @@ export default function platformConfigConformance (getDB) {
       await assert.rejects(pc.seed(config, db, BY, ['service.terms']), pc.UnknownKeyError);
     });
 
+    it('[PLATCFG8B] seed: a key outside the schema refuses the whole seed, nothing written', async () => {
+      const config = fakeConfig({ service: { name: 'Local name' } });
+      await assert.rejects(pc.seed(config, db, BY, ['service.name', 'service.terms']), pc.UnknownKeyError);
+      assert.equal(await pc.getEntry(db, 'service.name'), null);
+      assert.equal(await pc.currentRev(db), 0);
+    });
+
     it('[PLATCFG9] the periodic check reloads after a change written elsewhere', async () => {
       const config = fakeConfig({ platform: { configPollSeconds: 1 }, service: { name: 'Local' } });
       await pc.loadScope(config, db, 'core-a');
