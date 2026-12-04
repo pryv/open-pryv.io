@@ -83,25 +83,32 @@ const SESSION_ENDING_CODE = /^(08|53|57P|58|XX)/;
  * ready for the next statement. Discarding the connection for those made a
  * burst of ordinary errors reopen as many connections. No for anything else:
  * an error without a server severity (network, protocol, a client already
- * broken, a client-side timeout that leaves the reply unread), a FATAL or
- * PANIC (the server ends the session: terminated backend, idle-in-transaction
- * timeout), or a code of `SESSION_ENDING_CODE`.
+ * broken, a client-side timeout that leaves the reply unread, a value that
+ * could not be serialised, after which pg never completes the exchange), a
+ * FATAL or PANIC (the server ends the session: terminated backend,
+ * idle-in-transaction timeout), or a code of `SESSION_ENDING_CODE`.
+ *
+ * Only the severity `ERROR` counts as "the statement alone". pg exposes the
+ * severity the server localises (`lc_messages`), not its untranslated form:
+ * on a server answering in another language every error is discarded, as
+ * before this check existed, rather than a translated FATAL being reused.
  */
 function sessionSurvives (err: unknown): boolean {
   if (err == null || typeof err !== 'object') return false;
   const { code, severity } = err as PgError;
-  if (typeof code !== 'string' || typeof severity !== 'string') return false;
-  if (severity === 'FATAL' || severity === 'PANIC') return false;
+  if (typeof code !== 'string' || severity !== 'ERROR') return false;
   return !SESSION_ENDING_CODE.test(code);
 }
 
 /**
- * A statement text that may open a transaction block. Sent without parameters
- * (simple protocol), a text can hold several statements, and a failure after a
- * `BEGIN` leaves the session in an aborted transaction. A PL/pgSQL `BEGIN`
- * matches too: the rollback is then a no-op.
+ * Errors telling that the session is inside a transaction block it should not
+ * be in: 25P02, in a failed transaction (its statements are all refused until
+ * a rollback), and 25001, a transaction already active. A pooled client is
+ * always handed out outside one, so this is a holder that released it inside
+ * one: the rollback heals the connection instead of leaving it refusing every
+ * statement it is given.
  */
-const MAY_OPEN_TRANSACTION = /\b(BEGIN|START\s+TRANSACTION)\b/i;
+const IN_TRANSACTION_CODES = new Set(['25P02', '25001']);
 
 /** Every cursor name in this process is distinct (one transaction holds one). */
 let cursorSeq = 0;
@@ -346,7 +353,9 @@ class DatabasePG {
   /**
    * Execute a parameterised query. A client whose statement failed goes back
    * to the pool when the connection is fine (see `sessionSurvives`); the
-   * pool's own `query` would discard it on any error.
+   * pool's own `query` would discard it on any error. Not for session state
+   * that a rollback does not undo (a session advisory lock, `PREPARE`): those
+   * belong on a client of their own (`getClient`, `connectDedicated`).
    */
   async query (text: string, params?: unknown[]): Promise<PgQueryResult> {
     await this.ensureConnect();
@@ -356,7 +365,7 @@ class DatabasePG {
     try {
       return await client.query(text, params);
     } catch (err) {
-      discard = await this._afterFailedQuery(client, text, params, err);
+      discard = await this._afterFailedQuery(client, params, err);
       throw err;
     } finally {
       client.release(discard);
@@ -365,14 +374,21 @@ class DatabasePG {
 
   /**
    * After a failed statement of `query`: undefined when the client can go back
-   * to the pool, else why it is discarded. Statements with parameters go over
-   * the extended protocol, one statement each, and never leave a transaction
-   * open; a text without parameters that may have opened one is rolled back
-   * first.
+   * to the pool, else why it is discarded. A statement with parameters goes
+   * over the extended protocol, one statement per call, and cannot open a
+   * transaction. A text without parameters (simple protocol) can hold several
+   * statements, a `BEGIN` among them, and its failure then leaves the session
+   * in an aborted transaction: it is rolled back first, whatever the text
+   * (spotting a `BEGIN` in it would miss a comment between `START` and
+   * `TRANSACTION`; outside
+   * a transaction the rollback is a no-op, logged as a server warning, on a
+   * rare path). So is a session that reports being inside a transaction
+   * already (`IN_TRANSACTION_CODES`). A failed rollback discards the client.
    */
-  async _afterFailedQuery (client: PgClient, text: string, params: unknown[] | undefined, err: unknown): Promise<Error | undefined> {
+  async _afterFailedQuery (client: PgClient, params: unknown[] | undefined, err: unknown): Promise<Error | undefined> {
     if (!sessionSurvives(err)) return new Error('PostgreSQL connection failed during a statement; discarding client');
-    if ((Array.isArray(params) && params.length > 0) || !MAY_OPEN_TRANSACTION.test(text)) return undefined;
+    const withParameters = Array.isArray(params) && params.length > 0;
+    if (withParameters && !IN_TRANSACTION_CODES.has((err as PgError).code!)) return undefined;
     try {
       await client.query('ROLLBACK');
       return undefined;

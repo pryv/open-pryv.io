@@ -24,8 +24,16 @@ class LocalTransactionPG {
   }
 
   async init (): Promise<void> {
-    this.client = await this.db.getClient();
-    await this.client.query('BEGIN');
+    const client = await this.db.getClient();
+    try {
+      await client.query('BEGIN');
+    } catch (err) {
+      // No transaction to run: the client goes back now (discarded, its state
+      // unknown), or its pool slot would be held until restart.
+      client.release(err);
+      throw err;
+    }
+    this.client = client;
   }
 
   async exec (func: (tx: LocalTransactionPG) => Promise<void>): Promise<void> {

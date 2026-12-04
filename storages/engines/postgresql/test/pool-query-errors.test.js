@@ -81,6 +81,48 @@ describe('[PGQE] PostgreSQL pool: failed statements and the connection', functio
     assert.strictEqual((await db.query('SELECT count(*)::int AS c FROM pgqe2')).rows[0].c, 0, 'the insert was rolled back');
     assert.strictEqual(await pid(db), before, 'same backend');
     assert.strictEqual(connects.count, 0, 'no connection opened');
+    // Any spelling: lowercase, a comment inside the statement.
+    const err2 = await failure(db.query('start /* pgqe2 */ transaction; insert into pgqe2 (id) values (2); select 1/0; commit'));
+    assert.strictEqual(err2.code, '22012');
+    assert.strictEqual((await db.query('SELECT count(*)::int AS c FROM pgqe2')).rows[0].c, 0, 'the second insert was rolled back');
+    assert.strictEqual(await pid(db), before, 'same backend');
+  });
+
+  it('[PGQE6] a client released inside a failed transaction is rolled back by the next statement, not left refusing every one', async () => {
+    const { db, connects } = await open();
+    const before = await pid(db);
+    // A holder that leaks its transaction: released without a rollback.
+    const leaked = await db.getClient();
+    await leaked.query('BEGIN');
+    await failure(leaked.query('SELECT 1/0'));
+    leaked.release();
+    const err = await failure(db.query('SELECT $1::int AS v', [1]));
+    assert.strictEqual(err.code, '25P02', 'the first statement meets the aborted transaction');
+    assert.strictEqual((await db.query('SELECT $1::int AS v', [2])).rows[0].v, 2, 'the next one is served');
+    assert.strictEqual(await pid(db), before, 'healed by a rollback, same backend');
+    assert.strictEqual(connects.count, 0, 'no connection opened');
+  });
+
+  it('[PGQE7] a parameter that cannot be serialised discards the client (pg never completes that exchange)', async () => {
+    const { db } = await open();
+    const before = await pid(db);
+    const circular = {};
+    circular.self = circular;
+    const err = await failure(db.query('SELECT $1::jsonb AS v', [circular]));
+    assert.strictEqual(err.severity, undefined, 'a client-side error, no server severity');
+    // Reused, that client would never answer again: bound each wait. The
+    // statement right after the discard may fail once while pg replaces the
+    // connection ("Connection terminated unexpectedly", the same with the
+    // pool's own `query`); the one after is served.
+    let after = 'no answer';
+    for (let attempt = 0; attempt < 2 && typeof after !== 'number'; attempt++) {
+      after = await Promise.race([
+        pid(db).catch((e) => 'failed: ' + e.message),
+        new Promise((resolve) => setTimeout(() => resolve('no answer'), 3000))
+      ]);
+    }
+    assert.strictEqual(typeof after, 'number', 'a statement is served: ' + after);
+    assert.notStrictEqual(after, before, 'on a new connection');
   });
 
   it('[PGQE3] a statement cancelled by statement_timeout keeps the connection', async () => {
@@ -123,5 +165,32 @@ describe('[PGQE] PostgreSQL pool: failed statements and the connection', functio
     assert.strictEqual(await pid(db), before, 'same backend');
     assert.strictEqual(connects.count, 0, 'no connection opened');
     assert.strictEqual(db.pool.totalCount, db.pool.idleCount, 'the client came back');
+  });
+
+  it('[PGQE8] a streamed read whose DECLARE the server refuses rolls back and keeps the connection', async () => {
+    const { db, connects } = await open();
+    const before = await pid(db);
+    const err = await failure((async () => {
+      // eslint-disable-next-line no-unused-vars
+      for await (const _row of db.queryIterable('SELECT * FROM pgqe8_no_such_table', [], 2)) { /* reads */ }
+    })());
+    assert.strictEqual(err.code, '42P01');
+    assert.strictEqual(await pid(db), before, 'same backend');
+    assert.strictEqual(connects.count, 0, 'no connection opened');
+  });
+
+  it('[PGQE9] a store transaction whose BEGIN fails gives its client back', async () => {
+    const { LocalTransactionPG } = require('../src/dataStore/LocalTransactionPG.ts');
+    const refused = new Error('connection lost');
+    const released = [];
+    const tx = new LocalTransactionPG({
+      getClient: async () => ({
+        query: async () => { throw refused; },
+        release: (e) => { released.push(e); }
+      })
+    });
+    await assert.rejects(tx.init(), refused);
+    assert.deepStrictEqual(released, [refused], 'released once, with the error (discarded)');
+    assert.strictEqual(tx.client, null);
   });
 });
