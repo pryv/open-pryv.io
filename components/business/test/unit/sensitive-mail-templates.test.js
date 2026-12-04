@@ -11,7 +11,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { sensitiveMailTypes, templateLinkHosts, mailTemplateRules } = require('../../src/emails/sensitiveTemplates.ts');
+const { sensitiveMailTypes, templateLinkHosts, mailTemplateRules, linkHostEntryProblem, templateLinkHostsProblems } = require('../../src/emails/sensitiveTemplates.ts');
 
 const { SCHEMA, configPath } = require('../../src/platformConfig/index.ts');
 
@@ -42,6 +42,21 @@ describe('[MTRU] what the configuration says about mail templates', () => {
     assert.deepStrictEqual(hosts.sort(), ['.pryv.example', 'account.example.com', 'admin.example.com', 'cdn.brand.example',
       'core.example.com', 'reset.example.com', 'verify.example.com']);
     assert.deepStrictEqual(templateLinkHosts(configOf({ 'service:account': 'REPLACE ME', 'services:email:templateLinkHosts': 'x.example' })), []);
+  });
+
+  it('[MTRG] services.email.templateLinkHosts: host names and one-label wildcards, never on a public suffix; every other entry refused', () => {
+    const good = ['cdn.brand.example', 'CDN.Brand.example', 'localhost', '*.cdn.example', '*.Brand.example.com', '*.example.ch'];
+    const bad = ['*', '*.com', '*.co.uk', '*.com.au', '*.*.example.com', 'a.*.example.com', '*example.com', '.example.com', 'https://x.example',
+      'x.example:443', 'x.example/a', 'a..example', '', 42, null];
+    for (const entry of good) assert.strictEqual(linkHostEntryProblem(entry), null, JSON.stringify(entry));
+    for (const entry of bad) assert.notStrictEqual(linkHostEntryProblem(entry), null, JSON.stringify(entry));
+    const config = configOf({ 'services:email:templateLinkHosts': [...good, ...bad] });
+    assert.deepStrictEqual(templateLinkHosts(config).sort(), ['*.brand.example.com', '*.cdn.example', '*.example.ch', 'cdn.brand.example', 'localhost']);
+    assert.strictEqual(templateLinkHostsProblems(config).length, bad.length);
+    assert.match(templateLinkHostsProblems(config).join('\n'), /"\*\.com" is a wildcard on a public suffix/);
+    assert.deepStrictEqual(templateLinkHostsProblems(configOf({ 'services:email:templateLinkHosts': good })), []);
+    assert.deepStrictEqual(templateLinkHostsProblems(configOf({})), []);
+    assert.deepStrictEqual(templateLinkHostsProblems(configOf({ 'services:email:templateLinkHosts': 'x.example' })), ['services.email.templateLinkHosts must be a list of host names']);
   });
 
   it('[MTRC] a renamed type maps to its shipped name; a shared name keeps its own', () => {

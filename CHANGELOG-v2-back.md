@@ -41,7 +41,14 @@
   list route and `bin/mail.js`. `mail.init` takes `rules` (read at each refresh). `pretty: true` is explicit
   in the renderer: the placement rule relies on it.
 - `business/src/emails/sensitiveTemplates.ts` (new): `sensitiveMailTypes`, `templateLinkHosts`,
-  `mailTemplateRules`.
+  `mailTemplateRules`, `linkHostEntryProblem` and `templateLinkHostsProblems` (`*.domain` entries, checked by
+  `checkTemplateLinkHosts` in `config-validation.js` and by `check-config`).
+- Templated addresses: `templateSecrets.ts` `templatedValue` (a backtick literal as text pieces and `${NAME}`
+  substitutions), `localClass` (`secret`, `label`: `USERNAME`, `plain`) with the classes each part of an
+  address (host, path, query, fragment) accepts, `templatedLinkProblems`; `isAllowedHost` reads `*` labels
+  and `*.domain` entries; `hostOf` refuses a literal `*`. `templateValidator.ts` accepts a backtick literal
+  as `href` / `src` only, with one non-secret local per substitution. Tests `[MTPT1]`-`[MTPT5]`, `[MTRG]`,
+  `[CV-GA10]`.
 - api-server `helpers/ownerGate.ts` (new): `holdsPlatformPermission`, `isStepUpMissing`, shared with
   `systemPlatformConfig.ts`; `routes/system.ts` checks the sensitive writes; method id
   `system.mailTemplates.validate` (not audited, `other` in the access usage).

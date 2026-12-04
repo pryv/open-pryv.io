@@ -14,7 +14,9 @@
  *   - a variable as attribute value only as the whole `href` of an `a`, and
  *     only a `*_LINK` or `*_URL` one;
  *   - literal `href` / `src` on an allowed host (or `mailto:`, `cid:`), no
- *     `style` that fetches;
+ *     `style` that fetches; a templated one (a backtick literal holding
+ *     `${NAME}`, see `templatedLinkProblems`) on an allowed host whatever the
+ *     values, with no secret in it;
  *   - a secret printed standing alone: white space, the start or the end of a
  *     block on each side (or closing punctuation after), never glued to text.
  *     The text alternative also prints the `href` of an `a`, at its end;
@@ -83,14 +85,138 @@ const SPACE = ' \\t\\r\\n';
 const SPACE_END = new RegExp(`[${SPACE}]$`);
 const CLOSING_THEN = new RegExp(`^[.,;:!?)]*([${SPACE}]|$)`);
 
-/** True when `host` is in the list: a host name, or `.name` for a domain and its subdomains. */
+/**
+ * True when `host` is in the list: a host name, `.name` for a domain and its
+ * subdomains, or `*.name` for one label then the domain. `host` may hold `*`
+ * labels (a templated host, any label there): only a domain entry, or a
+ * wildcard one for a first `*` label, allows those.
+ */
 export function isAllowedHost (host: string, linkHosts: readonly string[]): boolean {
-  return linkHosts.some((h) => (h.startsWith('.') ? host === h.slice(1) || host.endsWith(h) : host === h));
+  const dot = host.indexOf('.');
+  return linkHosts.some((h) => {
+    if (h.startsWith('*.')) return dot > 0 && host.slice(dot + 1) === h.slice(2);
+    if (h.startsWith('.')) return host === h.slice(1) || host.endsWith(h);
+    return host === h;
+  });
 }
 
 function hostOf (url: string): string | null {
   if (!/^https?:\/\/[^\s\\]+$/i.test(url)) return null;
-  try { return new URL(url).hostname.toLowerCase(); } catch { return null; }
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    // `*` stands for a variable label in a templated host: never a literal one.
+    return host.includes('*') ? null : host;
+  } catch { return null; }
+}
+
+/**
+ * The class of a template variable, for a templated link:
+ *   - `secret`: a one-time secret (`isSecretName`), never in such a link;
+ *   - `label`: a value the core always gives as one DNS label (the username,
+ *     by the platform's username rule), so it may be a whole label of the
+ *     host;
+ *   - `plain`: any other variable, its value unknown (an address may hold
+ *     `@`, `/` or `#`), so in the path, the query or the fragment only.
+ */
+export type LocalClass = 'secret' | 'label' | 'plain';
+const LABEL_LOCALS = new Set(['USERNAME']);
+
+export function localClass (name: string): LocalClass {
+  if (isSecretName(name)) return 'secret';
+  return LABEL_LOCALS.has(name) ? 'label' : 'plain';
+}
+
+type LinkPart = 'host' | 'path' | 'query' | 'fragment';
+// Which classes may stand in each part of a templated link. A one-time key
+// handed out for a link (a class of its own, with a name `isSecretName` does
+// not match) would be listed for `query` alone.
+const CLASSES_IN: Readonly<Record<LinkPart, ReadonlySet<LocalClass>>> = {
+  host: new Set(['label']),
+  path: new Set(['label', 'plain']),
+  query: new Set(['label', 'plain']),
+  fragment: new Set(['label', 'plain'])
+};
+
+/** A backtick literal as its text pieces and its `${NAME}` substitutions. */
+export type TemplatedValue = Array<string | { local: string }>;
+
+/**
+ * The pieces of `expr` when it is a backtick literal whose substitutions are
+ * all `${NAME}` (one identifier), with no backslash and no backtick inside;
+ * null otherwise (a string literal, a variable, or a backtick literal holding
+ * anything else: refused by the validator).
+ */
+export function templatedValue (expr: unknown): TemplatedValue | null {
+  if (typeof expr !== 'string') return null;
+  const e = expr.trim();
+  if (!/^`[^`\\]*`$/.test(e)) return null;
+  const body = e.slice(1, -1);
+  const pieces: TemplatedValue = [];
+  let last = 0;
+  for (const m of body.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+    pieces.push(body.slice(last, m.index), { local: m[1] });
+    last = m.index + m[0].length;
+  }
+  pieces.push(body.slice(last));
+  return pieces.some((p) => typeof p === 'string' && p.includes('${')) ? null : pieces;
+}
+
+const substitutions = (value: TemplatedValue): string[] => value.flatMap((p) => (typeof p === 'string' ? [] : [p.local]));
+
+/**
+ * The host of a templated link, each substitution in it as a `*` label, when
+ * the link is `http(s)://` then a host of letters, digits, `-` and `.` (no
+ * user, no port, nothing encoded) whose substitutions are whole labels; with
+ * the problems found on the way.
+ */
+function templatedLink (value: TemplatedValue): { host: string | null; problems: string[] } {
+  const problems: string[] = [];
+  const scheme = /^https?:\/\//i.exec(typeof value[0] === 'string' ? value[0] : '');
+  if (scheme == null) return { host: null, problems: ['a templated address starts with https:// (or http://) written out'] };
+  let part: LinkPart = 'host';
+  let host = '';
+  for (const [i, piece] of value.entries()) {
+    if (typeof piece !== 'string') {
+      const cls = localClass(piece.local);
+      if (!CLASSES_IN[part].has(cls)) {
+        problems.push(cls === 'secret'
+          ? `the secret variable ${piece.local} is not allowed in it`
+          : `the variable ${piece.local} is not allowed in its ${part}${part === 'host' ? ' (only USERNAME, as a whole label)' : ''}`);
+      }
+      if (part === 'host') host += '*';
+      continue;
+    }
+    for (const c of i === 0 ? piece.slice(scheme[0].length) : piece) {
+      if (part === 'host') {
+        if (c === '/' || c === '?' || c === '#') part = c === '/' ? 'path' : c === '?' ? 'query' : 'fragment';
+        else host += c.toLowerCase();
+      } else if (c === '#') part = 'fragment';
+      else if (c === '?' && part === 'path') part = 'query';
+    }
+  }
+  if (!/^[a-z0-9.*-]+$/.test(host)) {
+    problems.push('its host must be letters, digits, \'-\' and \'.\' only (no user, port or encoded character)');
+  } else if (host.split('.').some((label) => label === '' || (label.includes('*') && label !== '*'))) {
+    problems.push('a variable in its host must be a whole label (`https://${USERNAME}.example.com`)'); // eslint-disable-line no-template-curly-in-string
+  } else if (host.split('.').at(-1) === '*') {
+    problems.push('the last label of its host must be written out');
+  }
+  return { host: problems.length === 0 ? host : null, problems };
+}
+
+/**
+ * Why a templated `href` / `src` of a secret template is refused (empty: it is
+ * allowed): `http(s)://` and a host written out but for whole labels given by
+ * `USERNAME`, so that the host, `*` for those labels, is allowed (a domain
+ * entry, or a `*.domain` one for a first label); any non-secret variable in
+ * the path, the query and the fragment; no secret anywhere.
+ */
+export function templatedLinkProblems (value: TemplatedValue, linkHosts: readonly string[]): string[] {
+  const { host, problems } = templatedLink(value);
+  if (host != null && !isAllowedHost(host, linkHosts)) {
+    problems.push(`its host ${JSON.stringify(host)} is not a host of this platform (services.email.templateLinkHosts)`);
+  }
+  return problems;
 }
 
 export function children (node: PugNode): PugNode[] {
@@ -125,7 +251,11 @@ export function inspectTemplate (ast: PugNode, part: unknown, linkHosts: readonl
   (function collect (node: PugNode): void {
     const exprs = [node.type === 'Code' ? node.val : null, node.type === 'Conditional' ? conditionLocal(node.test) : null];
     for (const attr of node.attrs ?? []) {
-      if (!isLiteral(attr.val)) exprs.push(attr.val);
+      const templated = templatedValue(attr.val);
+      if (templated != null) {
+        for (const name of substitutions(templated)) if (isSecretName(name)) secrets.add(name);
+        if (attr.name === 'href' || attr.name === 'src') hosts.add(templatedLink(templated).host ?? '');
+      } else if (!isLiteral(attr.val)) exprs.push(attr.val);
       else if (attr.name === 'href' || attr.name === 'src') hosts.add(hostOf(literalText(attr.val)) ?? '');
     }
     for (const expr of exprs) {
@@ -202,10 +332,17 @@ function placementProblems (ast: PugNode, linkHosts: readonly string[]): string[
     if (name === 'style' && FETCHING_STYLE.test(value)) return refuse(line, 'a style that loads a resource is not allowed');
     if (name === 'href' && MAIL_ADDRESS.test(value)) return;
     if (name === 'src' && /^cid:/i.test(value)) return;
+    const templated = templatedValue(val);
+    if (templated != null && (name === 'href' || name === 'src')) {
+      for (const problem of templatedLinkProblems(templated, linkHosts)) refuse(line, `${name}=${val.trim()}: ${problem}`);
+      return;
+    }
     if (name === 'href' || name === 'src') {
       const host = hostOf(value);
       if (host == null || !isAllowedHost(host, linkHosts)) {
-        refuse(line, `${name}=${JSON.stringify(value)} is not on a host of this platform (services.email.templateLinkHosts): it is not allowed`);
+        // Pug prints `#{...}` of an attribute as it is.
+        const hint = value.includes('#{') ? ' (to put a variable in an address, write it as a backtick literal: `https://${USERNAME}.example.com`)' : ''; // eslint-disable-line no-template-curly-in-string
+        refuse(line, `${name}=${JSON.stringify(value)} is not on a host of this platform (services.email.templateLinkHosts): it is not allowed${hint}`);
       }
     }
   }

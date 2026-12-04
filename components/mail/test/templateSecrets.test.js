@@ -186,6 +186,118 @@ describe('[MTPP] where a mail template may print a secret', () => {
     assert.deepStrictEqual(check('p See https://other.example/help').warnings, [], 'no secret: nothing to report');
   });
 
+  /* eslint-disable no-template-curly-in-string */
+  // Templated addresses: a backtick literal as href / src, `${NAME}` in it.
+  const WILD_HOSTS = [...LINK_HOSTS, '*.wild.example'];
+  const checkWild = (pug) => validateMailTemplate({ type: 'reset-password', lang: 'en', part: 'html', pug }, { linkHosts: WILD_HOSTS });
+  const TEMPLATED_ACCEPTED = {
+    'the account host': 'a(href=`https://${USERNAME}.pryv.example`) x',
+    'the account host and a path': 'a(href=`https://${USERNAME}.pryv.example/`) #{USERNAME}.pryv.example',
+    'variables in the path, query and fragment': 'a(href=`https://${USERNAME}.pryv.example/d/${USERNAME}?lang=${LANG}&e=${EMAIL}#${CLIENT_ID}`) x',
+    'a deeper label': 'a(href=`http://www.${USERNAME}.pryv.example/`) x',
+    'a variable in the path of an allowed host': 'a(href=`https://account.example.com/u/${USERNAME}`) x',
+    'an image on the account host': 'img(src=`https://${USERNAME}.pryv.example/logo.png` alt="logo")',
+    'no variable at all': 'a(href=`https://account.example.com/`) x',
+    'an upper-case scheme and host': 'a(href=`HTTPS://${USERNAME}.Pryv.Example/`) x'
+  };
+  const TEMPLATED_REFUSED = {
+    'a partial label after': 'a(href=`https://${USERNAME}x.pryv.example/`) x',
+    'a partial label before': 'a(href=`https://x${USERNAME}.pryv.example/`) x',
+    'two variables in one label': 'a(href=`https://${USERNAME}${USERNAME}.pryv.example/`) x',
+    'the platform domain followed by another': 'a(href=`https://${USERNAME}.pryv.example.other.example/`) x',
+    'another domain': 'a(href=`https://${USERNAME}.other.example/`) x',
+    'a variable as the whole host': 'a(href=`https://${USERNAME}`) x',
+    'a variable as the last label': 'a(href=`https://pryv.${USERNAME}/`) x',
+    'a user part': 'a(href=`https://${USERNAME}@other.example/`) x',
+    'a user part before the platform': 'a(href=`https://other.example@${USERNAME}.pryv.example/`) x',
+    'a port': 'a(href=`https://${USERNAME}.pryv.example:8443/`) x',
+    'an encoded dot': 'a(href=`https://${USERNAME}%2Epryv.example/`) x',
+    'an encoded slash': 'a(href=`https://${USERNAME}.other.example%2F.pryv.example/`) x',
+    'a trailing dot': 'a(href=`https://${USERNAME}.pryv.example./`) x',
+    'an empty label': 'a(href=`https://${USERNAME}..pryv.example/`) x',
+    'a variable that is not one label in the host': 'a(href=`https://${EMAIL}.pryv.example/`) x',
+    'a link variable in the host': 'a(href=`https://${RESET_URL}.pryv.example/`) x',
+    'a variable as the scheme': 'a(href=`${RESET_URL}/x`) x',
+    'no scheme': 'a(href=`//${USERNAME}.pryv.example/`) x',
+    'another scheme': 'a(href=`javascript:${USERNAME}`) x',
+    'a secret in the query': 'a(href=`https://${USERNAME}.pryv.example/?t=${RESET_TOKEN}`) x',
+    'a secret in the path': 'a(href=`https://account.example.com/${VERIFY_CODE}`) x',
+    'a secret link in the fragment': 'a(href=`https://account.example.com/#${CLAIM_LINK}`) x',
+    'a secret in the host': 'a(href=`https://${CODE}.pryv.example/`) x',
+    'an expression': 'a(href=`https://${USERNAME.x}.pryv.example/`) x',
+    'a nested literal': 'a(href=`https://${`x`}.pryv.example/`) x',
+    'an escape': 'a(href=`https://\\u0024{USERNAME}.other.example/`) x',
+    'a concatenation': 'a(href="https://" + USERNAME + ".pryv.example") x',
+    'a literal then a concatenation': 'a(href=`https://${USERNAME}.pryv.example` + X) x',
+    'a templated value on another attribute': 'p(title=`${USERNAME}`) x',
+    'a templated image elsewhere': 'img(src=`https://${USERNAME}.other.example/l.png`)',
+    'Pug interpolation in a quoted address (printed as it is)': 'a(href="https://#{USERNAME}.pryv.example") x',
+    'two labels under a one-label wildcard': 'a(href=`https://a.${USERNAME}.wild.example/`) x',
+    'the bare domain of a wildcard': 'a(href=`https://wild.example/${USERNAME}`) x'
+  };
+  for (const [label, src] of Object.entries(TEMPLATED_ACCEPTED)) {
+    it(`[MTPT1] accepts a templated address: ${label}`, () => {
+      const { ok, problems } = checkWild(bodyWith(src));
+      assert.ok(ok, problems.join('; '));
+    });
+  }
+  for (const [label, src] of Object.entries(TEMPLATED_REFUSED)) {
+    it(`[MTPT2] refuses a templated address: ${label}`, () => {
+      const { ok, secretLocals } = checkWild(bodyWith(src));
+      assert.ok(secretLocals.length > 0, 'a secret template');
+      assert.strictEqual(ok, false, src);
+    });
+  }
+
+  it('[MTPT3] a one-label wildcard entry allows a variable first label; the hosts list shows a variable label as *', () => {
+    const src = bodyWith('a(href=`https://${USERNAME}.wild.example/`) x');
+    assert.strictEqual(check(src).ok, false, 'not without the entry');
+    const { ok, hosts } = checkWild(src);
+    assert.ok(ok);
+    assert.deepStrictEqual(hosts, ['*.wild.example']);
+    assert.deepStrictEqual(check(bodyWith(TEMPLATED_ACCEPTED['the account host'])).hosts, ['*.pryv.example']);
+    assert.ok(isAllowedHost('*.pryv.example', LINK_HOSTS) && isAllowedHost('*.*.pryv.example', LINK_HOSTS));
+    assert.ok(isAllowedHost('*.wild.example', WILD_HOSTS) && isAllowedHost('cdn.wild.example', WILD_HOSTS));
+    assert.ok(!isAllowedHost('wild.example', WILD_HOSTS) && !isAllowedHost('a.*.wild.example', WILD_HOSTS) && !isAllowedHost('*.account.example.com', LINK_HOSTS));
+    assert.strictEqual(check(bodyWith('a(href="https://*.pryv.example/") x')).ok, false, 'a literal * is not a host');
+  });
+
+  it('[MTPT4] without a secret, a templated address is free, but never holds a secret; the validator says how to write one', () => {
+    assert.strictEqual(check('a(href=`https://${USERNAME}.other.example/?e=${EMAIL}`) x').ok, true);
+    for (const src of ['a(href=`https://other.example/?t=${RESET_TOKEN}`) x', 'img(src=`https://other.example/${CODE}.png`)']) {
+      const { ok, secretLocals } = check(src);
+      assert.strictEqual(ok, false, src);
+      assert.ok(secretLocals.length > 0, src);
+      assert.match(check(src).problems.join(' '), /a secret variable in an address/, src);
+    }
+    assert.strictEqual(check('p(title=`x`) x').ok, false, 'a backtick literal is an address');
+    assert.match(check(bodyWith('a(href="https://#{USERNAME}.pryv.example") x')).problems.join(' '), /backtick literal: `https:\/\/\$\{USERNAME\}\.example\.com`/);
+    assert.match(check(bodyWith('a(href=`https://x${USERNAME}.pryv.example`) x')).problems.join(' '), /must be a whole label/);
+  });
+
+  it('[MTPT5] a templated address renders with the values, in the HTML and in the text alternative', async function () {
+    this.timeout(60000);
+    const pug = 'p\n  a(href=`https://${USERNAME}.pryv.example/?lang=${LANG}`) Your account\np\n  img(src=`https://${USERNAME}.pryv.example/l.png` alt="")\np #{RESET_TOKEN}';
+    assert.ok(check(pug).ok, check(pug).problems.join('; '));
+    const delivery = await createEmailTemplatesDelivery({
+      getAllMailTemplates: async () => [{ type: 'reset-password', lang: 'en', part: 'html', pug }, { type: 'reset-password', lang: 'en', part: 'subject', pug: '| Stored' }],
+      smtp: { jsonTransport: true },
+      from: 'test@example.com',
+      rules: () => ({ linkHosts: LINK_HOSTS })
+    });
+    try {
+      const m = JSON.parse((await delivery.send({ message: { to: 'ada@example.com' }, template: 'reset-password/en', locals: { USERNAME: 'ada-01', LANG: 'fr', RESET_TOKEN: SECRET } })).message);
+      assert.strictEqual(m.subject, 'Stored', 'the stored template, not the shipped one');
+      assert.ok(m.html.includes('<a href="https://ada-01.pryv.example/?lang=fr">Your account</a>'), m.html);
+      assert.ok(m.html.includes('<img src="https://ada-01.pryv.example/l.png"'), m.html);
+      assert.ok(m.text.includes('Your account [https://ada-01.pryv.example/?lang=fr]'), m.text);
+      assertSecretAlone(m, 'templated');
+    } finally {
+      await delivery.close();
+    }
+  });
+  /* eslint-enable no-template-curly-in-string */
+
   it('[MTPR3] in any template, the refused tags are also refused as raw HTML', () => {
     for (const src of ['<link rel="stylesheet" href="https://other.example/x.css">', '<script>x</script>', '<iframe src="x"></iframe>', '<FORM action="x">',
       '| text <form action="x">', '| text <link href="x">', 'p.\n  <script src="x">', '| </base>', '| <img src="x"><meta http-equiv="refresh">',
@@ -261,7 +373,8 @@ describe('[MTPP] where a mail template may print a secret', () => {
       rules: () => ({ linkHosts: LINK_HOSTS })
     });
     try {
-      for (const [label, src] of Object.entries(REFUSED)) {
+      const templatedRefused = Object.entries(TEMPLATED_REFUSED).map(([label, src]) => ['templated: ' + label, bodyWith(src)]);
+      for (const [label, src] of [...Object.entries(REFUSED), ...templatedRefused]) {
         pug = src;
         await delivery.refresh();
         const m = JSON.parse((await delivery.send({ message: { to: 'ada@example.com' }, template: 'reset-password/en', locals })).message);
@@ -269,7 +382,8 @@ describe('[MTPP] where a mail template may print a secret', () => {
         assert.ok(m.html.includes(locals.RESET_LINK), label + ': the mail is still useful');
         assert.ok(!/other\.example/.test(m.html + m.text), label);
       }
-      for (const [label, src] of Object.entries(ACCEPTED)) {
+      const templatedAccepted = Object.entries(TEMPLATED_ACCEPTED).map(([label, src]) => ['templated: ' + label, bodyWith(src)]);
+      for (const [label, src] of [...Object.entries(ACCEPTED), ...templatedAccepted]) {
         pug = src;
         await delivery.refresh();
         const m = JSON.parse((await delivery.send({ message: { to: 'ada@example.com' }, template: 'reset-password/en', locals: { ...locals, CODE: SECRET, VERIFY_TOKEN: SECRET, CLAIM_LINK: locals.RESET_LINK } })).message);

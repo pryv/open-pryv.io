@@ -415,6 +415,21 @@ describe('[CV-DEF] shipped default-config keeps optional keys optional', () => {
       }
     });
 
+    it('[CV-GA10] services.email.templateLinkHosts: a bare wildcard or one on a public suffix refuses the boot', () => {
+      const { checkTemplateLinkHosts } = require('../../../config/plugins/config-validation.js');
+      for (const bad of [['*'], ['*.com'], ['*.co.uk'], ['cdn.example', 'https://x.example'], 'cdn.example']) {
+        const problems = [];
+        checkTemplateLinkHosts(scopedConfig({ services: { email: { templateLinkHosts: bad } }, auth: {} }, 'override-file'), problems);
+        assert.strictEqual(problems.length, 1, JSON.stringify(bad));
+        assert.match(problems[0].message, /services\.email\.templateLinkHosts/);
+      }
+      for (const ok of [[], ['cdn.example', '*.cdn.example'], undefined]) {
+        const problems = [];
+        checkTemplateLinkHosts(scopedConfig({ services: { email: { templateLinkHosts: ok } }, auth: {} }, 'override-file'), problems);
+        assert.deepStrictEqual(problems, [], JSON.stringify(ok));
+      }
+    });
+
     it('[CV-GA6] no mail warning when mail is off or the SMTP host is set', () => {
       for (const email of [
         { enabled: false, method: 'in-process' },

@@ -371,6 +371,13 @@ if (get('account.emailVerification.requireAtRegistration') === true) {
   warnings.push(...report.warnings);
 }
 
+// services.email.templateLinkHosts: the same predicate as
+// checkTemplateLinkHosts in config/plugins/config-validation.js.
+{
+  const { templateLinkHostsProblems } = require('../components/business/src/emails/sensitiveTemplates.ts');
+  problems.push(...templateLinkHostsProblems(configReader));
+}
+
 // platform.piiHmacKey: required when PlatformDB PII is hashed, the
 // default-config value of platform.piiMode (mirrors REQUIRED_WHEN in
 // config/plugins/config-validation.js)

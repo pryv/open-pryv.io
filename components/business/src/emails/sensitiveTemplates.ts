@@ -58,12 +58,45 @@ function shippedTypes (config: ConfigReader): Record<string, string> {
 }
 
 const HOST_NAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
+// A domain under which anyone may register a name: a wildcard on it would
+// allow any host (`*.com`, `*.co.uk`). One label is always one; these are the
+// common two-label ones.
+const PUBLIC_SECOND_LEVEL = /^(ac|co|com|edu|go|gov|mil|ne|net|or|org)\.[a-z]{2}$/;
+
+/**
+ * Why an entry of `services.email.templateLinkHosts` is refused, or null: a
+ * host name, or `*.` followed by a domain that is not a public suffix (the
+ * wildcard stands for one label: `*.example.com` allows `cdn.example.com`,
+ * not `example.com` nor `a.b.example.com`).
+ */
+export function linkHostEntryProblem (entry: unknown): string | null {
+  if (typeof entry !== 'string') return 'is not a host name';
+  const name = entry.toLowerCase();
+  const host = name.startsWith('*.') ? name.slice(2) : name;
+  if (!HOST_NAME.test(host) || host.includes('..')) {
+    return 'is not a host name (no scheme, port or path; a wildcard is one leading `*.` label)';
+  }
+  if (host !== name && (!host.includes('.') || PUBLIC_SECOND_LEVEL.test(host))) return 'is a wildcard on a public suffix';
+  return null;
+}
+
+/** What is wrong with `services.email.templateLinkHosts` (boot and check-config refuse it). */
+export function templateLinkHostsProblems (config: ConfigReader): string[] {
+  const value = config.get('services:email:templateLinkHosts');
+  if (value == null) return [];
+  if (!Array.isArray(value)) return ['services.email.templateLinkHosts must be a list of host names'];
+  return value.flatMap((entry) => {
+    const problem = linkHostEntryProblem(entry);
+    return problem == null ? [] : [`services.email.templateLinkHosts: ${JSON.stringify(entry)} ${problem}`];
+  });
+}
 
 /**
  * The hosts a secret template may link to: those of the pages and services an
- * owner (or the configuration files) set, `dns.domain` and its subdomains,
- * and `services.email.templateLinkHosts`. Never of a key an administrator
- * without `config:security` writes (`service.home`, `service.support`,
+ * owner (or the configuration files) set, `dns.domain` and its subdomains
+ * (as `.domain`), and `services.email.templateLinkHosts` (host names and
+ * `*.domain` wildcards). Never of a key an administrator without
+ * `config:security` writes (`service.home`, `service.support`,
  * `service.terms`).
  */
 export function templateLinkHosts (config: ConfigReader): string[] {
@@ -77,7 +110,7 @@ export function templateLinkHosts (config: ConfigReader): string[] {
   if (typeof domain === 'string' && HOST_NAME.test(domain.toLowerCase())) hosts.add('.' + domain.toLowerCase());
   const extra = config.get('services:email:templateLinkHosts');
   for (const name of Array.isArray(extra) ? extra : []) {
-    if (typeof name === 'string' && HOST_NAME.test(name.toLowerCase())) hosts.add(name.toLowerCase());
+    if (linkHostEntryProblem(name) == null) hosts.add(String(name).toLowerCase());
   }
   return [...hosts];
 }

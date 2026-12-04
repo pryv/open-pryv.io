@@ -522,9 +522,23 @@ other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
   `portal.url`, `dnsLess.publicUrl`, `dns.domain` and its subdomains) or
   `mailto:` followed by an address alone, images on the same hosts or `cid:`. List
   other hosts (the one of a logo, for example) in
-  `services.email.templateLinkHosts`, on every core. An administrator holding
+  `services.email.templateLinkHosts`, on every core: host names, or `*.example.com`
+  for any one label under a domain (`*`, and a wildcard on a public suffix such as
+  `*.com` or `*.co.uk`, refuse the boot and `check-config`). An administrator holding
   `dns:write` (`operator`) can create a host under `dns.domain`: review what an
-  `owner` links to there.
+  `owner` links to there;
+- a templated address is an `href` (of an `a`) or a `src` (of an `img`) written as a
+  backtick literal, `` a(href=`https://${USERNAME}.pryv.me/`) ``: Pug does not
+  replace `#{...}` in an attribute. `https://` (or `http://`) is written out; in the
+  host, a variable is a whole label and only `USERNAME` (always one DNS label), and
+  the host with each such label read as `*` must be allowed as above (under
+  `dns.domain`, or a `*.domain` entry for the first label: on a core without
+  `dns.domain`, `https://${USERNAME}.<domain>` needs that entry); any other variable
+  but a secret one may follow in the path, the query or the fragment. No user part,
+  port or encoded character in the host, and never a secret variable in such an
+  address. A link that must carry a credential carries a one-time shared-secret key
+  (`POST /shared-secrets`), never a long-lived token: the secrets of these mails stay
+  limited to the shipped link forms above.
 
 In every template, the tags that load or run something (`script`, `link`,
 `iframe`, `form`, `meta`...) and `on...` attributes are refused, written in Pug or as

@@ -8,7 +8,7 @@
 // The lexer and parser `pug` itself compiles with.
 import pugLex from 'pug-lexer';
 import pugParse from 'pug-parser';
-import { children, inspectTemplate, rawText } from './templateSecrets.ts';
+import { children, inspectTemplate, localClass, rawText, templatedValue } from './templateSecrets.ts';
 import type { PugNode } from './templateSecrets.ts';
 
 /**
@@ -18,7 +18,9 @@ import type { PugNode } from './templateSecrets.ts';
  * compiled:
  *   - tags (except those that load or run external resources), text, plain
  *     HTML lines, comments, doctype, block expansion;
- *   - attributes whose value is a string literal, a boolean or a local;
+ *   - attributes whose value is a string literal, a boolean or a local; an
+ *     `href` or `src` may also be a backtick literal whose substitutions are
+ *     each one non-secret local (`https://${USERNAME}.example.com/`);
  *   - escaped interpolation `#{LOCAL}` and `= LOCAL`, and `if` / `else if` /
  *     `else` / `unless` on a local;
  *   - escaped output of one plain string literal: `= 'text'`, `= "text"`,
@@ -204,6 +206,7 @@ function tokenProblem (tok: PugToken): string | null {
       if (/^on/i.test(tok.name)) return `attribute ${tok.name} is not allowed`;
       if (tok.mustEscape !== true) return `unescaped attribute ${tok.name}!= is not allowed`;
       if (tok.val === true || tok.val === false) return null;
+      if (typeof tok.val === 'string' && tok.val.trim().startsWith('`')) return templatedAttributeProblem(tok.name, tok.val);
       if (typeof tok.val === 'string' && (STRING_LITERAL.test(tok.val.trim()) || isLocalName(tok.val))) return null;
       return `attribute ${tok.name}=${JSON.stringify(tok.val)} is not allowed (use a string literal or a local)`;
     case 'if':
@@ -213,6 +216,24 @@ function tokenProblem (tok: PugToken): string | null {
       if (STRUCTURAL_TOKENS.has(tok.type)) return null;
       return `'${tok.type}' is not allowed`;
   }
+}
+
+/**
+ * A backtick literal is allowed as an `href` or a `src` only (a templated
+ * address), its substitutions each one local (`${USERNAME}`), none a secret
+ * one. Where each may stand in the address is checked with the host rule.
+ */
+function templatedAttributeProblem (name: string, val: string): string | null {
+  const shown = `attribute ${name}=${JSON.stringify(val)}`;
+  if (name !== 'href' && name !== 'src') return `${shown} is not allowed (a backtick literal is an address: href or src only)`;
+  const value = templatedValue(val);
+  if (value == null) return `${shown} is not allowed (in a backtick literal, only \${NAME} substitutions of one variable, no backslash)`;
+  for (const piece of value) {
+    if (typeof piece === 'string') continue;
+    if (!isLocalName(piece.local)) return `${shown} is not allowed (${JSON.stringify(piece.local)} is not a variable)`;
+    if (localClass(piece.local) === 'secret') return `${shown} is not allowed (a secret variable in an address: use the whole *_LINK variable as the href)`;
+  }
+  return null;
 }
 
 /** Check a template row (path segments, Pug source, where it prints secrets). */

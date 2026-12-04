@@ -675,8 +675,14 @@ services:
     # template printing a secret variable may point at, besides the hosts of
     # auth.passwordResetPageURL, auth.emailVerificationPageURL, service.account,
     # portal.url, dnsLess.publicUrl, and dns.domain with its subdomains. For
-    # example the host of a logo. A stored template that points elsewhere is not
-    # used: the bundled one is sent in its place.
+    # example the host of a logo. `*.example.com` allows any one label under
+    # example.com, also as a templated host (`https://${USERNAME}.example.com`,
+    # USERNAME as a whole label); `*` alone or on a public suffix (`*.com`,
+    # `*.co.uk`) refuses the boot. A templated address never holds a secret
+    # variable: a link that must carry a credential carries a one-time
+    # shared-secret key (POST /shared-secrets), never a long-lived token. A
+    # stored template that points elsewhere is not used: the bundled one is
+    # sent in its place.
     templateLinkHosts: []
     smtp:
       host: ''

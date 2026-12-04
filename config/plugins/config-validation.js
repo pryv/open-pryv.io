@@ -535,6 +535,16 @@ function checkMergeLanguage (config, problems) {
   }
 }
 
+// services.email.templateLinkHosts: host names, or one leading `*.` label on a
+// domain that is not a public suffix. An entry that is neither would
+// otherwise be dropped without a word.
+function checkTemplateLinkHosts (config, problems) {
+  const { templateLinkHostsProblems } = require('../../components/business/src/emails/sensitiveTemplates.ts');
+  for (const message of templateLinkHostsProblems(config)) {
+    problems.push({ message, path: ['services', 'email', 'templateLinkHosts'], payload: { value: config.get('services:email:templateLinkHosts') } });
+  }
+}
+
 // The mail switches: `services.email.enabled` and each
 // `services.email.send<Kind>` are booleans. The former object form of
 // `enabled` (one sub-key per mail) is refused in EVERY scope, not only in the
@@ -912,6 +922,7 @@ async function validate (config) {
   checkSsoConfig(config, problems);
   checkEmailVerificationGate(config, problems);
   checkMergeLanguage(config, problems);
+  checkTemplateLinkHosts(config, problems);
   checkEmailSwitches(config, problems);
   checkMfaConfig(config, problems);
   checkHostedSites(config, problems);
@@ -1317,6 +1328,7 @@ module.exports = {
   checkSsoConfig,
   checkEmailVerificationGate,
   checkMergeLanguage,
+  checkTemplateLinkHosts,
   checkEmailSwitches,
   checkMfaConfig,
   checkPasswordCheckLimit,

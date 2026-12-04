@@ -74,7 +74,17 @@ says so at start. Run `node bin/mail.js templates validate` after the upgrade.
   secretLocals, hosts, stepUp }`. A core of an earlier release ignores it and writes.
 - `GET /system/admin/mail/templates` also answers, per row, `sha256`, `sensitive`, `secretLocals`, `inUse`,
   `problems` and `warnings`.
-- New key `services.email.templateLinkHosts` (list of host names, default empty, files only).
+- New key `services.email.templateLinkHosts` (list of host names, default empty, files only). An entry may
+  also be `*.example.com` (any one label under that domain); `*` alone, a wildcard on a public suffix (`*.com`,
+  `*.co.uk`) or an entry that is not a host name refuses the boot and `check-config`.
+- Templated addresses: in any template, an `href` (of an `a`) or a `src` (of an `img`) may be a backtick
+  literal holding variables, `` a(href=`https://${USERNAME}.pryv.me/`) `` (Pug does not replace `#{...}` in an
+  attribute); never a secret variable. In a template that prints a secret, `https://` (or `http://`) is
+  written out, a variable in the host is `USERNAME` as a whole label, the host with that label read as `*`
+  must be allowed (a subdomain of `dns.domain`, or a `*.domain` entry of `services.email.templateLinkHosts`),
+  other variables follow in the path, the query or the fragment only, and no user part, port or encoded
+  character is accepted in the host. A link that must carry a credential carries a one-time shared-secret
+  key (`POST /shared-secrets`), never a long-lived token: secrets stay limited to the link forms above.
 - `bin/mail.js templates validate` also lists what replaces a refused row, the templates of these mails that
   are not the shipped ones, and the addresses of other hosts in their text (same exit codes); `templates set`
   says when a template prints a secret and which hosts it names.
