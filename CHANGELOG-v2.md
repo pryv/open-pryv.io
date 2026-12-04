@@ -32,6 +32,9 @@
   `fromDeltaTime=0` still matches every point.
 - **HF series points: a negative number given as text (`"-3.5"`) is accepted in a number field**, as the
   number `-3.5` is. It was refused 400 as not a number.
+- **Observability: a cleartext telemetry endpoint at an IPv4-mapped IPv6 address of host-local space**
+  (`http://[::ffff:127.0.0.1]:4318`) is accepted, as its IPv4 address is. The URL parser writes it in hex
+  (`::ffff:7f00:1`), which the check did not read, so it was refused (fail-closed, no leak).
 
 ### Fixes found while checking the methods' doc comments
 

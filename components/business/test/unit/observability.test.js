@@ -624,6 +624,18 @@ describe('[OBSU] observability choke point', function () {
       assert.strictEqual(isHostLocal('localhost.example.test'), false);
     });
 
+    it('[OBSR2] an IPv4-mapped IPv6 address is judged on its IPv4 address, in the form the URL parser gives it', function () {
+      for (const url of ['http://[::ffff:127.0.0.1]:4318', 'http://[::ffff:10.1.2.3]:4318', 'http://[::ffff:172.17.0.1]:4318']) {
+        assert.strictEqual(endpointRefusal(url), null, 'must accept ' + url);
+      }
+      for (const url of ['http://[::ffff:8.8.8.8]:4318', 'http://[::ffff:172.32.0.1]:4318']) {
+        assert.match(endpointRefusal(url) || '', /not host-local/, 'must refuse ' + url);
+      }
+      assert.strictEqual(isHostLocal('::ffff:127.0.0.1'), true);
+      assert.strictEqual(isHostLocal('[::ffff:7f00:1]'), true);
+      assert.strictEqual(isHostLocal('::ffff:808:808'), false);
+    });
+
     it('[OBSS] the emitter refuses a cleartext remote endpoint at startup', function () {
       // The configuration path is not the only way in: PlatformDB and the
       // environment both reach here without the CLI, so the emitter has to
