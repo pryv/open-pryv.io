@@ -187,19 +187,34 @@ describe('[ACUP] accesses.update', function () {
       assert.strictEqual(res.body.error.id, ErrorIds.InvalidOperation);
     });
 
-    it('[CR02] Rule B: narrowing app rejects with offendingChildren', async function () {
+    it('[CR02] Rule B: narrowing an app takes the shared accesses it manages with it: one left with no reach is deleted', async function () {
       // Shared depends on stream0Child (which inherits from stream0:manage).
-      // Narrow the app to NOT include stream0 → shared falls outside scope.
+      // Narrow the app to NOT include stream0: the shared reaches nothing.
       const res = await coreRequest
         .put(path(appAccessId))
         .set('Authorization', personalToken)
         .send({
           permissions: [{ streamId: stream1.attrs.id, level: 'contribute' }]
         });
-      assert.strictEqual(res.status, 400);
-      assert.strictEqual(res.body.error.id, ErrorIds.InvalidOperation);
-      assert.ok(Array.isArray(res.body.error.data.offendingChildren));
-      assert.ok(res.body.error.data.offendingChildren.includes(sharedAccessId));
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const gone = await coreRequest.get(path(sharedAccessId)).set('Authorization', personalToken);
+      assert.strictEqual(gone.status, 404, JSON.stringify(gone.body));
+    });
+
+    it('[CR08] narrowing an app narrows the shared accesses it manages to what it still reaches, as a new version, recorded', async function () {
+      // The shared first takes contribute on stream0Child (the app manages stream0); the app then keeps stream0 at read.
+      const widened = await coreRequest.put(path(sharedAccessId)).set('Authorization', personalToken)
+        .send({ permissions: [{ streamId: stream0Child.attrs.id, level: 'contribute' }] });
+      assert.strictEqual(widened.status, 200, JSON.stringify(widened.body));
+      const res = await coreRequest
+        .put(path(appAccessId))
+        .set('Authorization', personalToken)
+        .send({ permissions: [{ streamId: stream0.attrs.id, level: 'read' }] });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const shared = (await coreRequest.get(path(sharedAccessId + ':2')).set('Authorization', personalToken)).body.access;
+      assert.ok(shared != null, 'a new version of the shared access');
+      assert.deepStrictEqual(shared.permissions, [{ streamId: stream0Child.attrs.id, level: 'read' }]);
+      assert.strictEqual(shared.modifiedBy, 'system');
     });
 
     it('[CR03] Rule D: shared expires cannot exceed managing app expires', async function () {

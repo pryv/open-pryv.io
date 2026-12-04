@@ -1064,6 +1064,20 @@ describe('[CMCHS] cmc/handleSystem', () => {
       assert.equal(JSON.parse(calls[0].init.body).content.accessRef, 'acc-grant-a:3');
     });
 
+    it('[HSVR6] accesses made through the grant that could not be narrowed: not applied, retryable, the peer not told', async () => {
+      const { isRetryableReason } = require('../src/retryQueue.ts');
+      const mall = mallWith([VERSIONED_A], []);
+      const update = mall.accesses.update;
+      mall.accesses.update = async (...args) => { await update(...args); return { ...VERSIONED_A, serial: 3, narrowingFailed: ['child-1'] }; };
+      const trigger = answer({ accessId: 'acc-grant-a:2', newPermissions: STEPS });
+      const { r, calls } = await run(trigger, mall);
+      assert.deepEqual(r, { ok: false, reason: 'cmc-scope-update-narrowing-incomplete', detail: { accessId: 'acc-grant-a', accessIds: ['child-1'] } });
+      assert.equal(trigger.content.applied, undefined);
+      assert.equal(trigger.content.accessId, 'acc-grant-a:2', 'as asked: the retry asks it again');
+      assert.equal(calls.length, 0);
+      assert.equal(isRetryableReason(r.reason, r.detail), true);
+    });
+
     it('[HSVR3] a retry of an applied trigger only delivers again: a change made to the grant since stands', async () => {
       const mall = mallWith([VERSIONED_A], []);
       const trigger = answer({ accessId: 'acc-grant-a:2', newPermissions: STEPS });

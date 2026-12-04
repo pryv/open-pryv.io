@@ -57,7 +57,6 @@ const { ACCESS_CREATION_FORBIDDEN_MESSAGE } = require('business/src/accesses/Acc
 const { deleteAccessChain, notifyScopedAccessChange } = require('./helpers/accessDeletion.ts');
 // A consent grant whose permissions change re-cuts its live OAuth sessions.
 const { reconcileSessionsOfGrant } = require('./helpers/oauthSessionReconcile.ts');
-const { samePermissionKeys } = require('../routes/oauth2/types.ts');
 const cmc = require('cmc');
 const delegation = require('delegation');
 const { getLogger, ready } = require('@pryv/boiler');
@@ -101,7 +100,7 @@ type AccessesGetOneParams = { id: string; includeHistory?: boolean };
 type AccessesGetOneResult = { access?: AccessLike; current?: string; history?: AccessLike[] };
 type AccessesCreateParams = Partial<AccessLike> & { name?: string; permissions?: StreamPermission[]; clientData?: Record<string, unknown>; expireAfter?: number; deviceName?: string | null; randomAlias?: boolean; alias?: string };
 type AccessesCreateResult = { access?: AccessLike };
-type AccessesUpdateParams = { id: string; update: Partial<AccessLike> & { permissions?: StreamPermission[]; expires?: number | null; expireAfter?: number; clientData?: Record<string, unknown> | null }; targetAccess?: AccessLike; targetBase?: string };
+type AccessesUpdateParams = { id: string; update: Partial<AccessLike> & { permissions?: StreamPermission[]; expires?: number | null; expireAfter?: number; clientData?: Record<string, unknown> | null }; targetAccess?: AccessLike; targetBase?: string; narrowingFailed?: string[] };
 // __updateNotification: internal scratch slot between snapshotAndApplyUpdate
 // (producer) and emitUpdateNotifications (consumer); deleted before response.
 type AccessesUpdateResult = { access?: AccessLike; __updateNotification?: { baseId: string; serial: number; compositeId: string } };
@@ -1007,7 +1006,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     rescopeWebhooksOfUpdatedAccess,
     cmcAccessProvisionAppScopeHook,
     emitUpdateNotifications,
-    cmcAccessesUpdatePostHookMiddleware
+    cmcAccessesUpdatePostHookMiddleware,
+    refuseIncompleteNarrowing
   );
 
   // Mirror of `createDataStructureFromPermissions` for the update path: a
@@ -1232,10 +1232,10 @@ export default async function produceAccessesApiMethods (api: { register (...arg
             { managingAccessId: context.access.id }
           ));
         }
-        // Rules B/C + D — narrowing parent rejects if any managed shared
-        // would now sit outside the new scope/expiry.
-        const wouldBe = new AccessLogic(context.user.id, after);
-        await wouldBe.loadPermissions();
+        // Rule D: an expiry that a managed shared access would outlive is
+        // refused. A narrower scope is not: the managed shared accesses are
+        // narrowed with the app access once it is written (or deleted when
+        // nothing is left), see reconcileOAuthSessionsOfUpdatedAccess.
         const allAccesses = await fromCallback((cb: NodeCallback) =>
           storageLayer.accesses.find(context.user, {}, null, cb));
         const managed = (allAccesses || []).filter((a: { id: string; type?: string; createdBy?: string }) =>
@@ -1244,16 +1244,6 @@ export default async function produceAccessesApiMethods (api: { register (...arg
           managingAccessBase(a.createdBy) === target.id);
         const offendingChildren: string[] = [];
         for (const child of managed) {
-          if (wantsPermChange) {
-            const fits = await wouldBe.canManageAsChild({
-              type: 'shared',
-              permissions: child.permissions || []
-            });
-            if (!fits) {
-              offendingChildren.push(child.id);
-              continue;
-            }
-          }
           // a child without expiry outlives the new expiry too
           if (wantsExpiresChange && after.expires != null &&
               (child.expires == null || child.expires > after.expires)) {
@@ -1262,7 +1252,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
         }
         if (offendingChildren.length > 0) {
           return next(errors.invalidOperation(
-            'cannot narrow access: would orphan managed shared accesses',
+            'expires: a shared access it manages would outlive it',
             { offendingChildren }
           ));
         }
@@ -1345,14 +1335,30 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // The update is written: its audit row names the access.
     context.auditIntegrityPayload = { accessId: params.targetBase! };
     const updated = params.update?.permissions;
-    const before = (params.targetAccess as { permissions?: unknown[] } | undefined)?.permissions ?? [];
-    if (!Array.isArray(updated) || samePermissionKeys(before, updated)) return next();
+    // Run for the same set too: an update sent again finishes a narrowing an
+    // earlier one left undone.
+    if (!Array.isArray(updated)) return next();
     try {
-      await reconcileSessionsOfGrant(context.user, params.targetBase!);
+      const outcome = await reconcileSessionsOfGrant(context.user, params.targetBase!, { managed: true, source: 'account' });
+      params.narrowingFailed = outcome.failed;
     } catch (err) {
       getLogger('accesses').warn(`OAuth sessions of access ${params.targetBase} not re-cut after its update: ${(err as Error).message}`);
+      params.narrowingFailed = [params.targetBase!];
     }
     next();
+  }
+
+  /**
+   * Last: an update written whose managed accesses could not all be narrowed
+   * with it is answered as an error (the access is updated; sending the same
+   * update again, with the new id, narrows them).
+   */
+  function refuseIncompleteNarrowing (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
+    const failed = params.narrowingFailed ?? [];
+    if (failed.length === 0) return next();
+    return next(errors.invalidOperation('The access is updated, but ' + failed.length +
+      ' access(es) created through it could not be narrowed with it: send the update again with its new id.',
+    { id: 'managed-accesses-not-narrowed', accessIds: failed }));
   }
 
   /**

@@ -193,18 +193,20 @@ function isLiveSessionOf (access: AccessRow, grantBaseId: string, now: number): 
  * Bring every live session of the grant `grantId` to what the grant covers
  * now. Resolves to the counts of sessions rewritten and deleted.
  */
-export async function reconcileSessionsOfGrant (user: SessionUser, grantId: string, opts: { managed?: boolean } = {}): Promise<{ updated: number; deleted: number }> {
+export async function reconcileSessionsOfGrant (user: SessionUser, grantId: string, opts: { managed?: boolean; source?: AccessWrite['source'] } = {}): Promise<{ updated: number; deleted: number; failed: string[] }> {
   const storageLayer = await getStorageLayer();
   const accessesRepository = storageLayer.accesses;
   const base = parseAccessRef(grantId).base;
   const grant = await fromCallback((cb: NodeCallback) =>
     accessesRepository.findOne(user, { id: base }, dbFindOptions, cb)) as AccessRow | null;
-  if (grant == null) return { updated: 0, deleted: 0 };
+  if (grant == null) return { updated: 0, deleted: 0, failed: [] };
   const now = timestamp.now();
   const all = await fromCallback((cb: NodeCallback) => accessesRepository.find(user, {}, dbFindOptions, cb)) as AccessRow[];
   const sessions = (all ?? []).filter((a) => isLiveSessionOf(a, base, now));
   let updated = 0;
   let deleted = 0;
+  // The created accesses left as they were: they have no refresh to repair them.
+  const failed: string[] = [];
   const logger = getLogger('accesses:oauth-reconcile');
   const GRANT_CHANGED = { source: 'oauth2', cause: 'grant-changed', grantId: base } as const;
   const webhooksRepository = new WebhooksRepository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses);
@@ -255,7 +257,8 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
     ? await fromCallback((cb: NodeCallback) => accessesRepository.find(user, {}, dbFindOptions, cb)) as AccessRow[]
     : all;
   const children = childrenOfGrant(remaining ?? [], base, timestamp.now());
-  const managed = opts.managed === true
+  // A personal access manages nothing this way: what it creates is the owner's.
+  const managed = opts.managed === true && grant.type !== 'personal'
     ? managedAccessesOf((remaining ?? []) as Array<AccessRow & { createdBy?: unknown }>, base, timestamp.now()).filter((a) => a.type === 'shared' && !children.some((c) => c.id === a.id))
     : [];
   const grantLogic = children.length + managed.length > 0 ? await loadGrantLogic(user.id, grant as AccessRow & Record<string, unknown>) : undefined;
@@ -278,6 +281,7 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       // It has no refresh: it keeps its reach until the grant's next change
       // or its expiry (at most its creating session's).
       logger.error(`access ${child.id} created by an OAuth session not narrowed after the change of its grant ${base}: ${(err as Error).message}`);
+      failed.push(child.id);
     }
   }
   for (const access of managed) {
@@ -287,14 +291,15 @@ export async function reconcileSessionsOfGrant (user: SessionUser, grantId: stri
       if (outcome === 'updated') updated++;
     } catch (err) {
       logger.error(`access ${access.id} created by the grant ${base} not narrowed after its change: ${(err as Error).message}`);
+      failed.push(access.id);
     }
   }
   if (updated > 0) pubsub.notifications.emit(user.username, USERNAME_BASED_ACCESSES_CHANGED);
-  return { updated, deleted };
+  return { updated, deleted, failed };
 
   /** One access the grant created, brought within it; its own update meanwhile is taken into account. */
   async function narrowManaged (listed: AccessRow): Promise<'same' | 'updated' | 'deleted'> {
-    const write = { source: 'cmc', cause: 'grant-changed', grantId: base } as const;
+    const write: AccessWrite = { source: opts.source ?? 'cmc', cause: 'grant-changed', grantId: base };
     let access: AccessRow | null = listed;
     for (let attempt = 0; attempt < 5; attempt++) {
       if (access == null) return 'same';

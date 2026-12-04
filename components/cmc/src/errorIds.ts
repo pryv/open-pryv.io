@@ -370,6 +370,10 @@ const CmcErrorIds = {
   SCOPE_UPDATE_NOTHING_TO_APPLY: 'cmc-scope-update-nothing-to-apply',
   // The grant update itself failed.
   SCOPE_UPDATE_LOCAL_APPLY_FAILED: 'cmc-scope-update-local-apply-failed',
+  // The grant changed, but accesses the counterparty made through it could
+  // not all be narrowed with it: not reported as applied, retried. Detail
+  // `{ accessId, accessIds }`.
+  SCOPE_UPDATE_NARROWING_INCOMPLETE: 'cmc-scope-update-narrowing-incomplete',
 
   // --- Group accounts: membership offers (refused at write and at accept) ---
   // A `consent/request-cmc` with `request.membership: true` asked for more

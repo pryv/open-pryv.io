@@ -787,6 +787,14 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
     };
   }
 
+  // The accesses the counterparty made through the grant are narrowed with
+  // it; one that could not be keeps the reach just withdrawn: not done. A
+  // retry writes the same set (no new version) and narrows them again.
+  const narrowingFailed = (updated as { narrowingFailed?: unknown } | null | undefined)?.narrowingFailed;
+  if (Array.isArray(narrowingFailed) && narrowingFailed.length > 0) {
+    return { ok: false, reason: CmcErrorIds.SCOPE_UPDATE_NARROWING_INCOMPLETE, detail: { accessId, accessIds: narrowingFailed } };
+  }
+
   // Record the outcome on the trigger BEFORE delivery: the content is both
   // what gets persisted (completed or failed) and what the collector
   // receives. A delivery failure after this point leaves a truthful

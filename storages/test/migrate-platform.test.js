@@ -42,8 +42,10 @@ describe('[MPKV] bin/migrate-platform.js: every platform row family', function (
   // anyone else (else the suite is skipped, and says why).
   let privateRqlite;
   before(async function () {
-    if (process.env.STORAGE_ENGINE !== 'postgresql') return this.skip();
+    // Before the skips: it must hold in every run, whatever ran before (a
+    // suite resetting the plugin loader left a barrel with no engine selected).
     await helpers.dependencies.init();
+    if (process.env.STORAGE_ENGINE !== 'postgresql') return this.skip();
     const { DBpostgresql } = require('../engines/postgresql/src/DBpostgresql.ts');
     pg = new DBpostgresql();
     await pg.init();

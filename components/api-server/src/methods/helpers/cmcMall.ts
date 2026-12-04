@@ -142,13 +142,17 @@ async function buildMallForCmc (): Promise<MallLike> {
       ? await fromCallback((cb: NodeCallback) => storageLayer.accesses.findOne({ id: userId }, { id: params.id }, null, cb)) as PluginAccess | null
       : null;
     const updated = await adapterUpdate(userId, params);
+    // The accesses made through it that could not be narrowed (the caller
+    // reports the change as not done, and its retry runs this again).
+    let narrowingFailed: string[] = [];
     if (Array.isArray(params?.update?.permissions)) {
       let username: string | undefined;
       try {
         username = (await usersRepository.getUserById(userId))?.username;
-        if (username != null) await reconcileSessionsOfGrant({ id: userId, username }, params.id, { managed: true });
+        if (username != null) narrowingFailed = (await reconcileSessionsOfGrant({ id: userId, username }, params.id, { managed: true })).failed;
       } catch (err: unknown) {
         getLogger('cmc:mall-accesses-adapter').warn(`OAuth sessions of access ${params.id} not re-cut after its update: ${(err as Error)?.message ?? err}`);
+        narrowingFailed = [params.id];
       }
       if (username != null && before != null && (updated.serial ?? null) !== (before.serial ?? null)) {
         try {
@@ -165,7 +169,7 @@ async function buildMallForCmc (): Promise<MallLike> {
         source: pluginOf(updated), cause: 'plugin', access: { id: params.id, type: before?.type, clientData: updated?.clientData ?? before?.clientData }, changed
       });
     }
-    return updated;
+    return narrowingFailed.length > 0 ? { ...updated, narrowingFailed } : updated;
   };
 
   async function afterVersionedUpdate (user: { id: string; username: string }, updated: PluginAccess): Promise<void> {

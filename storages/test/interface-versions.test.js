@@ -110,6 +110,9 @@ describe('[IFV] Storage engine interface versions', () => {
 
   describe('init()', () => {
     afterEach(() => { pluginLoader.reset(); });
+    // The loader is the barrel's: reset alone, it leaves a barrel that holds a
+    // storage layer and no engine selection for the suites that follow.
+    after(() => { require('../index.ts').reset(); });
 
     it('[IFVG] init() with the in-tree engines passes the version check', async () => {
       const fakeConfig = {

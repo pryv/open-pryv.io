@@ -281,9 +281,13 @@ describe('[OSUB] OAuth registry clients: what sessions create follows the grant;
     assert.equal(forbid.status, 200, JSON.stringify(forbid.body));
     const refused = await createChild(who, app.body.access.token, [{ streamId: 'b', level: 'read' }]);
     assert.equal(refused.status, 403, JSON.stringify(refused.body));
+    // The restriction reached its child with the owner's update (a new version of it).
+    const current = (await accesses(who)).find((a) => a.id.split(':')[0] === child.body.access.id);
+    assert.equal(current.id, child.body.access.id + ':1');
+    assert.ok(featuresOf(current.permissions).includes('accessCreation:forbidden'), JSON.stringify(current.permissions));
     // Its own child: narrowed by the app (scope rules only), and the
     // restriction rides along onto it.
-    const upd = await coreRequest.put('/' + who.username + '/accesses/' + encodeURIComponent(child.body.access.id))
+    const upd = await coreRequest.put('/' + who.username + '/accesses/' + encodeURIComponent(current.id))
       .set('Authorization', app.body.access.token).send({ permissions: [{ streamId: 'a', level: 'read' }] });
     assert.equal(upd.status, 200, JSON.stringify(upd.body));
     assert.deepEqual(streamsOf(upd.body.access.permissions), ['a:read']);

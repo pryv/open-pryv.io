@@ -410,6 +410,25 @@ describe('[CSER] cmc relationship access named by its versioned id', function ()
     assert.strictEqual(notice.content.accessRef, done.accessRef);
   });
 
+  it('[CSER13] a personal access manages nothing through this pass: what its token created is left alone, unread', async function () {
+    const { reconcileSessionsOfGrant } = require('api-server/src/methods/helpers/oauthSessionReconcile.ts');
+    const AccessLogic = require('business/src/accesses/AccessLogic.ts').default;
+    const me = (await coreRequest.get('/' + bob.username + '/access-info').set('Authorization', bob.token)).body;
+    const created = await coreRequest.post(bob.accessesPath).set('Authorization', bob.token).send({ type: 'shared', name: 'cser13-' + cuid(), permissions: [{ streamId: 'notes', level: 'read' }] });
+    assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+    const user = { id: await (await require('business/src/users/index.ts').getUsersRepository()).getUserIdForUsername(bob.username), username: bob.username };
+    const load = AccessLogic.prototype.loadPermissions;
+    let loaded = 0;
+    AccessLogic.prototype.loadPermissions = function (...args) { loaded++; return load.apply(this, args); };
+    try {
+      assert.deepStrictEqual(await reconcileSessionsOfGrant(user, me.id, { managed: true }), { updated: 0, deleted: 0, failed: [] });
+    } finally {
+      AccessLogic.prototype.loadPermissions = load;
+    }
+    assert.strictEqual(loaded, 0, 'nothing judged against the personal access');
+    assert.deepStrictEqual((await coreRequest.get(bob.accessesPath + '/' + created.body.access.id).set('Authorization', bob.token)).body.access.permissions, [{ streamId: 'notes', level: 'read' }]);
+  });
+
   it('[CSER5] an id that is no access reference, or names no relationship access, is answered as before', async function () {
     const h = await relate('cser5');
     const plain = (await accessesOf(bob)).find((a) => a.clientData?.cmc == null && a.type === 'personal');

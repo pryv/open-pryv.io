@@ -101,6 +101,13 @@
   (versioned when `permissions` change; `StaleAccessError`, `AccessGoneError`, `expectedSerial`, `modifiedBySerial`);
   `cmcMall` does the route's after-write steps. `permissionSet.sameEntries`. `[MAAV*]`, `[HSVR*]`, `[CSER6]` to `[CSER12]`,
   `[ACVR1]`.
+- Storage interface `baseStorage` 3 (no release carries it yet): `updateVersioned` is a required method of
+  `AccessesStorage`; conformance `[ASC7]` to `[ASC9]`. `snapshotHead` and `findHistory` are documented as not part of it.
+- `reconcileSessionsOfGrant` returns the accesses it could not narrow (`failed`), never narrows for a personal access,
+  and runs on every permissions update of `accesses.update` (`managed`, source `account`).
+- Test setup: `interface-versions` resets the whole barrel after resetting the plugin loader (`[MPKV]` found a barrel
+  with no engine selected once a failing migration was no longer ignored), and `[MPKV]` initialises the storages before
+  its skips, so the setup is checked in every run.
 - Retry loop: the outcome of a scope update a retry applied is kept on its record (`[RQSU1]`).
 - `reconcileSessionsOfGrant(user, grantId, { managed: true })`: the accesses a grant created are narrowed with it (`[CSERG6]`).
 - Test helpers: a migration that fails in `dependencies.init` fails the run (it was ignored, `[THFX3]`); a parallel

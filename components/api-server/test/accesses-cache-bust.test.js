@@ -166,6 +166,30 @@ describe('[ACBU] access writes bust the cache when a later step fails', function
     assert.strictEqual(gone.body.error.id, 'unknown-resource');
   });
 
+  it('[ACNR1] an accesses.update whose managed accesses could not all be narrowed answers an error; sent again with the new id, it narrows them', async function () {
+    const stream = await fixtureUser.stream({ id: 'nar-' + cuid(), name: 'nar ' + cuid() });
+    const appId = 'app_' + cuid();
+    await fixtureUser.access({ id: appId, type: 'app', name: 'nar app ' + cuid(), token: cuid(), permissions: [{ streamId: stream.attrs.id, level: 'manage' }] });
+    const managed = await fixtureUser.access({ id: 'shr_' + cuid(), type: 'shared', name: 'nar ' + cuid(), token: cuid(), createdBy: appId, permissions: [{ streamId: stream.attrs.id, level: 'contribute' }] });
+    let failures = 1;
+    replace(accessStorage, 'updateVersioned', (original) => function (u, target, update, cb) {
+      if (target.id === managed.attrs.id && failures-- > 0) return cb(new Error('storage down'));
+      return original.call(this, u, target, update, cb);
+    });
+    const listed = (await coreRequest.get(basePath + '/' + appId).set('Authorization', personalToken)).body.access;
+    const narrower = [{ streamId: stream.attrs.id, level: 'read' }];
+    const first = await coreRequest.put(basePath + '/' + listed.id).set('Authorization', personalToken).send({ permissions: narrower });
+    assert.strictEqual(first.status, 400, JSON.stringify(first.body));
+    assert.deepStrictEqual(first.body.error.data, { id: 'managed-accesses-not-narrowed', accessIds: [managed.attrs.id] });
+    const updated = (await coreRequest.get(basePath + '/' + appId + ':' + (Number(listed.id.split(':')[1] ?? 0) + 1)).set('Authorization', personalToken)).body.access;
+    assert.ok(updated != null, 'the app access is updated');
+    assert.strictEqual((await coreRequest.get(basePath + '/' + managed.attrs.id).set('Authorization', personalToken)).status, 200, 'premise: still as it was');
+    const again = await coreRequest.put(basePath + '/' + updated.id).set('Authorization', personalToken).send({ permissions: narrower });
+    assert.strictEqual(again.status, 200, JSON.stringify(again.body));
+    const narrowed = (await coreRequest.get(basePath + '/' + managed.attrs.id + ':1').set('Authorization', personalToken)).body.access;
+    assert.deepStrictEqual(narrowed?.permissions, [{ streamId: stream.attrs.id, level: 'read' }], JSON.stringify(narrowed));
+  });
+
   it('[ACBU3] a CMC / delegation access delete whose pre-read fails deletes nothing and reports the failure', async function () {
     // Without the row, the adapter cannot tell whether the accesses created
     // through this one go with it: deleting it alone would leave them

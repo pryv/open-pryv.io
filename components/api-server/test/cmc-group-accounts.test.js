@@ -818,6 +818,44 @@ describe('[CMCGA] cmc group accounts (in-process integration)', function () {
       assert.strictEqual(await tokenLivesOn(patient, child.token), null, 'no reach left: deleted');
     });
 
+    it('[CSERG7] a member access that could not be narrowed: the scope update fails, retryable; asked again, it narrows it', async function () {
+      const m = await joinGroup('team-ser-retry');
+      const p = await invitePatient(m.teamStream, m.membershipToken);
+      const child = await liveChild(m, p);
+      const reads = async (streamId) => (await coreRequest.get(patient.eventsPath).set('Authorization', child.token).query({ streams: [streamId] })).status === 200;
+      const collector = p.grant.permissions.find((x) => /:collectors:/.test(x.streamId)).streamId;
+      const storage = (await require('storage').getStorageLayer()).accesses;
+      const original = storage.updateVersioned;
+      let failures = 1;
+      storage.updateVersioned = function (u, target, update, cb) {
+        if (target.id === child.accessId && failures-- > 0) return cb(new Error('storage down'));
+        return original.call(this, u, target, update, cb);
+      };
+      const ask = async () => {
+        const res = await coreRequest.post(patient.eventsPath).set('Authorization', patient.token).send({
+          streamIds: [collector], type: 'consent/scope-update-cmc', content: { accessId: p.grant.id, newPermissions: [{ streamId: 'notes', level: 'read' }] },
+        });
+        assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+        return await pollUntil('scope update settled', async () => {
+          const c = (await coreRequest.get(patient.eventsPath + '/' + res.body.event.id).set('Authorization', patient.token)).body.event.content;
+          return c.status === 'completed' || c.status === 'failed' ? c : null;
+        });
+      };
+      try {
+        const first = await ask();
+        assert.strictEqual(first.status, 'failed', JSON.stringify(first));
+        assert.strictEqual(first.failure.reason, 'cmc-scope-update-narrowing-incomplete');
+        assert.deepStrictEqual(first.failure.detail.accessIds, [child.accessId]);
+        assert.strictEqual(first.applied, undefined);
+        assert.ok(await reads('vitals'), 'premise: still wider');
+        const again = await ask();
+        assert.strictEqual(again.status, 'completed', JSON.stringify(again));
+        assert.ok(!(await reads('vitals')) && await reads('notes'));
+      } finally {
+        storage.updateVersioned = original;
+      }
+    });
+
     it('[CSERG3] a member access the patient updated on its own core: the offboarding still deletes it, and the ask that finds it records its base id', async function () {
       const m = await joinGroup('team-ser-child');
       const p = await invitePatient(m.teamStream, m.membershipToken);

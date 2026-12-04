@@ -105,5 +105,52 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn) {
       assert.strictEqual(sizes.over, 1);
       assert.ok(sizes.max >= 108 && sizes.max <= 110, String(sizes.max));
     });
+
+    const versioned = (id, serial, update) => promised((cb) => storage.updateVersioned(userId, { id, serial }, update, cb));
+    const history = async (id) => await storage.findHistory(userId, id);
+    const stamps = (serial, extra = {}) => ({ modified: 100 + serial, modifiedBy: 'system', modifiedBySerial: null, serial, ...extra });
+
+    it('[ASC7] updateVersioned() at the serial the access is at: a history row of the access as it was, the head updated', async () => {
+      const a = await insert({ permissions: [{ streamId: 's1', level: 'read' }] });
+      const first = await versioned(a.id, null, stamps(1, { permissions: [{ streamId: 's2', level: 'read' }] }));
+      assert.strictEqual(first.id, a.id);
+      assert.strictEqual(first.serial, 1);
+      assert.deepStrictEqual(first.permissions, [{ streamId: 's2', level: 'read' }]);
+      assert.strictEqual(first.token, a.token, 'the token stays');
+      const second = await versioned(a.id, 1, stamps(2, { name: 'renamed' }));
+      assert.strictEqual(second.serial, 2);
+      const rows = await history(a.id);
+      assert.deepStrictEqual(rows.map((r) => [r.serial ?? null, r.headId, r.permissions[0].streamId]), [[null, a.id, 's1'], [1, a.id, 's2']]);
+      assert.ok(rows.every((r) => r.id !== a.id));
+      if (a.integrity != null) {
+        assert.ok(rows.every((r) => typeof r.integrity === 'string'), 'each history row has its own hash');
+        assert.notStrictEqual(second.integrity, a.integrity);
+      }
+      const head = await promised((cb) => storage.findOne(userId, { id: a.id }, null, cb));
+      assert.deepStrictEqual([head.serial, head.name], [2, 'renamed']);
+    });
+
+    it('[ASC8] updateVersioned() at another serial, or of a deleted access, or one of another user: null, nothing written', async () => {
+      const a = await insert({});
+      assert.strictEqual(await versioned(a.id, 1, stamps(2)), null);
+      await versioned(a.id, null, stamps(1));
+      assert.strictEqual(await versioned(a.id, null, stamps(2)), null);
+      assert.strictEqual(await versioned(a.id, 2, stamps(3)), null);
+      assert.strictEqual((await history(a.id)).length, 1);
+      const theirs = await insert({}, otherId);
+      assert.strictEqual(await versioned(theirs.id, null, stamps(1)), null);
+      const gone = await insert({});
+      await promised((cb) => storage.delete(userId, { id: gone.id }, cb));
+      assert.strictEqual(await versioned(gone.id, null, stamps(1)), null);
+      assert.strictEqual((await history(gone.id)).length, 0);
+      assert.strictEqual(await versioned('no-such-access', null, stamps(1)), null);
+    });
+
+    it('[ASC9] updateVersioned(): of two at the same serial, one is written', async () => {
+      const a = await insert({});
+      const both = await Promise.all([versioned(a.id, null, stamps(1, { name: 'x' })), versioned(a.id, null, stamps(1, { name: 'y' }))]);
+      assert.strictEqual(both.filter((r) => r != null).length, 1);
+      assert.strictEqual((await history(a.id)).length, 1);
+    });
   });
 }

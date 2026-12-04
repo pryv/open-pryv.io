@@ -39,7 +39,8 @@ const PINS = {
     interfaces: {
       AccessesStorage: [
         'countHeld',
-        'permissionCounts'
+        'permissionCounts',
+        'updateVersioned'
       ],
       DeletionNoticesLocalDB: [
         'countPending',
