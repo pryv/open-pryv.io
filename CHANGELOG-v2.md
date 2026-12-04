@@ -217,13 +217,15 @@ that id with the stored base id and did not find the access:
 - **Behaviour change: narrowing an `app` access is no longer refused because shared accesses it manages would be
   wider** (it was `invalid-operation`, "would orphan managed shared accesses", `data.offendingChildren`). They are
   narrowed with it to what it still reaches, each as a new version (`modifiedBy: system`, an `accesses.changed` audit
-  record, cause `grant-changed`), and deleted when nothing is left. Same rule as a consent scope update: a person
+  record, cause `grant-changed`), and deleted when nothing is left (a deletion is not undone by widening the app
+  access again). Same rule as a consent scope update: a person
   narrowing a consent is no longer blocked by the accesses the counterparty made. An expiry the managed accesses
   would outlive is still refused. If one of them cannot be written, the update is written and answered `400`
   `invalid-operation`, `data: { id: 'managed-accesses-not-narrowed', accessIds }`: sending it again with the new id
-  finishes it. Adding a feature restriction to an app access also reaches the shared accesses it manages.
+  finishes it. Adding a feature restriction to an app access also reaches the shared accesses it manages; lifting it
+  on the app access later does not lift it on them.
 - A scope update in the same case fails with `cmc-scope-update-narrowing-incomplete` (`failure.detail = { accessId,
-  accessIds }`), not applied, and is retried.
+  accessIds }`): the grant is already changed, the accesses listed are not narrowed yet; the retry narrows them.
 
 ### `accesses.update`: two updates of one version
 
