@@ -128,8 +128,8 @@ async function unregisterNewCore ({ platformDB, coreId, ip }: UnregisterOpts): P
     if (typeof platformDB.deleteCoreInfo === 'function') {
       await platformDB.deleteCoreInfo(coreId);
     } else {
-      // Fallback: the row stays in place, unavailable. No PlatformDB engine
-      // exposes deleteCoreInfo today, so this is the path taken outside tests.
+      // Fallback for an engine without deleteCoreInfo (the in-tree engines
+      // have it): the row stays in place, unavailable.
       await platformDB.setCoreInfo(coreId, { ...existing, available: false });
     }
     coreInfoDeleted = true;
