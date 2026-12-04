@@ -30,6 +30,8 @@
 - **HF series query with `toDeltaTime=0` (behaviour change)**: answers no point, as the bound is exclusive and a
   stored deltaTime is never negative. A zero `toDeltaTime` was read as "no bound" and every point was answered.
   `fromDeltaTime=0` still matches every point.
+- **HF series points: a negative number given as text (`"-3.5"`) is accepted in a number field**, as the
+  number `-3.5` is. It was refused 400 as not a number.
 
 ### Fixes found while checking the methods' doc comments
 

@@ -22,7 +22,8 @@ class NumberType {
   }
 
   coerceString (str: string): number {
-    const reNumber = /^\d+(\.\d+)?$/;
+    // Decimal notation, signed: a negative value given as text is a number too.
+    const reNumber = /^-?\d+(\.\d+)?$/;
     if (!reNumber.test(str)) {
       throw new errors.InputTypeError(`Doesn't look like a valid number: '${str}'.`);
     }
