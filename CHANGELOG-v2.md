@@ -54,6 +54,9 @@
   notice, the consent-grant revocation notice of a delegation detach and the group-member sweep, as the
   `accesses.delete` revocation already was: a core that cannot reach its own public URL (or whose peer
   rules refuse it) no longer loses those notices.
+- **An in-process CMC delivery** (to an account of the same core) answers a body that is not JSON 400
+  `invalid-request-structure`, and any other failure that is not an API error 500 `unexpected-error`
+  without its message (logged), as the HTTP route does; it answered 500 with the raw message.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

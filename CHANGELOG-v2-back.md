@@ -36,6 +36,8 @@
   notice (delegations.ts) and the member sweep (`cmcMemberSweep.sweepFetch`, the application's API
   resolved per call). Test `[CN23B]`; the detach notice and the sweep are covered by `[DDET]` and
   `[CMCGA]` / `[CMCSA]` only (no test isolates their transport).
+- `localDelivery`: errors through `errorHandling.getPublicErrorData`, the JSON parse refused as
+  `invalidRequestStructure`. Test `[IPAU10]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

@@ -7,8 +7,11 @@
 import { MethodContext } from 'business/src/MethodContext.ts';
 import type { CustomAuthFunction } from 'business/src/MethodContext.ts';
 import { getUsersRepository } from 'business/src/users/index.ts';
-import { getConfigSync } from '@pryv/boiler';
+import { getConfigSync, getLogger } from '@pryv/boiler';
+import { factory as errors, APIError, errorHandling } from 'errors';
 import { auditRefusedCall, callAudited } from './auditedCall.ts';
+
+const logger = getLogger('methods:local-delivery');
 
 type Api = { call: (context: MethodContext, params: unknown, callback: (err: unknown, result: unknown) => void) => void };
 type NetworkFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -55,12 +58,20 @@ function localFirstFetch (api: Api, storageLayer: unknown, networkFetch: Network
       await context.init();
       await context.retrieveExpandedAccess(storageLayer as Parameters<MethodContext['retrieveExpandedAccess']>[0]);
       authenticated = true;
-      const params = JSON.parse(String(init?.body ?? '{}'));
+      let params: unknown;
+      try {
+        params = JSON.parse(String(init?.body ?? '{}'));
+      } catch (_e) {
+        throw errors.invalidRequestStructure('The request body is not valid JSON.');
+      }
       return Response.json(await callAudited(api, context, 'events.create', params), { status: 201 });
     } catch (err) {
       if (!authenticated && context.user?.id != null) await auditRefusedCall(context, 'events.create', err);
-      const e = err as { httpStatus?: number; id?: string; message?: string };
-      return Response.json({ error: { id: e?.id ?? 'unexpected-error', message: e?.message ?? String(err) } }, { status: e?.httpStatus ?? 500 });
+      // Answered as the HTTP path answers it: an API error as is, anything
+      // else logged and answered 500 without its message.
+      if (!(err instanceof APIError)) logger.error('in-process delivery failed: ' + (err instanceof Error ? err.message : String(err)));
+      const status = err instanceof APIError ? err.httpStatus ?? 500 : 500;
+      return Response.json({ error: errorHandling.getPublicErrorData(err as Error) }, { status });
     }
   };
 }

@@ -130,6 +130,16 @@ describe('[IPAU] audit records of in-process API calls', function () {
     assert.deepStrictEqual(none, []);
   });
 
+  it('[IPAU10] a body that is not JSON is answered 400 invalid-request-structure, as on the HTTP path, never a raw message', async function () {
+    const { localFirstFetch } = require('api-server/src/methods/helpers/localDelivery.ts');
+    const fetch = localFirstFetch(global.app.api, global.app.storageLayer, async () => Response.json({}, { status: 418 }));
+    const url = config.get('service:api').replace('{username}', username) + 'events';
+    const res = await fetch(url, { method: 'POST', headers: { authorization: token }, body: '{not json' });
+    const body = await res.json();
+    assert.strictEqual(res.status, 400, JSON.stringify(body));
+    assert.strictEqual(body.error.id, 'invalid-request-structure');
+  });
+
   it('[IPAU4] the one-time secret of a credential hand-off is recorded, without the token nor the key; its refusal too', async function () {
     let res;
     const found = await added('sharedSecrets.create', async () => { res = await handoff(); });
