@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 35 (2026-12-03), covering releases 2.0.0-rc.40 to 2.0.0-rc.98.
+**Report revision:** 36 (2026-12-04), covering releases 2.0.0-rc.40 to 2.0.0-rc.99.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -67,7 +67,9 @@ building and a review of the OAuth review routes, made in December 2026, added t
 2.0.0-rc.96, and a dependency advisory published on 2026-12-01 and a review of the consent check on
 access requests, made in December 2026, added the two fixed in 2.0.0-rc.97, and a review of account
 delegation (chains of delegates and the credentials delegation keeps), made in December 2026, added
-the four fixed in 2.0.0-rc.98; they were
+the four fixed in 2.0.0-rc.98, and a review of how the consent handshake establishes a
+counterparty's identity, and of the limits of delegation invites and of controlled-account
+creation, made in December 2026, added the seven fixed in 2.0.0-rc.99; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -79,17 +81,17 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 84 findings, each rated and described individually in
+The review and its follow-ups recorded 91 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
 | Severity | Fixed | Open | Accepted |
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
-| High | 26 | 0 | 0 |
-| Medium | 42 | 0 | 0 |
-| Low | 10 | 0 | 0 |
-| **Total** | **84** | **0** | **0** |
+| High | 27 | 0 | 0 |
+| Medium | 46 | 0 | 0 |
+| Low | 12 | 0 | 0 |
+| **Total** | **91** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -163,6 +165,7 @@ its applicability is stated with it.
 | 2.0.0-rc.96 | 2026-12-01 | 1 Medium (a refused relationship revoke was carried out by the retry loop), 2 Low (PostgreSQL restore: item keys of a backup file reached the SQL text; an administrator could review its own account's OAuth applications); hardening (delegation failure answers without their internal detail, account erasure by an administrator with strict guards, platform trail reads recorded, no `username` in administration error logs, hosted-site `forwardQuery`); operator action: check past revokes in the retry records (see that release below), check a PostgreSQL core where an untrusted backup was restored, on a multi-core platform use the platform portal 0.4.0 (the default entry of this release), add `forwardQuery: false` to the portal's hosted site by hand, pull the new image, or `npm install` on a native install | yes (2026-12-01) |
 | 2.0.0-rc.97 | 2026-12-02 | 1 High (dependency `ws`: unbounded automatic pong replies could exhaust the server's memory, reachable without credential through the socket.io endpoint), 1 Low (the consent check on an access request read a cached copy of the access); hardening (`node-forge` 1.4.4, not reachable; managed user storage, off by default; auto-deletion sweep strict guards; legacy invitation cap; step-up refusals recorded); operator action: pull the new image, or `npm install` on a native install | yes (2026-12-02) |
 | 2.0.0-rc.98 | 2026-12-03 | 1 Medium (a delegate of a delegate obtained an owner-equivalent token of the first account), 3 Low (a delegate could read the credential that removes its own record of a delegation; the controlled account could obtain its delegate's token by signing in with the delegate's app id; with delegation off, a client could write a delegation marker on its own accesses); new administration surface, reviewed before release (the DNS zone in the platform store, permission `dns:zone` with a recent second factor, lockdown `permissions.refused`, DNS tool writes recorded in the platform trail); hardening (embedded DNS EDNS(0) with every UDP answer above 512 octets rate limited, team members and their delegates kept out of the OAuth review of their group's applications, managed store root listing); dependency update, not an audit finding: `fast-xml-parser` removed from the tree (GHSA-7cfw-w2rf-f3jc, moderate); operator action: before upgrading a core that runs the embedded DNS without `dns.records.root.ns`, check the NS names the registrar delegates to; on a multi-core platform the delegation rule holds once every core runs this release; end any token obtained through a chain of delegates (see that release below); a release earlier than this one refuses to start with `admin.lockdown.permissions`; pull the new image, or `npm install` on a native install | yes (2026-12-03) |
+| 2.0.0-rc.99 | 2026-12-04 | 1 High (a consent counterparty's identity was not bound to the host it was reached at), 4 Medium (pending delegation invites could hide an account's delegations; controlled-account creation bypassed the invitation-token rule of registration; counterparties whose identities collide after slugging shared streams; controlled-account creation stored an unproved e-mail address), 2 Low (a consent counterparty could edit a group member's chat reply on the group's copy; an account language reached the mail-service URL path); new administration surface, reviewed before release (rolling worker restart, configuration history and revert, `config:security`, secret fingerprints); new: per-group chat attribution (`memberAttribution`), an opt-in retention and an export of the platform trail, a short e-mail verification code; lower-severity fix: whole-core backups now carry the runtime DNS records; operator action: pin in `cmc.trustedPeers` any peer platform whose service information is not at `/reg/service/info` or `reg.<host>`; issue again consent invites minted by an earlier release that are refused at accept; on a platform where registration needs an invitation token, give one to integrations that create controlled accounts or set `delegation.accountCreation.followRegistrationPolicy: false`; with Let's Encrypt on, check `letsEncrypt.atRestKey` against the secret rule; set the verification mail templates again to print the code; pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-04) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -247,7 +250,8 @@ A summary of what the inventory covered. The full tables are internal working do
 Anonymous callers; personal accesses (a login session); MFA-pending sessions; app accesses; shared
 accesses; delegated accesses acting for another account (since 2.0.0-rc.98 a delegate token does not
 act as a delegate of a further account); consent and cross-account messaging
-accesses; capability URLs and bearer keys that are not accesses (access-request poll keys,
+accesses (since 2.0.0-rc.99 a counterparty is accepted only on the endpoint its own platform gives
+it); capability URLs and bearer keys that are not accesses (access-request poll keys,
 attachment read tokens, shared-secret keys, e-mail and password-reset links); OAuth2 clients and
 tokens; the admin key holder; administrators holding an administrator session, and the holder of a
 platform's one-time setup code (since 2.0.0-rc.91; since 2.0.0-rc.92 an administrator's role
@@ -261,7 +265,7 @@ attribution.
 |---|---|
 | API server: REST routes per account (events, streams, accesses, account, profile, MFA, webhooks, shared secrets, delegations, consent), batch calls, socket.io | public, access token |
 | Registration and access requests (`/reg/*`, `/users`, `/access/*`) | public, partly unauthenticated |
-| Administration (`/system/*`, `/reg/admin/*`, `/reg/records`, account deletion with the admin key) | admin key; on `/system/*`, since 2.0.0-rc.91, also an administrator session holding the route's permission, and a call carrying a foreign `Origin` without the admin key is refused; since 2.0.0-rc.92 a core's `admin.lockdown` can make writes read-only for every caller, and since 2.0.0-rc.98 refuse the acts of a listed permission (`admin.lockdown.permissions.refused`, today `dns:zone`) |
+| Administration (`/system/*`, `/reg/admin/*`, `/reg/records`, account deletion with the admin key) | admin key; on `/system/*`, since 2.0.0-rc.91, also an administrator session holding the route's permission, and a call carrying a foreign `Origin` without the admin key is refused; since 2.0.0-rc.92 a core's `admin.lockdown` can make writes read-only for every caller, and since 2.0.0-rc.98 refuse the acts of a listed permission (`admin.lockdown.permissions.refused`, today `dns:zone`); since 2.0.0-rc.99 a core's workers can be replaced one at a time through `/system/admin/core/restart-workers` (`cores:write`, a recent second factor), and writing an owner-only configuration key needs `config:security` |
 | Platform setup (`/system/setup/*`, the built-in setup page `GET /system/setup/`, since 2.0.0-rc.91) | public; the setup steps need the one-time setup code while setup is pending, and the page answers `404` once setup is done |
 | Administration portal settings (`GET /system/portal/settings`, since 2.0.0-rc.92) | public, nothing secret; a call with an `Origin` follows the `/system` origin rule |
 | OAuth2 authorization server and third-party sign-in callbacks | public; the current validation of the apps an account granted (`POST /oauth2/clients/validation`, since 2.0.0-rc.92) needs the account's personal token |
@@ -279,7 +283,8 @@ attribution.
 | PostgreSQL, InfluxDB, SQLite files | local |
 
 **Outbound calls:** webhooks, mail (SMTP or a mail service), SMS providers for MFA, core-to-core
-calls, cluster join acknowledgement, ACME, S3, the observability exporter, and (when turned on)
+calls, reads of a consent counterparty's public service information and of its granted access
+(`access-info`) to check its identity (since 2.0.0-rc.99), cluster join acknowledgement, ACME, S3, the observability exporter, and (when turned on)
 the OAuth2 client metadata documents and their key sets (https only, no redirect followed,
 private addresses refused, size, time and rate bounds).
 
@@ -295,7 +300,10 @@ sessions, on the platform database directly; since 2.0.0-rc.92 also role grants 
 trail), and since 2.0.0-rc.92 platform-wide configuration (`bin/platform-config.js`) and the stored
 form of access tokens (`bin/access-tokens.js`: status, re-key, rollback); since 2.0.0-rc.98
 `bin/dns-records.js` records each write and removal in the platform trail and refuses a write it
-cannot record. The configuration loader, the boot validation, and config-driven code loading were part of the review.
+cannot record. Since 2.0.0-rc.99 `bin/platform-config.js` also lists and reverts the configuration
+history and reports which file lines the store can replace, and `bin/admin.js audit export` writes the
+platform trail to a file and `bin/admin.js audit prune` removes its oldest records under the
+retention's rules. The configuration loader, the boot validation, and config-driven code loading were part of the review.
 The Docker image and its entrypoint (user, capabilities, owned directories) were reviewed as well.
 
 ### 3.4 File paths built from input
@@ -885,6 +893,7 @@ defect, planned work, or accepted. Items accepted as they are, with the reason:
   releases what it reserved.
 - **Operator action:** `node bin/emails-unproved-report.js` (read only) lists pending claims from
   before the upgrade that still hold an address.
+- **Since 2.0.0-rc.99:** controlled-account creation follows the same rule (see that release).
 
 #### Credential methods callable inside batch calls and socket.io
 
@@ -3107,7 +3116,8 @@ review over HTTP), reviewed before merge; and carries lower-severity fixes.
   hash of its username), no request body, address, token or secret value, and no error message.
   It is read with `GET /system/admin/audit` (`audit:read`) or `bin/admin.js audit tail`; each core
   answers for its own trail. The trail is outside account erasure and account backups, and has no
-  retention in this release. Before, administration acts reached syslog only, and the account,
+  retention in this release (since 2.0.0-rc.99 an opt-in per-core retention,
+  `audit.platformTrail.retentionDays`, and an export, see that release). Before, administration acts reached syslog only, and the account,
   core and status calls of an administrator session were attributed to `admin`.
 - **Operator action:** before upgrading, rename a zone key that appears in two regions or a
   hosting key in two zones of `hostings` (the boot refuses them); with unchanged configuration an
@@ -3720,7 +3730,8 @@ hardening of the OAuth review and of the managed store's listing.
   (`membership-unverified`). The rule also refuses an administrator whose account is an active delegate of an active
   member of the owner's account (`delegate-of-member`; `member-delegation-unverified` when it cannot be decided), for
   members on the owner's core; a member on another core is not covered. Remaining limit: the account-id match is a
-  guarantee only for membership offers minted by a platform core.
+  guarantee only for membership offers minted by a platform core (closed in 2.0.0-rc.99: the id is recorded only for a
+  member of the platform verified on its own endpoint, and the offer behind a membership is checked).
 - **Delegation, documented limit:** detaching a delegate does not revoke the relationship credentials (cross-account
   messaging endpoints, a membership's endpoint included) it already read from the account's `:_cmc:inbox`; the
   account rotates them by ending the relationship and creating it again.
@@ -3734,6 +3745,163 @@ hardening of the OAuth review and of the managed store's listing.
 - **Dependency `fast-xml-parser`** (GHSA-7cfw-w2rf-f3jc, moderate: regular-expression denial of service in its XML
   validator), pulled by the S3 client, is out of the tree (`@aws-sdk/xml-builder` 3.972.43). `npm audit --omit=dev`
   reports 0.
+
+### Fixed in 2.0.0-rc.99 (deployed)
+
+2.0.0-rc.99 fixes seven counted findings (one High, four Medium, two Low). The High and the other cross-account
+messaging findings were found by a review of how the consent handshake establishes a counterparty's identity and of
+what a counterparty's access may change, made in December 2026; the delegation findings by a review of the limits of
+delegation invites and of controlled-account creation, made in December 2026, and the last Low while the fix of one
+of them was reviewed. The release also ships new administration surface reviewed before release (rolling worker
+restart, configuration history), a per-group choice of what a member's chat reply discloses, a short e-mail
+verification code, and an opt-in retention of the platform trail.
+
+#### A consent counterparty's identity was not bound to the host it was reached at
+
+- **Severity:** High (counted). Impersonation across platforms in the consent handshake; precondition: an HTTPS
+  server the attacker controls, and an invite link or an accept to answer.
+- **What could happen:** in the consent handshake a peer names itself (`user@host`), in the offer read through an
+  invite link and in the accept the requester receives. That name was taken as written, so any server could present
+  itself as an account of another host, in both directions: on the accepter's side the grant and its token went to
+  the impersonating server, whose back-channel could also end the real relationship; on the requester's side a
+  relationship was recorded in a real account's name. Separately, a holder of an invite link could pass off as the
+  named account's grant one that account had given the holder, and record or re-pair a relationship on it.
+- **Affected:** releases up to 2.0.0-rc.98.
+- **What changed:** the identity is taken only when the endpoint used (invite link, granted `apiEndpoint`,
+  back-channel endpoint) is the one the named host's platform gives that user: this platform's own `service.api`,
+  the `api` template the host publishes at `https://<host>/reg/service/info` (then `https://reg.<host>/service/info`)
+  anchored on that host, or a `cmc.trustedPeers` pin. An incoming accept must carry a grant minted for this account
+  (`access-info` read with the granted token: role, the exact identity this account stamped on its offer, the
+  invite's scope, the named account). An offer is valid only in the offer stream of its own invite link; offer
+  identity fields are always stamped by the requester's core; back-channels and replacements must match the verified
+  endpoint. A refused handshake records nothing and sends nothing.
+- **Operator action:** pin in `cmc.trustedPeers` any peer platform whose service information is not at one of the two
+  addresses; consent invites minted by an earlier release that could not stamp the requester's identity are refused
+  at accept: issue them again.
+
+#### Pending delegation invites could hide an account's active delegate relationships
+
+- **Severity:** Medium (counted). Targeted availability; precondition: account delegation on, any account.
+- **What could happen:** relationships were read from the first 1000 delegation records of any status. Any account
+  could send another account enough invites to push its active relationships out of that window: getting a delegate
+  token, accepting or refusing an invite, listing controlled accounts and the checks made at account deletion then
+  missed them. Refusing an invite also removed the delegate's record of an active relationship.
+- **Affected:** releases up to 2.0.0-rc.98 with account delegation on.
+- **What changed:** relationships are read by status and by relationship id; an account holds at most 50 pending
+  invites received and 20 sent (`429 delegation-too-many-pending-invites`); invites expire after 30 days, those of
+  earlier releases included, and are deleted at the next write; `refuseAttach` acts on pending invites only.
+- **Operator action:** none.
+
+#### Controlled-account creation bypassed the invitation-token rule of registration
+
+- **Severity:** Medium where registration needs an invitation token, Low elsewhere (counted as Medium).
+- **What could happen:** `delegations.createAccount` created an account without the invitation token a registration
+  needs, so an account with delegation could open accounts on a closed platform, with no daily limit.
+- **Affected:** releases up to 2.0.0-rc.98 with account delegation on.
+- **What changed:** the method follows the registration policy (`invitationToken`, consumed on success), answers
+  `403` while the platform setup is pending, and is limited to 20 created accounts a day per account
+  (`429 delegation-too-many-accounts-created`). `delegation.accountCreation.followRegistrationPolicy: false` keeps
+  the previous behaviour of the token rule.
+- **Operator action:** on a closed platform, give invitation tokens to the integrations that create controlled
+  accounts, or set the opt-out.
+
+#### Counterparties whose identities collide after slugging shared streams and relationship keys
+
+- **Severity:** Low-Medium (counted as Medium). Precondition: a lookalike host and the victim's consent to a
+  relationship with it.
+- **What could happen:** a counterparty is named in stream ids by a slug that drops a port and maps `.` to `-`, so
+  `bob@clinic.example.com`, `bob@clinic-example.com` and `bob@clinic.example.com:8443` shared one: an account
+  related to two of them gave both the same per-peer chat and collector streams and the same relationship key.
+- **Affected:** releases up to 2.0.0-rc.98.
+- **What changed:** a new relationship is refused when its counterparty's slug is that of another counterparty of
+  the account (`cmc-counterparty-identity-conflict`); identities are compared exactly; the per-peer streams record
+  their counterparty. Stream ids are unchanged, nothing is migrated.
+- **Operator action:** none. Pairs that already shared a slug keep working; the core logs a warning naming the
+  accesses.
+
+#### A consent counterparty could edit a group member's chat reply on the group's copy
+
+- **Severity:** Low (counted). Integrity and attribution of a conversation record.
+- **What could happen:** the patient's back-channel access may write on the group's chat stream for that patient. It
+  could also update or trash a member's reply there, and such an update re-stamped the reply's sender as the
+  patient.
+- **Affected:** releases up to 2.0.0-rc.98 with group accounts in consent.
+- **What changed:** a counterparty access may update, trash or delete a chat or system message, or change its
+  attachments, only when it wrote it (`403 cmc-counterparty-not-author`). No permission level changed; every
+  delivery between cores is a create.
+- **Operator action:** none.
+
+#### Controlled-account creation stored an unproved e-mail as the account's address
+
+- **Severity:** Low-Medium where e-mail proof is required at registration (counted as Medium); denial and misdirected
+  mail, no takeover.
+- **What could happen:** an account creating a controlled account could give any address, which became that
+  account's e-mail and was reserved on the platform without proof: its owner could not register with it, and the
+  account's mails went to it.
+- **Affected:** releases up to 2.0.0-rc.98 with account delegation on.
+- **What changed:** where proof is required at registration, the address is the account's e-mail only with the proof
+  a registration needs (`emailProof`); otherwise it is recorded as pending, reserves nothing, and becomes the
+  account's e-mail when its holder opens the verification link or enters its code. On a multi-core platform the rule
+  holds once every core runs this release.
+- **Operator action:** none for the fix. Accounts created by a delegate with an address before the upgrade keep it.
+
+#### An account's language reached the mail-service URL
+
+- **Severity:** Low (counted). Applies with `services.email.method: microservice` only; the mail stays on the host
+  of the configured mail service.
+- **What could happen:** the account's language is a path segment of the URL a mail is posted to. Registration and
+  account updates checked its length only (5 characters at most), and the language of an account created by a
+  delegate was not checked at all: a crafted value could post the mail (service key, recipient, link or reset token)
+  to another path of the mail service.
+- **Affected:** releases up to 2.0.0-rc.98 with `services.email.method: microservice`.
+- **What changed:** a language that is not a language tag is replaced by `services.email.defaultLang` (else `en`)
+  for every mail and delivery method; `createAccount` refuses one.
+- **Operator action:** none.
+
+#### Hardening and changes in this release (not counted)
+
+- **Platform configuration** (new administration surface, reviewed before release): `POST
+  /system/admin/core/restart-workers` replaces a core's workers one at a time (`cores:write`, a recent second factor,
+  refused by the `cores` lockdown); the consent retry loop is handed from a replaced worker to its replacement
+  without overlap. Configuration history and revert (`GET /system/admin/platform-config/history`, `config:read`;
+  `bin/platform-config.js`), a sensitive value recorded as set with a fingerprint at most. New permission
+  `config:security` (owner only, platform scope) to write keys marked owner-only and to remove keys this release
+  does not know. Each core publishes keyed fingerprints of its platform-wide secrets, only for secrets the
+  production rule accepts, and only to `config:security` holders. `validateOnly` dry runs are not audited. With
+  Let's Encrypt on, `letsEncrypt.atRestKey` is held to the rule of the other required secrets.
+- **Group accounts: what a member's chat reply discloses.** A group account chooses, through
+  `account.setGroupSettings` (personal token of the owner or of its delegate, audited, every change kept), whether a
+  member's reply to a patient names the member's account (the default), a pseudonym (HMAC-SHA256 of the member's
+  identity under a random per-group key held in a hidden plugin stream no API returns), or nothing. The mode is fixed
+  when the message is written and the group's copy keeps the member's account; the patient's back-channel access
+  reads the forwarded shape only; a setting or key that cannot be read refuses the write, and an unknown stored
+  setting reads as `none`; a receiving core drops a pseudonym it cannot validate. Not covered: the access a member
+  opens on a patient's data still names that member.
+- **OAuth review:** a membership's member account id is recorded only for a member of this platform verified on its
+  own endpoint, and the offer behind a membership is checked, which closes the limit stated with 2.0.0-rc.98.
+- **Platform trail retention and export:** `audit.platformTrail.retentionDays` (per core, YAML only, never through
+  the platform store, so that an administrator session cannot shorten the record of its own acts; off by default)
+  removes records older than the period once a day, after writing a record of the removal in the trail and reading
+  it back. `bin/admin.js audit export` writes the trail as JSON Lines with a manifest and a SHA-256, and is recorded
+  in the trail. An opt-in watermark (`audit.platformTrail.pruneOnlyExported`) removes only what recorded exports
+  cover; `bin/admin.js audit prune` removes by hand under the same rules, records older than 30 days also where no
+  retention is set.
+- **Backups:** whole-core backups carry the runtime DNS records, the bare domain's row included (ACME challenge
+  records left out); a restore never replaces a record present in the store. The DNS records are keyed by name in
+  clear also under `platform.piiMode: hashed` (operator names, not account data): earlier documentation said
+  otherwise.
+- **Token introspection on a core that is not the platform database's leader** answers from that core's
+  replicated copy while it is fresh (`storages.engines.rqlite.localReadFreshnessMs`, 1000 ms by default). An
+  operator's client `revoke` or `suspend` made on another core reaches such a core's introspection answers after the
+  replication delay, where it was immediate. Revocation of a token by its client, deletion or expiry of its session
+  and withdrawal of consent stay immediate. Residual: a platform node down and back within a few seconds, without a
+  process noticing, can answer that process from its older copy until it has replayed those seconds of writes.
+- **Short e-mail verification code.** The 8-character code mailed next to the verification link has 40 bits,
+  so its security rests on the attempt budgets: 5 wrong tries per code and 10 per address of an account per day,
+  after which codes are refused without comparison. The code is kept only as an HMAC under a platform secret in the
+  cluster-wide store, never in the account's e-mail record; refusals are uniform. Residual: the endpoint is public, so
+  a third party who knows a username can spend an address's daily code budget; the link is not affected. Rate-limit
+  `/account/verify-email` at the edge.
 
 ---
 
@@ -3768,6 +3936,17 @@ chain is read without it. Dropping the last runs from `chain.json` is not detect
 the restore then yields the earlier state (as `--through-run` does). Keep the run count from
 `--inspect` with the restore secret if rollback matters. The chain lock relies on exclusive create
 and on the destination's clock being within a minute of the host's.
+
+**Consent counterparty identity.** Since 2.0.0-rc.99 a core accepts a counterparty only on the endpoint its own
+platform gives it. Peer cores of earlier releases do not make these checks on their own side; a malicious core still
+speaks for its own users (it can mint, on its own account, a grant naming any requester and serve offers for its own
+accounts); relationships recorded before that release are not re-verified (an older grant is verified when its
+back-channel next arrives). Two counterparties that already shared a slug on an account keep sharing their streams;
+on a per-peer stream created before that release, the first identity that relates again owns it.
+
+**Platform trail retention.** Anyone with shell access to a core can shorten the retention in its files or remove
+trail records, `bin/admin.js audit prune` included; each removal made by the server or by that command is recorded
+in the trail first. Keep an export outside the core where the trail must be kept.
 
 **Planned for the next major version:**
 
@@ -3871,3 +4050,4 @@ This report is updated with every release that carries a security fix:
 | 33 | 2026-12-01 | 2.0.0-rc.40 to 2.0.0-rc.96 | Adds 2.0.0-rc.96: three counted findings (Medium: a refused relationship revoke was carried out by the retry loop; Low: PostgreSQL restore item keys reached the SQL text; Low: an administrator could review its own account's OAuth applications), counts 78 (41 Medium, 6 Low); hardening of the administration routes and delegation answers, not counted. Deployed on the maintainers' platforms (2026-12-01). |
 | 34 | 2026-12-02 | 2.0.0-rc.40 to 2.0.0-rc.97 | Adds 2.0.0-rc.97: two counted findings (High: dependency `ws` memory exhaustion through the socket.io endpoint; Low: the consent check on an access request read a cached access), counts 80 (26 High, 7 Low); managed user storage reviewed before release with no counted finding; administration and cross-account messaging hardening, not counted. Deployed on the maintainers' platforms (2026-12-02). |
 | 35 | 2026-12-03 | 2.0.0-rc.40 to 2.0.0-rc.98 | Adds 2.0.0-rc.98: four counted findings in account delegation (Medium: a delegate of a delegate obtained an owner-equivalent token of the first account; Low: a delegate could read the credential that removes its own record of a delegation; Low: the controlled account could obtain its delegate's token by signing in with the delegate's app id; Low: with delegation off, a client could write a delegation marker), counts 84 (42 Medium, 10 Low); the DNS zone in the platform store reviewed before release with no counted finding; EDNS(0) in the embedded DNS with UDP answers above 512 octets rate limited (the 2.0.0-rc.90 DNS item updated); team members and their delegates refused by the OAuth review (the 2.0.0-rc.96 item aligned); sections 3.1, 3.2 and 3.3 updated. Deployed on the maintainers' platforms (2026-12-03). |
+| 36 | 2026-12-04 | 2.0.0-rc.40 to 2.0.0-rc.99 | Adds 2.0.0-rc.99: seven counted findings (High: a consent counterparty's identity was not bound to the host it was reached at; Medium: pending delegation invites could hide an account's delegations; Medium: controlled-account creation bypassed the invitation-token rule; Medium: counterparties whose identities collide after slugging shared streams; Medium: an unproved e-mail stored for a created account; Low: a consent counterparty could edit a group member's chat reply; Low: an account language reached the mail-service URL), counts 91 (27 High, 46 Medium, 12 Low); the rolling worker restart and configuration history reviewed before release with no counted finding; per-group chat attribution, the platform trail retention and the short e-mail verification code added; the 2.0.0-rc.92 platform trail, 2.0.0-rc.98 OAuth review and unproved e-mail items updated; sections 3.1, 3.2, 3.3 and 5 updated. Deployed on the maintainers' platforms (2026-12-04). |
