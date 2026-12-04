@@ -442,6 +442,34 @@ describe('[DPAT] delegate PAT (in-process integration)', function () {
       await assertWorking(third);
     });
 
+    it('[DPRN3] the delegate changes the webhook of an app access it created, also once its token was issued again (same access)', async function () {
+      const first = await issue();
+      const accessId = await assertWorking(first);
+      const streamId = 'dprn3-' + cuid().slice(-8).toLowerCase();
+      const stream = await coreRequest.post(owner.streamsPath).set('Authorization', owner.token).send({ id: streamId, name: streamId });
+      assert.strictEqual(stream.status, 201, JSON.stringify(stream.body));
+      // An app access the delegate creates through the API (its creator is the delegate's access).
+      const app = await coreRequest.post(owner.accessesPath).set('Authorization', first.body.token)
+        .send({ name: 'dprn3-app-' + cuid().slice(-8), type: 'app', permissions: [{ streamId, level: 'read' }] });
+      assert.strictEqual(app.status, 201, JSON.stringify(app.body));
+      const hook = await coreRequest.post('/' + owner.username + '/webhooks').set('Authorization', app.body.access.token)
+        .send({ url: 'https://dprn3.example/hook-' + cuid().slice(-8) });
+      assert.strictEqual(hook.status, 201, JSON.stringify(hook.body));
+      const hookPath = '/' + owner.username + '/webhooks/' + hook.body.webhook.id;
+      const before = await coreRequest.put(hookPath).set('Authorization', first.body.token).send({ state: 'inactive' });
+      assert.strictEqual(before.status, 200, JSON.stringify(before.body));
+
+      const out = await coreRequest.post('/' + owner.username + '/auth/logout').set('Authorization', first.body.token).send({});
+      assert.strictEqual(out.status, 200, JSON.stringify(out.body));
+      const second = await issue();
+      assert.notStrictEqual(second.body.token, first.body.token);
+      assert.strictEqual(await assertWorking(second), accessId, 'the same delegate access, its token rotated');
+      const after = await coreRequest.put(hookPath).set('Authorization', second.body.token).send({ state: 'inactive' });
+      assert.strictEqual(after.status, 200, 'still its own webhook: ' + JSON.stringify(after.body));
+      const del = await coreRequest.delete(hookPath).set('Authorization', second.body.token);
+      assert.strictEqual(del.status, 200, JSON.stringify(del.body));
+    });
+
     it('[DPRN2] after the session ended without a logout (idle expiry: the session is gone), the next issue answers a working token', async function () {
       const first = await issue();
       await assertWorking(first);
