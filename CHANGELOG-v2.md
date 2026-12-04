@@ -10,6 +10,13 @@
   delegation records of an account); a client that creates a parent, waits for the answer, then creates its child
   was not affected. No API change.
 
+### Fixes found while checking the business component's doc comments
+
+- **A batch call (`POST /<username>`) reads a Bearer or Basic `Authorization` header and the `auth` query
+  parameter**, as every other route does. It took the raw header only: `Bearer <token>` was read as the
+  token `Bearer` and answered 403 `invalid-access-token`, and `?auth=` was ignored. A path with a
+  trailing slash (`/<username>/`) was not affected.
+
 ### Fixes found while checking the methods' doc comments
 
 - **`auth.extIdCores` is refused inside a batch call or over socket.io** (`invalid-operation`), as the
