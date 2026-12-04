@@ -473,6 +473,19 @@ const CmcErrorIds = {
   // Requester side: an accept received before the one the relationship is
   // paired with (a later accept replaced it), refused; permanent.
   INCOMING_ACCEPT_SUPERSEDED: 'cmc-incoming-accept-superseded',
+  // Requester side: the record kept for an accept received through an invite
+  // link while it is handled. Read as the previous attempt's reason when the
+  // retry loop finishes an accept whose handling was cut (a worker stopped or
+  // crashed); retryable.
+  INCOMING_ACCEPT_UNFINISHED: 'cmc-incoming-accept-unfinished',
+  // Requester side: an accept retried from the queue found its single-use
+  // link claimed by another accepter's accept being handled. Nothing written;
+  // retried (the next attempt meets an open link, or a consumed one).
+  INCOMING_ACCEPT_LINK_CLAIMED: 'cmc-incoming-accept-link-claimed',
+  // Requester side: an accept retried from the queue could not read its
+  // link's capability access (a storage error, or the relationships it is
+  // judged against). Nothing written; retried.
+  INCOMING_ACCEPT_CAPABILITY_UNREADABLE: 'cmc-incoming-accept-capability-unreadable',
 } as const;
 
 type CmcErrorId = (typeof CmcErrorIds)[keyof typeof CmcErrorIds];
