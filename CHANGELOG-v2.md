@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixes found while checking the methods' doc comments
+
+- **`auth.extIdCores` is refused inside a batch call or over socket.io** (`invalid-operation`), as the
+  address lookups are: through them, the per-address budget of `POST /reg/ext-id/cores` did not apply,
+  and one request could test whether many blinded ids are claimed.
+
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 
 - **Behaviour change, no wire change.** A core now handles an accept delivered through an invite link before it

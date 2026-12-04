@@ -14,7 +14,7 @@
 import type { MethodNext as Next, ResultBag } from './_types.ts';
 import type { MethodContext as BaseMethodContext } from 'business/src/MethodContext.ts';
 import { factory as errors, APIError } from 'errors';
-import { basicAccessAuthorizationCheck, getParamsValidation, requirePersonalAccess } from './helpers/commonFunctions.ts';
+import { basicAccessAuthorizationCheck, getParamsValidation, requirePersonalAccess, refuseGenericDispatch } from './helpers/commonFunctions.ts';
 import * as methodsSchema from '../schema/accountMethods.ts';
 import { getExternalIdsService } from 'business/src/external-ids/service.ts';
 
@@ -95,8 +95,10 @@ export default async function (api: Api) {
   );
 
   // Unauthenticated: answers which core holds the id, never the account.
-  // Unknown namespace and unclaimed id answer the same 404.
+  // Unknown namespace and unclaimed id answer the same 404. Served over its own
+  // route only, where each lookup counts in the per-address budget.
   api.register('auth.extIdCores',
+    refuseGenericDispatch,
     getParamsValidation(methodsSchema.externalIdCores.params),
     async function lookupExternalIdCore (_context: MethodContext, params: { namespace: string, blindedValue: string }, result: ResultBag, next: Next) {
       try {

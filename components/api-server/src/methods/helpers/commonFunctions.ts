@@ -38,7 +38,9 @@ export const requirePersonalAccess = function requirePersonalAccess (context: Me
 /**
  * First step of every method that takes credentials (a password, a reset or
  * verification token, a one-time secret key) instead of an access token:
- * sign-in, registration, password reset, MFA recovery, secret retrieval.
+ * sign-in, registration, password reset, MFA recovery, secret retrieval; and
+ * of the unauthenticated lookups whose route keeps a per-address budget
+ * (address and external-id lookups).
  *
  * Such a method is served over its own HTTP route only. The generic
  * dispatchers (callBatch, socket.io) take the method id from the client and

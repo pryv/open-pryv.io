@@ -437,6 +437,18 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
         assert.strictEqual((await claim(c, { namespace: ns, blindedValue: blinded() })).status, 201);
       }
     });
+
+    it('[XIDLU4] the lookup is refused inside a batch call, where the budget would not apply', async function () {
+      const calls = [];
+      for (let i = 0; i < 12; i++) calls.push({ method: 'auth.extIdCores', params: { namespace: ns, blindedValue: i === 0 ? held : blinded() } });
+      const res = await coreRequest.post('/' + users.a.username).set('Authorization', users.a.token).send(calls);
+      assert.strictEqual(res.status, 200, res.text);
+      assert.strictEqual(res.body.results.length, calls.length);
+      for (const result of res.body.results) {
+        assert.strictEqual(result.error?.id, 'invalid-operation', JSON.stringify(result));
+        assert.strictEqual(result.server, undefined);
+      }
+    });
   });
 
   describe('[XIDG] the blinded value is never logged', function () {

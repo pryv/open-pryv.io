@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Methods: doc comments checked against the code, and the fixes it found
+
+- The doc comments of `components/api-server/src/methods/**` read against the code: wrong ones fixed,
+  signature restatements deleted (comments only, checked by a comment-free print of each file).
+- `auth.extIdCores`: `refuseGenericDispatch` first. Test `[XIDLU4]`.
+
 ### CMC: the answer to a delivered accept waits for its handling
 
 - `cmc/src/dispatch.ts` `createDispatchMiddleware`: an accept on a responses stream (`isIncomingAccept`, the stream
