@@ -23,8 +23,9 @@
   5xx) that meets a consumed link while its grant has no back-channel yet no longer deletes the grant: the earlier
   delivery may be the one that consumed the link, so the trigger is retried (new failure reason
   `cmc-handler-accept-awaiting-pairing`, retryable) and completes once the back-channel arrived. A grant still unpaired
-  when the retries run out is released as for any final failure. A requester worker stopping (deploy, restart) cuts
-  waiting deliveries: this is the case it covers.
+  when the retries run out is released as for any final failure. This heals a cut delivery whose handling went on
+  on the requester's side (a timeout, a proxy cut); a requester worker killed between consuming the link and writing
+  the back-channel (a stop past its bound) still ends, after the retries, with the grant released.
 
 ### Platform configuration: sign-in pages, allow-lists and the portal's address in the platform store
 

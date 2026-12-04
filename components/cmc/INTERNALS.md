@@ -793,7 +793,8 @@ account itself on `:_cmc:apps:*` stays fire-and-forget (its handler makes the ou
   redelivery meets the link its first delivery consumed before the back-channel reached the grant,
   `handleAccept` keeps the grant and retries (`cmc-handler-accept-awaiting-pairing`, only after a retryable delivery
   failure or a previous such attempt) instead of rolling it back; the next attempt finds the grant paired and
-  completes. On a live dispatch, or after a refusal, a consumed link still rolls the grant back.
+  completes, when the first handling went on. A handling killed between the consume and the back-channel write
+  never pairs the grant: it is released when the retries run out (residual). On a live dispatch, or after a refusal, a consumed link still rolls the grant back.
 - A requester core of an earlier release answers before handling: there `consumed` can follow the accepter's
   `completed` by a moment, and a client that reads the link right after its accept should poll briefly.
 
