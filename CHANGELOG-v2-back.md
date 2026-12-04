@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
+
+- `pg-protocol` before 1.15.0 serialises every message of the process through shared buffers: a statement parameter
+  that pg cannot serialise (a circular object, a BigInt inside an object, a throwing `toPostgres`, a stack overflow
+  on a very deep array) left its partial Bind message in them, sent in front of the next message of ANY connection.
+  That unrelated statement then failed (`invalid message format` on a live connection, `unsupported frontend
+  protocol` on a new one). 1.15.0 clears the buffers when serialising a parameter throws. `pg` 8.22.0 is the oldest
+  release requiring it (`^1.15.0`; the lockfile resolves 1.16.1, with `pg-pool` 3.14.0). No request path was found
+  where client JSON reaches pg unserialised (the engine stringifies JSON values itself, and deep values are refused
+  at validation), so this closed a latent cross-request failure rather than a reachable one. Ranges `^8.22.0` in the
+  root and `storages/engines/postgresql` package files. `npm audit`: unchanged (0 critical, 0 high, 5 moderate, all
+  dev-only; `--omit=dev`: nothing). Test `[PGQE10]` (fails with `pg` 8.18.0).
+
 ### PostgreSQL: a failed statement no longer closes its connection
 
 - `DatabasePG.query` took its statements through the pool's own `query`, which discards the client on ANY error: every

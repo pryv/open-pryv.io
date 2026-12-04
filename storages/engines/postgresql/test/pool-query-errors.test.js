@@ -125,6 +125,20 @@ describe('[PGQE] PostgreSQL pool: failed statements and the connection', functio
     assert.notStrictEqual(after, before, 'on a new connection');
   });
 
+  it('[PGQE10] a parameter that cannot be serialised does not break the next statement of another connection', async () => {
+    // pg's message serializer is shared by every connection of the process:
+    // before pg-protocol 1.15 a failed parameter left its bytes in it, sent in
+    // front of the next message of any connection.
+    const { db: failing } = await open();
+    const { db: other } = await open();
+    await pid(other); // a warm, idle connection
+    const circular = {};
+    circular.self = circular;
+    await failure(failing.query('SELECT $1::jsonb AS v', [circular]));
+    assert.strictEqual((await other.query('SELECT $1::int AS v', [7])).rows[0].v, 7, 'the other connection is served');
+    assert.strictEqual(typeof await pid(other), 'number');
+  });
+
   it('[PGQE3] a statement cancelled by statement_timeout keeps the connection', async () => {
     const { db, connects } = await open();
     await db.query('SET statement_timeout = 100');
