@@ -266,8 +266,8 @@ async function setPrimaryUnderLock (deps: Deps, ctx: UserContext, value: string,
   if (oldValue != null && oldValue !== value) {
     await reReserveOrWarn(ctx.username, oldValue, 'setPrimary'); // stays in container
   }
-  if (current != null) await container.setContent(ctx.userId, current, { primary: false });
-  await container.setContent(ctx.userId, target, { primary: true });
+  if (current != null) await container.setContent(ctx.userId, current, { primary: false }, ctx.accessId);
+  await container.setContent(ctx.userId, target, { primary: true }, ctx.accessId);
   return true;
 }
 
