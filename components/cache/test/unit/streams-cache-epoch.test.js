@@ -111,4 +111,24 @@ describe('[SEP] Streams-cache unset epoch', function () {
     cache.setStreams(u, 'local', ['fresh'], epoch);
     assert.deepStrictEqual(cache.getStreams(u, 'local'), ['fresh']);
   });
+
+  it('[SEP8] no tree is served while a streams write of the user is in progress', async function () {
+    // The write commits before its invalidation runs: meanwhile a storage read
+    // already returns the new stream, and a cache hit answered after it would
+    // take it back from the same caller.
+    const u = freshUserId();
+    const other = freshUserId();
+    await followed(u);
+    await followed(other);
+    cache.setStreams(u, 'local', ['before'], cache.getStreamsEpoch(u, 'local'));
+    cache.setStreams(other, 'local', ['x'], cache.getStreamsEpoch(other, 'local'));
+    assert.deepStrictEqual(cache.getStreams(u, 'local'), ['before']);
+    const over = cache.streamsWriteStarted(u);
+    assert.ok(cache.getStreams(u, 'local') == null, 'the tree cached before the write is not served during it');
+    assert.deepStrictEqual(cache.getStreams(other, 'local'), ['x'], 'another user is not concerned');
+    cache.unsetUserData(u);
+    over();
+    cache.setStreams(u, 'local', ['after'], cache.getStreamsEpoch(u, 'local'));
+    assert.deepStrictEqual(cache.getStreams(u, 'local'), ['after'], 'served again once the write is over');
+  });
 });

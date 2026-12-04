@@ -258,7 +258,10 @@ function _bumpStreamsEpoch (userId: string, storeId: string): void {
 // before the commit could put its older tree over the one of a read that
 // started after it, and hide the new stream from a caller that has already seen
 // it. No fill is kept while a write is in progress (writes of another process
-// are only covered by their invalidation message).
+// are only covered by their invalidation message). For the same reason no tree
+// is served meanwhile: the one cached before the write is still there until its
+// invalidation, while a storage read already returns the new stream, so a
+// caller that saw the stream through such a read was then answered without it.
 const streamsWritesByUserId = new Map<string, number>();
 /**
  * To call before a write of the user's streams; answers the function to call
@@ -275,6 +278,7 @@ function streamsWriteStarted (userId: string): () => void {
   };
 }
 function getStreams (userId: string, storeId = 'local') {
+  if (streamsWritesByUserId.has(userId)) return null;
   const streams = get(NS.STREAMS_FOR_USERID + storeId, userId);
   if (streams != null && isSynchroActive) synchro!.touchListener(userId);
   return streams;

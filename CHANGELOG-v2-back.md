@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Streams cache: no tree served while a write is in progress
+
+- `cache.getStreams` answers nothing while `streamsWriteStarted` counts a write of the user in this process (the
+  reader goes to storage). A write commits before its invalidation runs: in between, a storage read already returned
+  the new stream while the tree cached before the write was still served, so a caller that had seen the stream was
+  then refused `unknown-referenced-resource` when creating under it (concurrent first delegation records of an
+  account: the parent create answered "already exists" from a storage read, the child create read the older cached
+  tree). The fill side was fenced earlier; this is the read side. Test `[SEP8]`.
+
 ### Methods: doc comments checked against the code, and the fixes it found
 
 - The doc comments of `components/api-server/src/methods/**` read against the code: wrong ones fixed,
