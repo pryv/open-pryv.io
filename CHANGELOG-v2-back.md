@@ -223,6 +223,37 @@
   delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
   Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
 
+### CMC: names that hold `--`
+
+- `cmc/src/slug.ts`: run-length escape of hyphens in a name (`escapePiece` / `unescapePiece`), the separator read
+  back as the single run of exactly two, the plain form kept for what was accepted before (`[SLGE1]` to `[SLGE5]`:
+  frozen vectors, exhaustive injectivity on small alphabets; the vector tables are a cross-core contract, copied in
+  the client library's test). New `counterpartySlugOrNull`.
+- `counterpartyConflict.ts` compares stored counterparties through `counterpartySlugOrNull` (it concatenated the raw
+  names, which would have switched the conflict refusal off for names holding `--`, `[SLGE6]`).
+- `[SLGEA]` (whole life of a relationship, both roles), `[SLGEB]` (punycode platform), `[SLGEC]`.
+
+### CMC: `cmc.allowedPeerHosts`, `cmc audit-peers`
+
+- `business/src/outbound/peerAllowList.ts` (`createPeerHostPolicy`, `allowAllPeers`, `allowedPeerHostsProblems`,
+  `allowedPeerHostsWarnings`); `bin/check-config.js` runs `describeCmcConfig` (it did not check the `cmc` block); `peerIdentity.ts` exports `normaliseHost`, `templateShape`, `pinnedApiFor`.
+- `peerPolicy` in the CMC deps: required in `DispatchDeps` and the retry loop's boot deps, carried by the member sweep,
+  the `accesses.update` post-hook and the capability response hook (`cmcPeerPolicy()` in `cmcCounterpartyVerifier.ts`);
+  `cmc/src/peerHostGate.ts` (handler checks, the two write hooks; fail closed without a policy, test seam in
+  `cmc/test/_verifier.js`). `outbound.requestPeer` / `postToPeer`: `purpose: 'revocation'`, refusal kind
+  `peer-not-allowed`. The scope update handler judges the host before it changes the grant. OAuth authorize:
+  `offerUrlAllowed`.
+- The write hooks judge a child access on the grant it was made through (`clientData.cmc.viaAccessId` of a
+  `member-child`, refused when not found; else the access its `createdBy` names), `accesses.update` is gated like
+  `accesses.create`, and the inbox revoke of a counterparty outside the list is rebuilt from its protocol fields
+  (`revokeToEnforce`: `accessId` and this relationship's `scopeStreamId`; without `acceptEventId` nor `revokedAt`, so `handleIncomingRevoke` tears it all down). The hooks take `mall`.
+- `createInternalWriteGuardHook` and `createEventUpdateGuardHook` refuse `:_cmc:_internal` whatever the token.
+- `bin/cmc-scrub-credentials.js` exits through `exitOnceWritten` (both runs, and an error): an output above 64 KB
+  reaches a pipe whole (`[LGCF]`). A second signal still ends it at once.
+- `api-server/src/methods/helpers/cmcPeersAudit.ts`, `cmcVerifierSettings()`; `bin/admin.js` loads the `service.api`
+  plugins for `cmc` as for `managed-storage`; method id `admin.cli.cmc.peersAudited` (`audit/src/apiMethods/adminOps.ts`).
+- Tests `[CAPH*]` (unit, `cmc-allowed-peer-hosts.test.js`, check-config), `[CMAP*]` (`cmc-peers-audit.test.js`, admin CLI).
+
 ## 2.0.0-rc.99 - 2026-12-04
 
 ### Platform configuration foundations
@@ -333,37 +364,6 @@
   (`PRYV_CMC_LOOP_AFTER_PID`); `cmc/src/bootRetryLoop.ts` `predecessorGone` starts the retry loop, the member
   ledger pass and the deletion outbox pass once it ended (polled every 500 ms, at most 180 s), so a pending record is
   not sent by two workers. Test `[BRL11]`.
-
-### CMC: names that hold `--`
-
-- `cmc/src/slug.ts`: run-length escape of hyphens in a name (`escapePiece` / `unescapePiece`), the separator read
-  back as the single run of exactly two, the plain form kept for what was accepted before (`[SLGE1]` to `[SLGE5]`:
-  frozen vectors, exhaustive injectivity on small alphabets; the vector tables are a cross-core contract, copied in
-  the client library's test). New `counterpartySlugOrNull`.
-- `counterpartyConflict.ts` compares stored counterparties through `counterpartySlugOrNull` (it concatenated the raw
-  names, which would have switched the conflict refusal off for names holding `--`, `[SLGE6]`).
-- `[SLGEA]` (whole life of a relationship, both roles), `[SLGEB]` (punycode platform), `[SLGEC]`.
-
-### CMC: `cmc.allowedPeerHosts`, `cmc audit-peers`
-
-- `business/src/outbound/peerAllowList.ts` (`createPeerHostPolicy`, `allowAllPeers`, `allowedPeerHostsProblems`,
-  `allowedPeerHostsWarnings`); `bin/check-config.js` runs `describeCmcConfig` (it did not check the `cmc` block); `peerIdentity.ts` exports `normaliseHost`, `templateShape`, `pinnedApiFor`.
-- `peerPolicy` in the CMC deps: required in `DispatchDeps` and the retry loop's boot deps, carried by the member sweep,
-  the `accesses.update` post-hook and the capability response hook (`cmcPeerPolicy()` in `cmcCounterpartyVerifier.ts`);
-  `cmc/src/peerHostGate.ts` (handler checks, the two write hooks; fail closed without a policy, test seam in
-  `cmc/test/_verifier.js`). `outbound.requestPeer` / `postToPeer`: `purpose: 'revocation'`, refusal kind
-  `peer-not-allowed`. The scope update handler judges the host before it changes the grant. OAuth authorize:
-  `offerUrlAllowed`.
-- The write hooks judge a child access on the grant it was made through (`clientData.cmc.viaAccessId` of a
-  `member-child`, refused when not found; else the access its `createdBy` names), `accesses.update` is gated like
-  `accesses.create`, and the inbox revoke of a counterparty outside the list is rebuilt from its protocol fields
-  (`revokeToEnforce`: `accessId` and this relationship's `scopeStreamId`; without `acceptEventId` nor `revokedAt`, so `handleIncomingRevoke` tears it all down). The hooks take `mall`.
-- `createInternalWriteGuardHook` and `createEventUpdateGuardHook` refuse `:_cmc:_internal` whatever the token.
-- `bin/cmc-scrub-credentials.js` exits through `exitOnceWritten` (both runs, and an error): an output above 64 KB
-  reaches a pipe whole (`[LGCF]`). A second signal still ends it at once.
-- `api-server/src/methods/helpers/cmcPeersAudit.ts`, `cmcVerifierSettings()`; `bin/admin.js` loads the `service.api`
-  plugins for `cmc` as for `managed-storage`; method id `admin.cli.cmc.peersAudited` (`audit/src/apiMethods/adminOps.ts`).
-- Tests `[CAPH*]` (unit, `cmc-allowed-peer-hosts.test.js`, check-config), `[CMAP*]` (`cmc-peers-audit.test.js`, admin CLI).
 
 ### CMC: one counterparty per slug
 
