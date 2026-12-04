@@ -46,9 +46,16 @@
 - Templated addresses: `templateSecrets.ts` `templatedValue` (a backtick literal as text pieces and `${NAME}`
   substitutions), `localClass` (`secret`, `label`: `USERNAME`, `plain`) with the classes each part of an
   address (host, path, query, fragment) accepts, `templatedLinkProblems`; `isAllowedHost` reads `*` labels
-  and `*.domain` entries; `hostOf` refuses a literal `*`. `templateValidator.ts` accepts a backtick literal
-  as `href` / `src` only, with one non-secret local per substitution. Tests `[MTPT1]`-`[MTPT5]`, `[MTRG]`,
-  `[CV-GA10]`.
+  and `*.domain` entries; `hostOf` takes a literal host of `[a-z0-9.-]` only (`parsedHost` for the addresses
+  of the text); a templated host's written-out characters are checked as ASCII before lower-casing; a
+  templated `href` / `src` goes through the templated rule before the `mailto:` / `cid:` ones.
+  `templateValidator.ts` accepts a backtick literal as `href` / `src` only, with one non-secret local per
+  substitution. `linkHostEntryProblem` also refuses a wildcard on a well-known hosting domain or a numeric
+  label; `templateLinkHosts` keeps a page host only when it is a host name. Tests `[MTPT1]`-`[MTPT6]`,
+  `[MTRG]`, `[MTRH]`, `[CV-GA10]`, `[EMFLA]`, `[CKLH1]`.
+- Mail variables: the password-reset mail is given `USERNAME`; `mail.sendTestSubstitutions` (fixed
+  `SEND_TEST_USERNAME`, a reserved word) for the send-test route and `bin/mail.js send-test`; `Platform`
+  refuses `undefined` as a new username (`PRINTED_PLACEHOLDERS`). Tests `[RSLK1]`, `[MA80]`, `[PLRR5]`.
 - api-server `helpers/ownerGate.ts` (new): `holdsPlatformPermission`, `isStepUpMissing`, shared with
   `systemPlatformConfig.ts`; `routes/system.ts` checks the sensitive writes; method id
   `system.mailTemplates.validate` (not audited, `other` in the access usage).

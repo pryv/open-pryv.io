@@ -142,9 +142,21 @@ async function close (): Promise<void> {
   state = null;
 }
 
+/**
+ * The account name of a test mail (send-test): a fixed label no new account
+ * can take (a reserved word), never the recipient's free text, which a
+ * templated address (`https://${USERNAME}.<domain>/`) would put in its host.
+ */
+const SEND_TEST_USERNAME = 'sample';
+
+/** The variables of a test mail sent to `email` (lower-case names kept for older templates). */
+function sendTestSubstitutions (email: string): Record<string, string> {
+  return { USERNAME: SEND_TEST_USERNAME, EMAIL: email, username: SEND_TEST_USERNAME, email };
+}
+
 // Exposed for tests + admin-surface consumers.
 const _internal = {
   get state () { return state; }
 };
 
-export { init, isActive, send, refresh, close, _internal };
+export { init, isActive, send, refresh, close, sendTestSubstitutions, SEND_TEST_USERNAME, _internal };

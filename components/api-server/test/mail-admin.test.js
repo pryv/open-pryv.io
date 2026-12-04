@@ -144,6 +144,34 @@ describe('[MAILADM] /system/admin/mail/* admin-key-gated routes', () => {
     assert.strictEqual(mail.isActive(), false, 'no transport was set up');
   });
 
+  it('[MA80] POST send-test gives a fixed sample account name, never the recipient\'s name', async () => {
+    const mail = require('mail');
+    await mail.close();
+    const type = 'sendtest-' + cuid();
+    // eslint-disable-next-line no-template-curly-in-string
+    await platformDB.setMailTemplate(type, 'en', 'html', 'a(href=`https://${USERNAME}.pryv.example/`) x\np #{USERNAME} #{EMAIL}');
+    await platformDB.setMailTemplate(type, 'en', 'subject', '| Test');
+    await mail.init({ getAllMailTemplates: () => platformDB.getAllMailTemplates(), smtp: { jsonTransport: true }, from: 'test@example.com' });
+    const sent = [];
+    const sender = mail._internal.state.sender;
+    const renderAndSend = sender.renderAndSend.bind(sender);
+    sender.renderAndSend = async (...args) => { const info = await renderAndSend(...args); sent.push(JSON.parse(info.message)); return info; };
+    try {
+      const res = await coreRequest
+        .post('/system/admin/mail/send-test')
+        .set(authHeaders())
+        .send({ type, lang: 'en', recipient: { email: 'ma61@example.com', name: 'evil.example/' } });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.strictEqual(sent.length, 1);
+      assert.ok(sent[0].html.includes('href="https://' + mail.SEND_TEST_USERNAME + '.pryv.example/"'), sent[0].html);
+      assert.ok(sent[0].html.includes(mail.SEND_TEST_USERNAME + ' ma61@example.com'), sent[0].html);
+      assert.ok(!sent[0].html.includes('evil'), sent[0].html);
+      assert.strictEqual(require('platform').platform.isUsernameReserved(mail.SEND_TEST_USERNAME), true, 'no account can take the sample name');
+    } finally {
+      await mail.close();
+    }
+  });
+
   it('[MA51] PUT refuses a template carrying code and stores nothing', async () => {
     const type = 'code-' + cuid();
     for (const pug of ['- global.x = 1\np x', 'p !{username}', 'p #{process.env.HOME}', 'include /etc/hosts']) {

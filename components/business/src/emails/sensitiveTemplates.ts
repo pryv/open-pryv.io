@@ -58,16 +58,20 @@ function shippedTypes (config: ConfigReader): Record<string, string> {
 }
 
 const HOST_NAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
-// A domain under which anyone may register a name: a wildcard on it would
-// allow any host (`*.com`, `*.co.uk`). One label is always one; these are the
-// common two-label ones.
-const PUBLIC_SECOND_LEVEL = /^(ac|co|com|edu|go|gov|mil|ne|net|or|org)\.[a-z]{2}$/;
+// Domains under which others get names: a wildcard on one would allow hosts
+// that are not the platform's. A short guard against a slip, not a list of
+// public suffixes: a top-level domain, the common second-level ones
+// (`*.co.uk`), and well-known hosting domains (`*.github.io`).
+const PUBLIC_SECOND_LEVEL = /^(ac|co|com|edu|go|gov|gouv|mil|ne|net|or|org)\.[a-z]{2}$/;
+const HOSTING_DOMAINS = new Set(['github.io', 'gitlab.io', 'herokuapp.com', 'netlify.app', 'vercel.app', 'pages.dev', 'workers.dev', 'web.app',
+  'firebaseapp.com', 'appspot.com', 'azurewebsites.net', 'cloudfront.net', 'amazonaws.com', 's3.amazonaws.com', 'blogspot.com', 'onrender.com', 'fly.dev']);
 
 /**
  * Why an entry of `services.email.templateLinkHosts` is refused, or null: a
- * host name, or `*.` followed by a domain that is not a public suffix (the
- * wildcard stands for one label: `*.example.com` allows `cdn.example.com`,
- * not `example.com` nor `a.b.example.com`).
+ * host name, or `*.` followed by a domain (the wildcard stands for one label:
+ * `*.example.com` allows `cdn.example.com`, not `example.com` nor
+ * `a.b.example.com`) that is not a top-level domain, a common second-level
+ * one, a well-known hosting domain or an IP address.
  */
 export function linkHostEntryProblem (entry: unknown): string | null {
   if (typeof entry !== 'string') return 'is not a host name';
@@ -76,7 +80,13 @@ export function linkHostEntryProblem (entry: unknown): string | null {
   if (!HOST_NAME.test(host) || host.includes('..')) {
     return 'is not a host name (no scheme, port or path; a wildcard is one leading `*.` label)';
   }
-  if (host !== name && (!host.includes('.') || PUBLIC_SECOND_LEVEL.test(host))) return 'is a wildcard on a public suffix';
+  if (host !== name) {
+    if (!host.includes('.') || PUBLIC_SECOND_LEVEL.test(host) || HOSTING_DOMAINS.has(host)) {
+      return 'is a wildcard on a domain where others get names (list your own domain, or each host)';
+    }
+    // `*.0.0.1` would allow `127.0.0.1`.
+    if (/\.\d+$/.test(host)) return 'is a wildcard on a numeric label (an IP address)';
+  }
   return null;
 }
 
@@ -104,7 +114,11 @@ export function templateLinkHosts (config: ConfigReader): string[] {
   for (const key of ['auth:passwordResetPageURL', 'auth:emailVerificationPageURL', 'service:account', 'portal:url', 'dnsLess:publicUrl']) {
     const value = config.get(key);
     if (typeof value !== 'string' || !/^https?:/i.test(value)) continue;
-    try { hosts.add(new URL(value).hostname.toLowerCase()); } catch { /* not an address: no host */ }
+    try {
+      // A host name only: a `*` in it would read as a wildcard entry.
+      const host = new URL(value).hostname.toLowerCase();
+      if (HOST_NAME.test(host)) hosts.add(host);
+    } catch { /* not an address: no host */ }
   }
   const domain = config.get('dns:domain');
   if (typeof domain === 'string' && HOST_NAME.test(domain.toLowerCase())) hosts.add('.' + domain.toLowerCase());

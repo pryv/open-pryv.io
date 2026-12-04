@@ -41,6 +41,10 @@ const DNS_SERVICE_NAMES = new Set(['reg', 'access', 'mfa', 'lsc']);
 // trail of the administration acts, audit storage). Refused for new names only,
 // so the command-line tools that take an id or a name never meet both.
 const INTERNAL_ACCOUNT_IDS = new Set(['platform-trail']);
+// What a mail template prints for a variable the mail is not given (a
+// templated address `https://${USERNAME}.<domain>/` in a mail without
+// USERNAME): no new account takes such a host. `null` is in the word list.
+const PRINTED_PLACEHOLDERS = new Set(['undefined']);
 
 /**
  * First path segments of an account's own routes (`/<username>/events`). On a
@@ -2031,7 +2035,7 @@ class Platform {
   isUsernameInReservedList (username: string): boolean {
     if (this.isUsernameRoutingReserved(username)) return true;
     const lower = username.toLowerCase();
-    return reservedWords.has(lower) || INTERNAL_ACCOUNT_IDS.has(lower) || ACCOUNT_ROUTE_SEGMENTS.has(lower);
+    return reservedWords.has(lower) || INTERNAL_ACCOUNT_IDS.has(lower) || ACCOUNT_ROUTE_SEGMENTS.has(lower) || PRINTED_PLACEHOLDERS.has(lower);
   }
 
   /**

@@ -58,4 +58,13 @@ describe('[PLRR] reserved usernames: routing names vs the word list', () => {
     }
     assert.equal(platform.isUsernameReserved('webhooks-of-mine'), false);
   });
+
+  it('[PLRR5] what a mail template prints for a variable it is not given is refused as a new username, not routing-reserved', () => {
+    const platform = new Platform();
+    for (const name of ['undefined', 'Undefined', 'null']) {
+      assert.equal(platform.isUsernameReserved(name), true, name);
+      assert.equal(platform.isUsernameRoutingReserved(name), false, 'an account that holds it keeps its host: ' + name);
+    }
+    assert.equal(platform.isUsernameReserved('undefined-x'), false);
+  });
 });

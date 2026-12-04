@@ -75,16 +75,24 @@ says so at start. Run `node bin/mail.js templates validate` after the upgrade.
 - `GET /system/admin/mail/templates` also answers, per row, `sha256`, `sensitive`, `secretLocals`, `inUse`,
   `problems` and `warnings`.
 - New key `services.email.templateLinkHosts` (list of host names, default empty, files only). An entry may
-  also be `*.example.com` (any one label under that domain); `*` alone, a wildcard on a public suffix (`*.com`,
-  `*.co.uk`) or an entry that is not a host name refuses the boot and `check-config`.
-- Templated addresses: in any template, an `href` (of an `a`) or a `src` (of an `img`) may be a backtick
-  literal holding variables, `` a(href=`https://${USERNAME}.pryv.me/`) `` (Pug does not replace `#{...}` in an
-  attribute); never a secret variable. In a template that prints a secret, `https://` (or `http://`) is
-  written out, a variable in the host is `USERNAME` as a whole label, the host with that label read as `*`
-  must be allowed (a subdomain of `dns.domain`, or a `*.domain` entry of `services.email.templateLinkHosts`),
-  other variables follow in the path, the query or the fragment only, and no user part, port or encoded
-  character is accepted in the host. A link that must carry a credential carries a one-time shared-secret
-  key (`POST /shared-secrets`), never a long-lived token: secrets stay limited to the link forms above.
+  also be `*.example.com` (any one label under that domain: list it only for a domain whose every name is
+  yours). `*` alone, a wildcard on a top-level domain, a common second-level one (`*.com`, `*.co.uk`), a
+  well-known hosting domain (`*.github.io`) or an IP address, or an entry that is not a host name refuses the
+  boot and `check-config` (a guard against a slip, not a full list). The host of a page address is listed
+  only when it is a host name.
+- Templated addresses: in any template, an `href` or a `src` may be a backtick literal holding variables,
+  `` a(href=`https://${USERNAME}.pryv.me/`) `` (Pug does not replace `#{...}` in an attribute); never a
+  secret variable. In a template that prints a secret, only of an `a` or an `img`: `https://` (or `http://`)
+  is written out (a backtick `mailto:` or `cid:` is refused), a variable in the host is `USERNAME` as a whole
+  label, the host with that label read as `*` must be allowed (under `dns.domain`, also deeper, as
+  `www.${USERNAME}.<domain>`; a `*.domain` entry of `services.email.templateLinkHosts` for the first label
+  only), other variables follow in the path, the query or the fragment only, and no user part, port, encoded
+  or non-ASCII character is accepted in the host; a quoted address holding `${...}` is refused (Pug prints it
+  as it is). A link that must carry a credential carries a one-time shared-secret key (`POST
+  /shared-secrets`), never a long-lived token: secrets stay limited to the link forms above.
+- The password-reset mail is also given `USERNAME`; a test mail (`send-test`) gives `USERNAME` the fixed
+  name `sample` (it gave the recipient's name or `send-test`, in lower case only) and `EMAIL`. A variable a
+  mail is not given prints `undefined` in a templated address: `undefined` is now refused as a new username.
 - `bin/mail.js templates validate` also lists what replaces a refused row, the templates of these mails that
   are not the shipped ones, and the addresses of other hosts in their text (same exit codes); `templates set`
   says when a template prints a secret and which hosts it names.

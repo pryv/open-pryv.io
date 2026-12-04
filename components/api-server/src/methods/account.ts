@@ -520,6 +520,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       type: 'to'
     };
     const substitutions = {
+      USERNAME: account.username,
       RESET_TOKEN: context.resetToken,
       RESET_URL: passwordResetPageURL,
       RESET_LINK: resetLink

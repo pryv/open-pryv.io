@@ -536,8 +536,9 @@ function checkMergeLanguage (config, problems) {
 }
 
 // services.email.templateLinkHosts: host names, or one leading `*.` label on a
-// domain that is not a public suffix. An entry that is neither would
-// otherwise be dropped without a word.
+// domain where others get no names (a short guard: a top-level domain, a
+// common second-level one, a well-known hosting domain, an IP address). An
+// entry that is neither would otherwise be dropped without a word.
 function checkTemplateLinkHosts (config, problems) {
   const { templateLinkHostsProblems } = require('../../components/business/src/emails/sensitiveTemplates.ts');
   for (const message of templateLinkHostsProblems(config)) {

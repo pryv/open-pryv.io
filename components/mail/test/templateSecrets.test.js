@@ -233,7 +233,13 @@ describe('[MTPP] where a mail template may print a secret', () => {
     'a templated image elsewhere': 'img(src=`https://${USERNAME}.other.example/l.png`)',
     'Pug interpolation in a quoted address (printed as it is)': 'a(href="https://#{USERNAME}.pryv.example") x',
     'two labels under a one-label wildcard': 'a(href=`https://a.${USERNAME}.wild.example/`) x',
-    'the bare domain of a wildcard': 'a(href=`https://wild.example/${USERNAME}`) x'
+    'the bare domain of a wildcard': 'a(href=`https://wild.example/${USERNAME}`) x',
+    'a templated mail address': 'a(href=`mailto:${USERNAME}@${EMAIL}`) x',
+    'a templated mail address glued to an address variable': 'a(href=`mailto:a@b${RESET_URL}`) x',
+    'a templated attached image': 'img(src=`cid:${EMAIL}`)',
+    'a templated mail address without a variable': 'a(href=`mailto:help@account.example.com`) x',
+    'a written-out * in the host': 'a(href=`https://*.pryv.example/`) x',
+    'a substitution in a quoted address (printed as it is)': 'a(href="https://${USERNAME}.pryv.example/") x'
   };
   for (const [label, src] of Object.entries(TEMPLATED_ACCEPTED)) {
     it(`[MTPT1] accepts a templated address: ${label}`, () => {
@@ -273,6 +279,15 @@ describe('[MTPP] where a mail template may print a secret', () => {
     assert.strictEqual(check('p(title=`x`) x').ok, false, 'a backtick literal is an address');
     assert.match(check(bodyWith('a(href="https://#{USERNAME}.pryv.example") x')).problems.join(' '), /backtick literal: `https:\/\/\$\{USERNAME\}\.example\.com`/);
     assert.match(check(bodyWith('a(href=`https://x${USERNAME}.pryv.example`) x')).problems.join(' '), /must be a whole label/);
+    assert.match(check(bodyWith('a(href="https://${USERNAME}.pryv.example/") x')).problems.join(' '), /backtick literal: `https:\/\/\$\{USERNAME\}\.example\.com`/);
+    assert.match(check(bodyWith('a(href=`mailto:${USERNAME}@x.example`) x')).problems.join(' '), /starts with https:\/\//);
+  });
+
+  it('[MTPT6] the written-out part of a templated host is ASCII: a character that lower-cases to one is refused', () => {
+    const kelvin = (host) => validateMailTemplate({ type: 'reset-password', lang: 'en', part: 'html', pug: bodyWith('a(href=`https://${USERNAME}.' + host + '/`) x') }, { linkHosts: ['.pryk.example'] });
+    assert.strictEqual(kelvin('pryk.example').ok, true);
+    assert.strictEqual(kelvin('pryK.example').ok, false, 'the Kelvin sign');
+    assert.match(kelvin('pryK.example').problems.join(' '), /letters, digits/);
   });
 
   it('[MTPT5] a templated address renders with the values, in the HTML and in the text alternative', async function () {

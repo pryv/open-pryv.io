@@ -257,7 +257,7 @@ async function runSendTest (platformDB, args) {
     type: args.type,
     lang: args.lang,
     recipient: { name: args.recipient, email: args.recipient },
-    substitutions: { username: 'send-test', email: args.recipient }
+    substitutions: mail.sendTestSubstitutions(args.recipient)
   });
   await mail.close();
   console.log(`send-test ok → ${args.recipient}`);

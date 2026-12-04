@@ -677,8 +677,11 @@ services:
     # portal.url, dnsLess.publicUrl, and dns.domain with its subdomains. For
     # example the host of a logo. `*.example.com` allows any one label under
     # example.com, also as a templated host (`https://${USERNAME}.example.com`,
-    # USERNAME as a whole label); `*` alone or on a public suffix (`*.com`,
-    # `*.co.uk`) refuses the boot. A templated address never holds a secret
+    # USERNAME as a whole label): list it only for a domain whose every name is
+    # yours. `*` alone, or a wildcard on a top-level domain, a common
+    # second-level one (`*.com`, `*.co.uk`), a well-known hosting domain
+    # (`*.github.io`) or an IP address refuses the boot (a guard against a
+    # slip, not a full list). A templated address never holds a secret
     # variable: a link that must carry a credential carries a one-time
     # shared-secret key (POST /shared-secrets), never a long-lived token. A
     # stored template that points elsewhere is not used: the bundled one is

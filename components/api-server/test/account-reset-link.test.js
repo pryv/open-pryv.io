@@ -58,10 +58,13 @@ describe('[RSLK] password-reset link', function () {
   }
 
   async function requestResetLink (pageURL) {
-    const vars = (await requestResetMail(pageURL)).global_merge_vars;
+    const message = await requestResetMail(pageURL);
+    const vars = message.global_merge_vars;
     return {
       link: new URL(vars.find((v) => v.name === 'RESET_LINK').content),
-      token: vars.find((v) => v.name === 'RESET_TOKEN').content
+      token: vars.find((v) => v.name === 'RESET_TOKEN').content,
+      username: vars.find((v) => v.name === 'USERNAME')?.content,
+      recipient: message.to[0]
     };
   }
 
@@ -74,9 +77,11 @@ describe('[RSLK] password-reset link', function () {
   });
 
   it('[RSLK1] a page URL without a query gets ?resetToken=', async function () {
-    const { link, token } = await requestResetLink('https://app.example.com/reset-password');
+    const { link, token, username, recipient } = await requestResetLink('https://app.example.com/reset-password');
     assert.strictEqual(link.origin + link.pathname, 'https://app.example.com/reset-password');
     assert.strictEqual(link.searchParams.get('resetToken'), token);
+    // A templated address may name the account's host.
+    assert.strictEqual(username, recipient.email.split('@')[0]);
   });
 
   it('[RSLK2] a page URL that already carries a query keeps its own parameters intact', async function () {

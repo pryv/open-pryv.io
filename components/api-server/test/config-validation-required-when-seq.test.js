@@ -415,9 +415,9 @@ describe('[CV-DEF] shipped default-config keeps optional keys optional', () => {
       }
     });
 
-    it('[CV-GA10] services.email.templateLinkHosts: a bare wildcard or one on a public suffix refuses the boot', () => {
+    it('[CV-GA10] services.email.templateLinkHosts: a bare wildcard or one on a domain where others get names refuses the boot', () => {
       const { checkTemplateLinkHosts } = require('../../../config/plugins/config-validation.js');
-      for (const bad of [['*'], ['*.com'], ['*.co.uk'], ['cdn.example', 'https://x.example'], 'cdn.example']) {
+      for (const bad of [['*'], ['*.com'], ['*.co.uk'], ['*.github.io'], ['cdn.example', 'https://x.example'], 'cdn.example']) {
         const problems = [];
         checkTemplateLinkHosts(scopedConfig({ services: { email: { templateLinkHosts: bad } }, auth: {} }, 'override-file'), problems);
         assert.strictEqual(problems.length, 1, JSON.stringify(bad));
@@ -525,6 +525,15 @@ describe('[EMFLB] config-validation mail switches', () => {
     return validate(config).then((all) => {
       assert.ok(all.some((p) => p.path.join(':') === 'services:email:enabled'), JSON.stringify(all.map((p) => p.path)));
     });
+  });
+
+  it('[EMFLA] the whole validation refuses a wildcard link host on a hosting domain', async () => {
+    const at = (hosts) => layeredConfig([['override-file', { services: { email: { templateLinkHosts: hosts } } }, '/etc/pryv/override.yml']]);
+    const bad = (await validate(at(['*.github.io']))).filter((p) => p.path.join(':') === 'services:email:templateLinkHosts');
+    assert.strictEqual(bad.length, 1, JSON.stringify(bad));
+    assert.match(bad[0].message, /"\*\.github\.io" is a wildcard on a domain where others get names/);
+    const good = (await validate(at(['pryv.github.io', '*.cdn.example']))).filter((p) => p.path.join(':') === 'services:email:templateLinkHosts');
+    assert.deepStrictEqual(good, []);
   });
 
   it('[EMFL6] enabled: true, enabled: false, unset and flat switches are no problem', () => {

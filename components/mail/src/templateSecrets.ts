@@ -100,13 +100,23 @@ export function isAllowedHost (host: string, linkHosts: readonly string[]): bool
   });
 }
 
-function hostOf (url: string): string | null {
+/** The host of an address, as the URL parser reads it; never with `*`, which stands for a variable label in a templated host. */
+function parsedHost (url: string): string | null {
   if (!/^https?:\/\/[^\s\\]+$/i.test(url)) return null;
   try {
     const host = new URL(url).hostname.toLowerCase();
-    // `*` stands for a variable label in a templated host: never a literal one.
     return host.includes('*') ? null : host;
   } catch { return null; }
+}
+
+/**
+ * The host of a literal `href` / `src`: letters, digits, `-` and `.` only (an
+ * IDN is in its `xn--` form here), not `$`, `{`, `}`, which the parser takes
+ * in a host and Pug prints as they are.
+ */
+function hostOf (url: string): string | null {
+  const host = parsedHost(url);
+  return host != null && /^[a-z0-9.-]+$/.test(host) ? host : null;
 }
 
 /**
@@ -175,6 +185,10 @@ function templatedLink (value: TemplatedValue): { host: string | null; problems:
   if (scheme == null) return { host: null, problems: ['a templated address starts with https:// (or http://) written out'] };
   let part: LinkPart = 'host';
   let host = '';
+  // The host's written-out characters are ASCII letters, digits, `-` and
+  // `.`, checked before lower-casing (which maps some other characters to
+  // ASCII ones); `*` is a variable's label, never written out.
+  let written = true;
   for (const [i, piece] of value.entries()) {
     if (typeof piece !== 'string') {
       const cls = localClass(piece.local);
@@ -189,12 +203,15 @@ function templatedLink (value: TemplatedValue): { host: string | null; problems:
     for (const c of i === 0 ? piece.slice(scheme[0].length) : piece) {
       if (part === 'host') {
         if (c === '/' || c === '?' || c === '#') part = c === '/' ? 'path' : c === '?' ? 'query' : 'fragment';
-        else host += c.toLowerCase();
+        else {
+          written &&= /^[a-zA-Z0-9.-]$/.test(c);
+          host += c.toLowerCase();
+        }
       } else if (c === '#') part = 'fragment';
       else if (c === '?' && part === 'path') part = 'query';
     }
   }
-  if (!/^[a-z0-9.*-]+$/.test(host)) {
+  if (!written || host === '') {
     problems.push('its host must be letters, digits, \'-\' and \'.\' only (no user, port or encoded character)');
   } else if (host.split('.').some((label) => label === '' || (label.includes('*') && label !== '*'))) {
     problems.push('a variable in its host must be a whole label (`https://${USERNAME}.example.com`)'); // eslint-disable-line no-template-curly-in-string
@@ -264,7 +281,7 @@ export function inspectTemplate (ast: PugNode, part: unknown, linkHosts: readonl
     }
     const text = node.type === 'Text' ? node.val : node.type === 'Code' && isLiteral(node.val) ? literalText(node.val) : null;
     if (typeof text === 'string') {
-      for (const m of text.matchAll(TEXT_URL)) textHosts.add(hostOf('https://' + m[1]) ?? '');
+      for (const m of text.matchAll(TEXT_URL)) textHosts.add(parsedHost('https://' + m[1]) ?? '');
     }
     for (const child of children(node)) collect(child);
   })(ast);
@@ -330,18 +347,20 @@ function placementProblems (ast: PugNode, linkHosts: readonly string[]): string[
     const value = literalText(val);
     if (value.includes('\\')) return refuse(line, `a backslash in '${name}' is not allowed`);
     if (name === 'style' && FETCHING_STYLE.test(value)) return refuse(line, 'a style that loads a resource is not allowed');
-    if (name === 'href' && MAIL_ADDRESS.test(value)) return;
-    if (name === 'src' && /^cid:/i.test(value)) return;
+    // A templated address is `http(s)://` only: a `mailto:` or `cid:` one is
+    // refused here, never read as the literal it is not.
     const templated = templatedValue(val);
     if (templated != null && (name === 'href' || name === 'src')) {
       for (const problem of templatedLinkProblems(templated, linkHosts)) refuse(line, `${name}=${val.trim()}: ${problem}`);
       return;
     }
+    if (name === 'href' && MAIL_ADDRESS.test(value)) return;
+    if (name === 'src' && /^cid:/i.test(value)) return;
     if (name === 'href' || name === 'src') {
       const host = hostOf(value);
       if (host == null || !isAllowedHost(host, linkHosts)) {
-        // Pug prints `#{...}` of an attribute as it is.
-        const hint = value.includes('#{') ? ' (to put a variable in an address, write it as a backtick literal: `https://${USERNAME}.example.com`)' : ''; // eslint-disable-line no-template-curly-in-string
+        // Pug prints `#{...}` and `${...}` of a quoted attribute as they are.
+        const hint = /[#$]\{/.test(value) ? ' (to put a variable in an address, write it as a backtick literal: `https://${USERNAME}.example.com`)' : ''; // eslint-disable-line no-template-curly-in-string
         refuse(line, `${name}=${JSON.stringify(value)} is not on a host of this platform (services.email.templateLinkHosts): it is not allowed${hint}`);
       }
     }

@@ -116,6 +116,17 @@ services:
       /required when services\.email\.sendVerifyEmail is true/);
   });
 
+  it('[CKLH1] a wildcard link host on a hosting domain is a problem', () => {
+    const res = runCheck(BASE + `
+services:
+  email:
+    templateLinkHosts: ['pryv.github.io', '*.github.io']
+`);
+    assert.strictEqual(res.status, 1, res.stdout + res.stderr);
+    assert.match(res.stderr, /services\.email\.templateLinkHosts: "\*\.github\.io" is a wildcard on a domain where others get names/);
+    assert.ok(!/"pryv\.github\.io"/.test(res.stderr), res.stderr);
+  });
+
   it('[EMFL9] the former object form of services.email.enabled is a problem, with the boot message; in the environment too', () => {
     const res = runCheck(BASE + `
 services:

@@ -523,22 +523,37 @@ other notices. A variable is a secret one by its name: `*_TOKEN`, `*_CODE`,
   `mailto:` followed by an address alone, images on the same hosts or `cid:`. List
   other hosts (the one of a logo, for example) in
   `services.email.templateLinkHosts`, on every core: host names, or `*.example.com`
-  for any one label under a domain (`*`, and a wildcard on a public suffix such as
-  `*.com` or `*.co.uk`, refuse the boot and `check-config`). An administrator holding
-  `dns:write` (`operator`) can create a host under `dns.domain`: review what an
-  `owner` links to there;
-- a templated address is an `href` (of an `a`) or a `src` (of an `img`) written as a
+  for any one label under a domain. `*` alone, and a wildcard on a top-level domain,
+  a common second-level one (`*.com`, `*.co.uk`), a well-known hosting domain
+  (`*.github.io`) or an IP address refuse the boot and `check-config`: a guard against
+  a slip, not a full list of the domains where others get names. List `*.domain` only
+  for a domain whose every name is yours: it allows every host one label under it,
+  literal links included, and the label `USERNAME` gives is chosen by the account
+  holder. The account-transfer mails go to a beneficiary with the holder's name in
+  such a host: under `dns.domain` the platform answers that host, under another
+  domain it is safe only if no user can get `<their username>.<domain>` there. An
+  administrator holding `dns:write` (`operator`) can create a host under
+  `dns.domain`: review what an `owner` links to there;
+- a templated address is an `href` of an `a` or a `src` of an `img` written as a
   backtick literal, `` a(href=`https://${USERNAME}.pryv.me/`) ``: Pug does not
-  replace `#{...}` in an attribute. `https://` (or `http://`) is written out; in the
+  replace `#{...}` (nor `${...}` in quotes) in an attribute. `https://` (or
+  `http://`) is written out (a backtick `mailto:` or `cid:` is refused); in the
   host, a variable is a whole label and only `USERNAME` (always one DNS label), and
   the host with each such label read as `*` must be allowed as above (under
-  `dns.domain`, or a `*.domain` entry for the first label: on a core without
-  `dns.domain`, `https://${USERNAME}.<domain>` needs that entry); any other variable
-  but a secret one may follow in the path, the query or the fragment. No user part,
-  port or encoded character in the host, and never a secret variable in such an
-  address. A link that must carry a credential carries a one-time shared-secret key
-  (`POST /shared-secrets`), never a long-lived token: the secrets of these mails stay
-  limited to the shipped link forms above.
+  `dns.domain`, `www.${USERNAME}.<domain>` too; a `*.domain` entry allows the first
+  label only: on a core without `dns.domain`, `https://${USERNAME}.<domain>` needs
+  that entry); any other variable but a secret one may follow in the path, the query
+  or the fragment. No user part, port, encoded or non-ASCII character in the host,
+  and never a secret variable in such an address. A link that must carry a
+  credential carries a one-time shared-secret key (`POST /shared-secrets`), never a
+  long-lived token: the secrets of these mails stay limited to the shipped link
+  forms above;
+- a variable the mail is not given prints `undefined` in a templated address.
+  `USERNAME` is given to every mail of an account (welcome, email verification,
+  password reset, MFA change, external id release, auto-deletion and transfer
+  mails, OAuth review decision) and not to the email-challenge one (no account
+  exists yet when it is sent). A test mail (`send-test`) gives `USERNAME` the fixed
+  name `sample`, which no account can take, and `EMAIL` the recipient's address.
 
 In every template, the tags that load or run something (`script`, `link`,
 `iframe`, `form`, `meta`...) and `on...` attributes are refused, written in Pug or as

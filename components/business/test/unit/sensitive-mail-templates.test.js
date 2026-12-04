@@ -44,16 +44,27 @@ describe('[MTRU] what the configuration says about mail templates', () => {
     assert.deepStrictEqual(templateLinkHosts(configOf({ 'service:account': 'REPLACE ME', 'services:email:templateLinkHosts': 'x.example' })), []);
   });
 
-  it('[MTRG] services.email.templateLinkHosts: host names and one-label wildcards, never on a public suffix; every other entry refused', () => {
-    const good = ['cdn.brand.example', 'CDN.Brand.example', 'localhost', '*.cdn.example', '*.Brand.example.com', '*.example.ch'];
-    const bad = ['*', '*.com', '*.co.uk', '*.com.au', '*.*.example.com', 'a.*.example.com', '*example.com', '.example.com', 'https://x.example',
-      'x.example:443', 'x.example/a', 'a..example', '', 42, null];
+  it('[MTRH] a page address whose host is not a host name gives no entry (a `*` in it is never a wildcard)', () => {
+    const hosts = templateLinkHosts(configOf({
+      'service:account': 'https://*.com/x',
+      'portal:url': 'https://*.example.com/',
+      'auth:passwordResetPageURL': 'https://a_b.example.com/',
+      'dnsLess:publicUrl': 'https://core.example.com/'
+    }));
+    assert.deepStrictEqual(hosts, ['core.example.com']);
+  });
+
+  it('[MTRG] services.email.templateLinkHosts: host names and one-label wildcards, never on a domain where others get names; every other entry refused', () => {
+    const good = ['cdn.brand.example', 'CDN.Brand.example', 'localhost', '*.cdn.example', '*.Brand.example.com', '*.example.ch', 'pryv.github.io', '127.0.0.1', '*.v2.example'];
+    const bad = ['*', '*.com', '*.co.uk', '*.com.au', '*.gouv.fr', '*.github.io', '*.GitHub.io', '*.herokuapp.com', '*.s3.amazonaws.com', '*.0.0.1', '*.168.1.1',
+      '*.*.example.com', 'a.*.example.com', '*example.com', '.example.com', 'https://x.example', 'x.example:443', 'x.example/a', 'a..example', '', 42, null];
     for (const entry of good) assert.strictEqual(linkHostEntryProblem(entry), null, JSON.stringify(entry));
     for (const entry of bad) assert.notStrictEqual(linkHostEntryProblem(entry), null, JSON.stringify(entry));
     const config = configOf({ 'services:email:templateLinkHosts': [...good, ...bad] });
-    assert.deepStrictEqual(templateLinkHosts(config).sort(), ['*.brand.example.com', '*.cdn.example', '*.example.ch', 'cdn.brand.example', 'localhost']);
+    assert.deepStrictEqual(templateLinkHosts(config).sort(), ['*.brand.example.com', '*.cdn.example', '*.example.ch', '*.v2.example', '127.0.0.1', 'cdn.brand.example', 'localhost', 'pryv.github.io']);
     assert.strictEqual(templateLinkHostsProblems(config).length, bad.length);
-    assert.match(templateLinkHostsProblems(config).join('\n'), /"\*\.com" is a wildcard on a public suffix/);
+    assert.match(templateLinkHostsProblems(config).join('\n'), /"\*\.com" is a wildcard on a domain where others get names/);
+    assert.match(templateLinkHostsProblems(config).join('\n'), /"\*\.0\.0\.1" is a wildcard on a numeric label/);
     assert.deepStrictEqual(templateLinkHostsProblems(configOf({ 'services:email:templateLinkHosts': good })), []);
     assert.deepStrictEqual(templateLinkHostsProblems(configOf({})), []);
     assert.deepStrictEqual(templateLinkHostsProblems(configOf({ 'services:email:templateLinkHosts': 'x.example' })), ['services.email.templateLinkHosts must be a list of host names']);

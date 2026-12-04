@@ -473,7 +473,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
           rules: () => mailTemplateRules(config)
         });
       }
-      const result = await mail.send({ type, lang, recipient: recipientObj, substitutions: { username: recipientObj.name || 'send-test', email: recipientObj.email } });
+      const result = await mail.send({ type, lang, recipient: recipientObj, substitutions: mail.sendTestSubstitutions(recipientObj.email) });
       res.status(200).json({ sent: result.sent === true });
     } catch (err) {
       if (err != null && (err as { id?: string }).id === 'unknown-resource') {
