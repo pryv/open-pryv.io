@@ -9,6 +9,7 @@ import * as cmc from 'cmc';
 import { getConfig, getLogger } from '@pryv/boiler';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { peerFetch } from 'business/src/outbound/peerFetch.ts';
+import { localFirstFetch } from './localDelivery.ts';
 import { buildBackgroundMallForCmc } from './cmcMall.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
 import { cmcCounterpartyVerifier, cmcGrantConfirmer, cmcPeerPolicy } from './cmcCounterpartyVerifier.ts';
@@ -55,11 +56,25 @@ async function cmcMemberAccountOf (username: string): Promise<{ userId: string }
  * The group-account sweep (cmc/src/memberSweep.ts), built once: it dispatches
  * the server-written offboarding records through the CMC dispatch with the
  * same deps as a trigger written by a client (minus the request-bound ones),
- * and reaches patient cores through the guarded peer fetch (their endpoints
- * come from the counterparty; the test transport seam routes it to the
+ * and reaches patient accounts through `sweepFetch` (in-process on this core,
+ * else the guarded peer fetch, whose test transport seam routes it to the
  * in-process shim).
  */
 let cached: MemberSweep | null = null;
+
+/**
+ * The sweep's fetch: a patient account on this core is reached in-process
+ * (localFirstFetch, as the accesses.delete hook does), any other through the
+ * guarded peer fetch. The application's API is resolved per call: the sweep
+ * is built while the methods are being registered.
+ */
+async function sweepFetch (url: string, init?: RequestInit): Promise<Response> {
+  const { getApplication } = await import('api-server/src/application.ts');
+  const app = getApplication();
+  // The API instance runs `call`, which its declared type leaves out.
+  const api = app.api as unknown as Parameters<typeof localFirstFetch>[0];
+  return await localFirstFetch(api, app.storageLayer, peerFetch as (url: string, init?: RequestInit) => Promise<Response>)(url, init);
+}
 
 async function buildMemberSweep (): Promise<MemberSweep> {
   if (cached != null) return cached;
@@ -70,7 +85,7 @@ async function buildMemberSweep (): Promise<MemberSweep> {
   const config = await getConfig();
   const dispatchDeps = {
     mall,
-    fetch: peerFetch,
+    fetch: sweepFetch,
     timeoutMs: 15_000,
     logger: getLogger('cmc:dispatch'),
     selfIdentityFor: cmcSelfIdentityFor,
@@ -83,7 +98,7 @@ async function buildMemberSweep (): Promise<MemberSweep> {
   };
   const built: MemberSweep = cmc.createMemberSweep({
     mall,
-    fetch: peerFetch,
+    fetch: sweepFetch,
     timeoutMs: 15_000,
     logger,
     dispatch: cmc.dispatch.dispatch,

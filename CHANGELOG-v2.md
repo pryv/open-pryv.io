@@ -50,6 +50,10 @@
   records out for it; it answered `{ id, deleted }` (or `{ id, modified }` with `includeHistory`) to any
   token of the account. The personal access and an access reading `*` are unchanged. An event the access
   cannot read is still answered 403 `forbidden` (kept: ids are random).
+- **A CMC counterparty on the same core is reached in-process** by the `accesses.update` scope-update
+  notice, the consent-grant revocation notice of a delegation detach and the group-member sweep, as the
+  `accesses.delete` revocation already was: a core that cannot reach its own public URL (or whose peer
+  rules refuse it) no longer loses those notices.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

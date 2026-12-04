@@ -43,6 +43,7 @@ const { peerFetch } = require('business/src/outbound/peerFetch.ts');
 const { fromCallback } = require('utils');
 const { buildMallForCmc, buildBackgroundMallForCmc } = require('./helpers/cmcMall.ts');
 const { buildMemberSweep } = require('./helpers/cmcMemberSweep.ts');
+const { localFirstFetch } = require('./helpers/localDelivery.ts');
 const { getDeletionNoticesLocal } = require('business/src/auth/deletionNotices.ts');
 const { selfIdentityHost } = require('./helpers/selfIdentityHost.ts');
 const { buildSystemCreateAccountDeps, assertDelegatedUsernameAllowed, assertCreateAccountParams } = require('./helpers/delegationAccounts.ts');
@@ -497,7 +498,9 @@ export default async function produceDelegationsApiMethods (api: { register (...
     // Runs after the response: nothing is written for an account erased
     // meanwhile.
     mall: await buildBackgroundMallForCmc(),
-    fetch: peerFetch,
+    // A requester account on this core is reached in-process, as by the
+    // accesses.delete hook; any other through the guarded peerFetch.
+    fetch: localFirstFetch(api, storageLayer, peerFetch),
     timeoutMs: 15_000,
     logger: getLogger('cmc:delegation-detach'),
     // A membership of a group account the detached administrator approved is

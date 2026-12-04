@@ -32,6 +32,10 @@
 - `oauthReviewNotice.mailNotice` checks `isStoredEmailHeldElsewhere`. Test `[ADRV10]`.
 - `events.getOne` (`checkIfAuthorized`): a record without streams needs `isPersonal()` or
   `canReadWholeStore('local')`. Test `[EGDR]`.
+- `localFirstFetch(api, storageLayer, peerFetch)` for the CMC update post-hook (accesses.ts), the detach
+  notice (delegations.ts) and the member sweep (`cmcMemberSweep.sweepFetch`, the application's API
+  resolved per call). Test `[CN23B]`; the detach notice and the sweep are covered by `[DDET]` and
+  `[CMCGA]` / `[CMCSA]` only (no test isolates their transport).
 
 ### CMC: the answer to a delivered accept waits for its handling
 

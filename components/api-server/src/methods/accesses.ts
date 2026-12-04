@@ -973,9 +973,9 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // Runs after the response: nothing is written for an account erased
     // meanwhile.
     mall: guardCmcBackgroundWrites(mall),
-    // The guarded peer fetch: unlike the delete hook below, a peer account on
-    // this core is reached through its public URL, not in-process.
-    fetch: peerFetch,
+    // As the delete hook below: a peer account on this core is reached
+    // in-process, any other peer through the guarded peerFetch.
+    fetch: localFirstFetch(api, storageLayer, peerFetch),
     timeoutMs: 15_000,
     logger: getLogger('cmc:accesses-update-hook'),
     peerPolicy: cmcPeerPolicy(),

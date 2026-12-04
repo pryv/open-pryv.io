@@ -1306,6 +1306,29 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         'newAccessId must reference the updated data-grant: ' + newAccessId);
     });
 
+    it('[CN23B] the counterparty is an account of this core: the scope update reaches it in-process, never through the core\'s own public URL', async function () {
+      const h = await runFreshHandshake('study-upl', 'upl-app');
+      const dataGrant = await pollCounterpartyAccessForScope(bob, alice.username, h.triggerStreamId);
+      await ensureStream(bob.streamsPath, bob.token, { id: 'uplextra', name: 'Upl Extra' });
+      const shim = globalThis.fetch;
+      const network = [];
+      globalThis.fetch = (url, init) => {
+        if (String(init?.method ?? 'GET').toUpperCase() === 'POST' && String(url).includes(alice.username)) network.push(String(url));
+        return shim(url, init);
+      };
+      try {
+        const updRes = await coreRequest.put(bob.accessesPath + '/' + dataGrant.id)
+          .set('Authorization', bob.token)
+          .send({ permissions: (dataGrant.permissions || []).concat([{ streamId: 'uplextra', level: 'read' }]) });
+        assert.strictEqual(updRes.status, 200, JSON.stringify(updRes.body));
+        await pollStreamFor(alice.eventsPath, alice.token, h.aliceCollectorStreamId, 'consent/scope-update-cmc',
+          (e) => e.content?.source === 'post-hook' && (e.content?.newPermissions || []).some((p) => p.streamId === 'uplextra'));
+        assert.deepStrictEqual(network, [], 'no network call to the account of this core');
+      } finally {
+        globalThis.fetch = shim;
+      }
+    });
+
     it('[CN24] the local scope-update record lands on the relationship\'s own collectors stream, readable with events.get, on both sides', async function () {
       // A relationship under a nested scope (`:_cmc:apps:<app>:<path>`):
       // its collectors stream is `<path scope>:collectors:<peer>`, not the
