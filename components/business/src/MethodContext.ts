@@ -206,8 +206,8 @@ class MethodContext {
    */
   parseAuth (auth: string) {
     // RFC 9449 scheme: `DPoP <token>`. Recognized here (not in getAuth)
-    // so every transport that hands the raw header to a MethodContext
-    // (including the batch route, which skips getAuth) sees the scheme.
+    // so every transport that hands a header getAuth left as is (it strips
+    // Bearer and decodes Basic only) to a MethodContext sees the scheme.
     // Auth-scheme names compare case-insensitively (RFC 9110 §11.1).
     if (/^dpop /i.test(auth)) {
       this.authScheme = 'dpop';

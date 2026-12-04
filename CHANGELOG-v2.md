@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixes found while checking the business component's doc comments
+
+- **A batch call (`POST /<username>`) reads a Bearer or Basic `Authorization` header and the `auth` query
+  parameter**, as every other route does. It took the raw header only: `Bearer <token>` was read as the
+  token `Bearer` and answered 403 `invalid-access-token`, and `?auth=` was ignored. A path with a
+  trailing slash (`/<username>/`) was not affected.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
