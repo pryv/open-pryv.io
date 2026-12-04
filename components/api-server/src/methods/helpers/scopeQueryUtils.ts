@@ -44,9 +44,15 @@ type RawScopeQuery = {
 const { isCmcInternalStreamId } = require('cmc');
 const { isDelegationInternalStreamId } = require('delegation');
 
-/** Whether `id` lies in the CMC or the account-delegation plugin-internal subtree. */
+/**
+ * Whether `id` lies in the CMC or the account-delegation plugin-internal
+ * subtree, its do-not-expand marker (a trailing `#`: the stream alone, not its
+ * children) left out first.
+ */
 function isPluginInternalStreamId (id: unknown): boolean {
-  return typeof id === 'string' && (isCmcInternalStreamId(id) || isDelegationInternalStreamId(id));
+  if (typeof id !== 'string') return false;
+  const bare = id.endsWith('#') ? id.slice(0, -1) : id;
+  return isCmcInternalStreamId(bare) || isDelegationInternalStreamId(bare);
 }
 
 /**

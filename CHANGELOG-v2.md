@@ -35,7 +35,7 @@
   refusal keeps them and the other webhooks are handled all the same (the first failure is logged).
 - **Behaviour change: a webhook or socket.io notification scope cannot name a CMC or account-delegation
   internal stream** (`:_cmc:_internal…`, `:_delegation:_internal…`, as a bare id, `streamId`, `any` or
-  `all`): refused 400 `invalid-parameters-format` at `webhooks.create` / `webhooks.update` and when a socket
+  `all`, with or without the do-not-expand marker `#`): refused 400 `invalid-parameters-format` at `webhooks.create` / `webhooks.update` and when a socket
   sets its scopes. `events.get` never returns those records, and a scope's match (with its content
   conditions) told about them. A stored webhook scope on one is dropped at the webhook's next rescope (a
   stream change, an update of its access), logged; a webhook left without scopes is set `inactive`.

@@ -16,7 +16,9 @@ const require = createRequire(import.meta.url);
  */
 describe('[WHSI] webhook scopes on plugin-internal streams', function () {
   let fixtures, username, personalToken, appToken, userId;
-  const INTERNAL = [':_cmc:_internal', ':_cmc:_internal:retries', ':_delegation:_internal', ':_delegation:_internal:x'];
+  const INTERNAL = [':_cmc:_internal', ':_cmc:_internal:retries', ':_delegation:_internal', ':_delegation:_internal:x',
+    // with the do-not-expand marker (the root stream alone)
+    ':_cmc:_internal#', ':_delegation:_internal#'];
 
   before(async function () {
     await initTests();
