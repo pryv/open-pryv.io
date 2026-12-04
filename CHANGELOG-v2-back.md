@@ -1,6 +1,6 @@
 # Changelog - Internal (no API impact)
 
-## Unreleased
+## 2.0.0-rc.100 - 2026-12-04
 
 ### Streams cache: no tree served while a write is in progress
 
@@ -64,8 +64,6 @@
   local-first fetch (a wiring check: the detach fetch is built inline).
 - `localDelivery`: errors through `errorHandling.getPublicErrorData`, the JSON parse refused as
   `invalidRequestStructure`. Test `[IPAU10]`.
-- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
-  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
 - `mailing.sendmail` guards its callback (`guardedCallback`): a throw from it, or the rejection of the
   promise it returns, is logged instead of becoming an unhandled rejection that ends the worker (no caller
   throws today). Test `[MLCB]`.
@@ -163,7 +161,6 @@
 - api-server `helpers/ownerGate.ts` (new): `holdsPlatformPermission`, `isStepUpMissing`, shared with
   `systemPlatformConfig.ts`; `routes/system.ts` checks the sensitive writes; method id
   `system.mailTemplates.validate` (not audited, `other` in the access usage).
-- Transfer mails: the claim and decline links are given to the beneficiary's mails only (`named`, `claim`).
 - `bin/mail.js` loads the platform store's configuration; `bin/migrate-platform.js` passes the link hosts,
   and copies refused rows (the load replaces them).
 - Tests: `[MTPP]`, `[MTST]`, `[MTRU]`, `[MSVC]`, `[MAST]`, `[MSD7]`, `[MCL11]`, `[MCL12]`, `[MPK6]`.
@@ -310,36 +307,6 @@
   caller had just seen was refused `unknown-referenced-resource` (seen on the first delegation records of an
   account created at the same time). Within a process; a write of another worker is covered by its invalidation
   message, as before. Tests `[SEP7]`, `[SB07]`.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
-- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
-  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
-  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
-  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
 
 ### CMC: names that hold `--`
 

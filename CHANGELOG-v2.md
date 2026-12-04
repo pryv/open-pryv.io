@@ -1,14 +1,239 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.100 - 2026-12-04
 
-### Fix: concurrent stream creates under a just-created parent
+### Operator notices for this release
 
-- Two creates running at the same time on one account, one creating a stream and the other creating a child of it
-  right after seeing it, could have the child refused `unknown-referenced-resource` (`parentId`) for a short moment
-  after the parent existed. Seen with server-side writers creating their parent streams concurrently (the first
-  delegation records of an account); a client that creates a parent, waits for the answer, then creates its child
-  was not affected. No API change.
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Before upgrading: size limits on stored fields are on by default (behaviour change).** New writes larger than a
+  limit are refused: an event's `content` 10 MiB; its `clientData` and `description`, a stream's or an access's
+  `clientData`, and a profile set 64 KiB; 1000 permissions per access; 100 attachments per event. What is stored stays
+  readable. Run `node bin/admin.js limits report` of this release on each core before upgrading (read only, usernames
+  and counts only; from the new image or a checkout of the tag, with the core's configuration) and raise a `limits.*`
+  key where stored items are larger (base64 media in `content` above all). Every `limits.*` value must now be a whole
+  number >= 0, or the core refuses to start: run `node bin/check-config.js` with this release. Account quotas
+  (`limits.account.*`) stay off unless set. Storage engines maintained elsewhere: `baseStorage` interface 3 and
+  `platformStorage` interface 3.
+- **Mail templates that carry a one-time secret (security, BREAKING for `operator` edits).** The password reset,
+  address verification, welcome and registration code templates are written or removed by `config:security` holders
+  (owners), with a recent second factor. A secret may only stand alone or be the whole `href` of a link; raw HTML is
+  refused there; links and images must point at the platform's own hosts or at a host listed in the new
+  `services.email.templateLinkHosts` (files only, `*.example.com` entries allowed). A stored template that does not
+  comply is no longer used: the shipped one is sent in its place, and the core says so at start. Before upgrading,
+  list the hosts your templates link to (a logo's host included) in `services.email.templateLinkHosts` on every core,
+  then run `node bin/mail.js templates validate` with this release (0 invalid expected). An `href` or a `src` may be a
+  backtick literal such as `` `https://${USERNAME}.<your domain>` `` (the username as a host label of the platform's
+  domain; never a secret). `undefined` is refused as a new username. Upgrade every core: a core of an earlier release
+  still accepts an `operator`'s edit.
+- **Platform configuration: sign-in pages, allow-lists and the portal's address** can be set once for the whole
+  platform (portal or `bin/platform-config.js`): `service.account`, `auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL`, `access.defaultAuthUrl`, `access.trustedAuthUrls`, `access.returnOrigins`,
+  `access.logoHosts`, `oauth.consentUrl`, `oauth.logoHosts`, `portal.site`, `portal.url`, `portal.cors.allowedOrigins`,
+  `portal.customCapabilities`. All but the last are owner-only (`config:security`) with a recent second factor; a
+  change that would lock the requesting portal out is refused (`409 would-lock-out`); `POST
+  /system/admin/platform-config/seed` copies a core's file values. Nothing changes until a value is written. With the
+  `gitops` lockdown profile, copy it again (it lists the new keys).
+- **Cross-account messaging (security): a consent can be withdrawn with the id the API returns.** After an update of
+  a consent grant its id carries a serial (`<base>:<serial>`); a `consent/revoke-cmc` naming that id failed and the
+  consent stood. Tell apps to send again the withdrawals that failed with `cmc-revoke-counterparty-access-not-found`.
+  A group membership narrowed with `accesses.update` under an earlier release keeps its member accesses until they
+  expire (`cmc.memberAccess.maxTtl`), unless it is updated again (a rename is enough) or revoked.
+- **Cross-account messaging: scope updates version the grant (security, behaviour change).** A
+  `consent/scope-update-cmc` raises the grant's serial, keeps the version before, and narrows the accesses made through
+  the grant (they kept the reach the person withdrew). Apps that keep a grant's id compare the part before `:`, and use
+  `accessRef` or read the access again before `accesses.update` / `accesses.delete`; upgrade `@pryv/cmc` to 3.28.0
+  first. Narrowing an `app` access narrows the shared accesses it manages (it was refused). Two updates of one version:
+  `409 stale-resource`. `delegations.detach` `keepAccessIds` takes the grant's current id. An offer's `requesterMeta` is
+  bounded; `GET /oauth2/authorize` reads a consent offer on a private network only when its host is in
+  `cmc.allowedPrivateHosts`.
+- **Methods (security, behaviour changes).** `auth.extIdCores` is refused inside a batch call or over socket.io, and
+  the refusals of `account.externalIds.claim` / `.replace` count in the external-id probe budget on every transport,
+  per client address and now per account (10 a minute each, then `429 too-many-attempts`; the address budget is shared
+  with `POST /reg/ext-id/cores`, so users behind one address share it). A webhook or socket.io notification scope
+  naming a CMC or delegation internal stream is refused (`400 invalid-parameters-format`); a stored webhook scope on
+  one is dropped at the webhook's next rescope. A delegated personal access updates, deletes or tests only the
+  webhooks it created (`403 forbidden`). `GET /reg/cores?email=` answers a core URL only, never an endpoint naming the
+  account. `events.getOne` on a deletion record answers `404 unknown-resource` to an access that does not read the
+  whole store. `accesses.getOne` with `includeHistory` no longer returns another account's URL credentials in the
+  history rows. The external id release notice and the OAuth review decision mail are not sent to an address another
+  account holds.
+- **Cross-account messaging: names holding `--`, `cmc.allowedPeerHosts`, `cmc audit-peers`.** Accounts and platforms
+  whose name holds `--` can consent (both platforms on this release). New `cmc.allowedPeerHosts` (default `null`, no
+  restriction) closes consent and messaging to the listed platforms. `node bin/admin.js cmc audit-peers` (read only,
+  per core) lists the relationships whose counterparty does not verify or is outside the list: run it once after the
+  upgrade. Personal tokens can no longer write in `:_cmc:_internal` (`403 cmc-protected-event-write`).
+- **Cross-account messaging: an accept through an invite link is answered once handled** (up to 5 s). Clients that
+  check the link right after an accept completed, against a requester core of an earlier release, poll briefly.
+- **Operator tools: credentials left in stored records (security).** Only if your platform hosted a legacy collector
+  app: `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <file>` on every core first, then
+  without `--dry-run`, then a new full backup. The plain run of the same tool now also rewrites version rows and kept
+  deleted records.
+- **Accounts:** one change of the primary e-mail at a time (`429 too-many-requests` with `Retry-After` past a 10 s
+  wait); the invitation token of a failed account creation is given back.
+- **Usernames:** on an account's own host only a first path segment equal to its name is read as that name; nine
+  route names (`access-info`, `accesses`, `delegations`, `events`, `oauth-apps`, `oauth-publisher`, `shared-secrets`,
+  `streams`, `webhooks`) are refused as new usernames; a form holding `_json` twice is refused.
+- **Streams:** a create of a child under a stream created at the same moment is no longer refused for a short time
+  (`unknown-referenced-resource`). No action.
+- **Portal:** the default portal entry serves the published platform portal 0.7.0 (sign-in pages and portal keys in
+  the platform configuration, take over from the files, owner-only mail templates).
+- No storage migration and no dependency change. Pull the new image, or check out the tag on a native install.
+
+### Mail templates that carry a one-time secret (BREAKING, Security)
+
+Mail templates that carry a one-time secret (password reset, address verification, welcome, registration
+code) can now be written or removed only by an administrator holding `config:security`,
+with a recent second factor. In such a template a secret variable (`*_TOKEN`, `*_CODE`, `*_LINK`,
+`*_SECRET`, `*_KEY`, or the suffix alone as `CODE`) may only be printed as text standing alone or, for a link, as
+the whole `href` of an `a`; the address of a link counts as printed at its end (the text alternative shows it
+there); raw HTML, `style` and form tags are refused there, and literal links and images must point at the
+platform's own hosts or at a host listed in `services.email.templateLinkHosts`. In every template, tags that
+load external resources are now also refused when written as raw HTML. A stored template that does not comply
+is no longer skipped: for the mails the release ships, the shipped template is sent in its place and the core
+says so at start. Run `node bin/mail.js templates validate` after the upgrade.
+
+- **BREAKING for a client that edits these templates as `operator`:** `PUT` / `DELETE
+  /system/admin/mail/templates/:type/:lang/:part` answer 403 `forbidden` with `data.permission:
+  'config:security'`, or `data.stepUp: true` to an owner without a recent second factor. The types are the
+  ones named by `services.email.resetPasswordTemplate`, `verifyEmailTemplate`, `welcomeTemplate` and
+  `emailChallengeTemplate`, their default names, and any type whose source, or a stored row, prints a secret
+  variable. The admin key is unchanged.
+- New refusals on `PUT` (400 `invalid-parameters-format`, `data.problems`): the rules above; in every
+  template, also the `form` tag, `on...` attributes, dotted variables (`#{USERNAME.x}`: no variable has
+  properties), a void tag (`br`, `img`...) with content, and a source above 65536 characters.
+- A mail template that fails to render fails its send only; it could also end the worker.
+- `PUT` accepts `validateOnly: true`: the same permission (no second factor asked), every check, nothing
+  stored nor recorded (`system.mailTemplates.validate`); answers `{ valid, problems, warnings, sensitive,
+  secretLocals, hosts, stepUp }`. A core of an earlier release ignores it and writes.
+- `GET /system/admin/mail/templates` also answers, per row, `sha256`, `sensitive`, `secretLocals`, `inUse`,
+  `problems` and `warnings`.
+- New key `services.email.templateLinkHosts` (list of host names, default empty, files only). An entry may
+  also be `*.example.com` (any one label under that domain: list it only for a domain whose every name is
+  yours). `*` alone, a wildcard on a top-level domain, a common second-level one (`*.com`, `*.co.uk`), a
+  well-known hosting domain (`*.github.io`) or an IP address, or an entry that is not a host name refuses the
+  boot and `check-config` (a guard against a slip, not a full list). The host of a page address is listed
+  only when it is a host name.
+- Templated addresses: in any template, an `href` or a `src` may be a backtick literal holding variables,
+  `` a(href=`https://${USERNAME}.pryv.me/`) `` (Pug does not replace `#{...}` in an attribute); never a
+  secret variable. In a template that prints a secret, only of an `a` or an `img`: `https://` (or `http://`)
+  is written out (a backtick `mailto:` or `cid:` is refused), a variable in the host is `USERNAME` as a whole
+  label, the host with that label read as `*` must be allowed (under `dns.domain`, also deeper, as
+  `www.${USERNAME}.<domain>`; a `*.domain` entry of `services.email.templateLinkHosts` for the first label
+  only), other variables follow in the path, the query or the fragment only, and no user part, port, encoded
+  or non-ASCII character is accepted in the host; a quoted address holding `${...}` is refused (Pug prints it
+  as it is). A link that must carry a credential carries a one-time shared-secret key (`POST
+  /shared-secrets`), never a long-lived token: secrets stay limited to the link forms above.
+- The password-reset mail is also given `USERNAME`; a test mail (`send-test`) gives `USERNAME` the fixed
+  name `sample` (it gave the recipient's name or `send-test`, in lower case only) and `EMAIL`. A variable a
+  mail is not given prints `undefined` in a templated address: `undefined` is now refused as a new username.
+- `bin/mail.js templates validate` also lists what replaces a refused row, the templates of these mails that
+  are not the shipped ones, and the addresses of other hosts in their text (same exit codes); `templates set`
+  says when a template prints a secret and which hosts it names.
+- `bin/migrate-platform.js` copies the templates that are not allowed and reports them (it left them behind):
+  the target sends the shipped ones in their place.
+- The platform trail's record of a write also holds the digest of the row it replaces or removes, whether
+  the template is sensitive, its secret variables and its hosts (never the text).
+- Every core of a platform must run this release for the rule to hold: a core of an earlier one still accepts
+  an `operator`'s edit, which the upgraded cores then check when they send.
+
+### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded
+
+After an `accesses.update` the API returns an access's id as `<base>:<serial>`. Several consent paths compared
+that id with the stored base id and did not find the access:
+
+- **A consent could not be withdrawn through `consent/revoke-cmc`** once its access had been updated (a scope
+  change, a rename), with the id as `accesses.get` returns it: the trigger failed
+  (`cmc-revoke-counterparty-access-not-found`), by the accepter, the requester, a group removing a member or a
+  member leaving (since 2.0.0-rc.10; `accesses.delete` was not affected). The base id now designates the access:
+  a revoke ends the relationship whatever the serial, an outdated one included. The write gate judges that same
+  access: a writer that may not revoke it gets `403` `cmc-revoke-forbidden` at once (it was stored and failed).
+- **A membership narrowed by `accesses.update` swept nothing** (since 2.0.0-rc.53): the accesses minted for the
+  member on patients' accounts, for the teams dropped, lived until their own expiry. They are deleted again and the
+  sweep is recorded (reason `narrowed`). For a membership narrowed on an earlier release: the member keeps those
+  accesses until each expires (at most `cmc.memberAccess.maxTtl` after it was made), the periodic pass does not end
+  them; any later `accesses.update` of the membership (a rename is enough), or revoking it, does.
+- **A member access the patient had updated on its own account was not deleted by an offboarding** (the patient's
+  core answered `409 stale-resource`; residual until its expiry), and a sweep could take one it failed to delete for
+  gone. It is deleted under its current id, and looked for by its base id. The member access ask records and answers
+  the base id.
+- **`consent/scope-update-cmc`** takes `accessId` with its current serial (it was refused with
+  `cmc-scope-update-target-not-counterparty`) or none; an id read before a later `accesses.update` or scope update of
+  the grant fails with `stale-access-id`, nothing changed.
+- **`delegations.detach`**: `keepAccessIds` takes the ids as `accesses.get` returns them (a grant updated since
+  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed). **Behaviour change:** the id must
+  be the grant's current one, as for `accesses.update`: with its serial once updated, bare only when never updated.
+  Otherwise the call is refused with that same id, `data: { accessId, currentSerial }`, nothing changed (read the
+  grants again, or keep none): a delegate could widen a grant after the owner reviewed it. A grant updated while the
+  call runs is not kept. Detaching with an empty list is never refused for this. `@pryv/delegation` 3.24.0 documents
+  the current ids.
+- **Access references**: a serial is read in plain decimal digits only (`<base>:1e0`, `<base>:0x1`, `<base>: 1` were
+  taken for serial 1 by every method that takes an access id).
+
+### CMC scope updates version the access
+
+- **Behaviour change: a scope update raises the grant's serial, as `accesses.update` does.** A `consent/scope-update-cmc`
+  that changes the grant's permissions (self-initiated, or accepting a scope request), and the repair of a relationship
+  access whose permissions differ, wrote in place: the id did not change and the version before was lost. The id now
+  becomes `<base>:<serial + 1>`, the version before is in the access's history, `modified` / `modifiedBy` name the
+  access that wrote the trigger, and `accessesChanged` / `accessUpdated` are sent. A client that keeps the grant's id
+  across a scope update gets `409 stale-resource` from `accesses.update` / `accesses.delete`: read the access again
+  (the trigger's `accessId` stays the base id, the new `accessRef` is the current id, and a `consent/revoke-cmc` takes any
+  serial). Tokens are unchanged. The plugin's own marks on an access do not raise its serial. Versions before this
+  release are not recreated.
+- **For implementers, before upgrading the platform.** Only an owner's `accesses.update` changed the id of a consent
+  grant so far; a scope update, the common path, now does. An app is concerned when it (1) keeps the id of a relationship
+  access and later compares it, with `===`, with what `accesses.get`, `access-info` or a revocation lists: compare the part
+  before `:`; (2) passes the `accessId` of a scope-update trigger, or lib-js `newDataGrantAccessId`, to
+  `accesses.update` / `accesses.delete`: use `accessRef`, or read the access again; (3) uses `@pryv/cmc` up to 3.27.0:
+  `revocationMatches` and `listSweeps({ membershipAccessId })` do not match the id of an updated access, upgrade it
+  to 3.28.0 first. Revoking, events, tokens and everything a counterparty's core holds are not concerned.
+- **Two scope updates decided on the same version** (naming one serial): one applies, the other fails with
+  `stale-access-id` (before: both applied, the last one won).
+- **The accesses made through the grant** by the counterparty (a group member's access among them) are narrowed with
+  it by a scope update, each as a new version, and deleted when nothing is left. **Security:** they kept the reach the
+  person had withdrawn, until their own expiry or the end of the relationship.
+- **The outcome fields of a scope update** (`applied`, `accessRef`) are the server's: a value the client writes is dropped,
+  at create and at update.
+- **The webhooks made with the grant** are re-scoped by a scope update, as by `accesses.update`.
+- **A scope update delivered again by the retry loop** no longer writes the permissions again once an attempt has:
+  it undid a change made to the grant between the two attempts.
+- **A scope update of a grant deleted meanwhile** fails (`cmc-scope-update-target-not-counterparty`); it rewrote the
+  deletion record and told the counterparty it was applied.
+
+### `accesses.update` narrows what an app access manages
+
+- **Behaviour change: narrowing an `app` access is no longer refused because shared accesses it manages would be
+  wider** (it was `invalid-operation`, "would orphan managed shared accesses", `data.offendingChildren`). They are
+  narrowed with it to what it still reaches, each as a new version (`modifiedBy: system`, an `accesses.changed` audit
+  record, cause `grant-changed`), and deleted when nothing is left (a deletion is not undone by widening the app
+  access again). Same rule as a consent scope update: a person
+  narrowing a consent is no longer blocked by the accesses the counterparty made. An expiry the managed accesses
+  would outlive is still refused. If one of them cannot be written, the update is written and answered `400`
+  `invalid-operation`, `data: { id: 'managed-accesses-not-narrowed', accessIds }`: sending it again with the new id
+  finishes it. Adding a feature restriction to an app access also reaches the shared accesses it manages; lifting it
+  on the app access later does not lift it on them.
+- A scope update in the same case fails with `cmc-scope-update-narrowing-incomplete` (`failure.detail = { accessId,
+  accessIds }`): the grant is already changed, the accesses listed are not narrowed yet; the retry narrows them.
+
+### `accesses.update`: two updates of one version
+
+- Two `accesses.update` of the same access at the same time, or one overlapping a scope update, could both be written
+  under one serial. The second is now refused as if it had come after: `409 stale-resource`, `data: { provided,
+  currentSerial }`, nothing written (`404 unknown-resource` when the access was deleted meanwhile). The history row and
+  the new version are written together, so an update that fails leaves no history row.
+
+### Consent offers and links
+
+- **Behaviour change: an offer's `requesterMeta` is bounded when written** (`consent/request-cmc`): `displayName`, `appId`
+  and `username` 200 characters, `appUrl` 2048, `host` 253, any other string 1000, 8 KB of JSON in all; larger is
+  refused with `cmc-invalid-event-content`. Offers already written, and those of another core, are read as before.
+- **`consent/invalidate-link-cmc`** is validated when written, as the other consent events: `capabilityId` a non-empty
+  string, `reason` (optional) a localized text. Otherwise `400 cmc-invalid-event-content`.
+- **OAuth: `GET /oauth2/authorize` reads a consent offer through the guarded client** used for every counterparty (no
+  private, loopback or reserved destination, https only unless `cluster.allowInsecurePeerUrl`, no redirect, name
+  pinned; the platform's own host names always allowed). **Behaviour change:** an offer published on a private network needs its host in `cmc.allowedPrivateHosts`;
+  otherwise `invalid_scope`.
 
 ### Fixes found while checking the methods' doc comments
 
@@ -84,31 +309,6 @@
   that address, successful ones included, for up to a minute. Claims sent at the same time each pass the
   check before any refusal is counted, so a concurrent burst can exceed 10 by its concurrency.
 
-### CMC: an accept through an invite link is answered once handled (behaviour change)
-
-- **Behaviour change, no wire change.** A core now handles an accept delivered through an invite link before it
-  answers the delivery (up to 5 s; past that it answers and finishes in the background, as before). When the accepting
-  side's trigger reads `completed`, a single-use link normally already reads `consumed` (`access-info` of the link,
-  `clientData.cmc.capability.state`), the invite `accepted`, and the back-channel is in place. Before, the answer went
-  first and the link could still read `open` for a moment after the accept completed, for seconds on a core that had
-  just restarted. A second accepter was refused in that window all the same: this was a display lag only.
-- Accepting can take slightly longer to complete on the accepting side, since it now includes the requester's
-  handling.
-- With a requester core of an earlier release, or a slow one (past the 5 s), `consumed` can still follow `completed` by
-  a moment: clients that check it right after an accept should poll briefly.
-- A waiting delivery holds one of the requester account's in-flight call slots (and one of the link's access) for up
-  to the 5 s; at most 6 deliveries per account wait at a time in one API process, the next ones are answered at once
-  as before.
-- An accept the requester's core refuses (identity or grant check) is still answered 201, as before: the outcome is
-  recorded on the requester's side only.
-- On the accepting side, a redelivery of an accept whose earlier answer was lost (a cut connection, a timeout, a
-  5xx) that meets a consumed link while its grant has no back-channel yet no longer deletes the grant: the earlier
-  delivery may be the one that consumed the link, so the trigger is retried (new failure reason
-  `cmc-handler-accept-awaiting-pairing`, retryable) and completes once the back-channel arrived. A grant still unpaired
-  when the retries run out is released as for any final failure. This heals a cut delivery whose handling went on
-  on the requester's side (a timeout, a proxy cut); a requester worker killed between consuming the link and writing
-  the back-channel (a stop past its bound) still ends, after the retries, with the grant released.
-
 ### Platform configuration: sign-in pages, allow-lists and the portal's address in the platform store
 
 Operators: these settings can be changed once for the whole platform, from the portal or
@@ -149,66 +349,6 @@ written: the files are read as before.
 - **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that
   use it (on a rollback to an earlier release, remove them: it does not know them). A core of an earlier
   release ignores the new rows.
-
-### Mail templates that carry a one-time secret (BREAKING, Security)
-
-Mail templates that carry a one-time secret (password reset, address verification, welcome, registration
-code, account transfer) can now be written or removed only by an administrator holding `config:security`,
-with a recent second factor. In such a template a secret variable (`*_TOKEN`, `*_CODE`, `*_LINK`,
-`*_SECRET`, `*_KEY`, or the suffix alone as `CODE`) may only be printed as text standing alone or, for a link, as
-the whole `href` of an `a`; the address of a link counts as printed at its end (the text alternative shows it
-there); raw HTML, `style` and form tags are refused there, and literal links and images must point at the
-platform's own hosts or at a host listed in `services.email.templateLinkHosts`. In every template, tags that
-load external resources are now also refused when written as raw HTML. A stored template that does not comply
-is no longer skipped: for the mails the release ships, the shipped template is sent in its place and the core
-says so at start. Run `node bin/mail.js templates validate` after the upgrade.
-
-- **BREAKING for a client that edits these templates as `operator`:** `PUT` / `DELETE
-  /system/admin/mail/templates/:type/:lang/:part` answer 403 `forbidden` with `data.permission:
-  'config:security'`, or `data.stepUp: true` to an owner without a recent second factor. The types are the
-  ones named by `services.email.resetPasswordTemplate`, `verifyEmailTemplate`, `welcomeTemplate`,
-  `emailChallengeTemplate`, `accountTransferNamedTemplate` and `accountTransferClaimTemplate`, their default
-  names, and any type whose source, or a stored row, prints a secret variable. The admin key is unchanged.
-- New refusals on `PUT` (400 `invalid-parameters-format`, `data.problems`): the rules above; in every
-  template, also the `form` tag, `on...` attributes, dotted variables (`#{USERNAME.x}`: no variable has
-  properties), a void tag (`br`, `img`...) with content, and a source above 65536 characters.
-- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
-  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
-  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
-- A mail template that fails to render fails its send only; it could also end the worker.
-- `PUT` accepts `validateOnly: true`: the same permission (no second factor asked), every check, nothing
-  stored nor recorded (`system.mailTemplates.validate`); answers `{ valid, problems, warnings, sensitive,
-  secretLocals, hosts, stepUp }`. A core of an earlier release ignores it and writes.
-- `GET /system/admin/mail/templates` also answers, per row, `sha256`, `sensitive`, `secretLocals`, `inUse`,
-  `problems` and `warnings`.
-- New key `services.email.templateLinkHosts` (list of host names, default empty, files only). An entry may
-  also be `*.example.com` (any one label under that domain: list it only for a domain whose every name is
-  yours). `*` alone, a wildcard on a top-level domain, a common second-level one (`*.com`, `*.co.uk`), a
-  well-known hosting domain (`*.github.io`) or an IP address, or an entry that is not a host name refuses the
-  boot and `check-config` (a guard against a slip, not a full list). The host of a page address is listed
-  only when it is a host name.
-- Templated addresses: in any template, an `href` or a `src` may be a backtick literal holding variables,
-  `` a(href=`https://${USERNAME}.pryv.me/`) `` (Pug does not replace `#{...}` in an attribute); never a
-  secret variable. In a template that prints a secret, only of an `a` or an `img`: `https://` (or `http://`)
-  is written out (a backtick `mailto:` or `cid:` is refused), a variable in the host is `USERNAME` as a whole
-  label, the host with that label read as `*` must be allowed (under `dns.domain`, also deeper, as
-  `www.${USERNAME}.<domain>`; a `*.domain` entry of `services.email.templateLinkHosts` for the first label
-  only), other variables follow in the path, the query or the fragment only, and no user part, port, encoded
-  or non-ASCII character is accepted in the host; a quoted address holding `${...}` is refused (Pug prints it
-  as it is). A link that must carry a credential carries a one-time shared-secret key (`POST
-  /shared-secrets`), never a long-lived token: secrets stay limited to the link forms above.
-- The password-reset mail is also given `USERNAME`; a test mail (`send-test`) gives `USERNAME` the fixed
-  name `sample` (it gave the recipient's name or `send-test`, in lower case only) and `EMAIL`. A variable a
-  mail is not given prints `undefined` in a templated address: `undefined` is now refused as a new username.
-- `bin/mail.js templates validate` also lists what replaces a refused row, the templates of these mails that
-  are not the shipped ones, and the addresses of other hosts in their text (same exit codes); `templates set`
-  says when a template prints a secret and which hosts it names.
-- `bin/migrate-platform.js` copies the templates that are not allowed and reports them (it left them behind):
-  the target sends the shipped ones in their place.
-- The platform trail's record of a write also holds the digest of the row it replaces or removes, whether
-  the template is sensitive, its secret variables and its hosts (never the text).
-- Every core of a platform must run this release for the rule to hold: a core of an earlier one still accepts
-  an `operator`'s edit, which the upgraded cores then check when they send.
 
 ### Size limits on stored fields (on by default) and optional account quotas
 
@@ -274,117 +414,87 @@ permission: something must be deleted, or the operator asked. Set the same value
   and is refused, the grant kept, only while the account is above its quota). A consent the
   publisher's account has no room to receive leaves no relationship.
 
-### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded
+### Fix (CMC): accounts and platforms whose name holds `--`
 
-After an `accesses.update` the API returns an access's id as `<base>:<serial>`. Several consent paths compared
-that id with the stored base id and did not find the access:
+- An account whose user name holds a double hyphen (`ab--cd`), and a platform whose host does (a punycode
+  host, `xn--...`), could not accept or receive a consent: the relationship slug `<username>--<host slug>`
+  refused the name. The slug now writes a run of two or more hyphens of a name with one more hyphen
+  (`ab--cd` on `pryv.me`: `ab---cd--pryv-me`); the separator is the only run of exactly two. Every slug and
+  stream id that exists is unchanged, and nothing is migrated.
+- Both platforms of such a relationship must run this release: against an older core the handshake still
+  fails (on the older side), and a grant minted by the newer accepter stays without its back-channel until
+  then (revoke it, or accept again once the other platform is upgraded).
+- Clients: use `counterpartySlug` / `parseCounterpartySlug` of `@pryv/cmc` (3.28.0 and later);
+  never split a slug on `--`.
 
-- **A consent could not be withdrawn through `consent/revoke-cmc`** once its access had been updated (a scope
-  change, a rename), with the id as `accesses.get` returns it: the trigger failed
-  (`cmc-revoke-counterparty-access-not-found`), by the accepter, the requester, a group removing a member or a
-  member leaving (since 2.0.0-rc.10; `accesses.delete` was not affected). The base id now designates the access:
-  a revoke ends the relationship whatever the serial, an outdated one included. The write gate judges that same
-  access: a writer that may not revoke it gets `403` `cmc-revoke-forbidden` at once (it was stored and failed).
-- **A membership narrowed by `accesses.update` swept nothing** (since 2.0.0-rc.53): the accesses minted for the
-  member on patients' accounts, for the teams dropped, lived until their own expiry. They are deleted again and the
-  sweep is recorded (reason `narrowed`). For a membership narrowed on an earlier release: the member keeps those
-  accesses until each expires (at most `cmc.memberAccess.maxTtl` after it was made), the periodic pass does not end
-  them; any later `accesses.update` of the membership (a rename is enough), or revoking it, does.
-- **A member access the patient had updated on its own account was not deleted by an offboarding** (the patient's
-  core answered `409 stale-resource`; residual until its expiry), and a sweep could take one it failed to delete for
-  gone. It is deleted under its current id, and looked for by its base id. The member access ask records and answers
-  the base id.
-- **`consent/scope-update-cmc`** takes `accessId` with its current serial (it was refused with
-  `cmc-scope-update-target-not-counterparty`) or none; an id read before a later `accesses.update` or scope update of
-  the grant fails with `stale-access-id`, nothing changed.
-- **`delegations.detach`**: `keepAccessIds` takes the ids as `accesses.get` returns them (a grant updated since
-  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed). **Behaviour change:** the id must
-  be the grant's current one, as for `accesses.update`: with its serial once updated, bare only when never updated.
-  Otherwise the call is refused with that same id, `data: { accessId, currentSerial }`, nothing changed (read the
-  grants again, or keep none): a delegate could widen a grant after the owner reviewed it. A grant updated while the
-  call runs is not kept. Detaching with an empty list is never refused for this.
-- **Access references**: a serial is read in plain decimal digits only (`<base>:1e0`, `<base>:0x1`, `<base>: 1` were
-  taken for serial 1 by every method that takes an access id).
+### New (CMC): `cmc.allowedPeerHosts`, a closed list of counterparty platforms
 
-### CMC scope updates version the access
+- `cmc.allowedPeerHosts` (default `null`: no restriction; checked at boot). Set to a list of identity hosts
+  (the host of `user@host`, with its port if any; `[]` for this platform only), consent, chat and system
+  exchanges are limited to this platform and those hosts, in both directions and before anything is read
+  from another host: an invite of another host cannot be accepted or refused, an accept coming from one is
+  refused, nothing is delivered to or taken from one. The trigger fails with `cmc-peer-host-not-allowed`
+  (detail `{ host, stage }`); what a peer writes in `:_cmc:`, or an access it creates or changes through its
+  grant, gets `403` with that id, and so does what an access it made through its grant, before the list
+  included, writes in `:_cmc:`. Not retried. An OAuth consent offer on such a host is answered `invalid_scope`.
+- A relationship that exists with a host outside the list is kept: it stays readable, either side can revoke
+  it (the notice is delivered and enforced), and the access the counterparty holds, with those it made
+  through it, keeps its data permissions until revoked. The revoke such a counterparty sends is taken on
+  `:_cmc:inbox` without its text (no reason, protocol fields only) and ends the relationship, every access of it
+  that counterparty holds, whatever accept or date it names; never the relationship of another counterparty whose
+  name only shares its slug (both recorded since the identity check). An `accesses.update` by the owner still changes what the
+  counterparty may read; it is not told. `node bin/admin.js cmc audit-peers` lists these relationships.
+- The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`, or
+  `<label>.<domain>` for a listed `x.<domain>` whose domain has two labels or more: a listed `x.co.uk` opens
+  `<label>.co.uk`) before the identity it claims is refused: an invite is read there, or a refusal delivered.
+  A pin in `cmc.trustedPeers` does not allow its host.
 
-- **Behaviour change: a scope update raises the grant's serial, as `accesses.update` does.** A `consent/scope-update-cmc`
-  that changes the grant's permissions (self-initiated, or accepting a scope request), and the repair of a relationship
-  access whose permissions differ, wrote in place: the id did not change and the version before was lost. The id now
-  becomes `<base>:<serial + 1>`, the version before is in the access's history, `modified` / `modifiedBy` name the
-  access that wrote the trigger, and `accessesChanged` / `accessUpdated` are sent. A client that keeps the grant's id
-  across a scope update gets `409 stale-resource` from `accesses.update` / `accesses.delete`: read the access again
-  (the trigger's `accessId` stays the base id, the new `accessRef` is the current id, and a `consent/revoke-cmc` takes any
-  serial). Tokens are unchanged. The plugin's own marks on an access do not raise its serial. Versions before this
-  release are not recreated.
-- **For implementers, before upgrading the platform.** Only an owner's `accesses.update` changed the id of a consent
-  grant so far; a scope update, the common path, now does. An app is concerned when it (1) keeps the id of a relationship
-  access and later compares it, with `===`, with what `accesses.get`, `access-info` or a revocation lists: compare the part
-  before `:`; (2) passes the `accessId` of a scope-update trigger, or lib-js `newDataGrantAccessId`, to
-  `accesses.update` / `accesses.delete`: use `accessRef`, or read the access again; (3) uses `@pryv/cmc` up to 3.26.0:
-  `revocationMatches` and `listSweeps({ membershipAccessId })` do not match the id of an updated access, upgrade it
-  first. Revoking, events, tokens and everything a counterparty's core holds are not concerned.
-- **Two scope updates decided on the same version** (naming one serial): one applies, the other fails with
-  `stale-access-id` (before: both applied, the last one won).
-- **The accesses made through the grant** by the counterparty (a group member's access among them) are narrowed with
-  it by a scope update, each as a new version, and deleted when nothing is left. **Security:** they kept the reach the
-  person had withdrawn, until their own expiry or the end of the relationship.
-- **The outcome fields of a scope update** (`applied`, `accessRef`) are the server's: a value the client writes is dropped,
-  at create and at update.
-- **The webhooks made with the grant** are re-scoped by a scope update, as by `accesses.update`.
-- **A scope update delivered again by the retry loop** no longer writes the permissions again once an attempt has:
-  it undid a change made to the grant between the two attempts.
-- **A scope update of a grant deleted meanwhile** fails (`cmc-scope-update-target-not-counterparty`); it rewrote the
-  deletion record and told the counterparty it was applied.
+### Hardening: no token writes in the plugin-internal consent streams (behaviour change)
 
-### `accesses.update` narrows what an app access manages
+- An event can no longer be created in, or moved into, `:_cmc:_internal` (the retry queue, the member ledger,
+  the responses of an invite) with a personal token: 403 `cmc-protected-event-write`, as an app or shared token
+  already got. An invite's own access still writes its responses. Such a record was never acted on (the retry
+  queue retires what the server did not write, and an update cannot mark a record as pending); it is now
+  refused where it was stored.
+  A restore is not affected: `bin/backup.js --restore` writes the storage directly, and `@pryv/account-backup`
+  never exports these streams (no API read reaches them).
 
-- **Behaviour change: narrowing an `app` access is no longer refused because shared accesses it manages would be
-  wider** (it was `invalid-operation`, "would orphan managed shared accesses", `data.offendingChildren`). They are
-  narrowed with it to what it still reaches, each as a new version (`modifiedBy: system`, an `accesses.changed` audit
-  record, cause `grant-changed`), and deleted when nothing is left (a deletion is not undone by widening the app
-  access again). Same rule as a consent scope update: a person
-  narrowing a consent is no longer blocked by the accesses the counterparty made. An expiry the managed accesses
-  would outlive is still refused. If one of them cannot be written, the update is written and answered `400`
-  `invalid-operation`, `data: { id: 'managed-accesses-not-narrowed', accessIds }`: sending it again with the new id
-  finishes it. Adding a feature restriction to an app access also reaches the shared accesses it manages; lifting it
-  on the app access later does not lift it on them.
-- A scope update in the same case fails with `cmc-scope-update-narrowing-incomplete` (`failure.detail = { accessId,
-  accessIds }`): the grant is already changed, the accesses listed are not narrowed yet; the retry narrows them.
+### New (operators): `node bin/admin.js cmc audit-peers`
 
-### `accesses.update`: two updates of one version
+- Lists, for the accounts of this core, the consent relationships whose counterparty does not verify against
+  the host it names (the check new handshakes go through; relationships recorded before that check existed
+  were never re-verified) and those whose host is outside `cmc.allowedPeerHosts`. Read-only: nothing is
+  changed, no token is read or printed; the only calls made are service-information reads of the peers'
+  platforms (same limits as for a handshake, none toward a host the list excludes; `--offline` makes none).
+  A relationship recorded before the check without any endpoint (`unpaired`) was never verified and cannot be:
+  listed apart, for review, and not counted as a finding.
+  Exit 0: nothing found; 3: findings; 4: incomplete (a platform could not be reached). Run it on each core.
+  The run is recorded in the platform trail (`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
 
-- Two `accesses.update` of the same access at the same time, or one overlapping a scope update, could both be written
-  under one serial. The second is now refused as if it had come after: `409 stale-resource`, `data: { provided,
-  currentSerial }`, nothing written (`404 unknown-resource` when the access was deleted meanwhile). The history row and
-  the new version are written together, so an update that fails leaves no history row.
+### CMC: an accept through an invite link is answered once handled (behaviour change)
 
-### Consent offers and links
-
-- **Behaviour change: an offer's `requesterMeta` is bounded when written** (`consent/request-cmc`): `displayName`, `appId`
-  and `username` 200 characters, `appUrl` 2048, `host` 253, any other string 1000, 8 KB of JSON in all; larger is
-  refused with `cmc-invalid-event-content`. Offers already written, and those of another core, are read as before.
-- **`consent/invalidate-link-cmc`** is validated when written, as the other consent events: `capabilityId` a non-empty
-  string, `reason` (optional) a localized text. Otherwise `400 cmc-invalid-event-content`.
-- **OAuth: `GET /oauth2/authorize` reads a consent offer through the guarded client** used for every counterparty (no
-  private, loopback or reserved destination, https only unless `cluster.allowInsecurePeerUrl`, no redirect, name
-  pinned; the platform's own host names always allowed). **Behaviour change:** an offer published on a private network needs its host in `cmc.allowedPrivateHosts`;
-  otherwise `invalid_scope`.
-
-### Username in the host, urlencoded `_json`
-
-- **Account names that begin a route name** (DNS-style platforms): on its own host, an account whose name
-  is the start of a path (e.g. `profi` and `/profile/public`, `acces` and `/accesses`) was taken for being
-  in the path already, and the request was read as another account's. Only a first path segment equal to
-  the username (without regard to case) is now left as it is. A path beginning with another account's
-  longer name on an account's host (`alice.<domain>/alice2/events`) is therefore no longer read as that
-  other account.
-- **New usernames that are the first segment of an account route** are refused as reserved words are:
-  `access-info`, `accesses`, `delegations`, `events`, `oauth-apps`, `oauth-publisher`, `shared-secrets`, `streams`,
-  `webhooks` (`account`, `profile` and the others already were). On its own host such an account's
-  `/events` is read as its root. An existing account of that name keeps working by path and restores.
-- **A form body holding `_json` more than once** is refused (400 `invalid-request-structure`), as a
-  repeated `_method` or `_auth` already was; it was ignored, and the form fields taken as the parameters.
+- **Behaviour change, no wire change.** A core now handles an accept delivered through an invite link before it
+  answers the delivery (up to 5 s; past that it answers and finishes in the background, as before). When the accepting
+  side's trigger reads `completed`, a single-use link normally already reads `consumed` (`access-info` of the link,
+  `clientData.cmc.capability.state`), the invite `accepted`, and the back-channel is in place. Before, the answer went
+  first and the link could still read `open` for a moment after the accept completed, for seconds on a core that had
+  just restarted. A second accepter was refused in that window all the same: this was a display lag only.
+- Accepting can take slightly longer to complete on the accepting side, since it now includes the requester's
+  handling.
+- With a requester core of an earlier release, or a slow one (past the 5 s), `consumed` can still follow `completed` by
+  a moment: clients that check it right after an accept should poll briefly.
+- A waiting delivery holds one of the requester account's in-flight call slots (and one of the link's access) for up
+  to the 5 s; at most 6 deliveries per account wait at a time in one API process, the next ones are answered at once
+  as before.
+- An accept the requester's core refuses (identity or grant check) is still answered 201, as before: the outcome is
+  recorded on the requester's side only.
+- On the accepting side, a redelivery of an accept whose earlier answer was lost (a cut connection, a timeout, a
+  5xx) that meets a consumed link while its grant has no back-channel yet no longer deletes the grant: the earlier
+  delivery may be the one that consumed the link, so the trigger is retried (new failure reason
+  `cmc-handler-accept-awaiting-pairing`, retryable) and completes once the back-channel arrived. A grant still unpaired
+  when the retries run out is released as for any final failure. This heals a cut delivery whose handling went on
+  on the requester's side (a timeout, a proxy cut); a requester worker killed between consuming the link and writing
+  the back-channel (a stop past its bound) still ends, after the retries, with the grant released.
 
 ### Operator tool: tokens left in legacy collector records (security)
 
@@ -461,157 +571,28 @@ that id with the stored base id and did not find the access:
   taken by another account in between), a registration or a `delegations.createAccount` was refused but the token
   stayed consumed. It is usable again.
 
-### Fix (CMC): accounts and platforms whose name holds `--`
+### Username in the host, urlencoded `_json`
 
-- An account whose user name holds a double hyphen (`ab--cd`), and a platform whose host does (a punycode
-  host, `xn--...`), could not accept or receive a consent: the relationship slug `<username>--<host slug>`
-  refused the name. The slug now writes a run of two or more hyphens of a name with one more hyphen
-  (`ab--cd` on `pryv.me`: `ab---cd--pryv-me`); the separator is the only run of exactly two. Every slug and
-  stream id that exists is unchanged, and nothing is migrated.
-- Both platforms of such a relationship must run this release: against an older core the handshake still
-  fails (on the older side), and a grant minted by the newer accepter stays without its back-channel until
-  then (revoke it, or accept again once the other platform is upgraded).
-- Clients: use `counterpartySlug` / `parseCounterpartySlug` of `@pryv/cmc` (the release that follows 3.26.0);
-  never split a slug on `--`.
+- **Account names that begin a route name** (DNS-style platforms): on its own host, an account whose name
+  is the start of a path (e.g. `profi` and `/profile/public`, `acces` and `/accesses`) was taken for being
+  in the path already, and the request was read as another account's. Only a first path segment equal to
+  the username (without regard to case) is now left as it is. A path beginning with another account's
+  longer name on an account's host (`alice.<domain>/alice2/events`) is therefore no longer read as that
+  other account.
+- **New usernames that are the first segment of an account route** are refused as reserved words are:
+  `access-info`, `accesses`, `delegations`, `events`, `oauth-apps`, `oauth-publisher`, `shared-secrets`, `streams`,
+  `webhooks` (`account`, `profile` and the others already were). On its own host such an account's
+  `/events` is read as its root. An existing account of that name keeps working by path and restores.
+- **A form body holding `_json` more than once** is refused (400 `invalid-request-structure`), as a
+  repeated `_method` or `_auth` already was; it was ignored, and the form fields taken as the parameters.
 
-### New (CMC): `cmc.allowedPeerHosts`, a closed list of counterparty platforms
+### Fix: concurrent stream creates under a just-created parent
 
-- `cmc.allowedPeerHosts` (default `null`: no restriction; checked at boot). Set to a list of identity hosts
-  (the host of `user@host`, with its port if any; `[]` for this platform only), consent, chat and system
-  exchanges are limited to this platform and those hosts, in both directions and before anything is read
-  from another host: an invite of another host cannot be accepted or refused, an accept coming from one is
-  refused, nothing is delivered to or taken from one. The trigger fails with `cmc-peer-host-not-allowed`
-  (detail `{ host, stage }`); what a peer writes in `:_cmc:`, or an access it creates or changes through its
-  grant, gets `403` with that id, and so does what an access it made through its grant, before the list
-  included, writes in `:_cmc:`. Not retried. An OAuth consent offer on such a host is answered `invalid_scope`.
-- A relationship that exists with a host outside the list is kept: it stays readable, either side can revoke
-  it (the notice is delivered and enforced), and the access the counterparty holds, with those it made
-  through it, keeps its data permissions until revoked. The revoke such a counterparty sends is taken on
-  `:_cmc:inbox` without its text (no reason, protocol fields only) and ends the relationship, every access of it
-  that counterparty holds, whatever accept or date it names; never the relationship of another counterparty whose
-  name only shares its slug (both recorded since the identity check). An `accesses.update` by the owner still changes what the
-  counterparty may read; it is not told. `node bin/admin.js cmc audit-peers` lists these relationships.
-- The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`, or
-  `<label>.<domain>` for a listed `x.<domain>` whose domain has two labels or more: a listed `x.co.uk` opens
-  `<label>.co.uk`) before the identity it claims is refused: an invite is read there, or a refusal delivered.
-  A pin in `cmc.trustedPeers` does not allow its host.
-
-### Hardening: no token writes in the plugin-internal consent streams (behaviour change)
-
-- An event can no longer be created in, or moved into, `:_cmc:_internal` (the retry queue, the member ledger,
-  the responses of an invite) with a personal token: 403 `cmc-protected-event-write`, as an app or shared token
-  already got. An invite's own access still writes its responses. Such a record was never acted on (the retry
-  queue retires what the server did not write, and an update cannot mark a record as pending); it is now
-  refused where it was stored.
-  A restore is not affected: `bin/backup.js --restore` writes the storage directly, and `@pryv/account-backup`
-  never exports these streams (no API read reaches them).
-
-### New (operators): `node bin/admin.js cmc audit-peers`
-
-- Lists, for the accounts of this core, the consent relationships whose counterparty does not verify against
-  the host it names (the check new handshakes go through; relationships recorded before that check existed
-  were never re-verified) and those whose host is outside `cmc.allowedPeerHosts`. Read-only: nothing is
-  changed, no token is read or printed; the only calls made are service-information reads of the peers'
-  platforms (same limits as for a handshake, none toward a host the list excludes; `--offline` makes none).
-  A relationship recorded before the check without any endpoint (`unpaired`) was never verified and cannot be:
-  listed apart, for review, and not counted as a finding.
-  Exit 0: nothing found; 3: findings; 4: incomplete (a platform could not be reached). Run it on each core.
-  The run is recorded in the platform trail (`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
-
-### Account auto-deletion reset and erasure ledger: the account transfer parts
-
-With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
-
-- A transfer claim window not claimed yet is cancelled as a use of the account would (inactivity
-  schedules; the transfer stays armed unless the setting is removed), the beneficiary is told. A
-  pending claim invite is withdrawn first (on this core; the claimant's core is told best effort, an
-  unreachable one does not block the call). If this core could not remove it (a storage error), the
-  call answers `503 api-unavailable`, nothing changed, and can be repeated. Once the claimant
-  controls the account the transfer is done: completed, answered `409 auto-deletion-transfer-claimed`,
-  and recorded in the account's own trail.
-- The answer gains `transferCancelled`; the trail row records the transfer status before the call.
-- The sweep also reads the transfer record again before a claim window opens, ends or is cancelled:
-  a claim made meanwhile stops that account's pass.
-- The erasure ledger takes the `trigger` value `transfer-fallback` (the fallback deletion at the end
-  of a claim window). Nothing is written for an account transfer (it erases no account).
-
-### Account transfer to a beneficiary
-
-- **Account transfer to a beneficiary (`account.setAutoDeletion` with `action: 'transfer'`).** Instead
-  of being deleted at its date or after its period without use, an account can be handed over to a
-  beneficiary, who then becomes its controller (account delegation). The setting takes `transfer: {
-  email, name?, dateOfBirth?, notifyBeneficiary: 'atSetup' | 'atTrigger', fallback: 'delete' |
-  'keep' }` with `mode: 'date'` or `'inactivity'`; `fallback: 'delete'` is offered only where the
-  holder may delete the account themselves. Setting or changing a transfer (beneficiary, fallback,
-  notice, name or date of birth) needs the account password, like arming a schedule; moving from
-  `transfer` to `delete` counts as bringing the deletion nearer. Name and date of birth are optional,
-  stored encrypted in their own account field (never answered by the API: the setting shows
-  `identityGiven: true`), kept for the same beneficiary, and erased with every version when the
-  beneficiary changes, the action changes, the transfer completes, lapses or is declined, and with
-  the account. `getAutoDeletion` adds `transfer` (the state of the current or last transfer:
-  `status` `named | open | claimed | completed | declined | cancelled | lapsed | fallback-delete`,
-  `email`, `openedAt`, `endsAt`, `claimedBy`, `failedClaims`, `ownerNotifiedAt`, `closedAt`,
-  `closedReason`) and
-  `claimWindowDays`. With `notifyBeneficiary: 'atSetup'` the beneficiary is mailed at once, with a
-  decline link. When the schedule is due the account is not erased: a claim window opens
-  (`account.autoDeletion.transfer.claimWindowDays`, default 90), the beneficiary is mailed a claim
-  link (again 30 and 60 days later, the same link) and the holder is told. Use of the account before
-  a claim cancels the transfer in `inactivity` mode (the clock restarts), up to the moment the
-  fallback would apply; the holder can change or cancel it in the account app at any time (a new
-  date or period not yet due closes an open window). At the window end without a claim the holder's
-  `fallback` applies: `keep` lapses the transfer and leaves the setting at `never` (or the
-  platform's preset, with its full schedule, where opting out is not allowed); `delete` erases the
-  account as a direct deletion would (deletion guards, self-deletion, `maxDeletionsPerPass`).
-  `transfer` appears in `actions` and `features.autoDeletion.actions` where account delegation is
-  on, mail can be sent with the claim mail switched on (`atSetup` also needs the beneficiary-named
-  mail), and `service.account` is set (the claim and decline pages are pages of the
-  account app). The feature is now advertised when `transfer` alone is offered.
-- **New public methods `account.transferClaim` (`POST /{username}/account/auto-deletion/transfer-claim`,
-  `{ appId, token, claimant }`) and `account.transferDecline` (`POST
-  /{username}/account/auto-deletion/transfer-decline`, `{ appId, token }`).** The token of the mailed
-  link is the credential (trusted apps only, never inside a batch call). A claim binds the transfer to
-  the first account that claims it (`claimant`, on any core of the platform), sends that account a
-  delegation invite on the holder's behalf and answers `{ transfer: { status: 'invited', username }
-  }`; the claimant accepts it with `delegations.acceptAttach` on its own core, and the next claim
-  (or the sweep) completes the transfer: `{ status: 'completed' }`, the holder's setting cleared, the
-  identity erased, both parties mailed. A repeat by the same account answers the same; an invite that
-  lapsed inside the window is issued again; a claimant that already controls the account completes it
-  at once. Refusals: `auto-deletion-transfer-invalid-link` (unknown, replaced or closed: one answer),
-  `auto-deletion-transfer-expired` (window ended), `auto-deletion-transfer-claimed` (another account
-  claimed it). A valid link always proceeds; wrong ones are counted for the holder
-  (`transfer.failedClaims`) and refuse nothing else. Failed links also count on the caller's
-  address budget of failed secrets (`auth.passwordAttempts.perIp`, `too-many-attempts`). A decline
-  before the deadline turns the setting into the holder's fallback (`delete` on the same schedule, or
-  `never`); during the window, a claim made meanwhile included (its invite is withdrawn), it applies
-  the fallback at once (`keep`) or at the next pass (`delete`). A claimant who refuses the delegation
-  invite declines the same way; a decline after the claimant accepted is refused
-  (`auto-deletion-transfer-claimed`) and the transfer completes. A use of the account by its holder
-  (inactivity) also cancels a claim not accepted yet. The setting rejects an invalid transfer with `auto-deletion-transfer-invalid`
-  (`data.param`).
-- **Six new mails:** `account-transfer-named`, `-claim`, `-started`, `-cancelled`, `-lapsed`,
-  `-completed` (en, fr), switches `services.email.sendAccountTransfer{Named,Claim,Started,
-  Cancelled,Lapsed,Completed}` and template keys `accountTransfer…Template` (variables in
-  `default-config.yml`). The confirmation and reminder mails say "transferred to" for a transfer
-  (new variables `ACTION_TRANSFER`, `BENEFICIARY`, `FALLBACK_DELETE`, `FALLBACK_KEEP`, ...).
-  **Existing platforms:** the seeder fills an empty template store only: add the six templates (and
-  the updated `account-deletion-scheduled` and `account-deletion-reminder`) with `bin/mail.js
-  templates set`.
-- **With the held-address rule of 2.0.0-rc.72** (no notice to an address another account holds): the
-  owner of a transfer whose stored address another account holds is not marked told of its start (it
-  is tried again at each pass); mails to a transfer beneficiary are unchanged.
-- **A transfer that ended cannot be completed by accepting its old invite.** The owner's core
-  accepts a delegation invite sent for a transfer only while that transfer is still claimed by the
-  invited account, checked before the control access is created and again once the relationship is
-  active; otherwise the accept is refused (`410`) and the invite withdrawn: it leaves the owner's
-  delegate list, and the claimant's core drops it from the claimant's list. This covers a transfer
-  cancelled (the owner using the account again or changing the setting, an administrator's reset),
-  declined or lapsed while the claimant's invite could not be withdrawn. An accept interrupted
-  before it completed is checked the same way when it is repeated. Ordinary delegation invites are
-  not affected.
-- **Delegation invites sent for an account transfer** are outside both pending-invite limits
-  (`delegation.maxPendingInvitesReceived`, `delegation.maxPendingInvitesSent`) and are not counted against them.
-  One not answered within its 30 days stays listed for its owner by `listDelegates` and is not deleted with the
-  expired invites on the owner's account: the transfer withdraws it itself.
+- Two creates running at the same time on one account, one creating a stream and the other creating a child of it
+  right after seeing it, could have the child refused `unknown-referenced-resource` (`parentId`) for a short moment
+  after the parent existed. Seen with server-side writers creating their parent streams concurrently (the first
+  delegation records of an account); a client that creates a parent, waits for the answer, then creates its child
+  was not affected. No API change.
 
 ### Portal: platform portal 0.7.0
 
