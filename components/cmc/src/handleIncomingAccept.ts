@@ -72,6 +72,7 @@ const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./
 const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
 const counterpartyConflict: typeof import('./counterpartyConflict.ts') = require('./counterpartyConflict.ts');
 const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
+const { accepterClaimKey }: typeof import('./capabilityResponseHook.ts') = require('./capabilityResponseHook.ts');
 const crypto = require('node:crypto');
 
 type Counterparty = { username: string; host: string };
@@ -130,6 +131,9 @@ async function handleIncomingAccept (params: {
     peerPolicy?: PeerHostPolicy;
     // Set by the retry loop on a re-dispatch (absent live).
     retryContext?: RetryContext;
+    // The single-use claim (the write hook's, capabilityResponseHook.ts),
+    // taken by a re-dispatched accept. Absent, a re-run takes none.
+    claimAccept?: (userId: string, capabilityId: string, accepter: string) => Promise<boolean>;
   };
 }): Promise<IncomingAcceptResult> {
   const { userId, acceptEvent, selfIdentity, deps } = params;
@@ -453,6 +457,27 @@ async function handleIncomingAccept (params: {
   // A consumed single-use link admits only the accept that consumed it.
   const consumedVerdict = judgeConsumed(capabilityAccess, existingForScope, accessList, capabilityIdToConsume, acceptEvent, deps.logger);
   if (consumedVerdict != null) return consumedVerdict;
+  // A re-run on a single-use link takes the link's claim, as the write hook
+  // does for a delivered accept, in the same name (its accepter): while
+  // another accepter's accept is handled, this one does not run beside it.
+  // Refused, or a claim store that cannot answer: retried, nothing written
+  // (the next attempt meets an open link, or a consumed one, judged above).
+  if (isRetry && capabilityAccess != null && typeof capabilityIdToConsume === 'string' && typeof deps.claimAccept === 'function') {
+    const mode = (capabilityAccess.clientData as { cmc?: { capability?: { mode?: string } } } | undefined)?.cmc?.capability?.mode;
+    if (mode !== 'open-link') {
+      let claimed = false;
+      try {
+        claimed = await deps.claimAccept(userId, capabilityIdToConsume, accepterClaimKey(acceptEvent.content?.from));
+      } catch (err: unknown) {
+        deps.logger?.warn?.('cmc/handleIncomingAccept: the link claim of a retried accept failed (retried)', {
+          capabilityId: capabilityIdToConsume, error: String((err as Error)?.message || err),
+        });
+      }
+      if (!claimed) {
+        return { ok: false, reason: CmcErrorIds.INCOMING_ACCEPT_LINK_CLAIMED, detail: { capabilityId: capabilityIdToConsume } };
+      }
+    }
+  }
 
   // Provision the anchor streams (no chat leaf without chat). Idempotent.
   const provisioned = await anchors.provisionAnchorStreams({

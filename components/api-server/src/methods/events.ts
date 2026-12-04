@@ -702,6 +702,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     memberAccess: cmcMemberAccessOptions,
     mintRegistry: cmcMemberMintRegistry,
     memberSweep: cmcMemberSweep,
+    // An incoming accept the retry loop runs again takes the link's claim.
+    claimAccept: claimSingleUseAccept,
     // Nothing is queued for a loop that is off: the queue would only grow.
     enqueueRetries: config.get('cmc:retryLoop:enabled') === true,
   }, (context: MethodContext) => {
@@ -890,6 +892,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     primaryEmailProved: cmcPrimaryEmailProved,
     memberSweep: cmcMemberSweep,
     deletionOutbox: getDeletionNoticesLocal,
+    // A retried incoming accept takes the single-use link's claim.
+    claimAccept: claimSingleUseAccept,
     fetch: peerFetch,
     logger: getLogger('cmc:retry-loop'),
     // Accounts with an erasure in progress (or stopped half way) are skipped:

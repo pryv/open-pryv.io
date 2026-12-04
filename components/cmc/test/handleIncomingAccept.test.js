@@ -1730,6 +1730,33 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.deepEqual(again.posted, []);
     });
 
+    it('[IA39] a retry takes the single-use link\'s claim with the write hook\'s key; refused or throwing, nothing is written and it is retried; live and open links ask nothing', async () => {
+      const { accepterClaimKey } = require('../src/capabilityResponseHook.ts');
+      // Taken: the re-run goes on in the claim's name.
+      const asked = [];
+      const taken = resumeStore({ relationships: [] });
+      const ok = await run(taken, { retryContext: RETRY, claimAccept: async (...a) => { asked.push(a); return true; } });
+      assert.equal(ok.r.ok, true, JSON.stringify(ok.r));
+      assert.deepEqual(asked, [['u1', 'cap-xyz', accepterClaimKey({ username: 'alice', host: 'pryv.me' })]]);
+      assert.equal(accepterClaimKey({ username: 'Alice', host: 'Pryv.ME' }), 'alice|pryv.me');
+      for (const claimAccept of [async () => false, async () => { throw new Error('kv down'); }]) {
+        const mall = resumeStore({ relationships: [] });
+        const { r, posted } = await run(mall, { retryContext: RETRY, claimAccept });
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_LINK_CLAIMED);
+        assert.equal(isRetryableReason(r.reason), true);
+        assert.deepEqual(mall.calls.created, []);
+        assert.deepEqual(mall.calls.eventsCreated, []);
+        assert.equal(mall.streams.rows.size, 0, 'no anchor stream');
+        assert.deepEqual(posted, []);
+        assert.equal(mall.capability.clientData.cmc.capability.state, 'open');
+      }
+      // Live (the write hook took it) and an open link (no claim): not asked.
+      const notAsked = async () => { throw new Error('asked'); };
+      assert.equal((await run(resumeStore({ relationships: [] }), { claimAccept: notAsked })).r.ok, true);
+      assert.equal((await run(resumeStore({ mode: 'open-link', relationships: [] }), { retryContext: RETRY, claimAccept: notAsked })).r.ok, true);
+    });
+
     it('[IA41] on a retry a capability that cannot be read is a retryable failure, nothing written; live, the re-read failure is only logged', async () => {
       for (const failing of ['first', 'second']) {
         const mall = resumeStore({ relationships: [] });

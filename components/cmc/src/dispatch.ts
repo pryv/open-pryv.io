@@ -198,6 +198,10 @@ type DispatchDeps = {
   // invite link waits for its handling (INCOMING_ACCEPT_SYNC_BUDGET_MS when
   // absent).
   incomingAcceptSyncBudgetMs?: number;
+  // The single-use link claim the responses-stream write hook takes
+  // (capabilityResponseHook.ts): an accept the retry loop runs again takes it
+  // too (handleIncomingAccept). Wired for live and retry dispatch alike.
+  claimAccept?: (userId: string, capabilityId: string, accepter: string) => Promise<boolean>;
 };
 
 type DispatchResult = {
