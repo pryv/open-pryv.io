@@ -1,6 +1,6 @@
 # Security Audit Report: open-pryv.io
 
-**Report revision:** 36 (2026-12-04), covering releases 2.0.0-rc.40 to 2.0.0-rc.99.
+**Report revision:** 37 (2026-12-04), covering releases 2.0.0-rc.40 to 2.0.0-rc.100.
 **Refresh:** this report is revised with every release that carries a security fix, once that
 release is deployed on the platforms the maintainers operate (section 7 has the procedure and the
 revision table).
@@ -69,7 +69,11 @@ access requests, made in December 2026, added the two fixed in 2.0.0-rc.97, and 
 delegation (chains of delegates and the credentials delegation keeps), made in December 2026, added
 the four fixed in 2.0.0-rc.98, and a review of how the consent handshake establishes a
 counterparty's identity, and of the limits of delegation invites and of controlled-account
-creation, made in December 2026, added the seven fixed in 2.0.0-rc.99; they were
+creation, made in December 2026, added the seven fixed in 2.0.0-rc.99, and a review of the
+platform configuration keys that hold the sign-in pages and the portal's address, and a review of
+how consent and delegation methods name an access once it has been updated, and a check of the
+methods' documentation against the code and the review of its fixes, made in December 2026,
+added the six fixed in 2.0.0-rc.100; they were
 fixed under the same rules (tests that fail without the fix, independent
 review before merge).
 
@@ -81,17 +85,17 @@ tests on both storage engines and an independent review before every merge.
 observations triaged at the end (section 4.2). Every finding has a released fix, and every fix is
 deployed on the platforms the maintainers operate.
 
-The review and its follow-ups recorded 91 findings, each rated and described individually in
+The review and its follow-ups recorded 97 findings, each rated and described individually in
 section 4 and counted below; the further lower-severity fixes listed under each release, and the
 items reported through the public issue tracker or privately, are described but not counted:
 
 | Severity | Fixed | Open | Accepted |
 |---|---|---|---|
 | Critical | 6 | 0 | 0 |
-| High | 27 | 0 | 0 |
-| Medium | 46 | 0 | 0 |
-| Low | 12 | 0 | 0 |
-| **Total** | **91** | **0** | **0** |
+| High | 29 | 0 | 0 |
+| Medium | 49 | 0 | 0 |
+| Low | 13 | 0 | 0 |
+| **Total** | **97** | **0** | **0** |
 
 Six of the fixed findings have a second, longer-term step planned for a later major version
 (section 5); the second step of a seventh, the 2.0.0-rc.51 backup finding, shipped in
@@ -166,6 +170,7 @@ its applicability is stated with it.
 | 2.0.0-rc.97 | 2026-12-02 | 1 High (dependency `ws`: unbounded automatic pong replies could exhaust the server's memory, reachable without credential through the socket.io endpoint), 1 Low (the consent check on an access request read a cached copy of the access); hardening (`node-forge` 1.4.4, not reachable; managed user storage, off by default; auto-deletion sweep strict guards; legacy invitation cap; step-up refusals recorded); operator action: pull the new image, or `npm install` on a native install | yes (2026-12-02) |
 | 2.0.0-rc.98 | 2026-12-03 | 1 Medium (a delegate of a delegate obtained an owner-equivalent token of the first account), 3 Low (a delegate could read the credential that removes its own record of a delegation; the controlled account could obtain its delegate's token by signing in with the delegate's app id; with delegation off, a client could write a delegation marker on its own accesses); new administration surface, reviewed before release (the DNS zone in the platform store, permission `dns:zone` with a recent second factor, lockdown `permissions.refused`, DNS tool writes recorded in the platform trail); hardening (embedded DNS EDNS(0) with every UDP answer above 512 octets rate limited, team members and their delegates kept out of the OAuth review of their group's applications, managed store root listing); dependency update, not an audit finding: `fast-xml-parser` removed from the tree (GHSA-7cfw-w2rf-f3jc, moderate); operator action: before upgrading a core that runs the embedded DNS without `dns.records.root.ns`, check the NS names the registrar delegates to; on a multi-core platform the delegation rule holds once every core runs this release; end any token obtained through a chain of delegates (see that release below); a release earlier than this one refuses to start with `admin.lockdown.permissions`; pull the new image, or `npm install` on a native install | yes (2026-12-03) |
 | 2.0.0-rc.99 | 2026-12-04 | 1 High (a consent counterparty's identity was not bound to the host it was reached at), 4 Medium (pending delegation invites could hide an account's delegations; controlled-account creation bypassed the invitation-token rule of registration; counterparties whose identities collide after slugging shared streams; controlled-account creation stored an unproved e-mail address), 2 Low (a consent counterparty could edit a group member's chat reply on the group's copy; an account language reached the mail-service URL path); new administration surface, reviewed before release (rolling worker restart, configuration history and revert, `config:security`, secret fingerprints); new: per-group chat attribution (`memberAttribution`), an opt-in retention and an export of the platform trail, a short e-mail verification code; lower-severity fix: whole-core backups now carry the runtime DNS records; operator action: pin in `cmc.trustedPeers` any peer platform whose service information is not at `/reg/service/info` or `reg.<host>`; issue again consent invites minted by an earlier release that are refused at accept; on a platform where registration needs an invitation token, give one to integrations that create controlled accounts or set `delegation.accountCreation.followRegistrationPolicy: false`; with Let's Encrypt on, check `letsEncrypt.atRestKey` against the secret rule; set the verification mail templates again to print the code; pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-04) |
+| 2.0.0-rc.100 | 2026-12-04 | 2 High (mail templates could send a one-time secret to another host, rated Medium-High; a consent could not be withdrawn with the access id the API returns after an update), 3 Medium (accesses made through a consent grant kept the reach a scope update withdrew; an external-id lookup could run outside its per-address budget; notification scopes could match records of the plugin-internal streams, rated Low-Medium), 1 Low (an access's history returned URL credentials stamped by another account); new administration surface, reviewed before release (the sign-in pages, allow-lists and the portal's address in the platform store, owner-only, with a lockout guard); new: size limits on stored fields, on by default, and optional account quotas, a closed list of consent counterparty platforms (`cmc.allowedPeerHosts`), `bin/admin.js limits report` and `cmc audit-peers`, operator tools that remove credentials left in stored records; lower-severity fixes (a failed account creation gave its invitation token back, one change of an account's primary e-mail at a time, usernames on their own host, route names reserved); operator action: before upgrading, run `node bin/admin.js limits report` of this release on each core and raise a limit where stored items are larger; list the hosts your mail templates link to in `services.email.templateLinkHosts`, then run `node bin/mail.js templates validate`; upgrade every core; tell apps to send again the consent withdrawals that failed with `cmc-revoke-counterparty-access-not-found`; update or revoke group memberships narrowed with an earlier release; custom storage engines implement the new interface versions; pull the new image, or check out the tag on a native install (no dependency change) | yes (2026-12-04) |
 
 Each release contains the previous ones: upgrading to the latest release applies every fix. The
 upgrade notes of each release still apply (read them in `CHANGELOG-v2.md` for every release you
@@ -251,7 +256,8 @@ Anonymous callers; personal accesses (a login session); MFA-pending sessions; ap
 accesses; delegated accesses acting for another account (since 2.0.0-rc.98 a delegate token does not
 act as a delegate of a further account); consent and cross-account messaging
 accesses (since 2.0.0-rc.99 a counterparty is accepted only on the endpoint its own platform gives
-it); capability URLs and bearer keys that are not accesses (access-request poll keys,
+it; since 2.0.0-rc.100 `cmc.allowedPeerHosts` can limit counterparties to listed
+platforms); capability URLs and bearer keys that are not accesses (access-request poll keys,
 attachment read tokens, shared-secret keys, e-mail and password-reset links); OAuth2 clients and
 tokens; the admin key holder; administrators holding an administrator session, and the holder of a
 platform's one-time setup code (since 2.0.0-rc.91; since 2.0.0-rc.92 an administrator's role
@@ -265,7 +271,7 @@ attribution.
 |---|---|
 | API server: REST routes per account (events, streams, accesses, account, profile, MFA, webhooks, shared secrets, delegations, consent), batch calls, socket.io | public, access token |
 | Registration and access requests (`/reg/*`, `/users`, `/access/*`) | public, partly unauthenticated |
-| Administration (`/system/*`, `/reg/admin/*`, `/reg/records`, account deletion with the admin key) | admin key; on `/system/*`, since 2.0.0-rc.91, also an administrator session holding the route's permission, and a call carrying a foreign `Origin` without the admin key is refused; since 2.0.0-rc.92 a core's `admin.lockdown` can make writes read-only for every caller, and since 2.0.0-rc.98 refuse the acts of a listed permission (`admin.lockdown.permissions.refused`, today `dns:zone`); since 2.0.0-rc.99 a core's workers can be replaced one at a time through `/system/admin/core/restart-workers` (`cores:write`, a recent second factor), and writing an owner-only configuration key needs `config:security` |
+| Administration (`/system/*`, `/reg/admin/*`, `/reg/records`, account deletion with the admin key) | admin key; on `/system/*`, since 2.0.0-rc.91, also an administrator session holding the route's permission, and a call carrying a foreign `Origin` without the admin key is refused; since 2.0.0-rc.92 a core's `admin.lockdown` can make writes read-only for every caller, and since 2.0.0-rc.98 refuse the acts of a listed permission (`admin.lockdown.permissions.refused`, today `dns:zone`); since 2.0.0-rc.99 a core's workers can be replaced one at a time through `/system/admin/core/restart-workers` (`cores:write`, a recent second factor), and writing an owner-only configuration key needs `config:security`; since 2.0.0-rc.100 the sign-in pages, allow-lists and the portal's address are such keys, and the templates of the mails that carry a one-time secret are written only by `config:security` holders with a recent second factor |
 | Platform setup (`/system/setup/*`, the built-in setup page `GET /system/setup/`, since 2.0.0-rc.91) | public; the setup steps need the one-time setup code while setup is pending, and the page answers `404` once setup is done |
 | Administration portal settings (`GET /system/portal/settings`, since 2.0.0-rc.92) | public, nothing secret; a call with an `Origin` follows the `/system` origin rule |
 | OAuth2 authorization server and third-party sign-in callbacks | public; the current validation of the apps an account granted (`POST /oauth2/clients/validation`, since 2.0.0-rc.92) needs the account's personal token |
@@ -303,7 +309,10 @@ form of access tokens (`bin/access-tokens.js`: status, re-key, rollback); since 
 cannot record. Since 2.0.0-rc.99 `bin/platform-config.js` also lists and reverts the configuration
 history and reports which file lines the store can replace, and `bin/admin.js audit export` writes the
 platform trail to a file and `bin/admin.js audit prune` removes its oldest records under the
-retention's rules. The configuration loader, the boot validation, and config-driven code loading were part of the review.
+retention's rules. Since 2.0.0-rc.100 `bin/admin.js limits report` reads what the accounts store
+against the size limits, `bin/admin.js cmc audit-peers` lists the consent counterparties that do not
+verify, and `bin/cmc-scrub-credentials.js` also removes the tokens of legacy collector records and
+those kept in version rows. The configuration loader, the boot validation, and config-driven code loading were part of the review.
 The Docker image and its entrypoint (user, capabilities, owned directories) were reviewed as well.
 
 ### 3.4 File paths built from input
@@ -556,6 +565,8 @@ defect, planned work, or accepted. Items accepted as they are, with the reason:
   reaching the Raft port could join or address the cluster. Run `node bin/check-config.js` on every
   core before restarting on rc.45 or later; a single-core dns-active node that set `core.ip` for its
   A record moves it to `dns.publicIp`.
+- **Since 2.0.0-rc.100:** the check of a stored template also covers where it places a one-time secret and which
+  hosts its links and images name (see that release).
 
 #### Shared accesses created by an app could reach further than the app
 
@@ -3817,7 +3828,7 @@ verification code, and an opt-in retention of the platform trail.
   the account (`cmc-counterparty-identity-conflict`); identities are compared exactly; the per-peer streams record
   their counterparty. Stream ids are unchanged, nothing is migrated.
 - **Operator action:** none. Pairs that already shared a slug keep working; the core logs a warning naming the
-  accesses.
+  accesses. Since 2.0.0-rc.100 a withdrawal sent by one of them ends only its own relationships.
 
 #### A consent counterparty could edit a group member's chat reply on the group's copy
 
@@ -3903,6 +3914,157 @@ verification code, and an opt-in retention of the platform trail.
   a third party who knows a username can spend an address's daily code budget; the link is not affected. Rate-limit
   `/account/verify-email` at the edge.
 
+### Fixed in 2.0.0-rc.100 (deployed)
+
+2.0.0-rc.100 fixes six counted findings (two High, three Medium, one Low). The mail template finding was found by the
+review of the platform configuration keys that hold the sign-in pages and the portal's address, made in December 2026;
+the two consent findings by a review of how consent and delegation methods name an access once it has been updated,
+made in December 2026; the external-id lookup and the access history findings by a check of the methods' documentation
+against the code, made in December 2026, and the notification scope finding by the review of the fixes of that check.
+The release also ships new administration surface reviewed before release (the sign-in pages, allow-lists and the
+portal's address in the platform store, owner-only), size limits on stored fields (on by default) and optional account
+quotas, a closed list of consent counterparty platforms, and operator tools that remove credentials left in stored
+records.
+
+#### Mail templates could send a one-time secret to another host
+
+- **Severity:** Medium-High (counted as High). Privilege escalation inside the administration; precondition: an
+  administrator allowed to edit mail templates, and mail sent in-process (the default).
+- **What could happen:** an administrator allowed to edit mail templates, without any right on user accounts, could
+  store a template in which the password-reset or verification secret is part of a link or of a remote image address
+  on a host of their choosing. The check of templates covered executable code, not where secrets are placed, and its
+  list of refused tags did not apply to tags written as raw HTML. A reset secret sent this way lets its receiver set
+  the account's password.
+- **Affected:** releases up to 2.0.0-rc.99 that send mail in-process (`services.email.method: in-process`). A mail
+  service holding its own templates (`microservice`, `mandrill`) is not affected.
+- **What changed:** the templates of the mails that carry a one-time secret (password reset, address verification,
+  welcome, registration code) are written or removed only by an administrator holding `config:security` (owners),
+  with a recent second factor. In them a secret is accepted only as text standing alone or as the whole `href` of a
+  link; raw HTML is refused; links and images may name only the platform's own hosts or those listed in
+  `services.email.templateLinkHosts`, and a templated address may carry the account's name as a host label of the
+  platform's domain, never a secret. In every template, raw-HTML tags that load external resources are refused. A
+  stored template that does not comply is no longer used: the shipped template is sent in its place and the core says
+  so at start. The platform trail records the digest of the template a write replaces.
+- **Operator action:** upgrade every core (a core of an earlier release still accepts an edit by a non-owner); run
+  `node bin/mail.js templates validate` and review the templates it lists; list the hosts your templates link to in
+  `services.email.templateLinkHosts`; review who holds the `operator` role; if a template of these mails was changed
+  by someone other than an owner, treat the reset and verification mails sent since as exposed.
+
+#### A consent could not be withdrawn with the access id the API returns after an update
+
+- **Severity:** High (counted). Consent withdrawal.
+- **What could happen:** once a consent grant has been updated (a scope change, a rename), the API returns its id with
+  a version suffix. A withdrawal naming that id failed, whoever sent it (either party, a group removing a member, a
+  member leaving), and the consent stayed in force; deleting the access was not affected. A group membership
+  narrowed by an update did not remove the accesses made for the member on patients' accounts for the teams it
+  dropped, and an offboarding did not delete a member access the patient had updated on its own account.
+- **Affected:** releases up to 2.0.0-rc.99 with consent (the membership sweep since 2.0.0-rc.53).
+- **What changed:** the base id designates the access in every consent and delegation method that takes one; a
+  withdrawal ends the relationship whatever the version named; a narrowed membership is swept again (recorded with the
+  reason `narrowed`); member accesses are deleted under their current id; a scope update or a delegation detach that
+  names an outdated version is refused (`stale-access-id`, with the current serial), and a version is read in plain
+  decimal digits only.
+- **Operator action:** tell the apps to send again the withdrawals that failed with
+  `cmc-revoke-counterparty-access-not-found`. A membership narrowed with an earlier release keeps its member accesses
+  until each expires (`cmc.memberAccess.maxTtl`), unless the membership is updated again (a rename is enough) or
+  revoked.
+
+#### Accesses made through a consent grant kept the reach a scope update withdrew
+
+- **Severity:** Medium (counted). A bounded disclosure after a withdrawal.
+- **What could happen:** a consent scope update rewrote the grant's permissions in place. The accesses the
+  counterparty had made through the grant (a group member's among them) kept the permissions the person had just
+  withdrawn, until their own expiry or the end of the relationship. The version before the update was not kept, and a
+  retry of a scope update already applied could undo a later change of the grant.
+- **Affected:** releases up to 2.0.0-rc.99 with consent scope updates.
+- **What changed:** a scope update writes a new version of the grant (its serial raised, the version before kept in
+  its history); the accesses made through it are narrowed with it, each as a new version, and deleted when nothing is
+  left; narrowing an `app` access narrows the shared accesses it manages the same way; two updates of one version are
+  no longer both written (`409 stale-resource`); a retry of an applied scope update only delivers its outcome again.
+- **Operator action:** none for the fix. Apps that keep or compare grant ids compare the part before `:` (see the
+  change log).
+
+#### An external-id lookup could run outside its per-address budget
+
+- **Severity:** Medium (counted). Enumeration; precondition: any token of an account on the core.
+- **What could happen:** the lookup of the core that holds an external id (`auth.extIdCores`) is served without
+  credentials over its own route, `POST /reg/ext-id/cores`, where each lookup counts in a per-address budget. The
+  same method could also be called inside a batch call or over socket.io, where that budget did not apply, so one
+  request could test whether many blinded ids are claimed. The refusals of `account.externalIds.claim` / `.replace`
+  (an id already claimed) were counted on the HTTP route only.
+- **Affected:** releases 2.0.0-rc.58 to 2.0.0-rc.99.
+- **What changed:** `auth.extIdCores` is refused inside a batch call or over socket.io (`invalid-operation`); the
+  refusals of a claim or a replacement count in the external-id probe budget on every transport, per client address
+  and now per account (10 a minute each, then `429 too-many-attempts`); the address budget is shared with
+  `POST /reg/ext-id/cores`.
+- **Operator action:** none. Users behind one address (a NAT, a bridge server) share the address budget.
+
+#### Notification scopes could match records of the plugin-internal streams
+
+- **Severity:** Low-Medium (counted as Medium). Disclosure by inference; precondition: a token of the account that
+  may create a webhook or set socket.io notification scopes.
+- **What could happen:** `events.get` never returns the records of the consent (CMC) and account-delegation internal
+  streams, but a webhook or socket.io notification scope could name those streams, and its match, with its content
+  conditions, told the token about those records.
+- **Affected:** releases up to 2.0.0-rc.99 with consent or account delegation.
+- **What changed:** a scope naming one of those streams (as a bare id, `streamId`, `any` or `all`, with or without
+  the do-not-expand marker) is refused (`400 invalid-parameters-format`) at `webhooks.create` / `webhooks.update` and
+  when a socket sets its scopes; a stored webhook scope on one is dropped at the webhook's next rescope (logged; a
+  webhook left without scopes is set `inactive`).
+- **Operator action:** none.
+
+#### An access's history returned URL credentials stamped by another account
+
+- **Severity:** Low (counted). Disclosure of credentials to the holder of an app or shared access.
+- **What could happen:** an app or shared access reading its own access with `accesses.getOne` and
+  `includeHistory` got the `history` rows' `clientData`, with the credentials in URLs that another account stamped
+  there (a consent counterparty's endpoints). They were already removed from the current row and from an older
+  version read directly.
+- **Affected:** releases up to 2.0.0-rc.99 with consent.
+- **What changed:** those credentials are removed from the history rows too.
+- **Operator action:** none.
+
+#### Hardening and changes in this release (not counted)
+
+- **Platform configuration** (new administration surface, reviewed before release): the sign-in pages, the
+  allow-lists of access requests, the OAuth2 consent page and logo hosts, and the portal's address are platform store
+  keys; all but the portal's custom capabilities are owner-only (`config:security`) with a recent second factor;
+  addresses no browser opens are refused; a write after which the core would no longer accept the requesting
+  portal's origin is refused (`would-lock-out`); a value a core cannot apply is not loaded on that core; copying a
+  core's file values into the store follows the refusals of a write. No store key an administrator without
+  `config:security` may write adds a host the mail rules accept.
+- **Size limits and account quotas:** new writes larger than a limit are refused (an event's content 10 MiB, its
+  client data and description 64 KiB, a stream's or an access's client data and a profile set 64 KiB, 1000
+  permissions per access, 100 attachments per event; `0` turns a limit off); what is stored stays readable.
+  Per-account quotas of events, attached bytes and accesses can be set (off by default; `403 quota-exceeded`), never
+  refusing reads, updates, deletions or the end of a consent. `node bin/admin.js limits report` lists, per account
+  of a core, what is above each limit (read only, usernames and counts only). An invalid `limits.*` value now refuses
+  the start.
+- **Consent counterparty platforms:** `cmc.allowedPeerHosts` (off by default) limits consent and messaging to
+  listed platforms in both directions; a relationship that already exists with another host can still be ended by
+  either side. `node bin/admin.js cmc audit-peers` lists the relationships whose counterparty does not verify against
+  the host it names or is outside the list (read only). A withdrawal sent by a counterparty ends only its own
+  relationships, never those of another identity sharing its slug. No token may write in the consent plugin's
+  internal streams (such records were never acted on). An offer's requester fields are bounded, a link invalidation
+  is validated, and the OAuth2 authorization endpoint reads a consent offer through the guarded client (no private,
+  loopback or reserved destination unless the host is listed in `cmc.allowedPrivateHosts`). Account and platform
+  names holding `--` can consent.
+- **Operator tools that remove stored credentials:** `node bin/cmc-scrub-credentials.js --legacy-collector` removes
+  the access tokens that a client library wrote, before 2026-05-27, in plain records of three legacy collector types
+  (current, trashed and kept deleted records, and their versions), and reports the accesses those tokens name, never
+  a token; the plain run of the same tool now also rewrites the version rows and kept deleted records of the consent
+  records. Neither reaches backups, dumps or storage residue: take a new full backup after a run.
+- **Lower-severity fixes:** the invitation token of a failed account creation is usable again; changes of an
+  account's primary e-mail run one at a time (a removal beside a verification could leave the address reserved with
+  no entry); on an account's own host only a first path segment equal to its name is read as that name, and nine
+  route names are reserved as new usernames; a form body holding `_json` twice is refused; `undefined` is refused as a
+  new username.
+- **Methods (behaviour changes from the documentation check and its review):** a delegated personal access updates,
+  deletes or tests only the webhooks it created (`403 forbidden`); `GET /reg/cores?email=` answers a core URL only,
+  never an endpoint naming the account; `events.getOne` on a deletion record answers `404 unknown-resource` to an
+  access that does not read the whole store; the external id release notice and the OAuth review decision mail are not
+  sent to an address another account holds.
+
 ---
 
 ## 5. Known residual risks and planned work
@@ -3916,8 +4078,11 @@ it in `http.trustedProxies`.
 parameter shapes, stream trees, webhooks, idle connections, streamed audit reads, caller-triggered
 mails and routing lookups are bounded per account, per access, per connection or per client
 (section 4); each bound is counted per API worker. What an account stores (events, attachments,
-accesses) has no quota yet; this is planned with the rest of the limits-hardening work, and a
-reverse proxy mitigates it meanwhile. Since 2.0.0-rc.87 a PostgreSQL statement issued while
+accesses) is bounded since 2.0.0-rc.100: stored field sizes have limits, on by default, and
+per-account quotas of events, attached bytes and accesses can be set (off by default). The quotas
+are approximate: counted per core and per API worker with short-lived figures, an account can end
+above a quota by the calls processed at once; history versions, deletion records and the events of
+other stores are not counted. Since 2.0.0-rc.87 a PostgreSQL statement issued while
 serving an API request has a time limit and password checks run a bounded number at a time per API
 worker (section 4). With the SQLite engine, statements have no time limit.
 
@@ -3941,12 +4106,19 @@ and on the destination's clock being within a minute of the host's.
 platform gives it. Peer cores of earlier releases do not make these checks on their own side; a malicious core still
 speaks for its own users (it can mint, on its own account, a grant naming any requester and serve offers for its own
 accounts); relationships recorded before that release are not re-verified (an older grant is verified when its
-back-channel next arrives). Two counterparties that already shared a slug on an account keep sharing their streams;
+back-channel next arrives; since 2.0.0-rc.100 `node bin/admin.js cmc audit-peers` lists those that do not
+verify). Two counterparties that already shared a slug on an account keep sharing their streams;
 on a per-peer stream created before that release, the first identity that relates again owns it.
 
 **Platform trail retention.** Anyone with shell access to a core can shorten the retention in its files or remove
 trail records, `bin/admin.js audit prune` included; each removal made by the server or by that command is recorded
 in the trail first. Keep an export outside the core where the trail must be kept.
+
+**Mail templates.** Since 2.0.0-rc.100 the templates of the mails that carry a one-time secret are written by
+owners only and place the secret in fixed forms. Validation does not judge wording: whoever may write a template
+can still word a mail to mislead its reader (a genuine link shown with text asking to type the code elsewhere).
+Templates held by an external mail service are not checked by the core. A change of the hosts a core accepts
+reaches the template check of its running workers at their next template write or restart.
 
 **Planned for the next major version:**
 
@@ -4051,3 +4223,4 @@ This report is updated with every release that carries a security fix:
 | 34 | 2026-12-02 | 2.0.0-rc.40 to 2.0.0-rc.97 | Adds 2.0.0-rc.97: two counted findings (High: dependency `ws` memory exhaustion through the socket.io endpoint; Low: the consent check on an access request read a cached access), counts 80 (26 High, 7 Low); managed user storage reviewed before release with no counted finding; administration and cross-account messaging hardening, not counted. Deployed on the maintainers' platforms (2026-12-02). |
 | 35 | 2026-12-03 | 2.0.0-rc.40 to 2.0.0-rc.98 | Adds 2.0.0-rc.98: four counted findings in account delegation (Medium: a delegate of a delegate obtained an owner-equivalent token of the first account; Low: a delegate could read the credential that removes its own record of a delegation; Low: the controlled account could obtain its delegate's token by signing in with the delegate's app id; Low: with delegation off, a client could write a delegation marker), counts 84 (42 Medium, 10 Low); the DNS zone in the platform store reviewed before release with no counted finding; EDNS(0) in the embedded DNS with UDP answers above 512 octets rate limited (the 2.0.0-rc.90 DNS item updated); team members and their delegates refused by the OAuth review (the 2.0.0-rc.96 item aligned); sections 3.1, 3.2 and 3.3 updated. Deployed on the maintainers' platforms (2026-12-03). |
 | 36 | 2026-12-04 | 2.0.0-rc.40 to 2.0.0-rc.99 | Adds 2.0.0-rc.99: seven counted findings (High: a consent counterparty's identity was not bound to the host it was reached at; Medium: pending delegation invites could hide an account's delegations; Medium: controlled-account creation bypassed the invitation-token rule; Medium: counterparties whose identities collide after slugging shared streams; Medium: an unproved e-mail stored for a created account; Low: a consent counterparty could edit a group member's chat reply; Low: an account language reached the mail-service URL), counts 91 (27 High, 46 Medium, 12 Low); the rolling worker restart and configuration history reviewed before release with no counted finding; per-group chat attribution, the platform trail retention and the short e-mail verification code added; the 2.0.0-rc.92 platform trail, 2.0.0-rc.98 OAuth review and unproved e-mail items updated; sections 3.1, 3.2, 3.3 and 5 updated. Deployed on the maintainers' platforms (2026-12-04). |
+| 37 | 2026-12-04 | 2.0.0-rc.40 to 2.0.0-rc.100 | Adds 2.0.0-rc.100: six counted findings (High, rated Medium-High: mail templates could send a one-time secret to another host; High: a consent could not be withdrawn with the access id the API returns after an update; Medium: accesses made through a consent grant kept the reach a scope update withdrew; Medium: an external-id lookup could run outside its per-address budget; Medium, rated Low-Medium: notification scopes could match records of the plugin-internal streams; Low: an access's history returned URL credentials stamped by another account), counts 97 (29 High, 49 Medium, 13 Low); the sign-in pages, allow-lists and portal address in the platform store reviewed before release with no counted finding; the resource quotas planned in section 5 ship (size limits on stored fields, optional account quotas); a closed list of consent counterparty platforms and operator tools that remove stored credentials added; the 2.0.0-rc.43 mail template and 2.0.0-rc.99 slug items updated; sections 3.1, 3.2, 3.3 and 5 updated. Deployed on the maintainers' platforms (2026-12-04). |
