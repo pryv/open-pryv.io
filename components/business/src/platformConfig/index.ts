@@ -617,7 +617,7 @@ const SHIPPED_SCOPES: ReadonlySet<string> = new Set(['defaults', 'default-file',
  * skipped. The cross-checks are not run (this core runs the value). A store
  * that fails once a row was written stops the seed: the keys left are skipped
  * and what was written is recorded. A key outside the schema throws
- * UnknownKeyError when the loop reaches it.
+ * UnknownKeyError before anything is written.
  */
 export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, keys?: string[], opts: WriteOptions = {}): Promise<{ written: string[]; entries: Entry[]; skipped: Array<{ key: string; reason: string }>; rev: number }> {
   const checkedBy = checkUpdatedBy(by);
@@ -628,6 +628,8 @@ export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, ke
   let failure: string | null = null;
   for (const key of names) {
     if (!isValidKeyName(key) || keyDef(key) == null) throw new UnknownKeyError(key);
+  }
+  for (const key of names) {
     if (failure != null) { skipped.push({ key, reason: failure }); continue; }
     const value = config.getLocal(configPath(key));
     if (value == null || value === '') { skipped.push({ key, reason: 'no local value' }); continue; }
