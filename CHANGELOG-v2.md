@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fix: concurrent stream creates under a just-created parent
+
+- Two creates running at the same time on one account, one creating a stream and the other creating a child of it
+  right after seeing it, could have the child refused `unknown-referenced-resource` (`parentId`) for a short moment
+  after the parent existed. Seen with server-side writers creating their parent streams concurrently (the first
+  delegation records of an account); a client that creates a parent, waits for the answer, then creates its child
+  was not affected. No API change.
+
 ### Fixes found while checking the methods' doc comments
 
 - **`auth.extIdCores` is refused inside a batch call or over socket.io** (`invalid-operation`), as the

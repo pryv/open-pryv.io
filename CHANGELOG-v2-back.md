@@ -11,6 +11,15 @@
   account: the parent create answered "already exists" from a storage read, the child create read the older cached
   tree). The fill side was fenced earlier; this is the read side. Test `[SEP8]`.
 
+### Tests: attachment abort fd cross-check leaves out pooled client sockets
+
+- `[ATAB5]` (`api-server/test/attachment-abort-release.test.js`) counted every fd of the test process, which also
+  hosts the core's database, platform store and broker connections; a pool keeps an idle client up to 30 s, longer
+  than the test waits, and a CI run failed on five new sockets while every attachment stream had closed. On Linux,
+  TCP sockets with neither end on the core's port (`/proc/net/tcp`, `tcp6`, by inode) are no longer counted; files,
+  non-TCP fds and the core's own sockets still are, and elsewhere every fd counts. The failure message names each new
+  fd with its TCP ports.
+
 ### Methods: doc comments checked against the code, and the fixes it found
 
 - The doc comments of `components/api-server/src/methods/**` read against the code: wrong ones fixed,
