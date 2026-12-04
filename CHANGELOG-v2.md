@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### CMC: an accept through an invite link is answered once handled (behaviour change)
+
+- **Behaviour change, no wire change.** A core now handles an accept delivered through an invite link before it
+  answers the delivery (up to 5 s; past that it answers and finishes in the background, as before). When the accepting
+  side's trigger reads `completed`, a single-use link normally already reads `consumed` (`access-info` of the link,
+  `clientData.cmc.capability.state`), the invite `accepted`, and the back-channel is in place. Before, the answer went
+  first and the link could still read `open` for a moment after the accept completed, for seconds on a core that had
+  just restarted. A second accepter was refused in that window all the same: this was a display lag only.
+- Accepting can take slightly longer to complete on the accepting side, since it now includes the requester's
+  handling.
+- With a requester core of an earlier release, or a slow one (past the 5 s), `consumed` can still follow `completed` by
+  a moment: clients that check it right after an accept should poll briefly.
+
 ### Platform configuration: sign-in pages, allow-lists and the portal's address in the platform store
 
 Operators: these settings can be changed once for the whole platform, from the portal or

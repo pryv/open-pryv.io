@@ -774,6 +774,17 @@ After `applyPrerequisitesForCreation` and `delegationDelegatedGrantGuardHook` (w
 6. `cmcMemberAccessGateHook`: membership access only (`cmc-member-access-not-member`), then the per-membership rate limit (`memberMintRegistry.hit`), then `resolveMintTarget` (scope, relationship with a completed handshake, permissions within the group's invite to the patient found by the relationship's `inviteEventId` / `offerEventId`, lifetime), then the in-flight lock per (membership, relationship) (`acquire`); the lock key is left on `context.cmc.memberMintLock`. Every refusal is `invalid-operation` with the id in `error.data.id`;
 7. `cmcAcceptAccessGateHook`, then the existing chain, then the store, then the dispatch middleware.
 
+## Answer to a delivered accept
+
+An accept delivered through an invite link (`consent/accept-cmc` on `:_cmc:_internal:responses:<capId>`) is answered
+once `handleIncomingAccept` returned, within `INCOMING_ACCEPT_SYNC_BUDGET_MS` (5 s, `dispatch.ts`); past it the answer
+goes and the handler finishes in the background. The accepting core marks its trigger `completed` on that answer, so
+in the normal case a single-use link already reads `consumed`, the invite `accepted` and the back-channel is in place
+when the accepting app sees `completed`. The answer's body stays the event as written (the caller holds the link only).
+The budget stays well under the accepting core's 15 s delivery timeout: an accepter that timed out delivers again, and a
+delivery meeting a consumed link before the back-channel reached it rolls its grant back. An accept written by the
+account itself on `:_cmc:apps:*` stays fire-and-forget (its handler makes the outbound delivery).
+
 ## Synchronous mint dispatch
 
 `consent/member-access-cmc` is in `SYNC_DISPATCH_TYPES`: the dispatch middleware awaits the handler before answering.

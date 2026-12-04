@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### CMC: the answer to a delivered accept waits for its handling
+
+- `cmc/src/dispatch.ts` `createDispatchMiddleware`: an accept on a responses stream (`isIncomingAccept`, the stream
+  prefix, not the type: the account's own accept on `:_cmc:apps:*` stays fire-and-forget) is dispatched before
+  `next()`, raced against `INCOMING_ACCEPT_SYNC_BUDGET_MS` (5000, `deps.incomingAcceptSyncBudgetMs` overrides it);
+  `next()` is called once, at the end of the handling or at the budget. The body is not replaced by the stored row
+  (the caller holds the capability token only). The retry loop is unchanged. Cause found: the accepting core marks
+  its trigger `completed` on this answer, which used to leave before `handleIncomingAccept` consumed the link; the
+  access cache and its cross-worker busts were read and are not involved.
+- Tests: `[CMCAA]` / `[CAA1]` (api-server, the accepter's `access-info` answers delayed through the fetch shim; fails
+  without the change: `open` read right after `completed`), `[CAA2]`; cmc `[CD34]` to `[CD37]` (answer after the
+  handler, own accept answered at once, budget, one answer on a throwing handler). `components/cmc/INTERNALS.md`.
+
 ### Platform configuration: URLs and identity keys
 
 - `business/src/platformConfig/schema.ts`: the sign-in pages, allow-lists, consent and portal keys (all

@@ -194,6 +194,10 @@ type DispatchDeps = {
   // membership that ends is swept, a patient relationship that ends has its
   // member children swept through the grant first.
   memberSweep?: MemberSweep;
+  // How long the middleware's answer to an accept delivered through an
+  // invite link waits for its handling (INCOMING_ACCEPT_SYNC_BUDGET_MS when
+  // absent).
+  incomingAcceptSyncBudgetMs?: number;
 };
 
 type DispatchResult = {
@@ -688,6 +692,25 @@ function isOnInbox (event: CmcEvent): boolean {
   return false;
 }
 
+/** True for an accept delivered through an invite link (a responses stream). */
+function isIncomingAccept (event: CmcEvent): boolean {
+  if (event?.type !== C.ET_ACCEPT || !Array.isArray(event.streamIds)) return false;
+  return event.streamIds.some((id) => typeof id === 'string' && id.startsWith(C.NS_INTERNAL + ':responses:'));
+}
+
+/**
+ * How long the answer to an accept delivered through an invite link waits for
+ * its handling. Within it, the accepting core reads the delivery as done only
+ * once this side handled it (single-use link consumed, invite stamped,
+ * back-channel delivered), so a client that reads the link right after its
+ * accept completed sees it consumed. Past it, the answer goes and the handling
+ * finishes in the background. Well under the accepting core's delivery
+ * timeout: an accepter that timed out would deliver again, and a delivery
+ * meeting a consumed link before the back-channel reached it rolls its grant
+ * back.
+ */
+const INCOMING_ACCEPT_SYNC_BUDGET_MS = 5000;
+
 /**
  * Build a request-scoped dispatch middleware. `buildPerRequestDeps`
  * (optional) lets the caller overlay or replace deps at middleware-fire
@@ -846,6 +869,34 @@ function createDispatchMiddleware (
     const requestDeps: DispatchDeps = buildPerRequestDeps != null
       ? { ...deps, ...buildPerRequestDeps(context) }
       : deps;
+    if (isIncomingAccept(event)) {
+      // Answered once handled, within a budget (INCOMING_ACCEPT_SYNC_BUDGET_MS):
+      // the accepting core marks its trigger completed on this answer. The
+      // response body stays the event as written: the caller holds the
+      // invite link only, and the stored row would carry this account's
+      // outcome fields. Each delivery holds its connection at most the budget.
+      let answered = false;
+      const answer = () => {
+        if (answered) return;
+        answered = true;
+        next();
+      };
+      const budgetMs = requestDeps.incomingAcceptSyncBudgetMs ?? INCOMING_ACCEPT_SYNC_BUDGET_MS;
+      const timer = setTimeout(answer, budgetMs);
+      timer.unref?.();
+      Promise.resolve()
+        .then(() => dispatch({ userId, event, deps: requestDeps }))
+        .catch((err: unknown) => {
+          deps.logger?.warn?.('cmc/dispatch: unexpected uncaught error', {
+            error: String((err as Error)?.message ?? err),
+          });
+        })
+        .then(() => {
+          clearTimeout(timer);
+          answer();
+        });
+      return;
+    }
     if (SYNC_DISPATCH_TYPES.has(event.type)) {
       // Synchronous dispatch — await before returning so the response
       // reflects the side-effect.
@@ -926,4 +977,5 @@ export {
   createDispatchMiddleware,
   SYNC_DISPATCH_TYPES,
   NEVER_ENQUEUE_TYPES,
+  INCOMING_ACCEPT_SYNC_BUDGET_MS,
 };
