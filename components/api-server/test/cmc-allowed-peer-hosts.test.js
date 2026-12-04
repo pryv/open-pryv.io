@@ -400,7 +400,7 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
   });
 
   /** The requester side of a relationship with an accepter of REMOTE, paired with `peerAcceptEventId`, with the per-peer chat. */
-  async function requesterSide (username, scope) {
+  async function requesterSide (username, scope, host = REMOTE, recorded = {}) {
     const { buildMallForCmc } = require('api-server/src/methods/helpers/cmcMall.ts');
     const mall = await buildMallForCmc();
     const chat = scope + ':chats:' + username + '--' + REMOTE_SLUG;
@@ -410,7 +410,7 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
       type: 'shared',
       name: 'caph-bc-' + cuid().slice(-8),
       permissions: [{ streamId: ':_cmc:inbox', level: 'create-only' }, { streamId: chat, level: 'contribute' }],
-      clientData: { cmc: { role: 'counterparty', appCode: APP, capabilityId: null, scopeStreamId: scope, peerAcceptEventId: 'caphaccept1', counterparty: { username, host: REMOTE } } },
+      clientData: { cmc: { role: 'counterparty', appCode: APP, capabilityId: null, scopeStreamId: scope, peerAcceptEventId: 'caphaccept1', counterparty: { username, host, ...recorded } } },
     });
     return { mall, chat, access };
   }
@@ -461,6 +461,30 @@ describe('[CAPHX] cmc.allowedPeerHosts', function () {
       const again = await coreRequest.post(bob.eventsPath).set('Authorization', token).send({ streamIds: [':_cmc:inbox'], type: 'consent/revoke-cmc', content: { accessId: 'theirs' } });
       assert.strictEqual(again.body.error?.id, 'invalid-access-token');
     }
+  });
+
+  it('[CAPHTC] the revoke of a counterparty outside the list ends its relationship only, not that of a listed counterparty whose identity shares its slug', async function () {
+    const scope = APP_ROOT + ':caphtc';
+    const twinHost = 'caph-remote-example.com';
+    const excluded = await requesterSide('caphnora', scope, REMOTE, { verifiedEndpoint: 'https://' + REMOTE + '/caphnora' });
+    const { mall } = excluded;
+    const listed = await mall.accesses.create(bob.id, {
+      type: 'shared',
+      name: 'caph-twin-' + cuid().slice(-8),
+      permissions: [{ streamId: ':_cmc:inbox', level: 'create-only' }],
+      clientData: { cmc: { role: 'counterparty', appCode: APP, capabilityId: null, scopeStreamId: scope, counterparty: { username: 'caphnora', host: twinHost, verifiedEndpoint: 'https://' + twinHost + '/caphnora' } } },
+    });
+    setAllowed([twinHost]);
+    const res = await write(bob, excluded.access.token, ':_cmc:inbox', 'consent/revoke-cmc', { accessId: 'theirs' });
+    assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    await pollUntil('the excluded relationship ended', async () => !(await relationshipsOf(bob, 'caphnora')).some((a) => a.id === excluded.access.id));
+    await sleep(500);
+    assert.deepStrictEqual((await relationshipsOf(bob, 'caphnora')).map((a) => a.id), [listed.id]);
+    const stored = await pollUntil('enriched', async () => {
+      const e = await mall.events.getOne(bob.id, res.body.event.id);
+      return e?.content?.revokedAccessIds != null ? e : null;
+    });
+    assert.deepStrictEqual(stored.content.revokedAccessIds, [excluded.access.id]);
   });
 
   it('[CAPHTB] without a list, or from a listed host: the revoke is kept as sent, and one written on the per-peer chat ends the relationship too', async function () {

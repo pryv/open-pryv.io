@@ -50,6 +50,7 @@ import * as inviteState from './inviteState.ts';
 import * as acceptWithdrawal from './acceptWithdrawal.ts';
 import * as relationshipKey from './relationshipKey.ts';
 import * as slugMod from './slug.ts';
+import { sameIdentity } from './counterpartyIdentity.ts';
 import * as relationshipRecord from './relationshipRecord.ts';
 import { CmcErrorIds } from './errorIds.ts';
 
@@ -306,6 +307,24 @@ function namesEarlierAccept (content: Record<string, unknown> | null | undefined
   return typeof notice === 'string' && notice.length > 0 && typeof paired === 'string' && paired.length > 0 && notice !== paired;
 }
 
+/** The endpoint a relationship's counterparty was verified on, as recorded; null before the identity check. */
+function verifiedEndpointOf (access: CmcAccessLike): string | null {
+  const v = access.clientData?.cmc?.counterparty?.verifiedEndpoint;
+  return typeof v === 'string' && v.length > 0 ? v : null;
+}
+
+/**
+ * Whether `sibling` (of the same slug) is held by the counterparty of
+ * `revoked`: exactly the same identity, or verified on the same endpoint; by
+ * the slug alone when either was recorded before the identity check.
+ */
+function sameCounterparty (revoked: CmcAccessLike, sibling: CmcAccessLike, counterparty: { username: string; host: string }): boolean {
+  const a = verifiedEndpointOf(revoked);
+  const b = verifiedEndpointOf(sibling);
+  if (a == null || b == null) return true;
+  return a === b || sameIdentity(sibling.clientData?.cmc?.counterparty, counterparty);
+}
+
 /**
  * The arrival's content without the fields only this server writes
  * (`REVOKE_RECEIVER_OWNED_FIELDS`). The inbox write hook already drops them
@@ -424,9 +443,15 @@ async function enrichArrival (params: {
  * Delete the access the revoke arrived through, plus every other access
  * serving the SAME relationship, and return the ids actually deleted.
  *
- * "Same relationship" = same server-stamped counterparty (username +
- * `slugifyHost`, the identity key `selectRelationshipAccess`
- * uses) AND the same scope stream, which must be non-null on both sides. A
+ * "Same relationship" = same server-stamped counterparty AND the same scope
+ * stream, which must be non-null on both sides. The counterparty is compared
+ * exactly (`sameIdentity`: user name, host with its port) when both accesses
+ * record the endpoint it was verified on (`counterparty.verifiedEndpoint`,
+ * since the identity check), or when both name that same endpoint (one account
+ * under two spellings); else by its slug (username + `slugifyHost`, the key
+ * `selectRelationshipAccess` uses), as for a relationship recorded before. Two
+ * counterparties that share a slug, both recorded since, are two relationships:
+ * one's revoke never ends the other's. A
  * scope-less access is never swept: it cannot be told apart from another
  * relationship with the same peer under the same app code, and tearing down the
  * wrong one is precisely the defect class this component already paid for once.
@@ -477,6 +502,7 @@ async function tearDownRelationship (params: {
       const cp = cmc.counterparty;
       if (cp == null || cp.username !== counterparty.username) continue;
       if (typeof cp.host !== 'string' || slugMod.slugifyHost(cp.host) !== hostSlug) continue;
+      if (!sameCounterparty(createdByAccess, acc, counterparty as { username: string; host: string })) continue;
       if (relationshipKey.scopeOfAccess(acc) !== scopeStreamId) continue;
       if (revokedAt != null && typeof acc.created === 'number' && acc.created > revokedAt) {
         logger?.info?.('cmc/handleIncomingRevoke: a sibling created after the revoke was issued is kept', { accessId: acc.id, revokedAt });

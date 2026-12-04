@@ -257,6 +257,28 @@ describe('[CMCIR] cmc/handleIncomingRevoke', () => {
     assert.equal(mall.accessesById.has('grant-other'), true);
   });
 
+  it('[CIR31] two counterparties sharing a slug, both recorded since the identity check: one revoke ends its own relationship only', async () => {
+    const mall = fakeMall();
+    const SCOPE = ':_cmc:apps:my-app:study-a';
+    const verified = (host, endpoint) => ({ counterparty: { username: 'alice', host, verifiedEndpoint: endpoint }, scopeStreamId: SCOPE });
+    seedBackChannel(mall, 'own', verified('a.example.com', 'https://a.example.com/alice'));
+    seedBackChannel(mall, 'own-again', verified('A.Example.com', 'https://a.example.com/alice/'));
+    // The same account under another spelling, verified on the same endpoint.
+    seedBackChannel(mall, 'own-spelling', verified('a-example.com', 'https://a.example.com/alice'));
+    // Other identities of the same slug: another host, another port.
+    seedBackChannel(mall, 'twin', verified('a-example.com', 'https://a-example.com/alice'));
+    seedBackChannel(mall, 'twin-port', verified('a.example.com:8443', 'https://a.example.com:8443/alice'));
+    // Recorded before the identity check: matched by its slug, as before.
+    seedBackChannel(mall, 'legacy', { counterparty: { username: 'alice', host: 'a-example.com' }, scopeStreamId: SCOPE });
+    const res = await handleIncomingRevoke({ userId: 'u1', event: { type: 'consent/revoke-cmc', createdBy: 'own', content: {} }, deps: { mall } });
+    assert.deepEqual(res.deletedAccessIds.sort(), ['legacy', 'own', 'own-again', 'own-spelling']);
+    assert.deepEqual([...mall.accessesById.keys()].filter((id) => !id.startsWith('invite')).sort(), ['twin', 'twin-port']);
+    // The revoke of a relationship recorded before the check: by the slug.
+    seedBackChannel(mall, 'old', { counterparty: { username: 'alice', host: 'a.example.com' }, scopeStreamId: SCOPE });
+    const old = await handleIncomingRevoke({ userId: 'u1', event: { type: 'consent/revoke-cmc', createdBy: 'old', content: {} }, deps: { mall } });
+    assert.deepEqual(old.deletedAccessIds.sort(), ['old', 'twin', 'twin-port']);
+  });
+
   it('[CIR26] a revoke naming another accept than the one the access pairs with is for an earlier relationship: nothing is torn down', async () => {
     const mall = fakeMall();
     const SCOPE = ':_cmc:apps:my-app:study-a';

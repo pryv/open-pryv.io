@@ -363,7 +363,8 @@ that id with the stored base id and did not find the access:
   it (the notice is delivered and enforced), and the access the counterparty holds, with those it made
   through it, keeps its data permissions until revoked. The revoke such a counterparty sends is taken on
   `:_cmc:inbox` without its text (no reason, protocol fields only) and ends the relationship, every access of it
-  that counterparty holds, whatever accept or date it names. An `accesses.update` by the owner still changes what the
+  that counterparty holds, whatever accept or date it names; never the relationship of another counterparty whose
+  name only shares its slug (both recorded since the identity check). An `accesses.update` by the owner still changes what the
   counterparty may read; it is not told. `node bin/admin.js cmc audit-peers` lists these relationships.
 - The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`, or
   `<label>.<domain>` for a listed `x.<domain>` whose domain has two labels or more: a listed `x.co.uk` opens
@@ -377,6 +378,8 @@ that id with the stored base id and did not find the access:
   already got. An invite's own access still writes its responses. Such a record was never acted on (the retry
   queue retires what the server did not write, and an update cannot mark a record as pending); it is now
   refused where it was stored.
+  A restore is not affected: `bin/backup.js --restore` writes the storage directly, and `@pryv/account-backup`
+  never exports these streams (no API read reaches them).
 
 ### New (operators): `node bin/admin.js cmc audit-peers`
 
