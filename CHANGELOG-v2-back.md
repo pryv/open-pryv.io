@@ -13,6 +13,10 @@
   anything else to its callers (which log it). Test `[WHRP]` (unit).
 - `eventsGetUtils.findEventsFromStore`: one `forReader` (shared-secret redaction, then
   `cmc.chatEventForReader`) on the streamed and the merged paths. Test `[EGMR]`.
+- `eventsGetUtils.findEventsFromStore`: with the account store queried and no limit on the local store,
+  the local store goes through `generateStreamsWithParamsByStore` and `mergeSortedInto` (account events
+  ahead of local events of the same time, as the in-memory sort did); with a limit, the in-memory merge of
+  at most skip + limit events stays. Test `[EGAM]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

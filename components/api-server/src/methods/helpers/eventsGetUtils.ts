@@ -610,8 +610,10 @@ async function streamQueryAddHiddenStreams (context: MethodContext, params: GetE
 /**
  * - Create a copy of the params per store
  * - Add that store's stream queries to each of them
- * - Stream each store's events into `result.events`; the account store (with the local store, when
- *   both are queried) is read non-streaming and merged first, to apply skip/limit across both
+ * - Stream each store's events into `result.events`; the account store is read non-streaming and
+ *   merged first with the local store, when both are queried, to apply skip/limit across both (the
+ *   local store is streamed with the account events merged in when there is no limit, else read at
+ *   most skip + limit events)
  */
 // `secretOrGetter` accepts either a literal string (legacy shape) OR a
 // 0-arg getter function. When a getter is passed, the value is resolved
@@ -756,10 +758,21 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
       }
       delete paramsByStoreId[accountStoreId];
 
-      // Fetch local store events non-streaming. Adjust limit to fetch enough for
-      // merged sort/skip (skip + limit pool), then apply global skip/limit after merge.
       const localStoreId = storeDataUtils.LocalStoreId;
-      if (paramsByStoreId[localStoreId]) {
+      if (paramsByStoreId[localStoreId] && paramsByStoreId[localStoreId].limit == null) {
+        // No limit (a time range): the local store may hold any number of
+        // events, so it is streamed, the account events merged into it in
+        // order and the skip applied to the merged sequence.
+        const localParams = paramsByStoreId[localStoreId];
+        const skip = localParams.skip || 0;
+        localParams.skip = 0;
+        delete paramsByStoreId[localStoreId];
+        const sortDir = params.sortAscending ? 1 : -1;
+        await mall.events.generateStreamsWithParamsByStore(context.user.id, { [localStoreId]: localParams },
+          (storeSettings: unknown, stream: ReadableStream) => addEventsStreamFromStore(storeSettings, mergeSortedInto(stream, accountEvents, sortDir, skip)));
+      } else if (paramsByStoreId[localStoreId]) {
+        // Fetch local store events non-streaming, at most skip + limit of them,
+        // then apply global skip/limit after merge.
         const localParams = paramsByStoreId[localStoreId];
         const origSkip = localParams.skip || 0;
         const origLimit = localParams.limit;
@@ -803,6 +816,34 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
     }
   }
 }
+/**
+ * The events of `stream` (sorted by time in `sortDir`, 1 ascending) with
+ * `extra` merged in order (an extra event before a streamed one of the same
+ * time), the first `skip` events of the merged sequence left out.
+ */
+function mergeSortedInto (stream: ReadableStream, extra: Array<{ time: number }>, sortDir: 1 | -1, skip: number): ReadableStream {
+  const pending = extra.slice().sort((a, b) => sortDir * (a.time - b.time));
+  let nextExtra = 0;
+  let toSkip = skip;
+  const merger = new Transform({
+    objectMode: true,
+    transform (event: { time: number }, _enc: unknown, cb: (e?: Error | null) => void) {
+      while (nextExtra < pending.length && sortDir * (pending[nextExtra].time - event.time) <= 0) emit(pending[nextExtra++]);
+      emit(event);
+      cb();
+    },
+    flush (cb: (e?: Error | null) => void) {
+      while (nextExtra < pending.length) emit(pending[nextExtra++]);
+      cb();
+    }
+  });
+  function emit (event: unknown) {
+    if (toSkip > 0) { toSkip--; return; }
+    merger.push(event);
+  }
+  return utils.pipeThrough(stream, merger);
+}
+
 async function init () {
   mall = await getMall();
   const config = await ready();

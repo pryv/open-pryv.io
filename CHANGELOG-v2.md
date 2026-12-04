@@ -20,6 +20,10 @@
 - **`events.get` reading the account and local stores together** (a personal access, or an access holding
   a permission on an account field, with `*` or ids of both): a counterparty access now reads a chat's
   `sentBy` in the shape the group forwards on that path too, as when only local streams are read.
+- **`events.get` with a personal access and no limit** (a time range: `fromTime` / `toTime` without
+  `limit`): the local store was read whole into the server's memory before the answer started, to merge
+  the account events into it. It is now streamed, the account events merged in order; same events, same
+  order, `skip` applied to the merged sequence.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 
