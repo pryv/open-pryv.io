@@ -117,56 +117,6 @@
   `ConditionVariable` waiter clears its timer (`[THFX1]`, `[THFX2]`). Removed, without caller: the server
   option of `parallelTestHelper`, `data.getStructure`, `treeUtils.flattenSimpleObject`.
 
-### Platform configuration foundations
-
-- `bin/master.js` runs `runPlatformConfigBoot({ poll: true })` right after `storages.init`, reloads its
-  own scope on the relayed `platform-config:invalidate`, and records `hostBootRev` / `bootRev` (merged
-  into `core-config-rev/<coreId>` by compare-and-set; `loadScope` keeps those fields when it records the
-  revision a process loaded). `[PLCS13]` now checks that nothing read before the load is a schema key,
-  and that a schema key read after it is not `appliesAt: restart`.
-- `business/src/platformConfig/index.ts`: `AppliesAt` gains `host-restart`; `KeyDef.ownerOnly`,
-  `KeyDef.crossCheck` (async, `crossCheckProblems` keeps only the problems a value adds,
-  `withCandidate` reader); `afterChange` records `platform-config-history/<rev>` (the last
-  `HISTORY_MAX` = 100) and `platform-config-restart-rev` `{ rev, hostRev }`; `restartPending`,
-  `recordBoot`, `listHistory`, `getHistory`, `revertProblem`. `setEntry` / `unsetEntry` / `seed` take
-  `WriteOptions` (`ifRev`, `fingerprint` for a sensitive value). `BOOT_REQUIRED_KEYS` (the service
-  fields config-validation requires, `[PLCS16]`). Portal keys cross-check with `describeAdminConfig`.
-- `business/src/workerRollingRestart.ts`: `createRollingRestart` (fork, wait for `listening`, disconnect,
-  SIGTERM after the drain, SIGKILL after that; a failed replacement stops the run), `isPlannedExit` read
-  by the master's `exit` handler before the back-off; the replacement of the worker holding the
-  webhooks / CMC loop roles takes them at fork. `restartRequestHandler` (IPC `core:restart-workers`).
-  Tested on a real cluster `[WRRS]`.
-- `business/src/platformConfig/secretFingerprints.ts` (`Platform.registerSelf` publishes them),
-  `business/src/platformConfig/filesReport.ts` (`[PLCF]`), answered by `system.getEffectiveConfig` as `files`
-  beside `keys`.
-- api-server: `system.platformConfig.history`, `system.coreWorkers.get`, `system.coreWorkers.restart`
-  (route table, audit lists, `[AUG8]` lists the two as acts no access calls), `helpers/workersRestart.ts`;
-  `[SYPC20]` to `[SYPC28]`, `[MC07B]`; conformance
-  `[PLATCFG15]` to `[PLATCFG17]` on both platform engines.
-- Review fixes: `workerRollingRestart.ts` gains `createWorkerRoles` (the master's webhooks / CMC loop
-  roles; a failed replacement hands them back to the worker it replaced, whichever of its `exit` and
-  the run's abort comes first), `handleExit` (replaces `forget`), `isBeingReplaced`, `retiring()`,
-  `stop()`, `onReplacedDied` (an old worker that died while its replacement booted is replaced through
-  the back-off when the replacement fails) and `guardWorkerErrors` (a worker `error` listener at fork:
-  a message to a worker the run disconnected no longer ends the master). `masterShutdown.ts`:
-  `beforeStop` and `otherWorkers` (the run stops forking, the draining workers are ended and waited
-  for). `bin/master.js` uses them; `[WRRS]` now runs the fixture primary wired the same way (one and two
-  workers, roles, a message to a draining worker, a shutdown during a run, `[WRRS5]`).
-  `platformConfig/master.ts`: a start without the store records `bootRev` / `hostBootRev` 0 once it
-  answers; `afterWorkersRestart` records only when a load at the end succeeds; `stop()`
-  (`[PLCM1]`). `runPlatformConfigBoot` answers what it loaded (null when the store did not answer).
-  `recordBootRevs`. `setEntry` of the value a row holds: no write, no revision (`[PLCM2]`); a change
-  whose revision bump failed still raises the restart revision. History keeps an unknown key's value
-  as a sensitive one. Files report stops at `secret` / `opaque` subtrees (`[PLCF4]`); the effective
-  configuration answers `keys` when the report fails. `secretFingerprints` only for a secret
-  `weakSecretReason(v, { production: true })` accepts; `system.listCores` answers them to
-  `config:security` holders (`[MC07C]`). `UNKNOWN_KEY_DEF.ownerOnly`. `system.platformConfig.validate`
-  (route picks it from `validateOnly`, body or query, `notAudited`). `askMaster` tells `no-master` from
-  `no-answer`. `RunState.masterStartedAt`. Worker
-  IPC sends (`dns:updateRecords`, `mail:template-invalidate`, `platform-config:invalidate`) only on a
-  connected channel, with a callback. CLI: cross-check with `--force`, `revert` writes with `ifRev` and
-  prints the reverted and not reverted keys when it stops. `letsEncrypt:atRestKey` in `SECRET_PATHS`
-  (`[CVWS2B]`).
 ### Legacy collector records: token removal
 
 - `bin/cmc-scrub-credentials.js --legacy-collector` (`--report <file>`), `components/cmc/src/legacyCollectorScrub.ts`
@@ -225,6 +175,89 @@
   caller had just seen was refused `unknown-referenced-resource` (seen on the first delegation records of an
   account created at the same time). Within a process; a write of another worker is covered by its invalidation
   message, as before. Tests `[SEP7]`, `[SB07]`.
+
+### Password reset and notices: auto-deletion notices, transfer claim mails
+
+- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
+  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
+- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
+
+### Account transfer: the sweep, the record, the links
+
+- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
+  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
+  completes the transfer once the claimant controls the account, cancels it on account use before a
+  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
+  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
+  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
+  schedule never loses it; a closed record is kept as the record.
+- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
+  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
+  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
+  link is the same and a database dump holds none. Rotating the source key invalidates the links in
+  flight.
+- The delegation methods register the owner's side of the handshake for the transfer
+  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
+  delegation on the core, transfers are not offered.
+- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
+  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Delegation: `PURPOSE_ACCOUNT_TRANSFER` (`components/delegation/src/constants.ts`). An invite of that purpose
+  is exempt from the sent and received caps (`attach.ts`; the `purpose` travels in the invite payload to the
+  delegate's core), `listDelegates` keeps it once expired, and `sweepExpiredInvites` (`store.ts`) leaves it.
+  Tests: unit `[DEXP5]`, `[DCAP6]`, `[DCAP12]`.
+
+## 2.0.0-rc.99 - 2026-12-04
+
+### Platform configuration foundations
+
+- `bin/master.js` runs `runPlatformConfigBoot({ poll: true })` right after `storages.init`, reloads its
+  own scope on the relayed `platform-config:invalidate`, and records `hostBootRev` / `bootRev` (merged
+  into `core-config-rev/<coreId>` by compare-and-set; `loadScope` keeps those fields when it records the
+  revision a process loaded). `[PLCS13]` now checks that nothing read before the load is a schema key,
+  and that a schema key read after it is not `appliesAt: restart`.
+- `business/src/platformConfig/index.ts`: `AppliesAt` gains `host-restart`; `KeyDef.ownerOnly`,
+  `KeyDef.crossCheck` (async, `crossCheckProblems` keeps only the problems a value adds,
+  `withCandidate` reader); `afterChange` records `platform-config-history/<rev>` (the last
+  `HISTORY_MAX` = 100) and `platform-config-restart-rev` `{ rev, hostRev }`; `restartPending`,
+  `recordBoot`, `listHistory`, `getHistory`, `revertProblem`. `setEntry` / `unsetEntry` / `seed` take
+  `WriteOptions` (`ifRev`, `fingerprint` for a sensitive value). `BOOT_REQUIRED_KEYS` (the service
+  fields config-validation requires, `[PLCS16]`). Portal keys cross-check with `describeAdminConfig`.
+- `business/src/workerRollingRestart.ts`: `createRollingRestart` (fork, wait for `listening`, disconnect,
+  SIGTERM after the drain, SIGKILL after that; a failed replacement stops the run), `isPlannedExit` read
+  by the master's `exit` handler before the back-off; the replacement of the worker holding the
+  webhooks / CMC loop roles takes them at fork. `restartRequestHandler` (IPC `core:restart-workers`).
+  Tested on a real cluster `[WRRS]`.
+- `business/src/platformConfig/secretFingerprints.ts` (`Platform.registerSelf` publishes them),
+  `business/src/platformConfig/filesReport.ts` (`[PLCF]`), answered by `system.getEffectiveConfig` as `files`
+  beside `keys`.
+- api-server: `system.platformConfig.history`, `system.coreWorkers.get`, `system.coreWorkers.restart`
+  (route table, audit lists, `[AUG8]` lists the two as acts no access calls), `helpers/workersRestart.ts`;
+  `[SYPC20]` to `[SYPC28]`, `[MC07B]`; conformance
+  `[PLATCFG15]` to `[PLATCFG17]` on both platform engines.
+- Review fixes: `workerRollingRestart.ts` gains `createWorkerRoles` (the master's webhooks / CMC loop
+  roles; a failed replacement hands them back to the worker it replaced, whichever of its `exit` and
+  the run's abort comes first), `handleExit` (replaces `forget`), `isBeingReplaced`, `retiring()`,
+  `stop()`, `onReplacedDied` (an old worker that died while its replacement booted is replaced through
+  the back-off when the replacement fails) and `guardWorkerErrors` (a worker `error` listener at fork:
+  a message to a worker the run disconnected no longer ends the master). `masterShutdown.ts`:
+  `beforeStop` and `otherWorkers` (the run stops forking, the draining workers are ended and waited
+  for). `bin/master.js` uses them; `[WRRS]` now runs the fixture primary wired the same way (one and two
+  workers, roles, a message to a draining worker, a shutdown during a run, `[WRRS5]`).
+  `platformConfig/master.ts`: a start without the store records `bootRev` / `hostBootRev` 0 once it
+  answers; `afterWorkersRestart` records only when a load at the end succeeds; `stop()`
+  (`[PLCM1]`). `runPlatformConfigBoot` answers what it loaded (null when the store did not answer).
+  `recordBootRevs`. `setEntry` of the value a row holds: no write, no revision (`[PLCM2]`); a change
+  whose revision bump failed still raises the restart revision. History keeps an unknown key's value
+  as a sensitive one. Files report stops at `secret` / `opaque` subtrees (`[PLCF4]`); the effective
+  configuration answers `keys` when the report fails. `secretFingerprints` only for a secret
+  `weakSecretReason(v, { production: true })` accepts; `system.listCores` answers them to
+  `config:security` holders (`[MC07C]`). `UNKNOWN_KEY_DEF.ownerOnly`. `system.platformConfig.validate`
+  (route picks it from `validateOnly`, body or query, `notAudited`). `askMaster` tells `no-master` from
+  `no-answer`. `RunState.masterStartedAt`. Worker
+  IPC sends (`dns:updateRecords`, `mail:template-invalidate`, `platform-config:invalidate`) only on a
+  connected channel, with a callback. CLI: cross-check with `--force`, `revert` writes with `ifRev` and
+  prints the reverted and not reverted keys when it stops. `letsEncrypt:atRestKey` in `SECRET_PATHS`
+  (`[CVWS2B]`).
 
 ### Platform trail retention: prefix removal on the audit engines, the pass, the export
 
@@ -304,6 +337,7 @@
   refused by the new check (`own-identity`).
 - `relationshipRecord`: `findRecord` passes over a record naming another exact identity, `namesCounterparty`
   compares exact identities. Tests `[SLGC1]` to `[SLGCX]`.
+
 ### Emails: the short verification code
 
 - `business/src/emails/verificationCode.ts`: one row per (account, address) in the platform TTL store
@@ -338,6 +372,7 @@
 - `assertCreateAccountParams` (both entries): `email`, `emailProof`, `language` types and bounds.
 - `mailing.ts` `mailLanguage`: the language passed to every transport is a language tag or the default.
   Tests `[DCEP1-16]` (`[DCEP13]` in `delegation-account-deletion.test.js`), `[DCEV1-4]`, `[DCEM1-4]`, `[MLNG1-2]`.
+
 ### rqlite engine: node-local single-row reads (`PlatformReadMode`)
 
 - `getPlatformKv(key, read?)` and `getAccessState(key, read?)` take `'local'` or `'localHit'`: one attempt at
@@ -404,9 +439,8 @@
   stored value, and `deliverChatToPeer` takes either shape. `createChatServerOwnedFieldsHook` takes
   `acceptsPseudonymSentBy` (events.ts validates a sample against the type repository) and drops a peer's
   `{ pseudonym }` on an account holding a `member` access.
-- The bundled catalogues carry `message/chat-cmc` 1.6.0; `scripts/event-types-pending.json` lists the two
-  replacements (type description, `sentBy`) so the drift guard compares them with the published 1.5.0 until 1.6.0
-  is published (then remove those two entries). The vendored `version` stays 1.5.0 until the re-vendor.
+- The bundled catalogues are 1.6.0, the published catalogue; `scripts/event-types-pending.json` holds no
+  `message/chat-cmc` entry.
 - Read projection: `hooks.chatEventForReader(access, event)` (exported by the plugin) gives a counterparty reader
   the forwarded shape of a chat's `sentBy`; applied in `events.ts` (`checkIfAuthorized`, the history, and the
   `cmcChatResultForReader` step closing the create, update, delete and deleteAttachment chains) and in
@@ -483,35 +517,9 @@
   anchor.
 - `business/src/admin/registrationGate.ts`: the setup predicate shared by `auth.register` and
   `delegations.createAccount`. `POST /system/delegation/create-account` error answers carry `data`.
-- Tests: unit `[DRDS1-5]`, `[DRDS7]`, `[DEXP1-6]`, `[DEXP8]`, `[DCAP1-7]`, `[DCAP10-12]`, `[DCAP14]`,
-  `[DCAL11-12]`, `[DLIM1]`; integration (both engines) `[ICAP1-3]` (an account holding more than 1000 pending
-  invites), `[DRDS6]`, `[DRDS8-9]`, `[DEXP7]`, `[DCAP8-9]`, `[DCAP13]`, `[DCAL1-10]`, `[DCAL13]`.
-
-### Password reset and notices: auto-deletion notices, transfer claim mails
-
-- `sendAutoDeletionMail`: the held-address check covers the stored-email branch only (`to == null`); a
-  refused notice keeps `ownerToldAt` unset (`tellOwnerStarted`, retried at each pass) and `logRefused` logs it once.
-- Checked, not guarded: the transfer claim mails go to the beneficiary's address.
-
-### Account transfer: the sweep, the record, the links
-
-- The auto-deletion sweep no longer skips `transfer` policies: when one is due it opens the claim
-  window instead of erasing (not counted in `maxDeletionsPerPass`); while a window is open a pass
-  completes the transfer once the claimant controls the account, cancels it on account use before a
-  claim (`inactivity`), lifts the failed-claim lock, re-sends the claim mail at +30 / +60 days, and
-  applies the fallback at its end (erasure trigger `transfer-fallback`). The life of a transfer is a
-  second key-value row next to the schedule (`TransferRecord`, key `transfer`), so a change of
-  schedule never loses it; a closed record is kept as the record.
-- The claim and decline links are derived (HMAC-SHA256 of kind, account id and a per-transfer salt
-  under a key derived from `account.autoDeletion.transfer.identitySecretsKey`, else from
-  `auth.adminAccessKey`, purpose `account-transfer-link-v1`); only the salt is stored, so a re-sent
-  link is the same and a database dump holds none. Rotating the source key invalidates the links in
-  flight.
-- The delegation methods register the owner's side of the handshake for the transfer
-  (`api-server/src/methods/helpers/transferDelegation.ts`: invite, state, withdraw); without
-  delegation on the core, transfers are not offered.
-- The shared ends of a transfer (completed, lapsed, cancelled / declined) live in
-  `business/src/autoDeletion/transferFlow.ts`, used by the sweep and by the claim / decline methods.
+- Tests: unit `[DRDS1-5]`, `[DRDS7]`, `[DEXP1-4]`, `[DEXP6]`, `[DEXP8]`, `[DCAP1-5]`, `[DCAP7]`,
+  `[DCAP10-11]`, `[DCAP14]`, `[DCAL11-12]`, `[DLIM1]`; integration (both engines) `[ICAP1-3]` (an account holding
+  more than 1000 pending invites), `[DRDS6]`, `[DRDS8-9]`, `[DEXP7]`, `[DCAP8-9]`, `[DCAP13]`, `[DCAL1-10]`, `[DCAL13]`.
 
 ### Tests (SQLite): user directories of deleted test accounts are removed
 
@@ -527,6 +535,11 @@
 - Before, these directories piled up (over 800 by the end of a SQLite api-server run), and the
   check opened the files of each one at every test file: a growing cost over the run. PostgreSQL
   runs are unchanged.
+
+### Portal default version 0.6.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.6.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
 
 ## 2.0.0-rc.98 - 2026-12-03
 
