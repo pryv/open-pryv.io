@@ -44,9 +44,11 @@ function ownEntry (target: StoredScopes, key: string, value: StoredScopes[string
 
 /**
  * Re-prepare stored scopes against the access of `context` (after the access
- * changed). A scope whose preparation throws is dropped (out of reach, but
- * any other failure as well); the others are resolved again (a narrowed
- * access matches fewer streams).
+ * changed). A scope the access is refused now (an API error below 500: out of
+ * reach, unknown stream, invalid) is dropped; the others are resolved again (a
+ * narrowed access matches fewer streams). Any other failure (storage, an
+ * unexpected error) is thrown: the caller logs it and the stored scopes stay
+ * as they are, rather than a passing failure removing them for good.
  */
 async function reprepareWebhookScopes (context: MethodContext, stored: StoredScopes): Promise<StoredScopes> {
   const kept: StoredScopes = {};
@@ -55,10 +57,16 @@ async function reprepareWebhookScopes (context: MethodContext, stored: StoredSco
       const one = await prepareWebhookScopes(context, { [key]: { kind: s.kind, query: s.query } });
       if (one != null && Object.hasOwn(one, key)) ownEntry(kept, key, one[key]);
     } catch (err) {
-      // out of the access's reach now, or any other failure: dropped
+      if (!isRefusal(err)) throw err;
+      // refused to the access now: dropped
     }
   }
   return kept;
+}
+
+/** An API error answering the request (4xx), as opposed to a failure of the server. */
+function isRefusal (err: unknown): boolean {
+  return err instanceof APIError && err.httpStatus < 500;
 }
 
 /**
@@ -107,7 +115,8 @@ const rescopeInFlight = new Map<string, { again: boolean; running: Promise<void>
  * (a stream created, moved, trashed or deleted): a scope on a stream covers
  * the children created since. Changed scopes are stored and the running
  * webhook reloaded. An access that can no longer be used is left alone (its
- * update or the fire-time check handles it).
+ * update or the fire-time check handles it). A scope that fails to resolve for
+ * a reason other than a refusal ends the pass with that error.
  */
 async function rescopeUserWebhooks (source: MethodContext['source'], user: { id: string; username: string }, repository: WebhooksRepositoryLike, storageLayer: unknown): Promise<void> {
   const inFlight = rescopeInFlight.get(user.id);
@@ -165,8 +174,8 @@ function canonical (value: unknown): string {
  * with none is set inactive), the others are resolved against the narrower
  * access. An access that can no longer be used keeps no scope. Throws when
  * the webhooks cannot be read or written, or the access fails to load with
- * an error other than an API error (the caller logs it); a failure while one
- * scope is prepared drops that scope (see `reprepareWebhookScopes`).
+ * an error other than an API error, or a scope fails to resolve for a reason
+ * other than a refusal (the caller logs it; see `reprepareWebhookScopes`).
  */
 async function rescopeWebhooksOfAccess (source: MethodContext['source'], user: { id: string; username: string },
   access: { id: string; token?: string | null }, repository: AccessWebhooksReader, storageLayer: unknown): Promise<void> {

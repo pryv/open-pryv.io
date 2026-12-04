@@ -9,6 +9,8 @@
 - `auth.extIdCores`: `refuseGenericDispatch` first. Test `[XIDLU4]`.
 - `notifyExternalIdReleased` checks `isStoredEmailHeldElsewhere` before sending. Test `[XIDAR8]`.
 - `accesses.getOne`: the history rows go through the same `forCaller` as the head (one line). Test `[ADCR13]`.
+- `webhookScopes.reprepareWebhookScopes` drops a scope on an `APIError` below 500 only and throws
+  anything else to its callers (which log it). Test `[WHRP]` (unit).
 
 ### CMC: the answer to a delivered accept waits for its handling
 

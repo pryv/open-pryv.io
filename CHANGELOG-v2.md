@@ -13,6 +13,10 @@
 - **`accesses.getOne` with `includeHistory`**: an app or shared access reading its own access got the
   `history` rows' `clientData` with the credentials in URLs that another account stamped there (a consent
   peer's endpoints); they are now removed there too, as on the head row and an older serial.
+- **Webhook scopes resolved again** (after a stream is created, moved, trashed or deleted, or after the
+  webhook's access changed): only a scope the access is refused now (an error answer below 500) is
+  dropped. Any other failure (storage, an unexpected error) dropped the scope too, for good, and could set
+  the webhook `inactive`; it is now logged and the stored scopes are kept.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 
