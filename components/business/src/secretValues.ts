@@ -8,9 +8,10 @@
 /**
  * Placeholder and weak-secret detection for configuration values.
  *
- * One predicate for the boot validation, `bin/check-config.js`, the bootstrap
- * bundle issuer and the mail capability check, so they never disagree on what
- * counts as "not set yet".
+ * One predicate for the boot validation (which `bin/check-config.js` reuses),
+ * the bootstrap bundle issuer, the mail capability check, the effective
+ * configuration redaction and the platform secret fingerprints, so they never
+ * disagree on what counts as "not set yet".
  */
 
 export const MIN_SECRET_LENGTH = 16;

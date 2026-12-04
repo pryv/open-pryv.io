@@ -112,7 +112,7 @@ export type Bookkeeping = {
   deadlineReason?: 'date' | 'inactivity' | 'minimum-notice';
   /** First notice sent under the current policy (confirmation or reminder). */
   firstNoticeAt?: number;
-  /** `skipped`: past together with a more imminent lead (downtime), not sent. */
+  /** `skipped`: not sent (due together with a more imminent lead, after downtime, or once the account was due). */
   reminders: { deadlineDay: number | null; sent: Array<{ leadDays: number; at: number; skipped?: boolean }> };
   /** `notifiedAt`: the holder was mailed about this block (once); `guard`: the deletion guard that refused. */
   blocked?: { reason: string; at: number; notifiedAt?: number; guard?: string };
@@ -133,11 +133,6 @@ export type AccountStorage = {
 };
 
 /**
- * Key of the identity envelopes: `account.autoDeletion.transfer.identitySecretsKey`
- * when set (base64, 32 bytes), else derived from the admin key. Null when
- * neither is available: transfers with an identity are then refused.
- */
-/**
  * The identity envelope of `fromUserId` re-bound to `toUserId`, for a
  * restore under another user id: the envelope is bound to its account id.
  * Throws when it does not decrypt under `fromUserId`.
@@ -146,6 +141,12 @@ export function rebindIdentityEnvelope (envelope: string, key: Buffer, fromUserI
   return encryptJson(decryptJson(envelope, key, identityContext(fromUserId)), key, identityContext(toUserId));
 }
 
+/**
+ * Key of the identity envelopes: `account.autoDeletion.transfer.identitySecretsKey`
+ * when set (base64, 32 bytes; throws when it decodes to another length), else
+ * derived from the admin key. Null when neither is available: transfers with
+ * an identity are then refused.
+ */
 export function resolveIdentityKey (secretsKey: string | null | undefined, adminAccessKey: unknown): Buffer | null {
   if (typeof secretsKey === 'string' && secretsKey.length > 0) {
     const buf = Buffer.from(secretsKey, 'base64');

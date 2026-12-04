@@ -8,15 +8,16 @@
 /**
  * `auth.passwordAttempts`: the limits on failed passwords.
  *
- * Every check of an account password (sign-in, password change, the MFA
- * step-up by password, MFA recovery) counts on one tally per account. After
+ * Every check of an account password (sign-in, password change, a password
+ * step-up before a sensitive change, MFA recovery) counts on one tally per account. After
  * `freeFailures` failures within `windowSeconds`, each further failure delays
  * the next attempt by `baseSeconds`, doubling up to `maxSeconds`. It is a
  * delay, never a lockout. `maxSeconds: 0` disables it.
  *
- * The same checks also count, per client address, on `perIp`: past
- * `perIp.maxFailures` failures within `perIp.windowSeconds`, those checks are
- * refused from that address until the window ends, whatever the account.
+ * The same checks (and the wrong links of an account transfer) also count,
+ * per client address, on `perIp`: past `perIp.maxFailures` failures within
+ * `perIp.windowSeconds`, those checks are refused from that address until the
+ * window ends, whatever the account.
  * `perIp.maxFailures: 0` disables it.
  */
 

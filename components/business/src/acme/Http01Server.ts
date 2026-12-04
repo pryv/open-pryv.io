@@ -19,14 +19,14 @@
  *   5. LE validates, acme-client gets the cert, challengeRemoveFn
  *      drops the token from the store.
  *
- * Bind directly to TCP/80. All other paths return 404 — open-pryv.io
- * never serves anything else on plain HTTP when letsEncrypt.enabled
- * is on (TLS lives on :443).
+ * The master binds it to TCP/80 when the derived challenge is http-01.
+ * Every other request (other paths, other methods) gets 404: open-pryv.io
+ * serves nothing else on plain HTTP when letsEncrypt.enabled is on (TLS
+ * lives on :443).
  */
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-// Type-only import is fine via the same relative path (no runtime require).
 import type { Http01ChallengeStore } from './Http01ChallengeStore.ts';
 
 type LogLine = (msg: string) => void;
@@ -43,7 +43,8 @@ interface Http01ServerOpts {
 /**
  * Build (but don't yet start) an HTTP-01 challenge server.
  *
- * Call `.listen()` to bind. Call `.close()` to release the port.
+ * Call `.listenAsync()` to bind (resolves with the bound address, rejects
+ * on a bind error). Call `.closeAsync()` to release the port.
  */
 export function createHttp01Server (opts: Http01ServerOpts): http.Server & { listenAsync: () => Promise<AddressInfo>; closeAsync: () => Promise<void> } {
   const { store, port = 80, host = '0.0.0.0', log = () => {} } = opts;
@@ -59,9 +60,9 @@ export function createHttp01Server (opts: Http01ServerOpts): http.Server & { lis
     const token = m[1];
     const ka = store.get(token);
     if (!ka) {
-      // The token is unknown — either LE is hitting us after challengeRemoveFn
-      // already cleared it, or someone is poking the endpoint. Log it once at
-      // info-level so operators can correlate during issuance.
+      // The token is unknown: either LE is hitting us after challengeRemoveFn
+      // already cleared it, or someone is poking the endpoint. Logged on
+      // every such request so operators can correlate during issuance.
       log(`http-01: GET .../${token} — token not in store (404)`);
       res.writeHead(404, { 'Content-Type': 'text/plain' });
       res.end('Not Found\n');
@@ -73,7 +74,7 @@ export function createHttp01Server (opts: Http01ServerOpts): http.Server & { lis
   });
 
   // Augment the plain http.Server with the promised helpers declared in the
-  // return type — single cast, properties attached right below.
+  // return type: single cast, properties attached right below.
   const augmented = server as http.Server & { listenAsync: () => Promise<AddressInfo>; closeAsync: () => Promise<void> };
 
   augmented.listenAsync = function listenAsync (): Promise<AddressInfo> {

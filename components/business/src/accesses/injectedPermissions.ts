@@ -9,7 +9,7 @@
  * The permissions `AccessLogic` injects into every non-personal access at
  * load time, and how to tell them apart from what an app actually asked for.
  *
- * Two entries are injected (`AccessLogic.ts:105` and `:120`):
+ * Two entries are injected (by the AccessLogic constructor):
  *   - `{ streamId: ':_system:account', level: 'none' }`, which locks the
  *     account streams unless an explicit permission overrides it;
  *   - `{ streamId: ':_audit:access-<accessId>', level: 'read' }`, the
@@ -24,7 +24,8 @@
  * an injected entry is not in the offer, so leaving it in would read as
  * "granted more than offered" and refuse every honest grant.
  *
- * One predicate, both callers, so the two can never drift.
+ * One predicate for both callers (AccessLogic uses it too, to tell its own
+ * injections from stored entries), so they can never drift.
  *
  * Pure module: no config, no I/O.
  */

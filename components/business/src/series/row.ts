@@ -7,9 +7,9 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const assert = require('assert');
-/** A single row of the data matrix. Stores a reference to the original
- * matrix; this is like a pointer, not like a value. It is used during iteration
- * to reference individual rows.
+/** A single row of the data matrix. Holds a reference to the matrix's row
+ * array and column names (no copy): it is used during iteration to reference
+ * individual rows.
  */
 class Row {
   values: unknown[];
@@ -23,10 +23,10 @@ class Row {
   }
 
   /** Turns this row into an object that has the columns as keys and the row
-   * values as values. Remove columns with null values;
+   * values as values. Columns with a null value are left out.
    *
    * @example
-   *    row.toStruct() # => { col1: 'value1', col2: 'value2' }
+   *    row.toStruct() // => { col1: 'value1', col2: 'value2' }
    *
    * @return The current row in object (struct) form.
    */
@@ -52,8 +52,8 @@ class Row {
     return this.values[idx];
   }
 
-  // Returns this rows deltaTime. If the deltaTime is not available, a runtime
-  // error is thrown.
+  // Returns this row's deltaTime. Throws if there is no deltaTime column, or
+  // if its value is not a non-negative number.
   //
   deltaTime () {
     const value = this.get('deltaTime');

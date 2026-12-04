@@ -41,7 +41,7 @@ const MAX_FRAMES = 30;
  *
  * Deliberately NOT a loose character class. A class permitting free spaces
  * accepts `alice smith payload data`, which a dynamically-keyed function
- * can put here from runtime data — so the bound has to be a shape, not a
+ * can put here from runtime data, so the bound has to be a shape, not a
  * charset, for the published "checked against an allow-list" to be true.
  */
 const SAFE_FUNCTION_NAME = /^(?:(?:new|async) )?(?:<anonymous>|[A-Za-z_$][A-Za-z0-9_$]*)(?:\.(?:<anonymous>|[A-Za-z0-9_$]+))*$/;
@@ -101,7 +101,7 @@ function fileUrlToPath (url: string): string {
 /** Rebuild one `at ...` line, or return the external placeholder. */
 function sanitizeFrame (line: string, root: string): string {
   const trimmed = line.trim();
-  // `at FUNC (LOCATION)` — the common form.
+  // `at FUNC (LOCATION)`: the common form.
   const withFunction = /^at\s+(.+?)\s+\((.+)\)$/.exec(trimmed);
   if (withFunction != null) {
     const name = safeName(withFunction[1]);
@@ -109,7 +109,7 @@ function sanitizeFrame (line: string, root: string): string {
     if (location == null) return EXTERNAL_FRAME;
     return 'at ' + name + ' (' + location + ')';
   }
-  // `at LOCATION` — top-level module frames.
+  // `at LOCATION`: top-level module frames.
   const bare = /^at\s+(.+)$/.exec(trimmed);
   if (bare != null) {
     const location = safeLocation(bare[1], root);
@@ -155,7 +155,9 @@ interface SanitizedError {
 }
 
 /**
- * @param err — anything a `catch` can receive.
+ * The class name and the rebuilt `at ...` frames (at most MAX_FRAMES, runs
+ * of external frames collapsed) of a thrown value; never its message.
+ * @param err anything a `catch` can receive.
  */
 function sanitizeError (err: unknown): SanitizedError {
   const errorClass = classNameOf(err);

@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 /**
  * Thin wrapper around `acme-client` for the two operations we actually
- * need: create an ACME account, issue / renew a cert. Stateless — no
+ * need: create an ACME account, issue / renew a cert. Stateless: no
  * PlatformDB, no file I/O, no scheduling.
  *
  * Why wrap at all? `acme-client`'s API is small but we want:
@@ -17,12 +17,8 @@ const require = createRequire(import.meta.url);
  *   2. Injectable `acmeLib` so unit tests can exercise our glue without
  *      talking to a real ACME server.
  *   3. Direct output in the {certPem, chainPem, keyPem, issuedAt,
- *      expiresAt} shape PlatformDB's `setCertificate()` expects — we
+ *      expiresAt} shape PlatformDB's `setCertificate()` expects; we
  *      parse validity dates from the PEM up front.
- *
- * This module matches the pattern validated in `spike/level2-acme.js`
- * (which issued a real staging wildcard cert end-to-end), just
- * re-factored as two clean functions.
  */
 
 const { splitCertChain, parseValidity } = require('./certUtils.ts');
@@ -49,10 +45,11 @@ type AcmeLibLike = {
 type AcmeAccountLike = { accountKey: Buffer | string; accountUrl: string; [k: string]: unknown };
 
 /**
- * Create a new ACME account. Runs ONCE per cluster — the returned
+ * Create a new ACME account. Runs ONCE per cluster: the returned
  * `{accountKey, accountUrl}` pair is persisted (PlatformDB in our
  * case) and reused on every subsequent cert issuance. Fresh accounts
- * burn rate-limit quota.
+ * burn rate-limit quota. Returns { accountKey (PEM string), accountUrl,
+ * email, directoryUrl }.
  *
  * @param [opts.email]       - account contact; optional in ACME (Let's Encrypt
  *                              no longer stores it), registered without one when absent
@@ -79,7 +76,12 @@ async function createAccount ({ email, directoryUrl, acmeLib }: { email?: string
 }
 
 /**
- * Issue (or renew — same thing from ACME's point of view) a cert.
+ * Issue (or renew: same thing from ACME's point of view) a cert.
+ * Throws when commonName, account or a challenge function is missing.
+ *
+ * Returns { commonName, altNames, certPem (leaf only), chainPem (issuer
+ * chain, possibly empty), keyPem (cert private key, PEM), issuedAt,
+ * expiresAt (Unix ms) }.
  *
  * @param opts.commonName              - e.g. '*.mc.example.com'
  * @param [opts.altNames=[]]         - SAN list, e.g. ['mc.example.com']
@@ -89,14 +91,6 @@ async function createAccount ({ email, directoryUrl, acmeLib }: { email?: string
  * @param [opts.challengePriority]   - default ['dns-01']
  * @param [opts.directoryUrl]        - default: LE production
  * @param [opts.acmeLib]             - default require('acme-client')
- *   commonName: string,
- *   altNames: string[],
- *   certPem: string,   // leaf only
- *   chainPem: string,  // issuer chain (possibly empty)
- *   keyPem: string,    // cert private key (PEM)
- *   issuedAt: number,
- *   expiresAt: number
- * }>}
  */
 async function issueCert (opts: {
   commonName?: string;

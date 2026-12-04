@@ -11,7 +11,8 @@ import type { Permission, PermissionLevel } from '../types/public.ts';
 /**
  * Read-only check of the accesses an app access created: does any of them
  * reach further than its creator? Two cases:
- *   - `exceeds-level`: a granted stream is above the creator's level there;
+ *   - `exceeds-level`: a granted stream gives a capability the creator lacks
+ *     there (the rules of `AccessLogic.canManageAsChild`);
  *   - `reaches-carve-out`: a broad grant covers a stream where the creator
  *     holds a narrower entry (`none`, `create-only` or a lower level) that the
  *     child does not carry.

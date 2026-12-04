@@ -26,8 +26,8 @@
  * and CMC namespaces: not creatable, editable, movable or deletable through the
  * generic events API, and kept out of wildcard events.get. A holder that could
  * write these events by hand could forge `status: 'verified'`; the only
- * sanctioned writers are the account methods (and, later, the verification
- * endpoint), which go through the mall directly.
+ * sanctioned writers are the account methods, registration and the
+ * verification endpoints, which go through the mall directly (container.ts).
  */
 
 /** Reserved container stream id (also the namespace root). */
@@ -44,15 +44,17 @@ export const STATUS_PENDING = 'pending';
 export const STATUS_VERIFIED = 'verified';
 
 /**
- * Verification methods — the explicit provenance of an email's status. Every
- * write stamps one of these; `null` is reserved for grandfathered pre-provenance
- * data (read-only, never written again) and counts as NOT proved.
+ * Verification methods: the explicit provenance of an email's status. Every
+ * proved or asserted-verified write stamps one of these (a pending entry
+ * carries `null`); `null` on a verified entry is grandfathered
+ * pre-provenance data and counts as NOT proved.
  *
  *   email-link    proved: the holder clicked a mailed one-time token.
- *   email-code    proved: the holder pasted a mailed one-time code at registration.
+ *   email-code    proved: the holder entered a mailed one-time code (at
+ *                 registration, or from an account verification mail).
  *   operator      proved: set by the root-trusted operator seam.
- *   registration  asserted: the account's founding email (today's trust level,
- *                 never link-proved) — see the D2 policy decision.
+ *   registration  asserted: the account's founding email, not proved by a
+ *                 code at registration.
  *   legacy        asserted: set by legacy `account.update {email}` with no proof.
  */
 export const METHOD_EMAIL_LINK = 'email-link';
@@ -64,7 +66,7 @@ export const METHOD_LEGACY = 'legacy';
 /**
  * The methods that count as PROVED ownership (the holder demonstrated control of
  * the inbox, or a root-trusted operator vouched). `status: 'verified'` alone is
- * NOT proof — registration/legacy/null are asserted-but-unproved. Consumers that
+ * NOT proof: registration/legacy/null are asserted-but-unproved. Consumers that
  * must trust ownership (e.g. SSO email matching) MUST gate on
  * {@link isProvedOwnership}, never on `status` alone.
  */

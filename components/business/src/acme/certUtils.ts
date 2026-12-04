@@ -17,8 +17,8 @@ const LEAF_END_MARKER = '-----END CERTIFICATE-----';
 /**
  * Split a PEM bundle (leaf + issuer chain concatenated, as Let's Encrypt
  * returns from `client.auto()`) into the leaf cert on its own and the
- * issuer chain (possibly empty if there's only one cert).
- *
+ * issuer chain (possibly empty if there's only one cert). Throws when the
+ * input holds no PEM certificate.
  */
 function splitCertChain (bundlePem: string): { leafPem: string; chainPem: string } {
   if (typeof bundlePem !== 'string' || !bundlePem.includes(LEAF_END_MARKER)) {
@@ -33,7 +33,8 @@ function splitCertChain (bundlePem: string): { leafPem: string; chainPem: string
 }
 
 /**
- * Parse a single PEM cert and return its validity dates as Unix ms.
+ * Parse a single PEM cert and return its validity dates as Unix ms,
+ * plus its subject.
  */
 function parseValidity (pem: string): { issuedAt: number; expiresAt: number; subject: string } {
   if (typeof pem !== 'string') throw new Error('parseValidity: pem is required');
@@ -103,9 +104,8 @@ function clockSkewSecondsFromConfig (value: unknown): number {
 
 /**
  * Derive a filesystem-safe directory name for a hostname. Wildcards
- * ('*.domain.com') become 'wildcard.domain.com' — matches the letsEncrypt
+ * ('*.domain.com') become 'wildcard.domain.com', the letsEncrypt
  * tlsDir/<hostname>/… layout on disk.
- *
  */
 function hostnameToDirName (hostname: string): string {
   if (typeof hostname !== 'string' || hostname.length === 0) {

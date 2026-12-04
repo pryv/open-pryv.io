@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 /**
- * Observability façade — the only telemetry entry point for the rest of
+ * Observability façade: the only telemetry entry point for the rest of
  * the codebase.
  *
  * Design in one paragraph: no third-party agent runs in this process and
@@ -48,8 +48,8 @@ interface ObservabilityInit {
 
 /**
  * Attach the emitter and register the vocabularies. Called once per
- * process, from the boot shim, when the operator has enabled
- * observability.
+ * process, by `startFromEnv` (startup.ts), when the operator has enabled
+ * observability. Throws when the emitter is already attached.
  */
 function init (options: ObservabilityInit): void {
   schema.registerMethodIds(options.methodIds);
@@ -74,9 +74,9 @@ function isActive (): boolean {
 /**
  * Record one finished API call.
  *
- * @param methodId — the API method id (must be one registered at init).
- * @param durationMs — wall-clock duration.
- * @param err — the failure, when the call failed.
+ * @param methodId the API method id (must be one registered at init).
+ * @param durationMs wall-clock duration.
+ * @param err the failure, when the call failed.
  */
 function recordApiCall (methodId: string, durationMs: number, err?: unknown): void {
   if (!emitter.isActive()) return;
@@ -92,8 +92,8 @@ function recordApiCall (methodId: string, durationMs: number, err?: unknown): vo
 }
 
 /**
- * Report a server-side failure that did not arise from an API call (the
- * certificate renewer, registration forwarding, background work).
+ * Report a server-side failure that did not arise from an API call
+ * (background work). No caller uses it at present.
  */
 function recordError (err: unknown, methodId?: string | null): void {
   if (!emitter.isActive()) return;
@@ -112,11 +112,12 @@ function recordAuditLoss (kind: string, reason: string): void {
   try { emitter.recordAuditLoss(kind, reason); } catch { /* idem */ }
 }
 
-/** Send whatever is buffered (used at shutdown and by tests). */
+/** Send whatever is buffered (tests; `shutdown` sends what is left itself). */
 async function flush (): Promise<void> {
   try { await emitter.flush(); } catch { /* idem */ }
 }
 
+/** Stop the emitter, sending what is left (the worker stop hook). */
 async function shutdown (): Promise<void> {
   try { await emitter.shutdown(); } catch { /* idem */ }
 }

@@ -13,19 +13,20 @@ const require = createRequire(import.meta.url);
  * Master forks api-server workers in the same tick as it kicks off the
  * ACME orchestrator. Workers' `https.createServer(buildHttpsOptions(config))`
  * does `fs.readFileSync(http.ssl.keyFile)` synchronously and ENOENTs before
- * ACME has had time to issue the initial cert — the worker crashes and the
+ * ACME has had time to issue the initial cert: the worker crashes and the
  * cluster restart-loops until ACME gives up.
  *
  * Fix: when `letsEncrypt.enabled` and the configured cert files are absent,
  * write a 1-day self-signed cert at the expected paths before forking. ACME
- * issues the real cert later; FileMaterializer writes it to the same paths,
- * the master broadcasts an `acme:rotate` IPC message, and each worker calls
- * `reloadTls()` → `https.Server.setSecureContext()` to hot-swap. The
- * placeholder is only ever served during the brief window before the first
- * ACME order completes — typically seconds for HTTP-01, minutes for DNS-01.
+ * issues the real cert later; FileMaterializer writes it under `tlsDir`, the
+ * master copies it over the `http.ssl.*` paths and broadcasts an
+ * `acme:rotate` IPC message, and each worker calls `reloadTls()` →
+ * `https.Server.setSecureContext()` to hot-swap. The placeholder is only
+ * ever served during the brief window before the first ACME order
+ * completes (typically seconds for HTTP-01, minutes for DNS-01).
  *
- * Pure node:crypto + node-forge (declared in package.json; acme-client
- * depends on the same copy). No shell-out to openssl.
+ * Pure node-forge (declared in package.json; acme-client depends on the
+ * same copy). No shell-out to openssl.
  */
 
 const fs = require('node:fs');
@@ -55,15 +56,15 @@ function generate ({ commonName, altNames = [] }: { commonName: string; altNames
   cert.validity.notBefore = new Date();
   cert.validity.notAfter = new Date(cert.validity.notBefore.getTime() + 24 * 60 * 60 * 1000);
 
-  // CN matches what the eventual ACME cert will carry — so a client that
+  // CN matches what the eventual ACME cert will carry, so a client that
   // does happen to connect during the placeholder window sees the right
   // hostname (still untrusted, but at least the SAN is correct).
   const subject = [{ name: 'commonName', value: commonName }];
   cert.setSubject(subject);
   cert.setIssuer(subject);
 
-  // SAN = commonName + altNames. For wildcard CNs, add the apex too if it
-  // isn't already in altNames.
+  // SAN = commonName + altNames, deduplicated (for a wildcard CN,
+  // deriveHostnames already puts the apex in altNames).
   const sanNames = new Set([commonName, ...altNames]);
   cert.setExtensions([
     {
@@ -94,14 +95,16 @@ function generate ({ commonName, altNames = [] }: { commonName: string; altNames
 }
 
 /**
- * If `letsEncrypt.enabled` and the configured `http.ssl.keyFile` is absent,
- * materialize a 1-day self-signed cert at the configured paths so workers
- * can boot HTTPS without ENOENT. No-op when LE is off, when the paths are
- * not configured, or when the files already exist (e.g. cluster has already
- * been issued a cert and we're restarting).
+ * Make sure the configured `http.ssl.{keyFile,certFile}` hold a cert before
+ * workers fork, when `letsEncrypt.enabled`:
+ *   - a cert already materialized under `<tlsDir>/<hostnameDir>/` is copied
+ *     over the ssl paths (`restored: true`);
+ *   - otherwise, existing ssl files are left alone;
+ *   - otherwise, a 1-day self-signed cert is written there (`written: true`).
+ * No-op when LE is off or the ssl paths are not configured.
  *
  * @param opts.config        - @pryv/boiler config
- * @param [opts.deriveHostnames] - injectable for tests; defaults to ../deriveHostnames
+ * @param [opts.deriveHostnames] - injectable for tests; defaults to ./deriveHostnames
  * @param [opts.log]       - logger
  */
 function ensure ({ config, deriveHostnames: deriveHostnamesFn, log = (_: string) => {} }: EnsureOpts = {}) {
@@ -118,15 +121,12 @@ function ensure ({ config, deriveHostnames: deriveHostnamesFn, log = (_: string)
   const { commonName, altNames } = derive(config);
 
   // Restore branch: check the materialized layout FIRST, before any
-  // existence check on the configured ssl paths. The bug we're closing
-  // (a release-candidate blocker): on every container restart, the
-  // worker-config paths (`http.ssl.*`) may still hold a stale placeholder
-  // from a previous boot's selfSignedPlaceholder.ensure() (which was
-  // never overwritten by the in-memory hot-swap — that only mutates
-  // SecureContext, not on-disk files). If the FileMaterializer has a
-  // real LE cert at `<tlsDir>/<hostnameDir>/{fullchain,privkey}.pem`,
-  // copy it over the worker paths so workers fork up with the real
-  // cert immediately.
+  // existence check on the configured ssl paths. On a container restart,
+  // the worker-config paths (`http.ssl.*`) may still hold a stale
+  // placeholder from a previous boot. If the FileMaterializer has a real
+  // LE cert at
+  // `<tlsDir>/<hostnameDir>/{fullchain,privkey}.pem`, copy it over the
+  // worker paths so workers fork up with the real cert immediately.
   const { hostnameToDirName } = require('./certUtils.ts');
   const tlsDir = (config.get('letsEncrypt:tlsDir') as string | undefined) || 'var-pryv/tls';
   const materializedDir = path.join(tlsDir, hostnameToDirName(commonName));
@@ -144,7 +144,7 @@ function ensure ({ config, deriveHostnames: deriveHostnamesFn, log = (_: string)
   }
 
   if (fs.existsSync(keyFile) && fs.existsSync(certFile)) {
-    // SSL paths populated but no materialized cert — most likely an
+    // SSL paths populated but no materialized cert: most likely an
     // operator-managed cert (custom TLS strategy or hand-renewed LE).
     // Leave it alone.
     return { written: false, reason: 'cert-files-already-exist' };
