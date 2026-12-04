@@ -712,6 +712,29 @@ function isIncomingAccept (event: CmcEvent): boolean {
 const INCOMING_ACCEPT_SYNC_BUDGET_MS = 5000;
 
 /**
+ * At most this many accept deliveries of one account wait for their handling
+ * at a time, in this process: a waiting delivery holds the account's call
+ * slots (and those of the link's access), and the handling time is partly in
+ * the caller's hands (it waits on the accepter's host). Above it, a delivery
+ * is answered at once, as before, its handling in the background.
+ */
+const MAX_WAITING_ACCEPTS_PER_ACCOUNT = 6;
+const waitingAcceptsByUserId = new Map<string, number>();
+
+/** Takes a waiting place for the account; false when it has none left. */
+function takeWaitingPlace (userId: string): boolean {
+  const n = waitingAcceptsByUserId.get(userId) ?? 0;
+  if (n >= MAX_WAITING_ACCEPTS_PER_ACCOUNT) return false;
+  waitingAcceptsByUserId.set(userId, n + 1);
+  return true;
+}
+
+function releaseWaitingPlace (userId: string): void {
+  const left = (waitingAcceptsByUserId.get(userId) ?? 1) - 1;
+  if (left > 0) waitingAcceptsByUserId.set(userId, left); else waitingAcceptsByUserId.delete(userId);
+}
+
+/**
  * Build a request-scoped dispatch middleware. `buildPerRequestDeps`
  * (optional) lets the caller overlay or replace deps at middleware-fire
  * time — used to bind a per-request `notifyEventChanged` to the live
@@ -869,17 +892,27 @@ function createDispatchMiddleware (
     const requestDeps: DispatchDeps = buildPerRequestDeps != null
       ? { ...deps, ...buildPerRequestDeps(context) }
       : deps;
-    if (isIncomingAccept(event)) {
+    if (isIncomingAccept(event) && takeWaitingPlace(userId)) {
       // Answered once handled, within a budget (INCOMING_ACCEPT_SYNC_BUDGET_MS):
       // the accepting core marks its trigger completed on this answer. The
       // response body stays the event as written: the caller holds the
       // invite link only, and the stored row would carry this account's
-      // outcome fields. Each delivery holds its connection at most the budget.
+      // outcome fields. Each delivery holds its connection at most the budget,
+      // and at most MAX_WAITING_ACCEPTS_PER_ACCOUNT wait (above: the
+      // fire-and-forget branch below).
       let answered = false;
       const answer = () => {
         if (answered) return;
         answered = true;
-        next();
+        releaseWaitingPlace(userId);
+        try {
+          next();
+        } catch (err: unknown) {
+          // Called from a timer or a promise: a throw would escape the request.
+          deps.logger?.warn?.('cmc/dispatch: the answer to a delivered accept failed', {
+            error: String((err as Error)?.message ?? err),
+          });
+        }
       };
       const budgetMs = requestDeps.incomingAcceptSyncBudgetMs ?? INCOMING_ACCEPT_SYNC_BUDGET_MS;
       const timer = setTimeout(answer, budgetMs);
@@ -978,4 +1011,5 @@ export {
   SYNC_DISPATCH_TYPES,
   NEVER_ENQUEUE_TYPES,
   INCOMING_ACCEPT_SYNC_BUDGET_MS,
+  MAX_WAITING_ACCEPTS_PER_ACCOUNT,
 };

@@ -1225,9 +1225,11 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.equal(calls, 1, 'answered twice');
     });
 
-    it('[CD37] a handler that throws still ends in one answer, without an error', async () => {
-      const mall = fakeMall();
-      const mw = createDispatchMiddleware({ ...makeDeps({ mall }), selfIdentityFor: async () => { throw new Error('no identity'); } });
+    it('[CD37] a dispatch that rejects still ends in one answer, without an error; a throwing answer is logged, not thrown', async () => {
+      // A mall without `events` makes dispatch itself reject (outside its own try).
+      const warnings = [];
+      const logger = { debug: () => {}, info: () => {}, warn: (msg) => warnings.push(msg) };
+      const mw = createDispatchMiddleware({ ...makeDeps({ mall: { accesses: {} } }), logger });
       const args = [];
       await new Promise((resolve) => {
         mw({ user: { id: 'u1' } }, {}, { event: incomingAccept('evt-in-3') }, (...a) => { args.push(a); resolve(); });
@@ -1235,6 +1237,57 @@ describe('[CMCDISP] cmc/dispatch', () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       assert.equal(args.length, 1);
       assert.equal(args[0][0], undefined);
+      assert.ok(warnings.some((w) => w.includes('unexpected uncaught error')), 'the rejection went through the middleware\'s catch: ' + JSON.stringify(warnings));
+      // The rest of the chain throwing from the answer.
+      const mw2 = createDispatchMiddleware({ ...makeDeps({ mall: fakeMall() }), logger });
+      let unhandled = null;
+      const onUnhandled = (err) => { unhandled = err; };
+      process.once('unhandledRejection', onUnhandled);
+      mw2({ user: { id: 'u1' } }, {}, { event: incomingAccept('evt-in-4') }, () => { throw new Error('chain failed'); });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      process.removeListener('unhandledRejection', onUnhandled);
+      assert.equal(unhandled, null, 'the throw escaped: ' + unhandled);
+      assert.ok(warnings.some((w) => w.includes('the answer to a delivered accept failed')), JSON.stringify(warnings));
+    });
+
+    it('[CD38] at most MAX_WAITING_ACCEPTS_PER_ACCOUNT deliveries of one account wait; above it the answer goes at once; places come back on answer', async () => {
+      const cap = dispatchMod.MAX_WAITING_ACCEPTS_PER_ACCOUNT;
+      assert.ok(cap >= 4 && cap <= 8, 'cap ' + cap);
+      const mall = fakeMall();
+      const mw = createDispatchMiddleware(slowDeps(mall, 150));
+      const answers = new Map();
+      const deliver = (userId, id) => {
+        answers.set(id, 0);
+        mw({ user: { id: userId } }, {}, { event: incomingAccept(id) }, () => answers.set(id, answers.get(id) + 1));
+      };
+      for (let i = 0; i < cap; i++) deliver('u-cap', 'w' + i);
+      deliver('u-cap', 'over');
+      deliver('u-other', 'other');
+      assert.equal(answers.get('over'), 1, 'above the cap: answered at once');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      for (let i = 0; i < cap; i++) assert.equal(answers.get('w' + i), 0, 'w' + i + ' did not wait');
+      assert.equal(answers.get('other'), 0, 'another account has its own places');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      for (const [id, n] of answers) assert.equal(n, 1, id + ' answered ' + n + ' times');
+      // Places back after the handling settled.
+      deliver('u-cap', 'again');
+      assert.equal(answers.get('again'), 0, 'places were not given back after the handling');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      // Places back after the budget too (the handling still running).
+      const mwBudget = createDispatchMiddleware(slowDeps(mall, 200, { incomingAcceptSyncBudgetMs: 20 }));
+      for (let i = 0; i < cap; i++) mwBudget({ user: { id: 'u-budget' } }, {}, { event: incomingAccept('b' + i) }, () => {});
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      let late = 0;
+      mwBudget({ user: { id: 'u-budget' } }, {}, { event: incomingAccept('b-late') }, () => { late++; });
+      assert.equal(late, 0, 'places were not given back at the budget');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(late, 1);
+    });
+
+    it('[CD39] the budget stays well under the delivery timeout of an accepting core', () => {
+      const outbound = require('../src/outbound.ts');
+      assert.ok(dispatchMod.INCOMING_ACCEPT_SYNC_BUDGET_MS * 2 <= outbound.DEFAULT_TIMEOUT_MS,
+        dispatchMod.INCOMING_ACCEPT_SYNC_BUDGET_MS + ' ms against ' + outbound.DEFAULT_TIMEOUT_MS + ' ms');
     });
 
     it('[CD10] notifyEventChanged fires per status-flip (delivered + completed)', async () => {

@@ -14,6 +14,17 @@
   handling.
 - With a requester core of an earlier release, or a slow one (past the 5 s), `consumed` can still follow `completed` by
   a moment: clients that check it right after an accept should poll briefly.
+- A waiting delivery holds one of the requester account's in-flight call slots (and one of the link's access) for up
+  to the 5 s; at most 6 deliveries per account wait at a time in one API process, the next ones are answered at once
+  as before.
+- An accept the requester's core refuses (identity or grant check) is still answered 201, as before: the outcome is
+  recorded on the requester's side only.
+- On the accepting side, a redelivery of an accept whose earlier answer was lost (a cut connection, a timeout, a
+  5xx) that meets a consumed link while its grant has no back-channel yet no longer deletes the grant: the earlier
+  delivery may be the one that consumed the link, so the trigger is retried (new failure reason
+  `cmc-handler-accept-awaiting-pairing`, retryable) and completes once the back-channel arrived. A grant still unpaired
+  when the retries run out is released as for any final failure. A requester worker stopping (deploy, restart) cuts
+  waiting deliveries: this is the case it covers.
 
 ### Platform configuration: sign-in pages, allow-lists and the portal's address in the platform store
 

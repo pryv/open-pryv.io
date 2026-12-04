@@ -15,7 +15,8 @@ const require = createRequire(import.meta.url);
  * accept completed finds it consumed, even when the requester's handling is
  * slow (a core that just restarted: cold caches, slow peer calls). The slow
  * handling is simulated by delaying the accepter's `access-info` answers,
- * which the requester's core reads to verify the accepter and its grant.
+ * which the requester's core reads to verify the accepter and its grant, and
+ * the back-channel post to the accepter's inbox.
  */
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
@@ -129,7 +130,8 @@ describe('[CMCAA] cmc: an accept through an invite link is answered once handled
   it('[CAA1] once the accepting side reads its accept completed, the single-use link reads consumed and the invite accepted', async function () {
     const { requestEventId, capabilityUrl } = await invite('answered-1');
     assert.strictEqual(await capabilityState(capabilityUrl), 'open', 'fixture: the link is open before the accept');
-    delayedPaths = new Set(['/' + bob.username + '/access-info']);
+    // The accepter's identity and grant checks, and the back-channel post to its inbox.
+    delayedPaths = new Set(['/' + bob.username + '/access-info', '/' + bob.username + '/events']);
     try {
       const acceptEventId = await accept(capabilityUrl, 'answered-1');
       const trigger = await settledTrigger(acceptEventId);
@@ -138,6 +140,13 @@ describe('[CMCAA] cmc: an accept through an invite link is answered once handled
       assert.strictEqual(await capabilityState(capabilityUrl), 'consumed');
       const invited = await coreRequest.get(alice.eventsPath + '/' + requestEventId).set('Authorization', alice.token);
       assert.strictEqual(invited.body?.event?.content?.status, 'accepted', JSON.stringify(invited.body?.event?.content));
+      // And the back-channel is on the accepter's grant (what keeps the grant
+      // when a redelivery meets the consumed link).
+      const accesses = await coreRequest.get('/' + bob.username + '/accesses').set('Authorization', bob.token);
+      const grant = (accesses.body?.accesses || []).find((a) => a.id === trigger.dataGrantAccessId);
+      assert.ok(grant != null, 'the grant ' + trigger.dataGrantAccessId + ' is listed');
+      const backChannel = grant.clientData?.cmc?.backChannelApiEndpoint;
+      assert.ok(typeof backChannel === 'string' && backChannel.length > 0, 'no back-channel on the grant: ' + JSON.stringify(grant.clientData?.cmc));
     } finally {
       delayedPaths = new Set();
     }

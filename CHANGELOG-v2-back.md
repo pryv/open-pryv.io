@@ -14,6 +14,13 @@
 - Tests: `[CMCAA]` / `[CAA1]` (api-server, the accepter's `access-info` answers delayed through the fetch shim; fails
   without the change: `open` read right after `completed`), `[CAA2]`; cmc `[CD34]` to `[CD37]` (answer after the
   handler, own accept answered at once, budget, one answer on a throwing handler). `components/cmc/INTERNALS.md`.
+- Review follow-ups: per-account cap of waiting deliveries (`MAX_WAITING_ACCEPTS_PER_ACCOUNT` = 6, module-level map,
+  place released at the answer), `next()` guarded against a throw, `[CD37]` through the middleware's own catch,
+  `[CD38]` (cap), `[CD39]` (budget at most half the 15 s delivery timeout), `[CAA1]` also asserts the back-channel on
+  the accepter's grant (the accepter's inbox post delayed too). `handleAccept`: a redelivery after a retryable delivery
+  failure that meets `cmc-capability-consumed` with an unpaired grant returns `cmc-handler-accept-awaiting-pairing`
+  (retryable) instead of rolling back (`earlierDeliveryMayHaveLanded`), test `[CSA48]`. Worker stop does not drain
+  in-flight calls (`workerStop.ts` 2 s bound, master kill at 5 s), hence this path.
 
 ### Delegation records: backup round trip covered
 

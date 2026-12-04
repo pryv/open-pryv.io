@@ -782,8 +782,20 @@ goes and the handler finishes in the background. The accepting core marks its tr
 in the normal case a single-use link already reads `consumed`, the invite `accepted` and the back-channel is in place
 when the accepting app sees `completed`. The answer's body stays the event as written (the caller holds the link only).
 The budget stays well under the accepting core's 15 s delivery timeout: an accepter that timed out delivers again, and a
-delivery meeting a consumed link before the back-channel reached it rolls its grant back. An accept written by the
+delivery meeting a consumed link before the back-channel reached it would roll its grant back. An accept written by the
 account itself on `:_cmc:apps:*` stays fire-and-forget (its handler makes the outbound delivery).
+
+- A waiting delivery holds the account's and the link access's in-flight call slots: at most
+  `MAX_WAITING_ACCEPTS_PER_ACCOUNT` (6) wait per account in one process; the next ones are answered at once.
+- A refused accept (identity or grant check) is still answered 201; the accepter learns nothing more than before.
+- A stopping worker does not drain in-flight calls past its stop bound (`workerStop.ts`, 2 s; the master kills workers
+  after 5 s, `masterShutdown.ts`), so a waiting delivery can be cut. The accepter then delivers again; if that
+  redelivery meets the link its first delivery consumed before the back-channel reached the grant,
+  `handleAccept` keeps the grant and retries (`cmc-handler-accept-awaiting-pairing`, only after a retryable delivery
+  failure or a previous such attempt) instead of rolling it back; the next attempt finds the grant paired and
+  completes. On a live dispatch, or after a refusal, a consumed link still rolls the grant back.
+- A requester core of an earlier release answers before handling: there `consumed` can follow the accepter's
+  `completed` by a moment, and a client that reads the link right after its accept should poll briefly.
 
 ## Synchronous mint dispatch
 
