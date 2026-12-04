@@ -791,6 +791,21 @@ async function handleAccept (params: {
     // invalidated (an open link closed after this subject joined), expired or
     // collected since. Judged on the grant as stored now.
     const paired = permanent && hasBackChannel(await currentGrant(mall, userId, dataGrantAccess, deps));
+    // A redelivery after an attempt whose answer was lost (a connection cut
+    // while the requester handled it) may meet the link this very accept
+    // consumed, before the requester's back-channel reached the grant: the
+    // grant is kept and the next retry looks for the pairing again.
+    const mayBeOwnConsume = !paired && rejection === CmcErrorIds.CAPABILITY_CONSUMED && earlierDeliveryMayHaveLanded(deps.retryContext);
+    if (mayBeOwnConsume) {
+      deps.logger?.info?.('cmc/handleAccept: a redelivered accept met a consumed link and its grant is not paired yet: kept, pairing awaited', {
+        acceptEventId: triggerEvent?.id, dataGrantAccessId: dataGrantAccess.id,
+      });
+      return {
+        ok: false,
+        reason: CmcErrorIds.HANDLER_ACCEPT_AWAITING_PAIRING,
+        detail: { status: delivery?.response?.status, dataGrantAccessId: dataGrantAccess.id },
+      };
+    }
     if (paired) {
       deps.logger?.info?.('cmc/handleAccept: the requester already took this accept (back-channel present): completed, grant kept', {
         acceptEventId: triggerEvent?.id, dataGrantAccessId: dataGrantAccess.id, reason: rejection ?? delivery?.response?.reason,
@@ -882,6 +897,19 @@ function deliveryFailedDetail (response: { status?: number; reason?: string; ret
   const retryAfterMs = retryAfterOf(response);
   if (retryAfterMs != null) detail.retryAfterMs = retryAfterMs;
   return detail;
+}
+
+/**
+ * A retry whose previous attempt may have delivered the accept although its
+ * answer was lost: a delivery that failed retryably (5xx, timeout, network)
+ * or threw, or a previous attempt that was already awaiting the pairing.
+ * Never on a live dispatch.
+ */
+function earlierDeliveryMayHaveLanded (retryContext: RetryContext | undefined): boolean {
+  const last = retryContext?.lastFailureReason;
+  return last === CmcErrorIds.HANDLER_DELIVERY_FAILED ||
+    last === CmcErrorIds.HANDLER_DELIVERY_THREW ||
+    last === CmcErrorIds.HANDLER_ACCEPT_AWAITING_PAIRING;
 }
 
 /**

@@ -219,6 +219,12 @@ const CmcErrorIds = {
   HANDLER_DELIVERY_REJECTED: 'cmc-handler-delivery-rejected',
   // Peer returned 5xx, a timeout, or a network error — retryable.
   HANDLER_DELIVERY_FAILED: 'cmc-handler-delivery-failed',
+  // A redelivery of an accept, after an attempt whose answer was lost, found
+  // the link consumed while the grant has no back-channel yet: the first
+  // delivery may be the one that consumed it, so the grant is kept and the
+  // pairing awaited by the next retry. Retryable: a grant still unpaired
+  // when the retries run out is released as for any final failure.
+  HANDLER_ACCEPT_AWAITING_PAIRING: 'cmc-handler-accept-awaiting-pairing',
   // The peer's apiEndpoint may not be called (private or reserved address,
   // http, redirect, oversized answer) — permanent.
   HANDLER_DESTINATION_REFUSED: 'cmc-handler-destination-refused',

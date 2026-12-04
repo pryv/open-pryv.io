@@ -774,6 +774,30 @@ After `applyPrerequisitesForCreation` and `delegationDelegatedGrantGuardHook` (w
 6. `cmcMemberAccessGateHook`: membership access only (`cmc-member-access-not-member`), then the per-membership rate limit (`memberMintRegistry.hit`), then `resolveMintTarget` (scope, relationship with a completed handshake, permissions within the group's invite to the patient found by the relationship's `inviteEventId` / `offerEventId`, lifetime), then the in-flight lock per (membership, relationship) (`acquire`); the lock key is left on `context.cmc.memberMintLock`. Every refusal is `invalid-operation` with the id in `error.data.id`;
 7. `cmcAcceptAccessGateHook`, then the existing chain, then the store, then the dispatch middleware.
 
+## Answer to a delivered accept
+
+An accept delivered through an invite link (`consent/accept-cmc` on `:_cmc:_internal:responses:<capId>`) is answered
+once `handleIncomingAccept` returned, within `INCOMING_ACCEPT_SYNC_BUDGET_MS` (5 s, `dispatch.ts`); past it the answer
+goes and the handler finishes in the background. The accepting core marks its trigger `completed` on that answer, so
+in the normal case a single-use link already reads `consumed`, the invite `accepted` and the back-channel is in place
+when the accepting app sees `completed`. The answer's body stays the event as written (the caller holds the link only).
+The budget stays well under the accepting core's 15 s delivery timeout: an accepter that timed out delivers again, and a
+delivery meeting a consumed link before the back-channel reached it would roll its grant back. An accept written by the
+account itself on `:_cmc:apps:*` stays fire-and-forget (its handler makes the outbound delivery).
+
+- A waiting delivery holds the account's and the link access's in-flight call slots: at most
+  `MAX_WAITING_ACCEPTS_PER_ACCOUNT` (6) wait per account in one process; the next ones are answered at once.
+- A refused accept (identity or grant check) is still answered 201; the accepter learns nothing more than before.
+- A stopping worker does not drain in-flight calls past its stop bound (`workerStop.ts`, 2 s; the master kills workers
+  after 5 s, `masterShutdown.ts`), so a waiting delivery can be cut. The accepter then delivers again; if that
+  redelivery meets the link its first delivery consumed before the back-channel reached the grant,
+  `handleAccept` keeps the grant and retries (`cmc-handler-accept-awaiting-pairing`, only after a retryable delivery
+  failure or a previous such attempt) instead of rolling it back; the next attempt finds the grant paired and
+  completes, when the first handling went on. A handling killed between the consume and the back-channel write
+  never pairs the grant: it is released when the retries run out (residual). On a live dispatch, or after a refusal, a consumed link still rolls the grant back.
+- A requester core of an earlier release answers before handling: there `consumed` can follow the accepter's
+  `completed` by a moment, and a client that reads the link right after its accept should poll briefly.
+
 ## Synchronous mint dispatch
 
 `consent/member-access-cmc` is in `SYNC_DISPATCH_TYPES`: the dispatch middleware awaits the handler before answering.

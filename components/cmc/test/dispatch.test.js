@@ -1151,6 +1151,145 @@ describe('[CMCDISP] cmc/dispatch', () => {
       assert.equal(mall.calls.eventsUpdated.length, 0);
     });
 
+    // An accept delivered through an invite link (on a responses stream):
+    // answered once handled, within a budget. Its handler is made slow by a
+    // slow `selfIdentityFor` (the first thing dispatch awaits), and fails for
+    // want of a granted access, which stamps `failed` on the event.
+    function incomingAccept (id) {
+      return {
+        id,
+        type: 'consent/accept-cmc',
+        streamIds: [':_cmc:_internal:responses:cap-x'],
+        content: { from: { username: 'bob', host: 'example.com' } },
+      };
+    }
+    function slowDeps (mall, delayMs, extra = {}) {
+      return { ...makeDeps({ mall }), selfIdentityFor: () => new Promise((resolve) => setTimeout(() => resolve(SELF), delayMs)), ...extra };
+    }
+    const failedStamp = (mall, id) => mall.calls.eventsUpdated.some((u) => u.id === id && u.content?.status === 'failed');
+
+    it('[CD34] an accept on a responses stream is answered once its handler settled, with the event as written', async () => {
+      const mall = fakeMall();
+      // The row as stored afterwards, which must not become the answer.
+      mall.events.getOne = async (_u, id) => ({ ...incomingAccept(id), content: { status: 'failed', failure: { reason: 'stored-outcome' } } });
+      const mw = createDispatchMiddleware(slowDeps(mall, 80));
+      const result = { event: incomingAccept('evt-in-1') };
+      const before = JSON.stringify(result.event);
+      let calls = 0;
+      let settledAtAnswer = null;
+      const answered = new Promise((resolve) => {
+        mw({ user: { id: 'u1' } }, {}, result, (err) => {
+          calls++;
+          assert.equal(err, undefined);
+          settledAtAnswer = failedStamp(mall, 'evt-in-1');
+          resolve();
+        });
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(calls, 0, 'answered before its handler settled');
+      await answered;
+      assert.equal(settledAtAnswer, true, 'the handler had not settled when the answer went: ' + JSON.stringify(mall.calls.eventsUpdated));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(calls, 1);
+      assert.equal(JSON.stringify(result.event), before, 'the answer carries the event as written');
+    });
+
+    it('[CD35] an accept the account writes on its own app stream is still answered at once', async () => {
+      const mall = fakeMall();
+      const mw = createDispatchMiddleware(slowDeps(mall, 80));
+      let calls = 0;
+      mw({ user: { id: 'u1' } }, {},
+        { event: { id: 'evt-own', type: 'consent/accept-cmc', streamIds: [':_cmc:apps:my-app'], content: { capabilityUrl: 'https://Tok@example.com/' } } },
+        () => { calls++; });
+      assert.equal(calls, 1);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      assert.equal(calls, 1);
+    });
+
+    it('[CD36] past its budget the answer goes once, and the handling finishes in the background', async () => {
+      const mall = fakeMall();
+      const mw = createDispatchMiddleware(slowDeps(mall, 200, { incomingAcceptSyncBudgetMs: 30 }));
+      let calls = 0;
+      const t0 = Date.now();
+      let answeredAfter = null;
+      mw({ user: { id: 'u1' } }, {}, { event: incomingAccept('evt-in-2') }, () => {
+        calls++;
+        answeredAfter ??= Date.now() - t0;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(calls, 1, 'not answered at the budget');
+      assert.ok(answeredAfter < 150, 'answered after ' + answeredAfter + ' ms');
+      assert.equal(failedStamp(mall, 'evt-in-2'), false, 'fixture: the handler is still running');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      assert.equal(failedStamp(mall, 'evt-in-2'), true, 'the handling did not finish in the background');
+      assert.equal(calls, 1, 'answered twice');
+    });
+
+    it('[CD37] a dispatch that rejects still ends in one answer, without an error; a throwing answer is logged, not thrown', async () => {
+      // A mall without `events` makes dispatch itself reject (outside its own try).
+      const warnings = [];
+      const logger = { debug: () => {}, info: () => {}, warn: (msg) => warnings.push(msg) };
+      const mw = createDispatchMiddleware({ ...makeDeps({ mall: { accesses: {} } }), logger });
+      const args = [];
+      await new Promise((resolve) => {
+        mw({ user: { id: 'u1' } }, {}, { event: incomingAccept('evt-in-3') }, (...a) => { args.push(a); resolve(); });
+      });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(args.length, 1);
+      assert.equal(args[0][0], undefined);
+      assert.ok(warnings.some((w) => w.includes('unexpected uncaught error')), 'the rejection went through the middleware\'s catch: ' + JSON.stringify(warnings));
+      // The rest of the chain throwing from the answer.
+      const mw2 = createDispatchMiddleware({ ...makeDeps({ mall: fakeMall() }), logger });
+      let unhandled = null;
+      const onUnhandled = (err) => { unhandled = err; };
+      process.once('unhandledRejection', onUnhandled);
+      mw2({ user: { id: 'u1' } }, {}, { event: incomingAccept('evt-in-4') }, () => { throw new Error('chain failed'); });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      process.removeListener('unhandledRejection', onUnhandled);
+      assert.equal(unhandled, null, 'the throw escaped: ' + unhandled);
+      assert.ok(warnings.some((w) => w.includes('the answer to a delivered accept failed')), JSON.stringify(warnings));
+    });
+
+    it('[CD38] at most MAX_WAITING_ACCEPTS_PER_ACCOUNT deliveries of one account wait; above it the answer goes at once; places come back on answer', async () => {
+      const cap = dispatchMod.MAX_WAITING_ACCEPTS_PER_ACCOUNT;
+      assert.ok(cap >= 4 && cap <= 8, 'cap ' + cap);
+      const mall = fakeMall();
+      const mw = createDispatchMiddleware(slowDeps(mall, 150));
+      const answers = new Map();
+      const deliver = (userId, id) => {
+        answers.set(id, 0);
+        mw({ user: { id: userId } }, {}, { event: incomingAccept(id) }, () => answers.set(id, answers.get(id) + 1));
+      };
+      for (let i = 0; i < cap; i++) deliver('u-cap', 'w' + i);
+      deliver('u-cap', 'over');
+      deliver('u-other', 'other');
+      assert.equal(answers.get('over'), 1, 'above the cap: answered at once');
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      for (let i = 0; i < cap; i++) assert.equal(answers.get('w' + i), 0, 'w' + i + ' did not wait');
+      assert.equal(answers.get('other'), 0, 'another account has its own places');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      for (const [id, n] of answers) assert.equal(n, 1, id + ' answered ' + n + ' times');
+      // Places back after the handling settled.
+      deliver('u-cap', 'again');
+      assert.equal(answers.get('again'), 0, 'places were not given back after the handling');
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      // Places back after the budget too (the handling still running).
+      const mwBudget = createDispatchMiddleware(slowDeps(mall, 200, { incomingAcceptSyncBudgetMs: 20 }));
+      for (let i = 0; i < cap; i++) mwBudget({ user: { id: 'u-budget' } }, {}, { event: incomingAccept('b' + i) }, () => {});
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      let late = 0;
+      mwBudget({ user: { id: 'u-budget' } }, {}, { event: incomingAccept('b-late') }, () => { late++; });
+      assert.equal(late, 0, 'places were not given back at the budget');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(late, 1);
+    });
+
+    it('[CD39] the budget stays well under the delivery timeout of an accepting core', () => {
+      const outbound = require('../src/outbound.ts');
+      assert.ok(dispatchMod.INCOMING_ACCEPT_SYNC_BUDGET_MS * 2 <= outbound.DEFAULT_TIMEOUT_MS,
+        dispatchMod.INCOMING_ACCEPT_SYNC_BUDGET_MS + ' ms against ' + outbound.DEFAULT_TIMEOUT_MS + ' ms');
+    });
+
     it('[CD10] notifyEventChanged fires per status-flip (delivered + completed)', async () => {
       const mall = fakeMall();
       const { fetch } = fakeFetch([
