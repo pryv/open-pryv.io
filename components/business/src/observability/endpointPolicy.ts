@@ -61,7 +61,14 @@ function isHostLocal (hostname: string): boolean {
   if (host === '::1' || host === '::') return true;      // IPv6 loopback / unspecified
   if (/^fe[89ab][0-9a-f]:/.test(host)) return true;      // fe80::/10 link-local
   if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;      // fc00::/7 unique-local
-  // IPv4-mapped IPv6, e.g. ::ffff:127.0.0.1
+  // IPv4-mapped IPv6: ::ffff:127.0.0.1, or the hex form the URL parser
+  // writes it in (::ffff:7f00:1).
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (mappedHex != null) {
+    const hi = parseInt(mappedHex[1], 16);
+    const lo = parseInt(mappedHex[2], 16);
+    return isHostLocal([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff].join('.'));
+  }
   const mapped = /^::ffff:(.+)$/.exec(host);
   if (mapped != null) return isHostLocal(mapped[1]);
 
