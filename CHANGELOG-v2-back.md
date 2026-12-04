@@ -34,8 +34,10 @@
   `canReadWholeStore('local')`. Test `[EGDR]`.
 - `localFirstFetch(api, storageLayer, peerFetch)` for the CMC update post-hook (accesses.ts), the detach
   notice (delegations.ts) and the member sweep (`cmcMemberSweep.sweepFetch`, the application's API
-  resolved per call). Test `[CN23B]`; the detach notice and the sweep are covered by `[DDET]` and
-  `[CMCGA]` / `[CMCSA]` only (no test isolates their transport).
+  resolved per call). Test `[CN23B]` (update hook); `[LDFT1]` the sweep's fetch (exported `sweepFetch`)
+  in-process for an account of this core, peer transport otherwise; `[LDFT2]` checks that every CMC
+  notice and sweep deps block (update and delete hooks, detach notice, sweep and its dispatch) is given the
+  local-first fetch (a wiring check: the detach fetch is built inline).
 - `localDelivery`: errors through `errorHandling.getPublicErrorData`, the JSON parse refused as
   `invalidRequestStructure`. Test `[IPAU10]`.
 - Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every

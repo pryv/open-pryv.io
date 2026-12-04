@@ -108,4 +108,4 @@ async function buildMemberSweep (): Promise<MemberSweep> {
   return built;
 }
 
-export { buildMemberSweep, cmcSelfIdentityFor, cmcMemberAccountOf };
+export { buildMemberSweep, cmcSelfIdentityFor, cmcMemberAccountOf, sweepFetch };
