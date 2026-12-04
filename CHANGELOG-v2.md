@@ -71,7 +71,10 @@
   `external-id-already-claimed`) count in the external-id probe budget whatever the transport** (HTTP, a
   batch call, socket.io; they counted on the HTTP route only), per client address as before and now per
   account too: 10 a minute each, past which the claim is refused 429 `too-many-attempts` before it runs.
-  A successful claim does not count.
+  A successful claim does not count. The address budget is shared with `POST /reg/ext-id/cores`: ten
+  lookups or refusals from one address (users behind one NAT, a bridge server) refuse every claim from
+  that address, successful ones included, for up to a minute. Claims sent at the same time each pass the
+  check before any refusal is counted, so a concurrent burst can exceed 10 by its concurrency.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

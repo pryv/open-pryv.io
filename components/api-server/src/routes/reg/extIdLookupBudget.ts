@@ -16,6 +16,13 @@ import type { AddressBudget } from './addressBudget.ts';
  * values for a low-entropy id space; the budgets bound how fast an address, or
  * an account, can test them. The claim methods count their refusals
  * themselves, whatever the transport (HTTP, batch call, socket.io).
+ *
+ * The address budget is shared by lookups and claims: ten of them from one
+ * address (users behind one NAT, a bridge server) refuse that address's claims,
+ * successful ones too, until the window ends (at most a minute). A claim is
+ * checked before it runs and counted only once refused (a success must not
+ * count), so claims sent at the same time can exceed the budget by their
+ * concurrency.
  */
 
 const PROBES_PER_WINDOW = 10;
