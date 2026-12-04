@@ -23,7 +23,9 @@ const fs = require('node:fs');
 // - `stream.closed` on the read stream the mall handed to the middleware. On a
 //   file read stream 'close' is emitted only after the fd was closed, so this is
 //   an assertion at the resource, not at the response.
-// - the process fd count, as a cross-check that nothing else is left behind.
+// - the process fd count, as a cross-check that nothing else is left behind
+//   (files, and sockets of the core's port; on Linux the pooled client sockets
+//   to other services are left out, see downloadFds).
 //   Written for the filesystem file engine, the default of both matrices; on the
 //   PostgreSQL file engine the `closed` observable still holds but there is no
 //   per-download fd, so the count cross-check says nothing there.
@@ -145,16 +147,46 @@ describe('[ATAB] attachment downloads release the file when the client goes away
     });
   }
 
-  function fdCount () {
-    return fs.readdirSync('/dev/fd').length;
-  }
-
-  // What each open fd points to (Linux: a path or `socket:[…]`), for the
-  // failure message only; best-effort where /dev/fd entries are not links.
+  // What each open fd points to (Linux: a path or `socket:[…]`); best-effort
+  // where /dev/fd entries are not links.
   function fdTargets () {
     return fs.readdirSync('/dev/fd').map((fd) => {
       try { return fd + '->' + fs.readlinkSync('/dev/fd/' + fd); } catch (_e) { return fd + '->?'; }
     });
+  }
+
+  // Linux: the local and remote ports of each TCP socket, by inode.
+  function tcpPortsByInode () {
+    const ports = new Map();
+    const portOf = (address) => parseInt(address.split(':').pop(), 16);
+    for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      let text;
+      try { text = fs.readFileSync(file, 'utf8'); } catch (_e) { continue; }
+      for (const line of text.split('\n').slice(1)) {
+        const cols = line.trim().split(/\s+/);
+        if (cols.length >= 10) ports.set(cols[9], [portOf(cols[1]), portOf(cols[2])]);
+      }
+    }
+    return ports;
+  }
+
+  // The fds a download can leave behind, each with its TCP ports when it is a
+  // socket. Left out: the TCP sockets with neither end on the core's port. They
+  // are clients of the database, platform store and broker connections this
+  // process shares with the core and with whatever else runs meanwhile: a pool
+  // opens one when queries overlap and keeps it idle longer than this test
+  // waits (30 s for the database pool), so counting them measured the pools,
+  // not the downloads. Where the targets cannot be read (not Linux), every fd
+  // counts.
+  function downloadFds () {
+    const corePort = global.coreServer.address().port;
+    const ports = tcpPortsByInode();
+    const all = fdTargets().map((target) => {
+      const inode = /->socket:\[(\d+)\]$/.exec(target)?.[1];
+      const p = inode == null ? null : ports.get(inode);
+      return { target: p == null ? target : target + ' ' + p.join('<->'), pooled: p != null && !p.includes(corePort) };
+    });
+    return { counted: all.filter((fd) => !fd.pooled).map((fd) => fd.target), all: all.map((fd) => fd.target) };
   }
 
   function serverConnections () {
@@ -179,8 +211,8 @@ describe('[ATAB] attachment downloads release the file when the client goes away
       .set('Authorization', token);
     assert.ok(await until(() => captured.every((s) => s.closed)),
       'control download must close its source before the baseline is taken');
-    const baseline = fdCount();
-    const baselineTargets = fdTargets();
+    const before = downloadFds();
+    const baseline = before.counted.length;
     const connectionsBefore = await serverConnections();
     for (let i = 0; i < 8; i++) {
       await abortOnFirstChunk();
@@ -189,15 +221,17 @@ describe('[ATAB] attachment downloads release the file when the client goes away
     assert.strictEqual(captured.length, 9);
     assert.ok(await until(() => captured.every((s) => s.closed), 10_000),
       'every aborted download must close its source file');
-    // Cross-check on the process fd count. Client and server sockets of the
-    // aborted downloads live in this process too: let the server side drain
-    // before counting, and allow a slower teardown under CI load.
+    // Cross-check on the process fd count (see downloadFds). Client and server
+    // sockets of the aborted downloads live in this process too: let the
+    // server side drain before counting, and allow a slower teardown under CI
+    // load.
     await until(async () => (await serverConnections()) <= connectionsBefore, 10_000);
-    const settled = await until(() => fdCount() <= baseline + 2, 10_000);
+    const settled = await until(() => downloadFds().counted.length <= baseline + 2, 10_000);
     if (!settled) {
-      const extra = fdTargets().filter((t) => !baselineTargets.includes(t));
+      const now = downloadFds();
+      const extra = now.all.filter((t) => !before.all.includes(t));
       assert.fail('fd count must return to baseline after 8 aborted downloads (baseline ' +
-        baseline + ', now ' + fdCount() + '; new: ' + extra.join(', ') + ')');
+        baseline + ', now ' + now.counted.length + ' counted, ' + now.all.length + ' in all; new: ' + extra.join(', ') + ')');
     }
     assert.strictEqual(uncaught, null, uncaught && uncaught.stack);
   });
