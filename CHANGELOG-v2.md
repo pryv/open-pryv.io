@@ -21,6 +21,9 @@
   delete a core-info row, so it stayed (`available: false`) and `new-core` kept refusing the id without
   `--replace`, while `revoke-token` printed `coreInfoDeleted=true`. The same applies to the rollback of a failed
   `new-core`.
+- **Setup checks (admin portal): the embedded DNS without `dns.publicIp` is blocking even when `core.ip` is
+  set.** The check reported it as information, with `core.ip` as the glue address, while the core does not
+  publish `core.<domain>` nor start certificate issuance without `dns.publicIp`.
 
 ### Fixes found while checking the methods' doc comments
 
