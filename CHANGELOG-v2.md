@@ -30,6 +30,8 @@
 - **`accesses.create` by an app access carrying `selfAudit: allowed`: a child asking `selfAudit: forbidden` is
   accepted**, as it only narrows the child (an app access with no `selfAudit` setting already accepted it). It
   was refused 403.
+- **`account.update` with `emails.setPrimary`**: the two account email records it changes (`:_emails:`) carry
+  the calling access as `modifiedBy`, as the other email changes do; they carried `system`.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
