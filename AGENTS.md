@@ -138,7 +138,7 @@ NODE_ENV=production node bin/master.js --config /path/to/your/override-config.ym
 
    If you must front-proxy, wire the front's reload into `letsEncrypt.onRotateScript` in config so the front picks up new certs within the same renewal cycle.
 
-3. **Wildcard certs are first-class.** `components/business/src/acme/deriveHostnames.js` returns `{ commonName, altNames, challenge: 'dns-01' | 'http-01' }` from existing topology config:
+3. **Wildcard certs are first-class.** `components/business/src/acme/deriveHostnames.ts` returns `{ commonName, altNames, challenge: 'dns-01' | 'http-01' }` from existing topology config:
 
    | Config | Hosts | Challenge |
    |---|---|---|
