@@ -15,18 +15,12 @@ const require = createRequire(import.meta.url);
 const util = require('util');
 const { storeDataUtils } = require('mall');
 const { findForbiddenChar } = require('../../schema/streamId.ts');
-/**
- * @typedef {Object} StreamQueryScoped
- * @property {Array.<StreamQueryLike>} streamQuery - An array of streamQueries
- * @property {Array} nonAuthorizedStreams - The list of stream that have been unAuthorized
- */
 type StreamQueryLike = {
   any?: Array<StreamId>; // Any of the streamIds should match or "*" for all accessible streams
   all?: Array<StreamId>; // All of the streamIds should match
-  not?: Array<StreamId>; // All of the streamIds should match
+  not?: Array<StreamId>; // None of the streamIds should match
   storeId?: string;
 };
-// A streamId
 type StreamId = string;
 // `includeTrashed: true` asks for trashed streams whatever the query's state:
 // used for exclusions, which must keep applying once the excluded stream is trashed.
@@ -40,7 +34,8 @@ type ExpandedQuery = {
 };
 /**
  * For backwardCompatibility with older streams parameter ['A', 'B'] transform it to streams query [{any: ['A', 'B']}]
- * Takes care of grouping by store. ['A', 'B', ':_audit:xx'] => [{any: ['A', 'B']}, {any: ':audit:xx'}]
+ * Takes care of grouping by store. ['A', 'B', ':_audit:xx'] => [{any: ['A', 'B']}, {any: [':_audit:xx']}]
+ * An array without any string is returned as is.
  * @throws - Error if mixed strings and other are found in array
  */
 function transformArrayOfStringsToStreamsQuery (arrayOfQueries: Array<StreamId | StreamQueryLike>) {
@@ -71,7 +66,7 @@ function transformArrayOfStringsToStreamsQuery (arrayOfQueries: Array<StreamId |
 }
 export { transformArrayOfStringsToStreamsQuery };
 /**
- * @param arrayOfQueries  undefined
+ * Validates every stream query and sets its `storeId`, in place (see validateStreamsQuerySchemaAndSetStore).
  * @throws - Error if query does not respect the schema
  */
 function validateStreamsQueriesAndSetStore (arrayOfQueries: StreamQueryLike[]) {
@@ -82,10 +77,11 @@ function validateStreamsQueriesAndSetStore (arrayOfQueries: StreamQueryLike[]) {
 }
 export { validateStreamsQueriesAndSetStore };
 /**
- * throw an error if streamQuery is not of the form {any: all: not: } with at least one of any or all
- * [{any: ['A', 'B', '.email']}, {any: ':_audit:xx'}] => [{any: ['A', 'B', '.email'], storeId: 'local'}, {any: 'xx', storeId: 'audit'}]
+ * throw an error if streamQuery is not of the form {any: all: not: } with `any` present (arrays of
+ * string ids, no forbidden character, a well-formed store prefix, one store per query, `*` alone and
+ * only in `any`, never next to `all`); strips the store prefix from the ids and sets `storeId`.
+ * [{any: ['A', 'B']}, {any: [':_audit:xx']}] => [{any: ['A', 'B'], storeId: 'local'}, {any: ['xx'], storeId: '_audit'}]
  * @param arrayOfQueries  - the full request for error message
- * @param streamQuery  undefined
  */
 function validateStreamsQuerySchemaAndSetStore (arrayOfQueries: StreamQueryLike[], streamQuery: StreamQueryLike) {
   /**
@@ -193,9 +189,6 @@ function validateStreamsQuerySchemaAndSetStore (arrayOfQueries: StreamQueryLike[
             objectToString(arrayOfQueries));
   }
 }
-/**
- * @param excludedIds - Array of streams to exclude from expand
- */
 function uniqueStreamIds (arrayOfStreamiIs: StreamId[]): StreamId[] {
   return [...new Set(arrayOfStreamiIs)];
 }

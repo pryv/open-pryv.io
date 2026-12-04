@@ -10,13 +10,9 @@ const { Writable } = require('stream');
 const errors = require('errors').factory;
 
 /**
- * Writable stream used to drain items fed to it into an array and returns the said
- * array in the callback or an error if the limit of items is exceeded.
- *
- * @param params {Object}
- *        params.limit {Number} limit of objects to return, default is 100'000 (defined in API.js)
- * @param callback {Function} called when all items have been drained in the internal array
- *                            or the limit was reached, generating an error
+ * Writable stream used to drain items fed to it into an array, handed to the callback on finish:
+ * the whole array when `params.isArray`, else its single item (an error when it holds another
+ * count). More than `params.limit` items (default 100000) fails with `too-many-results` (413).
  */
 interface DrainParams { limit?: number; isArray?: boolean }
 type DrainCallback = (err: Error | null, result?: unknown) => void;

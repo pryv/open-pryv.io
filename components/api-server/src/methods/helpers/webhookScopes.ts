@@ -44,8 +44,9 @@ function ownEntry (target: StoredScopes, key: string, value: StoredScopes[string
 
 /**
  * Re-prepare stored scopes against the access of `context` (after the access
- * changed). A scope now out of reach is dropped; the others are resolved
- * again (a narrowed access matches fewer streams).
+ * changed). A scope whose preparation throws is dropped (out of reach, but
+ * any other failure as well); the others are resolved again (a narrowed
+ * access matches fewer streams).
  */
 async function reprepareWebhookScopes (context: MethodContext, stored: StoredScopes): Promise<StoredScopes> {
   const kept: StoredScopes = {};
@@ -54,7 +55,7 @@ async function reprepareWebhookScopes (context: MethodContext, stored: StoredSco
       const one = await prepareWebhookScopes(context, { [key]: { kind: s.kind, query: s.query } });
       if (one != null && Object.hasOwn(one, key)) ownEntry(kept, key, one[key]);
     } catch (err) {
-      // out of the access's reach now: dropped
+      // out of the access's reach now, or any other failure: dropped
     }
   }
   return kept;
@@ -162,8 +163,10 @@ function canonical (value: unknown): string {
  * Resolve the scopes of the webhooks OF one access again after that access's
  * permissions changed: a scope now out of its reach is dropped (a webhook left
  * with none is set inactive), the others are resolved against the narrower
- * access. An access that can no longer be used keeps no scope. Throws on a
- * storage failure (the caller logs it).
+ * access. An access that can no longer be used keeps no scope. Throws when
+ * the webhooks cannot be read or written, or the access fails to load with
+ * an error other than an API error (the caller logs it); a failure while one
+ * scope is prepared drops that scope (see `reprepareWebhookScopes`).
  */
 async function rescopeWebhooksOfAccess (source: MethodContext['source'], user: { id: string; username: string },
   access: { id: string; token?: string | null }, repository: AccessWebhooksReader, storageLayer: unknown): Promise<void> {

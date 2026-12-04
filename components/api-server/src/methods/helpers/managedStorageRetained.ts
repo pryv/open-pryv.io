@@ -16,7 +16,8 @@ import type { StoredEvent, StoredStream } from 'storages/interfaces/_shared/doma
  * The retained data of erased accounts (their managed data kept under a
  * retention record), for the `/system/admin/managed-storage/retained/*`
  * methods and the retention pass. Every reader goes through `retainedOf` /
- * `listRetainedViews`: an id that is a live account of this core (restored
+ * `listRetainedRecords` (the retention and orphan passes through
+ * `isLiveAccount`): an id that is a live account of this core (restored
  * over data retained under its id) is never retained data, and an id that
  * cannot be checked counts as live (nothing read nor purged).
  *

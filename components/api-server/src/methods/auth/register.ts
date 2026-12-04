@@ -51,10 +51,6 @@ function withTrailingSlash (url: string | null | undefined): string | null | und
   return url.endsWith('/') ? url : url + '/';
 }
 
-/**
- * Auth API methods implementations.
- *
- */
 export default async function (api: { register: (...args: unknown[]) => void }) {
   const config = await ready();
   const storageLayer = await getStorageLayer();
@@ -161,7 +157,9 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   }
 
   /**
-   * Check if a unique field value is already taken (email, etc.)
+   * Answers `reserved: false` when the value of the unique field (email, ...) is
+   * free; a taken value (or a username held on the platform) is refused with
+   * `item-already-exists`.
    */
   async function checkUniqueField (_context: MethodContext, params: CheckUniqueParams, result: ResultBag, next: MethodNext) {
     result.reserved = false;
@@ -195,7 +193,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     requireGateOn,
     verifyChallengeCode);
 
-  // Operator-facing text for each throttle outcome. The reason is also returned
+  // Client-facing text for each throttle outcome. The reason is also returned
   // as data so a client can tell "wait a moment" from "come back tomorrow".
   const THROTTLE_MESSAGES: Record<string, string> = {
     cooldown: 'Please wait before requesting another verification code.',
@@ -304,7 +302,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     }
   }
 
-  // Core discovery — find which core hosts a given user
+  // Core discovery: find which core hosts a given user
   const { ApiEndpoint } = require('utils');
 
   // Refused over batch and socket.io, as auth.emailCheck: a lookup by email
@@ -322,7 +320,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       return next(errors.invalidParametersFormat('provide only "username" or "email", not both'));
     }
 
-    // Schema validation guarantees username xor email is present.
+    // The two checks above guarantee username xor email is present.
     let username: string | null | undefined = params.username;
     // True when `username` came from the email→PlatformDB lookup and is
     // therefore already in PlatformDB storage form (HMAC token in hashed
@@ -332,12 +330,12 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
 
     // Resolve email → username via PlatformDB unique field. The returned
     // value is the row VALUE: plaintext username in cleartext mode,
-    // HMAC-username token in hashed mode (B.2 chained-lookup contract). In
+    // HMAC-username token in hashed mode (the chained-lookup contract). In
     // cleartext mode the address is found in any case, as hashed mode does.
     if (params.email != null) {
       username = await platform.getUniqueValueOwner('email', params.email);
       if (username == null) {
-        // Unknown email — return self URL (client can attempt registration)
+        // Unknown email: return self URL (client can attempt registration)
         result.core = { url: (withTrailingSlash(platform.coreUrl || ApiEndpoint.build('', null)) || '') as string };
         return next();
       }
@@ -353,12 +351,12 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         result.core = { url: platform.coreIdToUrl(userCoreId) };
         return next();
       }
-      // User not in PlatformDB — unknown
+      // User not in PlatformDB: unknown
       return next(errors.unknownResource('user', username));
     }
 
     // Single-core: check local users_index. The repository wants a
-    // PLAINTEXT username — in hashed mode the email→username path
+    // PLAINTEXT username; in hashed mode the email→username path
     // can't supply that (cleartext lives only on the home core's
     // user-account storage), so we degrade to "unknown" rather than
     // double-look up against a HMAC token.
@@ -375,7 +373,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     next();
   }
 
-  // Hostings — available cores (regions/zones/hostings hierarchy)
+  // Hostings: available cores (regions/zones/hostings hierarchy)
   api.register('auth.hostings',
     setAuditAccessId(AuditAccessIds.PUBLIC),
     hostingsLookup);

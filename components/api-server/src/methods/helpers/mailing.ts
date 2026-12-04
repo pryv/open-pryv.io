@@ -16,8 +16,8 @@ const logger = getLogger('methods:helpers:mailing');
 
 // Client-facing message for any mail-delivery failure. The diagnostic
 // detail (mail-service URL, upstream HTTP status, transport errors) is
-// operator-only: it is logged, never returned — the reset-password
-// endpoint relays this error message to unauthenticated callers.
+// operator-only: it is logged, never returned (the reset-password
+// endpoint relays this error message to unauthenticated callers).
 const GENERIC_SENDMAIL_ERROR = 'Sending email failed. Please try again later or contact support.';
 
 // Every failure `sendmail` reports through its callback has already been
@@ -106,9 +106,12 @@ export function recipientRefusal (err: unknown): 'rejected' | 'deferred' | null 
  * mail breaker of `mailClass` first (`services.email.maxPerHour`, see
  * mailBudgets.ts). Past it
  * the callback gets a 429 too-many-requests, already logged.
- * A throw from `sendmail` or from the callback is caught and logged here (it
- * would otherwise be an unhandled rejection, which ends the worker); the
- * callback still gets an error if it was not called yet.
+ * A throw from `sendmail`, or from the callback when it is called
+ * synchronously (a breaker refusal, a bad method or mail-service URL), is
+ * caught and logged here (it would otherwise be an unhandled rejection, which
+ * ends the worker); the callback still gets an error if it was not called yet.
+ * A throw from the callback once the send has completed asynchronously is not
+ * caught here.
  */
 export const sendmailMetered = function (mailClass: MailClass, emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, lang: string, callback: MailCallback): void {
   let called = false;
@@ -139,15 +142,11 @@ export function mailLanguage (lang: unknown, defaultLang?: string): string {
 }
 
 /**
- * Helper function that modularizes the sending of an email,
- * should it be via Mandrill, the Pryv service-mail microservice, or
- * the in-process `mail` component.
- * @param emailSettings: email settings object
- * @param template: email template (welcome or reset password)
- * @param recipient: email recipient (to)
- * @param subs: object containing the variables to be substituted in the email
- * @param lang: user prefered language
- * @param callback(err,res): called once the email is sent
+ * Sends one mail through `services.email.method`: Mandrill, the mail
+ * microservice, or the in-process `mail` component (an unknown method is an
+ * error). The callback gets every failure already logged (see
+ * isLoggedMailFailure); on the in-process path with no SMTP host set, the mail
+ * is skipped and the callback gets no error.
  */
 export const sendmail = function (emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, requestedLang: string, callback: MailCallback): void {
   // The language comes from account data: it names a template, and is a path
@@ -218,15 +217,13 @@ export const sendmail = function (emailSettings: EmailSettings, template: string
       callback(markLogged(errors.unexpectedError('Missing or invalid email method.')));
     }
   }
-  // NOT REACHED
 };
 
 /**
- * Route a send through the in-process `mail` component. Lazy-inits the
- * façade on first use per worker. Errors are forwarded via callback, same
- * contract as the legacy HTTP paths — registration/reset-password callers
- * already treat mail failures as non-fatal.
- *
+ * Route a send through the in-process `mail` component, initialising it in
+ * this worker while it is not active (with no SMTP host set, the mail is
+ * skipped instead). Errors reach the callback marked as logged, like on the
+ * HTTP paths; whether a failure fails the request is the caller's choice.
  */
 function _sendmailInProcess (emailSettings: EmailSettings, template: string, recipient: Recipient, subs: Substitutions, lang: string, callback: MailCallback): void {
   (async () => {
@@ -266,7 +263,7 @@ function _sendmailInProcess (emailSettings: EmailSettings, template: string, rec
         return callback(markLogged(errors.unexpectedError(message)));
       }
       // Transport/config errors can carry internal detail (SMTP host,
-      // connection failures) — same operator-only rule as parseError.
+      // connection failures): same operator-only rule as parseError.
       const detail = err instanceof Error ? err.message : String(err);
       const refusal = recipientRefusal(err);
       if (refusal === 'rejected') {

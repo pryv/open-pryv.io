@@ -34,7 +34,8 @@ import * as storages from 'storages';
  * audit/src/apiMethods/adminOps.ts). The /system gate checked the route's
  * permission and the lockdown step this core's `admin.lockdown`.
  *
- *   system.invitations.list       the invitation tokens (by id: the token's SHA-256, never a token)
+ *   system.invitations.list       the invitation tokens (by id: the token's SHA-256, a keyed hash of it for a
+ *                                 still usable row seeded from the configuration; never a token)
  *   system.invitations.create     new tokens, answered once
  *   system.invitations.delete     remove one token by id
  *   system.observability.get      the stored telemetry settings (never the OTLP headers)

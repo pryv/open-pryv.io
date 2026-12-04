@@ -40,7 +40,7 @@ const Readable = require('stream').Readable;
 // Scoped notifications: structured stream-change signal carrying the changed
 // stream id + parentId. Matching either against a scope's expanded stream set
 // lets a notification engine catch changes to watched streams and newly-created
-// children of a watched parent. Additive — the coarse USERNAME_BASED_STREAMS_CHANGED
+// children of a watched parent. Additive: the coarse USERNAME_BASED_STREAMS_CHANGED
 // signal is untouched.
 function notifyScopedStreamChange (username: string, stream: { id?: string; parentId?: string | null } | null | undefined, changeType: string): void {
   if (stream?.id == null) return;
@@ -69,10 +69,6 @@ type StreamLike = {
 type StreamsParams = { id?: string; parentId?: string | null; includeDeletionsSince?: number | null; state?: string; expandChildren?: boolean; update?: Partial<StreamLike>; mergeEventsWithParent?: boolean | null; [k: string]: unknown };
 type StreamsResult = { streams?: StreamLike[]; stream?: StreamLike; streamDeletions?: Array<{ id: string }>; addStream?: (name: string, stream: unknown, isArray?: boolean) => void; [k: string]: unknown };
 
-/**
- * Event streams API methods implementation.
- *
- */
 export default async function (api: { register (...args: unknown[]): unknown }) {
   const config = await ready();
   // Lazy getter instead of slice capture.
@@ -208,7 +204,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       excludedIds: context.access.getCannotListStreamsStreamIds(storeId)
     });
     // excludedIds comes from stored permissions, which cannot express "your own
-    // shared-secret substream only" — so that rule is applied here.
+    // shared-secret substream only", so that rule is applied here.
     streams = sharedSecrets.filterVisibleStreams(streams, context.access);
     if (storeId === MANAGED_STORE_ID && streamId === '*' && !context.access.isPlatformAccess()) {
       // The managed store root, for an access that is no platform access: the
@@ -773,7 +769,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     updatedEventsStream.add(null); // close stream
     // finally delete stream
-    // Invariant: populated by the find-descendants step earlier in this chain.
+    // Invariant: set above in this function, from the subtree read.
     for (const streamIdToDelete of context.streamToDeleteAndDescendantIds!) {
       try {
         await mall.streams.delete(context.user.id, streamIdToDelete);

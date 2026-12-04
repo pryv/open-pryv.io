@@ -6,16 +6,16 @@
  */
 
 /**
- * Shared secrets — API methods.
+ * Shared secrets: API methods.
  *
  * Three operations: create an item (authenticated), retrieve it exactly once by
- * key (unauthenticated — the key IS the credential), and read its status
+ * key (unauthenticated: the key IS the credential), and read its status
  * without consuming it (authenticated).
  *
  * Retrieval is deliberately uniform in failure: an unknown id, a wrong random
  * half and a malformed string all produce the same refusal, so the endpoint
  * cannot be used to discover which ids exist. A consumed or expired item is a
- * separate, deliberate case — it returns the creator's own message so the end
+ * separate, deliberate case: it returns the creator's own message so the end
  * user learns what happened.
  */
 
@@ -88,7 +88,7 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
       const access = context.access;
       if (access == null) return next(errors.invalidAccessToken('Missing access token.'));
       // access is always an AccessLogic here (loadAccess middleware), so call
-      // the predicate directly — a `typeof … === 'function'` guard would fail
+      // the predicate directly: a `typeof … === 'function'` guard would fail
       // OPEN, silently skipping the restriction if the shape ever drifted.
       if (!access.canCreateSharedSecrets()) {
         const err = errors.forbidden('This access may not create shared secrets.');
@@ -171,7 +171,7 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
 
       const content = event.content as ItemContent;
       // A wrong random half is indistinguishable from an unknown id, and never
-      // touches the item — otherwise a guesser could burn secrets at will.
+      // touches the item; otherwise a guesser could burn secrets at will.
       if (!S.key.constantTimeEquals(S.key.hashRandomPart(parsed.randomPart), content.keyHash ?? '')) {
         return next(unknownKey());
       }
@@ -218,7 +218,7 @@ export default async function produceSharedSecretsApiMethods (api: { register: (
 
       const event = await mall.events.getOne(context.user.id, parsed.eventId);
       // Type alone is not identity: an event of this type sitting in an ordinary
-      // stream is a forgery, not a shared secret, and must not be redeemable.
+      // stream is a forgery, not a shared secret, and has no status to show.
       if (event == null || event.type !== S.EVENT_TYPE ||
           !(event.streamIds ?? []).some((id: string) => S.isSharedSecretStreamId(id))) {
         return next(unknownKey());

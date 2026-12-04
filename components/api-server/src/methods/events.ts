@@ -113,7 +113,7 @@ type WireEvent = {
 // (possibly JSON-stringified) stream-query object, or array of queries.
 type EventsGetParams = { streams?: string | Record<string, unknown> | Array<string | Record<string, unknown>>; types?: string[] | null; fromTime?: number; toTime?: number; sortAscending?: boolean; skip?: number; limit?: number; state?: EventsQueryState; modifiedSince?: number; includeDeletions?: boolean; auth?: string; running?: boolean; [k: string]: unknown };
 // events.get's result is the streaming Result wrapper (Result.ts), not a
-// plain payload — typing it permissively here keeps `result.addStream(...)`
+// plain payload: typing it permissively here keeps `result.addStream(...)`
 // callable without modeling the full Result class API in this file.
 type EventsGetResult = { addStream (name: string, stream: unknown): void; events?: WireEvent[]; eventDeletions?: ItemDeletion[]; [k: string]: unknown };
 type EventsGetOneParams = { id: string; includeHistory?: boolean };
@@ -200,16 +200,14 @@ function scheduleEventTypesRetry (sources: EventTypesSource[], apiVersion: strin
   if (typeof timer.unref === 'function') timer.unref();
 }
 
-/**
- * Events API methods implementations.
- */
 export default async function (api: { register (...args: unknown[]): unknown }) {
   const config = await ready();
   // Lazy getters instead of slice captures. `filesReadTokenSecret`
   // drives the HMAC of every attachment file-read token; if the
   // captured slice were undefined at api-register time, every
-  // attachment download would silently HMAC against undefined. The
-  // REQUIRED_WHEN boot check guarantees the key is populated and the
+  // attachment download would silently HMAC against undefined. The boot
+  // config validation (it refuses the `REPLACE ME` placeholder the default
+  // config ships) guarantees the key is populated and the
   // getter pattern guarantees mid-process config changes (tests +
   // future dynamic-config sources) reach the per-request callsites.
   const getAuth = () => config.get('auth');
@@ -273,7 +271,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     ? delegation.createEventGetOneInternalGuardHook({ errors })
     : delegationReadPassthrough;
   // Shared by the read (events.get) and write (events.create)
-  // registrations below — declared here because `events.get` registers
+  // registrations below, declared here because `events.get` registers
   // first and `api.register` captures the value eagerly.
   const cmcEnsureReservedParentsHook = cmc.createEnsureReservedParentsHook({
     mall,
@@ -285,7 +283,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   });
 
   // Shared-secret items are ordinary events, so the ordinary events API can
-  // reach them — these keep it from being a way around their lifecycle.
+  // reach them: these keep it from being a way around their lifecycle.
   const sharedSecretsEnsureOnRead = sharedSecrets.createEnsureStreamsOnReadHook({
     mall,
     logger: getLogger('shared-secrets:ensure-on-read')
@@ -309,7 +307,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     sharedSecretsEnsureOnRead,
     eventsGetUtils.coerceStreamsParam,
     // BOTH internal read-guards sit AFTER coerceStreamsParam so params.streams is
-    // always an array — a single-value `streams=<id>` arrives as a bare string
+    // always an array: a single-value `streams=<id>` arrives as a bare string
     // and would slip past an array filter placed earlier.
     cmcEventsGetInternalGuard,
     delegationEventsGetInternalGuard,
@@ -318,7 +316,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     eventsGetUtils.applyDefaultsForRetrieval,
     // Lazy-provision the reserved :_cmc:* parents when the query
     // references them. Must sit BEFORE the stream-query validation
-    // below, which 404s ids that don't resolve — without it, an
+    // below, which 404s ids that don't resolve: without it, an
     // account whose first CMC operation is a read (an inbox watcher)
     // never gets the tree and every poll fails (#111). Runs after
     // coerceStreamsParam so params.streams is in its array form.
@@ -394,7 +392,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       return next();
     }
 
-    // same exclusions as events.get; might return 404 to avoid discovery of existing forbidden events
+    // same exclusions as events.get; an event this access cannot read is refused with `forbidden` (403)
     if (!(await canReadEvent(context.access, event))) { return next(errors.forbidden()); }
     // Stored attachments always carry ids; the wire type keeps them optional.
     event.attachments = setFileReadToken(context.access, event.attachments as Array<{ id: string; readToken?: string }> | undefined);
@@ -536,9 +534,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     ? delegation.createEventsDeleteGuardHook({ errors })
     : delegationPassthrough;
   const cmcInboxWriteHook = cmc.createInboxWriteHook({ errors });
-  // Gate Bucket-1 CMC trigger writes (accept / scope-update / revoke) to
-  // require a personal token. Non-personal tokens hand off to
-  // app-web-user-account via @pryv/cmc helpers. Reuses AccessLogic.isPersonal().
+  // The CMC triggers that mint or widen access (accept, scope update) require
+  // a personal token; other tokens hand off to app-web-user-account via the
+  // @pryv/cmc helpers. A revoke is not gated here (see the revoke gate below).
   const cmcAcceptAccessGateHook = cmc.createCmcAcceptAccessGateHook({ errors });
   // A revoke naming a relationship access the writer may not delete is
   // refused before it is stored (the accesses.delete rule, as handleRevoke
@@ -585,7 +583,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // counterparty-marked access writes a chat/system message into a
   // per-app stream. inboxWriteHook covers :_cmc:inbox; this hook covers
   // everything else. Local self-writes (personal/app token) pass
-  // through unchanged — they aren't a cross-actor forge vector.
+  // through unchanged: they aren't a cross-actor forge vector.
   // A member's chat: `sentBy` per the group's `memberAttribution` setting
   // (account field `cmcGroup`), the pseudonym key held in the group's
   // plugin-internal ledger stream.
@@ -641,7 +639,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // before it is persisted, and carries it on context.cmc.credentials for the
   // dispatch middleware. Without this the row is stored exactly as sent and
   // only scrubbed by a later status stamp, so it holds a live credential in
-  // between — a window `notify` actively advertises to socket subscribers.
+  // between: a window `notify` actively advertises to socket subscribers.
   const cmcCredentialStashHook = cmc.createCredentialStashHook();
   const cmcDispatchLogger = getLogger('cmc:dispatch');
   // The identity this core presents for an account (username + canonical
@@ -661,7 +659,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // AFTER createEvent persists the consent/request-cmc
   // trigger and the mall assigns its real id, stamp that id onto the
   // capability access's `clientData.cmc.requestEventId`. The mint hook
-  // can't do this — it runs pre-persist when event.id is null.
+  // can't do this: it runs pre-persist when event.id is null.
   // Without this post-stamp, the inviteEventId-on-inbox-mirror
   // degrades silently on real-deploy because the source field is null.
   const cmcCapabilityPostCreateHook = cmc.createCapabilityPostCreateHook({
@@ -714,7 +712,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
       },
       // Carry the trigger-writer's AccessLogic into the dispatch deps so
       // handleAccept can run canCreateAccess on the data-grant payload
-      // before mall.accesses.create — same chain check the api-server's
+      // before mall.accesses.create, the same chain check the api-server's
       // accesses.create route enforces. Defense-in-depth complement to
       // cmcAcceptAccessGateHook (which rejects non-personal tokens before
       // dispatch even runs).
@@ -806,9 +804,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     cmcChatServerOwnedFieldsHook,
     validateEventContentAndCoerce,
     // Reject user writes into the account-delegation namespace (streams or
-    // delegation/* types) before any stream resolution runs.
+    // delegation/* types) before the stream permission check.
     delegationEventsWriteGuardHook,
-    // Auto-provision the five reserved :_cmc:* parents on first CMC op
+    // Auto-provision the six reserved :_cmc:* parents on first CMC op
     // for users who pre-date the CMC deploy. Idempotent. Must fire
     // BEFORE verifyCanCreateEventsOnStream so the stream check finds
     // the just-created reserved tree.
@@ -873,9 +871,6 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   // runs only in the loop worker: the API worker the master designates with
   // `PRYV_CMC_LOOP_WORKER` (the replacement of a crashed one takes over), else
   // cluster worker 1 or a standalone process.
-  // Operator-supplied userIdsProvider — defaults here to the platform's
-  // full user list which is correct for single-shard deployments. Per-
-  // shard / per-recent-activity scoping can be wired later.
   cmcRetryLoop = cmc.startRetryLoopIfEnabled({
     config,
     mall: backgroundMallForCmc,
@@ -939,8 +934,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
 
   /**
    * Validate account stream constraints for event creation:
-   * - Only one account stream ID per event
+   * - Only one account stream ID per event, and no other stream next to it
    * - Stream must be editable
+   * - Never the primary email (account.update only)
    */
   function validateAccountStreamForCreate (context: MethodContext, params: EventsCreateParams, result: EventsCreateResult, next: MethodNext) {
     if (!context.doesEventBelongToAccountStream) return next();
@@ -986,9 +982,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
 
   /**
    * Validate account stream constraints for event update:
-   * - Cannot add multiple account stream IDs
+   * - Cannot add multiple account stream IDs, nor set other streams next to one
    * - Cannot change from one account stream to another
    * - Stream must be editable
+   * - Never the primary email (account.update only)
    */
   function validateAccountStreamForUpdate (context: MethodContext, params: EventsUpdateParams, result: EventsUpdateResult, next: MethodNext) {
     if (!context.doesEventBelongToAccountStream) return next();
@@ -1044,7 +1041,9 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   }
 
   /**
-   * Validate content format for indexed account fields (must be string or number).
+   * Account field value of an account event (indexed or not): stamps the server time when this
+   * call sets the value, refuses a content that is not a string or a number, and checks a value
+   * this call sets against the field's rules (accountFieldValueProblem).
    */
   function validateAccountStreamContent (context: MethodContext, params: EventsCreateOrUpdateParams, result: EventsCreateOrUpdateResult, next: MethodNext) {
     if (!context.doesEventBelongToAccountStream) return next();
@@ -1217,7 +1216,8 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     return next();
   }
   /**
-   * Creates the event's body according to its type and context.
+   * The content of a new series event, from its type in the event-types dictionary: the element
+   * type, the fields and the required fields.
    */
   function createSeriesEventContent (context: MethodContext) {
     const seriesTypeName = context.newEvent!.type;
@@ -1296,7 +1296,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // 0. a deletion record or an event hidden from this access
     const refusal = await refusalForWriteById(context, event, params.id);
     if (refusal != null) { return next(refusal); }
-    // 1. check that have contributeContext on at least 1 existing streamId
+    // 1. the access may update events on at least one of the stored streamIds
     let canUpdateEvent = false;
     for (let i = 0; i < event.streamIds.length; i++) {
       if (await context.access.canUpdateEventsOnStream(event.streamIds[i])) {
@@ -1384,7 +1384,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     // notify is called by create, update and delete
     // depending on the case the event properties will be found in context or event
     const notifiedEvent = context.event || result.event;
-    // Scoped notifications (additive — the coarse signal above is untouched):
+    // Scoped notifications (additive: the coarse signal above is untouched):
     // emit a structured payload carrying the changed event's matchable fields so
     // a notification engine can evaluate standing scopes without re-querying.
     // A shared-secret item travels as any read returns it: on a delete,
@@ -1495,10 +1495,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
   }
   /**
-   * Validates the event's content against its type (if known).
-   * The content is checked as given: only series values are converted.
-   *
-   * @param context.newEvent contains the event data
+   * Validates `context.newEvent`'s content against its type when the type is known; the content
+   * is checked as given, nothing is coerced. An unknown type is accepted as a free type, except a
+   * `series:` one (`invalid-event-type`) and except while the event-types dictionary has never
+   * loaded (`invalid-operation`). A known series type refuses any content (it is server-set).
    */
   async function validateEventContentAndCoerce (context: MethodContext, params: EventsCreateOrUpdateParams, result: EventsCreateOrUpdateResult, next: MethodNext) {
     // Invariant: newEvent landed by the params-validation step.
@@ -1522,7 +1522,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     }
     // assert: `type` is known
     if (isSeriesType(type)) {
-      // Series cannot have content on update, not here at least.
+      // A series event's content is set by the server: refused on create and on update.
       if (isCreateSeriesAndHasContent(params) ||
                 isUpdateSeriesAndHasContent(params)) {
         return next(errors.invalidParametersFormat("The event content's format is invalid.", 'Events of type High-frequency have a read-only content'));
@@ -1602,7 +1602,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     context.updateTrackingProperties(newEvent);
     // Discarding a shared secret scrubs its payload; a version row would
     // preserve the very thing being removed, so history is skipped for it. And
-    // the trash is a compare-and-set on "still untrashed" — a delete racing a
+    // the trash is a compare-and-set on "still untrashed": a delete racing a
     // concurrent retrieve must not overwrite a consume with a discard; the
     // loser re-reads and returns whatever the winner left.
     const isSharedSecret = sharedSecrets.touchesNamespace(context.oldEvent);
@@ -1740,7 +1740,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     next();
   }
   /**
-   * Returns the key of the attachment with the given file name.
+   * Returns the index of the attachment with the given file id, -1 when none.
    */
   function getAttachmentIndex (attachments: Array<{ id?: string }>, fileId: string) {
     return attachments.findIndex((att) => att.id === fileId);
@@ -1762,10 +1762,10 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
 }
 
 /**
- * Fixes req.files structure for when attachments were sent without a filename, in which case
- * Express lists files as an array in a `file` property (instead of directly as properties).
- * Must return a real array: the consumers gate on `files.length > 0`, so an
- * index-keyed object would silently skip the attachment branch.
+ * Flattens the legacy upload shape, an object whose `file` property lists the files (sent
+ * without a filename; each item's `filename` is then set from its `name`), into that array.
+ * Anything else is returned as is: multer's `any()` (middleware/uploads.ts) already lands an
+ * array, and uploadedFilesOf treats any non-array as no upload.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any -- heterogeneous multer bag */
 function sanitizeRequestFiles (files: any) {

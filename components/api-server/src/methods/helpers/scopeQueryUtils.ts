@@ -18,13 +18,15 @@ const { storeDataUtils } = require('mall');
  * Resolve a raw notification scope query into the prepared form the
  * NotificationEngine matches against.
  *
- * Stream resolution reuses the exact `events.get` middleware chain
- * (permission check + `*`-replacement + recursive expansion), so a scope is
- * bound to what the registering token can read and matches streams recursively
- * — identical semantics to `events.get`. A scope with no `streams` defaults to
- * `[{ any: ['*'] }]`, which the permission step replaces with the token's
- * readable root streams: a content/type-only scope is therefore implicitly
- * bounded to the token's readable streams (never an over-broad match).
+ * Stream resolution reuses the `events.get` stream-query middleware
+ * (permission check + `*`-replacement + forced/forbidden streams + recursive
+ * expansion + hidden streams, STREAM_PREP_STEPS below; not the plugin read
+ * guards), so a scope is bound to what the registering token can read and
+ * matches streams recursively, as `events.get` does. A scope with no `streams`
+ * defaults to `[{ any: ['*'] }]`, which the permission step keeps for a token
+ * that reads `*` and otherwise replaces with the token's readable permission
+ * streams: a content/type-only scope is therefore implicitly bounded to the
+ * token's readable streams (never an over-broad match).
  *
  * `content` / `clientData` are validated + normalized with the same validator
  * `events.get` uses.
@@ -104,8 +106,8 @@ async function prepareScopeQuery (context: MethodContext, rawScope: RawScopeQuer
 
   // Run the prep steps with a no-op tracer to avoid the MethodContext `tracing`
   // getter's noisy null-substitution. Save/restore the RAW `_tracing` field
-  // (not via the getter, which would log when null) so that — when called
-  // inside a real traced method (e.g. webhooks.create) — the live tracer is
+  // (not via the getter, which would log when null) so that, when called
+  // inside a real traced method (e.g. webhooks.create), the live tracer is
   // preserved for downstream steps/audit.
   const rawCtx = context as unknown as { _tracing: unknown };
   const savedTracing = rawCtx._tracing;
@@ -136,7 +138,7 @@ async function prepareScopeQuery (context: MethodContext, rawScope: RawScopeQuer
 /**
  * Prepare an `accesses`-kind scope. Watching access changes is gated on a
  * PERSONAL access (it exposes account-wide access lifecycle, not per-stream
- * data) rather than per-stream read permission — so the events.get per-stream
+ * data) rather than per-stream read permission, so the events.get per-stream
  * pipeline is NOT reused for authorization. The optional `streams` filter (used
  * to match an access's permission streamIds) is expanded only when provided
  * (no `*` default); `types` and `accessIds` pass through. At least one

@@ -49,7 +49,7 @@ import { factory as errors } from 'errors';
  * (DELETE /system/users/:username) do.
  */
 
-/** Page size of the listing and of the events read. */
+/** Page sizes (default and most) of the listing and of the events read. */
 const DEFAULT_LIMIT = 200;
 const MAX_LIST_LIMIT = 1000;
 const DEFAULT_EVENTS_LIMIT = 1000;

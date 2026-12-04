@@ -244,7 +244,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       return next(errors.unexpectedError(err));
     }
     if (head == null || isHiddenPlatformAccess(context.access, head)) return next(errors.unknownResource('access', params.id));
-    // Visibility — app callers can only see accesses they manage.
+    // Visibility: a caller that cannot list every access sees itself and the accesses it manages only.
     if (!context.access.canListAnyAccess()) {
       const createdByBase = typeof head.createdBy === 'string'
         ? managingAccessBase(head.createdBy)
@@ -275,7 +275,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       result.access = forCaller(showCredentials ? wire : withoutCredentials(wire));
     } else if (currentSerial != null && ref.serial < currentSerial) {
       // Obsolete composite — historical row, with a `current` hint pointing
-      // at the live head's composite id (Q-pivot=a, GitHub-commit-by-sha-style).
+      // at the live head's composite id.
       let history: AccessLike[] = [];
       try {
         history = await accessesRepository.findHistory(context.user, ref.base);
@@ -589,8 +589,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
    * ids, and the stored value is the canonical one: a check that judged
    * `:local::system:email` as a local stream (reached by a `*` grant on the
    * local store) while the account field `:system:email` got stored would let
-   * a creator hand out a permission it does not hold. One rewrite, first in
-   * the chain, so every check and the write see the same id.
+   * a creator hand out a permission it does not hold. One rewrite, ahead of
+   * every check that compares ids, so every check and the write see the same id.
    */
   function canonicalizeStreamPermissions (permissions: unknown) {
     if (!Array.isArray(permissions)) return;
@@ -754,7 +754,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   //
   async function createDataStructureFromPermissions (context: MethodContext, params: AccessesCreateParams, result: AccessesCreateResult, next: MethodNext) {
     const access = context.access;
-    if (!access.isPersonal()) { return next(); } // not needed for personal access
+    if (!access.isPersonal()) { return next(); } // a personal caller only
     for (const permission of params.permissions!) {
       try {
         await ensurePermissionStream(context, permission);
@@ -966,14 +966,15 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
   // UPDATE
 
-  // Adapter so the post-hook can write a local audit event into the
-  // collectors stream when an access is updated externally (the hook
-  // only uses mall.events.create).
+  // The post-hook writes a local audit event into the relationship's
+  // collectors stream when an access is updated outside the CMC handlers
+  // (it only uses mall.events.create).
   const cmcAccessesUpdateHook = cmc.createAccessesUpdatePostHook({
     // Runs after the response: nothing is written for an account erased
     // meanwhile.
     mall: guardCmcBackgroundWrites(mall),
-    // Lazy fetch resolution — see the delete hook below.
+    // The guarded peer fetch: unlike the delete hook below, a peer account on
+    // this core is reached through its public URL, not in-process.
     fetch: peerFetch,
     timeoutMs: 15_000,
     logger: getLogger('cmc:accesses-update-hook'),
@@ -1051,8 +1052,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   /**
    * Fire-and-forget invocation of the CMC accesses.update post-hook.
    * The hook handles its own filtering (skips non-CMC accesses + skips
-   * when called inside runWithSuppression). Errors are caught inside
-   * the hook so we don't propagate to events.create's caller.
+   * when called inside runWithSuppression) and never throws; an
+   * unexpected rejection is logged here, never answered to the caller.
    */
   function cmcAccessesUpdatePostHookMiddleware (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
     const before = params.targetAccess;
@@ -1190,7 +1191,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
 
     try {
       if (target.type === 'shared') {
-        // Rules A + D — child cannot exceed managing app's scope/expiry.
+        // A managed shared access cannot exceed its managing app's scope nor outlive its expiry.
         let managingApp: InstanceType<typeof AccessLogic> | null = null;
         const createdByBase = managingAccessBase(target.createdBy);
         if (createdByBase === context.access.id) {
@@ -1239,7 +1240,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
             { managingAccessId: context.access.id }
           ));
         }
-        // Rule D: an expiry that a managed shared access would outlive is
+        // An expiry that a managed shared access would outlive is
         // refused. A narrower scope is not: the managed shared accesses are
         // narrowed with the app access once it is written (or deleted when
         // nothing is left), see reconcileOAuthSessionsOfUpdatedAccess.
@@ -1700,7 +1701,8 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     return wire;
   }
 
-  // Returns true if the given access' permissions match the `requestedPermissions`.
+  // Whether the given app access matches the request: same permissions, same
+  // clientData, not expired.
   //
   function accessMatches (access: AccessLike, requestedPermissions: StreamPermission[], clientData?: Record<string, unknown> | null) {
     if (access == null ||

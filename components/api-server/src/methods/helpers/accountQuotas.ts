@@ -9,8 +9,9 @@
  * Optional quotas of one account (`limits.account.*`, 0 = none): events held,
  * bytes of attached files, app and shared accesses held. Past one, the API
  * methods that create (events.create, adding a file, accesses.create) answer
- * 403 quota-exceeded; nothing else checks them, and what the platform writes
- * itself (storage-direct) never passes here.
+ * 403 `quota-exceeded` (an OAuth consent asks first, before its first write,
+ * so it is refused whole); nothing else checks them, and what the platform
+ * writes itself (storage-direct) never passes here.
  *
  * Soft limits: a figure is counted in the storage, then trusted for a while
  * (see `UsageCache`) and moved by what this worker creates. An account can end
@@ -61,7 +62,7 @@ const TRUST_MS: Readonly<Record<QuotaKind, number>> = Object.freeze({ events: 60
 const TRUST_NEAR_MS: Readonly<Record<QuotaKind, number>> = Object.freeze({ events: 5 * 1000, attachmentBytes: 1000, accesses: 5 * 1000 });
 /** A refusal is answered from a figure this recent: a deletion frees room within it. */
 const TRUST_REFUSAL_MS = 5 * 1000;
-/** No figure is counted again before this, whatever was added. */
+/** No figure is counted again before this, whatever was added (one that would refuse a `fresh` call is, see `allows`). */
 const MIN_RECOUNT_MS = 1000;
 const NEAR_SHARE = 0.1;
 /** Counted again once this worker would have added this share of the room there was at the count. */

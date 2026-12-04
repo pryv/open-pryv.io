@@ -191,7 +191,10 @@ function isLiveSessionOf (access: AccessRow, grantBaseId: string, now: number): 
 
 /**
  * Bring every live session of the grant `grantId` to what the grant covers
- * now. Resolves to the counts of sessions rewritten and deleted.
+ * now, then the accesses they created (and, with `managed`, the shared
+ * accesses the grant created). Resolves to the counts of rows rewritten and
+ * deleted (all of them), and the ids of the created or managed accesses left
+ * as they were (`failed`; a session that fails is only logged).
  */
 export async function reconcileSessionsOfGrant (user: SessionUser, grantId: string, opts: { managed?: boolean; source?: AccessWrite['source'] } = {}): Promise<{ updated: number; deleted: number; failed: string[] }> {
   const storageLayer = await getStorageLayer();

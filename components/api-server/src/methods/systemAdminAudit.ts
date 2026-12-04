@@ -55,7 +55,7 @@ export const AUDIT_READ_DEFAULT_LIMIT = 100;
 export const AUDIT_READ_MAX_LIMIT = 1000;
 /** `skip` at most (a deeper page is reached by narrowing the time range: `toTime`). */
 export const AUDIT_READ_MAX_SKIP = 10000;
-/** Records read at most to answer one filtered page, and per storage read. */
+/** Records read at most to answer one filtered page (in storage reads of AUDIT_READ_SCAN_BATCH records). */
 export const AUDIT_READ_SCAN_MAX = 20000;
 const AUDIT_READ_SCAN_BATCH = 1000;
 const PARAMS = new Set(['fromTime', 'toTime', 'methodId', 'subject', 'target', 'targetUsername', 'limit', 'skip']);

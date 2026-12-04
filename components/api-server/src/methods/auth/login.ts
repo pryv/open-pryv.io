@@ -64,10 +64,6 @@ function shouldWarnInactiveMethod (userId: string, now: number = Date.now()): bo
   return true;
 }
 
-/**
- * Auth API methods implementations.
- *
- */
 export default async function (api: { register: (...args: unknown[]) => void }) {
   const usersRepository = await getUsersRepository();
   const storageLayer = await getStorageLayer();
@@ -225,7 +221,6 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       Object.assign(result, expirationAndChangeTimes);
       next();
     } catch (err) {
-      // handles unexpected errors
       return next(err);
     }
   }
@@ -285,8 +280,8 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         // Access not found, creating it
         createAccess(accessData, context, (err: (Error & { isDuplicate?: boolean }) | null) => {
           if (err != null) {
-            // Concurrency issue, the access is already created
-            // by a simultaneous login (happened between a & b), retrieving and updating its modifiedTime, while keeping the same previous token
+            // A simultaneous login created the access since the lookup above:
+            // adopt its token (dropping this login's own new session) and update its tracking properties
             if (err.isDuplicate) {
               findAccess(context, (err: Error | null, access: AccessRow | null) => {
                 if (err || access == null) { return next(errors.unexpectedError(err)); }
@@ -340,7 +335,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       // Return `winnerToken` (which is already on the row and backed by a live
       // session) to the client instead of our minted one, and drop our own orphan
       // session. Deliberately does NOT write the row: an unconditional write could
-      // clobber a token another login rotated in between (reintroducing the bug),
+      // clobber a token another login rotated in between (stranding that login),
       // and the winning login already wrote its token + tracking.
       const adopt = (winnerToken: string | undefined, idRow: AccessRow) => {
         const orphanToken = result.token as string | undefined;
@@ -356,7 +351,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
 
       if (!minted) {
         // Token unchanged (session reused, or the create-duplicate path already
-        // adopted the winner's token): plain idempotent update, as before.
+        // adopted the winner's token): plain idempotent update.
         return userAccessesStorage.updateOne(context.user, context.accessQuery, accessData, (err: Error | null) => {
           if (err != null) return callback(err);
           finishWith(existing);
@@ -396,7 +391,6 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   }
 
   async function setAdditionalInfo (context: MethodContext, _params: unknown, result: ResultBag, next: Next) {
-    // get user details
     const usersRepository = await getUsersRepository();
     const userBusiness = await usersRepository.getUserByUsername(context.user.username);
     if (!userBusiness) return next(errors.unknownResource('user', context.user.username));
@@ -501,16 +495,19 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   }
 
   /**
-   * MFA integration. Runs as the final step of auth.login.
+   * MFA integration. Runs as the final step of auth.login and auth.ssoLogin.
    *
    * When `mfaOpenLoginSession` opened a pending MFA session:
-   *   1. Stash the issued Pryv access token + apiEndpoint in that session
-   *   2. Delete `token`/`apiEndpoint` from the response and replace with `mfaToken`
+   *   1. Stash the issued Pryv access token + apiEndpoint in that session (a
+   *      session that ended meanwhile fails the login, and the login's own
+   *      session is ended, see endUnreleasedLogin)
+   *   2. Remove `token`, `apiEndpoint`, `preferredLanguage`, `passwordExpires`
+   *      and `passwordCanBeChanged` from the response, and answer `mfaToken`
+   *      and `mfaMethod` instead
    *
    * The caller must then call `mfa.verify` with the mfaToken + code to
    * receive the real Pryv access token. If they fail / never verify, the session
-   * expires (default 30 min) and the token is simply never released, matching
-   * the original service-mfa proxy behaviour.
+   * expires (default 30 min) and the token is simply never released.
    *
    * Otherwise this step is a no-op and the original login response is
    * returned unchanged.

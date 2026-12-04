@@ -171,7 +171,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
    * A key of another capability than `config` also needs `<capability>:write`,
    * from a grant at scope `platform` (the row reaches every core; a grant
    * scoped to a region gives `oauthClients:write` for that region's clients
-   * only). The admin key and the setup session hold every permission.
+   * only). A key marked `ownerOnly` needs `config:security` the same way. The
+   * admin key and the setup session hold every permission.
    */
   function capabilityRefusal (key: string, def: KeyDef, subject: AdminSubject | undefined) {
     const owner = def.ownerOnly === true ? platformPermissionRefusal(key, 'config:security', subject) : null;
@@ -185,7 +186,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return isPermission(permission) && holdsPlatformPermission(subject, permission) ? null : errors.forbidden(message, { permission });
   }
 
-  /** The keyed fingerprint of a sensitive value, for the history (as the audit shows it). */
+  /** The options of a write: `ifRev`, and the keyed fingerprint of a sensitive value for the history (as the audit shows it). */
   const writeOptions = (ifRev?: number): WriteOptions => ({
     ifRev,
     fingerprint: (key, value) => {

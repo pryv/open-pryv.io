@@ -160,13 +160,13 @@ export function assertCreateAccountParams (params: { email?: unknown; emailProof
   }
 }
 
-/** A random, unguessable password — the passwordless-account marker. */
+/** A random, unguessable password, set when none is given: nobody can sign in with it. */
 function randomPassword (): string {
   return crypto.randomBytes(24).toString('base64url');
 }
 
 /**
- * Build the { mall, now, self, provisionAccount, rollbackAccount } deps for
+ * Build the { mall, now, self, provisionAccount, rollbackAccount, logFailure } deps for
  * delegation.handleSystemCreateAccount on THIS core.
  */
 export async function buildSystemCreateAccountDeps (): Promise<{

@@ -204,15 +204,15 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
    * Persist the MFA profile (or clear it when `profile == null`). The user's
    * private profile doc is created if missing.
    *
-   * The profile storage converter uses a dot-notation shape: passing
-   * `{ data: { mfa: X } }` becomes `$set['data.mfa'] = X`, and passing
-   * `{ data: { mfa: null } }` becomes `$unset['data.mfa']`.
+   * The profile storage merges `data` one level deep: `{ data: { mfa: X } }`
+   * replaces the `mfa` key alone (the other keys of `data`, such as
+   * `mfaThrottle`, are kept), and `{ data: { mfa: null } }` removes it.
    */
   async function saveMFAProfile (user: UserRef, profile: MFAProfile | null) {
     const existing = await fromCallback((cb: Cb<unknown>) =>
       userProfileStorage.findOne(user, { id: PROFILE_ID }, null, cb));
     const mfaValue = profile == null
-      ? null // null → $unset['data.mfa']
+      ? null // null removes the `mfa` key of `data`
       : {
           content: profile.content,
           recoveryCodes: profile.recoveryCodes,
@@ -221,7 +221,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         };
     if (!existing) {
       // If the private profile doesn't exist yet, create it with the mfa block
-      // (or skip when clearing — there's nothing to clear).
+      // (or skip when clearing: there's nothing to clear).
       if (profile == null) return;
       await fromCallback((cb: Cb<unknown>) =>
         userProfileStorage.insertOne(user, { id: PROFILE_ID, data: { mfa: mfaValue } }, cb));
@@ -424,7 +424,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   );
 
   // ----------------------------------------------------------------------
-  // mfa.confirm — receives mfaToken from params (route extracts it from header/body)
+  // mfa.confirm: receives mfaToken in params (the route takes it from the Authorization header)
   // ----------------------------------------------------------------------
   api.register('mfa.confirm',
     commonFns.getParamsValidation(methodsSchema.confirm.params),
@@ -433,7 +433,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       try {
         const session = await sessionStore().get(params.mfaToken);
         if (!session || !sessionOfPathUser(session, context)) return next(invalidSessionError());
-        // An enrolment session only (F4): a login token must not regenerate
+        // An enrolment session only: a login token must not regenerate
         // recovery codes / re-persist a profile via confirm. Strict: a session
         // without a kind is refused too (every session is tagged when opened).
         if (session.context.kind !== 'enroll') {
@@ -477,7 +477,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   );
 
   // ----------------------------------------------------------------------
-  // mfa.challenge — re-send SMS during a pending login (mfaToken is bound to a verify-pending session)
+  // mfa.challenge: re-sends the challenge (an SMS for the SMS method) of a pending login or enrolment session
   // ----------------------------------------------------------------------
   api.register('mfa.challenge',
     commonFns.getParamsValidation(methodsSchema.challenge.params),
@@ -546,7 +546,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   }
 
   // ----------------------------------------------------------------------
-  // mfa.verify — finishes a login-with-MFA flow; returns the real Pryv access token
+  // mfa.verify: finishes a login-with-MFA flow; returns the real Pryv access token
   // ----------------------------------------------------------------------
   api.register('mfa.verify',
     commonFns.getParamsValidation(methodsSchema.verify.params),
@@ -555,13 +555,13 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       try {
         const session = await sessionStore().get(params.mfaToken);
         if (!session || !sessionOfPathUser(session, context)) return next(invalidSessionError());
-        // A login session only (F4): an enrolment token must not release a token.
+        // A login session only: an enrolment token must not release a token.
         // Strict, as in mfa.confirm.
         if (session.context.kind !== 'login') {
           return next(errors.invalidAccessToken('This MFA token is not valid for login verification.'));
         }
         const user = session.context.user;
-        // Fail closed before any side effect (F4a): a login session must carry a
+        // Fail closed before any side effect: a login session must carry a
         // stashed token, else a code-verify would persist state and then error.
         if (!session.context.token) {
           return next(errors.unexpectedError(new Error('MFA session has no token to release — login flow not wired')));
@@ -578,7 +578,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
           return next(enrolmentChangedError());
         }
         // TOTP replay guard must consult the AUTHORITATIVE stored enrolment, not
-        // the login-time session snapshot (F1). The enrolment must still exist
+        // the login-time session snapshot. The enrolment must still exist
         // AND be the same secret this session authenticated against: if it was
         // deactivated / recovered / rotated since login, this session's factor is
         // stale, so we reject rather than resurrect the old enrolment.
@@ -656,7 +656,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
   );
 
   // ----------------------------------------------------------------------
-  // mfa.recover — no auth; validates user/password/recoveryCode then clears MFA
+  // mfa.recover: no auth; validates user/password/recoveryCode then clears MFA
   //
   // NOT subject to the second-factor limiter, in either of its steps: this is
   // the last-resort path, and the recovery codes are 122-bit random values, so

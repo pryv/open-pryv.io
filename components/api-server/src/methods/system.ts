@@ -137,7 +137,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   // Resolve a bare accessId -> owning user + operational metadata from the
   // cluster-wide reverse-index. Composite `<base>:<serial>` ids (as carried on
   // audit streams) are normalized to their base. Deleted accesses are returned
-  // (with `deleted` set) — scoping a breach after revocation is the use case.
+  // (with `deleted` set): scoping a breach after revocation is the use case.
   // Recorded in the platform trail, in the trail of the account holding the
   // access when it is on this core, and in the acting administrator's trail.
   systemAPI.register('system.getAccess',
@@ -150,7 +150,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
 
   async function getAccess (context: MethodContext, params: { accessId: string }, result: ResultBag & { accessIndex?: Record<string, unknown> }, next: Next) {
     let baseId = params.accessId;
-    try { baseId = parseAccessRef(params.accessId).base; } catch (_e) { /* not a composite ref — use as-is */ }
+    try { baseId = parseAccessRef(params.accessId).base; } catch (_e) { /* not a composite ref: use as-is */ }
     try {
       const entry = await getAccessIndex(platform, baseId);
       if (entry == null) {

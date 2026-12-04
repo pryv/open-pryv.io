@@ -45,7 +45,7 @@ async function recordPruned (config: ConfigLike, record: PrunedRecord): Promise<
 
 /**
  * One pass on this core (null when the retention is off). `options` are for
- * tests: the clock, the batch size and count, the record writer.
+ * tests: the clock, the batch size and count, the record writer, the trail and its storage.
  */
 export async function prunePlatformTrailPass (config: ConfigLike, options: { now?: () => number; batchSize?: number; maxBatches?: number; record?: (record: PrunedRecord) => Promise<boolean>; trail?: PrunableTrail; storage?: TrailStorage } = {}): Promise<PruneOutcome | null> {
   const retentionDays = platformTrailRetentionDays(config);

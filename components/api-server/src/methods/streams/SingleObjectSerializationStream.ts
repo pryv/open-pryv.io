@@ -9,9 +9,8 @@ const require = createRequire(import.meta.url);
 const Transform = require('stream').Transform;
 
 /**
- * Stream that serialize the first object it receives.
- *
- * @param objectName {String} array name that will prefix the array
+ * Stream that serializes each object it receives as the JSON property `"<objectName>": <object>, `
+ * (a fragment of the response object); fed a single object.
  */
 class SingleObjectSerializationStream extends Transform {
   name: string;

@@ -42,8 +42,8 @@ const CHANGE_FLAGS: Record<MfaChange, string> = {
 
 /**
  * Send the notice of an MFA change, off the response path. Sent only when
- * mail is configured and the class is not switched off; a failure is logged
- * without the address.
+ * mail is configured, the class is not switched off and the account's address
+ * is not held by another account; a failure is logged without the address.
  */
 export function notifyMfaChange (config: ConfigLike, user: UserRef, change: MfaChange): void {
   sendMfaChangeNotice(config, user, change).catch((err: unknown) => {

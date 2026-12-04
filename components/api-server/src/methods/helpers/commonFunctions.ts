@@ -91,7 +91,7 @@ export const getTrustedAppCheck = function getTrustedAppCheck (getAuthSettings: 
   // config.get('auth')`) means config.set() / injectTestConfig() /
   // future async config sources reach this helper through the closure.
   // The trustedApps list is parsed on every request from the freshly-
-  // resolved slice — negligible cost (a short comma-separated list)
+  // resolved slice: negligible cost (a short comma-separated list)
   // and strictly more correct than a module-scope
   // memoization that would freeze the list at first request and make
   // tests' config injection invisible.
@@ -108,8 +108,6 @@ export const getTrustedAppCheck = function getTrustedAppCheck (getAuthSettings: 
 };
 /** Produces a middleware function to verify parameters against the schema
  * given in `paramsSchema`.
- *
- * @param  {Object} paramsSchema JSON Schema for the parameters
  */
 export const getParamsValidation = function getParamsValidation (paramsSchema: ParamsSchema) {
   return function validateParams (_context: MethodContext, params: unknown, _result: ResultBag, next: Next) {
@@ -131,8 +129,8 @@ export const isValidStreamIdForCreation = function isValidStreamIdForCreation (s
 };
 /**
  * Replaces z-schema message and code with a custom message given in the schema
- * !!! Important - it also removes error params and schemaId and
- * adds "param" that is equal to failing param id
+ * !!! Important - when the schema has custom messages for the failing param, it also
+ * removes error params and schemaId and adds "param" that is equal to failing param id
  *
  * Before this function validation errors could look like this:
  * "error": {
@@ -165,9 +163,6 @@ export const isValidStreamIdForCreation = function isValidStreamIdForCreation (s
             }
         ]
     },
- *
- * @param object error
- * @param object schema
  */
 function _addCustomMessage (error: SchemaError, schema: ParamsSchema): SchemaError {
   const pathElements = error.path.split('/');

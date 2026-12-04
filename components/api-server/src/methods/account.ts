@@ -16,7 +16,7 @@ const { fromCallback } = require('utils');
 const { isMailKindSwitchedOn } = require('business/src/emails/mailCapability.ts');
 const { createVerificationMailer } = require('./helpers/verificationMail.ts') as typeof import('./helpers/verificationMail.ts');
 
-/** The user business object loaded from the users repository — the slice
+/** The user business object loaded from the users repository: the slice
  *  this pipeline touches. */
 type UserBusinessLike = {
   id: string;
@@ -84,7 +84,7 @@ const { storedWebhookIds, signalWebhooksRenamed } = require('business/src/webhoo
 export default async function (api: { register: (...args: unknown[]) => void }) {
   const config = await ready();
   // Lazy getters instead of slice captures. Each call reads the current
-  // config singleton via `.get()` — config.set() and injectTestConfig()
+  // config singleton via `.get()`: config.set() and injectTestConfig()
   // reach this factory's request handlers without a restart, and a
   // plugin or override that adds a key after factory init becomes
   // visible at request time. The boot-time REQUIRED_WHEN check
@@ -167,16 +167,12 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     next();
   }
 
-  /**
-   * Validate if given parameters are allowed for the edit
-   *
-   */
   function validateThatAllFieldsAreEditable (_context: MethodContext, params: { update: Record<string, unknown> }, _result: ResultBag, next: Next) {
     const accountMap = accountStreams.accountMap;
     for (const streamId of Object.keys(params.update)) {
       const streamIdWithPrefix = accountStreams.toStreamId(streamId);
       if (!accountMap[streamIdWithPrefix]?.isEditable) {
-        // if user tries to add new streamId from non editable streamsIds
+        // an unknown field, or one that is not editable
         return next(errors.invalidOperation(ErrorMessages[ErrorIds.ForbiddenToEditNoneditableAccountFields], { field: streamId }));
       }
     }
@@ -265,7 +261,6 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       await passwordTally.clearIfAny(user);
       next();
     } catch (err) {
-      // handles unexpected errors
       return next(err);
     }
   }
@@ -355,7 +350,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       if (platform.isUsernameReserved(newUsername)) {
         return next(errors.invalidOperation('This username is reserved.', { newUsername }));
       }
-      // Availability: reject if the name resolves to ANY user platform-wide —
+      // Availability: reject if the name resolves to ANY user platform-wide:
       // primary or alias on THIS core (local index, `usernameExists` falls
       // back to the alias index) OR, on multi-core, hosted on ANOTHER core
       // (the shared `user-core/` map). Without the cross-core arm a rename to a
@@ -460,7 +455,6 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
 
   async function addUserBusinessToContext (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
     try {
-      // get user details
       const usersRepository = await getUsersRepository();
       context.userBusiness = await usersRepository.getUserByUsername(context.user.username);
       if (!context.userBusiness) { return next(errors.unknownResource('user', context.user.username)); }
@@ -505,7 +499,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     }
     // The REQUIRED_WHEN boot check guarantees `auth.passwordResetPageURL`
     // is populated when the reset-password email feature is enabled
-    // (boot exits with code 1 otherwise). No request-time fallback —
+    // (boot exits with code 1 otherwise). No request-time fallback:
     // boot is the right place to catch missing config, not the
     // per-request mail path.
     const passwordResetPageURL = getAuth().passwordResetPageURL;
@@ -547,7 +541,7 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
         return next(errors.invalidParametersFormat('Exactly one of "token" (from the link) or "code" (from the email) is expected.'));
       }
       try {
-        // Invariant: addUserBusinessToContext ran earlier — userBusiness.id is
+        // Invariant: addUserBusinessToContext ran earlier; userBusiness.id is
         // the path user's id. Both checks are scoped to this user's own
         // not-yet-proved entries, so a token or code minted for another
         // account cannot match here. A short value sent as `token` is the code
@@ -657,7 +651,6 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     const accountMap = accountStreams.accountMap;
     const operations: Array<Record<string, unknown>> = [];
     for (const [key, value] of Object.entries(params.update)) {
-      // get previous value of the field;
       const previousValue = await usersRepository.getOnePropertyValue(context.user.id, key);
       // Stash the previous email so the container sync knows the old primary.
       if (key === 'email') { context.previousEmail = (previousValue as string | null) ?? null; }
@@ -796,9 +789,6 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
     await verificationMailer.send({ id: context.user.id as string, username: context.user.username as string }, minted, fatal);
   }
 
-  /**
-   * Build response body for the account update
-   */
   async function buildResultData (context: MethodContext, params: { update: Record<string, unknown> }, result: ResultBag, next: Next) {
     Object.keys(params.update).forEach((key: string) => {
       (context.user as Record<string, unknown>)[key] = params.update[key];

@@ -50,7 +50,8 @@ import { clientFor as clusterKvClientFor } from 'messages/src/cluster_kv.ts';
  * Audit: each act is recorded without a user (the record carries the kind of
  * subject, the administrator's id and a short session id, never a code or a
  * token), and in the acting administrator's own trail when the account is on
- * this core. Reads are not audited.
+ * this core (a revoked role: also in the trail of the account that held it).
+ * Reads are not audited.
  */
 
 /** A personal token of an account of this core, verified by the route. */

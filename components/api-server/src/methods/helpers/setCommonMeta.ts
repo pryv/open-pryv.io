@@ -8,7 +8,6 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const timestamp = require('unix-timestamp');
 const { getAPIVersion } = require('middleware/src/project_version.ts');
-// cnan be overriden;
 const { ready } = require('@pryv/boiler');
 // NOTE There's really no good way to wait for an asynchronous process in a
 //  synchronous method. But we don't want to modify all the code that uses
@@ -20,22 +19,16 @@ let version = 'n/a';
 let serial: string | null = null;
 let config: { get: (key: string) => unknown } | null = null;
 /**
- *
- * If no parameter is provided, loads the configuration. Otherwise takes the provided loaded settings.
+ * Loads the configuration and memoises the API version, for setCommonMeta.
  */
 export const loadSettings = async function () {
   config = await ready();
   version = await getAPIVersion();
 };
 /**
- * Adds common metadata (API version, server time) in the `meta` field of the given result,
- * initializing `meta` if missing.
- *
- * Warning : the new `settings` parameter is a slight "hack" (almost like `version`)
- * to set and cache the serial when core starts.
- * We REALLY should refactor this method.
- *
- * @param result {Object} Current result. MODIFIED IN PLACE.
+ * Adds common metadata (API version, server time, `service.serial`) in the `meta` field of the given
+ * result, initializing `meta` if missing. The result is modified in place and returned. Before
+ * loadSettings ran, the version is `n/a` and the serial null; the serial is then read once.
  */
 export const setCommonMeta = function (result: { meta?: Record<string, unknown> }) {
   if (result.meta == null) {

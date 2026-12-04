@@ -17,9 +17,9 @@ const require = createRequire(import.meta.url);
  *
  * Wires the plugin's pure handshake orchestration (components/delegation) to
  * the api-server: mall access, identity resolution through the platform layer,
- * and cross-core delivery (core-to-core system endpoint for the invite; bearer
- * marker-access method calls for everything after it — see the delivery note in
- * components/delegation/src/attach.ts).
+ * and cross-core delivery (core-to-core system endpoint for the invite and the
+ * account creation; bearer marker-access method calls for everything after the
+ * invite: see the delivery note in components/delegation/src/attach.ts).
  *
  * Client-facing methods require a personal token. A delegated session (a
  * delegate PAT) counts as personal for them, except for detach and
@@ -486,7 +486,6 @@ export default async function produceDelegationsApiMethods (api: { register (...
     };
   }
 
-  /** Destroy a session by its id (the delegate PAT token IS the session id). */
   // Detach deletes the consent grants a delegate gave through the
   // relationship (it is the authoritative revocation, done before this runs);
   // their requesters are then told through the same notification a consent
@@ -519,6 +518,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
       });
   }
 
+  /** Destroy a session by its id (the delegate PAT token IS the session id). */
   async function destroySession (token: string): Promise<void> {
     await fromCallback((cb: (e: unknown) => void) => sessionsStorage.destroy(token, cb));
   }
@@ -1131,7 +1131,8 @@ export default async function produceDelegationsApiMethods (api: { register (...
   // on another core the release is sent through the relationship's control
   // access. As a controlled account it tells each delegate the relationship is
   // gone. Best-effort: a failure is logged, the deletion goes on, and a
-  // delivery to another core is sent without being awaited.
+  // delivery to another core is not awaited by its step: the deletion waits
+  // for it a few seconds at most (trackTeardownDelivery).
   function sendWithoutWaiting (what: string, delivery: Promise<{ ok: boolean; status?: number }>): void {
     trackTeardownDelivery(delivery
       .then((r) => { if (!r.ok) logger.warn('account deletion: ' + what + ' not delivered', { status: r.status }); })

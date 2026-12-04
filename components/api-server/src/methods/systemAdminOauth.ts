@@ -76,11 +76,12 @@ import type { ReviewConflict } from './helpers/reviewConflict.ts';
  *
  * Each act is recorded in the platform trail with `{ target, diff }`, in the
  * acting administrator's own trail, and in the trail of the client's owner
- * (`oauth.client.reviewed`) or of the publisher (`oauth.publisher.reviewed`)
- * when that account is on this core: there the act, the statuses and the
- * reviewer's reason, the actor named `platform-administrator` only (never
- * the administrator's account). A decision about a developer's client or a
- * publisher also leaves, on the account's home core only, a notice event in
+ * (`oauth.client.reviewed`, only for an act that changed the client) or of the
+ * publisher (`oauth.publisher.reviewed`) when that account is on this core:
+ * there the act, the statuses and the reviewer's reason, the actor named
+ * `platform-administrator` only (never the administrator's account). A
+ * decision that changed a developer's client, or changed a publisher's
+ * status, also leaves, on the account's home core only, a notice event in
  * the account's developer space and one mail (helpers/oauthReviewNotice.ts);
  * the answer says what was left (`notified: { event, mail }`). The records
  * are set before the notice, whose mail is waited for a few seconds at most.

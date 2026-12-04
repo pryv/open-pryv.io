@@ -14,7 +14,7 @@ const { getLogger, ready } = require('@pryv/boiler');
 const { getStorageLayer } = require('storage');
 type MwContext = {
   // `id` is absent on public / pre-authentication methods, which run
-  // before any user is resolved — the storage layer needs it, so it is
+  // before any user is resolved: the storage layer needs it, so it is
   // optional here and checked at the call site.
   user?: { id?: string; username?: string };
   access?: { id: string };
@@ -47,7 +47,7 @@ export default async function getUpdateAccessUsageStats (): Promise<Middleware> 
       // pre-authentication methods (auth.cores, password-reset, …) get a
       // synthetic `access.id` from setAuditAccessId purely to label the
       // audit trail. There is no persisted access row to update for them,
-      // and no user id to key it by — updating anyway made the storage
+      // and no user id to key it by: updating anyway made the storage
       // layer dereference an undefined user.
       const user = context?.user;
       if (access && user?.id != null) {

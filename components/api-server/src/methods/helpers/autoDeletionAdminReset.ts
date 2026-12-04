@@ -30,8 +30,10 @@ import { getTransferDelegation } from './transferDelegation.ts';
  *  - `removeSetting`: the holder's own schedule is removed (the platform's
  *    policy applies again, from now). The holder's own decision: only on
  *    their verified request.
- * A claim window not claimed yet is cancelled as a use of the account would
- * (the transfer stays armed, unless the setting goes). Once the claimant
+ * A claim window whose claim is not accepted yet is cancelled as a use of the
+ * account would, a pending invite withdrawn first (the transfer stays armed,
+ * unless the setting goes or the beneficiary had declined: the setting then
+ * becomes the owner's fallback, a deletion). Once the claimant
  * controls the account the transfer is done: completed, and refused (409).
  * An erasure already started is refused. Every change is mailed to the
  * holder with the administrator's reason, recorded in the account's own
@@ -234,8 +236,9 @@ export async function resetAutoDeletion (config: ConfigLike, platform: PlatformL
   let b = schedule.evaluation.bookkeeping;
   await state.saveBookkeeping(userId, prev, b);
 
-  // The transfer: a window not claimed yet is cancelled as a use of the
-  // account cancels it; one only named goes with the setting.
+  // The transfer: a window whose claim is not accepted (the only kind left
+  // here) is cancelled as a use of the account cancels it; one only named
+  // goes with the setting.
   let transferCancelled = false;
   if (window != null) {
     await cancelTransfer(flow, user, facts, window, { reason: 'operator', mailOwner: false, keepIdentity: !removing && !declined });

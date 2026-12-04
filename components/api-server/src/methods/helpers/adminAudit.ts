@@ -26,11 +26,13 @@ import { clientIp } from 'middleware/src/clientIp.ts';
  * Audit steps shared by the methods of the administration routes (`/system`).
  *
  * An act is recorded without a user, in the platform trail of the core: its
- * record (`content.record`) is `{ subject, target?, diff?, result? }`, where
- * `subject` = `{ via, userId?, sessionId?, role?, scope?, localGrant? }` (kind
- * of subject, the administrator's id, a short session id, the grant that gave
- * the route's permission on this core, `localGrant: true` when it is one of
- * this core's local grants), never a code, a token or a secret value. Besides the
+ * record (`content.record`) is `{ subject, target?, diff?, result? }` (a refused
+ * act keeps `{ subject, target? }`), where `subject` =
+ * `{ via, from?, userId?, sessionId?, role?, scope?, localGrant? }` (kind of
+ * subject, the core a signed core-to-core call names, the administrator's id,
+ * a short session id, the grant that gave the route's permission on this core,
+ * `localGrant: true` when it is one of this core's local grants), never a
+ * code, a token or a secret value. Besides the
  * platform trail, an act is recorded in the trail of the account it reads or
  * changes when that account is on this core, and in the acting
  * administrator's own trail when that account is on this core
@@ -233,7 +235,9 @@ export function inActorTrail () {
 /**
  * A record of an administration act served by an Express handler (no API
  * method): the platform trail, with `{ subject, target?, diff?, result? }`.
- * `outcome` = `valid` for an act done, `error` for one refused. Best-effort:
+ * `outcome` = `valid` for an act done, `error` for one refused (an error record:
+ * id `result.error` or `refused`, message `HTTP <result.status>`, record
+ * `{ subject, target? }` only). Best-effort:
  * a failure is logged, never thrown (the act itself is done). Resolves
  * `false` when nothing was handed to the audit (audit off, or a failure).
  */
@@ -390,7 +394,11 @@ export function actorOf (subject: AdminSubject | undefined): string {
   return subject?.kind === 'setup' ? 'setup' : 'admin-key';
 }
 
-/** A row of the administrator's own trail, when the account is on this core. Best-effort. */
+/**
+ * A row (`audit-log/admin`, stream of `action`) in the trail of the account `userId`, when the audit is active
+ * and that account is on this core: the acting administrator's own trail, or the trail of the account an act
+ * read or changed. Best-effort.
+ */
 export async function auditAdminAct (userId: string | undefined, action: string, record: Record<string, unknown>): Promise<void> {
   if (userId == null) return;
   try {

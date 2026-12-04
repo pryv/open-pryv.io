@@ -9,10 +9,6 @@ const require = createRequire(import.meta.url);
 const Deletion = require('business/src/auth/deletion.ts').default;
 const { getStorageLayer } = require('storage');
 const { getLogger, ready } = require('@pryv/boiler');
-/**
- * Auth API methods implementations.
- *
- */
 export default async function (api: { register: (...args: unknown[]) => void }) {
   const config = await ready();
   const logging = getLogger('delete');

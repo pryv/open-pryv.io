@@ -24,14 +24,14 @@ const { redactForRead: redactSharedSecret, contentQueryRefusal: sharedSecretsCon
   contentQueryRefusal: (queries: unknown, conditions: unknown, errorsFactory: unknown) => Error | null;
 };
 const accountStreams = require('business/src/system-streams/index.ts');
-/** Root of the one-time shared-secret namespace — excluded from wildcard queries. */
+/** Root of the one-time shared-secret namespace: excluded from wildcard queries. */
 const SHARED_SECRETS_NS_ROOT = ':_shared-secrets:';
-/** Multiple-emails container — excluded from wildcard queries (surfaces only when named). */
+/** Multiple-emails container: excluded from wildcard queries (surfaces only when named). */
 const EMAILS_NS_ROOT = ':_emails:';
 // Hidden plugin-internal namespace roots, sourced from the owning plugins so a
 // namespace rename can never silently reopen the wildcard hole. Their internal
-// subtrees hold plugin-private records — including a cross-account control
-// credential — and must never answer a wildcard "give me everything" read.
+// subtrees hold plugin-private records (including a cross-account control
+// credential) and must never answer a wildcard "give me everything" read.
 // Excluded from `*` expansion the same way shared-secrets / emails are.
 const DELEGATION_INTERNAL_NS_ROOT = require('delegation').NS_INTERNAL;
 const cmc = require('cmc');
@@ -82,7 +82,7 @@ export { init, applyDefaultsForRetrieval, coerceStreamsParam, coerceAndValidateC
 
 /**
  * Reject content/clientData conditions aimed at stores whose
- * `DataStore.supports` declaration does not cover them — they would
+ * `DataStore.supports` declaration does not cover them: they would
  * otherwise return silently-unfiltered results. Per-store support is
  * announced to clients in the store root stream's clientData.
  * Must run after `validateStreamsQueriesAndSetStore` (storeIds resolved).
@@ -102,26 +102,32 @@ function validateContentQueryStores (context: MethodContext, params: GetEventsPa
 }
 /**
  *  # Stream Query Flow
- *  1. coerceStreamParam:
- *    - null `streams` is changed to `[{any: ['*']}]`
+ *  1. coerceStreamsParam:
  *    - transform "stringified" `streams` by parsing JSON object
+ *    - a single value (id or query) is wrapped in an array
+ *    then applyDefaultsForRetrieval changes a null `streams` to `[{any: ['*']}]`
  *
  *  2. transformArrayOfStringsToStreamsQuery:
- *    For backwardCompatibility with older streams parameter ['A', 'B']
- *    - `streams: ['A', 'B', 'C']` => `streams: [{any: 'A'}, {any: 'B'}, {any: 'C'}]`
+ *    For backwardCompatibility with older streams parameter ['A', 'B'], grouped per store
+ *    - `streams: ['A', 'B', ':_audit:C']` => `streams: [{any: ['A', 'B']}, {any: [':_audit:C']}]`
  *
  *  3. validateStreamsQueriesAndSetStore:
  *    - Check syntax and add storeId
- *      `streams: [{any: 'A'}, {any: ':_audit:B'}]` => `streams: [{any: 'A', storeId: 'local'}, {any: 'B', storeId: 'audit'}]`
+ *      `streams: [{any: ['A']}, {any: [':_audit:B']}]` => `streams: [{any: ['A'], storeId: 'local'}, {any: ['B'], storeId: '_audit'}]`
  *
  *  4. streamQueryCheckPermissionsAndReplaceStars:
  *    For `stream.any`ONLY ! (we don't have to check NOT and ALL query as they only reduce scope)
- *    - check if stream exits and if has "read" access
- *    - If "stream.any" contains  "*" it's replaced by all root streams with "read" rights
+ *    - check if stream exists and if has "read" access
+ *    - If "stream.any" contains "*": kept when the access can read "*" (a personal access also gets
+ *      an account store `*` query), else replaced by the permission streams the access can read (on
+ *      the local store, plus a query per other store it holds read permissions on, audit and
+ *      managed stores excepted)
  *
  *  5. streamQueryAddForcedAndForbiddenStreams
  *    - Add to streams query `all` streams declared as "forced"
- *    - Add to streams query `not` streams that must not be exposed permissions => with level = "none"
+ *    - Add to streams query `not` streams that must not be exposed permissions => with level = "none",
+ *      the plugin-internal roots (local store), the shared-secrets and emails roots (local `*`
+ *      queries), and for a non-personal access the account and emails roots (local store)
  *
  *  6. streamQueryExpandStreams
  *    - Each "streamId" of the queries is "expanded" (i.e. transformed in an array of streamId that includes the streams and it's chidlren)
@@ -141,8 +147,16 @@ function validateContentQueryStores (context: MethodContext, params: GetEventsPa
  *      - "all" is expanded in second excluding streamIds in "not"
  *          `all` is tranformed and each "expansion" is kept in `and: [{any: ,..}]`
  *          example: `{all: ['A', 'B']}` => `{and: [{any: [...expand('A')]}, {any: [...expand('B')]}]}`
- *      - "not" is expanded in third and added to `and` -- !! we exclude streamIds that are in 'any' as some authorization might have been given on child now expanded
+ *          an entry that expands to nothing makes the whole query match nothing (dropped)
+ *      - "not" is expanded in third (trashed streams included) and added to `and` -- !! we exclude streamIds that are in 'any' as some authorization might have been given on child now expanded
  *          example: `{all: ['A'], not['B', 'C']}` =>  `{and: [{any: [...expand('A')]}, {not: [...expand('B')...expand('C')]}]}
+ *    - queries left with no inclusion (`any` or `and`) are deleted
+ *
+ *  7. streamQueryAddHiddenStreams
+ *    - Add `{not: <hidden account streams>}` to local and account store queries
+ *    - Unless `state` is "all" or "trashed", add `{not: <trashed root streams>}` to `*` queries
+ *
+ *  8. refuseSharedSecretContentConditions, then findEventsFromStore (one params copy per store)
  */
 /**
  * Coerce + validate the `content` / `clientData` condition parameters.
@@ -336,13 +350,13 @@ async function streamQueryCheckPermissionsAndReplaceStars (context: MethodContex
       streamQuery.any = canReadStreamIds;
       // For limited accesses on local store, also create queries for the account
       // store (account events are stored locally but routed via account permissions,
-      // e.g. :system:email). Only applies to local store star queries — explicit
+      // e.g. :system:email). Only applies to local store star queries: explicit
       // queries to other stores (like :_audit:) should not leak into unrelated stores.
       if (streamQuery.storeId !== storeDataUtils.LocalStoreId) continue;
       for (const [otherStoreId, perms] of Object.entries(context.access._streamByStorePermissionsMap || {})) {
         if (otherStoreId === streamQuery.storeId) continue;
         if (params.arrayOfStreamQueriesWithStoreId.some((q: StreamQueryItem) => q.storeId === otherStoreId)) continue;
-        // Skip audit store — audit events should only appear via explicit :_audit: queries
+        // Skip audit store: audit events should only appear via explicit :_audit: queries
         if (otherStoreId === '_audit') continue;
         // Same for the managed store (high-volume platform records): explicit :_managed: queries only
         if (otherStoreId === MANAGED_STORE_ID) continue;
@@ -394,7 +408,8 @@ function pushUnique<T> (target: T[], ids: readonly T[]): void {
   }
 }
 /**
- * Add "forced" and "none" events from permissions
+ * Add the access's "forced" streams (`all`) and "none" streams (`not`) from permissions, and the
+ * `not` exclusions of the shared-secrets, emails, plugin-internal and (non-personal) account roots.
  */
 function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
   for (const streamQuery of params.arrayOfStreamQueriesWithStoreId) {
@@ -406,7 +421,7 @@ function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params
       // caller-supplied ids may already name some forced ids
       pushUnique(streamQuery.all, forcedStreamIds);
     }
-    // One-time shared secrets never answer a wildcard query — they surface only
+    // One-time shared secrets never answer a wildcard query: they surface only
     // when their stream is named explicitly. A broad "give me everything" should
     // not sweep up credentials that exist to be redeemed once and forgotten.
     // Excluded here, BEFORE stream expansion, so the whole subtree goes with the
@@ -450,13 +465,13 @@ function streamQueryAddForcedAndForbiddenStreams (context: MethodContext, params
       pushUnique(streamQuery.not, forbiddenStreamIds);
     }
     // For non-personal local store queries, exclude account streams root.
-    // Account events physically live in local MongoDB but are gated by
-    // account store permissions. The root exclusion propagates through
+    // Account events are gated by account store permissions, so a local
+    // store query must not reach them. The root exclusion propagates through
     // stream expansion to exclude all children.
     if (streamQuery.storeId === storeDataUtils.LocalStoreId && !context.access.isPersonal()) {
       if (streamQuery.not == null) { streamQuery.not = []; }
       // The emails container is account PII (addresses + verification state).
-      // Like the account root, a non-personal token must never read it — not
+      // Like the account root, a non-personal token must never read it, not
       // even by naming :_emails: explicitly (the wildcard exclusion above only
       // covers `any:['*']`). Personal tokens keep their explicit-name access.
       pushUnique(streamQuery.not, [accountStreams.STREAM_ID_ACCOUNT, EMAILS_NS_ROOT]);
@@ -547,9 +562,6 @@ function stripDoNotExpandMarker (streamIdWithDoNotExpandMarker: string) {
   return streamIdWithDoNotExpandMarker.slice(0, -1);
 }
 /**
- * Add Hidden StreamsId (System) to local queries and eventually trashed streams if state !== 'all'
- */
-/**
  * A read that can reach shared-secret items (its expanded streams include a
  * namespace stream; `*` never does) may carry `content` conditions on the
  * readable metadata only. The store evaluates conditions on the stored row,
@@ -561,6 +573,10 @@ function refuseSharedSecretContentConditions (context: MethodContext, params: Ge
   const refusal = sharedSecretsContentQueryRefusal(params.arrayOfStreamQueriesWithStoreId, params.content, errors);
   next(refusal ?? undefined);
 }
+/**
+ * Add the hidden account streams as a `not` clause to local and account store queries, and, unless
+ * `state` is 'all' or 'trashed', the trashed root streams to `*` queries.
+ */
 async function streamQueryAddHiddenStreams (context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
   // forbidden stream
   const forbiddenStreamIds = accountStreams.hiddenStreamIds;
@@ -592,12 +608,14 @@ async function streamQueryAddHiddenStreams (context: MethodContext, params: GetE
   next();
 }
 /**
- * - Create a copy of the params per query
- * - Add specific stream queries to each of them
+ * - Create a copy of the params per store
+ * - Add that store's stream queries to each of them
+ * - Stream each store's events into `result.events`; the account store (with the local store, when
+ *   both are queried) is read non-streaming and merged first, to apply skip/limit across both
  */
 // `secretOrGetter` accepts either a literal string (legacy shape) OR a
 // 0-arg getter function. When a getter is passed, the value is resolved
-// per-request from the live config singleton — config.set() and
+// per-request from the live config singleton: config.set() and
 // injectTestConfig() reach this api-register-time-bound callsite.
 async function findEventsFromStore (secretOrGetter: string | (() => string), context: MethodContext, params: GetEventsParams, result: ResultBag, next: MethodNext) {
   const filesReadTokenSecret = typeof secretOrGetter === 'function' ? secretOrGetter() : secretOrGetter;
@@ -609,7 +627,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
   let openAuditCountStreams = 0;
   function countingStream (stream: ReadableStream): ReadableStream {
     openAuditCountStreams++;
-    // At least one stream may not fully drain (client abort / store error) — mark
+    // At least one stream may not fully drain (client abort / store error): mark
     // potentially-incomplete until every counting stream reports _flush.
     context.auditRecordCountIncomplete = true;
     const counter = new Transform({
@@ -625,7 +643,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         cb();
       }
     });
-    // pipeThrough, not pipe — see the store-side wrap in MallUserEvents: this is
+    // pipeThrough, not pipe: see the store-side wrap in MallUserEvents: this is
     // one of the boundaries that used to swallow an abort on its way to the
     // client-holding source.
     return utils.pipeThrough(stream, counter);
@@ -634,7 +652,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
     result.events = [];
     return next();
   }
-  // in> params.fromTime = 2 params.streams = [{any: '*' storeId: 'local'}, {any: 'access-gasgsg', storeId: 'audit'}, {any: 'action-events.get', storeId: 'audit'}]
+  // in> params.fromTime = 2 params.streams = [{any: '*' storeId: 'local'}, {any: 'access-gasgsg', storeId: '_audit'}, {any: 'action-events.get', storeId: '_audit'}]
   // Per-store query params; the inner shape varies by store so this stays
   // wide. A tighter type lands when MallEvents getWithParamsByStore is typed.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -651,10 +669,9 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
     delete streamQuery.storeId;
     paramsByStoreId[storeId].streams.push(streamQuery);
   }
-  // out> paramsByStoreId = { local: {fromTime: 2, streams: [{any: '*}]}, audit: {fromTime: 2, streams: [{any: 'access-gagsg'}, {any: 'action-events.get}]}
+  // out> paramsByStoreId = { local: {fromTime: 2, streams: [{any: '*}]}, _audit: {fromTime: 2, streams: [{any: 'access-gagsg'}, {any: 'action-events.get}]}
   /**
    * Will be called by "mall" for each store of events that need to be streamed to result
-   * @param eventsStream of "Events"
    */
   function addEventsStreamFromStore (storeSettings: unknown, eventsStream: ReadableStream, onDone?: () => void) {
     const ss = storeSettings as { attachments?: { setFileReadToken?: boolean } } | null;
@@ -717,7 +734,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
     const accountStoreId = storeDataUtils.AccountStoreId;
     if (paramsByStoreId[accountStoreId]) {
     // Fetch account events non-streaming (always a small set: < 10 account fields).
-    // Remove skip/limit — account events are few and we apply global skip/limit after merge.
+    // Remove skip/limit: account events are few and we apply global skip/limit after merge.
       const accountParams = paramsByStoreId[accountStoreId];
       const accountSkip = accountParams.skip || 0;
       const accountLimit = accountParams.limit;
@@ -767,7 +784,7 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
         merged.sort((a: { time: number }, b: { time: number }) => sortDir * (a.time - b.time));
         if (origSkip) merged = merged.slice(origSkip);
         if (origLimit != null) merged = merged.slice(0, origLimit);
-        // Materialised set — count directly (always complete, no stream to abort).
+        // Materialised set: count directly (always complete, no stream to abort).
         context.auditRecordCount = (typeof context.auditRecordCount === 'number' ? context.auditRecordCount : 0) + merged.length;
         result.addToConcatArrayStream('events', Readable.from(merged.map(redactSharedSecret)));
         delete paramsByStoreId[localStoreId];
@@ -789,8 +806,8 @@ async function init () {
   configGet = (key: string) => config.get(key);
 }
 
-// StreamQuery + StreamQueryWithStoreId were JSDoc-only types
-// (declared in references/events-typedef.js, not imported as TS types).
+// A stream query as the middleware chain carries it (`storeId` set by
+// validateStreamsQueriesAndSetStore, removed again by findEventsFromStore).
 type StreamQueryItem = {
   storeId?: string;
   any?: string[];

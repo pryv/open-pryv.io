@@ -37,13 +37,13 @@ export default function (api: { register: (...args: unknown[]) => void }) {
     // contract) reads `features.noHF: true` to short-circuit HF-series
     // calls instead of erroring opaquely against a cluster that runs
     // with `cluster.hfsWorkers: 0`. An explicit `service.features.noHF`
-    // in config takes precedence — operators can hand-override either way.
+    // in config takes precedence: operators can hand-override either way.
     serviceInfo.features = Object.assign({}, serviceInfo.features || {});
     if (serviceInfo.features.noHF === undefined && (config.get('cluster:hfsWorkers') || 0) === 0) {
       serviceInfo.features.noHF = true;
     }
     // Content-query support flag (events.get `content` / `clientData`
-    // condition parameters) — lets clients pick the content-query path
+    // condition parameters): lets clients pick the content-query path
     // instead of probing for a 400 on older servers.
     if (serviceInfo.features.contentQueries === undefined) {
       serviceInfo.features.contentQueries = true;
@@ -93,7 +93,7 @@ export default function (api: { register: (...args: unknown[]) => void }) {
     if (serviceInfo.features.cmcRequireVerifiedEmail === undefined) {
       serviceInfo.features.cmcRequireVerifiedEmail = true;
     }
-    // Password reset by mail: whether `account.resetPassword` mails a link on
+    // Password reset by mail: whether `account.requestPasswordReset` mails a link on
     // this core. The reset request answers the same either way, so this is how
     // an app tells "check your mailbox" from "ask the platform operator".
     if (serviceInfo.features.passwordResetByEmail === undefined) {
@@ -143,7 +143,7 @@ export default function (api: { register: (...args: unknown[]) => void }) {
       if (portal != null) serviceInfo.portal = portal;
     }
     // Surface the API version so SDKs can pick the direct-core
-    // registration endpoint (>=1.6.0) — the legacy fallback POSTs to
+    // registration endpoint (>=1.6.0); the legacy fallback POSTs to
     // `/reg/user` via reg.{domain} which round-robins across cores and
     // strands cross-core registrations in PlatformDB.
     try {

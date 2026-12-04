@@ -12,9 +12,9 @@ import type { RunState } from 'business/src/workerRollingRestart.ts';
 /**
  * Worker side of `POST /system/admin/core/restart-workers` and of its state
  * (`GET`): asks the master (`RESTART_REQUEST` IPC, the master's side is
- * `restartRequestHandler` in business/src/workerRollingRestart.ts). Null when
- * this process has no master (a single-process server) or the master did not
- * answer in time.
+ * `restartRequestHandler` in business/src/workerRollingRestart.ts). Answers
+ * `no-master` when this process has no master (a single-process server) and
+ * `no-answer` when the master did not answer in time (see `askMaster`).
  */
 
 const DEFAULT_TIMEOUT_MS = 3000;
@@ -64,7 +64,8 @@ export function hasMaster (): boolean {
 /**
  * The master's answer; `no-master` when this process has none (a
  * single-process server), `no-answer` when the master did not answer in time
- * (or the message did not reach it): it may still act on it.
+ * (or the message did not reach it, or the reply carried no state): it may
+ * still act on it.
  */
 export async function askMaster ({ op, timeoutMs = DEFAULT_TIMEOUT_MS }: AskOptions): Promise<MasterAnswer | 'no-master' | 'no-answer'> {
   if (!hasMaster()) return 'no-master';

@@ -42,10 +42,6 @@ function countItems (obj: unknown): number {
   return n;
 }
 
-/**
- * Utility API methods implementations.
- *
- */
 export default async function (api: { register: (...args: unknown[]) => void; call: (ctx: unknown, params: unknown, cb: (err: unknown, res: unknown) => void) => void; has: (id: string) => boolean }) {
   const logger = getLogger('methods:batch');
   const config = await ready();
@@ -95,7 +91,7 @@ export default async function (api: { register: (...args: unknown[]) => void; ca
       const expirationAndChangeTimes = await passwordRules.getPasswordExpirationAndChangeTimes(context.user.id);
       Object.assign(result.user, expirationAndChangeTimes);
     }
-    // Delegation surfacing — an additive, first-class field derived from the
+    // Delegation surfacing: an additive, first-class field derived from the
     // forge-protected `clientData.delegation` marker so clients need not parse
     // clientData. For a delegate PAT the token acts AS the controlled account,
     // so `result.user.username` stays the controlled account; for a control
@@ -183,7 +179,7 @@ export default async function (api: { register: (...args: unknown[]) => void; ca
     // The OUTER callBatch result is written to HTTP, so its onEnd (API.ts) fires
     // `validApiCall` once more for the batch envelope. After the loop `context`
     // still holds the LAST inner call's methodId + breach-scope enrichment (reset
-    // happens BEFORE each call, not after the loop) — without this the envelope
+    // happens BEFORE each call, not after the loop); without this the envelope
     // row would duplicate that call's action AND its recordCount/scope, so a
     // batched read's records get counted twice in the breach report. Restore the
     // envelope's own identity and clear the per-read enrichment.
@@ -212,7 +208,7 @@ export default async function (api: { register: (...args: unknown[]) => void; ca
       let obj: unknown;
       try {
         countCall(call.method);
-        // update methodId to match the call todo
+        // update methodId to match the call
         context.methodId = call.method;
         // The context is REUSED across batched calls: what a call left for its
         // audit record (a read's counts, the integrity reference of a create)

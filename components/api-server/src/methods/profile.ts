@@ -70,9 +70,6 @@ function withoutReservedKeys (id: string | undefined, data: Record<string, unkno
   return out;
 }
 
-/**
- * Profile methods implementation.
- */
 export default async function (api: { register: (...args: unknown[]) => void }) {
   const config = await ready();
   const storageLayer = await getStorageLayer();

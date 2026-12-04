@@ -14,9 +14,9 @@ const OBJECT_BUFFER_SIZE = 100;
 const MAX_WAIT_MS = 100;
 
 /**
- * Stream that encapsulates the items it receives in a stringified array.
- *
- * @param arrayName {String} array name that will prefix the array
+ * Stream that serializes the items it receives as the JSON property `"<arrayName>":[...]` followed by
+ * a comma (a fragment of the response object), pushed in batches of OBJECT_BUFFER_SIZE items, or
+ * sooner when an item arrives more than MAX_WAIT_MS after the last batch.
  */
 class ArraySerializationStream extends Transform {
   isStart: boolean;

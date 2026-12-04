@@ -117,7 +117,7 @@ export function decisionWords (notice: ReviewNotice): string {
   } as Record<string, string>)[notice.act] ?? notice.act;
 }
 
-/** The decision event in the account (its streams created when absent). */
+/** The template flag of each app act, and below of each publisher status (see `decisionFlags`). */
 const ACT_FLAGS: Record<string, string> = {
   approve: 'ACT_APPROVE',
   approveSubmission: 'ACT_APPROVE_SUBMISSION',
@@ -141,6 +141,10 @@ export function decisionFlags (notice: ReviewNotice): Record<string, string> {
   return flags;
 }
 
+/**
+ * The decision event in the account (its streams created when absent); false when it is not written
+ * (the account has no `:_cmc:apps` stream, or a write failed), logged.
+ */
 async function writeNoticeEvent (userId: string, notice: ReviewNotice, now: number): Promise<boolean> {
   try {
     if (!await ensureDeveloperStream(userId, DEVELOPER_SPACE_STREAM_ID, ':_cmc:apps', 'Developer space', 'system', now)) {

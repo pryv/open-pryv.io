@@ -95,8 +95,8 @@ async function hasActiveDelegate (userId: string): Promise<boolean> {
   }
 }
 
-/** `now` (pryv seconds) is the clock activity is read against; the sweep passes its own. */
 /**
+ * `now` (pryv seconds) is the clock activity is read against; the sweep passes its own.
  * `emailRows` (the sweep): the email rows read once for the pass
  * (`Platform.getUniqueValueIndex`), so that, in cleartext mode, the held
  * check of each account is not one scan of the email rows; null in hashed
@@ -259,7 +259,8 @@ export type MailOutcome = 'sent' | 'off' | 'rejected' | 'failed';
  * Send one auto-deletion mail to the account's address (or to `to`: a
  * transfer beneficiary). `off`: the mail is switched off, or the account
  * cannot receive mail. `rejected`: the mail server refused (or deferred) this
- * recipient. `failed`: any other failure, the transport's. Never throws: a
+ * recipient, or the account's own address is held by another account.
+ * `failed`: any other failure, the transport's. Never throws: a
  * failure is logged.
  */
 export async function sendAutoDeletionMail (config: ConfigLike, kind: AutoDeletionMail, user: UserRef, facts: AccountFacts,

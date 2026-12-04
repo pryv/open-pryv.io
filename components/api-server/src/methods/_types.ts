@@ -7,7 +7,7 @@
 
 /**
  * The next() callback used across the method-API middleware pipeline.
- * Distinct from express.NextFunction — these middlewares are method-stage
+ * Distinct from express.NextFunction: these middlewares are method-stage
  * links, not HTTP-stage links. Each link calls next() to advance the
  * pipeline, optionally with an error to short-circuit.
  */

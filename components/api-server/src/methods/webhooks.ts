@@ -431,9 +431,8 @@ export default async function produceWebhooksApiMethods (api: { register: (...ar
   }
 
   /**
-   * checks if the webhook is allowed to be handled by the access
-   * If Personnal: yes
-   * If App: only if it was used to create the webhook
+   * Whether the access may handle the webhook: a personal access (a delegate's included) any webhook of
+   * the account, any other access only the webhooks bound to it (`accessId`, the access that created them).
    */
   function isWebhookInScope (webhook: WebhookInstance, access: AccessLike): boolean {
     if (access.isPersonal()) { return true; }

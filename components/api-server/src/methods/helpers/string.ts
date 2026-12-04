@@ -7,7 +7,7 @@
 import type {} from 'node:fs';
 
 /**
- * Helper for handling query string parameter values.
+ * Checks on client-chosen ids and tokens, and the method-id field-key sanitizer.
  */
 
 function isReservedId (s: string) {
