@@ -622,7 +622,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   const cmcNarrowOnStreamDeleted = cmc.createStreamDeleteNarrowing({
     // Runs after the response, like the other post-response CMC work.
     mall: await buildBackgroundMallForCmc(),
-    memberSweep: await buildMemberSweep(),
+    memberSweep: await buildMemberSweep(api),
     logger: getLogger('cmc:stream-delete-narrowing'),
   });
   const sharedSecretsStreamDeleteGuard = sharedSecrets.createStreamDeleteGuard({ errors });

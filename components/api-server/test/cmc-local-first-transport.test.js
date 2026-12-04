@@ -49,8 +49,20 @@ describe('[LDFT] CMC notices to an account of this core: the local-first transpo
   const post = (body) => ({ method: 'POST', headers: { authorization: token, 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
   it('[LDFT1] the member sweep\'s fetch: an account of this core in-process, any other through the peer transport', async function () {
+    // The sweep's own fetch: bound to the API of the method family that built
+    // it, whatever application instance other suites created since.
     const { sweepFetch } = require('api-server/src/methods/helpers/cmcMemberSweep.ts');
-    const local = await sweepFetch(eventsUrl(username), post({ streamIds: ['ldft-s'], type: 'note/txt', content: 'ldft' }));
+    // As in a full run, where a suite made another application the singleton:
+    // the singleton's API here registers no method.
+    const singleton = require('api-server/src/application.ts').getApplication();
+    const savedApi = singleton.api;
+    singleton.api = { call: (_context, _params, cb) => cb(Object.assign(new Error('Invalid method id'), { id: 'invalid-method', httpStatus: 404 })), has: () => false };
+    let local;
+    try {
+      local = await sweepFetch(eventsUrl(username), post({ streamIds: ['ldft-s'], type: 'note/txt', content: 'ldft' }));
+    } finally {
+      singleton.api = savedApi;
+    }
     assert.strictEqual(local.status, 201, JSON.stringify(await local.json()));
     assert.deepStrictEqual(network, [], 'no network call for an account of this core');
 

@@ -10,6 +10,7 @@ import { getConfig, getLogger } from '@pryv/boiler';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { peerFetch } from 'business/src/outbound/peerFetch.ts';
 import { localFirstFetch } from './localDelivery.ts';
+import { getStorageLayer } from 'storage';
 import { buildBackgroundMallForCmc } from './cmcMall.ts';
 import { selfIdentityHost } from './selfIdentityHost.ts';
 import { cmcCounterpartyVerifier, cmcGrantConfirmer, cmcPeerPolicy } from './cmcCounterpartyVerifier.ts';
@@ -63,20 +64,39 @@ async function cmcMemberAccountOf (username: string): Promise<{ userId: string }
 let cached: MemberSweep | null = null;
 
 /**
+ * The API the sweep calls in-process: the one of the first method family that
+ * built the sweep (the methods it calls are registered there). Null until then.
+ */
+let boundApi: unknown = null;
+
+/**
  * The sweep's fetch: a patient account on this core is reached in-process
- * (localFirstFetch, as the accesses.delete hook does), any other through the
- * guarded peer fetch. The application's API is resolved per call: the sweep
- * is built while the methods are being registered.
+ * (localFirstFetch, as the accesses.delete hook does), through the API that
+ * built the sweep (the application's, when the sweep was built without one),
+ * any other through the guarded peer fetch.
  */
 async function sweepFetch (url: string, init?: RequestInit): Promise<Response> {
-  const { getApplication } = await import('api-server/src/application.ts');
-  const app = getApplication();
-  // The API instance runs `call`, which its declared type leaves out.
-  const api = app.api as unknown as Parameters<typeof localFirstFetch>[0];
-  return await localFirstFetch(api, app.storageLayer, peerFetch as (url: string, init?: RequestInit) => Promise<Response>)(url, init);
+  let api = boundApi;
+  if (api == null) {
+    const { getApplication } = await import('api-server/src/application.ts');
+    api = getApplication().api;
+  }
+  return await sweepFetchFor({ api, storageLayer: await getStorageLayer() })(url, init);
 }
 
-async function buildMemberSweep (): Promise<MemberSweep> {
+/** The sweep's fetch over `app`'s API and storage. */
+function sweepFetchFor (app: { api: unknown; storageLayer: unknown }): (url: string, init?: RequestInit) => Promise<Response> {
+  // The API instance runs `call`, which its declared type leaves out.
+  const api = app.api as Parameters<typeof localFirstFetch>[0];
+  return localFirstFetch(api, app.storageLayer, peerFetch as (url: string, init?: RequestInit) => Promise<Response>);
+}
+
+/**
+ * `api`: the API of the method family building the sweep (the first one given
+ * is kept: every family of a worker registers on the same API).
+ */
+async function buildMemberSweep (api?: unknown): Promise<MemberSweep> {
+  if (boundApi == null && api != null) boundApi = api;
   if (cached != null) return cached;
   // Runs outside any request (periodic pass, post-hooks, dispatch): nothing
   // is written for an account erased meanwhile.
@@ -108,4 +128,4 @@ async function buildMemberSweep (): Promise<MemberSweep> {
   return built;
 }
 
-export { buildMemberSweep, cmcSelfIdentityFor, cmcMemberAccountOf, sweepFetch };
+export { buildMemberSweep, cmcSelfIdentityFor, cmcMemberAccountOf, sweepFetch, sweepFetchFor };

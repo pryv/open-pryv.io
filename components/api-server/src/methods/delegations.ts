@@ -505,7 +505,7 @@ export default async function produceDelegationsApiMethods (api: { register (...
     logger: getLogger('cmc:delegation-detach'),
     // A membership of a group account the detached administrator approved is
     // offboarded with the delegation.
-    memberSweep: await buildMemberSweep(),
+    memberSweep: await buildMemberSweep(api),
     sweepReason: 'detach',
     // A requester that cannot be reached gets the notice queued for the
     // retry loop, when it runs; in the core's deletion outbox when the

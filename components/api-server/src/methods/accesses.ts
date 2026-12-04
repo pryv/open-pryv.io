@@ -151,7 +151,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   const mallForCmc = await buildMallForCmc();
   // Group accounts: a deleted or narrowed membership is offboarded, a deleted
   // patient relationship has its member children swept through the grant.
-  const cmcMemberSweep = await buildMemberSweep();
+  const cmcMemberSweep = await buildMemberSweep(api);
   const webhooksRepository = new WebhooksRepository(storageLayer.webhooks, storageLayer.events, storageLayer.accesses);
 
   // RETRIEVAL

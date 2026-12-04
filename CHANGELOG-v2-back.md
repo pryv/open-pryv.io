@@ -37,9 +37,11 @@
 - `events.getOne` (`checkIfAuthorized`): a record without streams needs `isPersonal()` or
   `canReadWholeStore('local')`. Test `[EGDR]`.
 - `localFirstFetch(api, storageLayer, peerFetch)` for the CMC update post-hook (accesses.ts), the detach
-  notice (delegations.ts) and the member sweep (`cmcMemberSweep.sweepFetch`, the application's API
-  resolved per call). Test `[CN23B]` (update hook); `[LDFT1]` the sweep's fetch (exported `sweepFetch`)
-  in-process for an account of this core, peer transport otherwise; `[LDFT2]` checks that every CMC
+  notice (delegations.ts) and the member sweep (`cmcMemberSweep.sweepFetch`, over the API of the method
+  family that built the sweep: `buildMemberSweep(api)`, the application singleton only as a fallback).
+  Test `[CN23B]` (update hook); `[LDFT1]` the sweep's fetch (exported `sweepFetch`) in-process for an
+  account of this core, also when the application singleton's API registers no method (a test run where
+  another suite created a new application), peer transport otherwise; `[LDFT2]` checks that every CMC
   notice and sweep deps block (update and delete hooks, detach notice, sweep and its dispatch) is given the
   local-first fetch (a wiring check: the detach fetch is built inline).
 - `localDelivery`: errors through `errorHandling.getPublicErrorData`, the JSON parse refused as

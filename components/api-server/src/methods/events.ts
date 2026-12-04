@@ -524,7 +524,7 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
   };
   const cmcMemberAccessServerOwnedFieldsHook = cmc.createMemberAccessServerOwnedFieldsHook();
   // The offboarding sweep (shared with the accesses and delegations wiring).
-  const cmcMemberSweep = await buildMemberSweep();
+  const cmcMemberSweep = await buildMemberSweep(api);
   // Account-delegation namespace + lifecycle guards. Gated on the same
   // `delegationActive` flag resolved in the RETRIEVAL section above; when
   // inactive each slot is a passthrough so the register chains stay
