@@ -15,6 +15,12 @@
   without the change: `open` read right after `completed`), `[CAA2]`; cmc `[CD34]` to `[CD37]` (answer after the
   handler, own accept answered at once, budget, one answer on a throwing handler). `components/cmc/INTERNALS.md`.
 
+### Delegation records: backup round trip covered
+
+- `[PCDR15]` (`api-server/test/delegation-records-at-rest.test.js`, both engines): the account's events exported
+  with `storageLayer.events.exportAll` hold the delegation records sealed (no URL with a user part), and after
+  `clearAll` + `importAll` the stored value is the exported one and the relationship still issues a token. Test only.
+
 ### Platform configuration: URLs and identity keys
 
 - `business/src/platformConfig/schema.ts`: the sign-in pages, allow-lists, consent and portal keys (all

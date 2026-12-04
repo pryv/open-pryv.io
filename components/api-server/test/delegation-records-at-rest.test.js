@@ -193,6 +193,24 @@ describe('[PCDR] delegation records: credentials sealed at rest (in-process inte
     }
   });
 
+  it('[PCDR15] backup and restore of the account\'s events: the export holds the records sealed, a restore writes them back as exported and the relationship works', async function () {
+    const storageLayer = await require('storage').getStorageLayer();
+    const cb = (resolve, reject) => (err, res) => (err != null ? reject(err) : resolve(res));
+    const exported = await new Promise((resolve, reject) => storageLayer.events.exportAll({ id: alice.id }, cb(resolve, reject)));
+    const records = exported.filter((e) => e?.type === delegation.ET_MIRROR);
+    assert.ok(records.length >= 1, 'premise: the export holds the mirrors: ' + exported.map((e) => e?.type));
+    for (const r of records) holdsNoCredential('exported record', r);
+    const exportedMirror = records.find((m) => m.content?.controlled?.username === bob.username && m.headId == null);
+    assert.ok(sealed(exportedMirror?.content?.controlApiEndpoint), JSON.stringify(exportedMirror?.content));
+    await new Promise((resolve, reject) => storageLayer.events.clearAll({ id: alice.id }, cb(resolve, reject)));
+    assert.strictEqual((await stored(alice.id, delegation.ET_MIRROR)).length, 0, 'premise: the events are gone');
+    await new Promise((resolve, reject) => storageLayer.events.importAll({ id: alice.id }, exported, cb(resolve, reject)));
+    const restored = (await stored(alice.id, delegation.ET_MIRROR)).find((m) => m.id === exportedMirror.id);
+    assert.strictEqual(restored?.content?.controlApiEndpoint, exportedMirror.content.controlApiEndpoint, 'written back as exported');
+    const tok = await coreRequest.post(alice.delegationsPath + '/controlled/' + bob.username + '/token').set('Authorization', alice.token).send({});
+    assert.strictEqual(tok.status, 200, 'the restored record opens: ' + JSON.stringify(tok.body));
+  });
+
   it('[PCDR3] a tampered credential: getToken answers "not active", a detach completes without notice, nothing throws', async function () {
     const mirror = (await stored(alice.id, delegation.ET_MIRROR)).find((m) => m.content.controlled?.username === bob.username);
     const tamper = (v) => v.slice(0, -6) + (v.slice(-6, -5) === 'A' ? 'B' : 'A') + v.slice(-5);
