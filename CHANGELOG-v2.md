@@ -57,6 +57,10 @@
 - **An in-process CMC delivery** (to an account of the same core) answers a body that is not JSON 400
   `invalid-request-structure`, and any other failure that is not an API error 500 `unexpected-error`
   without its message (logged), as the HTTP route does; it answered 500 with the raw message.
+- **`events.get` reading the account and local stores together, with a limit** (the default call of a
+  personal access): the local store is streamed too, at most `skip + limit` events read, the account events
+  merged in order; it was read into memory first. Same events, same order. As on every other `events.get`
+  path, a store failure after the answer started ends the answer early instead of a clean error.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

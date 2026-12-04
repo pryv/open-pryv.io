@@ -43,6 +43,9 @@
 - `mailing.sendmail` guards its callback (`guardedCallback`): a throw from it, or the rejection of the
   promise it returns, is logged instead of becoming an unhandled rejection that ends the worker (no caller
   throws today). Test `[MLCB]`.
+- `eventsGetUtils.readAccountAndLocalStores`: one path, `mergeSortedInto(stream, accountEvents, sortDir,
+  skip, limit)`; the in-memory merge and its hand-written file read token loop removed (the local store's
+  `SetFileReadTokenStream` sets them). Test `[EGAM2]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

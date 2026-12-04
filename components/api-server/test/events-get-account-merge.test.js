@@ -84,10 +84,17 @@ describe('[EGAM] events.get: account and local stores merged without a limit', f
     assert.deepStrictEqual(asc.body.events.map((e) => e.id).sort(), events.map((e) => e.id).sort(), 'the same events either way');
   });
 
-  it('[EGAM2] with a limit, the merged answer keeps the limit and the order', async function () {
+  it('[EGAM2] with a limit, the merged answer keeps the limit and the order; the local store is streamed too', async function () {
     const all = (await get({ fromTime: 0 })).body.events;
-    const limited = await get({ fromTime: 0, limit: 3, skip: 1 });
-    assert.strictEqual(limited.status, 200, JSON.stringify(limited.body));
-    assert.deepStrictEqual(limited.body.events.map((e) => e.id), all.slice(1, 4).map((e) => e.id));
+    localReads.length = 0;
+    for (const [skip, limit] of [[1, 3], [0, 2], [3, 50], [all.length - 1, 5]]) {
+      const limited = await get({ fromTime: 0, limit, skip });
+      assert.strictEqual(limited.status, 200, JSON.stringify(limited.body));
+      assert.deepStrictEqual(limited.body.events.map((e) => e.id), all.slice(skip, skip + limit).map((e) => e.id), 'skip ' + skip + ', limit ' + limit);
+    }
+    const byDefault = await get({});
+    assert.strictEqual(byDefault.status, 200, JSON.stringify(byDefault.body));
+    assert.ok(byDefault.body.events.length > 0 && byDefault.body.events.length <= 20);
+    assert.deepStrictEqual(localReads.filter((r) => r.storeId === 'local'), [], 'the local store is never read into memory: ' + JSON.stringify(localReads));
   });
 });

@@ -610,10 +610,9 @@ async function streamQueryAddHiddenStreams (context: MethodContext, params: GetE
 /**
  * - Create a copy of the params per store
  * - Add that store's stream queries to each of them
- * - Stream each store's events into `result.events`; the account store is read non-streaming and
- *   merged first with the local store, when both are queried, to apply skip/limit across both (the
- *   local store is streamed with the account events merged in when there is no limit, else read at
- *   most skip + limit events)
+ * - Stream each store's events into `result.events`; the account store is read non-streaming and,
+ *   when the local store is queried too, merged into its stream in order, skip and limit applied to
+ *   the merged sequence (the local store then reads at most skip + limit events)
  */
 // `secretOrGetter` accepts either a literal string (legacy shape) OR a
 // 0-arg getter function. When a getter is passed, the value is resolved
@@ -759,51 +758,20 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
       delete paramsByStoreId[accountStoreId];
 
       const localStoreId = storeDataUtils.LocalStoreId;
-      if (paramsByStoreId[localStoreId] && paramsByStoreId[localStoreId].limit == null) {
-        // No limit (a time range): the local store may hold any number of
-        // events, so it is streamed, the account events merged into it in
-        // order and the skip applied to the merged sequence.
+      if (paramsByStoreId[localStoreId]) {
+        // The local store is streamed, the account events merged into it in
+        // order, skip and limit applied to the merged sequence: with a limit,
+        // the store reads at most skip + limit events (the most the merged
+        // page can take from it).
         const localParams = paramsByStoreId[localStoreId];
         const skip = localParams.skip || 0;
+        const limit = localParams.limit ?? null;
         localParams.skip = 0;
+        if (limit != null) localParams.limit = skip + limit;
         delete paramsByStoreId[localStoreId];
         const sortDir = params.sortAscending ? 1 : -1;
         await mall.events.generateStreamsWithParamsByStore(context.user.id, { [localStoreId]: localParams },
-          (storeSettings: unknown, stream: ReadableStream) => addEventsStreamFromStore(storeSettings, mergeSortedInto(stream, accountEvents, sortDir, skip)));
-      } else if (paramsByStoreId[localStoreId]) {
-        // Fetch local store events non-streaming, at most skip + limit of them,
-        // then apply global skip/limit after merge.
-        const localParams = paramsByStoreId[localStoreId];
-        const origSkip = localParams.skip || 0;
-        const origLimit = localParams.limit;
-        // Fetch skip+limit events with no skip (we apply skip globally after merge)
-        localParams.skip = 0;
-        if (origLimit != null) {
-          localParams.limit = origSkip + origLimit;
-        }
-        const localEvents = await mall.events.getWithParamsByStore(
-          context.user.id, { [localStoreId]: localParams }
-        );
-        // Apply file read tokens to local events with attachments
-        for (const event of localEvents) {
-          if (event.attachments) {
-            for (const att of event.attachments) {
-              att.readToken = utils.encryption.fileReadToken(
-                att.id, context.access.id, context.access.token, filesReadTokenSecret
-              );
-            }
-          }
-        }
-        // Merge, sort, apply global skip/limit
-        let merged = accountEvents.concat(localEvents);
-        const sortDir = params.sortAscending ? 1 : -1;
-        merged.sort((a: { time: number }, b: { time: number }) => sortDir * (a.time - b.time));
-        if (origSkip) merged = merged.slice(origSkip);
-        if (origLimit != null) merged = merged.slice(0, origLimit);
-        // Materialised set: count directly (always complete, no stream to abort).
-        context.auditRecordCount = (typeof context.auditRecordCount === 'number' ? context.auditRecordCount : 0) + merged.length;
-        result.addToConcatArrayStream('events', Readable.from(merged.map(forReader)));
-        delete paramsByStoreId[localStoreId];
+          (storeSettings: unknown, stream: ReadableStream) => addEventsStreamFromStore(storeSettings, mergeSortedInto(stream, accountEvents, sortDir, skip, limit)));
       } else {
       // Only account store, no local store: skip/limit were removed from the
       // store query above, apply them here
@@ -819,12 +787,14 @@ async function findEventsFromStore (secretOrGetter: string | (() => string), con
 /**
  * The events of `stream` (sorted by time in `sortDir`, 1 ascending) with
  * `extra` merged in order (an extra event before a streamed one of the same
- * time), the first `skip` events of the merged sequence left out.
+ * time), the first `skip` events of the merged sequence left out and, with a
+ * `limit`, at most `limit` events passed on.
  */
-function mergeSortedInto (stream: ReadableStream, extra: Array<{ time: number }>, sortDir: 1 | -1, skip: number): ReadableStream {
+function mergeSortedInto (stream: ReadableStream, extra: Array<{ time: number }>, sortDir: 1 | -1, skip: number, limit: number | null): ReadableStream {
   const pending = extra.slice().sort((a, b) => sortDir * (a.time - b.time));
   let nextExtra = 0;
   let toSkip = skip;
+  let toPass = limit ?? Infinity;
   const merger = new Transform({
     objectMode: true,
     transform (event: { time: number }, _enc: unknown, cb: (e?: Error | null) => void) {
@@ -839,6 +809,8 @@ function mergeSortedInto (stream: ReadableStream, extra: Array<{ time: number }>
   });
   function emit (event: unknown) {
     if (toSkip > 0) { toSkip--; return; }
+    if (toPass <= 0) return;
+    toPass--;
     merger.push(event);
   }
   return utils.pipeThrough(stream, merger);
