@@ -27,6 +27,9 @@
 - **Observability: a cleartext telemetry endpoint at an IPv4-mapped IPv6 address of host-local space**
   (`http://[::ffff:127.0.0.1]:4318`) is accepted, as its IPv4 address is. The URL parser writes it in hex
   (`::ffff:7f00:1`), which the check did not read, so it was refused (fail-closed, no leak).
+- **`accesses.create` by an app access carrying `selfAudit: allowed`: a child asking `selfAudit: forbidden` is
+  accepted**, as it only narrows the child (an app access with no `selfAudit` setting already accepted it). It
+  was refused 403.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
