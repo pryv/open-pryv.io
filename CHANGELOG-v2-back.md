@@ -8,6 +8,7 @@
   signature restatements deleted (comments only, checked by a comment-free print of each file).
 - `auth.extIdCores`: `refuseGenericDispatch` first. Test `[XIDLU4]`.
 - `notifyExternalIdReleased` checks `isStoredEmailHeldElsewhere` before sending. Test `[XIDAR8]`.
+- `accesses.getOne`: the history rows go through the same `forCaller` as the head (one line). Test `[ADCR13]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

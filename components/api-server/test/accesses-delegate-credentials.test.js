@@ -281,6 +281,20 @@ describe('[ADCR] accesses: credentials and a delegated personal access', functio
     assert.ok(JSON.stringify(asOwner.body).includes(FORMS.nested), 'the owner still reads the stored value');
   });
 
+  it('[ADCR13] an app access reading its own access with includeHistory gets no clientData credential in the history either', async function () {
+    const selfId = cuid();
+    const selfToken = cuid();
+    await fixtureUser.access({ id: selfId, type: 'app', token: selfToken, name: 'adcr-self', permissions: [{ streamId: 'adcr-s', level: 'read' }], clientData: plainClientData() });
+    const upd = await coreRequest.put(`/${username}/accesses/${selfId}`).set('Authorization', ownerToken).send({ name: 'adcr-self-2' });
+    assert.strictEqual(upd.status, 200, JSON.stringify(upd.body));
+    const res = await coreRequest.get(`/${username}/accesses/${selfId}`).set('Authorization', selfToken).query({ includeHistory: true });
+    assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+    assert.ok(Array.isArray(res.body.history) && res.body.history.length > 0, 'history returned: ' + JSON.stringify(res.body));
+    assert.strictEqual(res.body.access.token, selfToken, 'its own token is returned');
+    assertNoFormToken(res.body.access, 'ADCR13 head');
+    assertNoFormToken(res.body.history, 'ADCR13 history');
+  });
+
   describe('[ADCR-WH] webhooks of the owner', function () {
     const RECEIVER_SECRET = 'whsecret-' + cuid();
     const OWN_SECRET = 'whown-' + cuid();

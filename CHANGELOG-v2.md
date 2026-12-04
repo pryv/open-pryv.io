@@ -10,6 +10,9 @@
 - **The notice of an administrator's release of an external id is not mailed to an address another
   account holds now** (an account restored from an older backup): `notified: 'audit-only'`, as the
   password reset and the MFA change notice already do.
+- **`accesses.getOne` with `includeHistory`**: an app or shared access reading its own access got the
+  `history` rows' `clientData` with the credentials in URLs that another account stamped there (a consent
+  peer's endpoints); they are now removed there too, as on the head row and an older serial.
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

@@ -301,7 +301,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
           const wire = composeWireAccess(h, ref.base);
           delete wire.calls; // a snapshot's counters are internal, never reported
           wire.apiEndpoint = ApiEndpoint.buildForAccess(wire, context.user.username);
-          return showCredentials ? wire : withoutCredentials(wire);
+          return forCaller(showCredentials ? wire : withoutCredentials(wire));
         });
       } catch (err) {
         return next(errors.unexpectedError(err));
