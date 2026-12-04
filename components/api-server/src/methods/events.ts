@@ -387,12 +387,18 @@ export default async function (api: { register (...args: unknown[]): unknown }) 
     delete context.event;
     // special case no streamIds on event && deleted
     if (event.streamIds == null) { // event might be deleted - limit result to deleted property
+      // The deletions listing's rule: a record without streams is shown to an
+      // access that reads the whole store only; to any other it is unknown.
+      if (!context.access.isPersonal() && !(await context.access.canReadWholeStore('local'))) {
+        return next(errors.unknownResource('event', params.id));
+      }
       context.auditRecordCount = 1; // disclosed one record's existence (breach-scope)
       result.event = { id: event.id, deleted: event.deleted };
       return next();
     }
 
-    // same exclusions as events.get; an event this access cannot read is refused with `forbidden` (403)
+    // same exclusions as events.get; an event this access cannot read is refused with `forbidden` (403).
+    // Kept on purpose (not 404): event ids are random, and the answer is long-standing.
     if (!(await canReadEvent(context.access, event))) { return next(errors.forbidden()); }
     // Stored attachments always carry ids; the wire type keeps them optional.
     event.attachments = setFileReadToken(context.access, event.attachments as Array<{ id: string; readToken?: string }> | undefined);

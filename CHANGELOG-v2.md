@@ -45,6 +45,11 @@
   still lists and reads every webhook (URL credentials reduced). The owner's own access is unchanged.
 - **The OAuth review decision mail is not sent to an address another account holds now**, as the other
   mails to an account's stored address (`notified.mail: false`).
+- **Behaviour change: `events.getOne` on a deletion record** (no streams kept) answers 404
+  `unknown-resource` to an access that does not read the whole store, as the deletions listing leaves such
+  records out for it; it answered `{ id, deleted }` (or `{ id, modified }` with `includeHistory`) to any
+  token of the account. The personal access and an access reading `*` are unchanged. An event the access
+  cannot read is still answered 403 `forbidden` (kept: ids are random).
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 
