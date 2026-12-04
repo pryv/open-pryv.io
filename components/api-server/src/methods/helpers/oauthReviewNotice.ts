@@ -11,6 +11,7 @@ import { ErrorIds } from 'errors';
 import { getMall } from 'mall';
 import { describeMailCapability, isMailKindSwitchedOn } from 'business/src/emails/mailCapability.ts';
 import { getUsersRepository } from 'business/src/users/index.ts';
+import { isStoredEmailHeldElsewhere } from 'business/src/emails/heldAddress.ts';
 import { appStreamId, PORTAL_APP_ID } from 'oauth2/src/developer/apps.ts';
 import { sendmail, isLoggedMailFailure } from './mailing.ts';
 
@@ -184,7 +185,7 @@ async function writeNoticeEvent (userId: string, notice: ReviewNotice, now: numb
   }
 }
 
-/** The decision mail to the account; whether it went out. */
+/** The decision mail to the account (never to an address another account holds now); whether it went out. */
 export async function mailNotice (config: ConfigLike, user: { id: string; username: string }, notice: ReviewNotice,
   deps: { send?: SendFn } = {}): Promise<boolean> {
   try {
@@ -194,6 +195,7 @@ export async function mailNotice (config: ConfigLike, user: { id: string; userna
     const account = await (await getUsersRepository()).getUserByUsername(user.username);
     const email = account?.email;
     if (typeof email !== 'string' || email === '') return false;
+    if (await isStoredEmailHeldElsewhere(user.username, email, 'review decision notice', logger)) return false;
     const flag = (b: boolean) => (b ? 'true' : '');
     const substitutions: Record<string, string> = {
       USERNAME: user.username,

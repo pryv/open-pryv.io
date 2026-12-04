@@ -14,7 +14,8 @@
  * (registration does not prove it by default).
  *
  * Shared by the senders to the stored email (the password reset, the MFA
- * change notice, the auto-deletion notices, the external-id release notice),
+ * change notice, the auto-deletion notices, the external-id release notice,
+ * the OAuth review decision mail),
  * the restore report and the email
  * row reconcile.
  */

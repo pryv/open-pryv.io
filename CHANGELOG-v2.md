@@ -43,6 +43,8 @@
   webhooks it created** (those of the accesses it created): on the owner's webhooks `webhooks.update`,
   `webhooks.delete` and `webhooks.test` answer 403 `forbidden`, as `webhooks.rotateSecret` already did. It
   still lists and reads every webhook (URL credentials reduced). The owner's own access is unchanged.
+- **The OAuth review decision mail is not sent to an address another account holds now**, as the other
+  mails to an account's stored address (`notified.mail: false`).
 
 ### CMC: an accept through an invite link is answered once handled (behaviour change)
 

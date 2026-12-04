@@ -435,6 +435,31 @@ describe('[ADRV] developer submissions reviewed over HTTP', function () {
     assert.doesNotMatch(pug.renderFile(path.join(dir, 'html.pug'), { ...sub, REASON: '<b>x</b>' }), /<b>x<\/b>/, 'the reason is escaped');
   });
 
+  it('[ADRV10] the decision mail is not sent to an address another account holds now', async () => {
+    const who = await newUser();
+    const { platform } = require('platform');
+    const email = who.username + '@adrv.test';
+    const sent = [];
+    const send = (settings, template, recipient, substitutions, lang, cb) => { sent.push(recipient); cb(); };
+    const values = {
+      'services:email': { method: 'in-process', smtp: { host: 'smtp.adrv.test' }, defaultLang: 'en' },
+      'services:email:method': 'in-process',
+      'services:email:smtp:host': 'smtp.adrv.test'
+    };
+    const config = { get: (k) => values[k] };
+    const n = { subject: 'app', act: 'rejectSubmission', clientId: 'dev-x', appName: 'Adrv app', status: 'active', level: 'nonValidated', reason: 'logo missing' };
+    // The address changed hands (e.g. the account was restored from an older backup).
+    await platform.deleteUserUniqueField('email', email);
+    await platform.setUserUniqueField('adrvholder' + who.username.slice(0, 8), 'email', email);
+    try {
+      assert.equal(await notice.mailNotice(config, { id: who.userId, username: who.username }, n, { send }), false);
+      assert.deepEqual(sent, [], 'no mail to the address another account holds');
+    } finally {
+      await platform.deleteUserUniqueField('email', email);
+      await platform.setUserUniqueField(who.username, 'email', email);
+    }
+  });
+
   it('[ADRV7] a submission read is recorded in the platform trail (client and draft event, no content); withdrawn or replaced after the read, its approval answers 409; an audience the platform stopped offering is reported at the read and refuses the approval', async () => {
     const who = await newUser();
     const clientId = await createApp(who);
