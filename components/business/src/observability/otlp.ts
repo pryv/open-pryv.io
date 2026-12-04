@@ -182,11 +182,12 @@ function buildLogsPayload (input: LogsInput): Record<string, unknown> {
   };
 }
 
-/** Bucket index counts for one observation, against DURATION_BOUNDS. */
+/** Zeroed bucket counts: one per DURATION_BOUNDS entry, plus the overflow bucket. */
 function emptyBuckets (): number[] {
   return new Array(DURATION_BOUNDS.length + 1).fill(0);
 }
 
+/** The bucket of one observation: the first bound it does not exceed, else the overflow bucket. */
 function bucketIndex (valueMs: number): number {
   for (let i = 0; i < DURATION_BOUNDS.length; i++) {
     if (valueMs <= DURATION_BOUNDS[i]) return i;

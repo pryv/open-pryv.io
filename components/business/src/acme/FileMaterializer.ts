@@ -13,21 +13,23 @@ const require = createRequire(import.meta.url);
  * disk, and notify in-process http servers + (optionally) an
  * operator-supplied external reload script.
  *
- * Every core runs this loop (renewer or not). When the CA-holder core
- * renews a cert, rqlite replicates the new row into every core's local
- * rqlite snapshot; each core's materializer picks up the change on its
- * next tick and:
+ * Every core runs this loop (renewer or not). When the renewer core
+ * (`letsEncrypt.certRenewer: true`) renews a cert, rqlite replicates the
+ * new row into every core's local rqlite snapshot; each core's
+ * materializer picks up the change on its next tick and:
  *   1. Decrypts the keyPem via CertRenewer.getCertificate.
- *   2. Writes {tlsDir}/{hostnameDir}/fullchain.pem + privkey.pem (0600
+ *   2. Refuses a cert outside the local clock's validity window.
+ *   3. Writes {tlsDir}/{hostnameDir}/fullchain.pem + privkey.pem (0600
  *      on the key file).
- *   3. Calls onRotate(certPath, keyPath, hostname) — used by master.js
- *      to hot-swap the server's TLS context (https.Server.setSecureContext)
- *      AND to spawn letsEncrypt.onRotateScript if configured.
+ *   4. Calls onRotate(certPath, keyPath, hostname): AcmeOrchestrator.build
+ *      wires the master's hook (mirror to `http.ssl.*`, workers hot-swap
+ *      their TLS context) and letsEncrypt.onRotateScript if configured.
  *
- * Pure: no scheduling here — the caller drives the `checkOnce()` tick
+ * No scheduling here: the caller drives the `checkOnce()` tick
  * via setInterval or whatever scheduler fits. Detection is by SHA-256
  * fingerprint: the on-disk cert is hashed and compared to the incoming
- * one; no state is kept in memory.
+ * one; the only state kept in memory is the last refused fingerprint, so
+ * a refusal is logged once.
  */
 
 const fs = require('node:fs');
@@ -56,8 +58,8 @@ class FileMaterializer {
    * @param opts.certRenewer  - exposes getCertificate(hostname) returning decrypted record
    * @param opts.tlsDir       - root dir; certs go in <tlsDir>/<normalised-host>/
    * @param opts.hostname     - which hostname this core cares about (e.g. '*.mc.example.com')
-   * @param [opts.onRotate] - (certPath, keyPath, hostname) => Promise; called after a successful swap
-   * @param [opts.log]      - default: console.log
+   * @param [opts.onRotate] - (certPath, keyPath, hostname) => Promise; called after a successful write; its errors are logged
+   * @param [opts.log]      - default: console.log with an `[fm] ` prefix
    * @param [opts.validateCert] - (pem) => verdict; a cert outside the local clock's validity
    *                              window is not written. Default: checkValidityWindow, 30 s skew.
    */
@@ -82,9 +84,10 @@ class FileMaterializer {
 
   /**
    * Pull the current cert from PlatformDB. If it differs from what's on
-   * disk (or there's nothing on disk), write it and invoke onRotate.
-   * Returns `{ rotated: boolean, reason?: string }` so the caller can
-   * log / telemeter.
+   * disk (or there's nothing on disk) and passes validateCert, write it and
+   * invoke onRotate. Returns `{ rotated: boolean, reason: string }` so the
+   * caller can log / telemeter; reason is `no-cert-in-platformdb`,
+   * `unchanged`, `validity-<verdict reason>`, `initial-write` or `cert-changed`.
    */
   async checkOnce () {
     const cert = await this.#certRenewer.getCertificate(this.#hostname);
@@ -121,7 +124,7 @@ class FileMaterializer {
     try {
       await this.#onRotate(this.certPath, this.keyPath, this.#hostname);
     } catch (err: unknown) {
-      // onRotate failure is the operator's concern — surface it but don't
+      // onRotate failure is the operator's concern: surface it but don't
       // undo the file write (the new cert is valid either way).
       this.#log(`onRotate hook failed: ${(err as Error).message}`);
     }
@@ -145,9 +148,11 @@ function sha256 (s: string): string {
 }
 
 /**
- * Spawn `scriptPath` with env vars the operator can consume. Returns
- * { exitCode, stdout, stderr, durationMs }. Non-zero exits do NOT
- * throw — the caller logs and moves on (script-failure is non-fatal).
+ * Spawn `scriptPath` with env vars PRYV_CERT_HOSTNAME, PRYV_CERT_PATH and
+ * PRYV_CERT_KEYPATH. Returns { exitCode, stdout, stderr, durationMs };
+ * exitCode is 124 when killed on timeout, 127 when the spawn fails.
+ * Non-zero exits do NOT throw: the caller logs and moves on
+ * (script failure is non-fatal). Throws when scriptPath is not absolute.
  *
  * @param opts.scriptPath
  * @param opts.hostname

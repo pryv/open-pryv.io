@@ -20,8 +20,9 @@
  * refused to anything routable on the public internet. `https:` is always
  * fine, wherever it points.
  *
- * This module is the single definition, shared by the configuration path
- * (`bin/observability.js`) and the emitter (`startup.ts`). Keeping it in one
+ * This module is the single definition, shared by the configuration paths
+ * (`bin/observability.js`, the administration API) and the emitter
+ * (`startup.ts`). Keeping it in one
  * place is the point: when the check lived only in the CLI, writing the value
  * straight into PlatformDB, or exporting the environment variable, bypassed
  * it entirely, so the constraint described the tool rather than the traffic.

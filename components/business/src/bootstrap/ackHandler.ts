@@ -20,13 +20,14 @@ import type {} from 'node:fs';
  *
  * The handler is decoupled from Express so it can be unit-tested with a
  * fake `platformDB` and an in-memory `tokenStore`. The route wiring in
- * `routes/system.js` is a thin adapter over this function.
+ * `api-server/src/routes/system.ts` is a thin adapter over this function.
  *
  * Possible return.statusCode values:
- *   200 — token verified, core marked available
- *   400 — malformed body (missing coreId/token)
- *   401 — refused (reason logged server-side)
- *   500 — internal failure (caller should re-raise / log)
+ *   200: token verified, core marked available
+ *   400: malformed body (missing coreId/token)
+ *   401: refused (reason logged server-side)
+ * A failure of the token store or of `platformDB` is thrown, not returned:
+ * the route passes it on as an internal error.
  */
 
 type CoreInfo = { id: string; url?: string | null; hosting?: string | null; available?: boolean; [k: string]: unknown };

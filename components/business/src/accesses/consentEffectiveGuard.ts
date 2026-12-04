@@ -6,7 +6,7 @@
  */
 
 /**
- * Consent effective-permission guard — the tree-aware half of the
+ * Consent effective-permission guard: the tree-aware half of the
  * consent-grant rule.
  *
  * `permissionSet.checkConsentGrant` enforces `granted ⊆ offered` by EXACT
@@ -20,7 +20,7 @@
  *   - `[{A,read},{A.child,create-only}]` (A.child under A) → drop → child gains read
  * The `create-only` cases defeat any numeric-rank test (create-only ranks
  * ABOVE read yet masks reads), and ancestry is by `parentId` in the
- * stream store — not derivable from the flat streamId strings. So the only
+ * stream store, not derivable from the flat streamId strings. So the only
  * correct check resolves each level THROUGH the user's stream tree.
  *
  * This guard does exactly that by reusing `AccessLogic`'s resolution
@@ -28,12 +28,11 @@
  * and the offered permission sets, then comparing per-capability at every
  * offered streamId via the pure `levelCapabilityExcess`. It runs at the
  * accept paths (oauth2 `/accept`, cmc native accept) where the user
- * context / mall exists — `permissionSet` itself stays pure (no tree).
+ * context / mall exists; `permissionSet` itself stays pure (no tree).
  *
- * SCOPE: stream permissions only. Feature permissions (`selfRevoke` /
- * `selfAudit` `forbidden`) are a self-limiting axis, not stream data
- * access, and are not part of the masking class; they are left to the
- * pure entry-subset check.
+ * SCOPE: stream permissions only. Feature permissions (a `forbidden`
+ * setting) are a self-limiting axis, not stream data access, and are not
+ * part of the masking class; they are left to the pure entry-subset check.
  */
 
 import type { Permission, StreamPermission, PermissionLevel } from '../types/public.ts';
@@ -41,13 +40,13 @@ import type { StreamCapabilities } from './permissionSet.ts';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
-// permissionSet is pure (types only) — safe to load eagerly. AccessLogic
+// permissionSet is pure (no config, no I/O): safe to load eagerly. AccessLogic
 // pulls the mall + boiler chain, so it is required LAZILY inside the
 // production resolver: callers that inject resolvers (tests) never load it.
 const { levelCapabilityExcess } = require('./permissionSet.ts');
 
 /** Resolve a permission set's EFFECTIVE level at a stream (through the
- * hierarchy) — the seam the AccessLogic backing plugs into, and the seam
+ * hierarchy): the seam the AccessLogic backing plugs into, and the seam
  * tests inject a fake tree through. */
 export type LevelResolver = (fullStreamId: string) => Promise<PermissionLevel | null | undefined>;
 
@@ -70,7 +69,7 @@ function streamPermissions (perms: Permission[]): StreamPermission[] {
 /**
  * Pure decision core: for each offered streamId, compare the granted vs
  * offered effective level and flag any capability granted confers that
- * offered does not. Checking the offered streamIds is sufficient — every
+ * offered does not. Checking the offered streamIds is sufficient: every
  * mask originates at a dropped offered entry's own streamId, and a broader
  * grant there also covers each of its descendants.
  */

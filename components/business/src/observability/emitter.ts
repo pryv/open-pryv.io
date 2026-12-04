@@ -119,7 +119,7 @@ function nowMs (): number {
  * `detail` names the offending value and is written to the LOCAL log only,
  * never to a payload. Without it, a misconfigured deployment reports a
  * rising `telemetry.dropped` with no way to find out what is being
- * refused — which is how the emitter's first deployment spent a cycle
+ * refused, which is how the emitter's first deployment spent a cycle
  * being diagnosed from the outside. Local logs already contain
  * identifiers; this adds no exposure.
  */
@@ -168,10 +168,10 @@ function addToHistogram (name: string, attributes: Attributes, valueMs: number):
  * Record one completed API call: a call counter, a duration observation,
  * and (when it failed) an error counter.
  *
- * @param methodId — a registered API method id.
- * @param statusClass — '2xx' | '3xx' | '4xx' | '5xx'.
- * @param durationMs — wall-clock duration of the call.
- * @param errorCode — registry code when the call failed.
+ * @param methodId a registered API method id.
+ * @param statusClass '2xx' | '3xx' | '4xx' | '5xx'.
+ * @param durationMs wall-clock duration of the call.
+ * @param errorCode registry code when the call failed.
  */
 function recordApiCall (
   methodId: string, statusClass: string, durationMs: number, errorCode?: string | null
@@ -217,8 +217,8 @@ function recordAuditLoss (kind: string, lossReason: string): void {
 
 /**
  * Report one server-side failure: registry code, class name and sanitized
- * stack. Client-side (4xx) failures are counted by `recordApiCall` and do
- * not come through here.
+ * stack. The caller decides what is reported (`classify` in
+ * errorRegistry.ts); other failures are only counted by `recordApiCall`.
  */
 function reportError (err: unknown, code: string, methodId?: string | null): void {
   if (config == null) return;

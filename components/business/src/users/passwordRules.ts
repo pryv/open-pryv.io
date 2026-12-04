@@ -33,7 +33,8 @@ let singleton: PasswordRules | null = null;
 let userAccountStorage: UserAccountStorageLike | null = null;
 
 /**
- * Return the password rules singleton, initializing it with the given settings if needed.
+ * Return the password rules singleton, initializing it on first call (user
+ * account storage, and the `auth` settings read from config at each check).
  */
 async function get (): Promise<PasswordRules> {
   if (!singleton) {
@@ -57,7 +58,8 @@ async function init (): Promise<PasswordRules> {
   return {
     getPasswordExpirationAndChangeTimes,
     /**
-     * @throws {APIError} If the password does not follow the configured rules
+     * @throws {APIError} If the current password is younger than the
+     *   configured minimum age
      */
     async checkCurrentPasswordAge (userId: string) {
       await checkMinimumAge(userId);

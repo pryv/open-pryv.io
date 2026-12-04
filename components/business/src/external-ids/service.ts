@@ -393,7 +393,9 @@ export class ExternalIdsService {
    *     another core holds the id by now, the local row is deleted (lost);
    *   - a local row of a namespace that no longer exists: reported, never deleted
    *     (a lost namespace row is noticed, not silently erased).
-   * Rows pointing at other cores are never touched. Idempotent.
+   * Rows pointing at other cores are never touched. Idempotent. An empty local
+   * table facing self-rows deletes nothing unless `forceEmptyLocal`
+   * (`refusedEmptyLocal` in the summary).
    */
   async reconcile (options: {
     dryRun: boolean,

@@ -8,11 +8,6 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const DataMatrix = require('./data_matrix.ts').default;
 
-/**
- * Convert a timestamp (seconds) or ISO string to a quoted date string
- * for InfluxQL / series WHERE clauses.
- * @param v - timestamp in seconds or ISO date string
- */
 type Timestamp = number;
 type SeriesQuery = {
   from?: Timestamp;
@@ -38,6 +33,11 @@ type SeriesData = {
  */
 const MAX_DELTA_TIME_S = 2 ** 63 / 1e9;
 
+/**
+ * Convert a timestamp (seconds) or ISO string to a quoted date string
+ * for InfluxQL / series WHERE clauses.
+ * @param v - timestamp in seconds or ISO date string
+ */
 function timestampToDateString (v: number | string): string {
   const date = new Date(typeof v === 'number' ? v * 1000 : v);
   return "'" + date.toISOString().replace('T', ' ').replace('Z', '000000') + "'";
@@ -96,7 +96,9 @@ class Series {
     return this.connection.writeMeasurement(this.name, points, appendOptions);
   }
 
-  /** Queries the given series, returning a data matrix.
+  /** Queries the series for the points with `from <= deltaTime < to`
+   * (seconds; an absent or zero bound sets no limit), in time order, and
+   * resolves to a data matrix.
    */
   query (query: SeriesQuery) {
     const queryOptions = { database: this.namespace };
@@ -117,7 +119,8 @@ class Series {
       .then((rows) => this.transformResult(rows as Array<Record<string, unknown>>));
   }
 
-  /** Transforms an IResult object into a data matrix.
+  /** Transforms the rows a series query returns into a data matrix, the
+   * engine's `time` column (milliseconds) becoming `deltaTime` (seconds).
    */
   transformResult (result: Array<Record<string, unknown>>) {
     if (result.length <= 0) { return DataMatrix.empty(); }

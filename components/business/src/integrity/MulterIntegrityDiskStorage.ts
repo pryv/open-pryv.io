@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 /**
  * Inspired from multer/storage/DiskStorage
  * Add an integrity field to file upload following the subresource integrity schema
- *  <algo>-<base64 digest>
+ *  <algo>-<base64 digest> (always sha256 here)
  * https://developer.mozilla.org/en-US/docs/Web/Security/Subresource_Integrity
  */
 const fs = require('fs');
@@ -39,7 +39,10 @@ function getDestination (_req: MulterReq, _file: MulterFile, cb: GetDestCb) {
 }
 
 /**
- * @function IntegrityMulterDiskStorage - Returns a StorageEngine implementation configured to store files on the local file system and computes a hash.
+ * A multer StorageEngine that stores each upload on the local file system
+ * (`opts.destination`, created when a string, else the OS temp directory;
+ * `opts.filename`, else 32 random hex characters) and computes its sha256
+ * integrity on the way.
  */
 function MulterIntegrityDiskStorage (this: MulterIntegrityDiskStorageInstance, opts: StorageOpts) {
   this.getFilename = (opts.filename || getFilename);
@@ -97,8 +100,7 @@ MulterIntegrityDiskStorage.prototype._removeFile = function _removeFile (_req: M
 };
 
 /**
- * Multer disk storage
- * @module IntegrityMulterIntegrityDiskStorage
+ * A new MulterIntegrityDiskStorage for `opts`.
  */
 export default function (opts: StorageOpts) {
   return new (MulterIntegrityDiskStorage as unknown as new (opts: StorageOpts) => MulterIntegrityDiskStorageInstance)(opts);

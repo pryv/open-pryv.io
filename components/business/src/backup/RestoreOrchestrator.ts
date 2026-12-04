@@ -74,7 +74,9 @@ function assertRestorableUsernames (usernames: unknown[], isReserved: (name: str
 /**
  * Orchestrates restore from a backup archive into the current core.
  * Reads from a BackupReaderLike and writes into StorageLayer, UserAccountStorage,
- * AuditStorage, EventFiles, PlatformDB.
+ * AuditStorage, EventFiles, the series engine, the managed store, the
+ * external ids, the users index and PlatformDB (routing, unique and indexed
+ * rows, aliases, erasure ledger, DNS records).
  */
 class RestoreOrchestrator {
   // Storage handles, modelled by the `*Like` structural interfaces below
@@ -163,8 +165,14 @@ class RestoreOrchestrator {
    * @param [options.overwrite=true] - clearAll before import
    * @param [options.skipPlatform=false] - skip platform data
    * @param [options.skipConflicts=false] - skip conflicting users instead of failing
-   * @param [options.deleteOnSuccess=false] - delete backup data after successful restore
-   * @param [options.moveOnSuccess] - move backup data to this path after successful restore
+   *   (requires `deleteOnSuccess` or `moveOnSuccess`)
+   * @param [options.deleteOnSuccess=false] - the caller deletes the backup after
+   *   a successful restore (not acted on here)
+   * @param [options.moveOnSuccess] - the caller moves the backup to this path
+   *   after a successful restore (not acted on here)
+   * @param [options.restoreErased=false] - restore accounts erased after the backup
+   * @param [options.deferRestoredStamp=false] - see `RestoreOptions`
+   * @param [options.skipManaged=false] - see `RestoreOptions`
    */
   async restoreAllUsers (reader: BackupReaderLike, options: RestoreOptions = {}) {
     const opts: RestoreOptions = Object.assign({ overwrite: true, skipPlatform: false, skipConflicts: false }, options);
@@ -533,7 +541,7 @@ class RestoreOrchestrator {
       // entries: releasing by id would remove them too.
       indexedHere = this.preExistingAccounts?.has(targetUserId) !== true;
     } catch (e) {
-      // User may already exist — that's fine if we're overwriting
+      // The user may already exist: fine when overwriting
       if (!opts.overwrite) throw e;
     }
     try {
@@ -623,15 +631,17 @@ class RestoreOrchestrator {
       await this._clearUserData(user, targetUserId, username);
     }
 
-    // Import order matters for logical consistency:
+    // Import order, for logical consistency:
     // 1. Streams (events and accesses reference streamIds)
     // 2. Accesses (may reference streams via permissions)
     // 3. Profile, Webhooks (independent)
     // 4. Events (reference streams, may have headId references to other events)
-    // 5. Attachments (reference events)
-    // 6. Account data, Audit (independent)
-    // Note: no FK constraints in MongoDB or PostgreSQL, but order is kept
-    // for correctness if constraints are added in the future.
+    // 5. Managed store data
+    // 6. Attachments (reference events)
+    // 7. Account data, Audit, Series (independent)
+    // 8. External ids and SSO bindings: read here, written by the caller
+    // No engine enforces foreign keys between these collections, but the
+    // order is kept in case constraints are added.
     const streams: unknown[] = [];
     for await (const stream of await userReader.readStreams()) {
       streams.push(stream);
@@ -743,7 +753,8 @@ class RestoreOrchestrator {
       }
     }
 
-    // Series (optional — skip if no series engine configured)
+    // Series (optional: skipped when no series engine is configured), all
+    // written under the username
     if (this.seriesConnection) {
       try {
         const seriesMeasurements: unknown[] = [];
@@ -1143,11 +1154,9 @@ class RestoreOrchestrator {
   }
 
   async _importEvents (user: UserRef, events: unknown[]) {
-    // Use BaseStorage importAll via callback (same path as existing migration)
-    // The storageLayer doesn't expose events directly, but the engine's
-    // local data store does via the events collection.
-    // For now, we use iterateAllEvents' sibling — the events store on storageLayer.
-    // If not available, fall back to inserting via the data store module.
+    // The engine's events store on the storage layer imports them (the
+    // counterpart of the backup's events.exportAll). An engine without
+    // events.importAll restores no event, silently.
     const eventsStore = this.storageLayer.events;
     if (eventsStore && typeof eventsStore.importAll === 'function') {
       await fromCallback(
@@ -1266,10 +1275,8 @@ class RestoreOrchestrator {
   }
 
   async _restoreAudit (targetUserId: string, auditEvents: unknown[]) {
-    // `AuditStorage.forUser` is async (returns Promise<UserAuditDatabase>). The
-    // backup/export path awaits it; this restore path must do the same. Without
-    // the await, `forUser(...)` stayed a pending Promise whose `.importAllEvents`
-    // was undefined, so the audit trail was silently dropped on restore.
+    // `AuditStorage.forUser` is async (returns Promise<UserAuditDatabase>):
+    // awaited, or `.importAllEvents` would be read on a pending Promise.
     if (this.auditStorage == null || auditEvents.length === 0) return;
     const userAudit = await this.auditStorage.forUser(targetUserId);
     // Every row goes to the restored account's trail: a row naming another
@@ -1424,7 +1431,7 @@ class RestoreOrchestrator {
           });
         }
       } catch (e) {
-        // getUserId throws if not found — that's fine, no conflict
+        // getUserId throws if not found: no conflict
       }
 
       // Check if userId already exists with a different username
@@ -1439,7 +1446,7 @@ class RestoreOrchestrator {
           });
         }
       } catch (e) {
-        // Not found — no conflict
+        // Not found: no conflict
       }
     }
     return conflicts;
@@ -1476,9 +1483,9 @@ class RestoreOrchestrator {
         continue;
       }
       // v1 backups (and old v2 exports) write raw `{key, value}` entries straight from
-      // the SQLite/MongoDB platform-wide store. v2 platformDB.importAll expects the
-      // parsed shape `{username, field, value, isUnique}` (matching exportAll output).
-      // Bridge both shapes here so v1→v2 migrations restore platform data correctly.
+      // the v1 platform-wide store. `_writePlatform` writes the parsed shape
+      // `{username, field, value, isUnique}` (the shape platformDB.exportAll returns):
+      // both shapes are bridged here so v1 to v2 migrations restore platform data.
       if (item.username == null && typeof item.key === 'string') {
         const parsed = parseRawPlatformEntry(item as { key: string; value: string });
         if (parsed) data.push(parsed);
@@ -1487,7 +1494,7 @@ class RestoreOrchestrator {
         data.push(item as PlatformEntry);
       }
     }
-    // v1 enterprise register mappings → v2 user-core rows.
+    // v1 enterprise register mappings to v2 user-core rows.
     //
     // The v1 register's `{username}:server` Redis entries are exported to
     // `register/servers.jsonl.gz` by `dev-migrate-v1-v2 export-register.js`.
@@ -1497,11 +1504,9 @@ class RestoreOrchestrator {
     // user-lookup flow returns NXDOMAIN for every restored user.
     //
     // Mapping: the v1 server value is a hostname (e.g. "co1.pryv.me") that
-    // no longer exists in v2. We fall back to the single registered core
-    // on the destination — this is the common case for a single-core
-    // restore (e.g. 14 users on me-dns1 → all land on core-use1).
-    // Multi-core destinations that want a specific core mapping can be
-    // supported later via an options.coreMap callback.
+    // no longer exists in v2. The mappings are kept only when the destination
+    // has exactly one available core, which they then all name; with none or
+    // several, they are not read and no user-core row is written from them.
     try {
       const cores = typeof this.platformDB.getAllCoreInfos === 'function'
         ? await this.platformDB.getAllCoreInfos()
@@ -1515,8 +1520,8 @@ class RestoreOrchestrator {
         }
       }
     } catch (err: unknown) {
-      // readServerMappings is optional (default impl is a no-op) — any
-      // error here should not fail the whole restore.
+      // readServerMappings yields nothing when the backup has no register
+      // data; an error here does not fail the whole restore.
       this.logger.warn('Restoring register/ server mappings failed: ' + (err as Error).message);
       read.mappingUsernames = [];
     }
@@ -1699,7 +1704,7 @@ class RestoreOrchestrator {
     } else if (read.defaultCoreId != null && read.mappingUsernames.length > 0) {
       try {
         // Write through the Platform hashing layer (not the raw engine) so
-        // the user-core key is the HMAC token in hashed mode — otherwise a
+        // the user-core key is the HMAC token in hashed mode; otherwise a
         // restored mapping is stored cleartext and `platform.getUserCore`
         // (which hashes the lookup) never finds it.
         const platform = this.coreRouting ?? await require('platform').getPlatform();
@@ -1739,11 +1744,11 @@ class RestoreOrchestrator {
 }
 
 /**
- * Parse a raw platform entry `{key, value}` (as written by v1's SQLite/MongoDB
- * platform-wide store) into the canonical shape `{username, field, value, isUnique}`
- * expected by `PlatformDB.importAll`.
+ * Parse a raw platform entry `{key, value}` (as written by v1's platform-wide
+ * store) into the canonical shape `{username, field, value, isUnique}` that
+ * `_writePlatform` writes.
  *
- * Only handles `user-unique/{field}/{value}` and `user-indexed/{field}/{username}` —
+ * Only handles `user-unique/{field}/{value}` and `user-indexed/{field}/{username}`,
  * the only key types present in v1 platform data. Other key types (user-core,
  * core-info, invitation) are v2-only and have no v1 equivalent; returns null.
  */
@@ -1836,6 +1841,8 @@ function emptyExtIdSummary (): ExternalIdRestoreSummary {
 
 type DiscardableStream = { destroy?: () => void; closed?: boolean; on?: (event: string, fn: () => void) => unknown; once?: (event: string, fn: () => void) => unknown };
 
+/** How long `discardStream` waits for a discarded stream to close by default. */
+const DISCARD_TIMEOUT_MS = 10_000;
 /**
  * Let go of an attachment stream that is not read, and wait until it is
  * closed. A file stream opens its file asynchronously and `destroy()` does
@@ -1845,7 +1852,6 @@ type DiscardableStream = { destroy?: () => void; closed?: boolean; on?: (event: 
  * The wait is bounded (`timeoutMs`): a stream from a reader that never emits
  * `close` must not stall the restore; `onTimeout` reports it.
  */
-const DISCARD_TIMEOUT_MS = 10_000;
 async function discardStream (stream: unknown, onTimeout: () => void, timeoutMs: number = DISCARD_TIMEOUT_MS): Promise<void> {
   const s = stream as DiscardableStream | null;
   if (s == null || typeof s.destroy !== 'function') return;
@@ -1870,12 +1876,11 @@ export default RestoreOrchestrator;
 export { RestoreOrchestrator };
 
 // Local type aliases for the shapes this orchestrator threads through.
-// BackupReaderLike is a structural interface — the concrete reader implementations
-// live alongside (BackupReaderTar, BackupReaderDir, ...) and don't formally
-// implement an interface yet.
+// BackupReaderLike is a structural type: the methods this orchestrator calls
+// on a reader (such as storages/interfaces/backup/FilesystemBackupReader.ts).
 type UserRef = { id: string };
 
-// Structural slices of the storage handles — the methods this orchestrator
+// Structural slices of the storage handles: the methods this orchestrator
 // calls. Tighten further if/when these stores expose formal interfaces.
 type CollectionStore = {
   importAll (user: UserRef, items: unknown[], cb: NodeCallback): void;

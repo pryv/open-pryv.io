@@ -6,27 +6,26 @@
  */
 import crypto from 'node:crypto';
 /**
- * At-rest encryption helper for PlatformDB-stored TLS certificate and ACME
- * account private keys.
+ * At-rest encryption helper for PlatformDB-stored secrets: TLS certificate
+ * and ACME account private keys (CertRenewer), observability secrets
+ * (Platform).
  *
  * Problem: rqlite-replicated snapshots carry every row of the keyValue
  * table. If a cert's keyPem sits there in plaintext, any node that can
  * read the snapshot (or any off-host backup of it) yields the private
- * key. Today's platform-wide secrets (adminAccessKey,
- * filesReadTokenSecret) avoid this by living in YAML, not PlatformDB.
- * Auto-renewed certs NEED to replicate — so we keep them in PlatformDB
+ * key. Platform-wide secrets such as adminAccessKey and
+ * filesReadTokenSecret avoid this by living in YAML, not PlatformDB.
+ * Auto-renewed certs NEED to replicate, so we keep them in PlatformDB
  * but encrypt the sensitive bits at rest.
  *
  * Model:
- *   - The encryption key is a 32-byte symmetric key derived via
- *     HKDF-SHA256 from a single source-of-truth byte string, parameterised
- *     by a `purpose` label so we can run multiple independent "key
- *     schedules" without needing separate source material.
- *   - The caller chooses the source-of-truth byte string. For the
- *     cluster-CA-holder topology this is the CA private key's DER bytes;
- *     for a future per-cluster `platform_key` it would be that key.
- *     This module does NOT take a stance on WHICH source to use —
- *     that's a wiring decision in the caller.
+ *   - The encryption key is 32 bytes. `deriveKey()` derives one via
+ *     HKDF-SHA256 from source material and a `purpose` label, so one
+ *     source can feed several independent keys.
+ *   - The caller chooses the source and purpose: CertRenewer derives from
+ *     `letsEncrypt.atRestKey` (its version-1 envelopes use that key as
+ *     is), Platform derives from `auth.adminAccessKey` per observability
+ *     setting.
  *   - AES-256-GCM for the actual encryption. Fixed 1-byte envelope
  *     version prefix so we can rev the format later.
  *
@@ -67,9 +66,11 @@ function aadOf (context: string): Buffer {
 /**
  * Derive a 32-byte AES key from arbitrary source material + a purpose
  * label. The purpose lets one source key feed multiple independent
- * schedules (e.g. one for TLS certs, one for future uses).
+ * keys (e.g. one for TLS certs, one per observability secret).
  *
- * @param source - source material (e.g. CA private key DER bytes)
+ * Throws when source or purpose is empty.
+ *
+ * @param source        - source material (e.g. the configured `letsEncrypt.atRestKey`)
  * @param purpose       - label, e.g. 'pryv-at-rest-tls-v1'
  * @param [salt]        - optional salt; default: empty (acceptable because source has entropy)
  */
@@ -88,7 +89,8 @@ function deriveKey (source: string | Buffer, purpose: string, salt: Buffer = Buf
 
 /**
  * Encrypt a plaintext string or Buffer with a 32-byte key. Returns a
- * base64-encoded envelope safe to store in a JSON field.
+ * base64-encoded envelope safe to store in a JSON field. Throws on a
+ * missing plaintext, a wrong-size key or an unsupported version.
  *
  * @param key - 32 bytes
  * @param context - the row that holds the envelope (authenticated in version 2, not stored; ignored in version 1)

@@ -10,7 +10,7 @@ const { createHash, createHmac } = require('node:crypto');
 const errors = require('errors').factory;
 
 /**
- * Limits on SMS sends, checked before every SMS the core has sent (a login
+ * Limits on SMS sends, checked before every SMS the core sends (a login
  * challenge, an `mfa.challenge` re-send, an SMS `mfa.activate`), in both SMS
  * modes. Four budgets, each 0 to disable:
  *  - `minIntervalSeconds` between two sends on one MFA session;

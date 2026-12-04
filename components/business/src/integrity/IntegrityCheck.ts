@@ -10,10 +10,6 @@ const require = createRequire(import.meta.url);
 const { fromCallback } = require('utils');
 const errors = require('errors').factory;
 
-/**
- * Per-user and system-wide integrity verification.
- * Recomputes hashes on events and accesses and compares against stored values.
- */
 type StorageLayer = {
   accesses: {
     exportAll: (user: { id: string }, cb: (err: Error | null, items?: AccessLike[]) => void,
@@ -35,7 +31,7 @@ type StoreReport = { status: StoreCheckStatus; checked: number; errors: Array<Re
 type Report = {
   userId: string;
   username?: string;
-  ok: boolean;          // no integrity errors found — says nothing about coverage
+  ok: boolean;          // no integrity errors found; says nothing about coverage
   verified: boolean;    // every store was actually checked (all statuses 'checked')
   events: StoreReport;
   accesses: StoreReport;
@@ -59,8 +55,13 @@ type RetainedReport = {
 const MANAGED_STORE_ID = '_managed';
 const RETAINED_PAGE = 200;
 
+/**
+ * Per-user and system-wide integrity verification.
+ * Recomputes hashes on events (local and managed store) and accesses and
+ * compares against stored values.
+ */
 class IntegrityCheck {
-  // Set by init() before any check* method runs — the `!` uses rely on it.
+  // Set by init() before any check* method runs: the `!` uses rely on it.
   storageLayer: StorageLayer | null;
   integrity: Integrity | null;
   logger: Logger | null;
@@ -257,7 +258,7 @@ class IntegrityCheck {
 
     report.events.status = 'checked';
     for (const event of events) {
-      // Normalize _id -> id for MongoDB raw docs
+      // Normalize _id -> id for a row that carries one
       if (event._id != null && event.id == null) {
         event.id = typeof event._id === 'object' ? String(event._id) : event._id as string;
       }
@@ -345,7 +346,7 @@ class IntegrityCheck {
       report.accesses.errors.push({ accessId: u.accessId, error: 'integrity not verifiable: ' + u.reason });
     }
     for (const access of accesses) {
-      // Normalize _id -> id for MongoDB raw docs
+      // Normalize _id -> id for a row that carries one
       if (access._id != null && access.id == null) {
         access.id = typeof access._id === 'object' ? String(access._id) : access._id as string;
       }
@@ -396,13 +397,3 @@ function managedRetainedSource (): ManagedRetainedSource | null {
 
 export default IntegrityCheck;
 export { IntegrityCheck };
-/**
- * @typedef {Object} IntegrityReport
- * @property {string} userId
- * @property {string} [username]
- * @property {boolean} ok - no integrity errors were found (says nothing about coverage)
- * @property {boolean} verified - every store was actually checked (both statuses 'checked')
- * @property {{status: string, checked: number, errors: Array}} events
- * @property {{status: string, checked: number, errors: Array}} accesses
- * @property {{status: string, checked: number, errors: Array}} [managedEvents] - when the core mounts the managed store
- */

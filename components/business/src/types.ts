@@ -66,7 +66,7 @@ function getEventTypesLoadState (): EventTypesLoadState {
 // Test-only: reset the (module-singleton) load state to its pristine, never-loaded
 // form so a suite can exercise the degraded/recovery transitions independently of
 // what ran before it. Not used in production. Note: this resets the load state
-// ONLY, not `defaultTypes` — a previously-merged dictionary stays in effect, so
+// ONLY, not `defaultTypes`: a previously-merged dictionary stays in effect, so
 // this reproduces "degraded" (isDegraded()===true) but not the embedded-only type
 // set of a real boot-degraded core.
 function _resetEventTypesLoadStateForTests (): void {
@@ -289,10 +289,10 @@ class TypeValidator {
     return content;
   }
 }
-// A repository of types that Pryv knows about. Currently, this is seeded from
-// 'types/event-types.default.json' in this component. Also, once the server
-// is running, a list is downloaded from the internet (pryv.com) that will
-// extend the built in types.
+// A repository of types that Pryv knows about. It is seeded from
+// 'types/event-types.default.json' in this component; once the server is
+// running, a catalogue loaded from the configured event types sources
+// (`tryUpdateFrom`) is applied onto it.
 //
 // There are several different kind of types:
 //
@@ -305,13 +305,13 @@ class TypeValidator {
 // Complex types are objects with attributes, each attribute being itself either
 // of a complex or a basic type. E.g. 'message/email'.
 //
-// Basic types are 'number', 'string' and others. These are the types of a
-// single element of data.
+// Basic types hold a single value of a value type ('number', 'string', ...),
+// e.g. 'mass/kg'.
 //
 // Synopsis:
 //
 //    const repo = new TypeRepository();
-//    await repo.tryUpdate(someUrl);
+//    await repo.tryUpdateFrom(sources, apiVersion);
 //
 //    const type = repo.lookup('mass/kg');
 //    const seriesType = repo.lookup('series:mass/kg');
@@ -328,14 +328,14 @@ class TypeRepository {
   }
 
   /**
-   * Simple version of validate - to be used
+   * Validates the content of an event against the schema of its type and
+   * resolves to that content (null when absent). Rejects with the validator's
+   * error list on content that does not match, and with an Error when the
+   * schema cannot be compiled or the type is not in the dictionary.
    *
-   * In api-server, use only:
-   * - isSeriesType()
-   * - isKnown()
-   * - validate()
-   *
-   * The old path: lookup(), then validator() are too heavy
+   * The light path for event content: the api-server uses `isSeriesType()`,
+   * `isKnown()` and this method; `lookup()` then `validator()` is the heavier
+   * one.
    */
   async validate (event: EventLike) {
     const content = event.content != null ? event.content : null;
@@ -350,9 +350,9 @@ class TypeRepository {
       });
   }
 
-  // Returns true if the type given by `name` is known by Pryv. To be known,
-  // it needs to be part of our standard types list that we load on startup
-  // (#tryUpdate).
+  // Returns true if the type given by `name` is known by Pryv: part of the
+  // bundled types list or of a catalogue applied since (#tryUpdate). A series
+  // type is known when its leaf type is.
   //
   isKnown (name: string): boolean {
     if (isSeriesType(name)) {
@@ -379,7 +379,7 @@ class TypeRepository {
   // `#isKnown`. Pryv types are either leaf types ('mass/kg', 'position/wgs84')
   // or series types ('series:LEAFTYPE').
   //
-  // @throw {TypeDoesNotExistError} when name doesn't refer to a built in type.
+  // @throw {TypeDoesNotExistError} when name doesn't refer to a known type.
   //
   lookup (name: string) {
     if (isSeriesType(name)) {
@@ -397,9 +397,10 @@ class TypeRepository {
     return new TypeValidator();
   }
 
-  // Tries to update the stored type definitions with a file found on the
-  // internet.
-  //
+  // Tries to update the stored type definitions with the catalogue at
+  // `sourceURL` (https, or a `file://` path for tests), applied onto the
+  // current one (see `applyCatalogue`). Throws when it cannot be loaded or is
+  // not a valid catalogue; the load state records the outcome.
   //
   // `options.guarded` (a URL from the platform store that is not the core's
   // local value): https only, no credentials, no host resolving to a private,

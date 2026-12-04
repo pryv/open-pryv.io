@@ -154,7 +154,7 @@ const LOGO_HOSTS_VALUE = Object.freeze({
 });
 
 /**
- * The keys of the current batch: the service information (`/service/info`).
+ * The service information keys (`/service/info`).
  * A key still needs a local value where the boot checks require one
  * (config-validation: name, home, support, terms, eventTypes); a row replaces
  * it once the core runs. `service.assets` is held by its leaf
@@ -272,6 +272,17 @@ const OAUTH_KEYS: Record<string, KeyDef> = {
   'oauth.logoHosts': OAUTH(LOGO_HOSTS_VALUE, { ownerOnly: true })
 };
 
+// admin/portalDefaults.ts PORTAL_SPACES, admin/config.ts MODULE_ID_RE, admin/capabilities.ts
+// CUSTOM_CAPABILITY_RE and MAX_CUSTOM_CAPABILITIES (checked by a unit test).
+const PORTAL_SPACE_NAMES: readonly string[] = Object.freeze(['admin', 'developer']);
+const MODULE_IDS_VALUE = Object.freeze({
+  type: 'array',
+  maxItems: 100,
+  uniqueItems: true,
+  items: { type: 'string', maxLength: 100, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$' }
+});
+const PORTAL_ORIGIN = (schema: Record<string, unknown>): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, portalOrigin: true, capability: 'config', crossCheck: adminConfigProblems });
 /**
  * What the portal shows (`GET /system/portal/settings`, read at each call:
  * a change applies at once). Presentation only: every route still checks its
@@ -284,17 +295,6 @@ const OAUTH_KEYS: Record<string, KeyDef> = {
  * administer from a browser: owner-only, with a recent second factor and the
  * lockout guard (`portalOrigin`).
  */
-// admin/portalDefaults.ts PORTAL_SPACES, admin/config.ts MODULE_ID_RE, admin/capabilities.ts
-// CUSTOM_CAPABILITY_RE and MAX_CUSTOM_CAPABILITIES (checked by a unit test).
-const PORTAL_SPACE_NAMES: readonly string[] = Object.freeze(['admin', 'developer']);
-const MODULE_IDS_VALUE = Object.freeze({
-  type: 'array',
-  maxItems: 100,
-  uniqueItems: true,
-  items: { type: 'string', maxLength: 100, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$' }
-});
-const PORTAL_ORIGIN = (schema: Record<string, unknown>): KeyDef =>
-  ({ schema, appliesAt: 'live', sensitive: false, stepUp: true, ownerOnly: true, portalOrigin: true, capability: 'config', crossCheck: adminConfigProblems });
 const PORTAL_KEYS: Record<string, KeyDef> = {
   'portal.spaces': {
     schema: { type: 'array', minItems: 1, maxItems: PORTAL_SPACE_NAMES.length, uniqueItems: true, items: { enum: [...PORTAL_SPACE_NAMES] } },
@@ -325,6 +325,8 @@ const PORTAL_KEYS: Record<string, KeyDef> = {
   }
 };
 
+// Stream ids inside the store follow the creation rule of the local store.
+const MANAGED_STREAM_ID_VALUE = Object.freeze({ type: 'string', maxLength: 110, pattern: '^:_managed:[a-z0-9-]{0,100}$' });
 /**
  * The user policy of the managed store (`managedStorage.userAccess.permissions`):
  * the stream permissions of the managed store the account holder gets, and
@@ -334,8 +336,6 @@ const PORTAL_KEYS: Record<string, KeyDef> = {
  * the full check (an id naming the same stream twice) gives nothing.
  * Capability `managedStorage`, a write needs a recent second factor.
  */
-// Stream ids inside the store follow the creation rule of the local store.
-const MANAGED_STREAM_ID_VALUE = Object.freeze({ type: 'string', maxLength: 110, pattern: '^:_managed:[a-z0-9-]{0,100}$' });
 const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
   'managedStorage.userAccess.permissions': {
     schema: {

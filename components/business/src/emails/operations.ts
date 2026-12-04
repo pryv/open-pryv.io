@@ -11,9 +11,10 @@
  * These orchestrate the container events and the shared `email` PlatformDB
  * uniqueness rows for the `account.update` `emails` operations object and for
  * the legacy `account.update {email}` compatibility sync. The primary email
- * stays governed by the legacy singular field: setPrimary and the legacy sync
- * reuse the exact same platform + repository swap the legacy path performs, so
- * uniqueness handling for the singular field stays byte-identical.
+ * stays governed by the legacy singular field: setPrimary and the promotion of
+ * a first proved address reuse the platform + repository swap the legacy path
+ * performs, and the legacy sync only mirrors that swap into the container, so
+ * uniqueness handling for the singular field stays identical.
  */
 
 import * as C from './constants.ts';
@@ -45,12 +46,13 @@ async function reReserveOrWarn (username: string, value: string, site: string): 
   }
 }
 
-/** The raw cluster-wide PlatformDB (TTL access-state store), read at call time
- *  via the barrel's live-bound export so it reflects the initialized singleton. */
 type ThrottleStore = {
   setAccessStateIfAbsent (key: string, value: unknown, expiresAt: number): Promise<boolean>;
   deleteAccessState (key: string): Promise<void>;
 };
+/** The raw cluster-wide PlatformDB (TTL access-state store), read at call time
+ *  via the barrel's live-bound export so it reflects the initialized singleton;
+ *  null when it is not initialised. */
 function getPlatformDB (): ThrottleStore | null {
   const db = storages.platformDB as ThrottleStore | undefined;
   return (db != null && typeof db.setAccessStateIfAbsent === 'function') ? db : null;
@@ -65,7 +67,7 @@ function sendSlotKey (userId: string, email: string): string {
  * Reserve the right to send a verification mail to `email` for `userId`, atomic
  * first-writer-wins with a cooldown TTL. Returns true when THIS call reserved
  * the slot (send allowed), false when a live slot already exists (a mail went
- * out to this address within the cooldown — skip the send). The marker lives in
+ * out to this address within the cooldown: skip the send). The marker lives in
  * PlatformDB, NOT on the container event, so it survives remove/re-add and caps
  * the add/remove/re-add mail-bombing loop. Fails OPEN (returns true) when the
  * cooldown is disabled or no platform store is available.
@@ -78,7 +80,7 @@ async function reserveSendSlot (userId: string, email: string): Promise<boolean>
   return await db.setAccessStateIfAbsent(sendSlotKey(userId, email), 1, Date.now() + cooldownMs);
 }
 
-/** Release a reserved send slot — called when the send actually FAILED, so a
+/** Release a reserved send slot: called when the send actually FAILED, so a
  *  real delivery failure does not burn the cooldown (no mail went out). */
 async function releaseSendSlot (userId: string, email: string): Promise<void> {
   const db = getPlatformDB();
@@ -98,8 +100,8 @@ type UserContext = { userId: string; username: string; user: unknown; accessId: 
 
 /** A newly minted verification token paired with the address it verifies, and
  *  the short code of the same mail (null when none was minted: the verification
- *  mail is off, no platform store, or the address's daily code budget is
- *  spent). The plaintext token and code live only in memory long enough for
+ *  mail is off, no platform store, the address's daily code budget is spent,
+ *  or a store error). The plaintext token and code live only in memory long enough for
  *  the caller to email them; only hashes are ever persisted. A caller that does
  *  not send the mail discards the code ({@link discardCode}). */
 type MintedVerification = { value: string; token: string; code: string | null };
@@ -152,9 +154,9 @@ async function legacyEmailSwap (deps: Deps, ctx: UserContext, oldValue: string |
 
 /**
  * add: create a pending, non-primary event per value, and stamp a fresh
- * verification token on each. Returns the minted `{ value, token }` pairs so
- * the caller can email them; the plaintext token is never persisted, only its
- * hash. Mailing is the caller's job (the mail transport lives in the api-server
+ * verification token (and, when one can be minted, a short code) on each.
+ * Returns the minted `{ value, token, code }` entries so the caller can email
+ * them; the plaintext token is never persisted, only its hash. Mailing is the caller's job (the mail transport lives in the api-server
  * layer); a mail failure must NOT roll the add back (resend recovers).
  *
  * A pending address holds NO platform uniqueness row: an unproved claim must
@@ -302,7 +304,7 @@ async function stampProved (userId: string, username: string, ev: container.Even
  * (non-expired) match stamps it `email-link` proved and clears the token fields.
  *
  * Candidate entries are any that are NOT already proved (pending OR an asserted
- * `verified` entry — registration/legacy/null). A pending entry flips to
+ * `verified` entry: registration/legacy/null). A pending entry flips to
  * verified; an asserted-verified entry keeps `status:'verified'` and gains
  * `verifiedAt` + `verificationMethod:'email-link'` (a pure provenance upgrade,
  * so an existing account can prove its founding address). Already-proved
@@ -403,9 +405,10 @@ async function promoteToPrimaryIfNone (deps: PromoteDeps, ctx: UserContext, valu
 
 /**
  * Resend the verification mail for a not-yet-proved email, enforcing the resend
- * cooldown and ROTATING the token (the old link dies). Returns the new
- * `{ value, token }` for the caller to mail. Targets any NOT-proved entry
- * (pending OR an asserted `verified` one — registration/legacy/null), so an
+ * cooldown and ROTATING the token (the old link dies) and the short code.
+ * Returns the new `{ value, token, code }` for the caller to mail. Targets any
+ * NOT-proved entry (pending OR an asserted `verified` one: registration,
+ * legacy or null), so an
  * existing account can request a link to prove its founding address and upgrade
  * its provenance. Throws invalidOperation when the email is unknown, already
  * PROVED (see PROVED_METHODS), or still within the cooldown window (with
@@ -462,7 +465,7 @@ async function reconcileLegacyPrimaryChange (deps: Deps, ctx: UserContext, oldVa
   if (events.length === 0 && oldValue != null) {
     // Reconstruct the prior primary so the record is not silently lost. Its
     // row was released by the legacy swap, so re-reserve it. This is the
-    // standing founding email — asserted at registration trust, not proved.
+    // standing founding email: asserted at registration trust, not proved.
     await reReserveOrWarn(ctx.username, oldValue, 'reconcileLegacyPrimaryChange');
     await container.createEmailEvent(ctx.userId, {
       value: oldValue,
@@ -478,8 +481,8 @@ async function reconcileLegacyPrimaryChange (deps: Deps, ctx: UserContext, oldVa
   if (existingNew != null) {
     const wasVerified = existingNew.content.status === C.STATUS_VERIFIED;
     // A legacy swap does not prove ownership. If the value was already
-    // (link/operator/registration) verified, keep its provenance + timestamp;
-    // otherwise it is a legacy assertion — verified with no proof, so
+    // verified (proved or asserted), keep its provenance + timestamp;
+    // otherwise it is a legacy assertion: verified with no proof, so
     // verifiedAt stays null (only a real verification stamps a time).
     await container.setContent(ctx.userId, existingNew, {
       primary: true,
@@ -509,7 +512,7 @@ async function reconcileLegacyPrimaryChange (deps: Deps, ctx: UserContext, oldVa
   for (const e of events) {
     if (e.content.value === newValue) continue;
     if (e.content.primary === true) {
-      // A demoted primary is verified and holds no live token — clear any
+      // A demoted primary is verified and holds no live token: clear any
       // token fields unconditionally so "verified ⇒ no live token" always holds.
       await container.setContent(ctx.userId, e, {
         primary: false,

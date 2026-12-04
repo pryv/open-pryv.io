@@ -9,8 +9,6 @@ const require = createRequire(import.meta.url);
 const logger = require('@pryv/boiler').getLogger('series_row_type');
 const FIELD_DELTATIME = 'deltaTime';
 const FIELD_TIMESTAMP = 'timestamp';
-// Represents the type of the deltaTime column in series input data.
-//
 
 type EventType = {
   typeName (): string;
@@ -25,6 +23,9 @@ type SeriesMeta = { time: number; [k: string]: unknown };
 const MAX_DELTA_TIME_NANOS = 2 ** 63;
 const NUMERIC_STRING = /^\d+(\.\d+)?$/;
 
+// Represents the type of the deltaTime column in series input data: coerces a
+// value in seconds (minus `eventTime`, non-zero when the client sent
+// timestamps) into integer nanoseconds.
 class SeriesDateType {
   deltaTo: number;
   constructor (eventTime: number) {
@@ -76,15 +77,15 @@ class SeriesRowType {
 
   /**
    * Returns true if the columns given can be reconciled with this type.
-   * WARNING If 'timestamp' column is found a column name will be renamed to "deltaTime"
-   * and next coerce will convert timestamps to deltaTime relatively to the
-   * Event time.
+   * WARNING If a 'timestamp' column is found, it is renamed to "deltaTime" in
+   * `columnNames` (in place), and the deltaTime coercion of this instance then
+   * converts timestamps to deltaTimes relative to the event time. Throws if
+   * no series meta (event time) was set.
    */
   validateColumns (columnNames: string[]): boolean {
     const underlyingType = this.eventType;
-    // ** do we need to transformation timestamp into deltatime
-    // ** look for "timestamp" in the columns and rename it to deltatime..
-    // ** advertise type to convert future measures and r
+    // A "timestamp" column is renamed to deltaTime, and the event time is
+    // recorded so that the deltaTime coercion subtracts it.
     const timestampColumn = columnNames.indexOf(FIELD_TIMESTAMP);
     if (timestampColumn >= 0) {
       columnNames[timestampColumn] = FIELD_DELTATIME;
@@ -138,21 +139,19 @@ class SeriesRowType {
     return true;
   }
 
-  /** Returns true if the given row (part of the input from the client) looks
-   * right. See the code for what rules define right.
+  /** Returns true if the given row (part of the input from the client) is an
+   * array with one cell per column. Cell values are checked later, when
+   * coerced.
    *
-   * Normal order of operations would be:
+   * Normal order of operations (see `DataMatrix.parse`):
    *
    *  1) Check `columnNames` (`{@link validateColumns}`).
-   *  2) For each row:
-   *    2.1) `isRowValid`?
-   *    2.2) For each cell:
-   *      2.2.1) `coerce` into target type
-   *      2.2.2) `isCellValid`?
+   *  2) For each row: `isRowValid`?
+   *  3) For each cell: `coerce` into the target type (`forField`).
    *
-   * @param row  Rows parsed from client input, could be any type.
+   * @param row  A row parsed from client input, could be any type.
    * @param columnNames  A list of column names the client
-    provided. Check these first using `validateColumns`.
+   *  provided. Check these first using `validateColumns`.
    */
   isRowValid (row: unknown, columnNames: string[]): boolean {
     // A valid row is an array of cells.
@@ -179,14 +178,14 @@ class SeriesRowType {
     }
   }
 
-  // What fields may be present? See `requiredFields` for a list of mandatory
-  // fields.
+  // The event type's optional fields. See `requiredFields` for the mandatory
+  // ones, and `fields` for all of them.
   //
   optionalFields () {
     return this.eventType.optionalFields();
   }
 
-  // check if a field is required
+  // True if the field is an optional field of the event type.
   isOptionalField (name: string): boolean {
     return this.optionalFields().includes(name);
   }

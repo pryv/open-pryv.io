@@ -6,7 +6,7 @@
  */
 
 /**
- * In-memory token → keyAuthorization map backing the HTTP-01 challenge
+ * In-memory token to keyAuthorization map backing the HTTP-01 challenge
  * server. CertRenewer's challengeCreateFn writes here; the HTTP-01
  * server's request handler reads from here when LE GETs
  * /.well-known/acme-challenge/<token>. Tokens are deleted via

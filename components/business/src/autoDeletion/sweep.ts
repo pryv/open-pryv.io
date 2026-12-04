@@ -35,16 +35,16 @@
  * and reads the setting, the row and the transfer record again before every
  * act it cannot undo (an erasure, a claim window opening, its end, its
  * cancellation): a change made meanwhile stops the account's pass there.
- *    The erasure keeps its own record: one that fails half-way is completed
- *    by a later pass.
+ * The erasure keeps its own record: one that fails half-way is completed by a
+ * later pass.
  *
  * A `transfer` policy runs the same schedule and reminders; when it is due the
  * sweep opens the claim window instead of erasing (`transfer.claimWindowDays`):
  * the beneficiary gets the claim link (sent again 30 and 60 days later), the
  * owner is told. While the window is open, a pass completes the transfer once
  * the claimant controls the account, cancels it when the account was used
- * before a claim (inactivity schedules; the clock restarts), lifts the
- * failed-claim lock, and at the window end applies the owner's fallback:
+ * before a claim (inactivity schedules; the clock restarts), treats an invite
+ * gone before its accept as a decline, and at the window end applies the owner's fallback:
  * `keep` lapses the transfer (the account stays), `delete` erases the account
  * as a direct deletion would (guards, self-deletion, the cap).
  *

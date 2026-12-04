@@ -11,9 +11,11 @@ const require = createRequire(import.meta.url);
 /**
  * MFA business module.
  *
- * Exposes the MFA service implementations (`ChallengeVerifyService`,
- * `SingleService`) plus shared types (`Profile`) and a factory that picks the
- * right service based on `mfaConfig.mode`.
+ * Exposes the `services.mfa` normalization (`normalizeMfaConfig`), the
+ * per-method registry (`getMFAMethod`, `getMFAMethodForProfile`), the SMS
+ * provider services (`ChallengeVerifyService`, `SingleService`), the shared
+ * types (`Profile`) and the legacy factory that picks an SMS service from
+ * `mfaConfig.mode` (`createMFAService`).
  *
  * Session storage lives in `./SessionStore`.
  */
@@ -36,12 +38,12 @@ type MFAConfig = {
   sessions?: SessionsCfg;
   [k: string]: unknown;
 };
-type MFAServiceLike = unknown; // Service implementation — opaque from the façade's POV
+type MFAServiceLike = unknown; // Service implementation, opaque from the façade's POV
 type MFASessionStoreLike = { clearAll: () => Promise<void> };
 
 /**
  * Build the MFA service implementation matching `mfaConfig.mode`.
- * Returns null when MFA is disabled — callers should treat that as
+ * Returns null when MFA is disabled: callers should treat that as
  * "MFA not configured" (login flow stays unchanged).
  *
  * @param mfaConfig - the `services.mfa` config block
@@ -60,8 +62,8 @@ function createMFAService (mfaConfig: MFAConfig | null | undefined): MFAServiceL
 // `defaultMethod` + `methods.{totp,sms}` shape. `normalizeMfaConfig` maps both
 // the new shape and the legacy `mode` onto one normalized object so the API
 // layer only ever sees the modern form. Legacy SMS deployments keep working
-// unchanged through the shim (N2), which is why `createMFAService` above is
-// left untouched (still used by its own unit test).
+// unchanged through the shim (N2). `createMFAService` and `getMFAService`
+// above are not on the request path: only the factory's unit test calls them.
 // ----------------------------------------------------------------------
 
 type MethodCfg = { active?: boolean; mode?: string; endpoints?: Record<string, unknown>; contentKeys?: string[]; [k: string]: unknown };
@@ -265,12 +267,12 @@ function normalizeMfaConfig (raw: RawMfaConfig | null | undefined): NormalizedMf
   // Only an explicit boolean `true` opts in; anything else keeps the refusal.
   const allowLoginWhenMethodInactive = cfg.allowLoginWhenMethodInactive === true;
 
-  // N0 — explicit `active: false` wins. The shipped default is now `true`, so a
+  // N0: explicit `active: false` wins. The shipped default is now `true`, so a
   // `false` value can only be deliberate operator intent to disable MFA, even
   // over a leftover legacy `mode`.
   if (cfg.active === false) return { active: false, allowLoginWhenMethodInactive };
 
-  // N2 — a legacy non-disabled `mode` takes PRECEDENCE over the new-model
+  // N2: a legacy non-disabled `mode` takes PRECEDENCE over the new-model
   // default (checked before N1). This is the critical upgrade-safety rule: a
   // pre-multi-method deployment (`mode: single|challenge-verify`, no `active`
   // key) merges over the now-`active:true` default; honouring the mode keeps
@@ -295,7 +297,7 @@ function normalizeMfaConfig (raw: RawMfaConfig | null | undefined): NormalizedMf
     };
   }
 
-  // N1 — new multi-method model (active:true, no legacy mode).
+  // N1: new multi-method model (active:true, no legacy mode).
   if (cfg.active === true) {
     const methods = cfg.methods || {};
     const totpIn = methods.totp || {};
@@ -314,20 +316,20 @@ function normalizeMfaConfig (raw: RawMfaConfig | null | undefined): NormalizedMf
     return { active: true, defaultMethod, methods: { totp, sms }, sessions, attempts, allowLoginWhenMethodInactive };
   }
 
-  // N3 — disabled / absent.
+  // N3: disabled / absent.
   if (cfg.mode == null || cfg.mode === 'disabled') return { active: false, allowLoginWhenMethodInactive };
 
   // Unknown mode keeps today's throw.
   throw new Error(`Unknown MFA mode "${cfg.mode}". Expected one of: disabled, challenge-verify, single`);
 }
 
+type SendLimiterLike = { reserve: (send: { sessionId: string; userId: string; destination: string }) => Promise<void> };
+
 /**
  * SMS adapter: exposes the HTTP-provider `ChallengeVerifyService` /
  * `SingleService` through the `MfaMethod` contract, and checks the SMS send
  * limits (`smsSendLimits.ts`) before every send.
  */
-type SendLimiterLike = { reserve: (send: { sessionId: string; userId: string; destination: string }) => Promise<void> };
-
 class SmsMethod implements MfaMethod {
   readonly name = 'sms';
   service: { challenge: Function; verify: Function };
@@ -467,7 +469,7 @@ function getMFAService (mfaConfig: MFAConfig | null | undefined): MFAServiceLike
 /**
  * Get (or lazily build) the process-wide MFA session store singleton.
  *
- * @param mfaConfig - `services.mfa` config block (read sessions.ttlSeconds and sessions.maxPending)
+ * @param mfaConfig - `services.mfa` config block (reads sessions.ttlSeconds, sessions.maxPending and sessions.maxPendingPerUser)
  */
 function getMFASessionStore (mfaConfig: MFAConfig | null | undefined): MFASessionStoreLike {
   if (_sessionStore === null) {
@@ -478,12 +480,13 @@ function getMFASessionStore (mfaConfig: MFAConfig | null | undefined): MFASessio
 }
 
 /**
- * Reset singletons — for tests only. Async because `clearAll()` now goes
- * through cluster_kv (master IPC).
+ * Reset singletons, for tests only. Async because `clearAll()` goes through
+ * cluster_kv (master IPC).
  */
 async function _resetMFASingletons (): Promise<void> {
-  // Clears the whole MFA state in cluster_kv (sessions, enrolment slots, SMS
-  // send counters), even when no session store was built in this process.
+  // Clears the whole cluster_kv store (every namespace, so the MFA sessions,
+  // enrolment slots and SMS send counters too), even when no session store
+  // was built in this process.
   try { await (_sessionStore ?? new SessionStore()).clearAll(); } catch (_) { /* may fail outside cluster: ignore */ }
   // The per-destination SMS counters are in the platform store.
   try { await require('storages').platformDB?.sweepExpiredWindowedCounters(Number.MAX_SAFE_INTEGER); } catch (_) { /* no platform store: ignore */ }

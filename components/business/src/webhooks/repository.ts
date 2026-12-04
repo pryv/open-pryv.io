@@ -22,12 +22,12 @@ type NodeCallback<T = unknown> = (err: unknown, value?: T) => void;
 type User = { id: string; username: string };
 type AccessLike = { id: string; isApp: () => boolean; isPersonal: () => boolean };
 
-/**
- * Repository of all Webhooks in this Pryv.io instance.
- */
 type WebhooksStorageLike = UserStorage;
 type AccessesStorageLike = UserStorage;
 
+/**
+ * Repository of all Webhooks in this Pryv.io instance.
+ */
 class Repository {
   storage: WebhooksStorageLike;
   accessesStorage: AccessesStorageLike | undefined;
@@ -37,7 +37,8 @@ class Repository {
   }
 
   /**
-   * Returns all webhooks in a map <username, Arrra<webhooks>>
+   * Returns all webhooks in a Map of username to that account's webhooks
+   * (accounts without any are left out).
    */
   async getAll () {
     const usersRepository = await getUsersRepository();

@@ -127,9 +127,9 @@ class Deletion {
   }
 
   /**
-   * Authorization check order:
-   * 1- is a valid admin token
-   * 2- is a valid personalToken
+   * Who may delete, as `user-account:delete` allows: first the admin key in
+   * full scope (subject to this core's `admin.lockdown`), then a personal token,
+   * for its own account only.
    */
   async checkIfAuthorized (context: MethodContext, params: Record<string, unknown>, result: ResultBag, next: Next) {
     const canDelete = this.config.get('user-account:delete') as string[];
@@ -170,7 +170,7 @@ class Deletion {
         }
         return next();
       }
-      // If personal Token is available, then error code is different
+      // Personal tokens may delete but the caller has none: 403.
       return next(errors.invalidAccessToken('Cannot find access from token.', 403));
     }
     return next(errors.unknownResource());
@@ -193,7 +193,7 @@ class Deletion {
   }
 
   async validateUserFilepaths (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
-    // The user's paths (the directory deleteUserFiles removes), built once.
+    // The user's paths (the directory deleteUserFiles removes).
     const dirPaths = [
       path.join(this.config.get('storages:engines:filesystem:previewsDirPath') as string, context.user.id)
     ];
@@ -476,12 +476,12 @@ class Deletion {
   // file cleanly before the directory wipe.
   //
   // Behaviour gated by `audit:onUserDelete` operator setting.
-  //   erase (default) — wipe via auditStorage.deleteUser.
-  //   keep            — skip the wipe (HIPAA / MDR long-retention regimes);
-  //                     deleteAuditData then keeps the SQLite audit files.
-  //   pseudonymise    — not implemented: refused at boot by config-validation.
-  //                     If somehow seen here (override during runtime), fall
-  //                     back to 'erase' + warn-log.
+  //   erase (default): wipe via auditStorage.deleteUser.
+  //   keep: skip the wipe (HIPAA / MDR long-retention regimes);
+  //     deleteAuditData then keeps the SQLite audit files.
+  //   pseudonymise: not implemented, refused at boot by config-validation.
+  //     If somehow seen here (override during runtime), fall back to
+  //     'erase' and log a warning.
   async deleteAuditDataStorage (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
     try {
       const mode = this.onUserDeleteMode();
@@ -517,9 +517,9 @@ class Deletion {
   }
 
   /**
-   * The erasure steps, in their (load-bearing) order: auth.delete registers
-   * them after its checks, eraseAccount runs them for the other paths that
-   * remove a whole account. `teardown: false` skips the relationship teardown
+   * The erasure steps, in their (load-bearing) order: auth.delete and
+   * system.users.erase register them after their checks, eraseAccount runs
+   * them for the other paths that remove a whole account. `teardown: false` skips the relationship teardown
    * (an account that never had relationships).
    */
   erasureSteps ({ teardown = true } = {}): Array<(context: MethodContext, params: unknown, result: ResultBag, next: Next) => unknown> {
@@ -534,7 +534,7 @@ class Deletion {
       'deleteAttachments',
       'deleteAuditDataStorage',
       // deleteUser opens the user's per-user SQLite files to remove its rows:
-      // after the directory wipe it would create them again, empty. Wipe last.
+      // after the directory wipe it would create them again, empty. Wipe after it.
       'deleteUser',
       'deleteAuditDataStorageAgain',
       'deleteAuditData',

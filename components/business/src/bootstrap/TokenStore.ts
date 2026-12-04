@@ -12,8 +12,8 @@ const require = createRequire(import.meta.url);
  * Tokens are minted by the bootstrap CLI on the issuing core and consumed
  * by that same core's ack endpoint when the new core calls back to confirm
  * it has joined. Scope is single-core: tokens are stored in a
- * local JSON file on the issuing core's filesystem — the same machine that
- * already holds the cluster CA private key (see ClusterCA.js). No need to
+ * local JSON file on the issuing core's filesystem, the same machine that
+ * already holds the cluster CA private key (see ClusterCA.ts). No need to
  * put them in PlatformDB: they're never verified anywhere else.
  *
  * Storage file format:
@@ -32,10 +32,11 @@ const require = createRequire(import.meta.url);
  *     }
  *   }
  *
- * Writes are atomic (write to tmp + rename). Callers must not share a
- * TokenStore instance across processes on the same file without external
- * locking — in practice the CLI runs once and exits, and the ack endpoint
- * serializes through a short read-modify-write.
+ * Writes are atomic (write to tmp + rename). Each operation is a synchronous
+ * read-modify-write, so it is not interleaved within one process; across
+ * processes on the same file (the CLI, the API workers serving the ack)
+ * there is no lock: in practice the CLI runs once and exits before the
+ * new core acks.
  */
 
 const fs = require('node:fs');
@@ -61,18 +62,20 @@ interface StoreData {
 }
 
 class TokenStore {
+  path: string;
+
   /**
    * @param opts.path - absolute path to the JSON file backing the store.
    */
-  path: string;
-
   constructor ({ path: filePath }: { path: string }) {
     if (!filePath) throw new Error('TokenStore: path is required');
     this.path = filePath;
   }
 
   /**
-   * Mint a new one-time join token for a specific core.
+   * Mint a new one-time join token for a specific core. Only its SHA-256
+   * hash is stored; the raw token is returned (with its core id, issue and
+   * expiry times) and cannot be read back later.
    *
    * @param opts.coreId
    * @param [opts.ttlMs=24h]
@@ -124,9 +127,9 @@ class TokenStore {
   }
 
   /**
-   * Atomically consume a raw token. Returns ok:true only if the token was
-   * valid AND had not been consumed before. Any second call with the same
-   * token returns ok:false.
+   * Consume a raw token (one synchronous read-modify-write, see the module
+   * comment). Returns ok:true only if the token was valid AND had not been
+   * consumed before. Any later call with the same token returns ok:false.
    *
    * @param [opts]
    * @param [opts.consumerIp=null] - recorded for audit
@@ -150,7 +153,7 @@ class TokenStore {
 
   /**
    * List tokens that have not been consumed and have not expired.
-   * Does NOT return raw tokens (we only store hashes) — only metadata.
+   * Does NOT return raw tokens (we only store hashes): only metadata.
    *
    * @param [opts]
    * @param [opts.now=Date.now()]
@@ -163,9 +166,8 @@ class TokenStore {
   }
 
   /**
-   * Revoke all active tokens for a given core. Returns the number of
-   * tokens revoked.
-   *
+   * Revoke (remove) every unconsumed token of a given core, expired ones
+   * included. Returns the number of tokens revoked.
    */
   revokeByCoreId (coreId: string) {
     if (!coreId) throw new Error('TokenStore.revokeByCoreId: coreId is required');

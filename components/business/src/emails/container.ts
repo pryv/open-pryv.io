@@ -47,7 +47,7 @@ type EmailEntryView = EmailView & {
  * with the internal verification-token fields: a
  * pending email carries the sha256 HASH of its emailed token (never the token
  * itself), the token's expiry, and the last-sent timestamp for resend cooldown.
- * These NEVER reach {@link toView} — a personal token reading raw content sees
+ * These NEVER reach {@link toView}; a personal token reading raw content sees
  * only the preimage-resistant hash, and cannot write the guarded namespace, so
  * self-verification without inbox control stays impossible.
  *
@@ -83,7 +83,7 @@ async function getMaxEmails (): Promise<number> {
   return Math.max(1, Math.min(n, C.HARD_CAP));
 }
 
-/** Verification-token lifetime (ms). Default 24h — the user is not waiting. */
+/** Verification-token lifetime (ms). Default 24h: the user is not waiting. */
 async function getVerificationTokenMaxAgeMs (): Promise<number> {
   const config = await getConfig();
   const raw = config.get('account:emailVerification:tokenMaxAgeMs');
@@ -183,7 +183,7 @@ async function listViews (userId: string, legacyEmail: string | null | undefined
 }
 
 /** The view a legacy singular email presents as when no container event exists.
- *  It is the account's founding email — asserted at registration trust, not
+ *  It is the account's founding email, asserted at registration trust, not
  *  link-proved (verifiedAt stays null, so it reads as NOT proved). */
 function synthesizeFromLegacy (legacyEmail: string): EmailEntryView {
   return {
@@ -286,11 +286,12 @@ async function seedInitial (userId: string, value: string, byAccessId?: string, 
 }
 
 /**
- * Flip a pending email to verified and CLEAR its verification-token fields in
- * the same patch (a verified email holds no live token). The public verify
- * endpoint is the sanctioned caller once it has matched the token; it is also a
- * test/operator seam. NEVER wire it to an unauthenticated path that skips the
- * token match — that would forge verification.
+ * Stamp an email verified by `method` (now as `verifiedAt`) and CLEAR its
+ * verification-token fields in the same patch (a verified email holds no live
+ * token). False when the container holds no entry for `value`. The sanctioned
+ * caller is `stampProved` (operations.ts), once a mailed token or code has
+ * matched; it is also a test/operator seam. NEVER wire it to an
+ * unauthenticated path that skips that match: that would forge verification.
  */
 async function markVerified (userId: string, value: string, method: string): Promise<boolean> {
   const event = await findRawByValue(userId, value);

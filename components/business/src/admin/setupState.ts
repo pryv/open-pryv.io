@@ -52,7 +52,7 @@ export type SetupState = {
 export type SetupCodeRow = { createdAt: number; coreId: string; supplied?: boolean };
 
 export type MintedCode = {
-  /** Canonical form (26 characters). Never stored, never logged except in the one setup block. */
+  /** Canonical form (26 characters). Never stored in the platform store (only its hash), never logged except in the one setup block. */
   code: string;
   /** Display form, in groups. */
   display: string;

@@ -23,9 +23,8 @@ import type {} from 'node:fs';
  * The only non-trivial mutation is `lsc.{domain}`: the DNS-records API
  * replaces records per-subdomain. We want *append* semantics (the record
  * must list every core's IP), so we read-merge-write. Two concurrent
- * bootstrap runs could race on this path; the CLI surfaces a warning
- * reminding operators that adding a core is a deliberate single-operator
- * action.
+ * bootstrap runs could race on this path (one IP lost): adding a core is
+ * meant to be a single-operator action, and nothing here locks it.
  */
 
 const LSC_SUBDOMAIN = 'lsc';
@@ -62,10 +61,11 @@ type UnregisterOpts = {
 type RequireOpts = { platformDB: PlatformDBLike | null | undefined; coreId: string; ip: string };
 
 /**
- * Pre-register a new core in PlatformDB and publish its DNS entries.
- * Idempotent: re-running with the same inputs leaves the state unchanged.
+ * Pre-register a new core in PlatformDB (core-info row, `available: false`)
+ * and publish its DNS entries. Idempotent: re-running with the same inputs
+ * leaves the state unchanged. An IP the core had before stays in `lsc`.
  *
- * @param opts.platformDB - object exposing setCoreInfo / getDnsRecord / setDnsRecord (PlatformDB.js interface)
+ * @param opts.platformDB - object exposing setCoreInfo / getDnsRecord / setDnsRecord (PlatformDB interface)
  * @param opts.coreId     - e.g. 'core-b'
  * @param opts.ip         - the new core's IP address (IPv4 or IPv6)
  * @param [opts.url=null]     - explicit core.url (DNSless multi-core); optional
@@ -83,8 +83,8 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
   };
   await platformDB.setCoreInfo(coreId, coreInfo);
 
-  // Per-core A record ({core-id}.{domain} → ip). Idempotent: setDnsRecord
-  // is last-writer-wins per subdomain.
+  // Per-core A record ({core-id}.{domain} to ip), replacing any earlier one.
+  // Idempotent: setDnsRecord is last-writer-wins per subdomain.
   const existingPerCore = await platformDB.getDnsRecord(coreId);
   const targetPerCore = { a: [ip] };
   let perCoreAAdded = true;
@@ -94,7 +94,7 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
     await platformDB.setDnsRecord(coreId, targetPerCore);
   }
 
-  // lsc.{domain} — append semantics. Read, merge, write.
+  // lsc.{domain}: append semantics. Read, merge, write.
   const lscBefore = await platformDB.getDnsRecord(LSC_SUBDOMAIN);
   const lscIpsBefore = (lscBefore && Array.isArray(lscBefore.a)) ? lscBefore.a : [];
   const lscIpsAfter = lscIpsBefore.includes(ip) ? lscIpsBefore : [...lscIpsBefore, ip];
@@ -106,28 +106,30 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
 }
 
 /**
- * Undo `registerNewCore`. Used by the revoke-token CLI path when the
- * operator decides not to actually deploy the core the bundle was issued
- * for. Intentionally does NOT touch other cores' entries in `lsc`.
+ * Undo `registerNewCore`. Used by the revoke-token CLI path (with `--ip`)
+ * when the operator decides not to deploy the core the bundle was issued
+ * for, and by `new-core`'s rollback. Intentionally does NOT touch other
+ * cores' entries in `lsc`. `coreInfoDeleted` is true when the core-info row
+ * was found not yet acked, also when it could only be left in place (no
+ * `deleteCoreInfo`).
  *
  * @param opts.platformDB
  * @param opts.coreId
- * @param opts.ip
+ * @param opts.ip - the IP removed from the core's A record and from `lsc`
  */
 async function unregisterNewCore ({ platformDB, coreId, ip }: UnregisterOpts): Promise<{ coreInfoDeleted: boolean; perCoreDeleted: boolean; lscIpsAfter: string[] }> {
   requireInput({ platformDB, coreId, ip });
 
-  // Only remove the core-info row if it still belongs to this coreId and
-  // is not yet active. This protects against races where a different
-  // bootstrap run has overwritten the slot.
+  // Only remove the core-info row while it is not yet active (not acked):
+  // a core that joined keeps its row.
   let coreInfoDeleted = false;
   const existing = await platformDB.getCoreInfo(coreId);
   if (existing != null && existing.available === false) {
     if (typeof platformDB.deleteCoreInfo === 'function') {
       await platformDB.deleteCoreInfo(coreId);
     } else {
-      // Fallback: mark it unavailable and leave the row in place.
-      // Older PlatformDB implementations may not expose deleteCoreInfo.
+      // Fallback: the row stays in place, unavailable. No PlatformDB engine
+      // exposes deleteCoreInfo today, so this is the path taken outside tests.
       await platformDB.setCoreInfo(coreId, { ...existing, available: false });
     }
     coreInfoDeleted = true;
@@ -141,8 +143,8 @@ async function unregisterNewCore ({ platformDB, coreId, ip }: UnregisterOpts): P
     perCoreDeleted = true;
   }
 
-  // lsc.{domain} — remove ip from the list. Leave the record in place
-  // (other cores may still be listed).
+  // lsc.{domain}: remove ip from the list. The record is kept while other
+  // cores are listed, deleted when it becomes empty.
   const lsc = await platformDB.getDnsRecord(LSC_SUBDOMAIN);
   const lscIpsBefore = (lsc && Array.isArray(lsc.a)) ? lsc.a : [];
   const lscIpsAfter = lscIpsBefore.filter((x: string) => x !== ip);

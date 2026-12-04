@@ -12,9 +12,10 @@ const require = createRequire(import.meta.url);
  *
  * `bin/bootstrap.js` is the operator-facing entry point: it parses argv,
  * initialises @pryv/boiler, pulls platform secrets out of the running
- * config, then calls into this module. Everything that talks to the file
- * system, the cluster CA and PlatformDB lives here so it can be unit-tested
- * with a fake PlatformDB and tmp directories — no boiler, no rqlited.
+ * config (`resolveContext.ts`), then calls into this module. Everything that
+ * talks to the file system, the cluster CA, PlatformDB and the rqlite HTTP
+ * API lives here so it can be unit-tested with a fake PlatformDB, a fake
+ * fetch and tmp directories: no boiler, no rqlited.
  */
 
 const fs = require('node:fs');
@@ -29,7 +30,7 @@ const DnsRegistration = require('./DnsRegistration.ts');
 const { sha256Fingerprint } = require('./applyBundle.ts');
 const { coreIdProblem, peerUrlProblem } = require('platform/src/coreIdentity.ts');
 
-// PlatformDB handle — passed through to DnsRegistration; read here only for
+// PlatformDB handle: passed through to DnsRegistration; read here only for
 // the existing-core check and the rollback snapshot.
 type PlatformDBLike = unknown;
 type Row = Record<string, unknown>;
@@ -110,13 +111,18 @@ const OVERRIDE_HEADER_SUFFIX =
  * signed by the cluster CA, encrypts everything with a generated passphrase
  * and writes the armored payload to `outPath`.
  *
- * Refuses a core id that already has a core-info row unless `replace` is
- * set; `replace` revokes the earlier tokens for that id. The node cert
- * fingerprint is recorded with the token, so the ack must present it.
+ * Refuses an invalid core id or url, a core id that already has a core-info
+ * row unless `replace` is set, and a new core id that an account holds as
+ * its name. `replace` revokes the earlier unconsumed tokens for that id
+ * (not given back on a rollback). The node cert fingerprint is recorded
+ * with the token, so the ack must present it.
  *
- * On any failure after PlatformDB writes, rolls back: revokes the token it
- * minted and restores the previous rows (or unregisters a new core). Throws
- * the original error.
+ * On any failure once the token is minted, rolls back: revokes the token it
+ * minted and restores the previous rows (or unregisters a new core). A
+ * rollback failure is swallowed; the original error is thrown.
+ *
+ * Returns the bundle path, the generated passphrase, the token expiry, the
+ * ack URL and whether the cluster CA was created by this call.
  *
  * @param opts.platformDB
  * @param opts.caDir
@@ -140,6 +146,9 @@ const OVERRIDE_HEADER_SUFFIX =
  * @param [opts.hosting=null]
  * @param opts.outPath
  * @param [opts.ttlMs] - token TTL; undefined = TokenStore default (24h)
+ * @param [opts.allowInsecurePeerUrl=false] - see `NewCoreOpts`
+ * @param [opts.replace=false] - see `NewCoreOpts`
+ * @param [opts.isNameHeldByAccount] - see `NewCoreOpts`
  */
 async function newCore (opts: NewCoreOpts) {
   requireOpts(opts, ['platformDB', 'caDir', 'tokensPath', 'ackUrlBase', 'secrets', 'rqlite', 'coreId', 'ip', 'outPath']);
@@ -175,7 +184,7 @@ async function newCore (opts: NewCoreOpts) {
     ? null
     : { info: previousInfo, record: await rows.getDnsRecord(coreId), lsc: await rows.getDnsRecord(LSC_SUBDOMAIN) };
 
-  // 1. Cluster CA — generate on first call, reuse afterwards.
+  // 1. Cluster CA: generate on first call, reuse afterwards.
   const ca = new ClusterCA({ dir: caDir });
   const ensured = ca.ensure();
 
@@ -183,8 +192,9 @@ async function newCore (opts: NewCoreOpts) {
   const hostname = dnsDomain ? `${coreId}.${dnsDomain}` : coreId;
   const { certPem, keyPem } = ca.issueNodeCert({ coreId, ip, hostname });
 
-  // 3. One-time join token, bound to the node cert's fingerprint. Persisted
-  //    to tokensPath; raw token only returned here, never logged.
+  // 3. One-time join token, bound to the node cert's fingerprint. Its hash is
+  //    persisted to tokensPath; the raw token goes into the bundle only,
+  //    never logged.
   const tokenStore = new TokenStore({ path: tokensPath });
   if (replace) tokenStore.revokeByCoreId(coreId);
   const certFingerprint = sha256Fingerprint(certPem);
@@ -257,7 +267,7 @@ async function newCore (opts: NewCoreOpts) {
         } else {
           await DnsRegistration.unregisterNewCore({ platformDB, coreId, ip });
         }
-      } catch (_) { /* swallow rollback failure — surface the original error */ }
+      } catch (_) { /* swallow rollback failure: surface the original error */ }
     }
     try { tokenStore.revoke(minted.token); } catch (_) { /* same */ }
     throw err;
@@ -273,6 +283,8 @@ async function restoreRows (rows: PlatformRows, coreId: string, snapshot: { info
 }
 
 /**
+ * The tokens neither consumed nor expired (core id, issue and expiry times;
+ * never the raw token).
  * @param opts.tokensPath
  */
 function listTokens ({ tokensPath }: { tokensPath: string }) {
@@ -281,9 +293,10 @@ function listTokens ({ tokensPath }: { tokensPath: string }) {
 }
 
 /**
- * Revoke active tokens for `coreId`. When `platformDB` and `ip` are given,
- * also undoes the DNS + PlatformDB pre-registration. Nothing the bundle
- * carries is invalidated; `warning` says so for the operator.
+ * Revoke the unconsumed tokens for `coreId`. When `platformDB` and `ip` are
+ * given, also undoes the DNS + PlatformDB pre-registration (see
+ * `DnsRegistration.unregisterNewCore`). Nothing the bundle carries is
+ * invalidated; `warning` says so for the operator.
  *
  * @param opts.tokensPath
  * @param opts.coreId
@@ -307,29 +320,25 @@ async function revokeToken ({ tokensPath, coreId, platformDB = null, ip = null }
  * Initialise the CA-holder core's own TLS material so it can serve mTLS to
  * joining cores' rqlited peers.
  *
- * Idempotent. On first invocation: ensures the cluster CA, mints a node cert
- * for `coreId`, writes ca.crt/node.crt/node.key into `tlsDir`, and (when
- * `writeConfig` is true) merges an `storages.engines.rqlite.tls.*` block
- * into `overridePath`. On re-run: detects the existing artefacts and exits
- * cleanly.
+ * Idempotent. Ensures the cluster CA; when ca.crt, node.crt and node.key are
+ * not all in `tlsDir`, mints a node cert for `coreId` and writes the three;
+ * when `writeConfig` is true, merges a `storages.engines.rqlite.tls.*` block
+ * into `overridePath` unless it already matches. A re-run leaves existing
+ * files as they are.
  *
- * Symmetric with `applyBundle`: the joiner's TLS layout is `<tlsDir>/{ca,
- * node}.{crt,key}` with the same modes (ca 0644, cert 0644, key 0600). The
- * `verifyClient: true` flag is set on both ends — that mTLS-on-both-ends
- * invariant is what this helper enforces.
+ * Symmetric with `applyBundle`: the joiner's TLS layout is `<tlsDir>/ca.crt`,
+ * `node.crt`, `node.key` with the same modes (ca 0644, cert 0644, key 0600).
+ * `verifyClient: true` is set on both ends: that mTLS-on-both-ends invariant
+ * is what this helper enforces.
  *
  * @param opts.caDir - cluster CA dir (`ClusterCA` ensures this).
  * @param opts.tlsDir - where ca.crt / node.crt / node.key go.
  * @param opts.coreId - this core's identifier.
  * @param [opts.ip=null] - IP SAN for the node cert (for direct-IP peers).
  * @param [opts.hostname=null] - extra DNS SAN (e.g. `<id>.<domain>`).
- * @param [opts.writeConfig=true] - merge `rqlite.tls.*` into overridePath.
+ * @param [opts.writeConfig=true] - merge `storages.engines.rqlite.tls.*` into overridePath.
  * @param [opts.overridePath=null] - path to override-config.yml; required when writeConfig is true.
- *   caCreated: boolean,
- *   tlsCreated: boolean,
- *   configUpdated: boolean,
- *   tlsPaths: { caFile: string, certFile: string, keyFile: string }
- * }>}
+ * @returns `{ caCreated, tlsCreated, configUpdated, tlsPaths }`
  */
 async function initCaHolder (opts: InitCaHolderOpts) {
   requireOpts(opts, ['caDir', 'tlsDir', 'coreId']);
@@ -467,7 +476,7 @@ function rqliteHeaders (authHeader: string | null | undefined, extra: Record<str
  *   - target must be a non-voter that is currently reachable,
  *   - target must be caught up with the leader (within MAX_PROMOTE_LAG),
  *   - the resulting cluster must NOT be exactly 2 voters (the 2-of-2 quorum
- *     trap) — run >=3 voters for real fault tolerance.
+ *     trap): run >=3 voters for real fault tolerance.
  *
  * Only the leader's own rqlite HTTP API is contacted: each core's HTTP API
  * listens on loopback, so a peer's is not reachable. The caught-up check
@@ -476,7 +485,8 @@ function rqliteHeaders (authHeader: string | null | undefined, extra: Record<str
  *
  * @param opts.rqliteBaseUrl        - leader's rqlite HTTP base, e.g. http://127.0.0.1:4001
  * @param opts.coreId               - id of the non-voter to promote
- * @param [opts.force]              - override the reachability/lag/2-voter guards
+ * @param [opts.force]              - override the reachability/lag/2-voter guards (and the
+ *                                    missing applied index)
  * @param [opts.targetAppliedIndex] - the target's applied index (read on the target)
  * @param [opts.authHeader]         - credentials for the leader's HTTP API, when it requires them
  * @param [opts.fetchImpl]          - injectable fetch (tests)
