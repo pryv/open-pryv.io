@@ -2,522 +2,6 @@
 
 ## Unreleased
 
-### Fix: concurrent stream creates under a just-created parent
-
-- Two creates running at the same time on one account, one creating a stream and the other creating a child of it
-  right after seeing it, could have the child refused `unknown-referenced-resource` (`parentId`) for a short moment
-  after the parent existed. Seen with server-side writers creating their parent streams concurrently (the first
-  delegation records of an account); a client that creates a parent, waits for the answer, then creates its child
-  was not affected. No API change.
-
-### Fixes found while checking the methods' doc comments
-
-- **`auth.extIdCores` is refused inside a batch call or over socket.io** (`invalid-operation`), as the
-  address lookups are: through them, the per-address budget of `POST /reg/ext-id/cores` did not apply,
-  and one request could test whether many blinded ids are claimed.
-- **The notice of an administrator's release of an external id is not mailed to an address another
-  account holds now** (an account restored from an older backup): `notified: 'audit-only'`, as the
-  password reset and the MFA change notice already do.
-- **`accesses.getOne` with `includeHistory`**: an app or shared access reading its own access got the
-  `history` rows' `clientData` with the credentials in URLs that another account stamped there (a consent
-  peer's endpoints); they are now removed there too, as on the head row and an older serial.
-- **Webhook scopes resolved again** (after a stream is created, moved, trashed or deleted, or after the
-  webhook's access changed): only a scope the access is refused now (an error answer below 500) is
-  dropped. Any other failure (storage, an unexpected error) dropped the scope too, for good, and could set
-  the webhook `inactive`; it is now logged and the stored scopes are kept.
-- **`events.get` reading the account and local stores together** (a personal access, or an access holding
-  a permission on an account field, with `*` or ids of both): a counterparty access now reads a chat's
-  `sentBy` in the shape the group forwards on that path too, as when only local streams are read.
-- **`events.get` with a personal access and no limit** (a time range: `fromTime` / `toTime` without
-  `limit`): the local store was read whole into the server's memory before the answer started, to merge
-  the account events into it. It is now streamed, the account events merged in order; same events, same
-  order, `skip` applied to the merged sequence.
-
-### Review fixes and decisions on the methods (2026-12-04)
-
-- **Webhook and notification scopes**: an invalid `content` or `clientData` condition in a scope is refused
-  400 `invalid-parameters-format` (as by `events.get`), at `webhooks.create` and `webhooks.update`; both
-  answered 500. `webhooks.update` now answers any refusal of its scopes as such (it wrapped every error into
-  500). A store failure while a scope is prepared fails the call instead of leaving it waiting. When the
-  scopes of an account's webhooks are resolved again, a webhook whose scopes fail for a reason other than a
-  refusal keeps them and the other webhooks are handled all the same (the first failure is logged).
-- **Behaviour change: a webhook or socket.io notification scope cannot name a CMC or account-delegation
-  internal stream** (`:_cmc:_internal…`, `:_delegation:_internal…`, as a bare id, `streamId`, `any` or
-  `all`, with or without the do-not-expand marker `!`): refused 400 `invalid-parameters-format` at `webhooks.create` / `webhooks.update` and when a socket
-  sets its scopes. `events.get` never returns those records, and a scope's match (with its content
-  conditions) told about them. A stored webhook scope on one is dropped at the webhook's next rescope (a
-  stream change, an update of its access), logged; a webhook left without scopes is set `inactive`.
-- **Behaviour change: a delegated personal access (account delegation) may update, delete or test only the
-  webhooks it created** (those of the accesses it created): on the owner's webhooks `webhooks.update`,
-  `webhooks.delete` and `webhooks.test` answer 403 `forbidden`, as `webhooks.rotateSecret` already did. It
-  still lists and reads every webhook (URL credentials reduced). The owner's own access is unchanged.
-- **The OAuth review decision mail is not sent to an address another account holds now**, as the other
-  mails to an account's stored address (`notified.mail: false`).
-- **Behaviour change: `events.getOne` on a deletion record** (no streams kept) answers 404
-  `unknown-resource` to an access that does not read the whole store, as the deletions listing leaves such
-  records out for it; it answered `{ id, deleted }` (or `{ id, modified }` with `includeHistory`) to any
-  token of the account. The personal access and an access reading `*` are unchanged. An event the access
-  cannot read is still answered 403 `forbidden` (kept: ids are random).
-- **A CMC counterparty on the same core is reached in-process** by the `accesses.update` scope-update
-  notice, the consent-grant revocation notice of a delegation detach and the group-member sweep, as the
-  `accesses.delete` revocation already was: a core that cannot reach its own public URL (or whose peer
-  rules refuse it) no longer loses those notices.
-- **An in-process CMC delivery** (to an account of the same core) answers a body that is not JSON 400
-  `invalid-request-structure`, and any other failure that is not an API error 500 `unexpected-error`
-  without its message (logged), as the HTTP route does; it answered 500 with the raw message.
-- **`events.get` reading the account and local stores together, with a limit** (the default call of a
-  personal access): the local store is streamed too, at most `skip + limit` events read, the account events
-  merged in order; it was read into memory first. Same events, same order. As on every other `events.get`
-  path, a store failure after the answer started ends the answer early instead of a clean error.
-- **Behaviour change: `GET /reg/cores?email=` (`auth.cores` by email) answers a core URL only**, never an
-  API endpoint naming the account: on a multi-core platform the core of the account holding the address (as
-  before), otherwise this core's own URL, for a known address as for an unknown one. A single core in
-  cleartext mode answered `ApiEndpoint` of the account (its username), and in hashed mode 404 for a known
-  address. No client of the reference apps or `pryv` (lib-js) reads the username from it; the username
-  recovery routes (`/reg/{email}/username`, `/uid`) are unchanged. Lookups by username are unchanged.
-- **Behaviour change: the refusals of `account.externalIds.claim` / `.replace` (409
-  `external-id-already-claimed`) count in the external-id probe budget whatever the transport** (HTTP, a
-  batch call, socket.io; they counted on the HTTP route only), per client address as before and now per
-  account too: 10 a minute each, past which the claim is refused 429 `too-many-attempts` before it runs.
-  A successful claim does not count. The address budget is shared with `POST /reg/ext-id/cores`: ten
-  lookups or refusals from one address (users behind one NAT, a bridge server) refuse every claim from
-  that address, successful ones included, for up to a minute. Claims sent at the same time each pass the
-  check before any refusal is counted, so a concurrent burst can exceed 10 by its concurrency.
-
-### CMC: an accept through an invite link is answered once handled (behaviour change)
-
-- **Behaviour change, no wire change.** A core now handles an accept delivered through an invite link before it
-  answers the delivery (up to 5 s; past that it answers and finishes in the background, as before). When the accepting
-  side's trigger reads `completed`, a single-use link normally already reads `consumed` (`access-info` of the link,
-  `clientData.cmc.capability.state`), the invite `accepted`, and the back-channel is in place. Before, the answer went
-  first and the link could still read `open` for a moment after the accept completed, for seconds on a core that had
-  just restarted. A second accepter was refused in that window all the same: this was a display lag only.
-- Accepting can take slightly longer to complete on the accepting side, since it now includes the requester's
-  handling.
-- With a requester core of an earlier release, or a slow one (past the 5 s), `consumed` can still follow `completed` by
-  a moment: clients that check it right after an accept should poll briefly.
-- A waiting delivery holds one of the requester account's in-flight call slots (and one of the link's access) for up
-  to the 5 s; at most 6 deliveries per account wait at a time in one API process, the next ones are answered at once
-  as before.
-- An accept the requester's core refuses (identity or grant check) is still answered 201, as before: the outcome is
-  recorded on the requester's side only.
-- On the accepting side, a redelivery of an accept whose earlier answer was lost (a cut connection, a timeout, a
-  5xx) that meets a consumed link while its grant has no back-channel yet no longer deletes the grant: the earlier
-  delivery may be the one that consumed the link, so the trigger is retried (new failure reason
-  `cmc-handler-accept-awaiting-pairing`, retryable) and completes once the back-channel arrived. A grant still unpaired
-  when the retries run out is released as for any final failure. This heals a cut delivery whose handling went on
-  on the requester's side (a timeout, a proxy cut); a requester worker killed between consuming the link and writing
-  the back-channel (a stop past its bound) still ends, after the retries, with the grant released.
-
-### Platform configuration: sign-in pages, allow-lists and the portal's address in the platform store
-
-Operators: these settings can be changed once for the whole platform, from the portal or
-`bin/platform-config.js`, and apply at once on every core (no restart). Nothing changes until a value is
-written: the files are read as before.
-
-- **New keys of `/system/admin/platform-config`** (all `appliesAt: live`): `service.account`,
-  `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `access.defaultAuthUrl`,
-  `access.trustedAuthUrls`, `access.returnOrigins`, `access.logoHosts`, `oauth.consentUrl`,
-  `oauth.logoHosts`, `portal.site`, `portal.url`, `portal.cors.allowedOrigins`,
-  `portal.customCapabilities`. The empty string is "none" for `oauth.consentUrl`, `portal.site`,
-  `portal.url` and `access.returnOrigins`. All but `portal.customCapabilities` are `ownerOnly`
-  (`config:security`) and need a recent second factor; the two `oauth.*` ones also need
-  `oauthClients:write`. An address no browser opens (a port out of range, a control character,
-  credentials) is refused; `oauth.consentUrl` must be ASCII (percent-encoded).
-- **Lockout guard:** a `PUT` (also with `validateOnly`) or `DELETE` of `portal.site`, `portal.url` or
-  `portal.cors.allowedOrigins` after which the core would no longer accept the request's own `Origin`
-  is refused: 409 `would-lock-out`, `data: { key, origin }`. Not for the admin key, a request without
-  `Origin`, nor a page of the core's own origin. It speaks for the core that answers.
-- **A stored value a core cannot apply is not loaded on it** (it keeps its own and its list says why,
-  `notApplied`): a `portal.site` that core does not list in `hostedSites`, `portal.site` and
-  `portal.url` both set, `oauth.consentUrl` without that core's `oauth.stateKey`, and any value the boot
-  checks of the key's area refuse. A row never makes a core's configuration invalid.
-- **`POST /system/admin/platform-config/seed`** (`config:write`, always a recent second factor), body
-  `{ keys: [...] }`: copies this core's local values of these keys into the store where no row exists
-  (`bin/platform-config.js seed`, through the API), under the lockdown, permission, owner and pin
-  refusals of a write of each key (nothing is written when one is refused). The checks of the values
-  across keys and the lockout guard are not run: what this core reads does not change, but what the
-  other cores read can. Answers `{ written, skipped: [{ key, reason }], entries, rev }`; recorded as
-  `system.platformConfig.seed` with the values. Skipped, also by the command: a key whose local value
-  is null or empty, or is the default the release ships (as a row it would replace what another core's
-  files set), or does not match the schema.
-- **`access.defaultAuthUrl`, `access.trustedAuthUrls` and `access.logoHosts` are now classified
-  platform-wide** in the effective configuration (`access.returnOrigins` was): its `platform` digest
-  changes once, and cores whose files differ on them now show as different.
-- `bin/oauth-client.js` reads `oauth.logoHosts` as the running core does (the platform store's value
-  where there is one).
-- **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that
-  use it (on a rollback to an earlier release, remove them: it does not know them). A core of an earlier
-  release ignores the new rows.
-
-### Mail templates that carry a one-time secret (BREAKING, Security)
-
-Mail templates that carry a one-time secret (password reset, address verification, welcome, registration
-code, account transfer) can now be written or removed only by an administrator holding `config:security`,
-with a recent second factor. In such a template a secret variable (`*_TOKEN`, `*_CODE`, `*_LINK`,
-`*_SECRET`, `*_KEY`, or the suffix alone as `CODE`) may only be printed as text standing alone or, for a link, as
-the whole `href` of an `a`; the address of a link counts as printed at its end (the text alternative shows it
-there); raw HTML, `style` and form tags are refused there, and literal links and images must point at the
-platform's own hosts or at a host listed in `services.email.templateLinkHosts`. In every template, tags that
-load external resources are now also refused when written as raw HTML. A stored template that does not comply
-is no longer skipped: for the mails the release ships, the shipped template is sent in its place and the core
-says so at start. Run `node bin/mail.js templates validate` after the upgrade.
-
-- **BREAKING for a client that edits these templates as `operator`:** `PUT` / `DELETE
-  /system/admin/mail/templates/:type/:lang/:part` answer 403 `forbidden` with `data.permission:
-  'config:security'`, or `data.stepUp: true` to an owner without a recent second factor. The types are the
-  ones named by `services.email.resetPasswordTemplate`, `verifyEmailTemplate`, `welcomeTemplate`,
-  `emailChallengeTemplate`, `accountTransferNamedTemplate` and `accountTransferClaimTemplate`, their default
-  names, and any type whose source, or a stored row, prints a secret variable. The admin key is unchanged.
-- New refusals on `PUT` (400 `invalid-parameters-format`, `data.problems`): the rules above; in every
-  template, also the `form` tag, `on...` attributes, dotted variables (`#{USERNAME.x}`: no variable has
-  properties), a void tag (`br`, `img`...) with content, and a source above 65536 characters.
-- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
-  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
-  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
-- A mail template that fails to render fails its send only; it could also end the worker.
-- `PUT` accepts `validateOnly: true`: the same permission (no second factor asked), every check, nothing
-  stored nor recorded (`system.mailTemplates.validate`); answers `{ valid, problems, warnings, sensitive,
-  secretLocals, hosts, stepUp }`. A core of an earlier release ignores it and writes.
-- `GET /system/admin/mail/templates` also answers, per row, `sha256`, `sensitive`, `secretLocals`, `inUse`,
-  `problems` and `warnings`.
-- New key `services.email.templateLinkHosts` (list of host names, default empty, files only). An entry may
-  also be `*.example.com` (any one label under that domain: list it only for a domain whose every name is
-  yours). `*` alone, a wildcard on a top-level domain, a common second-level one (`*.com`, `*.co.uk`), a
-  well-known hosting domain (`*.github.io`) or an IP address, or an entry that is not a host name refuses the
-  boot and `check-config` (a guard against a slip, not a full list). The host of a page address is listed
-  only when it is a host name.
-- Templated addresses: in any template, an `href` or a `src` may be a backtick literal holding variables,
-  `` a(href=`https://${USERNAME}.pryv.me/`) `` (Pug does not replace `#{...}` in an attribute); never a
-  secret variable. In a template that prints a secret, only of an `a` or an `img`: `https://` (or `http://`)
-  is written out (a backtick `mailto:` or `cid:` is refused), a variable in the host is `USERNAME` as a whole
-  label, the host with that label read as `*` must be allowed (under `dns.domain`, also deeper, as
-  `www.${USERNAME}.<domain>`; a `*.domain` entry of `services.email.templateLinkHosts` for the first label
-  only), other variables follow in the path, the query or the fragment only, and no user part, port, encoded
-  or non-ASCII character is accepted in the host; a quoted address holding `${...}` is refused (Pug prints it
-  as it is). A link that must carry a credential carries a one-time shared-secret key (`POST
-  /shared-secrets`), never a long-lived token: secrets stay limited to the link forms above.
-- The password-reset mail is also given `USERNAME`; a test mail (`send-test`) gives `USERNAME` the fixed
-  name `sample` (it gave the recipient's name or `send-test`, in lower case only) and `EMAIL`. A variable a
-  mail is not given prints `undefined` in a templated address: `undefined` is now refused as a new username.
-- `bin/mail.js templates validate` also lists what replaces a refused row, the templates of these mails that
-  are not the shipped ones, and the addresses of other hosts in their text (same exit codes); `templates set`
-  says when a template prints a secret and which hosts it names.
-- `bin/migrate-platform.js` copies the templates that are not allowed and reports them (it left them behind):
-  the target sends the shipped ones in their place.
-- The platform trail's record of a write also holds the digest of the row it replaces or removes, whether
-  the template is sensitive, its secret variables and its hosts (never the text).
-- Every core of a platform must run this release for the rule to hold: a core of an earlier one still accepts
-  an `operator`'s edit, which the upgraded cores then check when they send.
-
-### Size limits on stored fields (on by default) and optional account quotas
-
-**Behaviour change.** New writes are now refused when a field is larger than a configurable limit. What
-is already stored is not touched: larger items stay readable, can be trashed, deleted and updated, and
-only an update that makes the field larger is refused.
-
-- An event's `content`: 10 MiB (`limits.events.maxContentBytes`), its `clientData` and `description`:
-  64 KiB each (`limits.fields.maxClientDataBytes`, `limits.fields.maxDescriptionBytes`); a stream's and
-  an access's `clientData`, and one profile set (`profile.update`, `profile.updateApp`): 64 KiB. Sizes
-  are the UTF-8 bytes of the JSON (of the text for a description); on an update, of the merged
-  `clientData` or profile set. Past one: 400 `invalid-parameters-format`, with `data.field` (`update` for
-  a profile set) and `data.maxBytes`.
-- An access's `permissions`: 1000 entries as sent (`limits.accesses.maxPermissions`), on
-  `accesses.create`, `accesses.update` and `accesses.checkApp`; same answer with `data.maxItems`. An
-  event's attachments: 100 files (`limits.events.maxAttachments`), 400 `invalid-operation` with
-  `data.maxAttachments`.
-- `0` turns a limit off. Apps storing pictures or other media as base64 in `content` (`picture/base64`)
-  can pass 10 MiB: use an attachment, or have the operator raise the limit (up to `uploads.maxSizeMb`).
-  Client-side encrypted payloads in `content` count as sent: base64 makes them 4/3 of the plain size.
-- Operators: `node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]...
-  [--json]` lists, per account of a core, what is stored above each limit and the quota figures, before or
-  after the upgrade. Read-only, usernames and counts only.
-- **Boot check:** every `limits.*` key (the ones that existed before included) must be an integer >= 0,
-  or the start is refused; `bin/check-config.js` says it beforehand. Until now an invalid value silently
-  became the default. A key under `limits` that is no setting is a warning.
-- Storage engines kept elsewhere: the `baseStorage` interface goes to **version 3**, two new required methods on
-  the accesses collection (`countHeld`, `permissionCounts`) and one on every collection (`fieldSizes`); an engine
-  declaring 2 is refused at start, as any version mismatch. The data store additions (`getLocalUsage`,
-  `countLocalEvents`, `getLocalSizes`) are optional: with `maxEvents` or `maxAttachmentBytes` set and a local store
-  without the first two, the server refuses to start (the master stops, naming the key and the methods); with no
-  quota nothing changes. See `storages/interfaces/README.md`.
-- The client-side restore of `@pryv/account-backup` goes through the API: it meets these limits and
-  quotas. An owner restoring larger items asks the operator to raise the limit meanwhile. Restores with
-  `bin/backup.js` are not concerned.
-
-**New, off by default: account quotas.** `limits.account.maxEvents`, `maxAttachmentBytes`, `maxAccesses`
-(0 = none). Past one, creating an event, attaching a file or creating an access answers 403
-`quota-exceeded` (`data.quota`: `events`, `attachmentBytes` or `accesses`; `data.limit`). Not a missing
-permission: something must be deleted, or the operator asked. Set the same values on every core.
-
-- **What keeps working:** reads, updates, trash, deletions, account settings, logins.
-- **Ending a relationship is never refused for the quota.** On a full account these still pass, small (16 KiB)
-  and in bounded number: a `consent/revoke-cmc` naming a relationship the account holds and a
-  `consent/invalidate-link-cmc` naming a link still open (20 stored per relationship or link), a
-  `consent/refuse-cmc` (1000 stored). What a counterparty delivers passes too: each type up to 100 stored
-  deliveries of 256 KiB at most per relationship (or per link, for a refusal). Past a bound, delete earlier
-  ones, or end the relationship by deleting its access (`accesses.delete`, never refused). An update turning such an
-  event into another one (another type, other streams, another content, a larger size) is judged like a
-  creation while the account is above its quota: 403 `quota-exceeded`.
-- **What counts:** live events (trashed included), the files attached to them, app and shared accesses
-  (expired ones included, and those made for relationships and OAuth consent grants). Not counted: sign-in
-  and OAuth sessions, the platform's own accesses, account fields, events of other stores (managed, custom).
-- **Approximate:** an account can end above by the calls processed at once, and by what the other API workers
-  accept within 5 seconds (1 second for files). Room freed by a deletion shows within 5 seconds.
-- **Not a bound on storage:** updates always pass, history versions (`versioning.forceKeepHistory`) and
-  deletion records do not count.
-- `account.get` returns `quotas` (`{ events: { limit, used }, ... }`, `used` counted up to one above the limit
-  for events and accesses) when one is set; left out when a figure cannot be counted.
-- **OAuth consent on a full account:** refused before anything is written or withdrawn, 403 `access_denied`
-  with `reason: "quota-exceeded"` (an app-account consent needs room for one event, a registry client's first
-  consent for one access; a consent reusing the client's grant needs none; one replacing it needs none more,
-  and is refused, the grant kept, only while the account is above its quota). A consent the
-  publisher's account has no room to receive leaves no relationship.
-
-### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded
-
-After an `accesses.update` the API returns an access's id as `<base>:<serial>`. Several consent paths compared
-that id with the stored base id and did not find the access:
-
-- **A consent could not be withdrawn through `consent/revoke-cmc`** once its access had been updated (a scope
-  change, a rename), with the id as `accesses.get` returns it: the trigger failed
-  (`cmc-revoke-counterparty-access-not-found`), by the accepter, the requester, a group removing a member or a
-  member leaving (since 2.0.0-rc.10; `accesses.delete` was not affected). The base id now designates the access:
-  a revoke ends the relationship whatever the serial, an outdated one included. The write gate judges that same
-  access: a writer that may not revoke it gets `403` `cmc-revoke-forbidden` at once (it was stored and failed).
-- **A membership narrowed by `accesses.update` swept nothing** (since 2.0.0-rc.53): the accesses minted for the
-  member on patients' accounts, for the teams dropped, lived until their own expiry. They are deleted again and the
-  sweep is recorded (reason `narrowed`). For a membership narrowed on an earlier release: the member keeps those
-  accesses until each expires (at most `cmc.memberAccess.maxTtl` after it was made), the periodic pass does not end
-  them; any later `accesses.update` of the membership (a rename is enough), or revoking it, does.
-- **A member access the patient had updated on its own account was not deleted by an offboarding** (the patient's
-  core answered `409 stale-resource`; residual until its expiry), and a sweep could take one it failed to delete for
-  gone. It is deleted under its current id, and looked for by its base id. The member access ask records and answers
-  the base id.
-- **`consent/scope-update-cmc`** takes `accessId` with its current serial (it was refused with
-  `cmc-scope-update-target-not-counterparty`) or none; an id read before a later `accesses.update` or scope update of
-  the grant fails with `stale-access-id`, nothing changed.
-- **`delegations.detach`**: `keepAccessIds` takes the ids as `accesses.get` returns them (a grant updated since
-  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed). **Behaviour change:** the id must
-  be the grant's current one, as for `accesses.update`: with its serial once updated, bare only when never updated.
-  Otherwise the call is refused with that same id, `data: { accessId, currentSerial }`, nothing changed (read the
-  grants again, or keep none): a delegate could widen a grant after the owner reviewed it. A grant updated while the
-  call runs is not kept. Detaching with an empty list is never refused for this.
-- **Access references**: a serial is read in plain decimal digits only (`<base>:1e0`, `<base>:0x1`, `<base>: 1` were
-  taken for serial 1 by every method that takes an access id).
-
-### CMC scope updates version the access
-
-- **Behaviour change: a scope update raises the grant's serial, as `accesses.update` does.** A `consent/scope-update-cmc`
-  that changes the grant's permissions (self-initiated, or accepting a scope request), and the repair of a relationship
-  access whose permissions differ, wrote in place: the id did not change and the version before was lost. The id now
-  becomes `<base>:<serial + 1>`, the version before is in the access's history, `modified` / `modifiedBy` name the
-  access that wrote the trigger, and `accessesChanged` / `accessUpdated` are sent. A client that keeps the grant's id
-  across a scope update gets `409 stale-resource` from `accesses.update` / `accesses.delete`: read the access again
-  (the trigger's `accessId` stays the base id, the new `accessRef` is the current id, and a `consent/revoke-cmc` takes any
-  serial). Tokens are unchanged. The plugin's own marks on an access do not raise its serial. Versions before this
-  release are not recreated.
-- **For implementers, before upgrading the platform.** Only an owner's `accesses.update` changed the id of a consent
-  grant so far; a scope update, the common path, now does. An app is concerned when it (1) keeps the id of a relationship
-  access and later compares it, with `===`, with what `accesses.get`, `access-info` or a revocation lists: compare the part
-  before `:`; (2) passes the `accessId` of a scope-update trigger, or lib-js `newDataGrantAccessId`, to
-  `accesses.update` / `accesses.delete`: use `accessRef`, or read the access again; (3) uses `@pryv/cmc` up to 3.26.0:
-  `revocationMatches` and `listSweeps({ membershipAccessId })` do not match the id of an updated access, upgrade it
-  first. Revoking, events, tokens and everything a counterparty's core holds are not concerned.
-- **Two scope updates decided on the same version** (naming one serial): one applies, the other fails with
-  `stale-access-id` (before: both applied, the last one won).
-- **The accesses made through the grant** by the counterparty (a group member's access among them) are narrowed with
-  it by a scope update, each as a new version, and deleted when nothing is left. **Security:** they kept the reach the
-  person had withdrawn, until their own expiry or the end of the relationship.
-- **The outcome fields of a scope update** (`applied`, `accessRef`) are the server's: a value the client writes is dropped,
-  at create and at update.
-- **The webhooks made with the grant** are re-scoped by a scope update, as by `accesses.update`.
-- **A scope update delivered again by the retry loop** no longer writes the permissions again once an attempt has:
-  it undid a change made to the grant between the two attempts.
-- **A scope update of a grant deleted meanwhile** fails (`cmc-scope-update-target-not-counterparty`); it rewrote the
-  deletion record and told the counterparty it was applied.
-
-### `accesses.update` narrows what an app access manages
-
-- **Behaviour change: narrowing an `app` access is no longer refused because shared accesses it manages would be
-  wider** (it was `invalid-operation`, "would orphan managed shared accesses", `data.offendingChildren`). They are
-  narrowed with it to what it still reaches, each as a new version (`modifiedBy: system`, an `accesses.changed` audit
-  record, cause `grant-changed`), and deleted when nothing is left (a deletion is not undone by widening the app
-  access again). Same rule as a consent scope update: a person
-  narrowing a consent is no longer blocked by the accesses the counterparty made. An expiry the managed accesses
-  would outlive is still refused. If one of them cannot be written, the update is written and answered `400`
-  `invalid-operation`, `data: { id: 'managed-accesses-not-narrowed', accessIds }`: sending it again with the new id
-  finishes it. Adding a feature restriction to an app access also reaches the shared accesses it manages; lifting it
-  on the app access later does not lift it on them.
-- A scope update in the same case fails with `cmc-scope-update-narrowing-incomplete` (`failure.detail = { accessId,
-  accessIds }`): the grant is already changed, the accesses listed are not narrowed yet; the retry narrows them.
-
-### `accesses.update`: two updates of one version
-
-- Two `accesses.update` of the same access at the same time, or one overlapping a scope update, could both be written
-  under one serial. The second is now refused as if it had come after: `409 stale-resource`, `data: { provided,
-  currentSerial }`, nothing written (`404 unknown-resource` when the access was deleted meanwhile). The history row and
-  the new version are written together, so an update that fails leaves no history row.
-
-### Consent offers and links
-
-- **Behaviour change: an offer's `requesterMeta` is bounded when written** (`consent/request-cmc`): `displayName`, `appId`
-  and `username` 200 characters, `appUrl` 2048, `host` 253, any other string 1000, 8 KB of JSON in all; larger is
-  refused with `cmc-invalid-event-content`. Offers already written, and those of another core, are read as before.
-- **`consent/invalidate-link-cmc`** is validated when written, as the other consent events: `capabilityId` a non-empty
-  string, `reason` (optional) a localized text. Otherwise `400 cmc-invalid-event-content`.
-- **OAuth: `GET /oauth2/authorize` reads a consent offer through the guarded client** used for every counterparty (no
-  private, loopback or reserved destination, https only unless `cluster.allowInsecurePeerUrl`, no redirect, name
-  pinned; the platform's own host names always allowed). **Behaviour change:** an offer published on a private network needs its host in `cmc.allowedPrivateHosts`;
-  otherwise `invalid_scope`.
-
-### Username in the host, urlencoded `_json`
-
-- **Account names that begin a route name** (DNS-style platforms): on its own host, an account whose name
-  is the start of a path (e.g. `profi` and `/profile/public`, `acces` and `/accesses`) was taken for being
-  in the path already, and the request was read as another account's. Only a first path segment equal to
-  the username (without regard to case) is now left as it is. A path beginning with another account's
-  longer name on an account's host (`alice.<domain>/alice2/events`) is therefore no longer read as that
-  other account.
-- **New usernames that are the first segment of an account route** are refused as reserved words are:
-  `access-info`, `accesses`, `delegations`, `events`, `oauth-apps`, `oauth-publisher`, `shared-secrets`, `streams`,
-  `webhooks` (`account`, `profile` and the others already were). On its own host such an account's
-  `/events` is read as its root. An existing account of that name keeps working by path and restores.
-- **A form body holding `_json` more than once** is refused (400 `invalid-request-structure`), as a
-  repeated `_method` or `_auth` already was; it was ignored, and the form fields taken as the parameters.
-
-### Operator tool: tokens left in legacy collector records (security)
-
-- **`node bin/cmc-scrub-credentials.js --legacy-collector`** (`--dry-run` first): removes the access tokens
-  a client library wrote, before 2026-05-27, in plain events: `response/collector-v1` and
-  `invite/collector-v1` (requester's account), `request/collector-client-v1` (the other party's account).
-  Each holds an API endpoint with its token in `content.apiEndpoint`; the token goes, the rest of the URL
-  (scheme, host, port, path) stays. In `request/collector-client-v1` also removed: `content.accessInfo.token`
-  (a stored `access-info` answer, which holds the token) and the user part of any URL in `accessInfo` and
-  `deactivatedDetail`. Any other field stays as it is; those that still hold a credential are counted.
-- Trashed records, deleted records whose content the deletion mode kept, and **version rows** are rewritten
-  too, on PostgreSQL and SQLite; `modified` / `modifiedBy` do not change, the event `integrity` is computed
-  again when the stored one verified (otherwise it is kept and reported).
-- Reported per account, before its first write, and never changed: records per type and state, the accesses
-  of this core that the tokens name (`live` ones listed by account and access id, `not live`, `elsewhere`),
-  and the accesses whose `clientData` holds a copy of a `request/collector-client-v1` event. Tokens are never
-  printed. An error or a signal stops the run between two rows, prints the totals and the account reached,
-  and exits non-zero; of an error only its name, code, account and row id are printed (its message may quote
-  the stored row).
-- **`--report <file>`** (with `--legacy-collector`, dry run or rewrite): the same as JSON Lines, one entry per
-  token and place (account, record type, event id or access id, current or version row, field, the access
-  named and its state, or host and account only when it is elsewhere, copy in `clientData`; layout in the
-  header of the tool). A new file only, mode 0600; the entries of an account are on disk before its first
-  write. **It holds account identifiers**; never a token nor a full endpoint.
-- Not reached: those `clientData` copies (counted only), records on other cores, managed-store events, copies an
-  app made in events of other types, and storage residue (PostgreSQL dead tuples and archived WAL, SQLite free
-  pages and WAL), backups and dumps. Clients that sync with `modifiedSince` do not see the rewrite and
-  keep the copy they have.
-- **Operator action** (only if your platform hosted such an app):
-  1. on EVERY core, `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <file>`, before the
-     first rewrite anywhere; keep the files (after the rewrite the accesses named by the tokens can no longer be
-     listed); check with the app's author that no client still reads a token from these records;
-  2. on each core, the same without `--dry-run` (another report file);
-  3. run the dry run again until it finds 0 to rewrite: a running core may have written meanwhile;
-  4. start a **new full backup**: an incremental one does not carry the rewritten rows (`modified` does not
-     change), and restoring that chain brings the tokens back;
-  5. revoke the live accesses listed that are no longer used.
-
-  On a multi-core joiner add `--config <host-config.yml>`. Without the option the tool handles the CMC records (next
-  entry).
-
-### Operator tool: version rows and deleted CMC records (security)
-
-- `node bin/cmc-scrub-credentials.js` (the CMC records, without `--legacy-collector`) now also removes the tokens
-  kept in **version rows**, on PostgreSQL and SQLite. A core that ran with `versioning.forceKeepHistory` could hold
-  them in the history of an accept, refuse or back-channel record, where the tool only named the record. `modified`
-  does not change and the `integrity` of a row is computed again when the stored one verified (otherwise it is kept
-  and listed). The version rows of a record still mid-flight wait for it: that record is counted as skipped.
-- Deleted records whose content the deletion mode kept are rewritten the same way (the tool did not see them).
-- Output: the lines `version rows scrubbed <n>` and `deleted records scrubbed <n>` when there are any (with
-  `--dry-run`, those it would). `NOT CLEANED` now lists only the live records with a version row that cannot be
-  rewritten (one of another type). Other lines are unchanged.
-- **Operator action** (only if a core ran before 2.0.0-rc.24 with `versioning.forceKeepHistory`, or with a deletion mode that keeps content): run it once on
-  each core, `--dry-run` first, then start a new full backup (an incremental one does not carry the rewritten rows).
-
-### Account emails: one change of the primary email at a time
-
-- Making an address primary in two ways at the same moment (the verification link or code of an account with no
-  primary email, `emails.setPrimary`, `account.update { email }`) could leave two primary entries in
-  `account.get`'s `emails`; `emails.remove` could remove, and release on the platform, the address being made
-  primary; and removing an address while its link or code was used could leave it reserved by the account with no
-  entry, so that nobody else could register it. These changes of one account now run one after the other.
-- **`PUT /account`** (`account.update`) with `email`, `emails.setPrimary` or `emails.remove` (and, on an account whose
-  emails record is being created, `emails.add` or `emails.resend`) that waits more than 10 seconds for another one,
-  or whose turn ends before it writes, is refused with `429 too-many-requests` and `Retry-After: 5`. The operations
-  of one `emails` object are applied in order: those before the refused one stay applied (an `add` and its mail).
-- `POST /account/verify-email` never answers it: an address whose removal comes first answers the same
-  `401 invalid-access-token` as any link or code that is not valid (as does one that could not get its turn: the link
-  can be opened again; a code is spent, so use the link of the same mail or ask for a new one), and an address proved but not made primary answers `200` without `primary`, as before.
-
-### Registration: the invitation token of a failed account creation is given back
-
-- When the account could not be written after its invitation token was checked (a storage failure, or an email
-  taken by another account in between), a registration or a `delegations.createAccount` was refused but the token
-  stayed consumed. It is usable again.
-
-### Fix (CMC): accounts and platforms whose name holds `--`
-
-- An account whose user name holds a double hyphen (`ab--cd`), and a platform whose host does (a punycode
-  host, `xn--...`), could not accept or receive a consent: the relationship slug `<username>--<host slug>`
-  refused the name. The slug now writes a run of two or more hyphens of a name with one more hyphen
-  (`ab--cd` on `pryv.me`: `ab---cd--pryv-me`); the separator is the only run of exactly two. Every slug and
-  stream id that exists is unchanged, and nothing is migrated.
-- Both platforms of such a relationship must run this release: against an older core the handshake still
-  fails (on the older side), and a grant minted by the newer accepter stays without its back-channel until
-  then (revoke it, or accept again once the other platform is upgraded).
-- Clients: use `counterpartySlug` / `parseCounterpartySlug` of `@pryv/cmc` (the release that follows 3.26.0);
-  never split a slug on `--`.
-
-### New (CMC): `cmc.allowedPeerHosts`, a closed list of counterparty platforms
-
-- `cmc.allowedPeerHosts` (default `null`: no restriction; checked at boot). Set to a list of identity hosts
-  (the host of `user@host`, with its port if any; `[]` for this platform only), consent, chat and system
-  exchanges are limited to this platform and those hosts, in both directions and before anything is read
-  from another host: an invite of another host cannot be accepted or refused, an accept coming from one is
-  refused, nothing is delivered to or taken from one. The trigger fails with `cmc-peer-host-not-allowed`
-  (detail `{ host, stage }`); what a peer writes in `:_cmc:`, or an access it creates or changes through its
-  grant, gets `403` with that id, and so does what an access it made through its grant, before the list
-  included, writes in `:_cmc:`. Not retried. An OAuth consent offer on such a host is answered `invalid_scope`.
-- A relationship that exists with a host outside the list is kept: it stays readable, either side can revoke
-  it (the notice is delivered and enforced), and the access the counterparty holds, with those it made
-  through it, keeps its data permissions until revoked. The revoke such a counterparty sends is taken on
-  `:_cmc:inbox` without its text (no reason, protocol fields only) and ends the relationship, every access of it
-  that counterparty holds, whatever accept or date it names; never the relationship of another counterparty whose
-  name only shares its slug (both recorded since the identity check). An `accesses.update` by the owner still changes what the
-  counterparty may read; it is not told. `node bin/admin.js cmc audit-peers` lists these relationships.
-- The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`, or
-  `<label>.<domain>` for a listed `x.<domain>` whose domain has two labels or more: a listed `x.co.uk` opens
-  `<label>.co.uk`) before the identity it claims is refused: an invite is read there, or a refusal delivered.
-  A pin in `cmc.trustedPeers` does not allow its host.
-
-### Hardening: no token writes in the plugin-internal consent streams (behaviour change)
-
-- An event can no longer be created in, or moved into, `:_cmc:_internal` (the retry queue, the member ledger,
-  the responses of an invite) with a personal token: 403 `cmc-protected-event-write`, as an app or shared token
-  already got. An invite's own access still writes its responses. Such a record was never acted on (the retry
-  queue retires what the server did not write, and an update cannot mark a record as pending); it is now
-  refused where it was stored.
-  A restore is not affected: `bin/backup.js --restore` writes the storage directly, and `@pryv/account-backup`
-  never exports these streams (no API read reaches them).
-
-### New (operators): `node bin/admin.js cmc audit-peers`
-
-- Lists, for the accounts of this core, the consent relationships whose counterparty does not verify against
-  the host it names (the check new handshakes go through; relationships recorded before that check existed
-  were never re-verified) and those whose host is outside `cmc.allowedPeerHosts`. Read-only: nothing is
-  changed, no token is read or printed; the only calls made are service-information reads of the peers'
-  platforms (same limits as for a handshake, none toward a host the list excludes; `--offline` makes none).
-  A relationship recorded before the check without any endpoint (`unpaired`) was never verified and cannot be:
-  listed apart, for review, and not counted as a finding.
-  Exit 0: nothing found; 3: findings; 4: incomplete (a platform could not be reached). Run it on each core.
-  The run is recorded in the platform trail (`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
-
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
@@ -612,6 +96,619 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   (`delegation.maxPendingInvitesReceived`, `delegation.maxPendingInvitesSent`) and are not counted against them.
   One not answered within its 30 days stays listed for its owner by `listDelegates` and is not deleted with the
   expired invites on the owner's account: the transfer withdraws it itself.
+- **Mail templates of the account transfer** (see "Mail templates that carry a one-time secret" in 2.0.0-rc.100):
+  the account transfer mails carry a one-time secret too. The types named by
+  `services.email.accountTransferNamedTemplate` and `accountTransferClaimTemplate`, and their default names, can be
+  written or removed only by an administrator holding `config:security`, with a recent second factor.
+- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
+  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
+  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
+
+## 2.0.0-rc.100 - 2026-12-04
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Before upgrading: size limits on stored fields are on by default (behaviour change).** New writes larger than a
+  limit are refused: an event's `content` 10 MiB; its `clientData` and `description`, a stream's or an access's
+  `clientData`, and a profile set 64 KiB; 1000 permissions per access; 100 attachments per event. What is stored stays
+  readable. Run `node bin/admin.js limits report` of this release on each core before upgrading (read only, usernames
+  and counts only; from the new image or a checkout of the tag, with the core's configuration) and raise a `limits.*`
+  key where stored items are larger (base64 media in `content` above all). Every `limits.*` value must now be a whole
+  number >= 0, or the core refuses to start: run `node bin/check-config.js` with this release. Account quotas
+  (`limits.account.*`) stay off unless set. Storage engines maintained elsewhere: `baseStorage` interface 3 and
+  `platformStorage` interface 3.
+- **Mail templates that carry a one-time secret (security, BREAKING for `operator` edits).** The password reset,
+  address verification, welcome and registration code templates are written or removed by `config:security` holders
+  (owners), with a recent second factor. A secret may only stand alone or be the whole `href` of a link; raw HTML is
+  refused there; links and images must point at the platform's own hosts or at a host listed in the new
+  `services.email.templateLinkHosts` (files only, `*.example.com` entries allowed). A stored template that does not
+  comply is no longer used: the shipped one is sent in its place, and the core says so at start. Before upgrading,
+  list the hosts your templates link to (a logo's host included) in `services.email.templateLinkHosts` on every core,
+  then run `node bin/mail.js templates validate` with this release (0 invalid expected). An `href` or a `src` may be a
+  backtick literal such as `` `https://${USERNAME}.<your domain>` `` (the username as a host label of the platform's
+  domain; never a secret). `undefined` is refused as a new username. Upgrade every core: a core of an earlier release
+  still accepts an `operator`'s edit.
+- **Platform configuration: sign-in pages, allow-lists and the portal's address** can be set once for the whole
+  platform (portal or `bin/platform-config.js`): `service.account`, `auth.passwordResetPageURL`,
+  `auth.emailVerificationPageURL`, `access.defaultAuthUrl`, `access.trustedAuthUrls`, `access.returnOrigins`,
+  `access.logoHosts`, `oauth.consentUrl`, `oauth.logoHosts`, `portal.site`, `portal.url`, `portal.cors.allowedOrigins`,
+  `portal.customCapabilities`. All but the last are owner-only (`config:security`) with a recent second factor; a
+  change that would lock the requesting portal out is refused (`409 would-lock-out`); `POST
+  /system/admin/platform-config/seed` copies a core's file values. Nothing changes until a value is written. With the
+  `gitops` lockdown profile, copy it again (it lists the new keys).
+- **Cross-account messaging (security): a consent can be withdrawn with the id the API returns.** After an update of
+  a consent grant its id carries a serial (`<base>:<serial>`); a `consent/revoke-cmc` naming that id failed and the
+  consent stood. Tell apps to send again the withdrawals that failed with `cmc-revoke-counterparty-access-not-found`.
+  A group membership narrowed with `accesses.update` under an earlier release keeps its member accesses until they
+  expire (`cmc.memberAccess.maxTtl`), unless it is updated again (a rename is enough) or revoked.
+- **Cross-account messaging: scope updates version the grant (security, behaviour change).** A
+  `consent/scope-update-cmc` raises the grant's serial, keeps the version before, and narrows the accesses made through
+  the grant (they kept the reach the person withdrew). Apps that keep a grant's id compare the part before `:`, and use
+  `accessRef` or read the access again before `accesses.update` / `accesses.delete`; upgrade `@pryv/cmc` to 3.28.0
+  first. Narrowing an `app` access narrows the shared accesses it manages (it was refused). Two updates of one version:
+  `409 stale-resource`. `delegations.detach` `keepAccessIds` takes the grant's current id. An offer's `requesterMeta` is
+  bounded; `GET /oauth2/authorize` reads a consent offer on a private network only when its host is in
+  `cmc.allowedPrivateHosts`.
+- **Methods (security, behaviour changes).** `auth.extIdCores` is refused inside a batch call or over socket.io, and
+  the refusals of `account.externalIds.claim` / `.replace` count in the external-id probe budget on every transport,
+  per client address and now per account (10 a minute each, then `429 too-many-attempts`; the address budget is shared
+  with `POST /reg/ext-id/cores`, so users behind one address share it). A webhook or socket.io notification scope
+  naming a CMC or delegation internal stream is refused (`400 invalid-parameters-format`); a stored webhook scope on
+  one is dropped at the webhook's next rescope. A delegated personal access updates, deletes or tests only the
+  webhooks it created (`403 forbidden`). `GET /reg/cores?email=` answers a core URL only, never an endpoint naming the
+  account. `events.getOne` on a deletion record answers `404 unknown-resource` to an access that does not read the
+  whole store. `accesses.getOne` with `includeHistory` no longer returns another account's URL credentials in the
+  history rows. The external id release notice and the OAuth review decision mail are not sent to an address another
+  account holds.
+- **Cross-account messaging: names holding `--`, `cmc.allowedPeerHosts`, `cmc audit-peers`.** Accounts and platforms
+  whose name holds `--` can consent (both platforms on this release). New `cmc.allowedPeerHosts` (default `null`, no
+  restriction) closes consent and messaging to the listed platforms. `node bin/admin.js cmc audit-peers` (read only,
+  per core) lists the relationships whose counterparty does not verify or is outside the list: run it once after the
+  upgrade. Personal tokens can no longer write in `:_cmc:_internal` (`403 cmc-protected-event-write`).
+- **Cross-account messaging: an accept through an invite link is answered once handled** (up to 5 s). Clients that
+  check the link right after an accept completed, against a requester core of an earlier release, poll briefly.
+- **Operator tools: credentials left in stored records (security).** Only if your platform hosted a legacy collector
+  app: `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <file>` on every core first, then
+  without `--dry-run`, then a new full backup. The plain run of the same tool now also rewrites version rows and kept
+  deleted records.
+- **Accounts:** one change of the primary e-mail at a time (`429 too-many-requests` with `Retry-After` past a 10 s
+  wait); the invitation token of a failed account creation is given back.
+- **Usernames:** on an account's own host only a first path segment equal to its name is read as that name; nine
+  route names (`access-info`, `accesses`, `delegations`, `events`, `oauth-apps`, `oauth-publisher`, `shared-secrets`,
+  `streams`, `webhooks`) are refused as new usernames; a form holding `_json` twice is refused.
+- **Streams:** a create of a child under a stream created at the same moment is no longer refused for a short time
+  (`unknown-referenced-resource`). No action.
+- **Portal:** the default portal entry serves the published platform portal 0.7.0 (sign-in pages and portal keys in
+  the platform configuration, take over from the files, owner-only mail templates).
+- No storage migration and no dependency change. Pull the new image, or check out the tag on a native install.
+
+### Mail templates that carry a one-time secret (BREAKING, Security)
+
+Mail templates that carry a one-time secret (password reset, address verification, welcome, registration
+code) can now be written or removed only by an administrator holding `config:security`,
+with a recent second factor. In such a template a secret variable (`*_TOKEN`, `*_CODE`, `*_LINK`,
+`*_SECRET`, `*_KEY`, or the suffix alone as `CODE`) may only be printed as text standing alone or, for a link, as
+the whole `href` of an `a`; the address of a link counts as printed at its end (the text alternative shows it
+there); raw HTML, `style` and form tags are refused there, and literal links and images must point at the
+platform's own hosts or at a host listed in `services.email.templateLinkHosts`. In every template, tags that
+load external resources are now also refused when written as raw HTML. A stored template that does not comply
+is no longer skipped: for the mails the release ships, the shipped template is sent in its place and the core
+says so at start. Run `node bin/mail.js templates validate` after the upgrade.
+
+- **BREAKING for a client that edits these templates as `operator`:** `PUT` / `DELETE
+  /system/admin/mail/templates/:type/:lang/:part` answer 403 `forbidden` with `data.permission:
+  'config:security'`, or `data.stepUp: true` to an owner without a recent second factor. The types are the
+  ones named by `services.email.resetPasswordTemplate`, `verifyEmailTemplate`, `welcomeTemplate` and
+  `emailChallengeTemplate`, their default names, and any type whose source, or a stored row, prints a secret
+  variable. The admin key is unchanged.
+- New refusals on `PUT` (400 `invalid-parameters-format`, `data.problems`): the rules above; in every
+  template, also the `form` tag, `on...` attributes, dotted variables (`#{USERNAME.x}`: no variable has
+  properties), a void tag (`br`, `img`...) with content, and a source above 65536 characters.
+- A mail template that fails to render fails its send only; it could also end the worker.
+- `PUT` accepts `validateOnly: true`: the same permission (no second factor asked), every check, nothing
+  stored nor recorded (`system.mailTemplates.validate`); answers `{ valid, problems, warnings, sensitive,
+  secretLocals, hosts, stepUp }`. A core of an earlier release ignores it and writes.
+- `GET /system/admin/mail/templates` also answers, per row, `sha256`, `sensitive`, `secretLocals`, `inUse`,
+  `problems` and `warnings`.
+- New key `services.email.templateLinkHosts` (list of host names, default empty, files only). An entry may
+  also be `*.example.com` (any one label under that domain: list it only for a domain whose every name is
+  yours). `*` alone, a wildcard on a top-level domain, a common second-level one (`*.com`, `*.co.uk`), a
+  well-known hosting domain (`*.github.io`) or an IP address, or an entry that is not a host name refuses the
+  boot and `check-config` (a guard against a slip, not a full list). The host of a page address is listed
+  only when it is a host name.
+- Templated addresses: in any template, an `href` or a `src` may be a backtick literal holding variables,
+  `` a(href=`https://${USERNAME}.pryv.me/`) `` (Pug does not replace `#{...}` in an attribute); never a
+  secret variable. In a template that prints a secret, only of an `a` or an `img`: `https://` (or `http://`)
+  is written out (a backtick `mailto:` or `cid:` is refused), a variable in the host is `USERNAME` as a whole
+  label, the host with that label read as `*` must be allowed (under `dns.domain`, also deeper, as
+  `www.${USERNAME}.<domain>`; a `*.domain` entry of `services.email.templateLinkHosts` for the first label
+  only), other variables follow in the path, the query or the fragment only, and no user part, port, encoded
+  or non-ASCII character is accepted in the host; a quoted address holding `${...}` is refused (Pug prints it
+  as it is). A link that must carry a credential carries a one-time shared-secret key (`POST
+  /shared-secrets`), never a long-lived token: secrets stay limited to the link forms above.
+- The password-reset mail is also given `USERNAME`; a test mail (`send-test`) gives `USERNAME` the fixed
+  name `sample` (it gave the recipient's name or `send-test`, in lower case only) and `EMAIL`. A variable a
+  mail is not given prints `undefined` in a templated address: `undefined` is now refused as a new username.
+- `bin/mail.js templates validate` also lists what replaces a refused row, the templates of these mails that
+  are not the shipped ones, and the addresses of other hosts in their text (same exit codes); `templates set`
+  says when a template prints a secret and which hosts it names.
+- `bin/migrate-platform.js` copies the templates that are not allowed and reports them (it left them behind):
+  the target sends the shipped ones in their place.
+- The platform trail's record of a write also holds the digest of the row it replaces or removes, whether
+  the template is sensitive, its secret variables and its hosts (never the text).
+- Every core of a platform must run this release for the rule to hold: a core of an earlier one still accepts
+  an `operator`'s edit, which the upgraded cores then check when they send.
+
+### Fix (CMC, delegation): an access updated since can still be named, revoked and offboarded
+
+After an `accesses.update` the API returns an access's id as `<base>:<serial>`. Several consent paths compared
+that id with the stored base id and did not find the access:
+
+- **A consent could not be withdrawn through `consent/revoke-cmc`** once its access had been updated (a scope
+  change, a rename), with the id as `accesses.get` returns it: the trigger failed
+  (`cmc-revoke-counterparty-access-not-found`), by the accepter, the requester, a group removing a member or a
+  member leaving (since 2.0.0-rc.10; `accesses.delete` was not affected). The base id now designates the access:
+  a revoke ends the relationship whatever the serial, an outdated one included. The write gate judges that same
+  access: a writer that may not revoke it gets `403` `cmc-revoke-forbidden` at once (it was stored and failed).
+- **A membership narrowed by `accesses.update` swept nothing** (since 2.0.0-rc.53): the accesses minted for the
+  member on patients' accounts, for the teams dropped, lived until their own expiry. They are deleted again and the
+  sweep is recorded (reason `narrowed`). For a membership narrowed on an earlier release: the member keeps those
+  accesses until each expires (at most `cmc.memberAccess.maxTtl` after it was made), the periodic pass does not end
+  them; any later `accesses.update` of the membership (a rename is enough), or revoking it, does.
+- **A member access the patient had updated on its own account was not deleted by an offboarding** (the patient's
+  core answered `409 stale-resource`; residual until its expiry), and a sweep could take one it failed to delete for
+  gone. It is deleted under its current id, and looked for by its base id. The member access ask records and answers
+  the base id.
+- **`consent/scope-update-cmc`** takes `accessId` with its current serial (it was refused with
+  `cmc-scope-update-target-not-counterparty`) or none; an id read before a later `accesses.update` or scope update of
+  the grant fails with `stale-access-id`, nothing changed.
+- **`delegations.detach`**: `keepAccessIds` takes the ids as `accesses.get` returns them (a grant updated since
+  made the whole call fail with `delegation-invalid-keep-list`, the delegate stayed). **Behaviour change:** the id must
+  be the grant's current one, as for `accesses.update`: with its serial once updated, bare only when never updated.
+  Otherwise the call is refused with that same id, `data: { accessId, currentSerial }`, nothing changed (read the
+  grants again, or keep none): a delegate could widen a grant after the owner reviewed it. A grant updated while the
+  call runs is not kept. Detaching with an empty list is never refused for this. `@pryv/delegation` 3.24.0 documents
+  the current ids.
+- **Access references**: a serial is read in plain decimal digits only (`<base>:1e0`, `<base>:0x1`, `<base>: 1` were
+  taken for serial 1 by every method that takes an access id).
+
+### CMC scope updates version the access
+
+- **Behaviour change: a scope update raises the grant's serial, as `accesses.update` does.** A `consent/scope-update-cmc`
+  that changes the grant's permissions (self-initiated, or accepting a scope request), and the repair of a relationship
+  access whose permissions differ, wrote in place: the id did not change and the version before was lost. The id now
+  becomes `<base>:<serial + 1>`, the version before is in the access's history, `modified` / `modifiedBy` name the
+  access that wrote the trigger, and `accessesChanged` / `accessUpdated` are sent. A client that keeps the grant's id
+  across a scope update gets `409 stale-resource` from `accesses.update` / `accesses.delete`: read the access again
+  (the trigger's `accessId` stays the base id, the new `accessRef` is the current id, and a `consent/revoke-cmc` takes any
+  serial). Tokens are unchanged. The plugin's own marks on an access do not raise its serial. Versions before this
+  release are not recreated.
+- **For implementers, before upgrading the platform.** Only an owner's `accesses.update` changed the id of a consent
+  grant so far; a scope update, the common path, now does. An app is concerned when it (1) keeps the id of a relationship
+  access and later compares it, with `===`, with what `accesses.get`, `access-info` or a revocation lists: compare the part
+  before `:`; (2) passes the `accessId` of a scope-update trigger, or lib-js `newDataGrantAccessId`, to
+  `accesses.update` / `accesses.delete`: use `accessRef`, or read the access again; (3) uses `@pryv/cmc` up to 3.27.0:
+  `revocationMatches` and `listSweeps({ membershipAccessId })` do not match the id of an updated access, upgrade it
+  to 3.28.0 first. Revoking, events, tokens and everything a counterparty's core holds are not concerned.
+- **Two scope updates decided on the same version** (naming one serial): one applies, the other fails with
+  `stale-access-id` (before: both applied, the last one won).
+- **The accesses made through the grant** by the counterparty (a group member's access among them) are narrowed with
+  it by a scope update, each as a new version, and deleted when nothing is left. **Security:** they kept the reach the
+  person had withdrawn, until their own expiry or the end of the relationship.
+- **The outcome fields of a scope update** (`applied`, `accessRef`) are the server's: a value the client writes is dropped,
+  at create and at update.
+- **The webhooks made with the grant** are re-scoped by a scope update, as by `accesses.update`.
+- **A scope update delivered again by the retry loop** no longer writes the permissions again once an attempt has:
+  it undid a change made to the grant between the two attempts.
+- **A scope update of a grant deleted meanwhile** fails (`cmc-scope-update-target-not-counterparty`); it rewrote the
+  deletion record and told the counterparty it was applied.
+
+### `accesses.update` narrows what an app access manages
+
+- **Behaviour change: narrowing an `app` access is no longer refused because shared accesses it manages would be
+  wider** (it was `invalid-operation`, "would orphan managed shared accesses", `data.offendingChildren`). They are
+  narrowed with it to what it still reaches, each as a new version (`modifiedBy: system`, an `accesses.changed` audit
+  record, cause `grant-changed`), and deleted when nothing is left (a deletion is not undone by widening the app
+  access again). Same rule as a consent scope update: a person
+  narrowing a consent is no longer blocked by the accesses the counterparty made. An expiry the managed accesses
+  would outlive is still refused. If one of them cannot be written, the update is written and answered `400`
+  `invalid-operation`, `data: { id: 'managed-accesses-not-narrowed', accessIds }`: sending it again with the new id
+  finishes it. Adding a feature restriction to an app access also reaches the shared accesses it manages; lifting it
+  on the app access later does not lift it on them.
+- A scope update in the same case fails with `cmc-scope-update-narrowing-incomplete` (`failure.detail = { accessId,
+  accessIds }`): the grant is already changed, the accesses listed are not narrowed yet; the retry narrows them.
+
+### `accesses.update`: two updates of one version
+
+- Two `accesses.update` of the same access at the same time, or one overlapping a scope update, could both be written
+  under one serial. The second is now refused as if it had come after: `409 stale-resource`, `data: { provided,
+  currentSerial }`, nothing written (`404 unknown-resource` when the access was deleted meanwhile). The history row and
+  the new version are written together, so an update that fails leaves no history row.
+
+### Consent offers and links
+
+- **Behaviour change: an offer's `requesterMeta` is bounded when written** (`consent/request-cmc`): `displayName`, `appId`
+  and `username` 200 characters, `appUrl` 2048, `host` 253, any other string 1000, 8 KB of JSON in all; larger is
+  refused with `cmc-invalid-event-content`. Offers already written, and those of another core, are read as before.
+- **`consent/invalidate-link-cmc`** is validated when written, as the other consent events: `capabilityId` a non-empty
+  string, `reason` (optional) a localized text. Otherwise `400 cmc-invalid-event-content`.
+- **OAuth: `GET /oauth2/authorize` reads a consent offer through the guarded client** used for every counterparty (no
+  private, loopback or reserved destination, https only unless `cluster.allowInsecurePeerUrl`, no redirect, name
+  pinned; the platform's own host names always allowed). **Behaviour change:** an offer published on a private network needs its host in `cmc.allowedPrivateHosts`;
+  otherwise `invalid_scope`.
+
+### Fixes found while checking the methods' doc comments
+
+- **`auth.extIdCores` is refused inside a batch call or over socket.io** (`invalid-operation`), as the
+  address lookups are: through them, the per-address budget of `POST /reg/ext-id/cores` did not apply,
+  and one request could test whether many blinded ids are claimed.
+- **The notice of an administrator's release of an external id is not mailed to an address another
+  account holds now** (an account restored from an older backup): `notified: 'audit-only'`, as the
+  password reset and the MFA change notice already do.
+- **`accesses.getOne` with `includeHistory`**: an app or shared access reading its own access got the
+  `history` rows' `clientData` with the credentials in URLs that another account stamped there (a consent
+  peer's endpoints); they are now removed there too, as on the head row and an older serial.
+- **Webhook scopes resolved again** (after a stream is created, moved, trashed or deleted, or after the
+  webhook's access changed): only a scope the access is refused now (an error answer below 500) is
+  dropped. Any other failure (storage, an unexpected error) dropped the scope too, for good, and could set
+  the webhook `inactive`; it is now logged and the stored scopes are kept.
+- **`events.get` reading the account and local stores together** (a personal access, or an access holding
+  a permission on an account field, with `*` or ids of both): a counterparty access now reads a chat's
+  `sentBy` in the shape the group forwards on that path too, as when only local streams are read.
+- **`events.get` with a personal access and no limit** (a time range: `fromTime` / `toTime` without
+  `limit`): the local store was read whole into the server's memory before the answer started, to merge
+  the account events into it. It is now streamed, the account events merged in order; same events, same
+  order, `skip` applied to the merged sequence.
+
+### Review fixes and decisions on the methods (2026-12-04)
+
+- **Webhook and notification scopes**: an invalid `content` or `clientData` condition in a scope is refused
+  400 `invalid-parameters-format` (as by `events.get`), at `webhooks.create` and `webhooks.update`; both
+  answered 500. `webhooks.update` now answers any refusal of its scopes as such (it wrapped every error into
+  500). A store failure while a scope is prepared fails the call instead of leaving it waiting. When the
+  scopes of an account's webhooks are resolved again, a webhook whose scopes fail for a reason other than a
+  refusal keeps them and the other webhooks are handled all the same (the first failure is logged).
+- **Behaviour change: a webhook or socket.io notification scope cannot name a CMC or account-delegation
+  internal stream** (`:_cmc:_internal…`, `:_delegation:_internal…`, as a bare id, `streamId`, `any` or
+  `all`, with or without the do-not-expand marker `!`): refused 400 `invalid-parameters-format` at `webhooks.create` / `webhooks.update` and when a socket
+  sets its scopes. `events.get` never returns those records, and a scope's match (with its content
+  conditions) told about them. A stored webhook scope on one is dropped at the webhook's next rescope (a
+  stream change, an update of its access), logged; a webhook left without scopes is set `inactive`.
+- **Behaviour change: a delegated personal access (account delegation) may update, delete or test only the
+  webhooks it created** (those of the accesses it created): on the owner's webhooks `webhooks.update`,
+  `webhooks.delete` and `webhooks.test` answer 403 `forbidden`, as `webhooks.rotateSecret` already did. It
+  still lists and reads every webhook (URL credentials reduced). The owner's own access is unchanged.
+- **The OAuth review decision mail is not sent to an address another account holds now**, as the other
+  mails to an account's stored address (`notified.mail: false`).
+- **Behaviour change: `events.getOne` on a deletion record** (no streams kept) answers 404
+  `unknown-resource` to an access that does not read the whole store, as the deletions listing leaves such
+  records out for it; it answered `{ id, deleted }` (or `{ id, modified }` with `includeHistory`) to any
+  token of the account. The personal access and an access reading `*` are unchanged. An event the access
+  cannot read is still answered 403 `forbidden` (kept: ids are random).
+- **A CMC counterparty on the same core is reached in-process** by the `accesses.update` scope-update
+  notice, the consent-grant revocation notice of a delegation detach and the group-member sweep, as the
+  `accesses.delete` revocation already was: a core that cannot reach its own public URL (or whose peer
+  rules refuse it) no longer loses those notices.
+- **An in-process CMC delivery** (to an account of the same core) answers a body that is not JSON 400
+  `invalid-request-structure`, and any other failure that is not an API error 500 `unexpected-error`
+  without its message (logged), as the HTTP route does; it answered 500 with the raw message.
+- **`events.get` reading the account and local stores together, with a limit** (the default call of a
+  personal access): the local store is streamed too, at most `skip + limit` events read, the account events
+  merged in order; it was read into memory first. Same events, same order. As on every other `events.get`
+  path, a store failure after the answer started ends the answer early instead of a clean error.
+- **Behaviour change: `GET /reg/cores?email=` (`auth.cores` by email) answers a core URL only**, never an
+  API endpoint naming the account: on a multi-core platform the core of the account holding the address (as
+  before), otherwise this core's own URL, for a known address as for an unknown one. A single core in
+  cleartext mode answered `ApiEndpoint` of the account (its username), and in hashed mode 404 for a known
+  address. No client of the reference apps or `pryv` (lib-js) reads the username from it; the username
+  recovery routes (`/reg/{email}/username`, `/uid`) are unchanged. Lookups by username are unchanged.
+- **Behaviour change: the refusals of `account.externalIds.claim` / `.replace` (409
+  `external-id-already-claimed`) count in the external-id probe budget whatever the transport** (HTTP, a
+  batch call, socket.io; they counted on the HTTP route only), per client address as before and now per
+  account too: 10 a minute each, past which the claim is refused 429 `too-many-attempts` before it runs.
+  A successful claim does not count. The address budget is shared with `POST /reg/ext-id/cores`: ten
+  lookups or refusals from one address (users behind one NAT, a bridge server) refuse every claim from
+  that address, successful ones included, for up to a minute. Claims sent at the same time each pass the
+  check before any refusal is counted, so a concurrent burst can exceed 10 by its concurrency.
+
+### Platform configuration: sign-in pages, allow-lists and the portal's address in the platform store
+
+Operators: these settings can be changed once for the whole platform, from the portal or
+`bin/platform-config.js`, and apply at once on every core (no restart). Nothing changes until a value is
+written: the files are read as before.
+
+- **New keys of `/system/admin/platform-config`** (all `appliesAt: live`): `service.account`,
+  `auth.passwordResetPageURL`, `auth.emailVerificationPageURL`, `access.defaultAuthUrl`,
+  `access.trustedAuthUrls`, `access.returnOrigins`, `access.logoHosts`, `oauth.consentUrl`,
+  `oauth.logoHosts`, `portal.site`, `portal.url`, `portal.cors.allowedOrigins`,
+  `portal.customCapabilities`. The empty string is "none" for `oauth.consentUrl`, `portal.site`,
+  `portal.url` and `access.returnOrigins`. All but `portal.customCapabilities` are `ownerOnly`
+  (`config:security`) and need a recent second factor; the two `oauth.*` ones also need
+  `oauthClients:write`. An address no browser opens (a port out of range, a control character,
+  credentials) is refused; `oauth.consentUrl` must be ASCII (percent-encoded).
+- **Lockout guard:** a `PUT` (also with `validateOnly`) or `DELETE` of `portal.site`, `portal.url` or
+  `portal.cors.allowedOrigins` after which the core would no longer accept the request's own `Origin`
+  is refused: 409 `would-lock-out`, `data: { key, origin }`. Not for the admin key, a request without
+  `Origin`, nor a page of the core's own origin. It speaks for the core that answers.
+- **A stored value a core cannot apply is not loaded on it** (it keeps its own and its list says why,
+  `notApplied`): a `portal.site` that core does not list in `hostedSites`, `portal.site` and
+  `portal.url` both set, `oauth.consentUrl` without that core's `oauth.stateKey`, and any value the boot
+  checks of the key's area refuse. A row never makes a core's configuration invalid.
+- **`POST /system/admin/platform-config/seed`** (`config:write`, always a recent second factor), body
+  `{ keys: [...] }`: copies this core's local values of these keys into the store where no row exists
+  (`bin/platform-config.js seed`, through the API), under the lockdown, permission, owner and pin
+  refusals of a write of each key (nothing is written when one is refused). The checks of the values
+  across keys and the lockout guard are not run: what this core reads does not change, but what the
+  other cores read can. Answers `{ written, skipped: [{ key, reason }], entries, rev }`; recorded as
+  `system.platformConfig.seed` with the values. Skipped, also by the command: a key whose local value
+  is null or empty, or is the default the release ships (as a row it would replace what another core's
+  files set), or does not match the schema.
+- **`access.defaultAuthUrl`, `access.trustedAuthUrls` and `access.logoHosts` are now classified
+  platform-wide** in the effective configuration (`access.returnOrigins` was): its `platform` digest
+  changes once, and cores whose files differ on them now show as different.
+- `bin/oauth-client.js` reads `oauth.logoHosts` as the running core does (the platform store's value
+  where there is one).
+- **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that
+  use it (on a rollback to an earlier release, remove them: it does not know them). A core of an earlier
+  release ignores the new rows.
+
+### Size limits on stored fields (on by default) and optional account quotas
+
+**Behaviour change.** New writes are now refused when a field is larger than a configurable limit. What
+is already stored is not touched: larger items stay readable, can be trashed, deleted and updated, and
+only an update that makes the field larger is refused.
+
+- An event's `content`: 10 MiB (`limits.events.maxContentBytes`), its `clientData` and `description`:
+  64 KiB each (`limits.fields.maxClientDataBytes`, `limits.fields.maxDescriptionBytes`); a stream's and
+  an access's `clientData`, and one profile set (`profile.update`, `profile.updateApp`): 64 KiB. Sizes
+  are the UTF-8 bytes of the JSON (of the text for a description); on an update, of the merged
+  `clientData` or profile set. Past one: 400 `invalid-parameters-format`, with `data.field` (`update` for
+  a profile set) and `data.maxBytes`.
+- An access's `permissions`: 1000 entries as sent (`limits.accesses.maxPermissions`), on
+  `accesses.create`, `accesses.update` and `accesses.checkApp`; same answer with `data.maxItems`. An
+  event's attachments: 100 files (`limits.events.maxAttachments`), 400 `invalid-operation` with
+  `data.maxAttachments`.
+- `0` turns a limit off. Apps storing pictures or other media as base64 in `content` (`picture/base64`)
+  can pass 10 MiB: use an attachment, or have the operator raise the limit (up to `uploads.maxSizeMb`).
+  Client-side encrypted payloads in `content` count as sent: base64 makes them 4/3 of the plain size.
+- Operators: `node bin/admin.js limits report [--account <userId|username>] [--assume <limit>=<value>]...
+  [--json]` lists, per account of a core, what is stored above each limit and the quota figures, before or
+  after the upgrade. Read-only, usernames and counts only.
+- **Boot check:** every `limits.*` key (the ones that existed before included) must be an integer >= 0,
+  or the start is refused; `bin/check-config.js` says it beforehand. Until now an invalid value silently
+  became the default. A key under `limits` that is no setting is a warning.
+- Storage engines kept elsewhere: the `baseStorage` interface goes to **version 3**, two new required methods on
+  the accesses collection (`countHeld`, `permissionCounts`) and one on every collection (`fieldSizes`); an engine
+  declaring 2 is refused at start, as any version mismatch. The data store additions (`getLocalUsage`,
+  `countLocalEvents`, `getLocalSizes`) are optional: with `maxEvents` or `maxAttachmentBytes` set and a local store
+  without the first two, the server refuses to start (the master stops, naming the key and the methods); with no
+  quota nothing changes. See `storages/interfaces/README.md`.
+- The client-side restore of `@pryv/account-backup` goes through the API: it meets these limits and
+  quotas. An owner restoring larger items asks the operator to raise the limit meanwhile. Restores with
+  `bin/backup.js` are not concerned.
+
+**New, off by default: account quotas.** `limits.account.maxEvents`, `maxAttachmentBytes`, `maxAccesses`
+(0 = none). Past one, creating an event, attaching a file or creating an access answers 403
+`quota-exceeded` (`data.quota`: `events`, `attachmentBytes` or `accesses`; `data.limit`). Not a missing
+permission: something must be deleted, or the operator asked. Set the same values on every core.
+
+- **What keeps working:** reads, updates, trash, deletions, account settings, logins.
+- **Ending a relationship is never refused for the quota.** On a full account these still pass, small (16 KiB)
+  and in bounded number: a `consent/revoke-cmc` naming a relationship the account holds and a
+  `consent/invalidate-link-cmc` naming a link still open (20 stored per relationship or link), a
+  `consent/refuse-cmc` (1000 stored). What a counterparty delivers passes too: each type up to 100 stored
+  deliveries of 256 KiB at most per relationship (or per link, for a refusal). Past a bound, delete earlier
+  ones, or end the relationship by deleting its access (`accesses.delete`, never refused). An update turning such an
+  event into another one (another type, other streams, another content, a larger size) is judged like a
+  creation while the account is above its quota: 403 `quota-exceeded`.
+- **What counts:** live events (trashed included), the files attached to them, app and shared accesses
+  (expired ones included, and those made for relationships and OAuth consent grants). Not counted: sign-in
+  and OAuth sessions, the platform's own accesses, account fields, events of other stores (managed, custom).
+- **Approximate:** an account can end above by the calls processed at once, and by what the other API workers
+  accept within 5 seconds (1 second for files). Room freed by a deletion shows within 5 seconds.
+- **Not a bound on storage:** updates always pass, history versions (`versioning.forceKeepHistory`) and
+  deletion records do not count.
+- `account.get` returns `quotas` (`{ events: { limit, used }, ... }`, `used` counted up to one above the limit
+  for events and accesses) when one is set; left out when a figure cannot be counted.
+- **OAuth consent on a full account:** refused before anything is written or withdrawn, 403 `access_denied`
+  with `reason: "quota-exceeded"` (an app-account consent needs room for one event, a registry client's first
+  consent for one access; a consent reusing the client's grant needs none; one replacing it needs none more,
+  and is refused, the grant kept, only while the account is above its quota). A consent the
+  publisher's account has no room to receive leaves no relationship.
+
+### Fix (CMC): accounts and platforms whose name holds `--`
+
+- An account whose user name holds a double hyphen (`ab--cd`), and a platform whose host does (a punycode
+  host, `xn--...`), could not accept or receive a consent: the relationship slug `<username>--<host slug>`
+  refused the name. The slug now writes a run of two or more hyphens of a name with one more hyphen
+  (`ab--cd` on `pryv.me`: `ab---cd--pryv-me`); the separator is the only run of exactly two. Every slug and
+  stream id that exists is unchanged, and nothing is migrated.
+- Both platforms of such a relationship must run this release: against an older core the handshake still
+  fails (on the older side), and a grant minted by the newer accepter stays without its back-channel until
+  then (revoke it, or accept again once the other platform is upgraded).
+- Clients: use `counterpartySlug` / `parseCounterpartySlug` of `@pryv/cmc` (3.28.0 and later);
+  never split a slug on `--`.
+
+### New (CMC): `cmc.allowedPeerHosts`, a closed list of counterparty platforms
+
+- `cmc.allowedPeerHosts` (default `null`: no restriction; checked at boot). Set to a list of identity hosts
+  (the host of `user@host`, with its port if any; `[]` for this platform only), consent, chat and system
+  exchanges are limited to this platform and those hosts, in both directions and before anything is read
+  from another host: an invite of another host cannot be accepted or refused, an accept coming from one is
+  refused, nothing is delivered to or taken from one. The trigger fails with `cmc-peer-host-not-allowed`
+  (detail `{ host, stage }`); what a peer writes in `:_cmc:`, or an access it creates or changes through its
+  grant, gets `403` with that id, and so does what an access it made through its grant, before the list
+  included, writes in `:_cmc:`. Not retried. An OAuth consent offer on such a host is answered `invalid_scope`.
+- A relationship that exists with a host outside the list is kept: it stays readable, either side can revoke
+  it (the notice is delivered and enforced), and the access the counterparty holds, with those it made
+  through it, keeps its data permissions until revoked. The revoke such a counterparty sends is taken on
+  `:_cmc:inbox` without its text (no reason, protocol fields only) and ends the relationship, every access of it
+  that counterparty holds, whatever accept or date it names; never the relationship of another counterparty whose
+  name only shares its slug (both recorded since the identity check). An `accesses.update` by the owner still changes what the
+  counterparty may read; it is not told. `node bin/admin.js cmc audit-peers` lists these relationships.
+- The first contact of a handshake may reach a host under an allowed domain (`<label>.<allowed host>`, or
+  `<label>.<domain>` for a listed `x.<domain>` whose domain has two labels or more: a listed `x.co.uk` opens
+  `<label>.co.uk`) before the identity it claims is refused: an invite is read there, or a refusal delivered.
+  A pin in `cmc.trustedPeers` does not allow its host.
+
+### Hardening: no token writes in the plugin-internal consent streams (behaviour change)
+
+- An event can no longer be created in, or moved into, `:_cmc:_internal` (the retry queue, the member ledger,
+  the responses of an invite) with a personal token: 403 `cmc-protected-event-write`, as an app or shared token
+  already got. An invite's own access still writes its responses. Such a record was never acted on (the retry
+  queue retires what the server did not write, and an update cannot mark a record as pending); it is now
+  refused where it was stored.
+  A restore is not affected: `bin/backup.js --restore` writes the storage directly, and `@pryv/account-backup`
+  never exports these streams (no API read reaches them).
+
+### New (operators): `node bin/admin.js cmc audit-peers`
+
+- Lists, for the accounts of this core, the consent relationships whose counterparty does not verify against
+  the host it names (the check new handshakes go through; relationships recorded before that check existed
+  were never re-verified) and those whose host is outside `cmc.allowedPeerHosts`. Read-only: nothing is
+  changed, no token is read or printed; the only calls made are service-information reads of the peers'
+  platforms (same limits as for a handshake, none toward a host the list excludes; `--offline` makes none).
+  A relationship recorded before the check without any endpoint (`unpaired`) was never verified and cannot be:
+  listed apart, for review, and not counted as a finding.
+  Exit 0: nothing found; 3: findings; 4: incomplete (a platform could not be reached). Run it on each core.
+  The run is recorded in the platform trail (`admin.cli.cmc.peersAudited`: counts, and the account id with `--username`).
+
+### CMC: an accept through an invite link is answered once handled (behaviour change)
+
+- **Behaviour change, no wire change.** A core now handles an accept delivered through an invite link before it
+  answers the delivery (up to 5 s; past that it answers and finishes in the background, as before). When the accepting
+  side's trigger reads `completed`, a single-use link normally already reads `consumed` (`access-info` of the link,
+  `clientData.cmc.capability.state`), the invite `accepted`, and the back-channel is in place. Before, the answer went
+  first and the link could still read `open` for a moment after the accept completed, for seconds on a core that had
+  just restarted. A second accepter was refused in that window all the same: this was a display lag only.
+- Accepting can take slightly longer to complete on the accepting side, since it now includes the requester's
+  handling.
+- With a requester core of an earlier release, or a slow one (past the 5 s), `consumed` can still follow `completed` by
+  a moment: clients that check it right after an accept should poll briefly.
+- A waiting delivery holds one of the requester account's in-flight call slots (and one of the link's access) for up
+  to the 5 s; at most 6 deliveries per account wait at a time in one API process, the next ones are answered at once
+  as before.
+- An accept the requester's core refuses (identity or grant check) is still answered 201, as before: the outcome is
+  recorded on the requester's side only.
+- On the accepting side, a redelivery of an accept whose earlier answer was lost (a cut connection, a timeout, a
+  5xx) that meets a consumed link while its grant has no back-channel yet no longer deletes the grant: the earlier
+  delivery may be the one that consumed the link, so the trigger is retried (new failure reason
+  `cmc-handler-accept-awaiting-pairing`, retryable) and completes once the back-channel arrived. A grant still unpaired
+  when the retries run out is released as for any final failure. This heals a cut delivery whose handling went on
+  on the requester's side (a timeout, a proxy cut); a requester worker killed between consuming the link and writing
+  the back-channel (a stop past its bound) still ends, after the retries, with the grant released.
+
+### Operator tool: tokens left in legacy collector records (security)
+
+- **`node bin/cmc-scrub-credentials.js --legacy-collector`** (`--dry-run` first): removes the access tokens
+  a client library wrote, before 2026-05-27, in plain events: `response/collector-v1` and
+  `invite/collector-v1` (requester's account), `request/collector-client-v1` (the other party's account).
+  Each holds an API endpoint with its token in `content.apiEndpoint`; the token goes, the rest of the URL
+  (scheme, host, port, path) stays. In `request/collector-client-v1` also removed: `content.accessInfo.token`
+  (a stored `access-info` answer, which holds the token) and the user part of any URL in `accessInfo` and
+  `deactivatedDetail`. Any other field stays as it is; those that still hold a credential are counted.
+- Trashed records, deleted records whose content the deletion mode kept, and **version rows** are rewritten
+  too, on PostgreSQL and SQLite; `modified` / `modifiedBy` do not change, the event `integrity` is computed
+  again when the stored one verified (otherwise it is kept and reported).
+- Reported per account, before its first write, and never changed: records per type and state, the accesses
+  of this core that the tokens name (`live` ones listed by account and access id, `not live`, `elsewhere`),
+  and the accesses whose `clientData` holds a copy of a `request/collector-client-v1` event. Tokens are never
+  printed. An error or a signal stops the run between two rows, prints the totals and the account reached,
+  and exits non-zero; of an error only its name, code, account and row id are printed (its message may quote
+  the stored row).
+- **`--report <file>`** (with `--legacy-collector`, dry run or rewrite): the same as JSON Lines, one entry per
+  token and place (account, record type, event id or access id, current or version row, field, the access
+  named and its state, or host and account only when it is elsewhere, copy in `clientData`; layout in the
+  header of the tool). A new file only, mode 0600; the entries of an account are on disk before its first
+  write. **It holds account identifiers**; never a token nor a full endpoint.
+- Not reached: those `clientData` copies (counted only), records on other cores, managed-store events, copies an
+  app made in events of other types, and storage residue (PostgreSQL dead tuples and archived WAL, SQLite free
+  pages and WAL), backups and dumps. Clients that sync with `modifiedSince` do not see the rewrite and
+  keep the copy they have.
+- **Operator action** (only if your platform hosted such an app):
+  1. on EVERY core, `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <file>`, before the
+     first rewrite anywhere; keep the files (after the rewrite the accesses named by the tokens can no longer be
+     listed); check with the app's author that no client still reads a token from these records;
+  2. on each core, the same without `--dry-run` (another report file);
+  3. run the dry run again until it finds 0 to rewrite: a running core may have written meanwhile;
+  4. start a **new full backup**: an incremental one does not carry the rewritten rows (`modified` does not
+     change), and restoring that chain brings the tokens back;
+  5. revoke the live accesses listed that are no longer used.
+
+  On a multi-core joiner add `--config <host-config.yml>`. Without the option the tool handles the CMC records (next
+  entry).
+
+### Operator tool: version rows and deleted CMC records (security)
+
+- `node bin/cmc-scrub-credentials.js` (the CMC records, without `--legacy-collector`) now also removes the tokens
+  kept in **version rows**, on PostgreSQL and SQLite. A core that ran with `versioning.forceKeepHistory` could hold
+  them in the history of an accept, refuse or back-channel record, where the tool only named the record. `modified`
+  does not change and the `integrity` of a row is computed again when the stored one verified (otherwise it is kept
+  and listed). The version rows of a record still mid-flight wait for it: that record is counted as skipped.
+- Deleted records whose content the deletion mode kept are rewritten the same way (the tool did not see them).
+- Output: the lines `version rows scrubbed <n>` and `deleted records scrubbed <n>` when there are any (with
+  `--dry-run`, those it would). `NOT CLEANED` now lists only the live records with a version row that cannot be
+  rewritten (one of another type). Other lines are unchanged.
+- **Operator action** (only if a core ran before 2.0.0-rc.24 with `versioning.forceKeepHistory`, or with a deletion mode that keeps content): run it once on
+  each core, `--dry-run` first, then start a new full backup (an incremental one does not carry the rewritten rows).
+
+### Account emails: one change of the primary email at a time
+
+- Making an address primary in two ways at the same moment (the verification link or code of an account with no
+  primary email, `emails.setPrimary`, `account.update { email }`) could leave two primary entries in
+  `account.get`'s `emails`; `emails.remove` could remove, and release on the platform, the address being made
+  primary; and removing an address while its link or code was used could leave it reserved by the account with no
+  entry, so that nobody else could register it. These changes of one account now run one after the other.
+- **`PUT /account`** (`account.update`) with `email`, `emails.setPrimary` or `emails.remove` (and, on an account whose
+  emails record is being created, `emails.add` or `emails.resend`) that waits more than 10 seconds for another one,
+  or whose turn ends before it writes, is refused with `429 too-many-requests` and `Retry-After: 5`. The operations
+  of one `emails` object are applied in order: those before the refused one stay applied (an `add` and its mail).
+- `POST /account/verify-email` never answers it: an address whose removal comes first answers the same
+  `401 invalid-access-token` as any link or code that is not valid (as does one that could not get its turn: the link
+  can be opened again; a code is spent, so use the link of the same mail or ask for a new one), and an address proved but not made primary answers `200` without `primary`, as before.
+
+### Registration: the invitation token of a failed account creation is given back
+
+- When the account could not be written after its invitation token was checked (a storage failure, or an email
+  taken by another account in between), a registration or a `delegations.createAccount` was refused but the token
+  stayed consumed. It is usable again.
+
+### Username in the host, urlencoded `_json`
+
+- **Account names that begin a route name** (DNS-style platforms): on its own host, an account whose name
+  is the start of a path (e.g. `profi` and `/profile/public`, `acces` and `/accesses`) was taken for being
+  in the path already, and the request was read as another account's. Only a first path segment equal to
+  the username (without regard to case) is now left as it is. A path beginning with another account's
+  longer name on an account's host (`alice.<domain>/alice2/events`) is therefore no longer read as that
+  other account.
+- **New usernames that are the first segment of an account route** are refused as reserved words are:
+  `access-info`, `accesses`, `delegations`, `events`, `oauth-apps`, `oauth-publisher`, `shared-secrets`, `streams`,
+  `webhooks` (`account`, `profile` and the others already were). On its own host such an account's
+  `/events` is read as its root. An existing account of that name keeps working by path and restores.
+- **A form body holding `_json` more than once** is refused (400 `invalid-request-structure`), as a
+  repeated `_method` or `_auth` already was; it was ignored, and the form fields taken as the parameters.
+
+### Fix: concurrent stream creates under a just-created parent
+
+- Two creates running at the same time on one account, one creating a stream and the other creating a child of it
+  right after seeing it, could have the child refused `unknown-referenced-resource` (`parentId`) for a short moment
+  after the parent existed. Seen with server-side writers creating their parent streams concurrently (the first
+  delegation records of an account); a client that creates a parent, waits for the answer, then creates its child
+  was not affected. No API change.
+
+### Portal: platform portal 0.7.0
+
+- The default portal entry serves the published platform portal 0.7.0
+  (https://pryv.github.io/app-web-platform-portal/0.7.0/): the platform configuration page edits the sign-in pages,
+  allow-lists, consent page and the portal's own keys this release adds to the platform store (owner-only keys
+  read-only without `config:security`); a change of `portal.site`, `portal.url` or `portal.cors.allowedOrigins` is
+  checked on every core first, and the cores that would no longer accept the portal's address are named before
+  anything is asked; "Take over from the files" copies a core's file values of a section to the platform store
+  (`POST /system/admin/platform-config/seed`); a store value a core does not apply is named per core; the mail
+  templates that carry a one-time secret are read-only without `config:security`, and each stored template says
+  whether it carries a secret and, when the core does not use it, why. Contract 1, unchanged.
 
 ## 2.0.0-rc.99 - 2026-12-04
 
