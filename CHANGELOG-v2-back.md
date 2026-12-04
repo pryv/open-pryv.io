@@ -38,6 +38,8 @@
   `[CMCGA]` / `[CMCSA]` only (no test isolates their transport).
 - `localDelivery`: errors through `errorHandling.getPublicErrorData`, the JSON parse refused as
   `invalidRequestStructure`. Test `[IPAU10]`.
+- Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
+  power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
 
 ### CMC: the answer to a delivered accept waits for its handling
 

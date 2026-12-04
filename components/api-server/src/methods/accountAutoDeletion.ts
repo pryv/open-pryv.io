@@ -64,8 +64,16 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DAY_OF_BIRTH = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 /** Longest a delegation invite of a claim stays open (the window may be longer: a lapsed invite is issued again). */
 const CLAIM_INVITE_TTL_SECONDS = 30 * DAY_SECONDS;
-/** Failed claims of one transfer after which a warning is logged (they refuse nothing). */
+/** Failed claims of one transfer at which a warning is first logged (they refuse nothing). */
 const FAILED_CLAIMS_WARNING = 10;
+
+/** Whether this count of failed claims is logged: at 10, then again at 100, 1000 and every power of ten. */
+export function warnsAtFailedClaims (count: number): boolean {
+  if (!Number.isInteger(count) || count < FAILED_CLAIMS_WARNING) return false;
+  let threshold = FAILED_CLAIMS_WARNING;
+  while (threshold < count) threshold *= 10;
+  return threshold === count;
+}
 
 /** The transfer settings, checked; or the error to answer. */
 function readTransfer (params: TransferParams | undefined, actions: string[], ownEmail: string | null, namedMailOn: boolean): { setting: TransferSetting; identity?: Identity } | APIError {
@@ -415,7 +423,7 @@ export default async function (api: Api) {
           await countFailure(context);
           if (owner != null && record?.claimSalt != null && (record.status === 'open' || record.status === 'claimed')) {
             const { count } = await state.countFailedClaim(owner.id, record.claimSalt, timestamp.now());
-            if (count === FAILED_CLAIMS_WARNING) logger.warn(`auto-deletion: ${count} claims of the transfer of account "${owner.username}" with a wrong link`);
+            if (warnsAtFailedClaims(count)) logger.warn(`auto-deletion: ${count} claims of the transfer of account "${owner.username}" with a wrong link`);
           }
           return next(errors.autoDeletionTransferInvalidLink());
         }
