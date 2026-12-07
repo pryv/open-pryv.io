@@ -1155,14 +1155,17 @@ class RestoreOrchestrator {
 
   async _importEvents (user: UserRef, events: unknown[]) {
     // The engine's events store on the storage layer imports them (the
-    // counterpart of the backup's events.exportAll). An engine without
-    // events.importAll restores no event, silently.
+    // counterpart of the backup's events.exportAll). Called with the events
+    // of a backup that holds some: an engine without events.importAll stops
+    // the restore rather than drop them silently.
     const eventsStore = this.storageLayer.events;
-    if (eventsStore && typeof eventsStore.importAll === 'function') {
-      await fromCallback(
-        (cb: NodeCallback) => eventsStore.importAll(user, events, cb)
-      );
+    if (eventsStore == null || typeof eventsStore.importAll !== 'function') {
+      throw new Error(`Restore stopped: the backup holds ${events.length} event(s) of user ${user.id} and this core's storage engine cannot import events (no events.importAll). ` +
+        'The account is restored in part (streams, accesses, profile, webhooks); restore it again on a core whose engine imports events.');
     }
+    await fromCallback(
+      (cb: NodeCallback) => eventsStore.importAll(user, events, cb)
+    );
   }
 
   /**
