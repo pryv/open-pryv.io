@@ -76,9 +76,14 @@ function managedStore (): ManagedRetentionStore | null {
 function ownNamespaces (context: MethodContext, namespaces: string[]): string[] {
   const foreign = context.foreignNames;
   if (foreign == null || foreign.size === 0) return namespaces;
-  return namespaces.filter((ns) => !foreign.has(ns.startsWith(NAMESPACE_PREFIX) ? ns.slice(NAMESPACE_PREFIX.length) : ns));
+  return namespaces.filter((ns) => !foreign.has(nameOfNamespace(ns)));
 }
 const NAMESPACE_PREFIX = seriesNamespace('');
+
+// The account name a series namespace is keyed by.
+function nameOfNamespace (ns: string): string {
+  return ns.startsWith(NAMESPACE_PREFIX) ? ns.slice(NAMESPACE_PREFIX.length) : ns;
+}
 
 // Loaded on first use, like the other storages handles here.
 function erasuresStore (): ReturnType<typeof import('./erasures.ts').getErasuresLocal> {
@@ -661,7 +666,7 @@ class Deletion {
         record = { ...existing, attempts: existing.attempts + 1, updatedAt: now };
         await store.put(record);
         if (existing.seriesNamespaces != null) context.seriesNamespaces = existing.seriesNamespaces;
-        context.foreignNames = await this.#foreignNames(context.user.id, [context.user.username, ...(existing.seriesNamespaces ?? []).map((ns) => ns.startsWith(NAMESPACE_PREFIX) ? ns.slice(NAMESPACE_PREFIX.length) : ns)]);
+        context.foreignNames = await this.#foreignNames(context.user.id, [context.user.username, ...(existing.seriesNamespaces ?? []).map(nameOfNamespace)]);
         this.logger.warn(`completing the erasure of account "${context.user.username}" (${context.user.id}) started at ${new Date(existing.startedAt).toISOString()}, attempt ${record.attempts}; steps done: ${existing.doneSteps.join(', ') || 'none'}` +
           (context.foreignNames.size > 0 ? `; now held by another account, left alone: ${[...context.foreignNames].join(', ')}` : ''));
       } else {
@@ -678,11 +683,14 @@ class Deletion {
           if (now - existing.updatedAt < STALE_ERASURE_MS || !(await store.claim(context.user.id, existing.updatedAt, now))) {
             return next(inProgress());
           }
-          record = { ...record, trigger: existing.trigger, startedAt: existing.startedAt, attempts: existing.attempts + 1, seriesNamespaces: existing.seriesNamespaces };
+          // The old name's namespace with the recorded ones: points left under
+          // it when it is no longer an alias of the account are dropped too.
+          const carried = [...new Set([...(existing.seriesNamespaces ?? []), seriesNamespace(existing.username)])];
+          record = { ...record, trigger: existing.trigger, startedAt: existing.startedAt, attempts: existing.attempts + 1, seriesNamespaces: carried };
           await store.put(record);
-          if (existing.seriesNamespaces != null) context.seriesNamespaces = existing.seriesNamespaces;
+          context.seriesNamespaces = carried;
           // The old name may be another account's by now: its series are left alone.
-          context.foreignNames = await this.#foreignNames(context.user.id, [context.user.username, existing.username, ...(existing.seriesNamespaces ?? []).map((ns) => ns.startsWith(NAMESPACE_PREFIX) ? ns.slice(NAMESPACE_PREFIX.length) : ns)]);
+          context.foreignNames = await this.#foreignNames(context.user.id, [context.user.username, ...carried.map(nameOfNamespace)]);
           this.logger.warn(`erasure of account "${context.user.username}" (${context.user.id}): taking over the unfinished erasure recorded under "${existing.username}" ` +
             `(started at ${new Date(existing.startedAt).toISOString()}, attempt ${record.attempts}); every step runs again under the new name` +
             (context.foreignNames.size > 0 ? `; now held by another account, left alone: ${[...context.foreignNames].join(', ')}` : ''));

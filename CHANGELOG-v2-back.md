@@ -20,8 +20,8 @@
   erasure that did not finish) was overwritten: a running erasure was taken over (it stopped at its next
   update) and its history lost. It is now refused while that erasure moves, then taken over as the same-name
   one is, with its trigger, start time, attempts and series namespaces; every step runs again under the new
-  name, and the series of the recorded namespaces are dropped with the account's own (unless another account
-  holds that name now). Keeping the trigger keeps the ledger record: a takeover by a run with the trigger
+  name, and the series of the recorded namespaces and of the old name are dropped with the account's own
+  (unless another account holds that name now). Keeping the trigger keeps the ledger record: a takeover by a run with the trigger
   `system` (a registration rollback) would have written none. Tests `[ADSW14E]`, `[ADSW14F]`.
 - **Join tokens (`TokenStore`): the writes run under an exclusive lock file** (`<tokens file>.lock`, broken after
   30 s): two acks with one token in two API workers could both consume it. Tests `[TKLK1]`-`[TKLK3]`.

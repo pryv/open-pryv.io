@@ -629,18 +629,22 @@ describe('[ADSW] account auto-deletion sweep', function () {
 
   // Mutations caught: the recorded names left out of the check for another
   // holder (that holder's series dropped); the recorded namespaces not merged
-  // into the drop (a free name's series left).
+  // into the drop (a free name's series left); the old name's namespace not
+  // carried (its series left).
   it('[ADSW14F] taking over a record under another name: a recorded namespace another account holds now is left alone, a free one is dropped', async function () {
     if (seriesConnection() == null) this.skip();
     const u = await freshUser();
     const holder = await freshUser();
     const freeName = 'adsw14f' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+    // the old name, no longer an alias of the account (removed since), still holds points
+    const oldName = 'adsw14fold' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
     await writeSeries(holder.username);
     await writeSeries(freeName);
+    await writeSeries(oldName);
     const store = await getErasuresLocal();
     await store.put({
       userId: u.id,
-      username: 'adsw14fold' + Date.now(),
+      username: oldName,
       trigger: 'date',
       startedAt: 1000,
       updatedAt: Date.now() - 16 * 60 * 1000,
@@ -654,6 +658,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(await hasSeries(holder.username), true, 'the series of the account holding a recorded name now survive');
     assert.ok(await exists(holder));
     assert.equal(await hasSeries(freeName), false, 'the series of a recorded name nobody holds are dropped');
+    assert.equal(await hasSeries(oldName), false, 'the series of the name the record was taken under are dropped');
   });
 
   it('[ADSW19] auth.delete records its erasure too: one that fails after the removal of the account is completed by the sweep, feature off included', async function () {
