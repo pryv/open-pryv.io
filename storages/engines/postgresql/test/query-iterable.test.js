@@ -217,6 +217,94 @@ describe('[PGQI] DatabasePG.queryIterable', function () {
     const res = await db.query('SELECT count(*)::int AS c FROM audit_events WHERE user_id = $1', [userId]);
     assert.strictEqual(res.rows[0].c, 25);
   });
+
+  // PostgreSQL keeps a plan only for a NAMED statement, and from its sixth
+  // execution may run it with a generic plan, blind to the values: on a large
+  // account the paged events read then becomes ~100 times slower. The reads
+  // must stay unnamed (planned anew each time), and a cursor is planned with
+  // its values when it is declared. Checked on one connection, past the switch
+  // point: nothing is left prepared on the session.
+  it('[PGQI9] repeated reads leave no named statement on the connection', async function () {
+    const single = new DatabasePG({ ...helpers.state.config, max: 1 });
+    try {
+      await single.waitForConnection();
+      const sql = 'SELECT * FROM audit_events WHERE user_id = $1 AND type = $2 ORDER BY time DESC LIMIT $3';
+      for (let r = 0; r < 7; r++) {
+        const res = await single.query(sql, [userId, 'note/txt', 10]);
+        assert.strictEqual(res.rows.length, 10);
+        let n = 0;
+        for await (const row of single.queryIterable(sql, [userId, 'note/txt', 10], 4)) { if (row.eventid != null) n++; }
+        assert.strictEqual(n, 10);
+      }
+      assert.strictEqual(single.pool.totalCount, 1, 'every read ran on the one connection');
+      const prepared = await single.query('SELECT name FROM pg_prepared_statements');
+      assert.deepStrictEqual(prepared.rows, [], 'no statement is prepared on the session');
+    } finally {
+      await single.close();
+    }
+  });
+
+  // Every read sends the same DECLARE and FETCH texts (one entry each in
+  // pg_stat_statements, not one per read). The one cursor name holds because
+  // each read has its own client and transaction: reads nested in another's
+  // loop and reads interleaved with each other all complete.
+  it('[PGQIA] every read declares the same cursor; nested and interleaved reads each get their own', async function () {
+    const own = new DatabasePG(helpers.state.config);
+    try {
+      await own.waitForConnection();
+      const texts = [];
+      const connect = own.pool.connect.bind(own.pool);
+      own.pool.connect = async () => {
+        const client = await connect();
+        if (client.pgqiaSpied !== true) {
+          const query = client.query;
+          client.query = function (text, ...rest) {
+            if (typeof text === 'string' && /^(DECLARE|FETCH)\b/.test(text)) texts.push(text.replace(/ FOR .*/s, ''));
+            return query.call(this, text, ...rest);
+          };
+          client.pgqiaSpied = true;
+        }
+        return client;
+      };
+      const sql = 'SELECT eventid FROM audit_events WHERE user_id = $1 ORDER BY time';
+      const readAll = async (batch) => {
+        const ids = [];
+        for await (const row of own.queryIterable(sql, [userId], batch)) ids.push(row.eventid);
+        return ids;
+      };
+      for (let r = 0; r < 3; r++) assert.strictEqual((await readAll(10)).length, 25);
+      const declares = new Set(texts.filter((t) => t.startsWith('DECLARE')));
+      const fetches = new Set(texts.filter((t) => t.startsWith('FETCH')));
+      assert.strictEqual(declares.size, 1, 'one DECLARE text: ' + [...declares].join(' | '));
+      assert.strictEqual(fetches.size, 1, 'one FETCH text: ' + [...fetches].join(' | '));
+
+      // Nested: a full read inside each step of another.
+      let outer = 0;
+      for await (const row of own.queryIterable(sql, [userId], 4)) {
+        assert.ok(row.eventid != null);
+        assert.strictEqual((await readAll(3)).length, 25);
+        if (++outer === 6) break;
+      }
+      // Interleaved: two reads open at once, read in turns to the end.
+      const a = own.queryIterable(sql, [userId], 5);
+      const b = own.queryIterable(sql, [userId], 7);
+      const seen = { a: [], b: [] };
+      let doneA = false;
+      let doneB = false;
+      while (!doneA || !doneB) {
+        if (!doneA) { const n = await a.next(); if (n.done) doneA = true; else seen.a.push(n.value.eventid); }
+        if (!doneB) { const n = await b.next(); if (n.done) doneB = true; else seen.b.push(n.value.eventid); }
+      }
+      assert.strictEqual(seen.a.length, 25);
+      assert.deepStrictEqual(seen.b, seen.a);
+      await settle(own.pool);
+      assert.strictEqual(own.pool.totalCount, own.pool.idleCount, 'every client is back in the pool');
+      const res = await own.query('SELECT count(*)::int AS c FROM pg_cursors');
+      assert.strictEqual(res.rows[0].c, 0, 'no cursor left on a pooled session');
+    } finally {
+      await own.close();
+    }
+  });
 });
 
 // Client release happens in the generator's `finally`, which the runtime may
