@@ -7,6 +7,10 @@
 
 /* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
 
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const checkUserCore = require('middleware/src/checkUserCore.ts').default;
+
 /**
  * [BTAS] A batch call (`POST /<username>`) reads its credential like every
  * other route: a bare token, a Bearer or Basic Authorization header, or the
@@ -62,5 +66,33 @@ describe('[BTAS] batch call credential forms', function () {
 
   it('[BTAS5] a Bearer header with a trailing slash on the path', async function () {
     assertServed(await coreRequest.post('/' + username + '/').set('Authorization', 'Bearer ' + token).send(CALLS));
+  });
+
+  it('[BTAS6] refusals: a wrong token under Bearer, no credential', async function () {
+    const wrong = await coreRequest.post('/' + username).set('Authorization', 'Bearer ' + cuid()).send(CALLS);
+    assert.equal(wrong.status, 403, JSON.stringify(wrong.body));
+    assert.equal(wrong.body.error.id, 'invalid-access-token');
+    const none = await coreRequest.post('/' + username).send(CALLS);
+    assert.equal(none.status, 401, JSON.stringify(none.body));
+  });
+
+  it('[BTAS7] an account of another core (multi-core) answers 421 wrong-core with its URL, with or without a trailing slash', async function () {
+    checkUserCore._setPlatformForTests({
+      isSingleCore: false,
+      coreId: 'core-a',
+      peekUserCoreForRouting: (name) => name === username ? 'core-b' : undefined,
+      getUserCore: async () => null,
+      coreIdToUrl: (id) => 'https://' + id + '.example.com/'
+    });
+    try {
+      for (const path of ['/' + username, '/' + username + '/']) {
+        const res = await coreRequest.post(path).set('Authorization', token).send(CALLS);
+        assert.equal(res.status, 421, path + ' ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'wrong-core');
+        assert.equal(res.body.error.coreUrl, 'https://core-b.example.com/');
+      }
+    } finally {
+      checkUserCore._resetPlatformCache();
+    }
   });
 });

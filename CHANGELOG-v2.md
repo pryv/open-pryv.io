@@ -8,6 +8,9 @@
   parameter**, as every other route does. It took the raw header only: `Bearer <token>` was read as the
   token `Bearer` and answered 403 `invalid-access-token`, and `?auth=` was ignored. A path with a
   trailing slash (`/<username>/`) was not affected.
+- **Multi-core: a batch call (`POST /<username>`) for an account of another core answers `421 wrong-core` with
+  `coreUrl`**, as every `/<username>/...` route does. Without a trailing slash the routing check did not run and
+  the call was answered `unknown-resource`.
 - **Operator tool `bin/bootstrap.js`: `revoke-token <core> --ip <ip>` removes the core's pre-registration**, as
   `new-core`'s refusal message says to run before issuing again for that id. The platform engines had no way to
   delete a core-info row, so it stayed (`available: false`) and `new-core` kept refusing the id without
