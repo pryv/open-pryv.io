@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
-const { hashResetToken } = require('../../../interfaces/baseStorage/PasswordResetRequests.ts');
+const { hashResetToken, importedExpiry } = require('../../../interfaces/baseStorage/PasswordResetRequests.ts');
 
 const DEFAULT_MAX_AGE = 60 * 60 * 1000; // 1 hour
 
@@ -129,13 +129,17 @@ class PasswordResetRequestsPG {
 
   importAll (data: ImportDoc[], callback: (err: Error | null) => void): void {
     if (!data || data.length === 0) return callback(null);
-    const inserts = data.map((d: ImportDoc) =>
-      this.db.query(
-        'INSERT INTO password_resets (id, username, expires) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING',
-        [d._id || d.id, d.username, d.expires]
-      )
-    );
-    Promise.all(inserts)
+    const insertAll = async (db: PgDb): Promise<void> => {
+      for (const d of data) {
+        await db.query(
+          'INSERT INTO password_resets (id, username, expires) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING',
+          [d._id || d.id, d.username, importedExpiry(d.expires)]
+        );
+      }
+    };
+    // All or nothing, as on SQLite, when the connection offers transactions.
+    const withTx = (this.db as PgDb & { withTransaction?: <T>(fn: (client: PgDb) => Promise<T>) => Promise<T> }).withTransaction;
+    (withTx != null ? withTx.call(this.db, insertAll) : insertAll(this.db))
       .then(() => callback(null))
       .catch(callback);
   }

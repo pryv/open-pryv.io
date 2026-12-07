@@ -48,6 +48,15 @@ function hashResetToken (token: string): string {
   return createHash('sha256').update(String(token)).digest('hex');
 }
 
+/**
+ * The `expires` of an import document as a Date: a Date, milliseconds, or a
+ * string (all digits: milliseconds, else a date string such as ISO 8601).
+ */
+function importedExpiry (expires: Date | number | string): Date {
+  if (typeof expires === 'string' && /^\d+$/.test(expires)) return new Date(Number(expires));
+  return new Date(expires);
+}
+
 const REQUIRED_METHODS: string[] = [
   'get',
   'generate',
@@ -70,4 +79,4 @@ function validatePasswordResetRequests (instance: unknown): PasswordResetRequest
   return inst as unknown as PasswordResetRequests;
 }
 
-export { validatePasswordResetRequests, hashResetToken, REQUIRED_METHODS };
+export { validatePasswordResetRequests, hashResetToken, importedExpiry, REQUIRED_METHODS };

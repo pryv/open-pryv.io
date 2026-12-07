@@ -153,6 +153,25 @@ export default function conformanceTests (getSessions, cleanupFn) {
         });
       });
 
+      it('[SEIM1] importAll() accepts `expires` in milliseconds and `data` as JSON text', (done) => {
+        const expires = Date.now() + 86400000;
+        const items = [{ _id: 'import-sess-ms', data: JSON.stringify({ username: 'imported-ms' }), expires }];
+        sessions.importAll(items, (err) => {
+          if (err) return done(err);
+          sessions.get('import-sess-ms', (err2, data) => {
+            if (err2) return done(err2);
+            assert.deepStrictEqual(data, { username: 'imported-ms' });
+            sessions.exportAll((err3, docs) => {
+              if (err3) return done(err3);
+              const doc = docs.find((d) => d._id === 'import-sess-ms');
+              assert.ok(doc);
+              assert.strictEqual(new Date(doc.expires).getTime(), expires);
+              sessions.destroy('import-sess-ms', done);
+            });
+          });
+        });
+      });
+
       it('[SE12] importAll() with empty array must be a no-op', (done) => {
         sessions.importAll([], (err) => {
           if (err) return done(err);

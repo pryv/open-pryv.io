@@ -8,6 +8,7 @@
 import { createRequire } from 'node:module';
 
 import type { SessionData } from '../../../interfaces/_shared/domain.ts';
+import type { SessionImportDoc } from '../../../interfaces/baseStorage/Sessions.ts';
 import type { TokenProtection } from '../../../interfaces/_shared/tokenProtection.ts';
 import { keyIdPrefixLength, keyIdPrefixesForeign } from '../../../interfaces/_shared/tokenProtection.ts';
 const require = createRequire(import.meta.url);
@@ -181,22 +182,28 @@ class SessionsPG {
       .catch(callback);
   }
 
-  importAll (data: Array<{ _id?: string; id?: string; data: SessionData; expires: Date }>, callback: (err: Error | null) => void): void {
+  importAll (data: SessionImportDoc[], callback: (err: Error | null) => void): void {
     if (!data || data.length === 0) return callback(null);
-    let inserts: Array<Promise<unknown>>;
+    let rows: unknown[][];
     try {
-      inserts = data.map((d: { _id?: string; id?: string; data: SessionData; expires: Date }) => {
+      rows = data.map((d: SessionImportDoc) => {
         const id = (d._id || d.id) as string;
         const key = this.key(id);
-        return this.db.query(
-          'INSERT INTO sessions (id, id_enc, data, expires) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING',
-          [key, this.tokenProtection.sealSessionId(key, id), JSON.stringify(d.data), d.expires]
-        );
+        // `data` may come as its JSON text, `expires` as milliseconds.
+        const payload = typeof d.data === 'string' ? d.data : JSON.stringify(d.data || {});
+        return [key, this.tokenProtection.sealSessionId(key, id), payload, new Date(d.expires)];
       });
     } catch (err) {
       return callback(err as Error);
     }
-    Promise.all(inserts)
+    const insertAll = async (db: PgDbLike): Promise<void> => {
+      for (const row of rows) {
+        await db.query('INSERT INTO sessions (id, id_enc, data, expires) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING', row);
+      }
+    };
+    // All or nothing, as on SQLite, when the connection offers transactions.
+    const withTx = (this.db as PgDbLike & { withTransaction?: <T>(fn: (client: PgDbLike) => Promise<T>) => Promise<T> }).withTransaction;
+    (withTx != null ? withTx.call(this.db, insertAll) : insertAll(this.db))
       .then(() => callback(null))
       .catch(callback);
   }

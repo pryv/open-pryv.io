@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
-const { hashResetToken } = require('../../../interfaces/baseStorage/PasswordResetRequests.ts');
+const { hashResetToken, importedExpiry } = require('../../../interfaces/baseStorage/PasswordResetRequests.ts');
 
 const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 
@@ -122,7 +122,7 @@ class PasswordResetRequestsSQLite {
       const tx = this.db.transaction((items: ImportDoc[]) => {
         for (const d of items) {
           const id = d._id || d.id;
-          const expires = d.expires instanceof Date ? d.expires.getTime() : Number(d.expires);
+          const expires = importedExpiry(d.expires).getTime();
           stmt.run(id, d.username, expires);
         }
       });
