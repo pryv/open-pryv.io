@@ -320,6 +320,9 @@ async function handleIncomingAccept (params: {
   // duplicated under the new name. Looked up here: its features cap the
   // resolution that follows.
   let existingForScope: AccessLike | null = null;
+  // The lookup threw: which relationship this accept has is unknown, which is
+  // not the same as none (judgeConsumed).
+  let relationshipLookupFailed = false;
   if (Array.isArray(accessList) && typeof mall.accesses.update === 'function') {
     try {
       existingForScope = relationshipKey.selectRelationshipAccess({
@@ -333,6 +336,7 @@ async function handleIncomingAccept (params: {
         logger: deps.logger,
       });
     } catch (err: unknown) {
+      relationshipLookupFailed = true;
       // Non-fatal: fall through to create, which has its own duplicate path.
       deps.logger?.warn?.('cmc/handleIncomingAccept: back-channel reuse lookup failed', {
         error: String((err as Error)?.message || err),
@@ -462,7 +466,10 @@ async function handleIncomingAccept (params: {
     return { ok: false, reason: CmcErrorIds.CAPABILITY_INVALIDATED };
   }
   // A consumed single-use link admits only the accept that consumed it.
-  const consumedVerdict = judgeConsumed(capabilityAccess, existingForScope, accessList, capabilityIdToConsume, acceptEvent, deps.logger);
+  // Whether the relationships this accept is judged against were read: the
+  // account's accesses listed, and this accept's looked up among them.
+  const relationshipsRead = accessList !== undefined && !relationshipLookupFailed;
+  const consumedVerdict = judgeConsumed(capabilityAccess, existingForScope, relationshipsRead, capabilityIdToConsume, acceptEvent, deps.logger);
   if (consumedVerdict != null) return consumedVerdict;
   // A re-run on a single-use link takes the link's claim, as the write hook
   // does for a delivered accept, in the same name (its accepter): while
@@ -657,7 +664,7 @@ async function handleIncomingAccept (params: {
       }
       // Consumed since the first read: by this very accept (its own earlier
       // run, or a delivery of it racing this one), or refused.
-      const consumedNow = judgeConsumed(fresh, existingForScope, accessList, capabilityIdToConsume, acceptEvent, deps.logger);
+      const consumedNow = judgeConsumed(fresh, existingForScope, relationshipsRead, capabilityIdToConsume, acceptEvent, deps.logger);
       if (consumedNow != null) return consumedNow;
     }
   }
@@ -1122,7 +1129,7 @@ function refuseForeignHeal (existing: AccessLike, logger?: CmcLogger): IncomingA
 function judgeConsumed (
   capabilityAccess: object | null | undefined,
   existing: AccessLike | null,
-  accessList: AccessLike[] | undefined,
+  relationshipsRead: boolean,
   capabilityId: string | null,
   acceptEvent: { id?: string },
   logger?: CmcLogger
@@ -1134,9 +1141,10 @@ function judgeConsumed (
       consumedBy === capabilityMod.consumedByRef(existing.id)) {
     return null;
   }
-  // Which relationships this account holds could not be read: whether the
-  // consume is this accept's is unknown. Retried.
-  if (existing == null && accessList === undefined) return capabilityUnreadable(capabilityId, 'relationships-unreadable');
+  // Which relationships this account holds could not be read, or this
+  // accept's could not be looked up among them: whether the consume is this
+  // accept's is unknown. Retried.
+  if (existing == null && !relationshipsRead) return capabilityUnreadable(capabilityId, 'relationships-unreadable');
   logger?.info?.('cmc/handleIncomingAccept: an accept on a single-use link another accept consumed was refused', {
     acceptEventId: acceptEvent.id ?? null, capabilityId,
   });

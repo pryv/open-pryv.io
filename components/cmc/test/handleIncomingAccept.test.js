@@ -1808,6 +1808,30 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       }
     });
 
+    it('[IA45] a consumed link whose accept\'s relationship could not be looked up (the lookup threw) is a retryable failure, not a refusal: nothing written', async () => {
+      for (const [label, extra] of [['live', {}], ['retry', { retryContext: RETRY }]]) {
+        // Consumed by this very accept's relationship, which the lookup could
+        // not find: two candidates on the scope, one of them unreadable (its
+        // `created` throws when the lookup orders them).
+        const mall = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+        const broken = { ...ALICE_OWN(), id: 'acc-alice-2', name: 'cmc-back-channel-acc-alice-2' };
+        Object.defineProperty(broken, 'created', { enumerable: true, get () { throw new Error('unreadable row'); } });
+        const get = mall.accesses.get;
+        mall.accesses.get = async (u, p) => [...(await get(u, p)), broken];
+        const before = structuredClone(mall.accesses.list);
+        const { r, posted } = await run(mall, extra);
+        assert.equal(r.ok, false, label);
+        assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_CAPABILITY_UNREADABLE, label + ' ' + JSON.stringify(r));
+        assert.equal(r.detail.cause, 'relationships-unreadable', label);
+        assert.equal(isRetryableReason(r.reason), true, label);
+        assert.deepEqual(mall.calls.created, [], label);
+        assert.deepEqual(mall.calls.updated, [], label);
+        assert.deepEqual(mall.accesses.list, before, label);
+        assert.deepEqual(mall.calls.eventsCreated, [], label);
+        assert.deepEqual(posted, [], label);
+      }
+    });
+
     it('[IA39] a retry takes the single-use link\'s claim with the write hook\'s key; refused or throwing, nothing is written and it is retried; live and open links ask nothing', async () => {
       const { accepterClaimKey } = require('../src/capabilityResponseHook.ts');
       // Taken: the re-run goes on in the claim's name.
