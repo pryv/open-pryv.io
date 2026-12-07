@@ -129,7 +129,7 @@ describe('[LRPT] bin/admin.js limits report', function () {
     assert.match(text.stdout, /eventContent: 2 above limits\.events\.maxContentBytes, largest 70\d\d/);
     assert.match(text.stdout, /With these values 0 account\(s\) would be refused creations\./);
     const json = runCli(['limits', 'report', '--json', '--assume', 'account.maxAccesses=1']);
-    const parsed = JSON.parse(json.stdout.slice(json.stdout.indexOf('{')));
+    const parsed = JSON.parse(json.stdout);
     // an account of another suite may be half removed: listed as failed, not hidden
     assert.strictEqual(json.status, parsed.failed.length > 0 ? 1 : 0, json.stderr);
     assert.ok(!parsed.failed.some((f) => f.username === big.username || f.username === small.username));
@@ -146,14 +146,14 @@ describe('[LRPT] bin/admin.js limits report', function () {
     for (let i = 0; i < missing; i++) await fixtures.user(cuid(), {});
     const args = ['limits', 'report', '--json'];
     const direct = runCli(args);
-    const parsed = JSON.parse(direct.stdout.slice(direct.stdout.indexOf('{')));
+    const parsed = JSON.parse(direct.stdout);
     assert.ok(direct.stdout.length > 80 * 1024, direct.stdout.length + ' characters');
     assert.ok(parsed.accounts.length + parsed.failed.length >= 100);
     // through a shell pipe, to a reader that starts late
     const piped = spawnSync('sh', ['-c', 'node "$0" "$@" | (sleep 3; cat)', CLI, ...args], {
       cwd: path.resolve(__dirname, '../../../'), env: { ...process.env, ...childStorageEngineEnv() }, encoding: 'utf8', timeout: 90000, maxBuffer: 1e8
     });
-    assert.strictEqual(JSON.parse(piped.stdout.slice(piped.stdout.indexOf('{'))).totals.accounts, parsed.totals.accounts);
+    assert.strictEqual(JSON.parse(piped.stdout).totals.accounts, parsed.totals.accounts);
     // a reader that goes away does not hang the command, nor crash it
     const cut = spawnSync('sh', ['-c', 'node "$0" "$@" | head -1', CLI, ...args], {
       cwd: path.resolve(__dirname, '../../../'), env: { ...process.env, ...childStorageEngineEnv() }, encoding: 'utf8', timeout: 90000
