@@ -449,9 +449,16 @@ async function handleIncomingAccept (params: {
   // (handleInvalidateLink) in the window since. Re-read it here, before minting
   // the relationship, and refuse if it flipped, so an accept racing a
   // withdrawal does not open a relationship the requester believes closed.
+  // A re-run whose relationship through this link already exists (its earlier
+  // run was cut after the mint) finishes a join made before the link was
+  // withdrawn, which the accepter treats as valid: a withdrawal since does not
+  // stop it. The relationship is this accepter's (`mayHealRelationship`
+  // passed above: same endpoint).
+  const resumesOwnJoin = isRetry && existingForScope != null && typeof capabilityIdToConsume === 'string' &&
+    (existingForScope.clientData?.cmc as { capabilityId?: unknown } | undefined)?.capabilityId === capabilityIdToConsume;
   const capabilityStateNow =
     (capabilityAccess?.clientData as { cmc?: { capability?: { state?: string } } } | undefined)?.cmc?.capability?.state;
-  if (capabilityStateNow === 'invalidated') {
+  if (capabilityStateNow === 'invalidated' && !resumesOwnJoin) {
     return { ok: false, reason: CmcErrorIds.CAPABILITY_INVALIDATED };
   }
   // A consumed single-use link admits only the accept that consumed it.
@@ -637,7 +644,7 @@ async function handleIncomingAccept (params: {
     }
     if (fresh !== undefined) {
       const freshState = (fresh?.clientData as { cmc?: { capability?: { state?: string } } } | undefined)?.cmc?.capability?.state;
-      if (freshState === 'invalidated') {
+      if (freshState === 'invalidated' && !resumesOwnJoin) {
         return { ok: false, reason: CmcErrorIds.CAPABILITY_INVALIDATED };
       }
       // The access found a moment ago is gone (deleted since, which is how a

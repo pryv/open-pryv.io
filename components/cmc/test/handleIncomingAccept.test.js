@@ -1755,6 +1755,59 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       });
     }
 
+    it('[IA44] a link withdrawn while a cut accept waits: the re-run whose relationship through this link exists is finished; live, or without that relationship, refused as invalidated', async () => {
+      // Open link: the earlier run was cut after its mint, then the link withdrawn.
+      const mall = resumeStore({ mode: 'open-link', state: 'invalidated', relationships: [ALICE_OWN()] });
+      const { r, posted } = await run(mall, { retryContext: RETRY });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.backChannelAccessId, 'acc-alice');
+      assert.deepEqual(mall.calls.created, [], 'healed in place');
+      assert.equal(mirrorsOf(mall).length, 1);
+      assert.equal(posted.length, 1);
+      assert.equal(posted[0].body.type, C.ET_BACK_CHANNEL);
+      assert.equal(mall.capability.clientData.cmc.capability.state, 'invalidated', 'the link stays withdrawn');
+
+      // Single-use, cut before its consume: finished as well, the link left withdrawn.
+      const single = resumeStore({ state: 'invalidated', relationships: [ALICE_OWN()] });
+      const s = await run(single, { retryContext: RETRY });
+      assert.equal(s.r.ok, true, JSON.stringify(s.r));
+      assert.equal(s.posted.length, 1);
+      assert.equal(single.capability.clientData.cmc.capability.state, 'invalidated');
+
+      // Refused: live; a re-run without a relationship; a re-run whose
+      // relationship with this accepter came through another link.
+      const otherLink = ALICE_OWN();
+      otherLink.clientData.cmc.capabilityId = 'cap-other';
+      for (const [label, relationships, extra] of [
+        ['live', [ALICE_OWN()], {}],
+        ['no relationship', [], { retryContext: RETRY }],
+        ['another link', [otherLink], { retryContext: RETRY }],
+      ]) {
+        const refused = resumeStore({ mode: 'open-link', state: 'invalidated', relationships });
+        const before = structuredClone(refused.accesses.list);
+        const out = await run(refused, extra);
+        assert.equal(out.r.ok, false, label);
+        assert.equal(out.r.reason, CmcErrorIds.CAPABILITY_INVALIDATED, label);
+        assert.deepEqual(refused.calls.created, [], label);
+        assert.deepEqual(refused.accesses.list, before, label);
+        assert.deepEqual(out.posted, [], label);
+      }
+
+      // Withdrawn between the first read and the re-read before the mint: the same rule.
+      for (const [label, relationships, ok] of [['own join', [ALICE_OWN()], true], ['no relationship', [], false]]) {
+        const late = resumeStore({ mode: 'open-link', relationships });
+        let reads = 0;
+        const getOne = late.accesses.getOne;
+        late.accesses.getOne = async (u, p) => {
+          if (p.id === 'cap-acc-1' && ++reads === 2) late.capability.clientData.cmc.capability.state = 'invalidated';
+          return getOne(u, p);
+        };
+        const out = await run(late, { retryContext: RETRY });
+        assert.equal(out.r.ok, ok, label + ' ' + JSON.stringify(out.r));
+        if (!ok) assert.equal(out.r.reason, CmcErrorIds.CAPABILITY_INVALIDATED, label);
+      }
+    });
+
     it('[IA39] a retry takes the single-use link\'s claim with the write hook\'s key; refused or throwing, nothing is written and it is retried; live and open links ask nothing', async () => {
       const { accepterClaimKey } = require('../src/capabilityResponseHook.ts');
       // Taken: the re-run goes on in the claim's name.
