@@ -1384,8 +1384,9 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
    * returned. `modified` is untouched (history rows stay frozen otherwise).
    * While integrity is active, a row whose stored integrity verifies on the
    * row with its token is re-hashed without it; any other value is kept as
-   * stored, for the integrity check to report. One compare-and-set statement
-   * per row, on its raw token columns and integrity. Idempotent.
+   * stored, for the integrity check to report. While integrity is off, the
+   * stored integrity is removed (it covered the token). One compare-and-set
+   * statement per row, on its raw token columns and integrity. Idempotent.
    *
    * `deletedAt` (a deletion, with `userId`): only the history rows of the
    * heads that deletion marked (`deleted = deletedAt`; the heads themselves
@@ -1427,6 +1428,9 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
 
   async _dropTokenOfRow (queryable: PgDbLike, row: AccessRow): Promise<number> {
     let integrity: unknown = row.integrity;
+    // Integrity off: the stored hash covers the token dropped here, it goes
+    // (as the hash of the deletion record itself, see `delete`).
+    if (!this.integrityAccesses.isActive) integrity = null;
     if (this.integrityAccesses.isActive && row.integrity != null) {
       const without = this.rowToItem(Object.assign({}, row, { token: null, token_hash: null, token_enc: null }));
       let verifies = false;

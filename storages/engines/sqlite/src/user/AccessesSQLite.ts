@@ -798,7 +798,9 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * the caller's write transaction. `modified` is untouched. While integrity
    * is active, a row whose stored integrity verifies on the row with its
    * token is re-hashed without it; any other value is kept as stored, for the
-   * integrity check to report. Compare-and-set on the whole stored data.
+   * integrity check to report. While integrity is off, the stored integrity
+   * is removed (it covered the token). Compare-and-set on the whole stored
+   * data.
    *
    * `deletedAt` (a deletion): only the history rows of the heads that
    * deletion marked (`deleted = deletedAt`, read through the `deleted` and
@@ -826,6 +828,9 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
       delete out.tokenEnc;
       // The peer endpoints go with the token (a deleted access calls no peer; not in the hash).
       delete out[PEER_ENDPOINTS_ENC];
+      // Integrity off: the stored hash covers the token dropped here, it goes
+      // (as the hash of the deletion record itself, see `delete`).
+      if (!this.integrityAccesses.isActive) delete out.integrity;
       if (this.integrityAccesses.isActive && data.integrity != null) {
         let verifies = false;
         try {

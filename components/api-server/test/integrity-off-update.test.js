@@ -125,6 +125,29 @@ describe('[IOFU] an update while integrity is off leaves no stale hash', functio
     assert.deepEqual(await checkErrorsOf(s, 'accesses', s.sharedId), ['missing integrity property']);
   });
 
+  it('[IOFE] an access deleted while integrity is off: its history rows keep no stale hash', async function () {
+    const s = await newAccount();
+    const res = await coreRequest.put('/' + s.username + '/accesses/' + s.sharedId)
+      .set('Authorization', s.personalToken).send({ name: 'rev-1' });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const history = await accessStorage.findHistory(s.user, s.sharedId);
+    assert.equal(history.length, 1);
+    assert.ok(history[0].integrity, 'the history row is hashed while integrity is on');
+    await withIntegrityOff('accesses', async () => {
+      const del = await coreRequest.delete('/' + s.username + '/accesses/' + s.sharedId + ':1')
+        .set('Authorization', s.personalToken);
+      assert.equal(del.status, 200, JSON.stringify(del.body));
+    });
+    const after = await accessStorage.findHistory(s.user, s.sharedId);
+    assert.equal(after.length, 1);
+    assert.equal(after[0].token, undefined, 'the token of the history row is dropped');
+    assert.equal(after[0].integrity, undefined, 'no stale hash on the history row');
+    const report = await checker.checkUser(s.user.id);
+    assert.deepEqual(report.accesses.errors.filter((e) => e.error === 'integrity mismatch'), []);
+    assert.deepEqual(await checkErrorsOf(s, 'accesses', history[0].id), ['missing integrity property'],
+      JSON.stringify(report.accesses.errors));
+  });
+
   it('[IOFC] events.update: the event keeps no hash, the check does not report a mismatch', async function () {
     const s = await newAccount();
     const create = await coreRequest.post('/' + s.username + '/events').set('Authorization', s.personalToken)
