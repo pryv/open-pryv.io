@@ -305,11 +305,10 @@ class MallUserEvents implements MallEvents {
    */
   async update (userId: string, newEventData: Partial<EventLike>, mallTransaction?: Transaction, opts?: { onlyIfNotTrashed?: boolean; skipVersioning?: boolean }): Promise<EventLike | null> {
     // update integrity field and recalculate if needed
-    // integrity caclulation is done on event.id and streamIds that includes the store prefix
+    // integrity caclulation is done on event.id and streamIds that includes the store prefix;
+    // integrity off: the stored hash (computed while it was on) goes, it no longer matches
     eventsUtils.normaliseDurationToStored(newEventData);
-    if (integrity.events.isActive) {
-      integrity.events.set(newEventData);
-    }
+    integrity.events.set(newEventData);
     // Invariant: update is only called with an existing event's id set.
     const [storeId] = storeDataUtils.parseStoreIdAndStoreItemId(newEventData.id!);
     const storeEvent = toStoreEvent(storeId, newEventData);
@@ -364,7 +363,7 @@ class MallUserEvents implements MallEvents {
         if (next == null) return null;
         next.id = fullEventId;
         eventsUtils.normaliseDurationToStored(next);
-        if (integrity.events.isActive) integrity.events.set(next);
+        integrity.events.set(next); // off: removes the stored hash, as `update`
         return toStoreEvent(storeId, next);
       } catch (err) {
         mergeError = err;

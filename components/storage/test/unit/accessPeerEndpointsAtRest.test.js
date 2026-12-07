@@ -338,6 +338,30 @@ describe('[PCCD] access peer endpoints at rest', function () {
     assert.deepStrictEqual((await call(accesses, 'findOne', userId, { id: atPath.id }, null)).clientData, cmcClientData('https://peer.example.com/a@b/', 'https://peer.example.com/a@b/'));
   });
 
+  it('[PCCD16] the move of peer endpoints out of clientData while access integrity is off removes the stored integrity (it covered the clientData the move changes)', async () => {
+    const ep = endpoints();
+    const a = await call(accesses, 'insertOne', userId, relationship(ep, { peerEndpoints: null, token: 'pccd16-' + cuid() }));
+    const oldCd = cmcClientData(ep.counterparty, ep.backChannel);
+    await rawWrite(userId, a.id, { clientData: oldCd, peer: null, integrity: accesses.tokenProtection.sealAccessIntegrity(userId, previousFormHash(a, oldCd)) });
+    assert.ok((await rawRow(userId, a.id)).integrity, 'premise: the row holds an integrity');
+    const off = { isActive: false, set: () => {}, rowFormHash: () => '' };
+    try {
+      if (engine === 'postgresql') {
+        const { AccessesPG } = require('storages/engines/postgresql/src/user/AccessesPG.ts');
+        await new AccessesPG(storages.databasePG, off, accesses.tokenProtection).movePeerEndpointsOutRows();
+      } else {
+        const { AccessesSQLite } = sqliteAccesses();
+        await new AccessesSQLite(off, accesses.tokenProtection).protectClearRowsOfUser(await sqliteUserDb(userId));
+      }
+      const raw = await rawRow(userId, a.id);
+      holdsNoToken(raw, ep, 'after the move');
+      assert.ok(raw.peer.startsWith(sealedPrefix()), raw.peer);
+      assert.ok(raw.integrity == null, 'no stale integrity: ' + raw.integrity);
+    } finally {
+      await call(accesses, 'removeOne', userId, { id: a.id });
+    }
+  });
+
   it('[PCCD15] unprotect meeting peer endpoints that do not open still writes the token and the integrity back, leaves the value sealed and lists the access', async () => {
     const ep = endpoints();
     const a = await call(accesses, 'insertOne', userId, relationship(ep, { token: 'pccd15-' + cuid() }));
