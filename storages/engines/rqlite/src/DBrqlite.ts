@@ -17,6 +17,7 @@ import type {
 } from '../../../interfaces/platformStorage/PlatformDB.ts';
 import { anyCaseLikePattern, TRIMMED_CHARS } from '../../../interfaces/platformStorage/anyCase.ts';
 import { parseUserRowEntry } from '../../../interfaces/platformStorage/userRowKey.ts';
+import { keyPrefixUpperBound } from '../../../interfaces/platformStorage/keyPrefix.ts';
 import { authRefusedMessage, basicAuthHeader } from './auth.ts';
 
 // Rows of the `keyValue` table (key TEXT, value TEXT); the integrity check
@@ -516,8 +517,8 @@ class DBrqlite {
 
   async getAllWithPrefix (prefix: string) {
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE key LIKE (? || '%')",
-      [prefix]
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange(prefix)
     );
     return rows.map(parseEntry);
   }
@@ -661,15 +662,15 @@ class DBrqlite {
 
   async getAllCoreRows (prefix: string): Promise<Array<{ key: string, coreId: string }>> {
     checkKvPrefix('getAllCoreRows', prefix);
-    const rows = await this.query('SELECT key, value FROM keyValue WHERE key LIKE ?', [prefix + '%'], 'strong');
+    const rows = await this.query(`SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`, keyPrefixRange(prefix), 'strong');
     return rows.map((row: Row) => ({ key: row.key.slice(prefix.length), coreId: row.value }));
   }
 
   async moveCoreRows (prefix: string, fromCoreId: string, toCoreId: string): Promise<number> {
     checkKvPrefix('moveCoreRows', prefix);
     const result = await this.execute(
-      'UPDATE keyValue SET value = ? WHERE key LIKE ? AND value = ?',
-      [toCoreId, prefix + '%', fromCoreId]
+      `UPDATE keyValue SET value = ? WHERE ${KEY_PREFIX_RANGE} AND value = ?`,
+      [toCoreId, ...keyPrefixRange(prefix), fromCoreId]
     );
     return result?.rows_affected ?? 0;
   }
@@ -940,8 +941,8 @@ class DBrqlite {
     // with the lang, so a missing part does not wipe other langs.
     const prefix = 'mail-template/' + type + '/' + lang + '/';
     await this.execute(
-      "DELETE FROM keyValue WHERE key LIKE (? || '%')",
-      [prefix]
+      `DELETE FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange(prefix)
     );
   }
 
@@ -1108,8 +1109,8 @@ class DBrqlite {
     }
     const storePrefix = getAccessStateKey(prefix);
     const rows = await this.query(
-      'SELECT key, value FROM keyValue WHERE key LIKE ?',
-      [storePrefix + '%']
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange(storePrefix)
     );
     const out: Array<{ key: string; value: unknown }> = [];
     for (const row of rows) {
@@ -1168,8 +1169,8 @@ class DBrqlite {
   async listPlatformKvKeys (prefix: string): Promise<string[]> {
     checkKvPrefix('listPlatformKvKeys', prefix);
     const rows = await this.query(
-      'SELECT key FROM keyValue WHERE key LIKE ?',
-      [prefix + '%']
+      `SELECT key FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange(prefix)
     );
     return rows.map((r) => r.key);
   }
@@ -1180,8 +1181,8 @@ class DBrqlite {
   async listPlatformKvEntries (prefix: string): Promise<Array<{ key: string, value: string }>> {
     checkKvPrefix('listPlatformKvEntries', prefix);
     const rows = await this.query(
-      'SELECT key, value FROM keyValue WHERE key LIKE ?',
-      [prefix + '%']
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange(prefix)
     );
     return rows.map((r) => ({ key: r.key, value: r.value }));
   }
@@ -1192,8 +1193,18 @@ class DBrqlite {
   }
 }
 
+// The keys starting with a prefix: a key range in BINARY order (the primary
+// key's), bound by `keyPrefixRange`. Not a LIKE: `_` and `%` in the prefix
+// would be wildcards, and SQLite's LIKE compares ASCII letters in any case.
+const KEY_PREFIX_RANGE = 'key >= ? AND key < ?';
+
+function keyPrefixRange (prefix: string): [string, string] {
+  return [prefix, keyPrefixUpperBound(prefix)];
+}
+
 // `_` and `%` are SQL LIKE wildcards: rejected in the caller's prefix rather
-// than escaped (callers own their namespace convention, e.g. 'oauth-client/').
+// than escaped (callers own their namespace convention, e.g. 'oauth-client/';
+// the prefix scans no longer use LIKE, the rule stays the methods' contract).
 function checkKvPrefix (method: string, prefix: string): void {
   if (typeof prefix !== 'string' || prefix.length === 0) {
     throw new Error(`${method}: prefix must be a non-empty string`);

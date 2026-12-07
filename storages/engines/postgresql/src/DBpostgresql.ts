@@ -31,6 +31,11 @@ import type {
 const require = createRequire(import.meta.url);
 const { anyCaseLikePattern, TRIMMED_CHARS } = require('../../../interfaces/platformStorage/anyCase.ts') as typeof import('../../../interfaces/platformStorage/anyCase.ts');
 const { parseUserRowEntry } = require('../../../interfaces/platformStorage/userRowKey.ts') as typeof import('../../../interfaces/platformStorage/userRowKey.ts');
+const { keyPrefixUpperBound } = require('../../../interfaces/platformStorage/keyPrefix.ts') as typeof import('../../../interfaces/platformStorage/keyPrefix.ts');
+
+// The keys starting with the prefix bound as $1, given the bound
+// `keyPrefixUpperBound` returns for it as $2.
+const KEY_PREFIX_RANGE = 'key COLLATE "C" >= $1 AND key COLLATE "C" < $2';
 
 interface PgQueryResult { rows: Array<Record<string, unknown>>; rowCount?: number | null }
 interface DbLike {
@@ -53,7 +58,8 @@ class DBpostgresql {
       'CREATE TABLE IF NOT EXISTS platform_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
     );
     // Keys in byte order, for the key ranges of `getUsersUniqueFieldAnyCase`
-    // (the primary key follows the database collation, which does not).
+    // and of the prefix scans (the primary key follows the database
+    // collation, which does not).
     // `IF NOT EXISTS` is not atomic across sessions: of two processes booting
     // at once, one may get `duplicate_table` (42P07) once the other created it.
     try {
@@ -85,10 +91,13 @@ class DBpostgresql {
     await this.db.query('DELETE FROM platform_kv WHERE key = $1', [key]);
   }
 
+  // The rows whose key starts with `prefix`, exactly: a key range in byte
+  // order (index `platform_kv_key_c`), not a LIKE, where `_` and `%` in the
+  // prefix would be wildcards.
   async #getWithPrefix (prefix: string): Promise<Row[]> {
     const res = await this.db.query(
-      "SELECT key, value FROM platform_kv WHERE key LIKE $1 || '%'",
-      [prefix]
+      `SELECT key, value FROM platform_kv WHERE ${KEY_PREFIX_RANGE}`,
+      [prefix, keyPrefixUpperBound(prefix)]
     );
     return res.rows as Row[];
   }
@@ -268,8 +277,8 @@ class DBpostgresql {
   async moveCoreRows (prefix: string, fromCoreId: string, toCoreId: string): Promise<number> {
     checkKvPrefix('moveCoreRows', prefix);
     const res = await this.db.query(
-      "UPDATE platform_kv SET value = $1 WHERE key LIKE $2 || '%' AND value = $3",
-      [toCoreId, prefix, fromCoreId]
+      `UPDATE platform_kv SET value = $3 WHERE ${KEY_PREFIX_RANGE} AND value = $4`,
+      [prefix, keyPrefixUpperBound(prefix), toCoreId, fromCoreId]
     );
     return res.rowCount ?? 0;
   }
@@ -488,8 +497,8 @@ class DBpostgresql {
     // accidentally wipe other langs.
     const prefix = 'mail-template/' + type + '/' + lang + '/';
     await this.db.query(
-      "DELETE FROM platform_kv WHERE key LIKE $1 || '%'",
-      [prefix]
+      `DELETE FROM platform_kv WHERE ${KEY_PREFIX_RANGE}`,
+      [prefix, keyPrefixUpperBound(prefix)]
     );
   }
 
@@ -692,7 +701,8 @@ class DBpostgresql {
 }
 
 // `_` and `%` are SQL LIKE wildcards: rejected in the caller's prefix (same
-// rule as the rqlite engine).
+// rule as the rqlite engine; the prefix scans no longer use LIKE, the rule
+// stays the methods' contract).
 function checkKvPrefix (method: string, prefix: string): void {
   if (typeof prefix !== 'string' || prefix.length === 0) {
     throw new Error(`${method}: prefix must be a non-empty string`);
