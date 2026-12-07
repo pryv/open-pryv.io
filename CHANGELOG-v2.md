@@ -7,11 +7,13 @@
 - **Only if your platform hosted a legacy collector app.** The rewrite of 2.0.0-rc.100 removed the token from
   `apiEndpoint`, `accessInfo` and `deactivatedDetail` only; a token stored anywhere else in the same record stayed
   (reported as `NOT CLEANED`). Now, in each record (head, version row, trashed or kept deleted record), the user part
-  of every URL in any field goes, at any depth, and then every occurrence of each token so found (8 characters or
-  more) is cut out of every string of that record: a token in a query (`?auth=`), under another key of `accessInfo`,
-  in `type`, in `requesterEventId` or in a field of no known shape. A property whose whole value is such a token is
-  removed, as `accessInfo.token` is. Each place is a `record` entry of the report, its `field` being the field of the
-  content (`other` for a field of no known shape).
+  of every URL in any field goes, at any depth, and then every occurrence of each token so found that has a Pryv
+  token's shape (the user part of an http(s) URL without a password, or `accessInfo.token`; 8 characters or more) is
+  cut out of every string of that record: a token in a query (`?auth=`), under another key of `accessInfo`, in `type`
+  or in a field of no known shape. A property whose whole value is such a token is removed, as `accessInfo.token` is.
+  Each place is a `record` entry of the report, its `field` being the field of the content (`other` for a field of no
+  known shape); the output counts apart the strings cut this way. A record where such a token sits inside a longer
+  run of letters and digits is refused (left as it is, listed).
 - **The copies in accesses' `clientData` are rewritten too** (they were only counted). An access whose `clientData`
   holds, under any key, a copy of a `request/collector-client-v1` event: the copy's `eventData.content` is cleaned as
   a record is, then the copy as a whole (every URL user part, every occurrence of a token found in the copy or in the
@@ -20,15 +22,25 @@
   not its token, permissions, expiry, `modified` / `modifiedBy`; no history row is added; no access is revoked. An
   access whose stored token does not open is counted, never rewritten. The dry run counts the access rows it would
   rewrite (heads, history rows). Report: new `clientDataToken` entries (one per token of a copy and access: the
-  access the token names, never the token) before the first write; the `clientData` entries gain `rewritten` and, in a
-  rewrite, follow the writes of the account's access rows.
+  access the token names, never the token) before the first write; the `clientData` entries gain `rewritten` (null
+  before the writes) and, in a rewrite, are written again once the account's access rows are processed or the run
+  stopped.
+- **An app still reading a token from these records, or from the copy in its access's `clientData`, stops working**
+  after the rewrite: check with the app's author first.
+- **Restart the workers of each core after the rewrite** (`POST /system/admin/core/restart-workers`, or the portal),
+  or wait `caching:accessMaxAgeSeconds` (60 s by default): a worker may serve the previous `clientData` of an access
+  it holds in cache, token included.
 - Not reached: a token that a record holds only as plain text (in no URL and not as `accessInfo.token` of that same
-  record), which cannot be told from other text, and a token used as a property name. A token that an earlier run
-  already removed from a record's URL can no longer be found, so the plain copies of it elsewhere in that record stay.
+  record), which cannot be told from other text; a token used as a property name; a token equal to or part of an
+  identity value of the record (an id, a username, a host or host label, a URL's first path segment) and the user
+  part of a URL of another scheme or with a password, both removed from their URL only, never as text; a URL written
+  with escaped slashes (`\/`). Fields still holding a found token are listed `NOT CLEANED`: check them by hand. A
+  token that an earlier run already removed from a record's URL can no longer be found, so the plain copies of it
+  elsewhere in that record stay.
 - **Platforms that ran the 2.0.0-rc.100 rewrite already: run it again.** On every core
   `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <new file>`, then without `--dry-run`
   (with `--report <another new file>`), then the dry run again until it finds 0 to rewrite, then start a NEW FULL
-  backup (an incremental one does not carry the rewritten rows).
+  backup (an incremental one does not carry the rewritten rows), and restart the workers.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

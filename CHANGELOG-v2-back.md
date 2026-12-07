@@ -8,9 +8,14 @@
   content (any field, to `MAX_DEPTH`), `accessInfo.token` of a request, then every occurrence of each token so found
   (`MIN_TOKEN_LENGTH` 8 or more) removed from every string of the same row; a property whose whole value is such a
   token is dropped (an array element becomes `''`). Each place is a found credential (`bare: true` when the token was
-  removed as text), attributed to the top-level field (`other` outside the three shapes). `Taken.explained` counts the
-  strings changed for a reason the finder gives; `accountedFor` now requires `explained >= changed` (and a token
-  found), so a changed string the finder cannot explain still refuses the row. `endpointNotUnderstood` ignores an
+  removed as text), attributed to the top-level field (`other` outside the three shapes). Only tokens of a Pryv
+  token's shape are looked for as text (`spreads`: http(s) user part without a password, `accessInfo.token`), and not
+  one equal to or part of an identity value of the row (`identityValues`: `id` / `username` / `*Id` keys, URL hosts,
+  host labels, first path segments). An occurrence inside a longer run of letters and digits is not cut
+  (`cutDelimited`) and refuses the row (`Taken.undelimited`, checked by `accountedFor`): the guard against cutting a
+  token out of another value. `Taken.explained` (strings changed for a reason the finder gives) is a consistency
+  check of the walker, not a limit on what it removes. `Taken.cut` counts the strings cut as text (printed apart).
+  `leftoverFields` also tests property names. `endpointNotUnderstood` ignores an
   `auth` query parameter left empty. `collectorRecordInClientData` says a copy holds a token when the same removal
   (`takeClientDataCopies`) would change it.
 - Tests: cmc `[LGUE]`..`[LGUH]`, `[LGRE]`, `[LGR8]` and `[LGU6]` updated; api-server `[LGCG]`, `[LGC1]` / `[LGC4]`
@@ -31,6 +36,10 @@
   the integrity check's hash); totals `accessHeads` / `accessVersions`; `clientData` entries gain `rewritten`.
 - Tests: cmc `[LGRK]` (`[LGRL]`..`[LGRO]`); api-server `[LGCH]` (the storage method, both engines), `[LGC2]`, `[LGC4]`,
   `[LGC7]` updated.
+- A copy changed only by a token of the account's records (as text) is cleaned, not refused: `takeClientDataCopies`
+  returns that count (`known`), `accountedFor` accepts it as a reason and the write re-check compares it. The
+  `clientData` entries are written before the first write (`rewritten: null`) and again in a `finally` once the
+  access rows are processed or the run stops. Tests `[LGUI]`, `[LGUH]` / `[LGRK]` extended.
 
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
 

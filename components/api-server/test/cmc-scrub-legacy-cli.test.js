@@ -247,9 +247,10 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     // The token of the copies names a deleted access of the doctor (none holds it); the entries of the copies follow their writes.
     assert.deepStrictEqual(patientReport.filter((e) => e.kind === 'clientDataToken').map((e) => [e.accessId, e.namedAccess.state, e.namedAccess.ownerUsername]).sort(),
       [[accessIds.deleted, 'deleted', doctor], [accessIds.live, 'deleted', doctor]].sort());
+    // Once before the first write (`rewritten: null`), once after the access rows.
     assert.deepStrictEqual(patientReport.filter((e) => e.kind === 'clientData').map((e) => [e.accessId, e.holdsToken, e.rewritten]).sort(),
-      [[accessIds.deleted, true, true], [accessIds.live, true, true]].sort());
-    assert.ok(patientReport.findIndex((e) => e.kind === 'clientData') > patientReport.findLastIndex((e) => e.kind === 'clientDataToken'));
+      [[accessIds.deleted, true, null], [accessIds.deleted, true, true], [accessIds.live, true, null], [accessIds.live, true, true]].sort());
+    assert.ok(patientReport.findIndex((e) => e.kind === 'clientData' && e.rewritten === true) > patientReport.findLastIndex((e) => e.kind === 'clientDataToken'));
     const report = readReport(file);
     assert.deepStrictEqual([report[0].kind, report[0].mode], ['run', 'rewrite']);
     assert.strictEqual(report.filter((e) => e.kind === 'record').length, 10);
@@ -371,7 +372,7 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
       content: {
         type: ApiEndpoint.build(doctor, tokens.doctor),
         apiEndpoint: withQuery,
-        requesterEventId: 'r-' + tokens.doctor,
+        requesterEventData: { ref: 'r-' + tokens.doctor },
         accessInfo: { id: accessIds.doctor, accessToken: tokens.doctor, user: { username: doctor } },
         unknownField: { note: 'token ' + tokens.doctor },
         status: 'Active'
@@ -385,12 +386,12 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     const file = path.join(tmpDir, 'reach.jsonl');
     runCli(patient, ['--legacy-collector', '--report', file]);
     const places = readReport(file).filter((e) => e.kind === 'record').map((e) => [e.field, e.namedAccess.state, e.namedAccess.accessId]).sort();
-    assert.deepStrictEqual(places, ['accessInfo', 'apiEndpoint', 'other', 'requesterEventId', 'type'].map((f) => [f, 'alive', accessIds.doctor]));
+    assert.deepStrictEqual(places, ['accessInfo', 'apiEndpoint', 'other', 'requesterEventData', 'type'].map((f) => [f, 'alive', accessIds.doctor]));
     const row = await rowOf(patient, ids.reach);
     assert.deepStrictEqual(row.content, {
       type: ApiEndpoint.build(doctor),
       apiEndpoint: ApiEndpoint.build(doctor) + '?auth=',
-      requesterEventId: 'r-',
+      requesterEventData: { ref: 'r-' },
       accessInfo: { id: accessIds.doctor, user: { username: doctor } },
       unknownField: { note: 'token ' },
       status: 'Active'

@@ -97,6 +97,8 @@ type Totals = {
   /** Access rows whose clientData copies were rewritten: heads, history rows. */
   accessHeads: number;
   accessVersions: number;
+  /** Strings of the rows to rewrite where a token is cut out as text (not as a URL user part). */
+  cuts: number;
   clean: number;
   left: number;
   changed: number;
@@ -134,7 +136,7 @@ const ACCOUNT_NAME = /^[a-z0-9][a-z0-9-]{0,59}$/i;
  *   The totals and the account reached are printed in both cases.
  */
 async function runLegacyCollectorScrub (deps: Deps, params: Params): Promise<{ complete: boolean, totals: Totals, error?: Error }> {
-  const totals: Totals = { seen: 0, rewritten: 0, versions: 0, accessHeads: 0, accessVersions: 0, clean: 0, left: 0, changed: 0, refused: 0, notUnderstood: 0, unverified: 0, unreadable: 0, usersDone: 0 };
+  const totals: Totals = { seen: 0, rewritten: 0, versions: 0, accessHeads: 0, accessVersions: 0, cuts: 0, clean: 0, left: 0, changed: 0, refused: 0, notUnderstood: 0, unverified: 0, unreadable: 0, usersDone: 0 };
   const place: Place = { userId: null, username: null, rowId: null };
   let error: Error | undefined;
   let stopped = false;
@@ -160,6 +162,8 @@ async function runLegacyCollectorScrub (deps: Deps, params: Params): Promise<{ c
     deps.print('');
     deps.print('  Run the dry run again, until it finds 0 to rewrite (the core may have written meanwhile),');
     deps.print('  then start a new full backup: an incremental one does not carry the rewritten rows.');
+    deps.print('  Restart the workers of each core (POST /system/admin/core/restart-workers): until');
+    deps.print('  caching:accessMaxAgeSeconds they may serve the previous clientData of a cached access.');
   }
   try {
     deps.report?.([{ kind: 'end', complete, accountReached: place.username, totals }]);
@@ -197,6 +201,9 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   const refused: string[] = [];
   const take = deps.take ?? takeLegacyCollector;
   const dirty: Array<{ id: string, label: string, isVersion: boolean, credentials: number }> = [];
+  // The tokens of the records that are looked for as text (http(s) user parts, `accessInfo.token`).
+  const spreading = new Set<string>();
+  let cuts = 0;
   const found: Array<{ entry: Record<string, unknown>, token: string | null }> = [];
   const account = { seen: 0, trashed: 0, deleted: 0, clean: 0, left: 0, heads: 0, versions: 0 };
 
@@ -224,12 +231,13 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
     const { cleaned, found: credentials } = taken;
     for (const credential of credentials) {
       bucket.tokens.add(credential.token);
+      if (credential.spreads !== false) spreading.add(credential.token);
       const n = nameOf(credential.token);
       if (!n.hints.some((h) => sameHint(h, credential))) n.hints.push(credential);
       n.eventIds.add(eventId);
       found.push({ entry: entry('record', credential.field), token: credential.token });
     }
-    const fields = leftoverFields(cleaned ?? row.content, credentials.map((c) => c.token));
+    const fields = leftoverFields(cleaned ?? row.content, credentials.filter((c) => c.spreads !== false).map((c) => c.token));
     for (const field of fields) {
       leftovers.set(field, (leftovers.get(field) ?? 0) + 1);
       found.push({ entry: entry('notCleaned', field), token: null });
@@ -251,6 +259,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
     }
     if (!integrityFor(deps, row, cleaned).verified) unverified.push(label);
     dirty.push({ id: row.id, label, isVersion, credentials: credentials.length });
+    cuts += taken.cut ?? 0;
     if (isVersion) {
       account.versions++;
       bucket.versions++;
@@ -264,10 +273,10 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   // expired, deleted, head and history rows), the tokens of its records known.
   const copiesOf = copiesReader(deps);
   const { copies, unreadable, rows: copyRows } = await copiesOf({ id: userId, username });
-  const accountTokens = [...named.keys()];
+  const accountTokens = [...spreading];
   const rewriteCopies = deps.rewriteAccessClientData != null && deps.hashAccess != null;
   const copyOf = new Map(copies.map((c) => [c.id, c]));
-  const accessDirty: Array<{ rowId: string, accessId: string, label: string, isVersion: boolean, credentials: number }> = [];
+  const accessDirty: Array<{ rowId: string, accessId: string, label: string, isVersion: boolean, credentials: number, known: number }> = [];
   const accessRefused: string[] = [];
   const accessUnverified: string[] = [];
   const accessEntry = (kind: string, accessId: string, isVersion: boolean): Record<string, unknown> =>
@@ -291,7 +300,8 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
       n.accessIds.add(accessId);
     }
     if (deps.hashAccess != null && !accessIntegrityFor(deps.hashAccess, a, taken.cleaned).verified) accessUnverified.push(label);
-    accessDirty.push({ rowId: a.id as string, accessId, label, isVersion, credentials: taken.found.length });
+    accessDirty.push({ rowId: a.id as string, accessId, label, isVersion, credentials: taken.found.length, known: taken.known });
+    cuts += taken.cut;
   }
 
   // -- 2. What the tokens name.
@@ -338,7 +348,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   const planned = new Map<string, number>();
   for (const d of accessDirty) planned.set(d.accessId, (planned.get(d.accessId) ?? 0) + 1);
   const writtenOf = new Map<string, number>();
-  const copyEntries = (): Array<Record<string, unknown>> => copies.map((c) => ({
+  const copyEntries = (before: boolean): Array<Record<string, unknown>> => copies.map((c) => ({
     kind: 'clientData',
     account: { userId, username },
     type: 'request/collector-client-v1',
@@ -350,11 +360,13 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
     namedAccess: null,
     access: { type: c.type, state: c.state },
     clientDataCopy: true,
-    rewritten: (planned.get(c.id) ?? 0) > 0 && writtenOf.get(c.id) === planned.get(c.id)
+    rewritten: before ? (copiesAfter ? null : false) : (planned.get(c.id) ?? 0) > 0 && writtenOf.get(c.id) === planned.get(c.id)
   }));
-  // In a rewrite they follow the access rows' writes, and say what was done.
+  // In a rewrite they are written twice: before the first write (`rewritten:
+  // null`), and once the access rows are processed, or the run stopped, with
+  // what was done.
   const copiesAfter = !params.dryRun && rewriteCopies;
-  if (!copiesAfter) entries.push(...copyEntries());
+  entries.push(...copyEntries(true));
   if (entries.length > 0) deps.report?.(entries);
 
   const lines: string[] = [];
@@ -381,8 +393,8 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   }
   for (const [field, n] of sorted(leftovers)) lines.push('  NOT CLEANED: ' + n + ' row(s) hold a credential in field: ' + field);
   for (const id of notUnderstood) lines.push('  NOT UNDERSTOOD: apiEndpoint of event ' + id + ' may still hold a token, check it by hand');
-  for (const id of refused) lines.push('  REFUSED: event ' + id + ': the tokens found do not account for what the rewrite would change; left as it is');
-  for (const id of accessRefused) lines.push('  REFUSED: clientData of access ' + id + ': the tokens found do not account for what the rewrite would change; left as it is');
+  for (const id of refused) lines.push('  REFUSED: event ' + id + ': the tokens found do not account for what the rewrite would change, or one sits inside a longer word; left as it is');
+  for (const id of accessRefused) lines.push('  REFUSED: clientData of access ' + id + ': the tokens found do not account for what the rewrite would change, or one sits inside a longer word; left as it is');
   for (const id of unverified) lines.push('  integrity of event ' + id + ' does not verify: kept as stored');
   for (const id of accessUnverified) lines.push('  integrity of access ' + id + ' does not verify: kept as stored');
   if (copies.length > 0) {
@@ -407,6 +419,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   totals.unverified += unverified.length + accessUnverified.length;
   totals.refused += refused.length + accessRefused.length;
   totals.unreadable += unreadable;
+  totals.cuts += cuts;
   if (params.dryRun) {
     totals.rewritten += account.heads;
     totals.versions += account.versions;
@@ -445,7 +458,17 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
   async function rewriteCopiesOf (): Promise<void> {
     const rewriteAccess = deps.rewriteAccessClientData as NonNullable<Deps['rewriteAccessClientData']>;
     const hashAccess = deps.hashAccess as NonNullable<Deps['hashAccess']>;
-    for (const { rowId, accessId, label, isVersion, credentials } of accessDirty) {
+    try {
+      await writeAccessRows(rewriteAccess, hashAccess);
+    } finally {
+      // Also when stopped by a signal or an error: what was rewritten so far.
+      const after = copyEntries(false);
+      if (after.length > 0) deps.report?.(after);
+    }
+  }
+
+  async function writeAccessRows (rewriteAccess: NonNullable<Deps['rewriteAccessClientData']>, hashAccess: NonNullable<Deps['hashAccess']>): Promise<void> {
+    for (const { rowId, accessId, label, isVersion, credentials, known } of accessDirty) {
       await checkStop(deps);
       place.rowId = rowId;
       let left = false;
@@ -455,7 +478,7 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
         kept = false;
         const taken = takeClientDataCopies(item.clientData, accountTokens);
         if (taken.cleaned == null) return null;
-        if (!accountedFor(taken) || taken.found.length !== credentials || taken.found.some((c) => !named.has(c.token))) {
+        if (!accountedFor(taken) || taken.found.length !== credentials || taken.known !== known || taken.found.some((c) => !named.has(c.token))) {
           left = true;
           return null;
         }
@@ -479,8 +502,6 @@ async function runAccount (deps: Deps, params: Params, user: { userId: string, u
         deps.print('      LEFT: clientData of access ' + label + ' changed since it was reported');
       }
     }
-    const after = copyEntries();
-    if (after.length > 0) deps.report?.(after);
   }
 }
 
@@ -626,6 +647,7 @@ function printTotals (print: (line: string) => void, params: Params, totals: Tot
   print('  records rewritten      ' + totals.rewritten + wouldBe);
   print('  version rows rewritten ' + totals.versions + wouldBe);
   print('  access rows rewritten (clientData copies) ' + totals.accessHeads + ', history rows ' + totals.accessVersions + wouldBe);
+  print('  strings with a token cut out as text   ' + totals.cuts + (params.dryRun ? ' (would be)' : ' (in the rows planned)'));
   print('  already clean          ' + totals.clean);
   print('  nothing to rewrite, not clean (listed above)   ' + totals.left);
   if (!params.dryRun) print('  changed meanwhile, left for the next run       ' + totals.changed);

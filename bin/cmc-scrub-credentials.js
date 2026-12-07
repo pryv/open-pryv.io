@@ -85,17 +85,26 @@
 //     depth (32 levels); in `request/collector-client-v1` also
 //     `content.accessInfo.token` (a whole `access-info` answer, which holds
 //     the token); then, in every string of the same row, every occurrence of
-//     each token so found (8 characters or more): cut out of a text, and a
-//     property whose whole value is that token is removed, as
-//     `accessInfo.token` is. A token in a query (`?auth=`), under another key
-//     or quoted in a message goes too.
+//     each token so found that has a Pryv token's shape (the user part of an
+//     http(s) URL without a password, or `accessInfo.token`; 8 characters or
+//     more): cut out of a text, and a property whose whole value is that token
+//     is removed, as `accessInfo.token` is. A token in a query (`?auth=`),
+//     under another key or quoted in a message goes too. The number of strings
+//     cut this way is printed apart.
+//   - Refused (left as it is, listed REFUSED): a row where such a token sits
+//     inside a longer run of letters and digits, which may be another value.
 //   - NOT removed: a token that appears in a row only as plain text (never in a
 //     URL user part nor as `accessInfo.token` of that row), which cannot be
 //     told from any other text; a token shorter than 8 characters outside the
-//     URL user part that holds it; a token used as a property name. A token an
-//     earlier run already removed from a row's URL can no longer be found, so
-//     its plain copies elsewhere in that row stay. Fields still holding a
-//     credential are counted by name (NOT CLEANED).
+//     URL user part that holds it; a token used as a property name; a token
+//     equal to or part of an identity value of the row (an id, a username, a
+//     host, a host label, a URL's first path segment), removed from its URL
+//     only; the user part of a URL of another scheme or with a password,
+//     removed from its URL only; a URL written with escaped slashes (`\/`). A
+//     token an earlier run already removed from a row's URL can no longer be
+//     found, so its plain copies elsewhere in that row stay. Fields still
+//     holding a found token are counted by name (NOT CLEANED): check them by
+//     hand.
 //   - Records are found by type, whatever their streams and their state
 //     (trashed, and deleted ones whose content the deletion mode kept).
 //   - Version rows are rewritten (those of a record deleted or changed to
@@ -119,6 +128,11 @@
 //     ("not checked"), never rewritten. The copies are rewritten before the
 //     records of the account, so that a run stopped in between still finds
 //     the records' tokens next time.
+//   - Running workers keep the accesses they read in a cache: until it
+//     expires (`caching:accessMaxAgeSeconds`, 60 s by default) they may serve
+//     the previous `clientData`, token included. After the rewrite, restart
+//     the workers of each core (`POST /system/admin/core/restart-workers`, or
+//     the portal) or wait that long before checking.
 //   - Reported per account, before its first write: records per type and
 //     state; the accesses that the tokens removed (from records and copies)
 //     name, when the account the token belongs to is on this core (`live`,
@@ -145,16 +159,17 @@
 //     carry the rewritten rows, and restoring that chain brings the tokens
 //     back. For the same reason clients that sync with `modifiedSince` do not
 //     see the rewrite, and keep the copy they have.
-// A client that still reads the token from such a record stops working with
-// it: check with the app's author before the rewrite.
+// A client that still reads the token from such a record, or from the copy in
+// its access's `clientData`, stops working with it: check with the app's
+// author before the rewrite.
 //
 // Report file (`--report <file>`, with `--legacy-collector` only, dry run or
 // not): JSON Lines, one object per line. The file is created (an existing one
 // is refused) with mode 0600, and holds ACCOUNT IDENTIFIERS (user ids,
 // usernames, event and access ids, hosts): keep it as such. Never a token nor a
-// full endpoint. The entries of an account are on disk before its first write,
-// but the `clientData` entries of a rewrite, which follow the writes of the
-// account's access rows and say what was done.
+// full endpoint. The entries of an account are on disk before its first write;
+// in a rewrite each `clientData` entry is written once more after the
+// account's access rows are processed (or the run stopped), saying what was done.
 //   - first line `{ kind: 'run', mode: 'dry-run' | 'rewrite', started }`
 //   - `{ kind: 'record', account: { userId, username }, type, eventId,
 //     row: 'current' | 'version', eventState, recordState, field, namedAccess,
@@ -180,8 +195,9 @@
 //     namedAccess, clientDataCopy: true }`, one per token of a copy and access
 //   - `{ kind: 'clientData', account, accessId, row, versionRows, holdsToken,
 //     access: { type, state }, rewritten, ... }`, one per access holding a
-//     copy; `holdsToken`: before the run; `rewritten`: every row of it that
-//     held a token was rewritten by this run (false in a dry run)
+//     copy; `holdsToken`: before the run; `rewritten`: null in the entry
+//     written before the writes of a rewrite, then whether every row of it
+//     that held a token was rewritten by this run (false in a dry run)
 //   - last line `{ kind: 'end', complete, accountReached, totals }`; a file
 //     without it belongs to a run that was killed.
 // Run the dry run with `--report` on EVERY core before the first rewrite
@@ -650,6 +666,9 @@ function printUsage (stream) {
     'it holds account identifiers, never a token). Run the dry run with --report on every',
     'core before the first rewrite; afterwards run the dry run again until it finds 0,',
     'then start a new full backup (an incremental one does not carry the rewritten rows).',
+    'Then restart the workers of each core (POST /system/admin/core/restart-workers): they',
+    'may serve the previous clientData of a cached access until caching:accessMaxAgeSeconds.',
+    'An app still reading a token from these records or copies stops working: check first.',
     '',
     'On a multi-core joiner that layers a host-config file (PG host, storage',
     'paths) on top, pass it through so the scrub reads the same storage:',
