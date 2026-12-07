@@ -9,7 +9,7 @@ import type { AppLike } from '../_types.ts';
 import type { Request, Response, NextFunction, Application as ExpressApp } from 'express';
 const require = createRequire(import.meta.url);
 /**
- * /reg/records — admin endpoints for managing runtime DNS entries.
+ * /reg/records: admin endpoints for managing runtime DNS entries.
  *
  * POST   /reg/records            upsert a record (body: { subdomain, records, acknowledge? })
  * DELETE /reg/records/:subdomain remove a record

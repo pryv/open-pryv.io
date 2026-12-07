@@ -75,7 +75,10 @@ type WorkerProxyOptions = {
   host: string,
   port: number,
   logger: Logger,
-  /** For tests; deployments use the default. */
+  /**
+   * Idle timeout of the upstream connection; the workers use the default
+   * (tests set it), adapter routes their `idleTimeoutMs`.
+   */
   upstreamIdleTimeoutMs?: number,
   /** Upstream scheme; `http:` (the workers) unless set. */
   protocol?: 'http:' | 'https:',

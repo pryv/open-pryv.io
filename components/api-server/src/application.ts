@@ -46,7 +46,7 @@ require('@pryv/boiler').init({
     },
     {
       // pluginAsync (not plugin) so it runs AFTER `serviceInfoUrl` has been
-      // fetched and `service.*` populated — otherwise the required-fields
+      // fetched and `service.*` populated; otherwise the required-fields
       // check fires against an empty `service` scope.
       pluginAsync: require('../../../config/plugins/config-validation')
     },
@@ -80,10 +80,6 @@ const { tracingMiddleware } = require('tracing');
 
 logger.debug('Loading app');
 
-/**
- * Application is a grab bag of singletons / system services with not many
- * methods of its own. It is the type-safe version of DI.
- */
 /** Only the surface Application itself calls; the rest stays opaque here. */
 type APIInstance = { getMethodKeys: () => string[] };
 type Database = unknown;
@@ -96,6 +92,10 @@ type ExpressRoute = { stack: Array<{ handle: { name: string } & ((req: unknown, 
 type ExpressLayer = { route?: ExpressRoute; name?: string; handle?: { stack: Array<{ route?: ExpressRoute }> } };
 type CustomAuthFn = unknown;
 
+/**
+ * Application is a grab bag of singletons / system services with not many
+ * methods of its own. It is the type-safe version of DI.
+ */
 class Application {
   // new config
   config!: BoilerConfig;
@@ -205,7 +205,7 @@ class Application {
   }
 
   /**
-   * Helps that display all routes and methodId registered
+   * Prints every registered route with its method id (`showRoutes` setting).
    */
   helperShowRoutes () {
     const routes: Array<{ methodId: string | undefined; path: string; method: string }> = [];
@@ -242,7 +242,7 @@ class Application {
   }
 
   async initiateRoutes () {
-    // Register routes — always available (register functionality is built-in)
+    // Register routes: always available (register functionality is built-in)
     require('./routes/register.ts').default(this.expressApp, this);
     require('./routes/reg/access.ts').default(this.expressApp, this);
     require('./routes/reg/records.ts').default(this.expressApp, this);
@@ -251,7 +251,7 @@ class Application {
     // External ids: the core lookup (the account routes come with account.ts).
     require('./routes/externalIds.ts').lookupRoute(this.expressApp, this);
 
-    // OAuth2 component — discovery doc + /oauth2/{authorize,authorize/accept,token}.
+    // OAuth2 component: discovery doc + /oauth2/{authorize,authorize/accept,token}.
     // Mount path delegates to the dedicated wiring module which builds
     // the resolveUser + createAccess callbacks from this app's
     // MethodContext + api method registry.
@@ -264,7 +264,8 @@ class Application {
     // routes are considered.
     require('./routes/sso.ts').default(this.expressApp, this);
 
-    // system, root, register and delete MUST come first
+    // Account deletion, registration, system and root routes MUST come before
+    // the per-user routes below.
     require('./routes/auth/delete.ts').default(this.expressApp, this);
     require('./routes/auth/register.ts').default(this.expressApp, this);
 

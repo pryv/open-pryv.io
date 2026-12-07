@@ -54,14 +54,8 @@ export default async function (expressApp: ExpressApp, app: AppLike) {
     });
     api.call(req.context, params, methodCallback(res, next, 200));
   });
-  // Access an events files
-  //
-  // NOTE This `expressApp.get(Paths.Events + '/:id/:fileId/:fileName?',`  doesn't work because
-  //  using a Router will hide the username from the code here. It appears that
-  //  the url is directly transformed into a file path in attachmentsAccessMiddleware
-  //  and thus if something is missing from the (router-)visible url, something
-  //  will be missing upon file access.
-  //
+  // Download an event's attachment, authorized either by a `readToken` query
+  // parameter or by the access token in the Authorization header.
   const attachmentsAccessMiddleware = await attachmentsAccessMiddlewareFactory();
   expressApp.get(Paths.Events + '/:id/:fileId/:fileName?', setMethodId('events.getAttachment'), retrieveAccessFromReadToken, loadAccessMiddleware, attachmentsAccessMiddleware);
   // Parses the 'readToken' and verifies that the access referred to by id in
@@ -118,7 +112,7 @@ export default async function (expressApp: ExpressApp, app: AppLike) {
   expressApp.post(Paths.Events + '/stop', function (req: PryvRequest, res: Response, next: NextFunction) {
     return next(errors.goneResource());
   });
-  // Update an event
+  // Add attachments to an event (multipart upload, empty field update).
   expressApp.post(Paths.Events + '/:id', setMethodId('events.update'), loadAccessMiddleware, hasFileUpload, function (req: PryvRequest, res: Response, next: NextFunction) {
     const params: { id: string | undefined; update: Record<string, unknown> } = {
       id: req.params.id as string,

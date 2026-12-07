@@ -19,7 +19,7 @@ import { clientIp } from 'middleware/src/clientIp.ts';
  * (the username routes also say which one), so without a budget a caller could
  * test addresses at request rate. Every lookup counts, found or not, in one
  * counter per address bucket whatever the route: spreading the probes over
- * the four routes buys nothing. Past LOOKUPS_PER_WINDOW in a window opened by
+ * these routes buys nothing. Past LOOKUPS_PER_WINDOW in a window opened by
  * the first lookup, the address is refused with 429 until the window ends (see
  * addressBudget.ts for the counting). Every request counts, valid or not. The
  * budget is sized for people signing in by email behind one shared address,
@@ -48,9 +48,11 @@ async function reserveEmailLookup (ip: string | null | undefined): Promise<Error
 /**
  * Express middleware: counts one lookup from the client's address, refuses it
  * with 429 past the budget. `appliesTo` limits it to the requests that look
- * an email up (`/reg/cores` also answers by username). The methods behind
- * these routes refuse the generic dispatchers (batch, socket.io), so this is
- * the only way in.
+ * an email up (`/reg/cores` also answers by username). The API methods behind
+ * the `check_email` and `cores` routes refuse the generic dispatchers (batch,
+ * socket.io), and the `username` / `uid` routes are plain routes, so this is
+ * the only way in. The email challenge counts inside its method
+ * (`reserveEmailLookup`) instead.
  */
 function countEmailLookup (appliesTo: (req: Request) => boolean = () => true) {
   return async function (req: Request, _res: Response, next: NextFunction) {

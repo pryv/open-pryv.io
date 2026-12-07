@@ -54,7 +54,7 @@ function unknownNamesPerMinute (): number {
  * Why HTTP 421 (and not 308/302):
  *   1. 421 is the only status that semantically means "this server cannot
  *      produce a response for the request, but a different server can".
- *   2. Cross-origin redirects strip Authorization headers per the HTTP spec —
+ *   2. Cross-origin redirects strip Authorization headers per the HTTP spec:
  *      a 308 to `https://core-b.example.com/...` would 401 on the next core.
  *   3. Socket.IO upgrades cannot follow redirects.
  *
@@ -85,7 +85,7 @@ async function getPlatformLazy (): Promise<PlatformLike> {
 }
 
 /**
- * For tests — reset the cached platform reference.
+ * For tests: reset the cached platform reference and the miss budget.
  */
 function _resetPlatformCache () {
   _platformPromise = null;
@@ -93,7 +93,7 @@ function _resetPlatformCache () {
 }
 
 /**
- * For tests — use `platform` instead of the Platform singleton.
+ * For tests: use `platform` instead of the Platform singleton (and reset the miss budget).
  */
 function _setPlatformForTests (platform: PlatformLike) {
   _platformPromise = Promise.resolve(platform);
@@ -126,15 +126,15 @@ async function checkUserCore (req: Request, res: Response, next: NextFunction) {
       if (userCoreId == null && client != null && perMinute > 0) missBudget.countMiss(client);
     }
     if (userCoreId == null) {
-      // Unknown user in PlatformDB — let the existing 401/404 path answer.
+      // Unknown user in PlatformDB: let the existing 401/404 path answer.
       return next();
     }
     if (userCoreId === platform.coreId) {
-      // Right core — happy path.
+      // Right core: happy path.
       return next();
     }
 
-    // Wrong core — answer with 421 + the correct URL.
+    // Wrong core: answer with 421 + the correct URL.
     const coreUrl = platform.coreIdToUrl(userCoreId);
     res.status(421).json({
       error: {

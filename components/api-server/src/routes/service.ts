@@ -13,7 +13,7 @@ const methodCallback = require('./methodCallback.ts').default;
 const { setMethodId } = require('middleware');
 
 /**
- * Set up events route handling.
+ * Per-user service info route (`/{username}/service/info`).
  */
 export default function (expressApp: ExpressApp, app: AppLike) {
   const api = app.api;

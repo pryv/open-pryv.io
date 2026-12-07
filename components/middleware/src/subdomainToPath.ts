@@ -41,7 +41,8 @@ export default function (ignoredPaths: readonly string[], ignoredSubdomains?: re
     // looks like a user name.
     const firstChunk = hostChunks[0];
     if (!looksLikeUsername(firstChunk)) { return next(); }
-    // Skip core's own subdomain in multi-core mode
+    // Skip labels that are never usernames (the core's own subdomain,
+    // reserved service names, names the platform's DNS answers itself).
     if (isIgnoredSubdomain(firstChunk)) { return next(); }
     // Skip if it is already in the path.
     if (firstSegment(req.url).toLowerCase() === firstChunk.toLowerCase()) { return next(); }

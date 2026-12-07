@@ -9,8 +9,8 @@
  * OAuth2 glue for token introspection (`POST /oauth2/introspect`, RFC 7662):
  *
  *   - `introspectAccess`: the session as the home core sees it, re-read from
- *     this core's storage: live, unexpired, and its consent grant still live;
- *     null otherwise.
+ *     this core's storage: live, unexpired, and its consent grant (when it
+ *     names one) still live; null otherwise.
  *   - `coreUrlFor`: the public URL of a core, for the wrong-core answer.
  */
 

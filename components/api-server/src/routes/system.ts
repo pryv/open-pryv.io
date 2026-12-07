@@ -77,18 +77,20 @@ async function noteTargetAccount (res: Response, username: unknown, action: stri
   } catch (_e) { /* not an account of this core */ }
 }
 
-// System (e.g. registration server) calls route handling.
+// The /system routes: administration, setup and core-to-core calls.
 export default function system (expressApp: Application, app: { systemAPI: { call: (...args: unknown[]) => unknown }; config: { get: (key: string) => unknown } }) {
   const systemAPI = app.systemAPI;
   const config = app.config;
   const logger = getLogger('routes:system');
   /**
    * The gate of every /system/* route (middleware/src/adminAuth.ts): the admin
-   * key, an administrator session or a setup session, checked against the
-   * route's entry in system-permissions.ts; the routes with their own
-   * credential (bootstrap ack, personal-token routes) or none go through. Any
-   * refusal answers 404. Then the lockdown (middleware/src/adminLockdown.ts)
-   * refuses the writes this core marks as managed elsewhere.
+   * key, an administrator session, a setup session or a signed core-to-core
+   * call, checked against the route's entry in system-permissions.ts; the
+   * routes with their own credential (bootstrap ack, personal-token routes) or
+   * none go through. Any refusal answers 404, except a session lacking a
+   * recent second factor (403 `stepUp`). Then the lockdown
+   * (middleware/src/adminLockdown.ts) refuses the writes this core marks as
+   * managed elsewhere.
    */
   const matchRoute = routeMatcher();
   const ruleOf = (method: string, path: string) => matchRoute(method, path)?.rule ?? null;
@@ -134,7 +136,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     systemAPI.call(req.context, { username: req.params.username }, methodCallback(res, next, 204));
   });
   // Resolve a bare accessId -> its owning user + operational metadata, for
-  // breach scoping (admin-key gated by the /system/* guard above). The
+  // breach scoping (`users:read`, checked by the /system/* gate above). The
   // responder typically holds only a compromised accessId and no username.
   expressApp.get(Paths.System + '/accesses/:accessId', setMethodId('system.getAccess'), function (req: PryvRequest, res: Response, next: NextFunction) {
     systemAPI.call(req.context, { accessId: req.params.accessId }, methodCallback(res, next, 200));
@@ -237,7 +239,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     systemAPI.call(req.context, {}, methodCallback(res, next, 200));
   });
   // --------------------- admin force-renew --------------------- //
-  // POST /system/admin/certs/force-renew — operator-triggered ACME
+  // POST /system/admin/certs/force-renew: operator-triggered ACME
   // rollover. The orchestrator lives in the master process; this worker
   // delegates via cluster IPC and waits for the master's reply.
   // Use cases: key compromise, manual rotation, debugging. Body:
@@ -271,7 +273,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
   });
   // --------------------- admin certs listing ----------------- //
   // Read-only. Returns the cert metadata PlatformDB has (hostname +
-  // validity dates) — never the cert or key material itself.
+  // validity dates), never the cert or key material itself.
   expressApp.get(Paths.System + '/admin/certs', setMethodId('system.certs.list'), async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
       const platformDB = require('storages').platformDB;
@@ -484,7 +486,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
     }
   });
   // --------------------- bootstrap ack ----------------- //
-  // POST /system/admin/cores/ack — called by a freshly bootstrapped core.
+  // POST /system/admin/cores/ack: called by a freshly bootstrapped core.
   // Auth is the one-time join token in the request body, NOT the admin key
   // (the gate lets it through, see system-permissions.ts). The handler verifies the token via
   // TokenStore, flips PlatformDB's `available:true`, returns a cluster snapshot.
@@ -697,7 +699,7 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       }
 
       // Delete fields. For unique fields the "did this user own that
-      // value?" check compares the row's value (storage form — HMAC in
+      // value?" check compares the row's value (storage form: HMAC in
       // hashed mode) against the hashed username token, so the check
       // works consistently in both modes.
       for (const field of Object.keys(fieldsToDelete)) {

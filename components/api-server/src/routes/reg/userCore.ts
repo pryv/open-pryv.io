@@ -9,12 +9,14 @@
  * Resolve WHICH core hosts a user's account, and its base URL when remote.
  *
  * The platform decides, never the caller. The unauthenticated reg endpoints
- * that use this (the consent check on accept, the credential hand-off) must
- * not treat a posted `apiEndpoint` as the host to query: that would let anyone
- * aim an authenticated outbound request at a host of their choosing. This is
- * the same decision `middleware/checkUserCore` takes for every user request.
+ * that use this (the consent and forced external-id checks on accept, the
+ * credential hand-off) must not treat a posted `apiEndpoint` as the host to
+ * query: that would let anyone aim an authenticated outbound request at a
+ * host of their choosing. This is the same decision `middleware/checkUserCore`
+ * takes for every user request.
  *
- * Shared by `consentCheck.ts` and `credentialHandoff.ts` so the "where does
+ * Shared by `accessLoader.ts` (the accept checks), `credentialHandoff.ts`,
+ * the OAuth2 wrong-core answers and the adapter ingress, so the "where does
  * this account live" rule is written once.
  */
 

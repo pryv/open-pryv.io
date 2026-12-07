@@ -65,7 +65,7 @@ export type AdminSubject = {
   permissions: ReadonlySet<AdminPermission>;
   /** Admin session: the permissions of its roles not held on this core, and why (empty for the other kinds). */
   denied: readonly DeniedPermission[];
-  /** Admin session: its row, its role row and its id (the token's SHA-256, for audit records). */
+  /** Admin session: its row, its role row and its id (the token's SHA-256, for audit records; a setup session has the id too). */
   session?: AdminSession;
   role?: RoleRow;
   sessionId?: string;
@@ -115,9 +115,10 @@ export type AdminAuthOptions = {
   onStepUpRefused?: (req: Request, subject: AdminSubject) => void | Promise<void>;
   now?: () => number;
   /**
-   * Hosts of this core's configured URLs besides `core.url` and
-   * `dnsLess.publicUrl` (the URL the platform maps this core to): the
-   * destinations a signed core-to-core call may name.
+   * Further hosts a signed core-to-core call may name as its destination,
+   * besides those of `core.url` and `dnsLess.publicUrl` (e.g. the host of the
+   * URL the platform maps this core to). Lowercased here; a failure leaves the
+   * configured URLs only.
    */
   peerHosts?: () => Iterable<string> | Promise<Iterable<string>>;
 };
@@ -145,7 +146,7 @@ export function parseAdminAuthorization (header: unknown): Credential {
 
 /**
  * The hosts a signed call to this core may name: those of `core.url`, of
- * `dnsLess.publicUrl` on a single core and of `extra`. On a multi-core
+ * `dnsLess.publicUrl` (dnsLess active) on a single core and of `extra`. On a multi-core
  * platform `dnsLess.publicUrl` may be the same on every core: a signature
  * addressed to it would be valid on all of them, so it is left out.
  */

@@ -8,8 +8,8 @@ import { createRequire } from 'node:module';
 import type { Request, Response, NextFunction } from 'express';
 import { removeUploadedFile } from '../methods/helpers/uploadedFiles.ts';
 const require = createRequire(import.meta.url);
-// A middleware that allows checking uploads and that will at the same time
-// allow uploads for the route.
+// Unwraps a parsed multipart body: its single non-file part must be JSON and
+// becomes `req.body` (more than one such part, or non-JSON, is refused).
 const filesUploadSupport = require('middleware').filesUploadSupport;
 const multer = require('multer');
 const integrity = require('business').integrity;
@@ -120,8 +120,10 @@ function removeWrittenFiles (paths: string[]) {
 export { filesUploadSupport, hasFileUpload, buildUploadLimits, effectiveMaxSizeMb };
 /** Declares that a route has file uploads.
  *
- * Enables file uploads on a route. file uploads are checked in their global
- * form (MUST have only a JSON body).
+ * Enables file uploads on a route: the multipart body is parsed within the
+ * `uploads.maxSizeMb` / `uploads.maxFiles` limits (413 when a file or the JSON
+ * part is too large, 400 for any other parse failure), then its one non-file
+ * part, if any, must be JSON and becomes `req.body`.
  *
  * The temp files the parser writes are deleted once the response is finished
  * or the connection closed, whatever the outcome; the parser itself removes

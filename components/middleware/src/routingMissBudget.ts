@@ -13,14 +13,15 @@
  * sending requests for distinct random names makes each one cost a
  * cluster-wide read. Each client (an IPv4 address, or the /64 of an IPv6 one)
  * may have `perMinute` lookups that found no account in a minute; past it, its
- * requests for names not already cached are refused until the minute ends.
- * Names already cached and accounts that exist are never refused. Per API
- * worker, in memory. 0 turns the budget off.
+ * requests for names not already cached are refused until the minute ends,
+ * whether the account exists or not. Names in the routing cache (found or
+ * not found, within its TTL) are never refused. Per API worker, in memory.
+ * 0 turns the budget off.
  */
 
 const UNKNOWN_NAMES_PER_CLIENT_PER_MINUTE_DEFAULT = 60;
 const WINDOW_MS = 60_000;
-/** Clients tracked at once; past it the expired ones are dropped (then all, if none is). */
+/** Clients tracked at once; past it the expired ones are dropped (then all, if that frees no room). */
 const DEFAULT_MAX_CLIENTS = 50_000;
 
 type Counter = { count: number; windowEndsAt: number };

@@ -42,14 +42,10 @@ type ForceRenewOpts = {
 
 /**
  * @param opts.hostname - optional override; master falls back to primary.
- * @param [opts.timeoutMs=180000] - generous default; ACME with DNS-01 + 15s propagate wait can take a couple of minutes.
+ * @param [opts.timeoutMs=180000] - generous default; ACME with DNS-01 and its DNS propagation wait can take a couple of minutes.
  * @param [opts.processHandle=process] - injectable for tests.
- *   ok: boolean,
- *   hostname?: string,
- *   issuedAt?: number,
- *   expiresAt?: number,
- *   error?: string
- * }>}
+ * @returns `{ ok, hostname?, issuedAt?, expiresAt?, error? }`; never rejects:
+ *   no IPC channel, a send failure or a timeout resolve with `ok: false`.
  */
 async function forceRenew ({ hostname, timeoutMs = DEFAULT_TIMEOUT_MS, processHandle = process }: ForceRenewOpts = {}) {
   if (typeof processHandle.send !== 'function') {

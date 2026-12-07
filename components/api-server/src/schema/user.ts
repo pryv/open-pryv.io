@@ -39,7 +39,7 @@ export default function (action: string) {
     schema.properties.id = helpers.string();
   }
 
-  // only accept password hash on create (request from registration-server) (and store of course)
+  // only accept password hash on create (system.createUser, an admin call) and store
   if (action === Action.CREATE || action === Action.STORE) {
     schema.properties.passwordHash = helpers.string();
   }

@@ -30,7 +30,7 @@ function setSetupSession (req: PryvRequest): void {
 }
 
 /**
- * Routes for users
+ * Registration routes (`POST /users` and the `/reg/*` registration helpers).
  */
 export default function (expressApp: ExpressApp, app: AppLike) {
   const api = app.api;
@@ -61,9 +61,9 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     api.call(req.context, req.body, methodCallback(res, next, 201));
   };
   expressApp.post('/users', setMinimalMethodContext, setMethodId('auth.register'), registerHandler);
-  // Alias at /reg/users for reserved-subdomain clients: in multi-core mode,
-  // `expressApp.js::regSubdomainPathMap` prepends `/reg` to every path when
-  // Host is reg./access./mfa., so `POST reg.{domain}/users` arrives as
+  // Alias at /reg/users for reserved-subdomain clients: when usernames are in
+  // the host name, `expressApp.ts::regSubdomainPathMap` prepends `/reg` to
+  // the path when Host is reg./access./mfa., so `POST reg.{domain}/users` arrives as
   // `POST /reg/users`. Without this alias it would fall through to the
   // `/:username/*` router and 404 as "Unknown user 'reg'".
   expressApp.post(path.join(regPath, '/users'), setMinimalMethodContext, setMethodId('auth.register'), registerHandler);
@@ -94,14 +94,14 @@ export default function (expressApp: ExpressApp, app: AppLike) {
     next(errors.goneResource());
   });
 
-  // Core discovery — find which core hosts a given user
+  // Core discovery: find which core hosts a given user.
   // A lookup by email counts in the email-lookup budget; one by username does not.
   expressApp.get(path.join(regPath, '/cores'), setMinimalMethodContext, setMethodId('auth.cores'),
     countEmailLookup((req: PryvRequest) => req.query?.email != null), (req: PryvRequest, res: Response, next: NextFunction) => {
       api.call(req.context, req.query, methodCallback(res, next, 200));
     });
 
-  // Hostings — available cores
+  // Hostings: available cores.
   expressApp.get(path.join(regPath, '/hostings'), setMinimalMethodContext, setMethodId('auth.hostings'), (req: PryvRequest, res: Response, next: NextFunction) => {
     api.call(req.context, {}, methodCallback(res, next, 200));
   });

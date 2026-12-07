@@ -24,9 +24,10 @@
  * back to inline delivery and the caller logs one warn line, never the token.
  * The reasons that fall back: shared secrets disabled on the user's core
  * (`unavailableMethod`), the access forbidden from creating them
- * (`shared-secret-forbidden`), the core unreachable, a delegation-derived
- * token (which may not create the hand-off secret), or an unparseable
- * apiEndpoint.
+ * (`shared-secret-forbidden`), the core unresolvable or unreachable, a
+ * delegation-derived token (which may not create the hand-off secret), an
+ * unparseable apiEndpoint, or any other refusal of the create (its error id
+ * is the reason).
  *
  * The delegation refusal is enforced here on a LOCAL core (the access is
  * loaded, so its lineage is known) and by the accept route, which never
@@ -60,8 +61,9 @@ export type CreateHandoffParams = {
    * secret. The token-LESS form is derived here for the poll body. */
   apiEndpoint: string;
   requestingAppId: string;
-  /** Seconds; already clamped by the caller to the request's remaining life.
-   * The create additionally caps it at `sharedSecrets:maxTtl`. */
+  /** Seconds; already clamped by the caller to the request's remaining life
+   * and to this core's `sharedSecrets:maxTtl`. The create REFUSES a longer
+   * one (`shared-secret-ttl-too-long`), which falls back to inline. */
   ttlSeconds: number;
   /** Seam for the remote arm, so a test asserts WHICH url is called. */
   fetch?: typeof globalThis.fetch;
@@ -76,7 +78,8 @@ export type HandoffResult =
 /**
  * Strip the credential from a posted apiEndpoint: the token rides either in
  * the URL's userinfo (`https://<token>@host/...`) or as an `auth` query
- * parameter. Returns null when the endpoint does not parse, which the caller
+ * parameter. Returns null when the endpoint does not parse or is not
+ * http(s), which the caller
  * treats as a fallback (never a silent token leak into the poll body).
  */
 function tokenlessEndpoint (apiEndpoint: unknown): string | null {

@@ -51,7 +51,7 @@ export function buildSsoLinkDeps (
 
   return {
     // In hashed piiMode a binding to a DELETED user resolves to null here
-    // (its token is no longer in the local users_index) — so the rule engine
+    // (its token is no longer in the local users_index), so the rule engine
     // reads it as "no binding" and falls through to email re-resolution rather
     // than reaching R8. That fails SAFE (a stale binding never routes a login
     // to the wrong account). The user-delete sweep already releases the user's
@@ -62,7 +62,7 @@ export function buildSsoLinkDeps (
       const ok = await platform.reserveUserUniqueValue(username, bindingField(provider), sub);
       if (!ok) {
         // The (provider, sub) row is already owned by a DIFFERENT username token
-        // (a stale binding of a deleted user, or a prior link) — the new link is
+        // (a stale binding of a deleted user, or a prior link): the new link is
         // not persisted, so a later R4 could still route to the other account.
         // Surface it for operator cleanup (platformCheckIntegrity's orphan pass
         // flags a truly stale row too). No identifiers in the log.

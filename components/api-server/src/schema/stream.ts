@@ -17,11 +17,12 @@ const array = helpers.array;
 const string = helpers.string;
 const boolean = helpers.boolean;
 
-/**
- * @param ignoreChildren Whether to ignore `children` property
- */
 type SchemaObj = { properties: Record<string, unknown>; required?: string[]; alterableProperties?: string[]; [k: string]: unknown };
 
+/**
+ * @param ignoreChildren On READ, true leaves `children` optional (required otherwise)
+ * @param refToStreamSchema `$ref` for the items of `children` (the schema itself when absent)
+ */
 export default function (action: string, ignoreChildren: boolean, refToStreamSchema?: string) {
   const schema: SchemaObj = {
     id: helpers.getTypeURI('stream', action),
@@ -33,7 +34,8 @@ export default function (action: string, ignoreChildren: boolean, refToStreamSch
       parentId: string({ nullable: true, minLength: 1 }),
       clientData: object({}, { nullable: true }),
       trashed: boolean({ nullable: true }),
-      // ignored except on READ, accepted to simplify interaction with client frameworks
+      // returned on READ; accepted and dropped by streams.create to simplify
+      // interaction with client frameworks; not alterable on update
       children: array({ $ref: refToStreamSchema || '#' }, { nullable: true }),
       childrenHidden: boolean({ nullable: true })
     }

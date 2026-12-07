@@ -18,8 +18,10 @@ export type CommonHeadersOptions = {
   ownCors?: (req: Request) => boolean;
 };
 
-// Middleware to handle OPTIONS requests and to add CORS headers to all other
-// requests.
+// Middleware that, unless `ownCors` claims the request, adds the API-wide CORS
+// headers and answers an OPTIONS request itself (200). Every request gets the
+// `API-Version` header; the others go on with JSON answers marked
+// `Cache-Control: no-store`.
 export default async function (options: CommonHeadersOptions = {}): Promise<RequestHandler> {
   const version = await getAPIVersion();
   const ownCors = options.ownCors ?? (() => false);
@@ -28,16 +30,13 @@ export default async function (options: CommonHeadersOptions = {}): Promise<Requ
     if (apiCors) {
       // allow cross-domain requests (CORS)
       res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
-      // *
       res.header('Access-Control-Allow-Methods', req.headers['access-control-request-method'] ||
               'POST, GET, PUT, DELETE, OPTIONS');
-      // *
       res.header('Access-Control-Allow-Headers', req.headers['access-control-request-headers'] ||
               'Authorization, Content-Type');
       // Retry-After is not a CORS-safelisted response header: without it a
       // browser client cannot read the wait of a 429.
       res.header('Access-Control-Expose-Headers', 'API-Version, Retry-After');
-      // *
       res.header('Access-Control-Max-Age', (60 * 60 * 24 * 365).toString());
       res.header('Access-Control-Allow-Credentials', 'true');
       // The CORS headers above echo the request: a shared cache must key its

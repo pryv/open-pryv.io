@@ -30,8 +30,8 @@ import { MANAGED_STORAGE_ROUTES } from './systemRoutes/managedStorage.ts';
  * goes in that area's list, never in this file. The matcher takes the first
  * entry that matches, in that order.
  *
- * Break-glass routes: core to core, setup code, claim codes, role listing and
- * revocation, status. Core-to-core routes accept a signed call of another
+ * Break-glass routes: core to core, setup code and checks, claim codes, role
+ * listing and revocation, the cores list, the portal context, status. Core-to-core routes accept a signed call of another
  * core (`cluster.peerKey`) or the admin key, and no session; with
  * `cluster.peerAuth: signed-only` the signed call only.
  */

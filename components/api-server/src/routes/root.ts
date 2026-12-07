@@ -27,10 +27,10 @@ function root (expressApp: ExpressApp, app: AppLike): void {
   const customAuthStepFn = app.getCustomAuthFunction('root.js');
   const initContextMiddleware = middleware.initContext(app.storageLayer, customAuthStepFn);
   const loadAccessMiddleware = middleware.loadAccess(app.storageLayer);
-  // Bootstrap to user's Pryv page (i.e. browser home).
+  // Greeting on the root paths ('/' and '/{username}/').
   expressApp.get('/', rootIndex);
   expressApp.get(Paths.UserRoot + '/', rootIndex);
-  // Wrong-core check (DNSless multi-core). Mounted BEFORE
+  // Wrong-core check (multi-core). Mounted BEFORE
   // getAuth/initContextMiddleware so we don't waste cycles loading user
   // context for requests that will be rejected with 421. No-op in
   // single-core mode.

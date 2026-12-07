@@ -256,8 +256,9 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
   // pseudonymous grant (`randomAlias`), the grant's alias, which every
   // session of the grant carries too.
   // /accept decides the grant's permissions after the consent (`next`: the
-  // composed consent, see the oauth2 component); without them (a direct
-  // call), the consent is joined into the grant, never narrowing. A
+  // composed consent when the screen showed it, else the consent joined into
+  // the current grant, never narrowing; see the oauth2 component); a call
+  // without them is refused before anything is written. A
   // re-authorization that switches between the two subject modes (the user
   // acknowledged it at /accept) withdraws the old grant first (its sessions
   // die, its alias is released, its refresh chains end), then a new grant is
@@ -498,9 +499,9 @@ export function createGrants (env: GlueEnv, sessions: SessionHelpers) {
   // ---------------------------------------------------------------------
   // createAccess: ensures the durable consent record (CMC data-grant or
   // registry grant) then mints the short-TTL OAuth session access under
-  // the resolved user. The session mirrors EXACTLY this consent's granted
-  // subset; the data-grant is the consent ceiling that revocation and
-  // scope-update govern.
+  // the resolved user. The session holds this consent's granted subset as the
+  // grant now bounds it (see below), never more; the data-grant is the
+  // consent ceiling that revocation and scope-update govern.
   // ---------------------------------------------------------------------
   async function createAccess ({ session, clientId, expiresAt, offer, grantedPermissions, grantPermissions, subjectChange, grantState, audience }: {
     session: { userId: string; username: string; _context?: Ctx };

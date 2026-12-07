@@ -6,7 +6,7 @@
  */
 
 /**
- * Third-party sign-in (OIDC relying party) — route mount + host wiring.
+ * Third-party sign-in (OIDC relying party): route mount + host wiring.
  *
  * Builds the deps the `sso` component needs from the app and hands them to
  * `registerRoutes`. The component soft-degrades to a no-op when SSO is disabled
@@ -16,9 +16,10 @@
  * `onIdentity` runs the account-linking rule table over the real platform +
  * `:_emails:` container: a proven IdP identity is mapped to a Pryv account
  * (fail-closed), and on a match a first-login `(provider, sub)` binding is
- * persisted. A `login` outcome resolves the account but does NOT yet mint a
- * session (that is the next step) — for now it hands off to the landing page
- * with a pending marker; refusals hand off with a coarse error code.
+ * persisted. A `login` outcome mints a sign-in session (`auth.ssoLogin`) and
+ * hands off to the landing page: with MFA active, the short-lived MFA token
+ * only; otherwise the key of a one-time shared secret holding the session
+ * token, never the token itself. Refusals hand off with a coarse error code.
  */
 
 import type { AppLike } from './_types.ts';
@@ -50,7 +51,8 @@ type SsoMintResult = {
  * Callback base = explicit `sso:callbackBaseURL` (boot-validated https), else
  * the core's API origin. The derived fallback is NOT boot-validated, so reject
  * a non-https origin here (a Secure state cookie would never come back over
- * http, breaking the flow obscurely) — mirrors `checkSsoConfig`.
+ * http, breaking the flow obscurely), as `checkSsoConfig` does for the
+ * explicit value.
  */
 function deriveCallbackBase (config: AppLike['config']): string {
   const explicit = config.get('sso:callbackBaseURL');
@@ -86,7 +88,7 @@ export default function mountSso (expressApp: ExpressApp, app: AppLike): void {
 
   // Everything SSO hands back rides the URL FRAGMENT, never the query: the
   // fragment is not written to the landing host's access log or the Referer
-  // header (D6, § 2.6).
+  // header.
   //
   // The sso component appends the app's `ssoReturn` to this fragment after the
   // state cookie verifies, so nothing here needs to know about it.
@@ -101,7 +103,8 @@ export default function mountSso (expressApp: ExpressApp, app: AppLike): void {
   // the oauth2 audit policy). `sso.login` and `sso.failed` (the account was
   // found, its session or hand-off could not be made) are user-resolved (the
   // account's trail); `sso.refused` has no resolvable user (no account,
-  // unproved email) and routes to syslog only. Payload carries the provider +
+  // unproved email) and goes to syslog, and to the platform trail when
+  // `audit.platformTrail.filter` selects it. Payload carries the provider +
   // coarse outcome, no PII.
   async function emitSsoAudit (event: 'sso.login' | 'sso.failed' | 'sso.refused', payload: { userId?: string | null; provider: string; code?: string; mfa?: boolean }): Promise<void> {
     try {
@@ -158,8 +161,8 @@ export default function mountSso (expressApp: ExpressApp, app: AppLike): void {
 
       if (login.mfaToken != null) {
         // MFA active: the real token is quarantined in the MFA session; hand off
-        // only the short-lived, second-factor-gated mfaToken. AWUA completes
-        // mfa.verify. Nothing long-lived is exposed.
+        // only the short-lived, second-factor-gated mfaToken. The landing app
+        // completes mfa.verify. Nothing long-lived is exposed.
         logger.info(`sso: identity via "${claims.provider}" resolved; MFA continuation required`);
         await emitSsoAudit('sso.login', { userId: mintCtx.user.id, provider: claims.provider, mfa: true });
         return toFragment(
@@ -168,7 +171,8 @@ export default function mountSso (expressApp: ExpressApp, app: AppLike): void {
           `&ssoMfaMethod=${encodeURIComponent(login.mfaMethod ?? '')}`);
       }
 
-      // 2) No MFA: the 14-day token must NOT appear in a URL. Stash it in a
+      // 2) No MFA: the session token (`auth:sessionMaxAge`, 14 days by
+      //    default) must NOT appear in a URL. Stash it in a
       //    one-shot 60 s shared secret OWNED by the just-minted access (second
       //    context authenticated AS that token, the oauth2.ts precedent), and
       //    hand off only the one-time key.

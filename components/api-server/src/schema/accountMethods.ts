@@ -15,8 +15,8 @@ const helpers = require('./helpers.ts');
 const user = require('./user.ts').default(Action.READ);
 
 // One entry per email in the account's `:_emails:` container (the primary
-// included). The legacy scalar `email` above stays authoritative for the
-// primary; this array is the parallel multi-email record.
+// included). The legacy scalar `email` (in accountDetails below) stays
+// authoritative for the primary; this array is the parallel multi-email record.
 const emailEntry = helpers.object({
   value: helpers.email,
   primary: helpers.boolean(),
@@ -78,7 +78,7 @@ const __ex_update = {
     update: helpers.object({
       email: helpers.email,
       language: helpers.language,
-      // Multi-email operations, applied in the order add, setPrimary, remove.
+      // Multi-email operations, applied in the order add, setPrimary, remove, resend.
       emails: helpers.object({
         // Bounded per request (the hard ceiling on emails per account is 20)
         // so one call cannot fan out an unbounded number of verification mails.

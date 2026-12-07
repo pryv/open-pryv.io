@@ -23,10 +23,13 @@ import { resolveUserCore } from './routes/reg/userCore.ts';
  *
  * First in the request chain (only Socket.IO's own path is ahead of it): the
  * API middleware (CORS, JSON parser, username rewriting, auth, audit) never
- * sees these requests. The core forwards every method, the body and every
- * header except the hop-by-hop ones, sets X-Forwarded-For / -Proto / -Host,
- * and passes the answer back unchanged. It authenticates nothing on these
- * paths: the upstream must.
+ * sees these requests. The core forwards every method but TRACE, the body and
+ * every header except the hop-by-hop ones and the forwarding ones it owns
+ * (`Forwarded`, `X-Forwarded-Port` and the client's X-Adapter-Name /
+ * X-Adapter-Base are removed). It sets X-Forwarded-For, and X-Forwarded-Proto
+ * / -Host unless a trusted proxy sent them, and passes the answer back
+ * without its hop-by-hop headers. It authenticates nothing on these paths:
+ * the upstream must.
  *
  * Per-user addresses (with `addressing`, on a platform with per-user hosts):
  * a request on `https://<account>.<dns.domain>/adapter/<name>/...` is
@@ -68,7 +71,7 @@ function refuse (req: IncomingMessage, res: ServerResponse, status: number, id: 
 
 /**
  * The per-user address reading of a configuration (null in dnsLess mode, and
- * without `dns.domain`, then `logger` is warned once).
+ * without `dns.domain`, then `logger`, when given, is warned).
  */
 function adapterAddressingFor (config: { get: (key: string) => unknown }, logger?: { warn: (msg: string) => void }): AdapterAddressing | null {
   return perUserAddressingFor(config, logger);

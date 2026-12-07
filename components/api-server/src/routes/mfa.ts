@@ -9,24 +9,25 @@ import type { AppLike, PryvRequest } from './_types.ts';
 import type { Response, NextFunction, Application as ExpressApp } from 'express';
 const require = createRequire(import.meta.url);
 /**
- * MFA routes — HTTP bindings for the mfa.* API methods.
+ * MFA routes: HTTP bindings for the mfa.* API methods.
  *
  * Route pattern summary:
  *
- *   POST /{username}/mfa/activate     — Authorization = personal token   → mfa.activate
- *   POST /{username}/mfa/confirm      — Authorization = mfaToken         → mfa.confirm
- *   POST /{username}/mfa/challenge    — Authorization = mfaToken         → mfa.challenge
- *   POST /{username}/mfa/verify       — Authorization = mfaToken         → mfa.verify
- *   POST /{username}/mfa/deactivate   — Authorization = personal token   → mfa.deactivate
- *   POST /{username}/mfa/recover      — no auth                          → mfa.recover
+ *   POST /{username}/mfa/activate     Authorization = personal token   → mfa.activate
+ *   POST /{username}/mfa/confirm      Authorization = mfaToken         → mfa.confirm
+ *   POST /{username}/mfa/challenge    Authorization = mfaToken         → mfa.challenge
+ *   POST /{username}/mfa/verify       Authorization = mfaToken         → mfa.verify
+ *   POST /{username}/mfa/deactivate   Authorization = personal token   → mfa.deactivate
+ *   POST /{username}/mfa/recover      no auth                          → mfa.recover
  *
- * `initContextMiddleware` already ran from `routes/root.js` for any
- * `/:username/*` path — `req.context.user` is populated from the URL. For the
- * personal-token methods we then run `loadAccessMiddleware` so the method
- * implementations see `context.access.type === 'personal'`. For the
- * mfaToken-bound methods we skip `loadAccess` (the mfaToken is not a real Pryv
- * access token) and pass the raw token value through as `params.mfaToken`; the
- * API method looks it up in the in-memory SessionStore.
+ * `getAuth` and `initContextMiddleware` already ran from `routes/root.ts` for
+ * any `/:username/*` path: `req.context.user` is populated from the URL. For
+ * the personal-token methods we then run `loadAccessMiddleware` so the method
+ * implementations see the loaded access (the methods check that it is a
+ * personal one). For the mfaToken-bound methods we skip `loadAccess` (the
+ * mfaToken is not a real Pryv access token) and pass the token value through
+ * as `params.mfaToken`; the API method looks it up in the MFA SessionStore
+ * (cluster-wide key-value store).
  */
 
 const middleware = require('middleware');
@@ -85,8 +86,8 @@ export default function (expressApp: ExpressApp, app: AppLike) {
 
 /**
  * Extract the mfaToken from the Authorization header. Accepts `<token>` or
- * `Bearer <token>` shapes. Returns null if the header is missing — the API
- * method will then reject via schema validation.
+ * `Bearer <token>` shapes. Returns null if the header is missing: the API
+ * method will then reject it via schema validation.
  */
 function extractToken (req: PryvRequest): string | null {
   const raw = req.headers && req.headers.authorization;

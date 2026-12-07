@@ -13,8 +13,9 @@ import { PLATFORM_NO_ANSWER_MESSAGE, PLATFORM_NO_ANSWER_RETRY_AFTER_SECONDS } fr
 type Handler = (req: IncomingMessage, res: ServerResponse) => unknown;
 
 /**
- * Answers 500 (or closes the connection when the answer has started) instead
- * of letting a throw end the worker. The raw ingress runs before express, so
+ * Answers 500 (503 with Retry-After when the platform database did not
+ * answer), or closes the connection when the answer has started, instead of
+ * letting a throw end the worker. The raw ingress runs before express, so
  * nothing else catches a synchronous throw there (e.g. `setHeader` refusing a
  * value) or a rejection of its async branches.
  */

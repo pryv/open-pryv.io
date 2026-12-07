@@ -16,7 +16,9 @@
  *     durable data-grant, re-read at every rotation)
  *   - mintClientAccess (client_credentials grant: no end-user; the app
  *     account IS the principal; secret verified by the grant)
- * Both are safe storage-direct inserts (no widening of authority: scope,
+ *   - issueDerivedSession (token exchange: the subject session's reach,
+ *     under the same grant)
+ * All are safe storage-direct inserts (no widening of authority: scope,
  * user, permission shape all server-controlled).
  *
  * Also: the code-exchange read-back (`resolveAccess`), the orphan removal
@@ -360,7 +362,8 @@ export function createSessions (env: GlueEnv) {
   // formerUsernamesOf: the usernames the account had before a rename and
   // still holds (a renamed account keeps its former name as an alias, so its
   // former address keeps routing to it), from this core's users index: the
-  // aliases minus the minted ones (`r-` shape, never a username) and minus
+  // aliases minus the minted ones (`r-` or `a-` shape: an access's alias, an
+  // address alias, never a username) and minus
   // the current username (the series helper's reading of the same index).
   // Read by the token exchange only: an authorization made at a former
   // address keeps exchanging; a new consent there is refused. Residual (fails
@@ -483,7 +486,8 @@ export function createSessions (env: GlueEnv) {
   // reads back the access pre-minted at /accept (the code row carries its
   // id, not its token, since the platform store is replicated to every
   // core), and deletes it when the exchange fails after the code was
-  // consumed. Storage-direct on this core, which is the issuing core.
+  // consumed (the refresh grant deletes a session it could not hand over the
+  // same way). Storage-direct on this core, which is the issuing core.
   // ---------------------------------------------------------------------
   async function findOAuthSessionAccess (userId: string, username: string, accessId: string, clientId: string): Promise<DataGrant | null> {
     return await findOAuthSessionAccessIn(storageLayer, userId, username, accessId, clientId);

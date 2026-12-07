@@ -14,8 +14,9 @@
  * that cached the previous answer after the account was moved to another
  * core, a hosts override, a proxy pinned to an address. On such a request:
  *
- *   - `POST /oauth2/token` answers 421 `wrong_core` with that core's URL and
- *     `Retry-After` (the DNS answer's lifetime), before any code or refresh
+ *   - `POST /oauth2/token` answers 421 `wrong_core` with that core's URL (when
+ *     the platform has a usable one for it) and `Retry-After` (the DNS
+ *     answer's lifetime), before any code or refresh
  *     token is read: the client retries once its resolver has the new answer;
  *   - `/oauth2/authorize` answers a static page saying the address has just
  *     moved (no redirect, no form, no link).

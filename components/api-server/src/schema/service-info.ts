@@ -7,7 +7,7 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 /**
- * JSON Schema specification for events.
+ * JSON Schema specification for the service info (`service.info`).
  */
 
 const helpers = require('./helpers.ts');
@@ -28,11 +28,10 @@ export default function () {
     eventTypes: string(),
     assets: object({}),
     features: object({}),
-    // Platform version — SDKs (lib-js, app-web-user-account) read this to pick
-    // the direct-core `/users` registration endpoint (>=1.6.0). Without
-    // it they fall back to the legacy `/reg/user` path that round-robins
-    // through reg.{domain} and breaks cross-core registration on
-    // multi-core deployments.
+    // Platform version. SDKs read it to choose the registration call: the
+    // lib-js client posts to `<register>users` from 1.6.0 on (and when the
+    // version is absent), and to the legacy `<register>user` form below
+    // 1.6.0.
     version: string(),
     // Optional list of adapter base URLs. Adapters are transient converters
     // between Pryv and an external standard (e.g. iCalendar). Each URL serves

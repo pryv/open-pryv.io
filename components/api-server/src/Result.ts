@@ -27,7 +27,7 @@ const { DummyTracing } = require('tracing');
   await commonMeta.loadSettings();
 })();
 // Result object used to store API call response body while it is processed.
-// In case of events.get call, it stores multiple streams in this.streamsArray.
+// In case of events.get call, it stores multiple streams in _private.streamsArray.
 // ie.: each Stream of data will be sent one after the other
 // Otherwise, it works as a simple JS object.
 //
@@ -223,7 +223,7 @@ class Result {
     const settle = this.takeSettle();
     // The end-callback is async (it writes the audit record) and its result was
     // dropped on the floor, so a rejection inside it became an unhandled
-    // rejection — which on current Node defaults takes the process down, after
+    // rejection, which on current Node defaults takes the process down, after
     // the response has already been sent. Failures here must be logged, never
     // fatal: this runs on the success path of every audited request.
     const onEndCallBack = rawOnEnd == null
@@ -444,11 +444,12 @@ export type { ResultOutcome };
  * A factory-mode MultiStream that also tears down the streams still WAITING to
  * become current.
  *
- * multistream's own `_destroy` reaches `_current` only when it is driven by a
- * factory, but `events.get` across several stores queues the other stores'
- * streams behind the current one and they are already flowing — each can
- * already hold its own pooled client. Without this they would be abandoned on
- * an aborted response exactly like the pre-pipeline sources were.
+ * multistream's own `_destroy` reaches `_current`, and the queue only when the
+ * queue is an array; driven by a factory, the streams not handed over yet are
+ * out of its reach. `events.get` across several stores queues the other
+ * stores' streams behind the current one and they are already flowing: each
+ * can already hold its own pooled client. Without this they would be
+ * abandoned on an aborted response.
  */
 class ConcatMultiStream extends MultiStream {
   owner: StreamConcatArray;
@@ -480,7 +481,7 @@ class StreamConcatArray {
 
   tracingName: string;
   constructor (tracing: Tracing, parentTracingId: string) {
-    // holds pending stream not yet taken by
+    // streams added but not yet handed to the multistream
     this.streamsToAdd = [];
     this.nextFactoryCallBack = null;
     this.isClosed = false;

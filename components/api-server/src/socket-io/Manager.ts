@@ -22,7 +22,7 @@ const { parseAccessRef } = require('business/src/accesses/refs.ts');
 const notificationEngine = require('business').notificationEngine;
 const { accessAdmitsManagedSignal } = require('business/src/notifications/NotificationEngine.ts');
 const { prepareScopeQuery, prepareAccessScopeQuery } = require('../methods/helpers/scopeQueryUtils.ts');
-// socket messages reserved for the scoped-subscription protocol — handled
+// socket messages reserved for the scoped-subscription protocol: handled
 // inline instead of being dispatched to the API as method calls (the wildcard
 // '*' handler would otherwise treat them as unknown methods).
 const SUBSCRIPTION_OPS = new Set(['subscribe', 'unsubscribe', 'getSubscriptions']);
@@ -79,7 +79,7 @@ function tooManyRequestsData (message: string) {
 
 // Socket.io calls were historically NOT audited (only the HTTP result.onEnd
 // path fires audit). That leaves a compromised access's websocket activity out
-// of the application audit trail — which the breach-scope tool depends on. Wire
+// of the application audit trail, which the breach-scope tool depends on. Wire
 // audit here, resolved once and memoised (audit:active is boot-fixed config).
 let socketAuditPromise: Promise<{ active: boolean; audit: { validApiCall: (c: unknown, r: unknown) => Promise<void>; errorApiCall: (c: unknown, e: unknown) => Promise<void> } | null }> | null = null;
 function getSocketAudit () {
@@ -166,10 +166,11 @@ class Manager {
     return reUsername.test(lowercasedUsername);
   }
 
-  // Extracts the username from the given valid namespace name.
-  // Returns null if the given `namespaceName` cannot be parsed as a user name.
+  // Extracts the username from the given namespace name: its last path
+  // segment (a trailing '/' ignored), as given. Returns null if that segment
+  // does not look like a username.
   //
-  //    manager.getUsername('/foobar') // => 'foobar'
+  //    manager.extractUsername('/foobar') // => 'foobar'
   //
   extractUsername (namespaceName: string): string | null {
     const ns = cleanNS(namespaceName);
@@ -239,7 +240,7 @@ class Manager {
   // Fan the client-revoke sweep out over every open namespace.
   //
   // The per-namespace method below is the single implementation, and pubsub
-  // drives it directly on an access change (D10). This manager-level entry
+  // drives it directly on an access change. This manager-level entry
   // point exists for the periodic sweep in `index.ts`, which is the backstop
   // for the case where that notification never arrives: after a broker loss,
   // an access can be revoked with no `accessesChanged` reaching this worker,
@@ -297,7 +298,7 @@ class NamespaceContext {
 
   revalidationTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // D10: an access change (narrow / revoke / delete) may invalidate live
+  // An access change (narrow / revoke / delete) may invalidate live
   // connections. Re-validate each: a revoked/deleted token drops the socket; a
   // narrowed token has its now-forbidden scopes pruned.
   //
@@ -366,7 +367,7 @@ class NamespaceContext {
   }
 
   messageFromPubSub (payload: PubsubPayload) {
-    // Structured payloads carry both an event type and data fields —
+    // Structured payloads carry both an event type and data fields:
     // forward the entire payload alongside the socket event name.
     // Legacy string payloads stay arg-less for back-compat with
     // existing SDK consumers (eventsChanged / accessesChanged /
@@ -375,7 +376,7 @@ class NamespaceContext {
       const message = messageMap[payload.type];
       if (message === 'accessUpdated') {
         this.emitAccessUpdated(payload);
-        this.revalidateConnections(); // D10
+        this.revalidateConnections();
       } else if (message != null) {
         this.socketNs.emit(message, payload);
       } else {
@@ -390,7 +391,7 @@ class NamespaceContext {
     const message = pubsubMessageToSocket(payload);
     if (message != null) {
       this.emitCoarse(message);
-      if (message === 'accessesChanged') this.revalidateConnections(); // D10
+      if (message === 'accessesChanged') this.revalidateConnections();
       // Scopes are resolved to a set of streams: a stream created, moved or
       // deleted changes that set (e.g. a new child of a watched stream).
       if (message === 'streamsChanged') this.reprepareConnections();
@@ -439,7 +440,7 @@ class NamespaceContext {
   }
 
   // Emit a legacy coarse signal (eventsChanged / streamsChanged / accessesChanged).
-  // Connections that registered at least one scope opt out of the broadcast —
+  // Connections that registered at least one scope opt out of the broadcast:
   // they receive the unified `notificationsChanged` from the engine instead, so
   // they never double-fire. When no connection is scoped, the fast namespace
   // broadcast is used unchanged.
@@ -477,7 +478,7 @@ class NamespaceContext {
     const namespaceName = socket.nsp.name;
     logger.info(`New client connected on namespace '${namespaceName}' (context ${this.socketNs.name})`);
 
-    // This is attached to the socket by our initUsersNameSpaces.
+    // Attached to the socket by the handshake authentication (index.ts).
     const methodContext = socket.methodContext;
     if (methodContext == null) {
       logger.warn('AF: onNsConnect received handshake w/o method context.');
@@ -550,10 +551,11 @@ class Connection {
     return this.scopes.size > 0;
   }
 
-  // D10: re-resolve this connection's access after an access change. A
-  // revoked/deleted token can no longer be resolved -> drop the connection
-  // (also closing the general "revoked token keeps working on an open socket"
-  // hole). A surviving-but-narrowed token has its now-forbidden scopes pruned.
+  // Re-resolve this connection's access (after an access change, or on the
+  // periodic sweep). Any failure (token revoked, deleted or expired, session
+  // ended, client revoked, or the read itself failing) drops the connection,
+  // so a revoked token does not keep working on an open socket. A
+  // surviving-but-narrowed token has its now-forbidden scopes pruned.
   async revalidate (storageLayer: unknown): Promise<void> {
     // Read from storage, not the access cache: this sweep is the backstop for
     // a worker that missed an invalidation, whose cache may still be stale.
@@ -593,7 +595,7 @@ class Connection {
     this.syncSubscriber();
   }
 
-  // Unregister from the engine and drop all scopes (on disconnect or last unsubscribe).
+  // Unregister from the engine and drop all scopes (on disconnect, a failed re-validation or the last unsubscribe).
   teardownScopes (): void {
     if (this.subscriber != null) {
       notificationEngine.unregister(this.methodContext.user.username, this.subscriber);
@@ -811,7 +813,7 @@ class Connection {
         body: params
       }, logger);
       // Audit the failed call too (the HTTP error middleware does this for HTTP;
-      // sockets never had it). Best-effort — must not mask the original error.
+      // sockets never had it). Best-effort: must not mask the original error.
       try {
         const sa = await getSocketAudit();
         if (sa.active && sa.audit != null) await sa.audit.errorApiCall(methodContext, err);
@@ -859,7 +861,7 @@ function addToCount (counts: Map<string, number>, key: string, delta: number): v
 export default Manager;
 export { Manager, NamespaceContext };
 
-// Local types for the socket-io plumbing this module wraps. Kept minimal —
+// Local types for the socket-io plumbing this module wraps. Kept minimal:
 // only the surface area Manager / NamespaceContext / Connection actually use.
 type SocketNamespace = {
   name: string;
