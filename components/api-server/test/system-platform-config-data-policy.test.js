@@ -1,0 +1,302 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * [PDX] the data policy held in the platform store, over HTTP: a key read at
+ * use changes what the core does at once (observed through the reader the
+ * core uses, or the API), a key read when the workers start asks their
+ * restart; the owner gate and the second factor; the keys that stay in the
+ * files (the record of the administrators' own acts, the proof of erasures)
+ * cannot be written; the erasure ledger's retention is only lengthened.
+ */
+
+const { withInjectedConfig } = require('test-helpers');
+const roles = require('business/src/admin/roles.ts');
+const sessions = require('business/src/admin/sessions.ts');
+const platformConfig = require('business/src/platformConfig/index.ts');
+const { readWebhookLimits } = require('api-server/src/methods/helpers/webhookLimits.ts');
+const { autoDeletionConfig } = require('api-server/src/methods/helpers/autoDeletionPolicy.ts');
+const { erasureLedgerConfig } = require('business/src/erasureLedger/config.ts');
+const { managedRetentionConfig } = require('business/src/managedStorage/retention.ts');
+const container = require('business/src/emails/container.ts');
+const registrationPolicy = require('business/src/emails/registrationPolicy.ts');
+const verificationCode = require('business/src/emails/verificationCode.ts');
+
+/* global initTests, initCore, coreRequest, getNewFixture, assert, cuid */
+
+const MIN = 60 * 1000;
+const BASE = '/system/admin/platform-config';
+const PASSWORD = 'test-password-1';
+const APP_ID = 'pryv-test-no-cors';
+
+// Read when the workers start: a write asks their restart.
+const AT_RESTART = {
+  'versioning.forceKeepHistory': true,
+  'versioning.deletionMode': 'keep-authors',
+  'uploads.maxSizeMb': 20,
+  'uploads.maxFiles': 5,
+  'accessTracking.isActive': true,
+  'account.storageUsed.intervalHours': 12,
+  'account.autoDeletion.sweepIntervalMs': 3600000
+};
+
+describe('[PDX] data policy in the platform store', function () {
+  this.timeout(60000);
+  let db, adminKey, coreId, config, fixtures;
+  const roleUsers = [];
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    const app = globalThis.app;
+    if (!app.systemAPI.has('system.listUsers')) await require('api-server/src/methods/system.ts').default(app.systemAPI, app.api);
+    if (!app.systemAPI.has('system.platformConfig.list')) await require('api-server/src/methods/systemPlatformConfig.ts').default(app.systemAPI);
+    if (!app.api.has('auth.delete')) await require('api-server/src/methods/auth/delete.ts').default(app.api);
+    config = await require('@pryv/boiler').getConfig();
+    adminKey = config.get('auth:adminAccessKey');
+    db = require('storages').platformDB;
+    coreId = require('platform').platform.coreId;
+    fixtures = getNewFixture();
+    await reset();
+  });
+
+  async function reset () {
+    for (const { key } of await db.listPlatformKvEntries(platformConfig.ROW_PREFIX)) await db.deletePlatformKv(key);
+    for (const { key } of await db.listPlatformKvEntries(platformConfig.HISTORY_PREFIX)) await db.deletePlatformKv(key);
+    await db.deletePlatformKv(platformConfig.RESTART_REV_KEY);
+    await platformConfig.loadScope(config, db, coreId);
+  }
+
+  afterEach(reset);
+
+  after(async () => {
+    await reset();
+    config.replaceScopeConfig('platform-store', {});
+    for (const id of roleUsers) await db.deletePlatformKv('admin-role/' + id);
+    await fixtures.clean();
+  });
+
+  async function session (role, mfaAt = Date.now()) {
+    const userId = 'pdx' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+    roleUsers.push(userId);
+    await roles.grantRole(db, userId, { role, scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+    const { token } = await sessions.createAdminSession(db, { userId, homeCore: coreId, mfaAt, now: Date.now(), ttlMs: 60 * MIN });
+    return 'AdminSession ' + token;
+  }
+  const put = (key, value, auth = adminKey) => coreRequest.put(BASE + '/' + key).set('authorization', auth).send({ value });
+  const del = (key, auth = adminKey) => coreRequest.delete(BASE + '/' + key).set('authorization', auth);
+  async function set (key, value) {
+    const res = await put(key, value);
+    assert.equal(res.status, 200, key + ': ' + JSON.stringify(res.body));
+    assert.equal(res.body.entry.source, 'platform-db', key + ' applied here');
+    return res.body;
+  }
+  async function user () {
+    const username = 'pdx' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16);
+    const fu = await fixtures.user(username, { password: PASSWORD });
+    await fu.stream({ id: 's0', name: 'S0' });
+    const login = await coreRequest.post('/' + username + '/auth/login').send({ username, password: PASSWORD, appId: APP_ID });
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+    return { username, token: login.body.token };
+  }
+
+  it('[PDX1] a key read when the workers start: written, then the cores to restart are listed until their workers restart', async () => {
+    for (const [key, value] of Object.entries(AT_RESTART)) {
+      await reset();
+      const written = await set(key, value);
+      assert.equal(written.appliesAt, 'restart', key);
+      const list = await coreRequest.get(BASE).set('authorization', adminKey);
+      assert.ok(list.body.restartPending.includes(coreId), key + ': ' + JSON.stringify(list.body.restartPending));
+      await platformConfig.recordBoot(db, coreId, written.rev, false);
+      assert.ok(!(await coreRequest.get(BASE).set('authorization', adminKey)).body.restartPending.includes(coreId), key);
+    }
+  });
+
+  it('[PDX2] user-account.delete: who may delete an account, at once', async () => {
+    const victim = await user();
+    await set('user-account.delete', ['personalToken']);
+    const refused = await coreRequest.delete('/users/' + victim.username).set('authorization', adminKey);
+    assert.ok(refused.status === 403 || refused.status === 401, JSON.stringify(refused.body));
+    await set('user-account.delete', ['adminToken']);
+    const done = await coreRequest.delete('/users/' + victim.username).set('authorization', adminKey);
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+  });
+
+  it('[PDX3] auth.usernameChangeLimit: the changes an account may make, at once', async () => {
+    const { username, token } = await user();
+    const limit = async () => (await coreRequest.get('/' + username + '/account/username-changes').set('authorization', token)).body.usernameChangesLimit;
+    const before = await limit();
+    await set('auth.usernameChangeLimit', 0);
+    assert.equal(await limit(), 0);
+    const refused = await coreRequest.post('/' + username + '/account/change-username').set('authorization', token)
+      .send({ newUsername: 'pdx' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16) });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    await del('auth.usernameChangeLimit');
+    assert.equal(await limit(), before, 'the files\' value back');
+  });
+
+  it('[PDX4] account.maxEmails: an account may hold no more addresses, at once', async () => {
+    const { username, token } = await user();
+    await set('account.maxEmails', 1);
+    assert.equal(await container.getMaxEmails(), 1);
+    const add = await coreRequest.put('/' + username + '/account').set('authorization', token).send({ emails: { add: [cuid() + '@pdx.example.com', cuid() + '@pdx.example.com'] } });
+    assert.ok(add.status >= 400, 'two more addresses than one: ' + JSON.stringify(add.body));
+  });
+
+  it('[PDX5] webhooks: the limits of a new webhook and the caps, at once', async () => {
+    const { username, token } = await user();
+    const app = await coreRequest.post('/' + username + '/accesses').set('authorization', token)
+      .send({ name: 'pdx5', type: 'app', permissions: [{ streamId: 's0', level: 'read' }] });
+    assert.equal(app.status, 201, JSON.stringify(app.body));
+    const create = (n) => coreRequest.post('/' + username + '/webhooks').set('authorization', app.body.access.token).send({ url: 'https://hooks.example.com/pdx5-' + n });
+    await set('webhooks.minIntervalMs', 7000);
+    await set('webhooks.maxRetries', 3);
+    await set('webhooks.maxPerAccess', 1);
+    const first = await create(1);
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+    assert.equal(first.body.webhook.minIntervalMs, 7000);
+    assert.equal(first.body.webhook.maxRetries, 3);
+    const second = await create(2);
+    assert.equal(second.status, 400, JSON.stringify(second.body));
+    assert.match(second.body.error.message, /Webhook limit/);
+    await set('webhooks.maxPerUser', 7);
+    await set('webhooks.maxScopes', 3);
+    assert.deepEqual(readWebhookLimits((k) => config.get(k)), { maxPerAccess: 1, maxPerUser: 7, maxScopes: 3 });
+    // The call settings: read from the `webhooks` block at each call.
+    await set('webhooks.requestTimeoutMs', 2000);
+    await set('webhooks.allowedPrivateHosts', ['hooks.internal.example']);
+    const block = config.get('webhooks');
+    assert.equal(block.requestTimeoutMs, 2000);
+    assert.deepEqual(block.allowedPrivateHosts, ['hooks.internal.example']);
+    assert.ok(block.runsSize != null, 'the other settings of the files stay');
+  });
+
+  it('[PDX6] the account policy, the erasure and the managed data: read at use, at once', async () => {
+    const LIVE = [
+      ['updates.ignoreProtectedFields', true, () => config.get('updates').ignoreProtectedFields],
+      ['account.emailVerification.tokenMaxAgeMs', 3600000, () => container.getVerificationTokenMaxAgeMs()],
+      ['account.emailVerification.resendCooldownMs', 1000, () => container.getResendCooldownMs()],
+      ['account.emailVerification.codeMaxAttempts', 3, () => verificationCode.getCodeMaxAttempts()],
+      ['account.emailVerification.codeFailuresPerDay', 4, () => verificationCode.getCodeFailuresPerDay()],
+      ['account.emailVerification.registrationCodeMaxAgeMs', 120000, () => registrationPolicy.getRegistrationCodeMaxAgeMs()],
+      ['account.emailVerification.registrationCodeMaxAttempts', 2, () => registrationPolicy.getRegistrationCodeMaxAttempts()],
+      ['account.emailVerification.registrationCodeResendCooldownMs', 5000, () => registrationPolicy.getRegistrationCodeResendCooldownMs()],
+      ['account.emailVerification.registrationCodeDailyLimit', 3, () => registrationPolicy.getRegistrationCodeDailyLimit()],
+      ['account.emailVerification.registrationCodeFailuresPerDay', 6, () => registrationPolicy.getRegistrationCodeFailuresPerDay()],
+      ['account.emailVerification.registrationProofMaxAgeMs', 300000, () => registrationPolicy.getRegistrationProofMaxAgeMs()],
+      // mailBudgets reads the key through the boiler configuration at each count.
+      ['account.emailVerification.registrationCodesPerIpPerHour', 2, () => require('@pryv/boiler').getConfigUnsafe().get('account:emailVerification:registrationCodesPerIpPerHour')],
+      ['account.emailVerification.addressesPerAccountPerDay', 2, () => require('@pryv/boiler').getConfigUnsafe().get('account:emailVerification:addressesPerAccountPerDay')],
+      ['accountErasure.ledger.retentionDays', 4000, () => erasureLedgerConfig(config).retentionDays],
+      ['managedStorage.onUserDelete', 'erase', () => managedRetentionConfig(config).onUserDelete],
+      ['managedStorage.retentionDays', 30, () => managedRetentionConfig(config).retentionDays],
+      // The sweep reads the whole block at each pass: a row merges into it.
+      ['account.autoDeletion.enabled', false, () => autoDeletionConfig(config).enabled],
+      ['account.autoDeletion.dryRun', true, () => autoDeletionConfig(config).dryRun],
+      ['account.autoDeletion.inactivity.minDays', 30, () => autoDeletionConfig(config).inactivity.minDays],
+      ['account.autoDeletion.inactivity.maxDays', 3000, () => autoDeletionConfig(config).inactivity.maxDays],
+      ['account.autoDeletion.inactivity.defaultDays', 365, () => autoDeletionConfig(config).inactivity.defaultDays],
+      ['account.autoDeletion.inactivity.countAppUse', true, () => autoDeletionConfig(config).inactivity.countAppUse],
+      ['account.autoDeletion.userOverride', false, () => autoDeletionConfig(config).userOverride],
+      ['account.autoDeletion.allowUserOptOut', false, () => autoDeletionConfig(config).allowUserOptOut],
+      ['account.autoDeletion.reminders.minNoticeDays', 10, () => autoDeletionConfig(config).reminders.minNoticeDays],
+      ['account.autoDeletion.date.minLeadDays', 30, () => autoDeletionConfig(config).date.minLeadDays],
+      ['account.autoDeletion.reminders.leadDays', [30, 10], () => autoDeletionConfig(config).reminders.leadDays],
+      ['account.autoDeletion.maxDeletionsPerPass', 5, () => autoDeletionConfig(config).maxDeletionsPerPass],
+      ['account.autoDeletion.transfer.claimWindowDays', 60, () => autoDeletionConfig(config).transfer.claimWindowDays]
+    ];
+    for (const [key, value, read] of LIVE) {
+      assert.notDeepEqual(await read(), value, key + ': the test value differs from the files\'');
+      const written = await set(key, value);
+      assert.equal(written.appliesAt, 'live', key);
+      assert.deepEqual(await read(), value, key);
+    }
+    const list = await coreRequest.get(BASE).set('authorization', adminKey);
+    assert.ok(!list.body.restartPending.includes(coreId), 'no restart asked');
+    // The other settings of a block stay the files'.
+    assert.equal(autoDeletionConfig(config).sweepIntervalMs, autoDeletionConfig({ get: (p) => config.getLocal(p) }).sweepIntervalMs);
+  });
+
+  it('[PDX7] account.emailVerification.requireAtRegistration: the registration gate, at once; refused where mail cannot be sent', async () => {
+    const info = async () => (await coreRequest.get('/reg/service/info')).body.features.emailVerification.atRegistration;
+    // A core whose mail is off refuses the gate.
+    await withInjectedConfig({ services: { email: { enabled: false } } }, async () => {
+      const refused = await put('account.emailVerification.requireAtRegistration', true);
+      assert.equal(refused.status, 400, JSON.stringify(refused.body));
+      assert.equal(refused.body.error.id, 'platform-config-cross-check');
+    });
+    assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
+    const before = await info();
+    const res = await put('account.emailVerification.requireAtRegistration', !before);
+    if (!before && res.status === 400) {
+      // This core cannot send mail: the gate would block every registration.
+      assert.equal(res.body.error.id, 'platform-config-cross-check', JSON.stringify(res.body));
+      assert.equal(await info(), false);
+      return;
+    }
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(await info(), !before);
+    assert.equal(await registrationPolicy.isRegistrationVerificationRequired(), !before);
+  });
+
+  it('[PDX8] the erasure ledger\'s retention: a shorter row is not applied on this core, a longer one is', async () => {
+    const own = erasureLedgerConfig(config).retentionDays;
+    assert.ok(own > 30, 'this core keeps the records ' + own + ' days');
+    const shorter = await put('accountErasure.ledger.retentionDays', 30);
+    assert.equal(shorter.status, 200, JSON.stringify(shorter.body));
+    assert.notEqual(shorter.body.entry.source, 'platform-db', 'not applied here');
+    assert.equal(erasureLedgerConfig(config).retentionDays, own);
+    const list = await coreRequest.get(BASE).set('authorization', adminKey);
+    const row = list.body.entries.find((e) => e.key === 'accountErasure.ledger.retentionDays');
+    assert.equal(row.source, 'local');
+    assert.equal(row.value, 30);
+    assert.match(JSON.stringify(row.notApplied), /never shorten/);
+    await set('accountErasure.ledger.retentionDays', 0);
+    assert.equal(erasureLedgerConfig(config).retentionDays, 0, 'kept forever');
+  });
+
+  it('[PDX9] what records the administrators\' own acts or proves erasures cannot be written: the platform trail\'s retention, the audit, the ledger', async () => {
+    for (const key of ['audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported', 'audit.active', 'audit.onUserDelete',
+      'accountErasure.ledger.enabled', 'integrity.isActive.events', 'storages.contentIndexes']) {
+      const res = await put(key, key.endsWith('Days') ? 30 : false);
+      assert.equal(res.status, 404, key + ': ' + JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'unknown-resource', key);
+    }
+    assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
+  });
+
+  it('[PDX10] the owner gate and the second factor: what a deletion keeps, who may delete, the private hosts, the auto-deletion, the managed data', async () => {
+    const OWNER = {
+      'versioning.deletionMode': 'keep-everything',
+      'webhooks.allowedPrivateHosts': ['hooks.internal.example'],
+      'user-account.delete': ['adminToken'],
+      'auth.usernameChangeLimit': 1,
+      'accountErasure.ledger.retentionDays': 0,
+      'account.autoDeletion.dryRun': true,
+      'managedStorage.retentionDays': 30
+    };
+    const operator = await session('operator');
+    for (const [key, value] of Object.entries(OWNER)) {
+      const refused = await put(key, value, operator);
+      assert.equal(refused.status, 403, key + ': ' + JSON.stringify(refused.body));
+    }
+    // Not owner-only: the operator, with a recent second factor where asked.
+    assert.equal((await put('webhooks.maxRetries', 4, operator)).status, 200);
+    const stale = await session('operator', Date.now() - 60 * MIN);
+    const stepUp = await put('accessTracking.isActive', true, stale);
+    assert.equal(stepUp.status, 403, JSON.stringify(stepUp.body));
+    assert.equal(stepUp.body.error.data.stepUp, true);
+    assert.equal((await put('accessTracking.isActive', true, operator)).status, 200);
+    const owner = await session('owner');
+    for (const [key, value] of Object.entries(OWNER).filter(([k]) => !k.startsWith('managedStorage.'))) {
+      assert.equal((await put(key, value, owner)).status, 200, key);
+    }
+  });
+});

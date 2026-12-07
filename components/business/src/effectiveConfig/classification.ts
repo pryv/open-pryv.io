@@ -207,6 +207,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['accesses.**', P, c],
   ['trace.**', P, c],
   ['integrity.**', P, p],
+  ['integrity.algorithm', P, p],
   ['accessTracking.**', P, p],
   ['core.**', P, c],
   ['dns.domain', P, p],

@@ -108,8 +108,9 @@ describe('[PLCS] platform configuration schema', function () {
     // A row replaces the files' value; a core that keeps its own pins the key.
     // Neither decides who may sign in: the pages the mails link to. A key that
     // does (trusted applications, password and session policy) needs a floor
-    // order or a lockout guard before it is listed.
-    const REPLACE_AND_PIN = ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL'];
+    // order or a lockout guard before it is listed. Nor does how often an
+    // account may change its username.
+    const REPLACE_AND_PIN = ['auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'auth.usernameChangeLimit'];
     const keys = Object.keys(SCHEMA).filter((key) => /^(admin|auth)\./.test(key));
     assert.deepEqual(keys.sort(), REPLACE_AND_PIN);
     for (const key of keys) {
@@ -120,7 +121,7 @@ describe('[PLCS] platform configuration schema', function () {
 
   it('[PLCSA] an allow-list and a page where users sign in or grant is owner-only and step-up; so is a key that decides which origins may administer, with the lockout guard', () => {
     const lists = Object.keys(SCHEMA).filter((key) => /(^|\.)(allowedPrivateHosts|logoHosts|returnOrigins|trustedAuthUrls|allowedOrigins)$/.test(key));
-    assert.deepEqual(lists.sort(), ['access.logoHosts', 'access.returnOrigins', 'access.trustedAuthUrls', 'oauth.logoHosts', 'portal.cors.allowedOrigins']);
+    assert.deepEqual(lists.sort(), ['access.logoHosts', 'access.returnOrigins', 'access.trustedAuthUrls', 'oauth.logoHosts', 'portal.cors.allowedOrigins', 'webhooks.allowedPrivateHosts']);
     const pages = ['access.defaultAuthUrl', 'auth.emailVerificationPageURL', 'auth.passwordResetPageURL', 'oauth.consentUrl', 'service.account'];
     for (const key of [...lists, ...pages]) assert.ok(SCHEMA[key].ownerOnly === true && SCHEMA[key].stepUp === true, key);
     const guarded = Object.keys(SCHEMA).filter((key) => SCHEMA[key].portalOrigin === true).sort();
@@ -191,7 +192,9 @@ describe('[PLCS] platform configuration schema', function () {
     assert.match(def.localCheck(reader(null), 'delegated'), /stays curated/);
     assert.equal(def.localCheck(reader('/opt/ext/oauth.js'), 'delegated'), null);
     assert.equal(def.localCheck(reader(''), 'curated'), null);
-    const checked = (key) => key === 'oauth.clientRegistration.mode' || /^oauth\.clientRegistration\.levels\.[A-Za-z]+\.scopeTemplate$/.test(key);
+    // And the erasure ledger's retention, which a row may lengthen only ([PCD3]).
+    const checked = (key) => key === 'oauth.clientRegistration.mode' || /^oauth\.clientRegistration\.levels\.[A-Za-z]+\.scopeTemplate$/.test(key) ||
+      key === 'accountErasure.ledger.retentionDays';
     for (const [key, d] of Object.entries(SCHEMA)) if (!checked(key)) assert.equal(d.localCheck, undefined, key);
     // The scope templates: checked by the installed OAuth grammar; with none installed (here), never refused.
     for (const [key, d] of Object.entries(SCHEMA)) {
