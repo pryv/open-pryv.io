@@ -76,6 +76,44 @@ process.stdout.write(JSON.stringify(s.consume(${JSON.stringify(token)})));`;
       })));
       assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results));
     }).timeout(20000);
+
+    // Mutations caught: consume without the lock, or its read outside the lock
+    // (the child answers before the release, on the store it read before the
+    // holder's write). [TKLK3] passes on both.
+    it('[TKLK4] a consume in another process waits for the holder of the lock and reads what it wrote', async () => {
+      const { spawn } = require('node:child_process');
+      const s = new TokenStore({ path: storePath });
+      const { token } = s.mint({ coreId: 'core-b' });
+      const modulePath = require.resolve('../../src/bootstrap/TokenStore.ts');
+      const script = `const TokenStore = require(${JSON.stringify(modulePath)}).default;
+const s = new TokenStore({ path: ${JSON.stringify(storePath)} });
+process.stdout.write('ready\\n');
+const result = s.consume(${JSON.stringify(token)});
+process.stdout.write(JSON.stringify({ result, at: Date.now() }) + '\\n');`;
+      // this process holds the lock, by hand
+      fs.writeFileSync(storePath + '.lock', '');
+      const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      const ready = new Promise((resolve) => child.stdout.on('data', (d) => { out += d; if (out.includes('ready\n')) resolve(); }));
+      child.stderr.on('data', (d) => { err += d; });
+      const closed = new Promise((resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', (code) => code === 0 ? resolve() : reject(new Error(err)));
+      });
+      await ready;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // the holder consumes the token, then releases the lock
+      const stored = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+      for (const entry of Object.values(stored.tokens)) entry.consumedAt = Date.now();
+      fs.writeFileSync(storePath, JSON.stringify(stored));
+      const releasedAt = Date.now();
+      fs.unlinkSync(storePath + '.lock');
+      await closed;
+      const answer = JSON.parse(out.split('\n')[1]);
+      assert.ok(answer.at >= releasedAt, 'answered after the release');
+      assert.deepEqual(answer.result, { ok: false, reason: 'already-consumed' });
+    }).timeout(20000);
   });
 
   describe('mint()', () => {

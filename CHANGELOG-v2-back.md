@@ -30,7 +30,7 @@
   failed account's row in that namespace), not by the id's tokens after a read: an administrator release and a
   claim by another account in between could have removed that other account's row.
 - **Join tokens (`TokenStore`): the writes run under an exclusive lock file** (`<tokens file>.lock`, broken after
-  30 s): two acks with one token in two API workers could both consume it. Tests `[TKLK1]`-`[TKLK3]`.
+  30 s): two acks with one token in two API workers could both consume it. Tests `[TKLK1]`-`[TKLK4]`.
 - **Registration email challenge: verifying twice puts the proof back only where no new challenge was created
   meanwhile** (`setAccessStateIfAbsent`); it could overwrite that new challenge. Test `[EMCH14]`.
 - `integrity.accesses.set` removes an `integrity` already on the object before anything else, as
