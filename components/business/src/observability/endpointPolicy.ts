@@ -76,6 +76,11 @@ function isHostLocal (hostname: string): boolean {
 }
 
 /**
+ * Cleartext (http:) is accepted to a host-local address or `localhost` only.
+ * A DNS name (a compose service name included) is refused even when it
+ * resolves to private space: a name can resolve differently when the data is
+ * sent, an address cannot. Use the address, or https:.
+ *
  * @returns a reason to refuse the endpoint, or null when it is acceptable.
  *          The caller decides what refusal means: the CLI throws, the
  *          emitter declines to activate.

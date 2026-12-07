@@ -224,7 +224,11 @@ export type OrphanPassResult = {
  * - The record's `deletedAt` (seconds) comes from the erasure ledger when it
  *   has a record of the id (`ledgerFacts`), else it is the adoption time
  *   (`now`): the retention period then starts at the adoption, never earlier.
- * - A check that throws (erasure records, ledger) skips the id for this pass.
+ * - A check that throws skips the id for this pass. A failed retention or
+ *   erasure-record check, or an unreadable liveness, also drops it from the
+ *   candidates: it needs two more passes to be adopted. A failed ledger read
+ *   keeps it a candidate. Kept so on purpose: the cautious side, an
+ *   adoption is only delayed.
  */
 export async function adoptOrphans (store: ManagedOrphanStore, deps: {
   state: OrphanPassState;
