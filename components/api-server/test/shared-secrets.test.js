@@ -623,6 +623,23 @@ describe('[SHS] shared secrets', function () {
         'a cross-account attempt must not consume the owner\'s secret');
     });
 
+    it('[SHS78] a secret is retrieved at an address alias of its account, as at its username', async function () {
+      const minted = await coreRequest.post('/' + username + '/account/address-aliases').set('Authorization', personalToken).send({});
+      assert.strictEqual(minted.status, 201, JSON.stringify(minted.body));
+      const alias = minted.body.addressAlias.alias;
+      try {
+        const created = await createOk(personalToken, validBody());
+        const res = await coreRequest.post('/' + alias + '/shared-secrets/retrieve').send({ key: created.key });
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        assert.deepStrictEqual(res.body.secret, validBody().secret);
+        // One-shot across addresses: consumed at the alias, gone at the username.
+        const again = await retrieve(created.key);
+        assert.strictEqual(again.status, 403, JSON.stringify(again.body));
+      } finally {
+        await coreRequest.delete('/' + username + '/account/address-aliases/' + alias).set('Authorization', personalToken);
+      }
+    });
+
     it('[SHS22] retrieval never requires — nor accepts — the creator token as authority', async function () {
       // The key is the sole credential: holding a token but not the key gets nothing.
       const created = await createOk(personalToken, validBody());

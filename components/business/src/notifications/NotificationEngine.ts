@@ -10,6 +10,16 @@ const require = createRequire(import.meta.url);
 const { pubsub } = require('messages');
 const { eventMatchesQuery, matchesStreamQuery, accessMatchesQuery } = require('utils').eventMatchQuery;
 const { isManagedStream, managedInStoreId, MANAGED_STORE_ID } = require('../accesses/managedStorePolicy.ts');
+const { accessBaseId } = require('../accesses/refs.ts');
+
+/**
+ * The access an id names, whatever its version: an update answers a new
+ * `<base>:<serial>` id, and a scope listing the id the access had before
+ * must still match it.
+ */
+function accessKey (id: string): string {
+  return accessBaseId(id) ?? id;
+}
 
 /**
  * Worker-local notification engine.
@@ -174,7 +184,7 @@ class NotificationEngine {
         return matchesStreamQuery(ids, scope.query.streams ?? []);
       }
       case 'accesses':
-        return payload.access != null && accessMatchesQuery(payload.access, scope.query);
+        return payload.access != null && accessMatchesQuery(payload.access, scope.query, accessKey);
       default:
         return false;
     }

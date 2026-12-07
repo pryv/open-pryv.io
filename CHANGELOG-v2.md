@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
+
+- Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed
+  access was deleted but never when it was updated, since an update gives the access a new
+  versioned id (`<id>:<serial>`). A listed id now matches every version of that access, whether it
+  is listed with or without its serial. Tests `[SNAC4]`, `[SNED10]`.
+- `GET /reg/admin/invitations` (admin key) is recorded in the platform trail as
+  `system.reg.invitations.list`, like the creation of invitation tokens: the subject and how many
+  were listed, never a token. Test `[SYAU25]`.
+- Multi-core: when the platform resolves another core's address to this core's own (no url known
+  for that core, no `dns.domain`), the accept checks, the credential hand-off, the OAuth2 wrong-core
+  answers and the adapter ingress treat that core as having no usable address (as for a missing
+  one) instead of calling this core back over HTTP. Test `[UCRS1]`.
+
 ### Fixes: socket.io accesses scopes, adapter routes timeouts and placement, empty API version
 
 - Socket.io: an `accesses`-kind subscription scope kept its filter only until the scopes were

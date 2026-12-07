@@ -61,7 +61,7 @@ describe('[AFLT] AuditFilter', () => {
       for (const area of areas) {
         for (const m of area.withoutUser) assert.ok(ADMIN_ACT_METHODS.includes(m) || area.notAudited.includes(m), m);
       }
-      for (const m of ['admin.cli.role.granted', 'admin.cli.role.deleted', 'admin.cli.claimCode.created', 'admin.cli.sessions.revoked', 'admin.cli.dnsRecords.set', 'admin.cli.dnsRecords.delete', 'system.reg.servers.rename', 'system.reg.invitations.create', 'system.reg.records.set', 'system.reg.records.delete', 'system.reg.users.get', 'system.reg.servers.users.list', 'auth.delete']) {
+      for (const m of ['admin.cli.role.granted', 'admin.cli.role.deleted', 'admin.cli.claimCode.created', 'admin.cli.sessions.revoked', 'admin.cli.dnsRecords.set', 'admin.cli.dnsRecords.delete', 'system.reg.servers.rename', 'system.reg.invitations.create', 'system.reg.records.set', 'system.reg.records.delete', 'system.reg.users.get', 'system.reg.servers.users.list', 'system.reg.invitations.list', 'auth.delete']) {
         assert.ok(ADMIN_ACT_METHODS.includes(m), m);
       }
       for (const m of ['auth.register', 'mfa.recover', 'sso.refused']) assert.ok(!ADMIN_ACT_METHODS.includes(m), m);

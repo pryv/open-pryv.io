@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixes: access-scope matching by base id, one usable-core-url check
+
+- `accessMatchesQuery` (utils `eventMatchQuery`) takes an optional `accessKey` mapping an access id
+  to what identifies the access across its versions; the notification engine passes the base-id
+  extractor of `accesses/refs.ts`, so both sides of an `accessIds` comparison are base ids.
+- `usableCoreUrlOf` (`routes/reg/userCore.ts`) is the one check of another core's url: usable, and
+  not this core's own url. `resolveUserCore` and the registry redirects use it.
+
 ### Small corrections: startup warning, custom auth step, registration and event update schemas
 
 - The startup warning for `updates.ignoreProtectedFields` named a key that does not exist

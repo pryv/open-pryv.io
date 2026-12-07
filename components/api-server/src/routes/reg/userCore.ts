@@ -53,6 +53,20 @@ export function isUsableCoreUrl (url: unknown): url is string {
 }
 
 /**
+ * The base URL of the core `coreId`, or null when the platform has no usable
+ * address for it: `coreIdToUrl` answers '' for an invalid id, `"null/"`
+ * without any url, and THIS core's own url for another core whose url it does
+ * not know (no url row, no `dns.domain`), which would send the request back
+ * here.
+ */
+export function usableCoreUrlOf (platform: Pick<UserCorePlatform, 'coreId' | 'coreIdToUrl'>, coreId: string): string | null {
+  const url = platform.coreIdToUrl(coreId);
+  if (!isUsableCoreUrl(url)) return null;
+  if (coreId !== platform.coreId && url === platform.coreIdToUrl(platform.coreId)) return null;
+  return url;
+}
+
+/**
  * Decide whether `username`'s account is local to this core or on another,
  * and give the other core's base URL when remote. Never throws for an
  * expected failure: a platform lookup that faults, or a core with no usable
@@ -73,8 +87,8 @@ export async function resolveUserCore (
   }
   const isLocal = platform.isSingleCore || userCoreId == null || userCoreId === platform.coreId;
   if (isLocal) return { kind: 'local' };
-  const coreUrl = platform.coreIdToUrl(userCoreId as string);
-  if (!isUsableCoreUrl(coreUrl)) {
+  const coreUrl = usableCoreUrlOf(platform, userCoreId as string);
+  if (coreUrl == null) {
     return {
       kind: 'unavailable',
       reason: 'core-unresolvable',

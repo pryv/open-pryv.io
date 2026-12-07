@@ -476,6 +476,32 @@ describe('[SYAU] platform trail, attribution, trail read and users paging', func
     assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'system.reg.users.get', since, 0)).length, 0, 'an unauthorized call is not recorded');
   });
 
+  it('[SYAU25] GET /reg/admin/invitations with the admin key is an administration act in the platform trail: how many were listed, never a token; an unauthorized call is not recorded', async () => {
+    const tokensBefore = new Set((await db.getAllInvitationTokens()).map((t) => t.id));
+    const inv = await coreRequest.get('/reg/admin/invitations/post?count=1&message=syau25').set('authorization', adminKey);
+    try {
+      assert.equal(inv.status, 200, JSON.stringify(inv.body));
+      const since = now();
+      const listed = await coreRequest.get('/reg/admin/invitations').set('authorization', adminKey);
+      assert.equal(listed.status, 200, JSON.stringify(listed.body));
+      const [rec] = await trail(PLATFORM_TRAIL_USER_ID, 'system.reg.invitations.list', since);
+      assert.ok(rec != null, 'the listing is recorded');
+      assert.deepEqual(rec.content.record.subject, { via: 'admin-key' });
+      assert.equal(rec.content.record.result.count, listed.body.invitations.length);
+      const text = JSON.stringify(rec);
+      for (const t of listed.body.invitations) assert.ok(!text.includes(t.id), 'no invitation token id');
+      assert.ok(!text.includes(inv.body.data[0].id), 'no invitation token');
+      assert.ok(!text.includes('syau25'), 'not the description');
+    } finally {
+      for (const t of await db.getAllInvitationTokens()) if (!tokensBefore.has(t.id)) await db.deleteInvitationToken(t.id);
+    }
+    await pause(5);
+    const since = now();
+    assert.equal((await coreRequest.get('/reg/admin/invitations').set('authorization', 'syau-not-the-key')).status, 404);
+    await pause(200);
+    assert.equal((await trail(PLATFORM_TRAIL_USER_ID, 'system.reg.invitations.list', since, 0)).length, 0, 'an unauthorized call is not recorded');
+  });
+
   it('[SYAU14] GET /system/admin/audit?targetUsername finds the acts on an account by the keyed hash of its name, never answers the name', async () => {
     const target = await freshUser('syaunm');
     const other = await freshUser('syaunm');

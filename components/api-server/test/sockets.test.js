@@ -813,6 +813,44 @@ describe('[SK01] Socket.IO', function () {
       })();
     });
 
+    it('[SNAC4] an accesses-kind scope on an access id is notified of the updates of that access, listed with or without its serial', function () {
+      const update = (accessId, name) => new Promise((resolve, reject) => {
+        superagent.put(server.url + '/' + user.username + '/accesses/' + accessId).set('Authorization', token)
+          .send({ name })
+          .end((err, res) => err ? reject(err) : resolve(res.body.access));
+      });
+      const emit = (con, name, payload) => new Promise((resolve, reject) => {
+        con.emit(name, payload, (err, res) => {
+          const error = err ?? res?.error;
+          return error != null ? reject(new Error(JSON.stringify(error))) : resolve(res);
+        });
+      });
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      return (async () => {
+        const watched = await new Promise((resolve, reject) => {
+          superagent.post(server.url + '/' + user.username + '/accesses').set('Authorization', token)
+            .send({ name: 'snac4-' + Date.now(), type: 'app', permissions: [{ streamId: inScopeStream, level: 'read' }] })
+            .end((err, res) => err ? reject(err) : resolve(res.body.access));
+        });
+        const baseId = watched.id.split(':')[0];
+        const con = ioCons.con1 = connect(namespace, { auth: token });
+        const received = [];
+        con.on('notificationsChanged', (payload) => received.push(payload.keys));
+        await new Promise((resolve) => con.once('connect', resolve));
+        await emit(con, 'subscribe', { key: 'asCreated', kind: 'accesses', query: { accessIds: [watched.id] } });
+        await emit(con, 'subscribe', { key: 'base', kind: 'accesses', query: { accessIds: [baseId] } });
+        const v1 = await update(watched.id, 'snac4-renamed-' + Date.now());
+        assert.notStrictEqual(v1.id, watched.id, 'an update answers a new versioned id');
+        await wait(400);
+        assert.deepStrictEqual(received, [['asCreated', 'base']]);
+        // A scope listing a later version still matches the next one.
+        await emit(con, 'subscribe', { key: 'v1', kind: 'accesses', query: { accessIds: [v1.id] } });
+        await update(v1.id, 'snac4-renamed-again-' + Date.now());
+        await wait(400);
+        assert.deepStrictEqual(received, [['asCreated', 'base'], ['asCreated', 'base', 'v1']]);
+      })();
+    });
+
     it('[SNSK5] a scope on a stream covers a child stream created after subscribing', function () {
       ioCons.con1 = connect(namespace, { auth: token });
       const childId = 'snsk5-' + Date.now();

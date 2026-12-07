@@ -22,7 +22,7 @@ const { clientIp } = require('middleware/src/clientIp.ts');
 const { redactUrl } = require('utils/src/redactUrl.ts');
 const { coreIdProblem } = require('platform/src/coreIdentity.ts');
 const { countEmailLookup } = require('./emailLookupBudget.ts');
-const { isUsableCoreUrl } = require('./userCore.ts') as typeof import('./userCore.ts');
+const { isUsableCoreUrl, usableCoreUrlOf } = require('./userCore.ts') as typeof import('./userCore.ts');
 const { getLogger } = require('@pryv/boiler');
 const { adminKeyAct, adminRoute, setRouteAct } = require('../../methods/helpers/adminAudit.ts') as typeof import('../../methods/helpers/adminAudit.ts');
 const { isValidInvitationDescription, invitationsLimitError, MAX_DESCRIPTION_LENGTH } = require('../../methods/helpers/invitationRules.ts') as typeof import('../../methods/helpers/invitationRules.ts');
@@ -380,12 +380,15 @@ export default function (expressApp: ExpressApp, app: App) {
 
   /**
    * GET /admin/invitations: list all invitation tokens.
+   * Recorded in the platform trail as `system.reg.invitations.list`, with how
+   * many were listed, never a token.
    */
-  expressApp.get('/reg/admin/invitations', checkAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  expressApp.get('/reg/admin/invitations', checkAdmin, adminKeyAct('system.reg.invitations.list', app.config), adminRoute(), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { getPlatform } = require('platform');
       const platform = await getPlatform();
       const invitations = await platform.getAllInvitationTokens();
+      setRouteAct(res, { result: { count: invitations.length } });
       res.json({ invitations });
     } catch (err) {
       next(err);
@@ -431,15 +434,12 @@ export default function (expressApp: ExpressApp, app: App) {
   /**
    * The base URL of the core `coreId`, slash-terminated, for a redirect or a
    * `server` answer. Throws 503 `api-unavailable` when the platform has no
-   * usable address for it: `coreIdToUrl` answers '' for an invalid id,
-   * `"null/"` without any url, and THIS core's own url for another core whose
-   * url it does not know (no url row, no `dns.domain`), which would send the
-   * client back here in a loop.
+   * usable address for it (`usableCoreUrlOf`: no url, or this core's own url
+   * for another core, which would send the client back here in a loop).
    */
   function usableCoreUrl (platform: { coreId: string; coreIdToUrl: (id: string) => string }, coreId: string): string {
-    const url = platform.coreIdToUrl(coreId);
-    const isSelfFallback = coreId !== platform.coreId && url === platform.coreIdToUrl(platform.coreId);
-    if (!isUsableCoreUrl(url) || isSelfFallback) {
+    const url = usableCoreUrlOf(platform, coreId);
+    if (url == null) {
       logger.warn('no usable url for core ' + JSON.stringify(coreId) + ' (set `core.url` on that core, or `dns.domain` platform-wide)');
       throw errors.apiUnavailable('The core hosting this account has no known address: retry later.');
     }
