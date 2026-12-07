@@ -647,7 +647,22 @@ export async function getRevokedAt (platform: PlatformDB, clientId: string, read
   if (typeof clientId !== 'string' || clientId.length === 0) return null;
   const raw = await platform.getPlatformKv(PREFIX_CLIENT_REVOKED + clientId, read);
   if (raw == null) return null;
-  try { const at = Number(JSON.parse(raw).revokedAt); return Number.isFinite(at) ? at : 0; } catch { return 0; }
+  return revokeEpochOf(raw);
+}
+
+/**
+ * The epoch an unreadable client tombstone reads as. Fails closed, like a
+ * corrupt DPoP key tombstone: every artefact of the client is void (a new
+ * registration's too) until an operator rewrites or removes the tombstone,
+ * and the prune never drops it.
+ */
+export const UNREADABLE_REVOKE_EPOCH = Number.MAX_SAFE_INTEGER;
+
+/** The epoch (ms) of a stored tombstone value; not JSON, or no positive `revokedAt`: `UNREADABLE_REVOKE_EPOCH`. */
+function revokeEpochOf (raw: string): number {
+  let at = NaN;
+  try { at = Number(JSON.parse(raw)?.revokedAt); } catch { at = NaN; }
+  return Number.isFinite(at) && at > 0 ? at : UNREADABLE_REVOKE_EPOCH;
 }
 
 /**
@@ -685,9 +700,7 @@ export async function listRevokedClients (platform: PlatformDB): Promise<Array<{
   const out: Array<{ clientId: string; revokedAt: number }> = [];
   for (const { key, value } of await platform.listPlatformKvEntries(PREFIX_CLIENT_REVOKED)) {
     const clientId = key.slice(PREFIX_CLIENT_REVOKED.length);
-    let revokedAt = 0;
-    try { revokedAt = Number(JSON.parse(value).revokedAt) || 0; } catch { revokedAt = 0; }
-    out.push({ clientId, revokedAt });
+    out.push({ clientId, revokedAt: revokeEpochOf(value) });
   }
   return out;
 }
@@ -701,16 +714,15 @@ export async function listRevokedClientIds (platform: PlatformDB): Promise<strin
 /**
  * Drop tombstones older than `maxAgeMs` (to be chosen above the longest token
  * lifetime: a revoked client's tokens are all expired by then, so the
- * marker's job is done). An unreadable tombstone reads as epoch 0 and is
- * dropped too. Optional housekeeping; the
+ * marker's job is done). An unreadable tombstone is enforced, never pruned
+ * (see `UNREADABLE_REVOKE_EPOCH`). Optional housekeeping; the
  * set is tiny, so this is not required for correctness. Returns the count pruned.
  */
 export async function pruneRevokedClients (platform: PlatformDB, maxAgeMs: number, now: number = Date.now()): Promise<number> {
   let pruned = 0;
   for (const { key, value } of await platform.listPlatformKvEntries(PREFIX_CLIENT_REVOKED)) {
-    let revokedAt = 0;
-    try { revokedAt = Number(JSON.parse(value).revokedAt) || 0; } catch { revokedAt = 0; }
-    if (now - revokedAt > maxAgeMs) { await platform.deletePlatformKv(key); pruned++; }
+    const revokedAt = revokeEpochOf(value);
+    if (revokedAt !== UNREADABLE_REVOKE_EPOCH && now - revokedAt > maxAgeMs) { await platform.deletePlatformKv(key); pruned++; }
   }
   return pruned;
 }
@@ -760,8 +772,8 @@ export async function consumeCode (platform: PlatformDB, code: string): Promise<
 
 /**
  * Where an OAuth session token lives, keyed by its SHA-256, written when a
- * session is minted at consent, by a refresh or by a token exchange (not for
- * client_credentials tokens, see sessionIndex.ts): lets any core tell which
+ * session is minted at consent, by a refresh, by a token exchange or by the
+ * client_credentials grant (see sessionIndex.ts): lets any core tell which
  * user, client and core a token belongs to (token introspection and
  * revocation read it). No token, no username, no alias in the row.
  */

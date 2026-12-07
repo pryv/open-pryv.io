@@ -430,7 +430,8 @@ export type SubmitOutcome = { app: AppView; applied: boolean; pending: boolean }
  *   row gets `pending` (the digest of the registration submitted); a second
  *   submit replaces it. Exception: a draft that leaves the review digest
  *   unchanged is applied at once, without a new `pending` (an earlier one is
- *   kept). `requestReview: false` is refused here.
+ *   kept), unless the row is `suspended` or under `review`. `requestReview:
+ *   false` is refused here.
  * - otherwise: the draft is applied to the row at once (status unchanged:
  *   no review hold) and `pending` set to the digest of the row as applied
  *   (the request for an app review), unless `requestReview: false`, which
@@ -503,7 +504,10 @@ export async function submitApp (deps: DeveloperDeps, actor: DeveloperActor, par
       }
       const app = stored.validation!.app!;
       const version = Number.isInteger(app.v) ? app.v as number : 1;
-      if (validationDigest(candidate, version) === app.digest) {
+      // A row suspended or under review is never changed, even by a draft
+      // the review digest does not see (`contacts`, `softwareId`).
+      const held = stored.status === 'suspended' || stored.status === 'review';
+      if (!held && validationDigest(candidate, version) === app.digest) {
         // Nothing the review covers changed: applied at once.
         next = candidate;
         outcome = { applied: true, pending: stored.pending != null };
@@ -605,27 +609,30 @@ Promise<{ app: AppView; clientSecret: string }> {
     throw new DeveloperError('too-many-rotations', `The secret of this application was replaced ${MAX_ROTATIONS_PER_DAY} times in a day, the most it may.`,
       { limit: MAX_ROTATIONS_PER_DAY, retryAfterSeconds: Math.max(1, Math.ceil((refusedUntil - now) / 1000)) });
   }
+  // Nothing written (no secret minted, or the update refused or failed): the
+  // rotation is not counted.
   let secret: Awaited<ReturnType<typeof mintSecret>>;
+  let done: { result: OAuthClient } | null | undefined;
   try {
     secret = await mintSecret();
+    done = await updatePlatformKv(store(deps), PREFIX_CLIENT + live.clientId, (raw) => {
+      const stored = parseRow(raw);
+      if (!owned(stored, actor.userId) || stored.tokenEndpointAuthMethod !== 'client_secret_basic') throw unknownClient(live.clientId);
+      const { previousSecretHash: _h, previousSecretExpiresAt: _e, ...rest } = stored;
+      const row: OAuthClient = {
+        ...rest,
+        clientSecretHash: secret.hash,
+        ...((keep as number) > 0 && typeof stored.clientSecretHash === 'string'
+          ? { previousSecretHash: stored.clientSecretHash, previousSecretExpiresAt: now + (keep as number) * 1000 }
+          : {}),
+        updatedAt: now,
+      };
+      return { next: JSON.stringify(checkedClientRow(row, now)), result: row };
+    });
   } catch (err) {
     await deps.platform.releaseWindowedCounter(counter).catch(() => {});
     throw err;
   }
-  const done = await updatePlatformKv(store(deps), PREFIX_CLIENT + live.clientId, (raw) => {
-    const stored = parseRow(raw);
-    if (!owned(stored, actor.userId) || stored.tokenEndpointAuthMethod !== 'client_secret_basic') throw unknownClient(live.clientId);
-    const { previousSecretHash: _h, previousSecretExpiresAt: _e, ...rest } = stored;
-    const row: OAuthClient = {
-      ...rest,
-      clientSecretHash: secret.hash,
-      ...((keep as number) > 0 && typeof stored.clientSecretHash === 'string'
-        ? { previousSecretHash: stored.clientSecretHash, previousSecretExpiresAt: now + (keep as number) * 1000 }
-        : {}),
-      updatedAt: now,
-    };
-    return { next: JSON.stringify(checkedClientRow(row, now)), result: row };
-  });
   return { app: await appView(deps, done!.result), clientSecret: secret.plaintext };
 }
 

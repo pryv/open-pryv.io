@@ -35,6 +35,7 @@ import { logServerError } from '../serverLog.ts';
 import { legacyAccountUsername } from '../storage.ts';
 import { hasKeySet } from '../clientAuth.ts';
 import { clientLifetimes } from '../clientLifetimes.ts';
+import { indexSession } from '../sessionIndex.ts';
 import type { UsernameResolver } from './authorization_code.ts';
 
 /** Mints the app's access on its own account (storage-direct, like refresh's mintRefreshedAccess). */
@@ -199,6 +200,17 @@ export async function handleClientCredentials (
       description: 'failed to mint access',
     };
   }
+
+  // Indexed like every other session, so the client can revoke the token
+  // (RFC 7009) and a resource server can introspect it (RFC 7662). Never
+  // fails the grant (see sessionIndex.ts).
+  await indexSession(deps.platform, access.accessToken, {
+    userId,
+    accessId: access.accessId,
+    clientId,
+    coreId: String(deps.config.get('core:id') ?? 'single'),
+    expiresAt,
+  });
 
   await audit('oauth.token.issued.client_credentials', {
     clientId,

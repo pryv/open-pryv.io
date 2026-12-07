@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
 const assert = require('node:assert/strict');
-const { externalRequestUri } = require('../src/externalUri.ts');
+const { externalRequestUri, externalRequestHost } = require('../src/externalUri.ts');
 const { configureTrustedProxies, currentTrustedProxies } = require('middleware/src/clientIp.ts');
 
 // The URI a DPoP proof must name. Forwarding headers pick the host and scheme
@@ -39,8 +39,19 @@ describe('[EXUR] client-facing request URI for DPoP', function () {
     assert.equal(externalRequestUri(req('127.0.0.1', fwd, { protocol: 'http' })), 'http://127.0.0.1:3000/alice/events');
   });
 
-  it('[EXU4] a forwarded chain names the client-facing edge first', function () {
-    const chained = { host: 'h', 'x-forwarded-host': 'api.example.com, inner.local', 'x-forwarded-proto': 'https, http' };
+  it('[EXU4] a forwarded chain: the last entry is read (the one the trusted proxy wrote)', function () {
+    const chained = { host: 'h', 'x-forwarded-host': 'inner.local, api.example.com', 'x-forwarded-proto': 'http, https' };
     assert.equal(externalRequestUri(req('127.0.0.1', chained)), 'https://api.example.com/alice/events');
+  });
+
+  it('[EXU5] a proxy that appends: the client-sent host and scheme on the left are not read', function () {
+    // The client sent its own X-Forwarded-Host / -Proto; the trusted proxy appended what it saw.
+    const appended = { host: '127.0.0.1:3000', 'x-forwarded-host': 'other.example.com, api.example.com', 'x-forwarded-proto': 'http, https' };
+    assert.equal(externalRequestUri(req('127.0.0.1', appended)), 'https://api.example.com/alice/events');
+    assert.equal(externalRequestHost(req('127.0.0.1', appended)), 'api.example.com');
+    // The header given twice (node joins most duplicates, an array is read the same way).
+    assert.equal(externalRequestHost(req('127.0.0.1', { host: 'h', 'x-forwarded-host': ['other.example.com', 'api.example.com'] })), 'api.example.com');
+    // An empty last entry falls back to Host.
+    assert.equal(externalRequestHost(req('127.0.0.1', { host: 'h', 'x-forwarded-host': 'other.example.com, ' })), 'h');
   });
 });

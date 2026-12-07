@@ -12,7 +12,8 @@
  *   1. Authenticate the client (Basic / `client_id` consistency, secret or
  *      assertion, available, its level's policy, offline access) and check,
  *      on a NON-consuming read of the row, that the token was issued to it,
- *      for this resource and at this issuer. None of these refusals consumes
+ *      for this resource and at this issuer, and that the request's DPoP
+ *      proof matches the chain's binding. None of these refusals consumes
  *      the token: a presenter holding only a leaked refresh token cannot burn
  *      it (which would make the legitimate client's next refresh a "reuse"
  *      and end the user's grant).
@@ -192,6 +193,31 @@ export type RefreshGrantParams = {
 };
 
 /**
+ * Whether a proof's thumbprint (`dpopJkt`, null without a proof) breaks a
+ * chain's binding (`boundJkt`, absent on an unbound chain): no proof or a
+ * proof by another key on a bound chain, any proof on an unbound one.
+ */
+function dpopMismatch (boundJkt: unknown, dpopJkt: string | null): boolean {
+  return typeof boundJkt === 'string' ? dpopJkt !== boundJkt : dpopJkt != null;
+}
+
+/**
+ * The uniform DPoP refusal, audited distinctly so that a later
+ * `reuse_detected` on the same chain is not misread as its cause.
+ */
+async function dpopRefusal (row: { clientId: string; userId: string; dataGrantAccessId?: string; jkt?: unknown }): Promise<
+  { ok: false; status: number; error: string; description: string }
+> {
+  await audit('oauth.token.dpop_mismatch', {
+    clientId: row.clientId,
+    userId: row.userId,
+    ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
+    reason: typeof row.jkt === 'string' ? 'wrong-key' : 'proof-on-unbound-chain',
+  });
+  return { ok: false, status: 400, error: 'invalid_dpop_proof', description: 'DPoP proof verification failed' };
+}
+
+/**
  * Run the grant. Returns the response body on success, or an OAuth
  * error object on failure. Caller (token.ts route) translates that
  * into HTTP status + headers.
@@ -287,6 +313,13 @@ export async function handleRefreshToken (
   // non-consuming read: the token stays usable at its own issuer.
   if (peek != null && (peek.issuer ?? issuerFromConfig(deps.config)) !== (deps.requestIssuer || issuerFromConfig(deps.config))) {
     return { ok: false, status: 400, error: 'invalid_grant', description: 'refresh_token was not issued by this issuer' };
+  }
+  // DPoP binding continuity (RFC 9449 §5): a bound chain rotates only with a
+  // proof by the SAME key; an unbound chain never acquires a binding mid-life
+  // (the kind is fixed at issuance). Refused on the same non-consuming read:
+  // a presenter holding the refresh token but not the key cannot burn it.
+  if (peek != null && dpopMismatch(peek.jkt, dpopJkt)) {
+    return await dpopRefusal(peek);
   }
 
   // ATOMIC single-use: consume deletes-and-returns in one linearized op, so
@@ -445,27 +478,13 @@ export async function handleRefreshToken (
     return { ok: false, status: 400, error: 'invalid_grant', description: 'the client registration changed, re-authorize' };
   }
 
-  // DPoP binding continuity (RFC 9449 §5): a bound chain must rotate
-  // with a proof by the SAME key; an unbound chain can never acquire a
-  // binding mid-life (the kind is fixed at issuance). Uniform failure
-  // body either way. NOTE the row is already consumed above: a failed
-  // check burns the rotation, which is the safe direction: a thief
-  // holding the refresh token but not the key can at worst force a
-  // re-authorization (the next refresh of the burnt token reads as a
-  // reuse and collapses the chain), never take over the chain.
+  // Defence for a peek/consume interleaving (the DPoP binding is checked on
+  // the peek above): a proof by the wrong key is the request's fault, not the
+  // chain's, so the row goes back and the token stays usable.
   const boundJkt = typeof row.jkt === 'string' ? row.jkt : null;
-  if ((boundJkt != null && dpopJkt !== boundJkt) || (boundJkt == null && dpopJkt != null)) {
-    // The row is already consumed (single-use), so this rotation is burned,
-    // the safe direction: a thief holding only the refresh token cannot take
-    // over the chain. Audit it distinctly so the next legitimate refresh's
-    // reuse_detected is not misread as the root cause.
-    await audit('oauth.token.dpop_mismatch', {
-      clientId: row.clientId,
-      userId: row.userId,
-      ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
-      reason: boundJkt == null ? 'proof-on-unbound-chain' : 'wrong-key',
-    });
-    return { ok: false, status: 400, error: 'invalid_dpop_proof', description: 'DPoP proof verification failed' };
+  if (dpopMismatch(row.jkt, dpopJkt)) {
+    await undoConsume();
+    return await dpopRefusal(row);
   }
 
   // Enforce the absolute-lifetime cap BEFORE minting anything. Checking
@@ -527,6 +546,19 @@ export async function handleRefreshToken (
     return await serverError('failed to mint refreshed access');
   }
 
+  // Removes the access just minted, when the answer that would carry it fails.
+  const mintedAccessId: string = access.accessId;
+  const resolvedUsername: string = username;
+  const revokeUnanswered = async (): Promise<void> => {
+    if (typeof deps.revokeAccessLocal !== 'function') return;
+    try {
+      const revoked = await deps.revokeAccessLocal({ userId: row.userId, username: resolvedUsername, accessId: mintedAccessId, clientId: row.clientId });
+      if (revoked !== false) await audit('oauth.token.revoked', { clientId: row.clientId, userId: row.userId, accessId: mintedAccessId, reason: 'issuance failed' });
+    } catch (revokeErr: unknown) {
+      logServerError('refresh_token: revoke of the unanswered access failed', revokeErr);
+    }
+  };
+
   // Registry client: the scope echo follows the EFFECTIVE permissions (a
   // grant narrowed since the last rotation narrows the answer). Computed
   // before the new refresh row exists; on failure the new access is removed.
@@ -551,39 +583,41 @@ export async function handleRefreshToken (
       });
     } catch (err: unknown) {
       logServerError('refresh_token: registry token response failed', err);
-      if (typeof deps.revokeAccessLocal === 'function') {
-        try {
-          const revoked = await deps.revokeAccessLocal({ userId: row.userId, username, accessId: access.accessId, clientId: row.clientId });
-          if (revoked !== false) await audit('oauth.token.revoked', { clientId: row.clientId, userId: row.userId, accessId: access.accessId, reason: 'issuance failed' });
-        } catch (revokeErr: unknown) {
-          logServerError('refresh_token: revoke of the unanswered access failed', revokeErr);
-        }
-      }
+      await revokeUnanswered();
       return await serverError('failed to build the token response');
     }
   }
 
   // Mint a new refresh token. Sliding TTL, but never past the original
   // absolute cap (RFC 6749 §6: refresh chain ≤ original consent ceiling).
+  // A failed write means the rotation did not happen: the new access is
+  // removed and the consumed row goes back, so the client's retry is a plain
+  // refresh, not a reuse.
   const newRefresh = generateToken();
-  await storage.setRefresh(deps.platform, coreId, newRefresh, {
-    clientId: row.clientId,
-    userId: row.userId,
-    scope: row.scope,
-    issuedAt: now,
-    lastUsedAt: now,
-    expiresAt: newRefreshExpiresAt,
-    absoluteExpiresAt: row.absoluteExpiresAt,
-    ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
-    ...(row.permissions != null ? { permissions: row.permissions } : {}),
-    ...(boundJkt != null ? { jkt: boundJkt } : {}),
-    ...(row.kind === 'registry'
-      ? { kind: 'registry', coreTokens: row.coreTokens ?? [], grammarTokens: row.grammarTokens ?? [] }
-      : {}),
-    ...(row.audience != null ? { audience: row.audience } : {}),
-    ...(row.issuer != null ? { issuer: row.issuer } : {}),
-    accessId: access.accessId,
-  });
+  try {
+    await storage.setRefresh(deps.platform, coreId, newRefresh, {
+      clientId: row.clientId,
+      userId: row.userId,
+      scope: row.scope,
+      issuedAt: now,
+      lastUsedAt: now,
+      expiresAt: newRefreshExpiresAt,
+      absoluteExpiresAt: row.absoluteExpiresAt,
+      ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
+      ...(row.permissions != null ? { permissions: row.permissions } : {}),
+      ...(boundJkt != null ? { jkt: boundJkt } : {}),
+      ...(row.kind === 'registry'
+        ? { kind: 'registry', coreTokens: row.coreTokens ?? [], grammarTokens: row.grammarTokens ?? [] }
+        : {}),
+      ...(row.audience != null ? { audience: row.audience } : {}),
+      ...(row.issuer != null ? { issuer: row.issuer } : {}),
+      accessId: access.accessId,
+    });
+  } catch (err: unknown) {
+    logServerError('refresh_token: writing the new refresh token failed', err);
+    await revokeUnanswered();
+    return await serverError('failed to store the new refresh token');
+  }
 
   await indexSession(deps.platform, access.accessToken, {
     userId: row.userId,

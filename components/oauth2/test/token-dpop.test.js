@@ -258,7 +258,7 @@ describe('[OAUTH-TKN-DP] /oauth2/token — DPoP key binding', () => {
     assert.equal(newRow.jkt, jkt);
   });
 
-  it('[DPT06] bound refresh WITHOUT a proof: refused (and the rotation is burned — safe direction)', async () => {
+  it('[DPT06] bound refresh WITHOUT a proof: refused, the token left live (a holder without the key cannot burn it)', async () => {
     const platform = fakePlatform();
     await seedRefresh(platform, 'RT-DP6', { jkt: computeJkt(key.publicJwk) });
     const handler = handleToken({ config: fakeConfig(), platform, mintRefreshedAccess: MINT_OK });
@@ -266,7 +266,7 @@ describe('[OAUTH-TKN-DP] /oauth2/token — DPoP key binding', () => {
     await handler(tokenReq({ grant_type: 'refresh_token', refresh_token: 'RT-DP6', client_id: 'myapp' }), res);
     assert.equal(res.statusCode, 400);
     assert.equal(res.body.error, 'invalid_dpop_proof');
-    assert.equal(await getRefresh(platform, CORE_ID, 'RT-DP6'), null);
+    assert.ok(await getRefresh(platform, CORE_ID, 'RT-DP6') != null, 'not consumed');
   });
 
   it('[DPT07] bound refresh with a proof by a DIFFERENT key: refused, uniform body', async () => {

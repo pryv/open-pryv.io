@@ -52,8 +52,6 @@ import { logServerError, logServerWarning } from '../serverLog.ts';
 import { clientLifetimes, offlineAccessAllowed } from '../clientLifetimes.ts';
 import { checkTokenResource } from '../resourceIndicator.ts';
 import { reassertPermanentRow } from '../clientMetadata.ts';
-import { concurrencyLimit } from 'utils';
-const { isCapacityRefusal } = concurrencyLimit;
 
 /** RFC 7636 §4.1 code_verifier: 43 to 128 unreserved characters. */
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
@@ -179,7 +177,7 @@ export async function handleAuthorizationCode (
   // Past this point the code IS consumed (single-use): the access pre-minted
   // at /accept is now orphaned unless this exchange succeeds. completeExchange
   // runs the rest of the flow; the single guarded exit below then revokes that
-  // orphan on ANY failure return (present or future branch), so an abandoned
+  // orphan on ANY failure return or throw (present or future branch), so an abandoned
   // access is not left alive until its own TTL. The success path returns the
   // access to the client, so it is (correctly) not revoked. The access lives
   // on the issuing core, so only that core can delete it from storage; a row
@@ -205,16 +203,17 @@ export async function handleAuthorizationCode (
     }
   }
 
-  // A client check refused because the password-check slots are busy throws
-  // (answered 503 by the route guard). The code is spent by then, so its
-  // access is revoked as on any other failure before the refusal goes on.
+  // A throw after the consume (a client check refused because the
+  // password-check slots are busy, a platform database that does not answer
+  // the refresh-token write, ...) is answered by the route guard. The code is
+  // spent by then, so its access is revoked as on any other failure before
+  // the error goes on.
   let outcome: Awaited<ReturnType<typeof completeExchange>> | null = null;
-  let busy: unknown = null;
+  let thrown: unknown = null;
   try {
     outcome = await completeExchange(row);
   } catch (err) {
-    if (!isCapacityRefusal(err)) throw err;
-    busy = err;
+    thrown = err;
   }
   if ((outcome == null || !outcome.ok) && row.accessId != null) {
     if (isLegacy(row)) {
@@ -231,7 +230,7 @@ export async function handleAuthorizationCode (
       }
     }
   }
-  if (outcome == null) throw busy;
+  if (outcome == null) throw thrown;
   return outcome;
 
   async function completeExchange (row: OAuthCode | LegacyOAuthCode): Promise<

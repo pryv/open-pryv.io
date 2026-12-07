@@ -434,8 +434,11 @@ function validateRegistryClient (client: OAuthClient): void {
   if (client.tokenEndpointAuthMethod === 'private_key_jwt' && client.jwks == null && client.jwksUri == null) {
     throw new Error('registry client: private_key_jwt needs a jwks or a jwksUri');
   }
-  if (client.tokenEndpointAuthMethod !== 'private_key_jwt' && (client.jwksUri != null || client.tokenEndpointAuthSigningAlgs != null)) {
-    throw new Error('registry client: jwksUri and tokenEndpointAuthSigningAlgs go with private_key_jwt only');
+  // A key set on a client of another method would be a second way to
+  // authenticate it, beside the one registered.
+  if (client.tokenEndpointAuthMethod !== 'private_key_jwt' &&
+      (client.jwks != null || client.jwksUri != null || client.tokenEndpointAuthSigningAlgs != null)) {
+    throw new Error('registry client: jwks, jwksUri and tokenEndpointAuthSigningAlgs go with private_key_jwt only');
   }
   if (client.grantTypes.includes('client_credentials')) {
     throw new Error('registry client: client_credentials is not available (no app account)');

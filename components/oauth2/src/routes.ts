@@ -263,7 +263,8 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
 
   const issuer = issuerFromConfig(deps.config);
   if (!issuer) {
-    console.warn('[oauth2] service:api not configured — OAuth routes not mounted');
+    console.warn('[oauth2] no OAuth issuer can be derived from the configuration (oauth:issuer, dnsLess:publicUrl, service:api): ' +
+      'OAuth routes not mounted');
     return;
   }
 
