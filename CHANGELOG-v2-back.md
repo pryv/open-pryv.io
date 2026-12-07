@@ -16,9 +16,14 @@
   retry loop (`BootDeps.claimAccept`).
 - `handleAccept`: `cmc-capability-already-accepted-by-you` after a delivery that may have landed keeps the grant like
   `cmc-capability-consumed`.
+- `markCapabilityConsumed` reports a link found already consumed (`alreadyConsumed`, the stored `consumedBy`); the
+  handler stops before the invite stamp, the inbox copy and the back-channel when that reference is not its own
+  relationship's. `judgeConsumed` takes `relationshipsRead` (false also when the relationship lookup threw). On a
+  retry, `invalidated` does not stop an accept whose relationship through this link exists (`resumesOwnJoin`).
 - Tests: `acceptResume.test.js` (`[CD40]` to `[CD42]`: a process cut after each of its writes in turn, then a restart
-  running the loop, single-use and open links), `[IA36]` to `[IA42]`, `[CSA49]`, `[RQ34]` to `[RQ36]`, `[CC39]`,
-  `cmc-accept-resumed.test.js` (`[CAR1]`, `[CAR2]`, both engines). Two relationship-record tests re-accepted through
+  running the loop, single-use and open links, the claim asked once per single-use re-run; `[CD43]`: a live handling
+  beside its re-run), `[IA36]` to `[IA45]`, `[CSA49]`, `[RQ34]` to `[RQ36]`, `[CC39]`, `cmc-accept-resumed.test.js`
+  (`[CAR1]` to `[CAR3]`, both engines; `[CAR3]`: an open link, the accepter's answer lost, kept and paired). Two relationship-record tests re-accepted through
   a consumed link; they use a new invite.
 
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)

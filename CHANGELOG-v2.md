@@ -11,7 +11,9 @@
   link meant for one. A consumed single-use link now records which relationship consumed it (an opaque reference in
   the capability's `clientData`, which `access-info` returns to the link holder: no access id is put there), and an
   accept, delivered or retried, passes on a consumed link only for that relationship; any other is refused with
-  `cmc-capability-consumed` before anything is written. A link consumed by an earlier release is refused the same way.
+  `cmc-capability-consumed` before anything is written. An accept whose link another accept consumed while it was
+  being handled is refused the same way when it reaches the consume, before its accepter is told anything (no
+  inbox copy, no back-channel): it is never paired. A link consumed by an earlier release is refused the same way.
   A retried accept takes the link's claim like a delivered one (`cmc-incoming-accept-link-claimed`, retryable, while
   another accepter's accept is handled), and one that cannot read its link fails retryably
   (`cmc-incoming-accept-capability-unreadable`) instead of going on.
@@ -27,6 +29,9 @@
   `cmc-capability-already-accepted-by-you` keeps its grant and waits for the pairing, as it does for a consumed
   single-use link, instead of deleting it (the subject then read "already accepted" on every new click while the
   requester's relationship pointed at a deleted grant).
+- An accept whose handling was cut after its relationship was made, and whose link the requester withdrew before
+  it was finished, is finished all the same (the join was made before the withdrawal); any other accept on a
+  withdrawn link is still refused with `cmc-capability-invalidated`.
 - Needs the retry loop (`cmc.retryLoop.enabled`, on by default). No change on the wire. Not covered: a requester
   core that stays down longer than the accepting side keeps its grant (about 22 minutes).
 
