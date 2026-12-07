@@ -105,8 +105,7 @@ const KEYS = {
   'account.autoDeletion.reminders.leadDays': [L, OWNER],
   'account.autoDeletion.reminders.minNoticeDays': [L, OWNER],
   'account.autoDeletion.sweepIntervalMs': [R, OWNER],
-  'account.autoDeletion.maxDeletionsPerPass': [L, OWNER],
-  'account.autoDeletion.transfer.claimWindowDays': [L, OWNER]
+  'account.autoDeletion.maxDeletionsPerPass': [L, OWNER]
 };
 const FAMILIES = /^(versioning|integrity|uploads|webhooks|accessTracking|user-account|updates|audit|managedStorage|account|accountErasure|storages\.contentIndexes)\.|^auth\.usernameChangeLimit$/;
 
