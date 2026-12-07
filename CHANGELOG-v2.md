@@ -12,11 +12,29 @@
   the capability's `clientData`, which `access-info` returns to the link holder: no access id is put there), and an
   accept, delivered or retried, passes on a consumed link only for that relationship; any other is refused with
   `cmc-capability-consumed` before anything is written. An accept whose link another accept consumed while it was
-  being handled is refused the same way when it reaches the consume, before its accepter is told anything (no
-  inbox copy, no back-channel): it is never paired. A link consumed by an earlier release is refused the same way.
+  being handled is refused the same way when it reaches the consume, before the invite is stamped for it (no inbox
+  copy, no back-channel): it is never paired, and the relationship it made on the requester's account is ended,
+  its accepter told by a revoke (see the next entry). A link consumed by an earlier release is refused the same way.
   A retried accept takes the link's claim like a delivered one (`cmc-incoming-accept-link-claimed`, retryable, while
   another accepter's accept is handled), and one that cannot read its link fails retryably
   (`cmc-incoming-accept-capability-unreadable`) instead of going on.
+
+### Fix (CMC): the requester ends the relationship of an accepter that lost a single-use link, and tells it
+
+- An accept refused as `cmc-capability-consumed` after it had made its relationship on the requester's account (its
+  handling was cut after the relationship was made and another account took the link meanwhile, or the two ran side
+  by side) left that relationship in place: an access holding the losing accepter's grant and a `live`
+  `consent/relationship-cmc` record, while the accepter's grant was never paired and, when its delivery had been
+  answered, kept for good. The requester's core now ends it at the refusal, when the relationship came through this
+  very link and another relationship is positively the link's consumer: the accepter is sent a `consent/revoke-cmc`
+  through its grant (queued for the retry loop when its core is down), the record turns `ended` with
+  `endedBy: 'self'`, and the relationship access is deleted. The invite, the link and the winning relationship are
+  not touched. The refusal keeps its id; its `failure.detail` says `relationshipEnded` (and the `notice` outcome).
+  A relationship the losing accept had re-pointed to its new grant (the same account accepting a second invite on
+  the same scope) is ended as well, on both sides: the former grant is no longer held, and its invite already reads
+  `revoked`; the requester invites again. On the accepter, the revoke deletes the grant (and any older grant of the
+  same relationship) and marks the accept `withdrawal.by: 'peer-revoke'`; a retry still pending there ends
+  `cmc-accept-withdrawn`. No new error id, event type or field.
 
 ### Fix (CMC): an accept whose handling is cut on the requester's core is finished after a restart
 
