@@ -245,6 +245,30 @@ describe('[EMCH] registration email challenge', function () {
     assert.strictEqual(await challenge.checkProof(email, verified.proof), false);
   });
 
+  // Mutation caught: the proof row put back with setAccessState overwrote a
+  // challenge created while it was out.
+  it('[EMCH14] verifying twice puts the proof back only where no new challenge was created meanwhile', async function () {
+    const email = anEmail();
+    const first = await challenge.createChallenge(email);
+    assert.strictEqual((await challenge.verifyChallenge(email, first.code)).ok, true);
+    const original = platformDB.consumeAccessState;
+    let second;
+    platformDB.consumeAccessState = async function (key) {
+      platformDB.consumeAccessState = original;
+      const row = await original.call(platformDB, key);
+      second = await challenge.createChallenge(email); // the race
+      return row;
+    };
+    try {
+      assert.deepStrictEqual(await challenge.verifyChallenge(email, first.code), { ok: false, reason: 'no-challenge', attemptsRemaining: 0 });
+    } finally {
+      platformDB.consumeAccessState = original;
+    }
+    assert.strictEqual(second.ok, true);
+    assert.strictEqual((await rawRow(email)).value.kind, 'challenge', 'the new challenge is kept');
+    assert.strictEqual((await challenge.verifyChallenge(email, second.code)).ok, true);
+  });
+
   it('[EMCH12] the row key is a keyed hash of the normalised address, never the address', async function () {
     const key = challenge.challengeKey('Alice@Example.com');
     assert.strictEqual(key, 'email-challenge/' + storeKeyHash('alice@example.com'));
