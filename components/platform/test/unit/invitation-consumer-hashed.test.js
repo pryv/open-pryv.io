@@ -13,7 +13,7 @@ const crypto = require('node:crypto');
 
 const { Platform } = require('../../src/Platform.ts');
 const { PiiHasher, PEPPER_BYTES } = require('../../src/PiiHasher.ts');
-const { planInvitationConsumerRehash, applyInvitationConsumerRehash } = require('../../src/invitationConsumers.ts');
+const { planInvitationConsumerRehash, applyInvitationConsumerRehash, rotateInvitationConsumers } = require('../../src/invitationConsumers.ts');
 
 /**
  * In `piiMode: hashed` the platform store (replicated to every core) holds no
@@ -122,5 +122,30 @@ describe('[INVH] invitation consumer stored as a username token in hashed mode',
     assert.equal(again.consumers.size, 0);
     assert.equal(again.alreadyHashed, 4);
     assert.equal(await applyInvitationConsumerRehash(db, hasher, again), 0);
+  });
+
+  it('[INVH5] a pepper rotation re-keys the consumers of the given accounts only, counts without writing in a dry run, and is idempotent', async () => {
+    const db = makeFakePlatformDB();
+    const oldHasher = new PiiHasher(PEPPER);
+    const newHasher = new PiiHasher(crypto.randomBytes(PEPPER_BYTES).toString('base64'));
+    const oldDan = oldHasher.hashFor('username', 'invh-dan');
+    const newDan = newHasher.hashFor('username', 'invh-dan');
+    const oldEve = oldHasher.hashFor('username', 'invh-eve'); // hosted by another core: not in the map
+    db.invitations.set('k1', { consumedBy: oldDan, consumedAt: 1 });
+    db.invitations.set('k2', { consumedBy: oldDan, consumedAt: 2 });
+    db.invitations.set('k3', { consumedBy: oldEve, consumedAt: 3 });
+    db.invitations.set('k4', { consumedBy: '(deleted)', consumedAt: 4 });
+    db.invitations.set('k5', { createdAt: 5 });
+    const rekeys = new Map([[oldDan, newDan]]);
+    const state = () => ['k1', 'k2', 'k3', 'k4', 'k5'].map((k) => db.invitations.get(k).consumedBy);
+
+    assert.deepEqual(await rotateInvitationConsumers(db, rekeys, true), { rows: 2, accounts: 1 });
+    assert.deepEqual(state(), [oldDan, oldDan, oldEve, '(deleted)', undefined]);
+
+    assert.deepEqual(await rotateInvitationConsumers(db, rekeys, false), { rows: 2, accounts: 1 });
+    assert.deepEqual(state(), [newDan, newDan, oldEve, '(deleted)', undefined]);
+
+    assert.deepEqual(await rotateInvitationConsumers(db, rekeys, false), { rows: 0, accounts: 0 });
+    assert.deepEqual(state(), [newDan, newDan, oldEve, '(deleted)', undefined]);
   });
 });

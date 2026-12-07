@@ -8,6 +8,73 @@
   `canManageAsChild` has accepted it (so on `accesses.create`, `accesses.update` of a managed
   shared access, and the CMC re-grant check, which write the candidate array), in the shape the
   loader reads. Unit tests `[FSIH1]` to `[FSIH4]`.
+- `scopeAudit` returns `forcedStreams` (access id, type, creator id, missing stream ids) for the
+  live accesses with stream permissions created by a live non-personal access, apart from its
+  `findings`; `bin/access-scope-audit.js` prints them.
+
+### Fixes: OAuth2 grants, client tombstones, client authentication, registry clients
+
+- Refresh grant: the DPoP binding is checked on the non-consuming read of the refresh row; the
+  check after the consume stays (concurrent requests) and gives the row back (`undoConsume`). A
+  failure writing the rotated refresh token removes the new access and gives the consumed row back
+  (`500 server_error`: the client retries with the same token instead of meeting reuse detection).
+  Tests `[RTDP1]`, `[RTDP2]`, `[RTSF1]`.
+- Authorization-code grant: any error after the code is consumed removes the access minted at
+  consent (it was done for capacity refusals only). Test `[ACTH1]`.
+- The `client_credentials` grant writes the session index row (user, access, client, core,
+  expiry), so revocation, introspection and access deletion find its tokens.
+- An unreadable OAuth client revoke tombstone (not JSON, or no positive `revokedAt`) now fails
+  closed: it reads as `UNREADABLE_REVOKE_EPOCH`, so every token of the client is refused until an
+  operator rewrites or removes it, and `pruneRevokedClients` keeps it (it read as epoch 0: nothing
+  refused, and pruned). Test `[CRTB1]`.
+- `authenticateClient` reads the row's `tokenEndpointAuthMethod`: the credentials of another
+  method are not read, and a `client_secret_basic` / `private_key_jwt` row without its credential
+  is refused with a server warning naming the client. Rows without a method keep the rule on the
+  credentials on file. Tests `[OCAM1]` to `[OCAM4]`.
+- Registry clients: an inline `jwks` is refused on a client whose `tokenEndpointAuthMethod` is not
+  `private_key_jwt` (as `jwksUri` and pinned algorithms already were, and as developer
+  registration does). Rows are checked on write only: a stored row is still loaded, and a write
+  that keeps a key set stored before that rule unchanged (approve, review withdrawal, secret
+  rotation, testers) is accepted (`checkedClientRow` takes the stored row it replaces). Tests
+  `[ORKS1]`, `[RJWS1]`, `[RJWS2]`.
+- `lastForwardedValue` (last entry of a forwarding header) is shared from
+  `middleware/src/clientIp.ts` by the OAuth external URI and the worker ingress.
+- `client_credentials` revocation is covered end to end against the real session lookup. Tests
+  `[CCRV1]`, `[CCRV2]`.
+- The OAuth skip warning at boot names every issuer source (`oauth:issuer`, `dnsLess:publicUrl`,
+  `service:api`). Test `[ORNI1]`.
+- Tests lock in that a non-boolean `oauth.audienceBoundSessions` or `oauth.perUserIssuer` refuses
+  the boot. Tests `[CVOB1]`, `[CVOB2]`.
+
+### Fixes: platform unique values, invitation consumers, access index, bootstrap notes
+
+- Platform: removing a unique value only while the account holds it (release, the previous value of
+  an update, a delete operation) is one compare-and-delete on the owner
+  (`replacePlatformKvIfValue(key, owner, null)`), so a value another account claimed meanwhile is
+  never removed. No storage interface change. Tests `[UVCD1]` to `[UVCD6]`.
+- `invitationConsumers.ts`: the plan and rewrite of plain `consumedBy` values used by
+  `bin/platform-pii-migrate.js`, and `rotateInvitationConsumers` (old token to new token for the
+  accounts the core hosts, one conditional update per account found, counts only on a dry run)
+  used by `bin/platform-pii-rotate.js`. Tests `[INVH4]`, `[INVH5]`.
+- Access index: a failed index or tombstone write is logged with its own error; "platform
+  unavailable" only when the platform could not be had. The platform-config snapshot boot line no
+  longer points to a missing document. Tests `[AIXW1]` to `[AIXW3]`.
+- Bootstrap: the description of the stored `lsc` record corrected (the embedded DNS answers `lsc`
+  from the available cores' rows; the record is returned by the join acknowledgement and can feed
+  an operator's own DNS).
+
+### Fixes: webhooks loading, HF metadata cache, syslog formats, mail template status
+
+- `WebhooksService.loadWebhook` (returns whether the webhook was in storage, throws on failure) is
+  what `onCreate` (logs the failure) and `activateWebhook` (lets `onActivate` log it) call.
+- HF `MetadataCache.forSeries` reads and writes its per-event and per-token lists after the load,
+  with no await in between; an `invalidations` counter, bumped by `invalidateEvent` and
+  `forgetUsername`, keeps a load that overlapped an invalidation out of the cache.
+- Audit syslog formats are keyed by their configuration key (no `log/` prefix) in a prototype-free
+  map, looked up by the part of the record type after its first `/`, else `default`.
+- Mail: `effectiveTemplates` keeps the `replacedBy` of a refused row already replaced in its own
+  language (status only, sends unchanged). Test `[MTS8]`. `templateExists` is typed
+  `(view: string) => boolean | Promise<boolean>` in `TemplateRepository.ts` and `index.ts`.
 
 ### Fixes: access-scope matching by base id, one usable-core-url check
 

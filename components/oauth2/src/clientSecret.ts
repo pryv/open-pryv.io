@@ -89,8 +89,10 @@ const ASSERTION_FAIL: ClientAuthResult = {
   ok: false, status: 401, error: 'invalid_client', description: 'client authentication failed',
 };
 
-/** The client view authenticateClient needs: credentials on file (public keys / secret hashes). */
+/** The client view authenticateClient needs: the registered method and the credentials on file (public keys / secret hashes). */
 type ClientAuthView = {
+  /** Registry clients: `none`, `client_secret_basic` or `private_key_jwt`; absent on app-account rows. */
+  tokenEndpointAuthMethod?: unknown;
   clientSecretHash?: unknown;
   /** The secret replaced by the last rotation, accepted until `previousSecretExpiresAt` (ms). */
   previousSecretHash?: unknown;
@@ -127,6 +129,14 @@ export const MAX_PREVIOUS_SECRET_WINDOW_MS = 30 * 24 * 3600 * 1000;
  * (advertised as `none`). This makes every grant's behaviour match the
  * discovery document's `token_endpoint_auth_methods_supported`.
  *
+ * A client registered with a method (`tokenEndpointAuthMethod`) authenticates
+ * by that method only: a `client_secret_basic` (or `client_secret_post`)
+ * client by its secret, never by an assertion, whatever keys the row holds;
+ * a `private_key_jwt` client by an assertion, never by a secret. When the
+ * credential of its method is not on file the client is refused, never taken
+ * for a public one. A row without a method (app-account clients) or
+ * registered `none` keeps the rule above, on the credentials on file.
+ *
  * Precedence: when a `client_assertion` is presented it takes precedence
  * and is fully verified: a bad assertion fails even if a valid secret is
  * also presented. Every assertion-path failure is uniform `invalid_client`.
@@ -151,14 +161,22 @@ export async function authenticateClient (params: {
   /** Injectable clock for tests (ms since epoch). */
   now?: number | undefined;
 }): Promise<ClientAuthResult> {
+  const method = params.client?.tokenEndpointAuthMethod;
+  const secretMethod = method === 'client_secret_basic' || method === 'client_secret_post';
+  const keyMethod = method === 'private_key_jwt';
+  // The credentials of another method than the registered one are not read.
   const hash = params.client?.clientSecretHash;
-  const hasHash = typeof hash === 'string' && hash.length > 0;
+  const hasHash = !keyMethod && typeof hash === 'string' && hash.length > 0;
   const jwks = params.client?.jwks;
-  const hasJwks = hasKeySet(params.client);
+  const hasJwks = !secretMethod && hasKeySet(params.client);
 
   // --- private_key_jwt (RFC 7521/7523): takes precedence when presented. --- //
   if (typeof params.assertion === 'string' && params.assertion.length > 0) {
     if (params.assertionType !== CLIENT_ASSERTION_TYPE) return ASSERTION_FAIL;
+    if (secretMethod) {
+      logServerWarning('client ' + params.clientId + ': client assertion refused: the client is registered for ' + method);
+      return ASSERTION_FAIL;
+    }
     if (!hasJwks) return ASSERTION_FAIL; // no keys on file: uniform, no oracle
     if (params.platform == null || typeof params.clientId !== 'string' || params.clientId.length === 0) {
       return ASSERTION_FAIL;
@@ -233,6 +251,13 @@ export async function authenticateClient (params: {
   if (hasJwks) {
     // Confidential via private_key_jwt, but no assertion was presented.
     return { ok: false, status: 401, error: 'invalid_client', description: 'client authentication required' };
+  }
+  if (secretMethod || keyMethod) {
+    // Registered as confidential, the credential of its method missing: an
+    // operator's row to repair, never a public client.
+    logServerWarning('client ' + params.clientId + ': registered for ' + method + ' with no ' +
+      (secretMethod ? 'client secret' : 'key set') + ' on file: client authentication refused');
+    return { ok: false, status: 401, error: 'invalid_client', description: 'client authentication failed' };
   }
   return { ok: true }; // public client: PKCE only
 }

@@ -300,11 +300,14 @@ function appendDeveloperEntry (log: OAuthClient['statusLog'], entry: NonNullable
 
 // --- Checks on a row built from a registration --- //
 
-/** The row through the registration rules, and its scope through the installed grammar. */
-function checkRow (row: OAuthClient, now: number, code: 'invalid-registration' | 'invalid-draft'): OAuthClient {
+/**
+ * The row through the registration rules, and its scope through the installed
+ * grammar. `stored`: the row a draft is applied over, if any.
+ */
+function checkRow (row: OAuthClient, now: number, code: 'invalid-registration' | 'invalid-draft', stored?: OAuthClient): OAuthClient {
   let checked: OAuthClient;
   try {
-    checked = checkedClientRow(row, now);
+    checked = checkedClientRow(row, now, stored);
   } catch (err) {
     throw new DeveloperError(code, (err as Error).message, { problems: [(err as Error).message] });
   }
@@ -333,7 +336,7 @@ export function draftCandidate (stored: OAuthClient, draftContent: unknown, now:
     throw new DeveloperError('invalid-draft', 'A draft may not switch the application to or from client_secret_basic: ' +
       'register another application for that.');
   }
-  const row = checkRow(applyRegistration(stored, registration), now, 'invalid-draft');
+  const row = checkRow(applyRegistration(stored, registration), now, 'invalid-draft', stored);
   return { row, digest: validationDigest(row) as string };
 }
 
@@ -627,7 +630,7 @@ Promise<{ app: AppView; clientSecret: string }> {
           : {}),
         updatedAt: now,
       };
-      return { next: JSON.stringify(checkedClientRow(row, now)), result: row };
+      return { next: JSON.stringify(checkedClientRow(row, now, stored)), result: row };
     });
   } catch (err) {
     await deps.platform.releaseWindowedCounter(counter).catch(() => {});
@@ -666,7 +669,7 @@ export async function setAppTesters (deps: DeveloperDeps, actor: DeveloperActor,
     if (!owned(stored, actor.userId)) throw unknownClient(live.clientId);
     const { testers: _t, ...rest } = stored;
     const row = { ...rest, ...(list.length > 0 ? { testers: list } : {}), updatedAt: now } as OAuthClient;
-    return { next: JSON.stringify(checkedClientRow(row, now)), result: row };
+    return { next: JSON.stringify(checkedClientRow(row, now, stored)), result: row };
   });
   return { app: await appView(deps, done!.result) };
 }

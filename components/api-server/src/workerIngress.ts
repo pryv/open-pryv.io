@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream';
 import type { Logger } from '@pryv/boiler';
 import type { ClientRequest, IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 import type { TLSSocket } from 'node:tls';
-import { clientIp, trustedProxyFn } from 'middleware/src/clientIp.ts';
+import { clientIp, lastForwardedValue, trustedProxyFn } from 'middleware/src/clientIp.ts';
 import { redactUrl } from 'utils/src/redactUrl.ts';
 import { failIngress } from './ingressGuard.ts';
 
@@ -180,11 +180,12 @@ function buildWorkerProxy (opts: WorkerProxyOptions) {
 
   /**
    * The scheme of the X-Adapter-Base: the X-Forwarded-Proto forwarded (a
-   * trusted proxy's first value, else this socket's), `http` or `https` only.
+   * trusted proxy's last value, the one it wrote, as the DPoP check reads it;
+   * else this socket's), `http` or `https` only.
    */
   function baseScheme (forwardedProto: unknown, req: IncomingMessage): string {
-    const first = typeof forwardedProto === 'string' ? forwardedProto.split(',')[0].trim().toLowerCase() : '';
-    if (first === 'http' || first === 'https') return first;
+    const last = lastForwardedValue(forwardedProto)?.toLowerCase();
+    if (last === 'http' || last === 'https') return last;
     return (req.socket as TLSSocket | undefined)?.encrypted === true ? 'https' : 'http';
   }
 

@@ -23,7 +23,7 @@
  * pass. The path segment comes from `originalUrl`, not headers, so
  * cross-endpoint replay stays blocked by the path compare regardless.
  */
-import { trustedProxyFn } from 'middleware/src/clientIp.ts';
+import { lastForwardedValue, trustedProxyFn } from 'middleware/src/clientIp.ts';
 
 export interface UriSource {
   protocol?: string;
@@ -43,20 +43,6 @@ function firstHeaderValue (raw: unknown): string | null {
   const v = Array.isArray(raw) ? raw[0] : raw;
   if (typeof v !== 'string' || v.length === 0) return null;
   return v.split(',')[0].trim();
-}
-
-/**
- * The last entry of a forwarding header: the one the trusted proxy that
- * reached the core wrote. A proxy that appends to the header (rather than
- * overwriting it) leaves the client's own value on the left, so the leftmost
- * entry is whatever the client sent. Same reading as the client address
- * (`X-Forwarded-For`, read from the right).
- */
-function lastForwardedValue (raw: unknown): string | null {
-  const v = Array.isArray(raw) ? raw.join(',') : raw;
-  if (typeof v !== 'string') return null;
-  const last = v.split(',').at(-1)!.trim();
-  return last.length > 0 ? last : null;
 }
 
 /**

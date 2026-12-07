@@ -181,8 +181,9 @@ require('@pryv/boiler').init({
       for (const line of forcedLines) console.log(line);
       console.log('');
       console.log('  Their event reads are not kept inside the streams their creator is held to. An');
-      console.log('  accesses.update of such an access adds them; or review it with the account owner and');
-      console.log('  delete it (accesses.delete with a personal token); this tool changes nothing.');
+      console.log('  accesses.update that sets the permissions of such an access (its own, sent back as');
+      console.log('  read, will do) adds them; or review it with the account owner and delete it');
+      console.log('  (accesses.delete with a personal token); this tool changes nothing.');
     }
     if (orphanLines.length > 0) {
       console.log('');

@@ -27,6 +27,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 
 import type { PlatformDB, PlatformReadMode } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';
 import type { OAuthClient, ClientStatus } from './storage.ts';
@@ -129,8 +130,13 @@ export async function persistMetadataClient (platform: PlatformDB, client: OAuth
   await storage.setClient(platform, checkedClientRow(client, client.updatedAt));
 }
 
-/** The row as stored: validated, with `updatedAt`, a sanitized key set and no expired rotated secret. */
-export function checkedClientRow (client: OAuthClient, updatedAt: number): OAuthClient {
+/**
+ * The row as stored: validated, with `updatedAt`, a sanitized key set and no
+ * expired rotated secret. `previous`: the stored row this one replaces, when
+ * the write changes a stored row (a rule that only refuses what a write
+ * introduces reads it; see validateRegistryClient).
+ */
+export function checkedClientRow (client: OAuthClient, updatedAt: number, previous?: OAuthClient | null): OAuthClient {
   if (typeof client?.clientId !== 'string' || client.clientId.length === 0) {
     throw new Error('clientId required');
   }
@@ -161,7 +167,7 @@ export function checkedClientRow (client: OAuthClient, updatedAt: number): OAuth
     throw new Error('grantTypes required (at least one)');
   }
   if (client.kind === 'registry') {
-    validateRegistryClient(client);
+    validateRegistryClient(client, previous);
     if (client.origin === 'metadata-document') validateMetadataClient(client);
   } else {
     validateCmcOffers(client);
@@ -413,14 +419,22 @@ function validateCmcOffers (client: OAuthClient): void {
 }
 
 const AUTH_METHODS = ['none', 'client_secret_basic', 'private_key_jwt'];
+const KEY_SET_FIELDS = ['tokenEndpointAuthMethod', 'jwks', 'jwksUri', 'tokenEndpointAuthSigningAlgs'] as const;
+
+/** Whether the authentication method and key set of `client` are those of the stored row `previous`. */
+function sameKeySet (client: OAuthClient, previous: OAuthClient | null | undefined): boolean {
+  if (previous == null) return false;
+  return KEY_SET_FIELDS.every((k) => isDeepStrictEqual(client[k], previous[k]));
+}
 
 /**
  * Rules for a registry client (no app account: registered by the operator, a
  * developer, or derived from a metadata document). Its
  * `scope` is a maximum scope set in the installed extension's grammar, which
  * the CLI process does not load: it is checked at /authorize.
+ * `previous`: the stored row a write replaces (see checkedClientRow).
  */
-function validateRegistryClient (client: OAuthClient): void {
+function validateRegistryClient (client: OAuthClient, previous?: OAuthClient | null): void {
   if (client.accountUserId != null) throw new Error('registry client: accountUserId is not allowed (no app account)');
   if (client.cmcOffers != null && Object.keys(client.cmcOffers).length > 0) {
     throw new Error('registry client: cmcOffers are not allowed (offers are synthesised from the scope)');
@@ -435,9 +449,13 @@ function validateRegistryClient (client: OAuthClient): void {
     throw new Error('registry client: private_key_jwt needs a jwks or a jwksUri');
   }
   // A key set on a client of another method would be a second way to
-  // authenticate it, beside the one registered.
+  // authenticate it, beside the one registered. Refused when a write sets or
+  // changes it; a row stored with one before this rule keeps it unchanged
+  // through the acts on its other fields (approve, a review withdrawn, a
+  // secret rotated, testers), so it can still be managed.
   if (client.tokenEndpointAuthMethod !== 'private_key_jwt' &&
-      (client.jwks != null || client.jwksUri != null || client.tokenEndpointAuthSigningAlgs != null)) {
+      (client.jwks != null || client.jwksUri != null || client.tokenEndpointAuthSigningAlgs != null) &&
+      !sameKeySet(client, previous)) {
     throw new Error('registry client: jwks, jwksUri and tokenEndpointAuthSigningAlgs go with private_key_jwt only');
   }
   if (client.grantTypes.includes('client_credentials')) {

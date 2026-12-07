@@ -877,10 +877,13 @@ describe('[ADRU] adapter routes: the addressed account', function () {
     // An untrusted peer's X-Forwarded-Proto is not the scheme.
     await request(frontPort, { path: '/adapter/calendar/x', headers: { host: 'alice.example.com', 'x-forwarded-proto': 'https' } });
     assert.equal(upstream.seen.at(-1).headers['x-adapter-base'], 'http://alice.example.com/adapter/calendar/');
-    // A trusted proxy's is (its first value).
+    // A trusted proxy's is: its last value, the one it wrote (a value the
+    // client sent before it, on the left, is not read).
     configureTrustedProxies(['loopback']);
-    await request(frontPort, { path: '/adapter/calendar/x', headers: { host: 'alice.example.com', 'x-forwarded-proto': 'https, http' } });
+    await request(frontPort, { path: '/adapter/calendar/x', headers: { host: 'alice.example.com', 'x-forwarded-proto': 'http, https' } });
     assert.equal(upstream.seen.at(-1).headers['x-adapter-base'], 'https://alice.example.com/adapter/calendar/');
+    await request(frontPort, { path: '/adapter/calendar/x', headers: { host: 'alice.example.com', 'x-forwarded-proto': 'https, http' } });
+    assert.equal(upstream.seen.at(-1).headers['x-adapter-base'], 'http://alice.example.com/adapter/calendar/');
     // A platform address: neither header.
     await request(frontPort, { path: '/adapter/calendar/x', headers: { host: 'reg.example.com' } });
     h = upstream.seen.at(-1).headers;

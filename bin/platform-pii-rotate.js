@@ -30,6 +30,10 @@
 //   4. After every core has finished, restart the cluster so the
 //      api-server picks up the new pepper as its primary.
 //
+// Invitation tokens: the `consumedBy` of invitation/* rows names the account
+// by its username token; the rows naming this core's users are re-keyed to
+// their new-pepper token.
+//
 // DNS records: dns-record/* rows are keyed by their name in clear (operator
 // infrastructure names, not account data), in hashed mode too: the pepper
 // plays no part in them, so a rotation leaves them as they are.
@@ -123,11 +127,21 @@ const USERNAME_FIELD = 'username';
       return await refreshExternalIdTokens({ platform: await getPlatform(), db: await getExternalIdsLocal(), oldHasher, dryRun });
     };
 
+    // invitation/* consumedBy: old-pepper username token -> new-pepper token,
+    // for the users this core hosts.
+    const { rotateInvitationConsumers } = require('platform/src/invitationConsumers.ts');
+    const invitationRekeys = new Map();
+    for (const user of ownedHere) {
+      invitationRekeys.set(oldHasher.hashFor(USERNAME_FIELD, user.username), newHasher.hashFor(USERNAME_FIELD, user.username));
+    }
+    const invitationLine = (r) => r.rows + ' invitation row(s) (consumedBy) of ' + r.accounts + ' user(s)';
+
     if (args.command === 'status') {
       console.log('platform-pii-rotate: would rehash ' + ownedHere.length + ' user(s) with the new pepper.');
       const ext = await refreshExtIds(true);
       console.log('platform-pii-rotate: would refresh ' + ext.refreshed + ' external id(s) of this core (' +
         ext.fresh + ' already on the new pepper, ' + ext.namespaceMissing + ' matching no namespace).');
+      console.log('platform-pii-rotate: would re-key ' + invitationLine(await rotateInvitationConsumers(platformDB, invitationRekeys, true)) + '.');
       console.log('platform-pii-rotate: dns-record/* rows are stored in clear, not under the pepper: nothing to rotate.');
       await exitOnceWritten(0);
     }
@@ -136,6 +150,7 @@ const USERNAME_FIELD = 'username';
       await exitOnceWritten(1);
     }
     if (args.dryRun) {
+      console.log('platform-pii-rotate: would re-key ' + invitationLine(await rotateInvitationConsumers(platformDB, invitationRekeys, true)) + '.');
       console.log('--dry-run: not writing.');
       await exitOnceWritten(0);
     }
@@ -189,12 +204,14 @@ const USERNAME_FIELD = 'username';
       }
     }
 
+    const invitations = await rotateInvitationConsumers(platformDB, invitationRekeys, false);
     const ext = await refreshExtIds(false);
 
     console.log('platform-pii-rotate: done.');
     console.log('  user-core rows rotated:    ' + userCoreCount);
     console.log('  user-unique rows rotated:  ' + uniqueCount);
     console.log('  user-indexed rows rotated: ' + indexedCount);
+    console.log('  invitation rows re-keyed:  ' + invitations.rows + ' (consumedBy)');
     console.log('  external ids refreshed:    ' + ext.refreshed + ' (' + ext.fresh + ' already fresh)');
     if (ext.namespaceMissing > 0 || ext.lostToOtherCore > 0 || ext.corrupt > 0) {
       console.log('  ! external ids: ' + ext.namespaceMissing + ' matching no namespace, ' + ext.lostToOtherCore +

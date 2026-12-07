@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+### Operator notices: OAuth2, invitation tokens, forced streams
+
+Each point is detailed in its section below.
+
+- **Forced streams:** the fix applies to accesses created or updated from this release on. Run
+  `node bin/access-scope-audit.js` (read only): its new "lacking forced streams" section lists the
+  existing accesses that lack forced streams their creator holds; recreate them, or update them
+  with the access that created them.
+- **Invitation tokens, `platform.piiMode: hashed` (the default):** the administrators' invitation
+  listing now shows the account that consumed a token as its username token (`consumedBy`), not the
+  username. Once every core runs this release, run `node bin/platform-pii-migrate.js up` once for
+  the platform, on any core (`status` first counts them), to rewrite the rows written before.
+  `bin/platform-pii-rotate.js` now re-keys these rows too.
+- **OAuth2 `client_credentials` tokens** issued before this release stay unrevocable (and inactive
+  at introspection) until they expire (1 hour by default); the tokens issued from this release on
+  can be revoked.
+- **OAuth2 registry clients:** a client authenticates only by its registered method
+  (`tokenEndpointAuthMethod`). An inline `jwks` is now refused on a client that is not
+  `private_key_jwt` when the row is written. A row registered `client_secret_basic` that also holds a
+  key set (possible only with the `create-registry` or `update` of 2.0.0-rc.68) keeps working with
+  its secret, its keys no longer authenticate it, and any rewrite of the row (`update`, suspend,
+  approve) is refused until it is moved: `bin/oauth-client.js update <id> --auth-method
+  private_key_jwt` (keeps the keys, drops the secret) or `--auth-method none --yes`.
+- **Behind a reverse proxy:** `X-Forwarded-Host` and `X-Forwarded-Proto` (from a host listed in
+  `http.trustedProxies`) are read from the right: the last entry, the one the proxy next to the core
+  wrote. A proxy that overwrites these headers is unaffected; one that appends to them is now safe.
+
 ### Fixes: forced streams handed down to child accesses
 
 - An access holding forced streams (the `forcedStreams` feature permission that accesses migrated
@@ -10,6 +37,83 @@
   now gets the same `{ feature: 'forcedStreams', streams }` entry (the union of the creator's), on
   `accesses.create` and `accesses.update`, and its answers show it. A request still cannot ask for
   forced streams itself. Tests `[PFI1]` to `[PFI3]`, `[FSIH1]` to `[FSIH4]`.
+- `bin/access-scope-audit.js` also lists the accesses lacking forced streams their creator holds
+  (the shared accesses created or updated before this release by an access holding forced
+  streams), one line per access with the streams it lacks; read only, as before. Tests `[SCFS1]`,
+  `[SCFS2]`, `[SCFB1]`.
+- The `forcedStreams` entry is server-owned on `accesses.update`: permissions sent back as read are
+  accepted, the entry is kept when left out (by the owner too, and for an access whose managing
+  access is gone), and an entry the access does not hold as sent (created, changed, or given a
+  `setting`) is refused with `403`. Tests `[FSRT1]` to `[FSRT4]`.
+
+### Fixes: OAuth2 refresh, revocation, introspection, client authentication, forwarded headers
+
+- Refresh of a DPoP-bound token chain: a request without the chain's key (no proof, or a proof by
+  another key) is refused (`400 invalid_dpop_proof`) without spending the refresh token. It used to
+  consume it, so a holder of a leaked refresh token without the key could make the legitimate
+  client's next refresh read as a reuse and end the user's grant. Tests `[RTDP1]`, `[RTDP2]`,
+  `[DPT06]`.
+- `client_credentials` access tokens can be revoked at `/oauth2/revoke` and introspected at
+  `/oauth2/introspect` (tokens issued from this release on). Before, revocation answered `200`
+  while the token kept working, and introspection answered `active: false`. Test `[CCIX1]`.
+- `/oauth2/revoke` of a token that lives on another core always answers `421 wrong_core` (without
+  `coreUrl` when no address of that core is known), never `200` with nothing revoked. Test
+  `[RVWC1]`.
+- Client authentication at `/oauth2/token`, `/oauth2/introspect` and `/oauth2/revoke` follows the
+  client's registered `tokenEndpointAuthMethod`: a `client_secret_basic` client authenticates with
+  its secret only (an assertion is refused, whatever keys the row holds), a `private_key_jwt` client
+  with an assertion only (a secret is refused), and a client registered with either method whose
+  credential is not on file is refused (`401 invalid_client`) instead of being taken for a public
+  client. Clients without a registered method (app-account clients) and `none` clients are
+  unchanged. Tests `[OCAM1]` to `[OCAM4]`.
+- Behind a proxy: `X-Forwarded-Host` and `X-Forwarded-Proto` from a trusted proxy are read from
+  their last entry (the one that proxy wrote), not their first: behind a proxy that appends to
+  these headers, a client can no longer choose the host and scheme a DPoP proof is checked against,
+  nor the host the per-user issuer and the wrong-core check are derived from. An empty last entry
+  falls back to `Host` and the connection's scheme. The same rule applies to the scheme of the
+  `X-Adapter-Base` header sent to adapters. **BREAKING** for a chain of proxies that each append to
+  these headers: the core now sees the inner proxy's view (an internal host, `http`) and DPoP proofs
+  fail; the edge proxy must overwrite both headers and the next ones pass them on unchanged
+  (INSTALL.md, "Client addresses behind a proxy"). A single proxy that overwrites them, as INSTALL.md
+  recommends, is not affected. Tests `[EXU4]`, `[EXU5]`, `[XFHR1]` to `[XFHR3]`, `[ADRU2]`.
+- Developer applications: a suspended client (or one held for review) whose app review still stands
+  no longer takes a submitted draft at once when the draft changes only fields outside the review
+  (`contacts`, `softwareId`): the draft waits as `pending`, like any other change to a held client.
+  A secret rotation that wrote nothing no longer counts against the daily rotation limit. Tests
+  `[ODVH1]`, `[ODVH2]`.
+
+### Fixes: invitation tokens in hashed mode, hosted sites in the embedded DNS
+
+- Invitation tokens: in `platform.piiMode: hashed` (the default), a consumed token names its account
+  by the username token, as the other platform-store rows do, instead of the plain username; the
+  administrators' invitation listing (`consumedBy`) shows that token. Rename and deletion of the
+  account still re-assign the rows, the ones written before included. `node
+  bin/platform-pii-migrate.js up` rewrites the rows written before (`status` and `up --dry-run`
+  count them), and `bin/platform-pii-rotate.js` re-keys them under a new pepper (`status` and `up
+  --dry-run` count them). Tests `[INVH1]` to `[INVH5]`, `[INVR1]`, `[SYOP16]`.
+- Embedded DNS: a hosted site is no longer answered with the address of a core marked unavailable,
+  and site names and core ids compare in any letter case (a site listed as `Portal` on a core's row
+  had no answer). Tests `[DN78]`, `[DN79]`.
+
+### Fixes: webhooks, High-Frequency series cache, audit syslog formats, breach-scope report
+
+- Webhooks: a failed storage or account lookup while loading a webhook after a create, a secret
+  rotation, a scope change or an account rename stopped the server worker (an unhandled
+  rejection); it is now logged and the worker keeps running. A reactivation of a webhook no longer
+  in storage is no longer logged as reactivated. Tests `[WHSE1]` to `[WHSE3]`.
+- High-Frequency series: two first writes or reads of one series event made at the same time with
+  two tokens could leave one token's cached permissions in place after the event was trashed or
+  moved (until the cache entry expired), and a change made while the metadata was loading could be
+  cached over. Both tokens' entries are now dropped, and a load that overlapped a change is not
+  cached. Tests `[MCIN1]`, `[MCIN2]`.
+- Audit syslog: a format in `audit.syslog.formats` named after a record type (the part after
+  `audit-log/`, as documented) was never used, every record took `default`; it is now. A template
+  prints every `{userid}`, and a value of `0`, `false` or `''` instead of its placeholder. Tests
+  `[SLTK1]`, `[SLTK2]`.
+- Breach-scope report: an index divergence on an access whose home-core row exists (only its type,
+  creation, revocation or expiry differ from the index) said that no authoritative access row was
+  found; it now says that the index disagrees with the row and the row wins. The JSON report gains
+  `access.rowFound`. Test `[BSRD1]`.
 
 ### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
 

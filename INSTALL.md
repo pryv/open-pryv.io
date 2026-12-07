@@ -858,7 +858,13 @@ Make the proxy overwrite all three headers with what it sees, never append to th
 client's own through: `proxy_set_header X-Forwarded-For $remote_addr;`, `proxy_set_header
 X-Forwarded-Host $http_host;`, `proxy_set_header X-Forwarded-Proto $scheme;` (a trusted proxy
 that forwards a client-sent `X-Forwarded-Host` lets that client pick the host a DPoP proof is
-checked against). A core exposed directly (Options B and C)
+checked against). When `X-Forwarded-Host` or `X-Forwarded-Proto` holds several values, the
+core reads the last one, the value the proxy facing it wrote. With proxies chained in front of
+the core (an edge TLS proxy, then an inner one), one proxy sets these two headers: the edge one
+overwrites them with the public host and scheme, every proxy after it passes them on unchanged,
+and none appends. A chain where each hop appends ends with the inner hop's view (`http`, an
+internal name): DPoP proofs, which are signed for the public URL, then fail. A core exposed
+directly (Options B and C)
 keeps the default: clients cannot choose the address recorded for them. The boot log names the
 list in use (`client address attribution: X-Forwarded-For trusted from [...]`).
 
@@ -1827,7 +1833,7 @@ The tool is idempotent: partial runs continue safely. It touches `user-core/*`, 
 
 ### Pepper rotation
 
-Use `bin/platform-pii-rotate.js` (see `--help` for the full procedure). Single-core: one invocation. Multi-core: run on each core in turn, after distributing the new pepper to every core's config. The tool re-derives HMAC tokens for usernames + `isUnique` fields from the home core's user-account storage, and the core's external ids from the blinded values in its local table. Persistent DNS records are unaffected: their subdomains are stored cleartext (operator infrastructure names, not user PII).
+Use `bin/platform-pii-rotate.js` (see `--help` for the full procedure). Single-core: one invocation. Multi-core: run on each core in turn, after distributing the new pepper to every core's config. The tool re-derives HMAC tokens for usernames + `isUnique` fields from the home core's user-account storage (the username tokens in the invitation rows' `consumedBy` included), and the core's external ids from the blinded values in its local table. Persistent DNS records are unaffected: their subdomains are stored cleartext (operator infrastructure names, not user PII).
 
 ### External ids (operators)
 
