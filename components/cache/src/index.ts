@@ -431,7 +431,8 @@ const cache = {
   unsetAccessLogic,
   setAccessLogic,
   loadConfiguration,
-  isActive,
+  /** Whether caching is on, as last read by `loadConfiguration` (false until it ran). */
+  get isActive (): boolean { return isActive; },
   NS
 };
 /**
