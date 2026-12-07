@@ -1116,4 +1116,35 @@ describe('[DN7H] DNS Server: hosted sites', function () {
       await server.stop();
     }
   });
+
+  it('[DN78] a core marked unavailable takes no share of a site, as for the cluster names', async () => {
+    const { server, port } = await startWith({
+      coreInfos: [
+        { id: 'core1', ip: '10.0.0.1', sites: ['account'] },
+        { id: 'core2', ip: '10.0.0.2', ipv6: '2001:db8::2', sites: ['account'], available: false }
+      ]
+    });
+    try {
+      assert.deepStrictEqual(addresses(await rawQuery(port, `account.${TEST_DOMAIN}`, 'A'), 'A'), ['10.0.0.1']);
+      assert.deepStrictEqual(addresses(await rawQuery(port, `account.${TEST_DOMAIN}`, 'AAAA'), 'AAAA'), []);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it('[DN79] a site configured here answers with this core\'s row whatever the case of its id', async () => {
+    const { server, port } = await startWith({
+      coreId: 'core1',
+      hostedSites: { account: { static: '/srv/account' } },
+      coreInfos: [
+        { id: 'Core1', ip: '10.0.0.1' },
+        { id: 'core2', ip: '10.0.0.2' }
+      ]
+    });
+    try {
+      assert.deepStrictEqual(addresses(await rawQuery(port, `account.${TEST_DOMAIN}`, 'A'), 'A'), ['10.0.0.1']);
+    } finally {
+      await server.stop();
+    }
+  });
 });

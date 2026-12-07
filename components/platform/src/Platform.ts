@@ -92,8 +92,14 @@ export const PLATFORM_IDENTITY_DOMAIN_KEY = 'platform-identity/dns.domain';
 const USERNAME_FIELD = 'username';
 /** Key prefix of the name→core rows in the engines (`user-core/<username>`). */
 const USER_CORE_ROW_PREFIX = 'user-core/';
+/**
+ * Key prefix of the unique-value rows in the engines
+ * (`user-unique/<field>/<value>`, the row's value is its owner: see
+ * storages/interfaces/platformStorage/userRowKey.ts).
+ */
+const USER_UNIQUE_ROW_PREFIX = 'user-unique/';
 /** `consumedBy` of an invitation whose account was deleted: never a valid username. */
-const INVITATION_CONSUMER_DELETED = '(deleted)';
+const { INVITATION_CONSUMER_DELETED } = require('./invitationConsumers.ts');
 
 /** How often a multi-core core re-reads the other cores' URLs (as the embedded DNS does). */
 const CORE_URL_REFRESH_INTERVAL_MS = 30_000;
@@ -556,10 +562,7 @@ class Platform {
             const valueToken = await this.#claimUniqueValue(usernameToken, op.key, op.value);
             const previousToken = this.hashFor(op.key, op.previousValue ?? '');
             if (previousToken !== valueToken) {
-              const existingUsernameValue = await this.#db.getUsersUniqueField(op.key, previousToken);
-              if (existingUsernameValue !== null && existingUsernameValue === usernameToken) {
-                await this.#db.deleteUserUniqueField(op.key, previousToken);
-              }
+              await this.#deleteUniqueValueIfOwner(op.key, previousToken, usernameToken);
             }
           } else {
             await this.#db.setUserIndexedField(usernameToken, op.key, op.value);
@@ -569,12 +572,12 @@ class Platform {
         case 'delete':
           if (op.isUnique) {
             const valueToken = this.hashFor(op.key, op.value);
-            const existingValue = await this.#db.getUsersUniqueField(op.key, valueToken);
-            if (existingValue !== null && existingValue !== usernameToken) {
-              throw (errors.forbidden('unique field ' + op.key + ' with value ' + op.value + ' is associated to another user'));
-            }
-            if (existingValue != null) {
-              await this.#db.deleteUserUniqueField(op.key, valueToken);
+            if (!await this.#deleteUniqueValueIfOwner(op.key, valueToken, usernameToken)) {
+              // Nothing of ours removed: refused when another account holds it.
+              const existingValue = await this.#db.getUsersUniqueField(op.key, valueToken);
+              if (existingValue !== null && existingValue !== usernameToken) {
+                throw (errors.forbidden('unique field ' + op.key + ' with value ' + op.value + ' is associated to another user'));
+              }
             }
           } else {
             await this.#db.deleteUserIndexedField(usernameToken, op.key);
@@ -606,7 +609,28 @@ class Platform {
   async deleteUser (username: string, _user: unknown) {
     await this.deleteUserRowsByPreHashedUsername(this.hashFor(USERNAME_FIELD, username));
     // The invitations it consumed stay consumed, without its name.
-    await this.#db.reassignInvitationConsumer(username, INVITATION_CONSUMER_DELETED);
+    await this.#reassignInvitations(username, INVITATION_CONSUMER_DELETED);
+  }
+
+  /**
+   * Re-assign the invitations consumed by `username` to `to` (stored as is).
+   * They name it by its token (see #invitationConsumer); in hashed mode the
+   * rows written before that rule, which hold the plain username until
+   * `bin/platform-pii-migrate.js` rewrites them, are re-assigned too.
+   */
+  async #reassignInvitations (username: string, to: string) {
+    const consumer = this.#invitationConsumer(username);
+    await this.#db.reassignInvitationConsumer(consumer, to);
+    if (consumer !== username) await this.#db.reassignInvitationConsumer(username, to);
+  }
+
+  /**
+   * The `consumedBy` an invitation row stores for `username`: its username
+   * token, as on every other platform row, so hashed mode replicates no
+   * plain username with the invitations (the admin listing shows the token).
+   */
+  #invitationConsumer (username: string): string {
+    return this.hashFor(USERNAME_FIELD, username);
   }
 
   /**
@@ -678,7 +702,7 @@ class Platform {
         await this.#db.deleteUserIndexedField(oldToken, entry.field);
       }
     }
-    await this.#db.reassignInvitationConsumer(oldUsername, newUsername);
+    await this.#reassignInvitations(oldUsername, this.#invitationConsumer(newUsername));
   }
 
   // ----------------  Core identity (multi-core)  ----------------
@@ -1066,7 +1090,7 @@ class Platform {
       ' hash=' + hash + ' ' +
       JSON.stringify(snapshot) +
       ' — these values MUST be identical across cores in a multi-core deployment. ' +
-      'Compare hashes across core logs to detect drift. See CONFIG-SEPARATION.md.');
+      'Compare hashes across core logs to detect drift.');
     await this.#warnPlatformConfigOverrides();
   }
 
@@ -1434,12 +1458,17 @@ class Platform {
    * user was removed; false when nothing was removed.
    */
   async releaseUserUniqueValue (username: string, field: string, value: string): Promise<boolean> {
-    const usernameToken = this.hashFor(USERNAME_FIELD, username);
-    const valueToken = this.hashFor(field, value);
-    const owner = await this.#db.getUsersUniqueField(field, valueToken);
-    if (owner == null || owner !== usernameToken) return false;
-    await this.#db.deleteUserUniqueField(field, valueToken);
-    return true;
+    return await this.#deleteUniqueValueIfOwner(field, this.hashFor(field, value), this.hashFor(USERNAME_FIELD, username));
+  }
+
+  /**
+   * Delete the unique-value row (storage form) only while `usernameToken`
+   * holds it, in one compare-and-delete statement: a row released and claimed
+   * by another account between a read and the delete is never removed. True
+   * when this call removed the row.
+   */
+  async #deleteUniqueValueIfOwner (field: string, valueToken: string, usernameToken: string): Promise<boolean> {
+    return await this.#db.replacePlatformKvIfValue(USER_UNIQUE_ROW_PREFIX + field + '/' + valueToken, usernameToken, null);
   }
 
   /**
@@ -1741,7 +1770,7 @@ class Platform {
     //    presenting the same token, only one goes on. Released below if this
     //    registration fails afterwards (and by the caller if creation fails).
     if (invitationKey != null) {
-      const claimed = await this.#db.claimInvitationToken(invitationKey, username, Date.now());
+      const claimed = await this.#db.claimInvitationToken(invitationKey, this.#invitationConsumer(username), Date.now());
       if (!claimed) {
         throw errors.invalidOperation(ErrorMessages[ErrorIds.InvalidInvitationToken]);
       }
@@ -1863,14 +1892,14 @@ class Platform {
     const resolved = await this.#resolveInvitationToken(token);
     if (!resolved.valid) return 'invalid';
     if (resolved.key == null) return 'not-consumable';
-    const claimed = await this.#db.claimInvitationToken(resolved.key, username, Date.now());
+    const claimed = await this.#db.claimInvitationToken(resolved.key, this.#invitationConsumer(username), Date.now());
     return claimed ? 'claimed' : 'invalid';
   }
 
-  /** Best-effort release of a claim; a failure leaves the token consumed. */
+  /** Best-effort release of a claim made for `username`; a failure leaves the token consumed. */
   async #releaseInvitationKey (key: string, username: string) {
     try {
-      await this.#db.releaseInvitationToken(key, username);
+      await this.#db.releaseInvitationToken(key, this.#invitationConsumer(username));
     } catch (err) {
       logger.warn('failed to release an invitation token after a failed registration', {
         username,
@@ -1893,10 +1922,10 @@ class Platform {
    * Consume an invitation token (mark as used), atomically: false when it was
    * already consumed or is not a PlatformDB token (static config tokens are
    * never consumed).
-   * @param username - the user who consumed it
+   * @param username - the user who consumed it (stored as its username token)
    */
   async consumeInvitationToken (token: string, username: string): Promise<boolean> {
-    return await this.#db.claimInvitationToken(this.#hashInvitationToken(token), username, Date.now());
+    return await this.#db.claimInvitationToken(this.#hashInvitationToken(token), this.#invitationConsumer(username), Date.now());
   }
 
   /**
@@ -1928,7 +1957,9 @@ class Platform {
   /**
    * Get all invitation tokens (admin listing). The `id` is the storage key,
    * which is the token's SHA-256 (not a usable token), and the internal
-   * `keyHashed` marker is stripped.
+   * `keyHashed` marker is stripped. `consumedBy` is in storage form: the
+   * consuming account's username token in hashed mode (a plain username on a
+   * row written before, until `bin/platform-pii-migrate.js` rewrites it).
    */
   async getAllInvitationTokens () {
     const entries = await this.#db.getAllInvitationTokens();

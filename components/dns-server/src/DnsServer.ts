@@ -1316,12 +1316,16 @@ class DnsServer {
    * Answer `<site>.{domain}` with the A / AAAA of every core advertising the
    * site (see #freshCoreInfos). A name configured here that no row advertises
    * yet (this core's registration not replicated) answers with this core's own row.
+   * A core marked unavailable takes no share, as for the cluster names; core
+   * ids and site names compare in any case, as the queried name is lowercased.
    */
   async #answerHostedSite (response: BuiltResponse, qname: string, qtype: number, name: string) {
-    const cores = await this.#allCoreInfos();
-    let serving = cores.filter((core) => Array.isArray(core.sites) && core.sites.includes(name));
+    const cores = (await this.#allCoreInfos()).filter((core) => core.available !== false);
+    let serving = cores.filter((core) => Array.isArray(core.sites) &&
+      core.sites.some((site) => typeof site === 'string' && site.toLowerCase() === name));
     if (serving.length === 0 && this.#localSites.has(name)) {
-      serving = cores.filter((core) => core.id === this.#coreId);
+      const self = this.#findCoreInfo(cores, this.#coreId);
+      serving = self == null ? [] : [self];
     }
     const ttl = this.#ttl;
     for (const core of serving) {

@@ -16,6 +16,10 @@ import type { Permission, PermissionLevel } from '../types/public.ts';
  *   - `reaches-carve-out`: a broad grant covers a stream where the creator
  *     holds a narrower entry (`none`, `create-only` or a lower level) that the
  *     child does not carry.
+ * Apart from those, an access whose creator holds forced streams (the
+ * `forcedStreams` feature of accesses migrated from v1) that the access does
+ * not carry: its event reads are not kept inside them as its creator's are
+ * (children created before such streams were handed down to them).
  * Nothing is written: the creator's check runs on copies.
  */
 
@@ -53,12 +57,32 @@ export type OrphanFinding = {
   expires: number | null;
 };
 
+/** A checked access lacking forced streams its creator holds. */
+export type ForcedStreamsFinding = {
+  accessId: string;
+  type: string;
+  creatorId: string;
+  // the creator's forced stream ids the access does not carry
+  missingStreams: string[];
+};
+
 export type ScopeAuditResult = {
   checked: number; // accesses created by a non-personal access
   creatorGone: number; // created by a non-personal access that is deleted or unknown
   findings: ScopeFinding[];
   orphans: OrphanFinding[]; // one per access counted in `creatorGone`
+  forcedStreams: ForcedStreamsFinding[];
 };
+
+/** The stream ids of every `forcedStreams` feature entry of `permissions`, once each. */
+function forcedStreamIds (permissions: AccessRow['permissions']): string[] {
+  const ids: string[] = [];
+  for (const perm of permissions ?? []) {
+    if (perm?.feature !== 'forcedStreams' || !Array.isArray(perm.streams)) continue;
+    for (const id of perm.streams) if (typeof id === 'string' && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
 
 /**
  * @param accesses the user's live accesses (the ones checked)
@@ -66,7 +90,7 @@ export type ScopeAuditResult = {
  *   creator that is gone
  */
 export async function auditAccessScope (userId: string, accesses: AccessRow[], deleted: AccessRow[] = []): Promise<ScopeAuditResult> {
-  const result: ScopeAuditResult = { checked: 0, creatorGone: 0, findings: [], orphans: [] };
+  const result: ScopeAuditResult = { checked: 0, creatorGone: 0, findings: [], orphans: [], forcedStreams: [] };
   const byId = new Map<string, AccessRow>();
   for (const a of accesses) if (typeof a?.id === 'string') byId.set(a.id, a);
   const deletedTypes = new Map<string, string>();
@@ -107,6 +131,12 @@ export async function auditAccessScope (userId: string, accesses: AccessRow[], d
       .map((p) => ({ streamId: p.streamId as string, level: p.level as PermissionLevel }));
     if (streamPerms.length === 0) continue;
     result.checked++;
+
+    const childForced = forcedStreamIds(child.permissions);
+    const missingStreams = forcedStreamIds(creator.permissions).filter((id) => !childForced.includes(id));
+    if (missingStreams.length > 0) {
+      result.forcedStreams.push({ accessId: child.id!, type: String(child.type), creatorId, missingStreams });
+    }
 
     const logic = new AccessLogic(userId, structuredClone(creator));
     await logic.loadPermissions();

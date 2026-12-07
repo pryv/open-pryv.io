@@ -367,15 +367,13 @@ export function coerceAccessRow (input: LooseAccessRow | null | undefined): Acce
 export async function reindexAccessNonFatal (username: string, input: LooseAccessRow | null | undefined): Promise<void> {
   const row = coerceAccessRow(input);
   if (row == null) return;
+  const platform = await platformOrNull(`could not index access ${row.id}`);
+  if (platform == null) return;
   try {
-    const { getPlatform } = require('./index.ts');
-    const platform = await getPlatform();
     await putAccessIndex(platform, username, row);
   } catch (err) {
-    // The platform fetch or the index write failed; the platform may be
-    // unavailable, so no mode-aware token is logged: the access id
-    // identifies the divergent row.
-    logger.warn(`[access-index] platform unavailable, could not index access ${row.id}: ${(err as Error).message}`);
+    // No mode-aware token is logged: the access id identifies the divergent row.
+    logger.warn(`[access-index] could not index access ${row.id}: ${(err as Error).message}`);
   }
 }
 
@@ -383,12 +381,23 @@ export async function reindexAccessNonFatal (username: string, input: LooseAcces
 export async function tombstoneAccessesNonFatal (username: string, inputs: Array<LooseAccessRow | null | undefined>, ts: number): Promise<void> {
   const rows = inputs.map(coerceAccessRow).filter((r): r is AccessRowLike => r != null);
   if (rows.length === 0) return;
+  const platform = await platformOrNull('could not tombstone deleted access(es)');
+  if (platform == null) return;
   try {
-    const { getPlatform } = require('./index.ts');
-    const platform = await getPlatform();
     for (const row of rows) await markAccessDeletedInIndex(platform, username, row, ts);
   } catch (err) {
-    logger.warn(`[access-index] platform unavailable, could not tombstone deleted access(es): ${(err as Error).message}`);
+    logger.warn(`[access-index] could not tombstone deleted access(es): ${(err as Error).message}`);
+  }
+}
+
+/** The platform handle, or null (logged as unavailable, with `what` was not done) when it cannot be had. */
+async function platformOrNull (what: string): Promise<PlatformIndexHandle | null> {
+  try {
+    const { getPlatform } = require('./index.ts');
+    return await getPlatform();
+  } catch (err) {
+    logger.warn(`[access-index] platform unavailable, ${what}: ${(err as Error).message}`);
+    return null;
   }
 }
 

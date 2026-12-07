@@ -236,6 +236,17 @@ export default function conformanceTests (getDB) {
         const result = await db.getUsersUniqueField('email', email);
         assert.strictEqual(result, null);
       });
+
+      it('[UVCD6] a unique row is the key `user-unique/<field>/<value>`: an owner-guarded compare-and-delete removes it only for its owner', async () => {
+        const username = 'user-' + cuid();
+        const email = 'cad-' + cuid() + '@example.com/x';
+        await db.setUserUniqueField(username, 'email', email);
+        const key = 'user-unique/email/' + email;
+        assert.strictEqual(await db.replacePlatformKvIfValue(key, 'someone-else', null), false);
+        assert.strictEqual(await db.getUsersUniqueField('email', email), username);
+        assert.strictEqual(await db.replacePlatformKvIfValue(key, username, null), true);
+        assert.strictEqual(await db.getUsersUniqueField('email', email), null);
+      });
     });
 
     describe('deleteUserIndexedField()', () => {

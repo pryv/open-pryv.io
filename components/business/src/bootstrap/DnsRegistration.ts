@@ -16,11 +16,16 @@ import type {} from 'node:fs';
  *
  *  - `/reg/cores?username=…` and `/reg/hostings` already know about it
  *    (as `available:false` until the ack endpoint flips it on).
- *  - `lsc.{domain}` already lists its IP (so rqlited peer discovery works
- *    as soon as it starts up).
+ *  - the stored `lsc` record lists its IP next to the other cores' (the ack
+ *    answer returns that list as `lscIps`; a DNS server run by the operator
+ *    can publish it). The embedded DNS does not serve this row: it answers
+ *    `lsc.{domain}` from the core-info rows, leaving out the cores marked
+ *    unavailable, so the new core appears there once its ack has flipped it
+ *    on. Its rqlited starts after the ack and needs only the existing
+ *    (available) peers to join.
  *  - `{core-id}.{domain}` already resolves to its IP.
  *
- * The only non-trivial mutation is `lsc.{domain}`: the DNS-records API
+ * The only non-trivial mutation is the `lsc` record: the DNS-records API
  * replaces records per-subdomain. We want *append* semantics (the record
  * must list every core's IP), so we read-merge-write. Two concurrent
  * bootstrap runs could race on this path (one IP lost): adding a core is
