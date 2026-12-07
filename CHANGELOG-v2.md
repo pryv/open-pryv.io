@@ -1,6 +1,79 @@
 # Changelog - API Changes
 
-## Unreleased
+## 2.0.0-rc.101 - 2026-12-07
+
+### Operator notices for this release
+
+Each point is detailed in its section below (or in CHANGELOG-v2-back).
+
+- **Platform configuration: the data policy can be set once for the whole platform** (portal or
+  `bin/platform-config.js`): what updates and deletions keep (`versioning.*`), who may delete an account
+  (`user-account.delete`), uploads, webhook limits, access tracking, account e-mail and verification limits, account
+  auto-deletion, the managed store's fate of an erased account, the retention of the erasure records. Nothing changes
+  until a value is written. Owner-only (`config:security`) with a recent second factor: `versioning.*`,
+  `user-account.delete`, `auth.usernameChangeLimit`, `accessTracking.isActive`, `account.autoDeletion.*`,
+  `managedStorage.*`, `accountErasure.ledger.retentionDays`. A recent second factor: `requireAtRegistration` and the
+  four limits of the unauthenticated mail paths, which the store cannot turn off (at least 1, cool-downs at least
+  10 s). `accountErasure.ledger.retentionDays` can only be lengthened from the store: a write that lowers it or removes
+  the row is refused (`409 platform-config-lengthen-only`); shortening it is done from a core's shell
+  (`bin/platform-config.js ... --shorten-ledger-retention`, recorded in that core's platform trail), and a row applies
+  on a core only when it keeps the records at least as long as that core's own value. Never in the store
+  (`404 unknown-resource`): `audit.*`, `accountErasure.ledger.enabled`, `webhooks.allowedPrivateHosts`, `integrity.*`,
+  `storages.contentIndexes`. Keys read when the workers start are listed in `restartPending` until the workers
+  restart. With the `gitops` lockdown profile, copy it again (it lists the new keys); on a rollback, remove them.
+- **Behaviour change:** the API workers build their JSON body parser at their first request (the limit is unchanged);
+  the event stores read `versioning.*` at each update and deletion.
+- **Operator tools: run the legacy collector rewrite again (security).** Only if your platform hosted a legacy
+  collector app. `node bin/cmc-scrub-credentials.js --legacy-collector` now removes a token found in a record from
+  every field of that record and rewrites the copies of those records held in accesses' `clientData`. On every core:
+  the dry run with `--report <new file>`, then without `--dry-run` (with `--report <another new file>`), then the dry
+  run again until it finds 0 to rewrite; then a new FULL backup, and restart the workers of each core. An app still
+  reading a token from these records, or from the copy in its access's `clientData`, stops working after the rewrite:
+  check with its author first. Fields listed `NOT CLEANED` are checked by hand.
+- **Cross-account messaging (security): accepts on single-use invite links.** An accept retried from the queue passes
+  the same checks as a delivered one and is refused on a link another accept consumed (`cmc-capability-consumed`); the
+  relationship such a losing accept had already made on the requester's account is ended there (record `ended`,
+  access deleted) and its accepter is sent a revoke, which deletes its grant (an accepter core older than
+  2.0.0-rc.19 keeps it). An accept whose handling was cut on the requester's core is finished by the retry loop
+  (`cmc.retryLoop.enabled`, on by default). No change on the wire; new retryable reasons in the retry queue.
+  `@pryv/cmc` 3.29.0 knows the new error ids.
+- **Multi-core:** no answer sends a client back to the core itself, to `null/` or to an empty address any more. When
+  the platform has no usable address for an account's core: the wrong-core answers (the API's `421 wrong-core`, the
+  adapter ingress's, and the OAuth2 `421 wrong_core` of introspection, revocation, token exchange and an account's
+  host) leave out `coreUrl`; registry lookups and redirects, and administrator calls served by another core, answer
+  `503 api-unavailable`. Check that every core has its own address (`core.url`, or `dns.domain`).
+  `GET /reg/admin/servers/{name}/users` needs the core's exact id, its url (with or without the final slash) or that
+  url's host: a fragment such as the platform domain no longer matches a core (check your scripts).
+  `GET /reg/admin/invitations` is recorded in the platform trail.
+- **Notifications:** socket.io `accesses` scopes keep their filter when resolved again; `accessIds` scopes (sockets and
+  webhooks) follow an access across its updates.
+- **Adapter routes:** a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs` holds its client
+  connection that long (it was cut at the server's timeout): keep a route's timeout to what its upstream needs.
+  An unavailable placement lookup answers `503` with `Retry-After`.
+- **Command-line tools print only their output on stdout** (`--json | jq` works); their console logs go to stderr.
+  A script that read the logs from stdout reads them from stderr.
+- **Behaviour changes found while checking the documentation:** a batch call (`POST /<username>`) reads a Bearer or
+  Basic header and `?auth=`, and answers `421 wrong-core` for an account of another core; an HF series query with
+  `toDeltaTime=0` answers no point; `POST /system/admin/certs/force-renew` refuses another `hostname` (`400`) and waits
+  for an issuance already running; in forced external-id mode a lost race refuses the registration
+  (`409 external-id-already-claimed`; after a crash between the link and the account write, run
+  `bin/reconcile-user-cores.js --ext-ids` on that core); `bin/backup.js` stops a restore whose events the engine cannot
+  import and ignores `--include-ephemeral` with a warning; `bin/bootstrap.js revoke-token --ip` removes the core's
+  pre-registration and `new-core --replace` the previous IP from `lsc`; `bin/platform-config.js seed` checks every key
+  before writing; the embedded DNS without `dns.publicIp` is a blocking setup check; an empty `.api-version` counts as
+  no file.
+- **Integrity:** an access or event updated while its integrity is off no longer keeps the stored `integrity`: once
+  integrity is on again, `bin/integrity-check.js` reports such an item as `missing integrity property` (as any item
+  written while integrity was off) instead of a mismatch. Values left stale by an earlier release still read as a
+  mismatch.
+- **PostgreSQL:** a failed statement keeps its connection, and a parameter the driver cannot serialise no longer
+  breaks another connection's next statement (`pg` 8.22.0). A read stopped by the database time limit
+  (`storages.engines.postgresql.statementTimeoutMs`) answers `503 api-unavailable` inside a batch call and over
+  socket.io too (it answered `unexpected-error` there). Streamed reads declare one cursor name, so
+  `pg_stat_statements` no longer gains entries at each read.
+- **Portal:** the default portal entry serves the published platform portal 0.8.0 (the data policy sections).
+- No storage migration. Dependency update (`pg` 8.22.0): pull the new image, or check out the tag and run
+  `npm install` on a native install.
 
 ### Platform configuration: the data policy in the platform store
 
@@ -21,7 +94,7 @@ Operators: these settings can be changed once for the whole platform, from the p
     attempts and daily budgets, `requireAtRegistration`); the `account.autoDeletion.*` settings but the
     sweep interval (`enabled`, `dryRun`, `inactivity.defaultDays`, `minDays`, `maxDays`, `countAppUse`,
     `userOverride`, `allowUserOptOut`, `date.minLeadDays`, `reminders.leadDays`, `minNoticeDays`,
-    `maxDeletionsPerPass`, `transfer.claimWindowDays`); `managedStorage.onUserDelete` and
+    `maxDeletionsPerPass`); `managedStorage.onUserDelete` and
     `managedStorage.retentionDays` (capability `managedStorage`); `accountErasure.ledger.retentionDays`.
 - **Owner only (`config:security`) with a recent second factor:** `versioning.*`, `user-account.delete`,
   `auth.usernameChangeLimit`, `accessTracking.isActive` (it decides whether account use is recorded),
@@ -73,88 +146,6 @@ Operators: these settings can be changed once for the whole platform, from the p
   value stays in the files).
 - **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that use
   it (on a rollback to an earlier release, remove them). A core of an earlier release ignores the new rows.
-
-### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
-
-- Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed
-  access was deleted but never when it was updated, since an update gives the access a new
-  versioned id (`<id>:<serial>`). A listed id now matches every version of that access, whether it
-  is listed with or without its serial. Tests `[SNAC4]`, `[SNED10]`.
-- `GET /reg/admin/invitations` (admin key) is recorded in the platform trail as
-  `system.reg.invitations.list`, like the creation of invitation tokens: the subject and how many
-  were listed, never a token. Test `[SYAU25]`.
-- Multi-core: when the platform has no usable address for another core (none, or one that resolves
-  to this core's own: no url known for that core, no `dns.domain`), the accept checks and the
-  credential hand-off treat it as missing instead of calling this core back over HTTP, and the
-  wrong-core answers no longer send the client back here, to `null/` or to an empty url: the
-  API's `421 wrong-core`, the adapter ingress's, and the OAuth2 `421 wrong_core` of introspection,
-  revocation, token exchange and an account's host are answered without `coreUrl`. This core's own
-  address is recognised whatever its spelling (letter case, an explicit default port, a final
-  slash), and also as its configured `core.url`. Tests `[UCRS1]`, `[UCRS2]`, `[CUCB6]`, `[OSGL3]`,
-  `[OXI04]`, `[ORVK4]`, `[OTX06]`.
-
-### Fixes: socket.io accesses scopes, adapter routes timeouts and placement, empty API version
-
-- Socket.io: an `accesses`-kind subscription scope kept its filter only until the scopes were
-  resolved again (the periodic re-validation, every 30 s by default, or any stream or access change
-  of the account). It was then resolved as an events scope: `accessIds` was dropped and an
-  all-readable-streams filter added, so the subscriber was notified of changes of other accesses.
-  Scopes are now resolved again the way they were at subscription. Test `[SNAC3]`.
-- Adapter routes: a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs`
-  (120 s by default) had its client connection cut at the server's idle timeout, with no answer,
-  while the upstream was silent. The client connection's timeout is now raised above the route's
-  for the request, so the upstream's late answer, or the route's own `504`, reaches the client, and
-  set back to the server's when the response is over. Tests `[ADIT1]`, `[ADIT2]`.
-- Adapter routes, per-user addresses: when the platform database did not answer the account
-  placement lookup (a leader change), the answer was `500 unexpected-error`; it is now
-  `503 api-unavailable` with `Retry-After`, as the API and the other ingresses answer it. Any other
-  lookup failure still answers `500`. Test `[ADPU1]`.
-- An empty (or blank) `.api-version` file gave an empty `API-Version` header and version; it now
-  counts as no file (git tag, else `unset`). Test `[AV4E]`.
-
-### Fixes: registry lookups and redirects, administrator calls
-
-- `GET /reg/{email}/username`, `GET /reg/{email}/uid` and `GET|POST /reg/{username}/server` answer
-  `503 api-unavailable` when the platform has no usable address for the account's core, instead of
-  redirecting to this core itself, to `null/` or to a relative path. Test `[MCCU1]`.
-- `GET /reg/admin/servers/{name}/users` lists the accounts of the core `name` names exactly (its id,
-  its url with or without the final slash, or that url's host); a fragment of a core url, such as the
-  platform domain, no longer lists the first matching core's accounts (and the audit record named
-  that core). Test `[MCCU2]`.
-- `POST /system/users/validate` (`uniqueFields`) and `PUT /system/users` (`user`, `fieldsToDelete`)
-  answer `400 invalid-parameters-format` for a value that is null or not an object, instead of `500`.
-  Tests `[GFNM1]`, `[GFNM2]`.
-- Administrator calls served by another core answer `503 api-unavailable` when the platform has no
-  usable address for that core (none, or one that resolves to this core's own, in any spelling),
-  instead of a `307` back to this core itself or to `null/`, or a `400 invalid-operation` whose
-  `data.homeCoreUrl` names this core or is empty: `POST /system/admin/auto-deletion/clear` and
-  `POST /system/admin/ext-id/release` (admin key and administrator session),
-  `GET /system/admin/roles/by-username/{username}`, `POST /system/admin/users/erase`, and the
-  administrator session and role-claim routes that need the account's home core. Tests `[ADCLM3]`,
-  `[ADER22]`, `[ADMRU]`, `[ADMS12]`.
-
-### Fix: an access or event updated while its integrity is off keeps no stale `integrity`
-
-- With `integrity.isActive.accesses` (or `.events`) off, an update of an access (`accesses.update`, and the server's
-  own updates that set `modified`) or of an event kept the `integrity` stored while integrity was on, which no longer
-  matched the item: once integrity was turned on again, `bin/integrity-check.js` reported those items as an
-  `integrity mismatch`, the report of data changed behind the server's back. Such an update now removes the stored
-  value (the response carries no `integrity`); integrity turned on again reports the item as `missing integrity
-  property`, as any item written while integrity was off, and its next update hashes it again. The history row an
-  access update writes while integrity is off holds no value either, and stays reported as `missing integrity
-  property` (history rows are never updated). Deleting an access while access integrity is off likewise removes the
-  stored value of its history rows, whose token is dropped. Values already left stale by an earlier release are not
-  changed: they still read as a mismatch.
-
-
-### Fix: a statement stopped by the database time limit answers 503 in a batch and over socket.io
-
-- A read whose PostgreSQL statement is stopped by `storages.engines.postgresql.statementTimeoutMs` answers
-  `503 api-unavailable` (no `Retry-After`), as described when the time limits were introduced. For a streamed read
-  (`events.get`, the audit and deletion reads) that was only the case over plain HTTP: inside a `callBatch` call, over
-  socket.io and in the core's own in-process calls the same call answered `unexpected-error`. The batch's other calls
-  are served as before. Any other storage failure met while such a read is drained still answers `unexpected-error`.
-
 
 ### Security (CMC): an accept retried from the queue could open a second relationship on a single-use link
 
@@ -248,15 +239,85 @@ Operators: these settings can be changed once for the whole platform, from the p
   (with `--report <another new file>`), then the dry run again until it finds 0 to rewrite, then start a NEW FULL
   backup (an incremental one does not carry the rewritten rows), and restart the workers.
 
-### Fix: command-line tools print only their output on stdout
+### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
 
-With console logs on (as `production-config.yml` has them), `bin/admin.js limits report --json`,
-`bin/admin.js cmc audit-peers --json`, `bin/platform-config.js export` and the other `bin/` tools
-printed log lines on stdout before their output, so `... --json | jq` failed. Every tool except
-`bin/master.js` now sends its console logs to stderr (`logs.console.stderr`, already the case for
-`bin/mail.js`, `bin/breach-scope.js`, `bin/integrity-check.js`, `bin/dns-records.js`,
-`bin/oauth-client.js` and `bin/observability.js`). The logs stay visible in the terminal and in
-`docker exec` output; a script that read them from stdout reads them from stderr now.
+- Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed
+  access was deleted but never when it was updated, since an update gives the access a new
+  versioned id (`<id>:<serial>`). A listed id now matches every version of that access, whether it
+  is listed with or without its serial. Tests `[SNAC4]`, `[SNED10]`.
+- `GET /reg/admin/invitations` (admin key) is recorded in the platform trail as
+  `system.reg.invitations.list`, like the creation of invitation tokens: the subject and how many
+  were listed, never a token. Test `[SYAU25]`.
+- Multi-core: when the platform has no usable address for another core (none, or one that resolves
+  to this core's own: no url known for that core, no `dns.domain`), the accept checks and the
+  credential hand-off treat it as missing instead of calling this core back over HTTP, and the
+  wrong-core answers no longer send the client back here, to `null/` or to an empty url: the
+  API's `421 wrong-core`, the adapter ingress's, and the OAuth2 `421 wrong_core` of introspection,
+  revocation, token exchange and an account's host are answered without `coreUrl`. This core's own
+  address is recognised whatever its spelling (letter case, an explicit default port, a final
+  slash), and also as its configured `core.url`. Tests `[UCRS1]`, `[UCRS2]`, `[CUCB6]`, `[OSGL3]`,
+  `[OXI04]`, `[ORVK4]`, `[OTX06]`.
+
+### Fixes: socket.io accesses scopes, adapter routes timeouts and placement, empty API version
+
+- Socket.io: an `accesses`-kind subscription scope kept its filter only until the scopes were
+  resolved again (the periodic re-validation, every 30 s by default, or any stream or access change
+  of the account). It was then resolved as an events scope: `accessIds` was dropped and an
+  all-readable-streams filter added, so the subscriber was notified of changes of other accesses.
+  Scopes are now resolved again the way they were at subscription. Test `[SNAC3]`.
+- Adapter routes: a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs`
+  (120 s by default) had its client connection cut at the server's idle timeout, with no answer,
+  while the upstream was silent. The client connection's timeout is now raised above the route's
+  for the request, so the upstream's late answer, or the route's own `504`, reaches the client, and
+  set back to the server's when the response is over. Tests `[ADIT1]`, `[ADIT2]`.
+- Adapter routes, per-user addresses: when the platform database did not answer the account
+  placement lookup (a leader change), the answer was `500 unexpected-error`; it is now
+  `503 api-unavailable` with `Retry-After`, as the API and the other ingresses answer it. Any other
+  lookup failure still answers `500`. Test `[ADPU1]`.
+- An empty (or blank) `.api-version` file gave an empty `API-Version` header and version; it now
+  counts as no file (git tag, else `unset`). Test `[AV4E]`.
+
+### Fixes: registry lookups and redirects, administrator calls
+
+- `GET /reg/{email}/username`, `GET /reg/{email}/uid` and `GET|POST /reg/{username}/server` answer
+  `503 api-unavailable` when the platform has no usable address for the account's core, instead of
+  redirecting to this core itself, to `null/` or to a relative path. Test `[MCCU1]`.
+- `GET /reg/admin/servers/{name}/users` lists the accounts of the core `name` names exactly (its id,
+  its url with or without the final slash, or that url's host); a fragment of a core url, such as the
+  platform domain, no longer lists the first matching core's accounts (and the audit record named
+  that core). Test `[MCCU2]`.
+- `POST /system/users/validate` (`uniqueFields`) and `PUT /system/users` (`user`, `fieldsToDelete`)
+  answer `400 invalid-parameters-format` for a value that is null or not an object, instead of `500`.
+  Tests `[GFNM1]`, `[GFNM2]`.
+- Administrator calls served by another core answer `503 api-unavailable` when the platform has no
+  usable address for that core (none, or one that resolves to this core's own, in any spelling),
+  instead of a `307` back to this core itself or to `null/`, or a `400 invalid-operation` whose
+  `data.homeCoreUrl` names this core or is empty: `POST /system/admin/auto-deletion/clear` and
+  `POST /system/admin/ext-id/release` (admin key and administrator session),
+  `GET /system/admin/roles/by-username/{username}`, `POST /system/admin/users/erase`, and the
+  administrator session and role-claim routes that need the account's home core. Tests `[ADCLM3]`,
+  `[ADER22]`, `[ADMRU]`, `[ADMS12]`.
+
+### Fix: an access or event updated while its integrity is off keeps no stale `integrity`
+
+- With `integrity.isActive.accesses` (or `.events`) off, an update of an access (`accesses.update`, and the server's
+  own updates that set `modified`) or of an event kept the `integrity` stored while integrity was on, which no longer
+  matched the item: once integrity was turned on again, `bin/integrity-check.js` reported those items as an
+  `integrity mismatch`, the report of data changed behind the server's back. Such an update now removes the stored
+  value (the response carries no `integrity`); integrity turned on again reports the item as `missing integrity
+  property`, as any item written while integrity was off, and its next update hashes it again. The history row an
+  access update writes while integrity is off holds no value either, and stays reported as `missing integrity
+  property` (history rows are never updated). Deleting an access while access integrity is off likewise removes the
+  stored value of its history rows, whose token is dropped. Values already left stale by an earlier release are not
+  changed: they still read as a mismatch.
+
+### Fix: a statement stopped by the database time limit answers 503 in a batch and over socket.io
+
+- A read whose PostgreSQL statement is stopped by `storages.engines.postgresql.statementTimeoutMs` answers
+  `503 api-unavailable` (no `Retry-After`), as described when the time limits were introduced. For a streamed read
+  (`events.get`, the audit and deletion reads) that was only the case over plain HTTP: inside a `callBatch` call, over
+  socket.io and in the core's own in-process calls the same call answered `unexpected-error`. The batch's other calls
+  are served as before. Any other storage failure met while such a read is drained still answers `unexpected-error`.
 
 ### Fixes found while checking the business component's doc comments
 
@@ -321,107 +382,15 @@ printed log lines on stdout before their output, so `... --json | jq` failed. Ev
   refused as taken** (`409 item-already-exists`): a former username stays an alias of the account, so the
   accesses issued under it keep working.
 
-### Account auto-deletion reset and erasure ledger: the account transfer parts
+### Fix: command-line tools print only their output on stdout
 
-With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
-
-- A transfer claim window not claimed yet is cancelled as a use of the account would (inactivity
-  schedules; the transfer stays armed unless the setting is removed), the beneficiary is told. A
-  pending claim invite is withdrawn first (on this core; the claimant's core is told best effort, an
-  unreachable one does not block the call). If this core could not remove it (a storage error), the
-  call answers `503 api-unavailable`, nothing changed, and can be repeated. Once the claimant
-  controls the account the transfer is done: completed, answered `409 auto-deletion-transfer-claimed`,
-  and recorded in the account's own trail.
-- The answer gains `transferCancelled`; the trail row records the transfer status before the call.
-- The sweep also reads the transfer record again before a claim window opens, ends or is cancelled:
-  a claim made meanwhile stops that account's pass.
-- The erasure ledger takes the `trigger` value `transfer-fallback` (the fallback deletion at the end
-  of a claim window). Nothing is written for an account transfer (it erases no account).
-
-### Account transfer to a beneficiary
-
-- **Account transfer to a beneficiary (`account.setAutoDeletion` with `action: 'transfer'`).** Instead
-  of being deleted at its date or after its period without use, an account can be handed over to a
-  beneficiary, who then becomes its controller (account delegation). The setting takes `transfer: {
-  email, name?, dateOfBirth?, notifyBeneficiary: 'atSetup' | 'atTrigger', fallback: 'delete' |
-  'keep' }` with `mode: 'date'` or `'inactivity'`; `fallback: 'delete'` is offered only where the
-  holder may delete the account themselves. Setting or changing a transfer (beneficiary, fallback,
-  notice, name or date of birth) needs the account password, like arming a schedule; moving from
-  `transfer` to `delete` counts as bringing the deletion nearer. Name and date of birth are optional,
-  stored encrypted in their own account field (never answered by the API: the setting shows
-  `identityGiven: true`), kept for the same beneficiary, and erased with every version when the
-  beneficiary changes, the action changes, the transfer completes, lapses or is declined, and with
-  the account. `getAutoDeletion` adds `transfer` (the state of the current or last transfer:
-  `status` `named | open | claimed | completed | declined | cancelled | lapsed | fallback-delete`,
-  `email`, `openedAt`, `endsAt`, `claimedBy`, `failedClaims`, `ownerNotifiedAt`, `closedAt`,
-  `closedReason`) and
-  `claimWindowDays`. With `notifyBeneficiary: 'atSetup'` the beneficiary is mailed at once, with a
-  decline link. When the schedule is due the account is not erased: a claim window opens
-  (`account.autoDeletion.transfer.claimWindowDays`, default 90), the beneficiary is mailed a claim
-  link (again 30 and 60 days later, the same link) and the holder is told. Use of the account before
-  a claim cancels the transfer in `inactivity` mode (the clock restarts), up to the moment the
-  fallback would apply; the holder can change or cancel it in the account app at any time (a new
-  date or period not yet due closes an open window). At the window end without a claim the holder's
-  `fallback` applies: `keep` lapses the transfer and leaves the setting at `never` (or the
-  platform's preset, with its full schedule, where opting out is not allowed); `delete` erases the
-  account as a direct deletion would (deletion guards, self-deletion, `maxDeletionsPerPass`).
-  `transfer` appears in `actions` and `features.autoDeletion.actions` where account delegation is
-  on, mail can be sent with the claim mail switched on (`atSetup` also needs the beneficiary-named
-  mail), and `service.account` is set (the claim and decline pages are pages of the
-  account app). The feature is now advertised when `transfer` alone is offered.
-- **New public methods `account.transferClaim` (`POST /{username}/account/auto-deletion/transfer-claim`,
-  `{ appId, token, claimant }`) and `account.transferDecline` (`POST
-  /{username}/account/auto-deletion/transfer-decline`, `{ appId, token }`).** The token of the mailed
-  link is the credential (trusted apps only, never inside a batch call). A claim binds the transfer to
-  the first account that claims it (`claimant`, on any core of the platform), sends that account a
-  delegation invite on the holder's behalf and answers `{ transfer: { status: 'invited', username }
-  }`; the claimant accepts it with `delegations.acceptAttach` on its own core, and the next claim
-  (or the sweep) completes the transfer: `{ status: 'completed' }`, the holder's setting cleared, the
-  identity erased, both parties mailed. A repeat by the same account answers the same; an invite that
-  lapsed inside the window is issued again; a claimant that already controls the account completes it
-  at once. Refusals: `auto-deletion-transfer-invalid-link` (unknown, replaced or closed: one answer),
-  `auto-deletion-transfer-expired` (window ended), `auto-deletion-transfer-claimed` (another account
-  claimed it). A valid link always proceeds; wrong ones are counted for the holder
-  (`transfer.failedClaims`) and refuse nothing else. Failed links also count on the caller's
-  address budget of failed secrets (`auth.passwordAttempts.perIp`, `too-many-attempts`). A decline
-  before the deadline turns the setting into the holder's fallback (`delete` on the same schedule, or
-  `never`); during the window, a claim made meanwhile included (its invite is withdrawn), it applies
-  the fallback at once (`keep`) or at the next pass (`delete`). A claimant who refuses the delegation
-  invite declines the same way; a decline after the claimant accepted is refused
-  (`auto-deletion-transfer-claimed`) and the transfer completes. A use of the account by its holder
-  (inactivity) also cancels a claim not accepted yet. The setting rejects an invalid transfer with `auto-deletion-transfer-invalid`
-  (`data.param`).
-- **Six new mails:** `account-transfer-named`, `-claim`, `-started`, `-cancelled`, `-lapsed`,
-  `-completed` (en, fr), switches `services.email.sendAccountTransfer{Named,Claim,Started,
-  Cancelled,Lapsed,Completed}` and template keys `accountTransfer…Template` (variables in
-  `default-config.yml`). The confirmation and reminder mails say "transferred to" for a transfer
-  (new variables `ACTION_TRANSFER`, `BENEFICIARY`, `FALLBACK_DELETE`, `FALLBACK_KEEP`, ...).
-  **Existing platforms:** the seeder fills an empty template store only: add the six templates (and
-  the updated `account-deletion-scheduled` and `account-deletion-reminder`) with `bin/mail.js
-  templates set`.
-- **With the held-address rule of 2.0.0-rc.72** (no notice to an address another account holds): the
-  owner of a transfer whose stored address another account holds is not marked told of its start (it
-  is tried again at each pass); mails to a transfer beneficiary are unchanged.
-- **A transfer that ended cannot be completed by accepting its old invite.** The owner's core
-  accepts a delegation invite sent for a transfer only while that transfer is still claimed by the
-  invited account, checked before the control access is created and again once the relationship is
-  active; otherwise the accept is refused (`410`) and the invite withdrawn: it leaves the owner's
-  delegate list, and the claimant's core drops it from the claimant's list. This covers a transfer
-  cancelled (the owner using the account again or changing the setting, an administrator's reset),
-  declined or lapsed while the claimant's invite could not be withdrawn. An accept interrupted
-  before it completed is checked the same way when it is repeated. Ordinary delegation invites are
-  not affected.
-- **Delegation invites sent for an account transfer** are outside both pending-invite limits
-  (`delegation.maxPendingInvitesReceived`, `delegation.maxPendingInvitesSent`) and are not counted against them.
-  One not answered within its 30 days stays listed for its owner by `listDelegates` and is not deleted with the
-  expired invites on the owner's account: the transfer withdraws it itself.
-- **Mail templates of the account transfer** (see "Mail templates that carry a one-time secret" in 2.0.0-rc.100):
-  the account transfer mails carry a one-time secret too. The types named by
-  `services.email.accountTransferNamedTemplate` and `accountTransferClaimTemplate`, and their default names, can be
-  written or removed only by an administrator holding `config:security`, with a recent second factor.
-- **BREAKING for a custom template of the account transfer notices to the holder** (`started`, `cancelled`,
-  `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
-  beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
+With console logs on (as `production-config.yml` has them), `bin/admin.js limits report --json`,
+`bin/admin.js cmc audit-peers --json`, `bin/platform-config.js export` and the other `bin/` tools
+printed log lines on stdout before their output, so `... --json | jq` failed. Every tool except
+`bin/master.js` now sends its console logs to stderr (`logs.console.stderr`, already the case for
+`bin/mail.js`, `bin/breach-scope.js`, `bin/integrity-check.js`, `bin/dns-records.js`,
+`bin/oauth-client.js` and `bin/observability.js`). The logs stay visible in the terminal and in
+`docker exec` output; a script that read them from stdout reads them from stderr now.
 
 ### Portal: platform portal 0.8.0
 
