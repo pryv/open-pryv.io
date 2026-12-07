@@ -244,7 +244,18 @@ function parseInfluxSelect (query: string): { measurement: string, conditions: A
 
 const BATCH_SIZE = 5000;
 
-async function batchUpsert (db: PgDb, rows: unknown[][]): Promise<void> {
+/**
+ * Upsert `[user_id, event_id, point_time, delta_time, fields]` rows, the last
+ * one winning for a repeated key (as the SQLite and InfluxDB engines do). The
+ * repeats are collapsed first: PostgreSQL refuses an `ON CONFLICT DO UPDATE`
+ * statement that would update the same row twice.
+ */
+async function batchUpsert (db: PgDb, allRows: unknown[][]): Promise<void> {
+  const byKey = new Map<string, unknown[]>();
+  for (const row of allRows) {
+    byKey.set(`${row[0]}\0${row[1]}\0${row[2]}`, row);
+  }
+  const rows = [...byKey.values()];
   for (let i = 0; i < rows.length; i += BATCH_SIZE) {
     const chunk = rows.slice(i, i + BATCH_SIZE);
     const params: unknown[] = [];
