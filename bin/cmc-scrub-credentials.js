@@ -103,13 +103,29 @@
 //     again when the stored one verifies; any other value is kept as stored
 //     and counted, for bin/integrity-check.js to report. `modified` and
 //     `modifiedBy` do not change, and no version row is added.
-//   - Reported per account, never changed: records per type and state; the
-//     accesses that the removed tokens name, when the account the token
-//     belongs to is on this core (`live`, `not live`, else `elsewhere`); the
-//     accesses whose `clientData` holds a copy of a `request/collector-client-v1`
-//     event. Tokens are never printed. Each account is reported BEFORE its first
-//     write: once the tokens are removed a later run cannot list the accesses
-//     they name, so keep the output, or the `--report` file.
+//   - Copies in accesses' `clientData`: an access of the account whose
+//     `clientData` holds, under any key, an object with `eventData.type`
+//     `request/collector-client-v1` (an app kept the request there). Each such
+//     copy is rewritten: its `eventData.content` as a record is, then the copy
+//     as a whole (every URL user part, every occurrence of a token found in the
+//     copy or in the account's records). Nothing outside the copies changes.
+//     Head rows and history rows, of live, expired and deleted accesses, each
+//     by its own id, through the accesses storage (PostgreSQL and SQLite):
+//     only `clientData` and the integrity change; the access's token, its
+//     permissions, its expiry, `modified` and `modifiedBy` do not, and no
+//     history row is added. The integrity follows the rule of the events
+//     (computed again when the stored one verifies, else kept as stored and
+//     counted). An access row whose token does not open is not read: counted
+//     ("not checked"), never rewritten. The copies are rewritten before the
+//     records of the account, so that a run stopped in between still finds
+//     the records' tokens next time.
+//   - Reported per account, before its first write: records per type and
+//     state; the accesses that the tokens removed (from records and copies)
+//     name, when the account the token belongs to is on this core (`live`,
+//     `not live`, else `elsewhere`); the accesses whose `clientData` holds a
+//     copy. Accesses are never revoked. Tokens are never printed. Once the
+//     tokens are removed a later run cannot list the accesses they name, so
+//     keep the output, or the `--report` file.
 //   - An error or a signal (SIGINT, SIGTERM, SIGHUP) stops the run between two
 //     rows: the totals and the account reached are printed, and the exit code
 //     is not 0. Run again to continue. A row that changed since it was reported
@@ -119,9 +135,10 @@
 //   - A running core may write while the run goes on (a new version row, a
 //     deletion putting back content read before): run `--dry-run` again
 //     afterwards, until it finds 0 to rewrite.
-//   - NOT reached: the copies in accesses' `clientData` (counted), records on
-//     other cores, managed-store events, copies an app made of these records in
-//     events of other types, and every copy outside the live rows: PostgreSQL
+//   - NOT reached: records on other cores, managed-store events, copies an app
+//     made of these records in events of other types or in `clientData`
+//     outside an `eventData` of the request type, and every copy outside the
+//     live rows: PostgreSQL
 //     dead tuples and archived WAL, SQLite free pages and WAL (until vacuumed
 //     or checkpointed), backups and dumps. Start a NEW FULL BACKUP after the
 //     rewrite: `modified` does not change, so an incremental backup does not
@@ -135,7 +152,9 @@
 // not): JSON Lines, one object per line. The file is created (an existing one
 // is refused) with mode 0600, and holds ACCOUNT IDENTIFIERS (user ids,
 // usernames, event and access ids, hosts): keep it as such. Never a token nor a
-// full endpoint. The entries of an account are on disk before its first write.
+// full endpoint. The entries of an account are on disk before its first write,
+// but the `clientData` entries of a rewrite, which follow the writes of the
+// account's access rows and say what was done.
 //   - first line `{ kind: 'run', mode: 'dry-run' | 'rewrite', started }`
 //   - `{ kind: 'record', account: { userId, username }, type, eventId,
 //     row: 'current' | 'version', eventState, recordState, field, namedAccess,
@@ -154,9 +173,15 @@
 //   - the same with `kind: 'notCleaned'` (a field left as it is that holds a
 //     credential), `kind: 'notUnderstood'` (an endpoint to check by hand) or
 //     `kind: 'refused'` (a row left as it is: the tokens found do not account
-//     for what the rewrite would change), and `namedAccess: null`
+//     for what the rewrite would change), and `namedAccess: null`; a refused
+//     access row: `{ kind: 'refused', account, type, accessId, row, field:
+//     'clientData', namedAccess: null, clientDataCopy: true }`
+//   - `{ kind: 'clientDataToken', account, type, accessId, field: 'clientData',
+//     namedAccess, clientDataCopy: true }`, one per token of a copy and access
 //   - `{ kind: 'clientData', account, accessId, row, versionRows, holdsToken,
-//     access: { type, state }, ... }`, one per access holding a copy
+//     access: { type, state }, rewritten, ... }`, one per access holding a
+//     copy; `holdsToken`: before the run; `rewritten`: every row of it that
+//     held a token was rewritten by this run (false in a dry run)
 //   - last line `{ kind: 'end', complete, accountReached, totals }`; a file
 //     without it belongs to a run that was killed.
 // Run the dry run with `--report` on EVERY core before the first rewrite
@@ -490,6 +515,10 @@ async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, by
     return 1;
   }
   const { accesses } = await getStorageLayer();
+  if (typeof accesses?._rewriteClientData !== 'function') {
+    console.error('cmc-scrub-credentials: the accesses storage of this core cannot rewrite access rows');
+    return 1;
+  }
 
   // Stop between two rows (the totals are printed, then the run exits with the
   // signal's code once they are written); a second signal ends the process at
@@ -522,6 +551,9 @@ async function scrubLegacyCollectorRecords ({ args, config, mall, usersIndex, by
     resolveName: (name) => usersIndex.resolveName(name),
     getUsername: (userId) => usersIndex.getUsername(userId),
     hashEvent: (event) => integrity.events.hash(event),
+    // The clientData copies: through the accesses storage, the row read and written under a lock.
+    rewriteAccessClientData: (owner, rowId, rewrite) => accesses._rewriteClientData(owner, rowId, rewrite),
+    hashAccess: (access) => integrity.accesses.hash(access),
     // `service.api` when it is in the files (the service information URL is not fetched here).
     endpointConfig: {
       api: config.get('service:api'),
@@ -611,9 +643,10 @@ function printUsage (stream) {
     'invite/collector-v1, request/collector-client-v1), instead of the CMC ones:',
     '  node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report before.jsonl',
     '  node bin/cmc-scrub-credentials.js --legacy-collector --report rewrite.jsonl',
-    'Rewrites version rows too. Reports per account, before its first write, and never',
-    'changes, the live accesses the tokens name and the copies in accesses\' clientData:',
-    'keep the output. --report <file> writes it as JSON Lines to a new file (mode 0600;',
+    'Rewrites version rows, and the copies of request records kept in accesses\'',
+    'clientData (head and history rows; nothing else of an access changes). Reports per',
+    'account, before its first write, the live accesses the tokens name: keep the',
+    'output. --report <file> writes it as JSON Lines to a new file (mode 0600;',
     'it holds account identifiers, never a token). Run the dry run with --report on every',
     'core before the first rewrite; afterwards run the dry run again until it finds 0,',
     'then start a new full backup (an incremental one does not carry the rewritten rows).',

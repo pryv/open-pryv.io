@@ -53,6 +53,17 @@ describe('[LGCR] cmc/legacyCollectorRun', () => {
       resolveName: async (name) => (usernames.includes(name) ? { userId: 'id-' + name } : undefined),
       getUsername: async (userId) => userId.replace(/^id-/, ''),
       hashEvent: (event) => 'hash:' + event.id + ':' + JSON.stringify(event.content),
+      rewriteAccessClientData: async (owner, rowId, rewrite) => {
+        const a = (accountOf(owner.id).accesses ?? []).find((x) => x.id === rowId);
+        if (a == null || a.unreadable === true) return false;
+        const next = rewrite(structuredClone(a), { integrityUnreadable: a.integrityUnreadable === true });
+        if (next == null) return false;
+        log.push({ writeAccess: rowId });
+        a.clientData = next.clientData;
+        if (a.integrity != null && a.integrityUnreadable !== true && next.integrity !== undefined) a.integrity = next.integrity;
+        return true;
+      },
+      hashAccess: (access) => 'ahash:' + (access.headId ?? access.id) + ':' + JSON.stringify(access.clientData ?? null),
       endpointConfig: { api: API },
       print: (line) => log.push({ print: line }),
       report: (entries) => log.push({ report: entries }),
@@ -336,6 +347,133 @@ describe('[LGCR] cmc/legacyCollectorRun', () => {
     assert.match(out(log), /account pat\n {6}2 access row\(s\) not checked/, 'reported for an account with nothing else');
     assert.deepEqual(entries(log).filter((e) => e.kind !== 'end').map((e) => [e.kind, e.eventId, e.field]).sort(),
       [['notCleaned', 'e5', 'customData'], ['notUnderstood', 'e2', 'apiEndpoint'], ['notUnderstood', 'e3', 'apiEndpoint'], ['record', 'e4', 'customData']]);
+  });
+
+  describe('[LGRK] copies in accesses\' clientData', () => {
+    const copy = (content) => ({ version: 0, eventData: { id: 'r', type: REQUEST, content } });
+    const ahash = (id, clientData) => 'ahash:' + id + ':' + JSON.stringify(clientData);
+    const withIntegrity = (a) => ({ ...a, integrity: ahash(a.headId ?? a.id, a.clientData) });
+    // pat holds a request record naming doc's access, and copies of requests in its own accesses' clientData.
+    function world () {
+      const recordToken = 'tok-doc-000001';
+      const copyToken = 'tok-copy-00002';
+      const request = { id: 'r1', type: REQUEST, streamIds: ['s'], content: { apiEndpoint: own('doc', recordToken), status: 'Active' } };
+      const cd = {
+        'app-a': copy({ apiEndpoint: own('doc', copyToken), note: 'see ' + recordToken }),
+        nested: { more: [copy({ apiEndpoint: own('doc'), requesterEventId: 'x-' + recordToken })] },
+        other: { kept: 'https://keep-0003@k.example.com/' }
+      };
+      return {
+        recordToken,
+        copyToken,
+        cd,
+        accounts: {
+          pat: {
+            rows: [request],
+            accesses: [
+              withIntegrity({ id: 'acc-live', type: 'shared', token: 'own-1', clientData: cd }),
+              withIntegrity({ id: 'h1', headId: 'acc-live', type: 'shared', clientData: { k: copy({ apiEndpoint: own('doc', copyToken) }) } }),
+              withIntegrity({ id: 'acc-del', type: 'shared', deleted: 2000, clientData: { k: copy({ apiEndpoint: own('doc', recordToken) }) } }),
+              { ...withIntegrity({ id: 'acc-bad', type: 'app', token: 'own-2', clientData: { k: copy({ apiEndpoint: own('doc', copyToken) }) } }), integrity: 'bogus' },
+              withIntegrity({ id: 'acc-none', type: 'app', token: 'own-3', clientData: { k: copy({ apiEndpoint: own('doc') }) } })
+            ]
+          },
+          doc: { rows: [], accesses: [{ id: 'acc-doc', type: 'shared', token: recordToken }, { id: 'acc-doc2', type: 'shared', token: copyToken }] }
+        }
+      };
+    }
+
+    it('[LGRL] a dry run counts the access rows to rewrite (head, history) and names what the copies\' tokens name', async () => {
+      const w = world();
+      const before = structuredClone(w.accounts.pat.accesses);
+      const { log, run } = setup(w.accounts, { dryRun: true });
+      const { totals } = await run();
+      assert.deepEqual(w.accounts.pat.accesses, before, 'nothing written');
+      assert.deepEqual([totals.accessHeads, totals.accessVersions, totals.rewritten], [3, 1, 1]);
+      assert.match(out(log), /access rows rewritten \(clientData copies\) 3, history rows 1 \(would be\)/);
+      assert.match(out(log), /access rows to rewrite 3, history rows to rewrite 1/);
+      assert.match(out(log), /LIVE access doc\/acc-doc2 \(shared\), named by the clientData of access\(es\) acc-live, acc-bad/);
+      assert.match(out(log), /integrity of access acc-bad does not verify: kept as stored/);
+      const all = entries(log);
+      assert.deepEqual(all.filter((e) => e.kind === 'clientDataToken').map((e) => [e.accessId, e.namedAccess.accessId]).sort(),
+        [['acc-bad', 'acc-doc2'], ['acc-del', 'acc-doc'], ['acc-live', 'acc-doc2']]);
+      assert.deepEqual(all.filter((e) => e.kind === 'clientData').map((e) => [e.accessId, e.holdsToken, e.rewritten]).sort(),
+        [['acc-bad', true, false], ['acc-del', true, false], ['acc-live', true, false], ['acc-none', false, false]]);
+      for (const t of [w.recordToken, w.copyToken]) assert.ok(!JSON.stringify(log).includes(t), 'no token');
+    });
+
+    it('[LGRM] a rewrite cleans every copy (head, history row, deleted access), copies first, integrity recomputed or kept, a second run finds nothing', async () => {
+      const w = world();
+      const { log, run } = setup(w.accounts);
+      const { totals, complete } = await run();
+      assert.equal(complete, true);
+      assert.deepEqual([totals.accessHeads, totals.accessVersions, totals.rewritten, totals.changed], [3, 1, 1, 0]);
+      const [live, hist, del, bad, none] = w.accounts.pat.accesses;
+      assert.deepEqual(live.clientData, {
+        'app-a': copy({ apiEndpoint: own('doc'), note: 'see ' }),
+        nested: { more: [copy({ apiEndpoint: own('doc'), requesterEventId: 'x-' })] },
+        other: { kept: 'https://keep-0003@k.example.com/' }
+      }, 'the record\'s token goes from the copies too; nothing outside a copy changes');
+      assert.deepEqual(hist.clientData, { k: copy({ apiEndpoint: own('doc') }) });
+      assert.deepEqual(del.clientData, { k: copy({ apiEndpoint: own('doc') }) });
+      for (const a of [live, hist, del]) assert.equal(a.integrity, ahash(a.headId ?? a.id, a.clientData), a.id + ': integrity recomputed');
+      assert.equal(bad.integrity, 'bogus', 'a stored integrity that does not verify is kept');
+      assert.deepEqual(bad.clientData, { k: copy({ apiEndpoint: own('doc') }) });
+      assert.equal(none.integrity, ahash('acc-none', none.clientData), 'untouched');
+      assert.equal(live.token, 'own-1');
+      const firstAccess = log.findIndex((l) => l.writeAccess != null);
+      const firstEvent = log.findIndex((l) => l.write != null);
+      assert.ok(firstAccess >= 0 && firstAccess < firstEvent, 'the copies are rewritten before the records');
+      const all = entries(log);
+      const lastToken = all.findLastIndex((e) => e.kind === 'clientDataToken');
+      const firstCopy = all.findIndex((e) => e.kind === 'clientData');
+      assert.ok(lastToken < firstCopy, 'the clientData entries follow the writes');
+      assert.deepEqual(all.filter((e) => e.kind === 'clientData').map((e) => [e.accessId, e.rewritten]).sort(),
+        [['acc-bad', true], ['acc-del', true], ['acc-live', true], ['acc-none', false]]);
+      const again = setup(w.accounts, { dryRun: true });
+      const second = await again.run();
+      assert.deepEqual([second.totals.accessHeads, second.totals.accessVersions, second.totals.rewritten], [0, 0, 0]);
+      assert.ok(entries(again.log).filter((e) => e.kind === 'clientData').every((e) => e.holdsToken === false));
+    });
+
+    it('[LGRN] a copy that took a token not reported is left; a stop between two access rows writes nothing more', async () => {
+      const w = world();
+      const { log, run } = setup(w.accounts);
+      const push = log.push.bind(log);
+      let changed = false;
+      log.push = (l) => {
+        if (!changed && l.report?.some((e) => e.kind === 'clientDataToken')) {
+          changed = true;
+          w.accounts.pat.accesses[0].clientData['app-a'].eventData.content.apiEndpoint = own('doc', 'tok-new-000009');
+        }
+        return push(l);
+      };
+      const { totals } = await run();
+      assert.equal(totals.changed, 1);
+      assert.match(out(log), /LEFT: clientData of access acc-live changed since it was reported/);
+      assert.equal(w.accounts.pat.accesses[0].clientData['app-a'].eventData.content.apiEndpoint, own('doc', 'tok-new-000009'));
+      assert.ok(entries(log).some((e) => e.kind === 'clientData' && e.accessId === 'acc-live' && e.rewritten === false));
+
+      let stop = false;
+      const w2 = world();
+      const s = setup(w2.accounts, { overrides: { shouldStop: () => stop } });
+      const push2 = s.log.push.bind(s.log);
+      s.log.push = (l) => { if (l.writeAccess != null) stop = true; return push2(l); };
+      const stopped = await s.run();
+      assert.equal(stopped.complete, false);
+      assert.equal(s.log.filter((l) => l.writeAccess != null).length, 1);
+      assert.ok(!s.log.some((l) => l.write != null), 'the records keep their tokens for the next run');
+    });
+
+    it('[LGRO] an access row whose stored integrity does not open keeps it and is counted', async () => {
+      const w = world();
+      Object.assign(w.accounts.pat.accesses[2], { integrityUnreadable: true });
+      const { log, run } = setup(w.accounts);
+      const { totals } = await run();
+      assert.equal(w.accounts.pat.accesses[2].integrity, ahash('acc-del', world().accounts.pat.accesses[2].clientData));
+      assert.match(out(log), /integrity of access acc-del does not open: kept as stored/);
+      assert.equal(totals.unverified, 2);
+    });
   });
 
   it('[LGRE] a token found in a record is removed from every field of that row, the places reported, never the token', async () => {

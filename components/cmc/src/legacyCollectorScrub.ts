@@ -96,7 +96,7 @@ type FoundCredential = { token: string; endpoint: string | null; field: string; 
 type Taken = { cleaned: Bag | null; found: FoundCredential[]; changed: number; explained?: number };
 
 /** Whether the tokens found account for every string the removal changes. */
-function accountedFor (taken: Taken): boolean {
+function accountedFor (taken: Pick<Taken, 'found' | 'changed' | 'explained'>): boolean {
   if (taken.changed === 0) return taken.found.length === 0;
   return taken.found.length > 0 && (taken.explained ?? taken.found.length) >= taken.changed;
 }

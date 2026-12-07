@@ -305,6 +305,56 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     });
   }
 
+  /**
+   * Maintenance tools only: replace the `clientData` of one access row (a
+   * live, expired or deleted head, or a history row: `rowId` is the row's own
+   * id) and, when given, its integrity, in one immediate transaction.
+   * `rewrite` receives the row as stored now, read as an item, and returns the
+   * new `clientData` and the integrity to store (a string; `undefined` keeps
+   * the stored value), or null to write nothing; it must be synchronous (it
+   * runs again when the transaction is retried). `integrityUnreadable`: the
+   * stored integrity does not open, it is kept whatever is returned; a stored
+   * null stays null. Only the `clientData` and `integrity` keys of the stored
+   * data change (the integrity in the stored form of the row: sealed when it
+   * was); the token pair, the peer endpoints and every other key are written
+   * back as stored, and no history row is added. A row whose token does not
+   * open is not written.
+   * @returns whether the row was written
+   */
+  _rewriteClientData (userOrUserId: UserOrId, rowId: string,
+    rewrite: (item: AccessItem, info: { integrityUnreadable: boolean }) => { clientData: unknown; integrity?: string } | null): Promise<boolean> {
+    return new Promise((resolve, reject) => {
+      this._userDbAndWrite<boolean>(userOrUserId, (err, written) => err ? reject(err) : resolve(written === true), (udb) => {
+        const userId = requireUserId(udb.userId);
+        let written = false;
+        udb.db.transaction(() => {
+          written = false;
+          const row = udb.db.prepare<DbRow>('SELECT * FROM accesses WHERE id = ?').get(rowId);
+          if (row == null) return;
+          let item: AccessItem | null;
+          try {
+            item = this.rowToItem(row, userId);
+          } catch (e) {
+            if ((e as Error).name === 'TokenUnreadableError') return;
+            throw e;
+          }
+          if (item == null) return;
+          const data: Record<string, unknown> = JSON.parse(row.data as string);
+          const integrityUnreadable = data.integrity != null && item.integrity == null;
+          const next = rewrite(item, { integrityUnreadable });
+          if (next == null) return;
+          const out: Record<string, unknown> = Object.assign({}, data, { clientData: next.clientData });
+          if (next.clientData == null) delete out.clientData;
+          if (data.integrity != null && !integrityUnreadable && typeof next.integrity === 'string') {
+            out.integrity = isSealedValue(data.integrity) ? this.tokenProtection.sealAccessIntegrity(userId, next.integrity) : next.integrity;
+          }
+          written = udb.db.prepare('UPDATE accesses SET data = ? WHERE id = ? AND data = ?').run(JSON.stringify(out), rowId, row.data).changes === 1;
+        }).immediate();
+        return written;
+      });
+    });
+  }
+
   rowToItem (row: DbRow, userId?: string | null): AccessItem | null {
     let item = super.rowToItem(row, userId);
     const storedPeer = (item as Record<string, unknown> | null)?.[PEER_ENDPOINTS_ENC];

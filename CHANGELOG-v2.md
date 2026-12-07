@@ -12,6 +12,16 @@
   in `type`, in `requesterEventId` or in a field of no known shape. A property whose whole value is such a token is
   removed, as `accessInfo.token` is. Each place is a `record` entry of the report, its `field` being the field of the
   content (`other` for a field of no known shape).
+- **The copies in accesses' `clientData` are rewritten too** (they were only counted). An access whose `clientData`
+  holds, under any key, a copy of a `request/collector-client-v1` event: the copy's `eventData.content` is cleaned as
+  a record is, then the copy as a whole (every URL user part, every occurrence of a token found in the copy or in the
+  account's records). Head and history rows, of live, expired and deleted accesses, PostgreSQL and SQLite. Only
+  `clientData` and the access's integrity change (computed again when the stored one verifies, else kept and counted):
+  not its token, permissions, expiry, `modified` / `modifiedBy`; no history row is added; no access is revoked. An
+  access whose stored token does not open is counted, never rewritten. The dry run counts the access rows it would
+  rewrite (heads, history rows). Report: new `clientDataToken` entries (one per token of a copy and access: the
+  access the token names, never the token) before the first write; the `clientData` entries gain `rewritten` and, in a
+  rewrite, follow the writes of the account's access rows.
 - Not reached: a token that a record holds only as plain text (in no URL and not as `accessInfo.token` of that same
   record), which cannot be told from other text, and a token used as a property name. A token that an earlier run
   already removed from a record's URL can no longer be found, so the plain copies of it elsewhere in that record stay.
