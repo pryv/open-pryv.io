@@ -44,12 +44,17 @@ Operators: these settings can be changed once for the whole platform, from the p
   `platform-config-cross-check`), and a row written elsewhere is not loaded on such a core (`notApplied`).
 - **`accountErasure.ledger.retentionDays` from the store only lengthens the retention:**
   - a write that lowers the row in force, or deletes it, is refused: 409 `platform-config-lengthen-only`
-    (`data.key`, `data.current`: the row's value), also for a `validateOnly` dry run and from
-    `bin/platform-config.js` (`set`, `unset`, `import`, `revert`, `--force` or not). 0 is forever: from 0 to
-    a number of days is a lowering. Raising it, or 0, is accepted. A seed (take-over) only writes where no
-    row is, so it never replaces the row in force.
-  - to shorten the retention, set it in each core's files; while a longer row is in the store, also pin the
-    key on each core (`platform.configStore.localOnly`), since the row outranks the files.
+    (`data.key`, `data.current`: the row's value), also for a `validateOnly` dry run, and no parameter of
+    the API (nor the portal) lifts it; `bin/platform-config.js` refuses it too (`set`, `unset`, `import`,
+    `revert`), `--force` or not. 0 is forever: from 0 to a number of days is a lowering. Raising it, or 0,
+    is accepted. A seed (take-over) only writes where no row is, so it never replaces the row in force.
+  - to shorten it, from a core's shell (the same trust as editing its files):
+    `node bin/platform-config.js set accountErasure.ledger.retentionDays <days> --shorten-ledger-retention`
+    (or `unset ... --shorten-ledger-retention`). The flag goes with `set` / `unset` of this key only. Each
+    such write is recorded in this core's platform trail (`admin.cli.platformConfig.ledgerRetentionShortened`:
+    the key, the values before and after, `shortening: true`, `subject: { via: 'cli', osUser }`); when that
+    record cannot be written by the process, nothing is done. The next pass of the sweep then purges the
+    erasure records past the shorter retention.
   - at load, a row applies on a core only when it keeps the records at least as long as that core's own
     value (its files, or the default 1825 days); 0 applies everywhere, and a core whose files say 0
     applies only 0. So a row written while none was in force, or put straight into the store, never

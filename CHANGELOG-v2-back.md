@@ -14,8 +14,12 @@
   when it is at least that core's own value, files or the default) and a new `KeyDef.lengthenOnly`
   check on the row in force, run inside the compare-and-set of `setEntry` and `unsetEntry`
   (`LengthenOnlyError`, API 409 `platform-config-lengthen-only`, also on the dry run;
-  `bin/platform-config.js` `set` / `unset` print it). `accessTracking.isActive` is owner-only with a
-  step-up. The limits of the unauthenticated mail paths (`registrationCodesPerIpPerHour`,
+  `bin/platform-config.js` `set` / `unset` print it). `WriteOptions.allowShortening` lifts it, set only by
+  `bin/platform-config.js --shorten-ledger-retention` (`set` / `unset` of that key alone), which first
+  checks it can write the platform trail (`shellActTrail.ts`, as `bin/dns-records.js`) and records the
+  write there (`admin.cli.platformConfig.ledgerRetentionShortened`, new audit method id, an
+  administration act); never set by an API method (unknown parameters are refused).
+  `accessTracking.isActive` is owner-only with a step-up. The limits of the unauthenticated mail paths (`registrationCodesPerIpPerHour`,
   `addressesPerAccountPerDay`, the two resend cool-downs) are `stepUp` with a schema floor (1, and
   10000 ms), so a row can neither turn them off nor be loaded at 0.
 - `NOT_IN_STORE`: `audit.active`, `audit.onUserDelete` and `accountErasure.ledger.enabled` YAML-only by
@@ -37,7 +41,9 @@
   loaded the platform store's values), as the attachment parser already was.
 - `config/lockdown-profiles/gitops.yml`: the new keys.
 - Tests: `[PCD]` (business unit; `[PCD6]` the private hosts stay in the files, `[PCD7]` the mail limits'
-  floor, `[PCD8]` the ledger retention only lengthens through a write), `[PDX13]` (the same over HTTP), `[PDX]` (api-server; `[PDX1]` checks what a worker's start reads for each restart key,
+  floor, `[PCD8]` the ledger retention only lengthens through a write), `[PDX13]` (the same over HTTP, no
+  parameter lifts it), `[PDX14]` (the command-line flag lowers and removes the row and writes the trail
+  records; without it, `--force` or not, refused; on another key or command refused), `[PDX]` (api-server; `[PDX1]` checks what a worker's start reads for each restart key,
   `[PDX5B]` a webhook call times out at the row's `requestTimeoutMs`, `[PDX9B]` a private-hosts row put in
   the store is not loaded, `[PDX11]` an update and a deletion follow the `versioning` rows in stores built
   before them, `[PDX12]` the JSON body parser bounded by the row). `[PLCS7]` lists

@@ -66,7 +66,8 @@ export type KeyDef = {
    * undefined: no row) with `next` (undefined: the row deleted), or null.
    * Checked against the row as the write finds it (setEntry, unsetEntry; a
    * seed only inserts where no row is): the API answers 409
-   * `platform-config-lengthen-only`.
+   * `platform-config-lengthen-only`. Lifted only by
+   * `WriteOptions.allowShortening` (a command-line flag, never the API).
    */
   lengthenOnly?: (current: unknown, next: unknown) => string | null;
   /**
@@ -448,19 +449,21 @@ function ledgerRetentionCheck (config: LocalReader, value: unknown): string | nu
  * The erasure ledger's retention in the store only lengthens: a write that
  * lowers the row in force, or deletes it, is refused (it would make every
  * core purge proof of erasures the row was keeping); 0 is forever, so 0 to a
- * number of days is a lowering. To shorten the retention, set it in each
- * core's files (with the key pinned there, platform.configStore.localOnly,
- * while a longer row is in the store). A malformed row (not loaded, so not in
- * force) may be replaced or deleted. Without a row, a value applies on a core
- * only when it is at least that core's own (`ledgerRetentionCheck`).
+ * number of days is a lowering. To shorten it: `bin/platform-config.js set`
+ * or `unset` with `--shorten-ledger-retention`, from a core's shell (the
+ * trust of its files; `WriteOptions.allowShortening`, never set by the API),
+ * recorded in that core's platform trail. A malformed row (not loaded, so not
+ * in force) may be replaced or deleted. Without a row, a value applies on a
+ * core only when it is at least that core's own (`ledgerRetentionCheck`).
  */
+const SHORTEN_FROM_SHELL = 'shorten it from a core\'s shell: bin/platform-config.js with --shorten-ledger-retention';
 function ledgerRetentionLengthenOnly (current: unknown, next: unknown): string | null {
   if (current === undefined || !Number.isInteger(current) || (current as number) < 0) return null;
   const now = current as number;
   const inForce = now === 0 ? 'forever (0)' : now + ' days';
-  if (next === undefined) return `the platform store keeps the erasure records ${inForce}: deleting the row would shorten the retention; a store write may only lengthen it (shorten it in each core's files)`;
+  if (next === undefined) return `the platform store keeps the erasure records ${inForce}: deleting the row would shorten the retention; a store write may only lengthen it (${SHORTEN_FROM_SHELL})`;
   if (next === 0 || (now !== 0 && (next as number) >= now)) return null;
-  return `the platform store keeps the erasure records ${inForce}: ${String(next)} days would shorten the retention; a store write may only lengthen it (shorten it in each core's files)`;
+  return `the platform store keeps the erasure records ${inForce}: ${String(next)} days would shorten the retention; a store write may only lengthen it (${SHORTEN_FROM_SHELL})`;
 }
 
 /**

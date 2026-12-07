@@ -80,7 +80,9 @@ import { platform } from 'platform';
  * A key that only lengthens (`lengthenOnly`, the erasure ledger's
  * retention): a write that lowers its row in force, or the removal of the
  * row, is refused (409 `platform-config-lengthen-only`, `data.current`: the
- * row's value); the dry run answers the same.
+ * row's value); the dry run answers the same. No parameter of these routes
+ * lifts it: only `bin/platform-config.js --shorten-ledger-retention`, from a
+ * core's shell (`WriteOptions.allowShortening`, never set here).
  *
  * Seed (`system.platformConfig.seed`, body `{ keys }`): copies this core's
  * local values of the keys into the store where no row exists, under the

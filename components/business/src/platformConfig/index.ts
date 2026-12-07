@@ -365,7 +365,7 @@ export async function setEntry (db: KvStore, key: string, value: unknown, by: Up
     const row = parseRow(key, current);
     if (row != null && isDeepStrictEqual(row.value, value)) return current;
     // Checked on the row as this compare-and-set finds it.
-    assertLengthens(key, current, value);
+    if (opts.allowShortening !== true) assertLengthens(key, current, value);
     return raw;
   }, opts.ifRev);
   const before = parseRow(key, done.before);
@@ -381,6 +381,13 @@ export type WriteOptions = {
   ifRev?: number;
   /** The keyed fingerprint of a sensitive key's value, for the history (null: none can be computed). */
   fingerprint?: (key: string, value: unknown) => string | null;
+  /**
+   * Lets the write lower or delete the row of a key that only lengthens
+   * (`KeyDef.lengthenOnly`). Set by `bin/platform-config.js
+   * --shorten-ledger-retention` only (a core's shell, the trust of its
+   * files), never by an API method.
+   */
+  allowShortening?: boolean;
 };
 
 // ---------------------------------------------------------------- history and restarts
@@ -629,7 +636,7 @@ export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts:
   const rowKey = ROW_PREFIX + key;
   if (keyDef(key) == null && await db.getPlatformKv(rowKey) == null) throw new UnknownKeyError(key);
   const done = await updateRow(db, rowKey, (current) => {
-    assertLengthens(key, current, undefined);
+    if (opts.allowShortening !== true) assertLengthens(key, current, undefined);
     return null;
   }, opts.ifRev);
   if (done.before == null) return { before: null, rev: await currentRev(db), revBumped: false };

@@ -266,7 +266,16 @@ describe('[PCD] data policy in the platform store', function () {
     await assert.rejects(pc.setEntry(db, key, 36500, BY), refused, '0 to a number of days');
     await assert.rejects(pc.unsetEntry(db, key, BY), refused, 'delete of forever');
     assert.equal(await stored(), 0);
-    assert.match(pc.lengthenOnlyRefusal(key, 0, 36500), /forever .* only lengthen/);
+    assert.match(pc.lengthenOnlyRefusal(key, 0, 36500), /forever .* only lengthen.*--shorten-ledger-retention/);
+    // The command-line escape (`allowShortening`, set by --shorten-ledger-retention only).
+    await pc.setEntry(db, key, 3650, BY, { allowShortening: true });
+    assert.equal(await stored(), 3650, '0 to days, allowed');
+    await pc.setEntry(db, key, 30, BY, { allowShortening: true });
+    assert.equal(await stored(), 30, 'lowered, allowed');
+    await assert.rejects(pc.setEntry(db, key, 20, BY), refused, 'still refused without it');
+    await pc.unsetEntry(db, key, BY, { allowShortening: true });
+    assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + key), null, 'deleted, allowed');
+    await pc.setEntry(db, key, 0, BY);
     // A seed only inserts where no row is: the row in force is kept.
     const seeded = await pc.seed(fakeConfig({ accountErasure: { ledger: { retentionDays: 30 } } }), db, BY, [key]);
     assert.deepEqual(seeded.written, []);

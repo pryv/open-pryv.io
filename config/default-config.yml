@@ -944,9 +944,10 @@ accountErasure:
     # to the platform store (owner only) applies on a core only when it keeps
     # the records at least as long as this value (0: forever; a core at 0
     # applies only 0). A row in the store only lengthens: lowering it (0 to a
-    # number of days included) or deleting it is refused. To shorten the
-    # retention, set it here on each core and, while a longer row is in the
-    # store, pin the key (platform.configStore.localOnly).
+    # number of days included) or deleting it is refused by the API and the
+    # portal. To shorten it, from a core's shell: bin/platform-config.js set
+    # (or unset) of this key with --shorten-ledger-retention, recorded in that
+    # core's platform trail.
     retentionDays: 1825
     # Key of the hashes (base64 of 32 bytes, YAML only like other secrets),
     # the same on every core. Empty: derived from auth.adminAccessKey. Set it

@@ -455,6 +455,13 @@ describe('[PDX] data policy in the platform store', function () {
     assert.equal((await put(key, 0, owner)).status, 200, 'forever');
     lengthenOnly(await put(key, 36500, owner), '0 to a number of days');
     lengthenOnly(await del(key, adminKey), 'delete, admin key too');
+    // No HTTP parameter lifts it (the command-line flag's name, or the write option's).
+    for (const extra of ['shortenLedgerRetention', 'shorten-ledger-retention', 'allowShortening']) {
+      const body = await coreRequest.put(BASE + '/' + key).set('authorization', adminKey).send({ value: 30, [extra]: true });
+      assert.equal(body.status, 400, extra + ': ' + JSON.stringify(body.body));
+      // The DELETE route reads `ifRev` alone from its query: the rest is not passed on, and the refusal stands.
+      lengthenOnly(await coreRequest.delete(BASE + '/' + key).set('authorization', adminKey).query({ [extra]: 'true' }), 'delete with ?' + extra);
+    }
     const rows = await platformConfig.listEntries(db);
     assert.deepEqual(rows.map((e) => [e.key, e.value]), [[key, 0]], 'the row in force stays');
     // A seed (take-over) never replaces the row in force.
@@ -462,5 +469,68 @@ describe('[PDX] data policy in the platform store', function () {
     assert.equal(seeded.status, 200, JSON.stringify(seeded.body));
     assert.deepEqual(seeded.body.written, []);
     assert.deepEqual((await platformConfig.getEntry(db, key)).value, 0);
+  });
+
+  it('[PDX14] bin/platform-config.js --shorten-ledger-retention lowers and removes the ledger retention\'s row, recorded in the platform trail; nothing else lifts the refusal', async function () {
+    this.timeout(120000);
+    const path = require('node:path');
+    const { spawnSync } = require('node:child_process');
+    const { childStorageEngineEnv } = require('test-helpers');
+    const root = path.resolve(require.resolve('api-server/package.json'), '../../../');
+    const cli = (...args) => {
+      const res = spawnSync('node', [path.join(root, 'bin/platform-config.js'), ...args], {
+        cwd: root, env: { ...process.env, ...childStorageEngineEnv() }, encoding: 'utf8', timeout: 60000
+      });
+      return { status: res.status, stdout: res.stdout || '', stderr: res.stderr || '' };
+    };
+    const key = 'accountErasure.ledger.retentionDays';
+    const value = async () => (await platformConfig.getEntry(db, key))?.value;
+    const since = Date.now() / 1000 - 1;
+    assert.equal((await put(key, 3650)).status, 200);
+
+    // Without the flag, --force or not: refused, nothing written.
+    for (const args of [['set', key, '2000'], ['set', key, '2000', '--force'], ['unset', key]]) {
+      const res = cli(...args);
+      assert.equal(res.status, 1, args.join(' ') + ': ' + res.stdout + res.stderr);
+      assert.match(res.stderr, /only lengthen/, args.join(' '));
+      assert.match(res.stderr, /--force does not lift it/, args.join(' '));
+    }
+    assert.equal(await value(), 3650);
+    // The flag on another key, or another command: refused before anything is done.
+    for (const args of [['set', 'webhooks.maxRetries', '3', '--shorten-ledger-retention'], ['unset', 'webhooks.maxRetries', '--shorten-ledger-retention'],
+      ['seed', '--shorten-ledger-retention'], ['import', 'x.json', '--shorten-ledger-retention']]) {
+      const res = cli(...args);
+      assert.equal(res.status, 2, args.join(' ') + ': ' + res.stderr);
+      assert.match(res.stderr, /--shorten-ledger-retention goes with set or unset of accountErasure\.ledger\.retentionDays only/);
+    }
+    assert.deepEqual((await platformConfig.listEntries(db)).map((e) => e.key), [key], 'nothing else written');
+
+    // With the flag: lowered, then removed.
+    const lowered = cli('set', key, '2000', '--shorten-ledger-retention');
+    assert.equal(lowered.status, 0, lowered.stdout + lowered.stderr);
+    assert.equal(await value(), 2000);
+    const removed = cli('unset', key, '--shorten-ledger-retention');
+    assert.equal(removed.status, 0, removed.stdout + removed.stderr);
+    assert.equal(await value(), undefined);
+    // The history records both writes, by the command line.
+    const history = (await platformConfig.listHistory(db)).filter((h) => h.changes.some((c) => c.key === key)).slice(0, 2);
+    assert.deepEqual(history.map((h) => h.updatedBy.kind), ['cli', 'cli']);
+
+    // The platform-trail records, flagged as a shortening.
+    const storage = require('storages').auditStorage;
+    if (config.get('audit:active') !== true || storage?.acceptsPlatformTrail?.() !== true) return this.skip();
+    const { PLATFORM_TRAIL_USER_ID } = require('storages/interfaces/auditStorage/AuditStorage.ts');
+    const trail = await storage.forUser(PLATFORM_TRAIL_USER_ID);
+    const records = (await trail.getEvents({ query: [{ type: 'streamsQuery', content: [[{ any: ['action-admin.cli.platformConfig.ledgerRetentionShortened'] }]] }] }))
+      .filter((e) => e.time >= since)
+      .map((e) => e.content.record)
+      .sort((a, b) => (a.diff.after === null ? 1 : 0) - (b.diff.after === null ? 1 : 0));
+    assert.equal(records.length, 2, JSON.stringify(records));
+    for (const r of records) {
+      assert.equal(r.shortening, true);
+      assert.equal(r.target.key, key);
+      assert.equal(r.subject.via, 'cli');
+    }
+    assert.deepEqual(records.map((r) => r.diff), [{ before: 3650, after: 2000 }, { before: 2000, after: null }]);
   });
 });

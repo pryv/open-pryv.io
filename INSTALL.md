@@ -397,10 +397,13 @@ node bin/platform-config.js seed
   to the next update or deletion, `webhooks.minIntervalMs` and `maxRetries` to the webhooks created after the change).
   A webhooks service run on its own (`webhooks.inProcess: false`) reads its files only.
 - `accountErasure.ledger.retentionDays` in the store only lengthens the retention: a write that lowers the row in
-  force, or deletes it, is refused (409 `platform-config-lengthen-only`; `bin/platform-config.js` refuses it too,
-  `--force` or not). 0 is forever, so from 0 to a number of days is a lowering. To shorten the retention, set it in
-  each core's files, and while a longer row is in the store pin the key there (`platform.configStore.localOnly`): the
-  row outranks the files. A row applies on a core only when it keeps the records at least as long as that core's own
+  force, or deletes it, is refused (409 `platform-config-lengthen-only`, the API and the portal alike;
+  `bin/platform-config.js` too, `--force` or not). 0 is forever, so from 0 to a number of days is a lowering. To
+  shorten it, from a core's shell: `node bin/platform-config.js set accountErasure.ledger.retentionDays <days>
+  --shorten-ledger-retention` (or `unset accountErasure.ledger.retentionDays --shorten-ledger-retention`), run as the
+  OS user the server runs as. The write is recorded in this core's platform trail
+  (`admin.cli.platformConfig.ledgerRetentionShortened`), and the next pass of the sweep purges the erasure records
+  past the shorter retention. A row applies on a core only when it keeps the records at least as long as that core's own
   value (its files, or the default of 1825 days); otherwise the core keeps its value (`notApplied`). `inactivity.defaultDays`
   and `managedStorage.retentionDays` take a number of days in the store: "none" is the removal of the row (the files'
   value).
