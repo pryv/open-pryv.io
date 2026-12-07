@@ -61,14 +61,28 @@ describe('[CJSO] command-line tools: logs on stderr, output on stdout', function
     assert.deepStrictEqual(missing, []);
   });
 
-  it('[CJSO2] `admin.js limits report --json` and `cmc audit-peers --json`: stdout is the JSON document only', () => {
-    for (const args of [['limits', 'report', '--json'], ['cmc', 'audit-peers', '--offline', '--json']]) {
+  // Whatever the database holds when it runs (earlier suites leave accounts
+  // and CMC relationships): `cmc audit-peers --offline` then exits 4 (not
+  // checked) and writes one JSON line per relationship before its summary.
+  it('[CJSO2] `admin.js limits report --json` and `cmc audit-peers --json`: stdout is JSON only', () => {
+    const cases = [
+      { args: ['limits', 'report', '--json'], exits: [0, 1] },
+      // 0 all verified, 1 an account unreadable, 3 findings, 4 not checked
+      { args: ['cmc', 'audit-peers', '--offline', '--json'], exits: [0, 1, 3, 4], lines: true }
+    ];
+    for (const { args, exits, lines } of cases) {
       const res = runCli('admin.js', args);
-      assert.ok(res.status === 0 || res.status === 1, args.join(' ') + ': ' + res.stderr);
+      const what = args.join(' ') + ' (exit ' + res.status + ')';
+      assert.ok(exits.includes(res.status), what + ': ' + res.stderr);
       // the logs were on, and went to stderr
-      assert.match(res.stderr, /\[admin:/, args.join(' '));
-      assert.doesNotMatch(res.stdout, /\[admin:/, args.join(' '));
-      assert.strictEqual(typeof JSON.parse(res.stdout), 'object', args.join(' '));
+      assert.match(res.stderr, /\[admin:/, what);
+      assert.doesNotMatch(res.stdout, /\[admin:/, what);
+      if (lines) {
+        const docs = res.stdout.trim().split('\n').map((line) => JSON.parse(line));
+        assert.ok(docs.at(-1).summary != null, what + ': ends with its summary');
+      } else {
+        assert.strictEqual(typeof JSON.parse(res.stdout), 'object', what);
+      }
     }
   });
 
