@@ -12,12 +12,14 @@ const require = createRequire(import.meta.url);
 /**
  * Middleware factories for the CMC plugin's write-hooks.
  *
- * Each factory takes a `deps` object (errors factory, logger) and returns
- * an api-server-shaped middleware: `(context, params, result, next) → void`.
+ * Each factory takes a `deps` object (errors factory, and per hook a mall,
+ * a logger, ...; the internal read guards take none) and returns an
+ * api-server-shaped middleware: `(context, params, result, next) → void`.
  *
- * These are pure factories — no module-level side effects, no api-server
- * imports — so they can be unit-tested with fake deps. Wiring into the
- * real chain lives in api-server (see methods/events.ts + methods/streams.ts).
+ * These are pure factories (no module-level side effects, no api-server
+ * imports) so they can be unit-tested with fake deps. Wiring into the
+ * real chain lives in api-server (see methods/events.ts, methods/streams.ts
+ * and methods/accesses.ts).
  */
 
 const C = require('./constants.ts');
@@ -49,11 +51,6 @@ type Deps = {
 };
 
 /**
- * The from-stamping hook's dependencies. `memberAttributionOf` reads the
- * group account's `cmcGroup.memberAttribution` setting (absent: `member`);
- * `mall` holds the group's pseudonym key (needed for `pseudonym` only).
- */
-/**
  * The receiving-side chat hook's dependencies: the accesses (and, for the
  * group test, the events: pseudonym key, member ledger) of the receiving
  * account, and whether the catalogue in force accepts a `{ pseudonym }`.
@@ -66,6 +63,11 @@ type ChatServerOwnedDeps = {
   acceptsPseudonymSentBy?: () => Promise<boolean> | boolean;
 };
 
+/**
+ * The from-stamping hook's dependencies. `memberAttributionOf` reads the
+ * group account's `cmcGroup.memberAttribution` setting (absent: `member`);
+ * `mall` holds the group's pseudonym key (needed for `pseudonym` only).
+ */
 type StampingDeps = Deps & {
   memberAttributionOf?: (userId: string) => Promise<MemberAttribution> | MemberAttribution;
   mall?: PseudonymMall;
@@ -99,7 +101,7 @@ type MethodContext = {
   [k: string]: unknown;
 };
 type MethodNext = (err?: unknown) => unknown;
-// Per-method call params — heterogeneous across the hooked methods
+// Per-method call params, heterogeneous across the hooked methods
 // (events.create / streams.* / accesses.*); each hook narrows the
 // fields it reads.
 type HookParams = {
@@ -123,17 +125,20 @@ type HookResult = {
 type Middleware = (context: MethodContext, params: HookParams, result: HookResult, next: MethodNext) => unknown | Promise<unknown>;
 
 /**
- * events.create hook — validates cmc/* event content against its schema.
+ * events.create hook: validates CMC event content against its schema (also
+ * run on updates by createEventUpdateGuardHook).
  *
  * Behaviour:
  * - If `context.newEvent.streamIds` contains no `:_cmc:*` stream, passthrough.
- * - If the event type isn't a `cmc/*` type, passthrough (app-defined types
- *   under :_cmc:apps:* are not schema-validated by CMC).
+ * - If the event type isn't a CMC type (`C.isCmcEventType`), passthrough
+ *   (app-defined types under :_cmc:apps:* are not schema-validated by CMC);
+ *   same for a CMC type with no registered validator.
  * - Otherwise validate via validators.validate(type, content); reject with
  *   `cmc-invalid-event-content` on failure.
  *
- * Sets `context.cmc = { isCmcEvent, eventType?, region? }` so downstream
- * middleware in api-server / hfs-server / etc. can branch.
+ * Sets `context.cmc = { isCmcEvent, streamIds, eventType? }` (the `:_cmc:*`
+ * stream ids; the type when it is a CMC one) so downstream middleware can
+ * branch.
  */
 function createCmcContentValidationHook (deps: Deps): Middleware {
   return function cmcContentValidationHook (context, params, result, next) {
@@ -150,7 +155,7 @@ function createCmcContentValidationHook (deps: Deps): Middleware {
 
     const type: unknown = event.type;
     // Recognise CMC types via the centralised set rather than a single
-    // prefix check — after the rename to class/format-style names, types
+    // prefix check: after the rename to class/format-style names, types
     // span four classes (consent/*, message/chat-cmc, notification/cmc-*,
     // cmc-internal/*) so a `startsWith('cmc/')` would miss most of them.
     const isCmcType = C.isCmcEventType(type);
@@ -159,19 +164,19 @@ function createCmcContentValidationHook (deps: Deps): Middleware {
     }
 
     if (!isCmcType) {
-      // App-defined type in a :_cmc:* stream — pass through. Useful for app
+      // App-defined type in a :_cmc:* stream: pass through. Useful for app
       // organizational metadata under :_cmc:apps:* (e.g. a 'collector/metadata'
       // event the app uses for its own purposes). After the class/format
       // rename the CMC types share their class namespaces (consent, message,
       // notification) with potentially app-defined formats; we no longer
-      // try to claim every event in those classes — only the exact set of
+      // try to claim every event in those classes: only the exact set of
       // CMC-known types is intercepted for content validation.
       return next();
     }
 
     if (!validators.isKnownEventType(type)) {
       // Edge: a CMC-known type with no registered validator (e.g. ET_RETRY,
-      // which is plugin-internal). Pass through — no app-side validation
+      // which is plugin-internal). Pass through: no app-side validation
       // applies.
       return next();
     }
@@ -247,8 +252,9 @@ const SERVER_ONLY_TYPES = new Set<string>([C.ET_MEMBER_REVOKE, C.ET_RELATIONSHIP
 /**
  * events.create hook: `consent/member-revoke-cmc` (the server's record of an
  * offboarding sweep) and `consent/relationship-cmc` (the server's record of a
- * relationship) are written by the plugin through the mall; a client write of
- * either type, with any token, is refused (403, `cmc-protected-event-write`).
+ * relationship) are written by the plugin through the mall; a client create
+ * of either type, with any token, is refused (403, `cmc-protected-event-write`).
+ * An update keeps their content as stored (preserveServerOwnedContent).
  */
 function createMemberRevokeWriteGuardHook (deps: Deps): Middleware {
   return function cmcMemberRevokeWriteGuard (context, _params, _result, next) {
@@ -285,23 +291,23 @@ function reservedParentError (deps: Deps, parentId: string, streamId: unknown): 
 }
 
 /**
- * streams.create hook — rejects creates of reserved CMC streams, and creates
+ * streams.create hook: rejects creates of reserved CMC streams, and creates
  * under a reserved parent.
  *
  * Behaviour, on the new stream's id:
  * - If the target stream-id isn't under `:_cmc:`, passthrough (to the
  *   parent check).
- * - If the target is exactly one of the plugin-managed reserved parents
- *   (`:_cmc:`, `:_cmc:inbox`, `:_cmc:apps`, `:_cmc:_internal`,
- *   `:_cmc:_internal:retries`), reject — these are auto-provisioned by
- *   the CMC plugin on user creation.
+ * - If the target is exactly one of the six reserved parents
+ *   (`C.RESERVED_PARENT_STREAM_IDS`: `:_cmc:`, `:_cmc:inbox`, `:_cmc:apps`,
+ *   `:_cmc:_internal`, `:_cmc:_internal:retries`, `:_cmc:_internal:members`),
+ *   reject: the CMC plugin provisions these (at user creation, else lazily).
  * - If the target is at or beneath a plugin-managed sub-segment
  *   (`chats` / `collectors`) anywhere under `:_cmc:apps:<app-code>:...`,
- *   reject — the plugin auto-creates these at acceptance time.
+ *   reject: the plugin auto-creates these at acceptance time.
  * - If the target is otherwise under `:_cmc:apps:` (user-creatable region),
  *   passthrough.
  * - Otherwise (any other `:_cmc:*` location, e.g. `:_cmc:_internal:*`),
- *   reject — user code may not create plugin-managed streams.
+ *   reject: user code may not create plugin-managed streams.
  *
  * Then on `parentId`, whatever the id (a plain id, or none): a parent inside
  * a plugin-managed region (`isReservedParentId`) is refused with the same
@@ -347,7 +353,7 @@ function createStreamCreateReservedRootHook (deps: Deps): Middleware {
 }
 
 /**
- * streams.update hook — a plugin-managed stream cannot be trashed.
+ * streams.update hook: a plugin-managed stream cannot be trashed.
  *
  * `streams.update` takes `{ id, update: { trashed?, parentId?, ... } }`.
  * Trashing a plugin-managed stream (`:_cmc:inbox`, the `:_cmc:_internal`
@@ -381,20 +387,21 @@ function createStreamUpdateReservedRootHook (deps: Deps & { mall?: { accesses: M
 }
 
 /**
- * streams.delete hook — reserved-root immutability.
+ * streams.delete hook: reserved-root immutability.
  *
  * Symmetric counterpart to `createStreamCreateReservedRootHook`. Even
  * a personal token (which bypasses per-access permission checks via
  * `AccessLogic._canManageStream` returning true for personal) MUST NOT
  * be able to delete one of the plugin-auto-provisioned reserved
- * parents — deleting `:_cmc:` would silently break every active CMC
+ * parents: deleting `:_cmc:` would silently break every active CMC
  * relationship on the account because subsequent inbox / chat /
  * system events would land on a non-existent parent and 400.
  *
- * Behaviour mirrors the create-hook decisions:
+ * Behaviour mirrors the create-hook decisions (refusals carry
+ * `cmc-reserved-stream-undeletable`):
  *   - Outside `:_cmc:` → passthrough.
- *   - Hit a reserved parent (`:_cmc:`, `:_cmc:inbox`, `:_cmc:apps`,
- *     `:_cmc:_internal`, `:_cmc:_internal:retries`) → reject.
+ *   - Hit one of the six reserved parents (`C.RESERVED_PARENT_STREAM_IDS`,
+ *     see the create hook) → reject.
  *   - Inside `:_cmc:apps:` and NOT under a `chats|collectors` segment
  *     (i.e. `isUserCreatableStreamId(id) === true`) → passthrough.
  *   - A chat / collector stream (`…:chats:<slug>`, `…:collectors:<slug>`)
@@ -489,15 +496,14 @@ async function relationshipEnded (mall: { accesses: MallAccessesLike } | undefin
 /**
  * Lazy auto-provision hook for the reserved `:_cmc:*` parents.
  *
- * Accounts that pre-date the CMC deploy — and every account on a
- * platform where creation-time provisioning is off — don't have the
+ * Accounts that pre-date the CMC deploy, and any account whose
+ * creation-time provisioning failed (best effort: business/src/users/
+ * repository.ts does not fail the registration for it), don't have the
  * six reserved parents (`:_cmc:`, `:_cmc:inbox`, `:_cmc:apps`,
  * `:_cmc:_internal`, `:_cmc:_internal:retries`, `:_cmc:_internal:members`;
  * the last one is also created lazily by the member ledger on accounts
  * provisioned before it existed, since the probe below reads `:_cmc:` only).
- * Creation-time
- * provisioning stays disabled (account-suite constraint), so they are
- * provisioned lazily, on the account's first `:_cmc:*` operation.
+ * They are provisioned lazily, on the account's first `:_cmc:*` operation.
  *
  * "First operation" includes READS. Wiring this only into the write
  * paths left every read-first consumer permanently broken: an app whose
@@ -516,15 +522,15 @@ async function relationshipEnded (mall: { accesses: MallAccessesLike } | undefin
  *     or the event type is a CMC type.
  *   - streams.create: the new stream's id is `:_cmc:*`.
  *   - events.get (read path): `params.streams` references a `:_cmc:*`
- *     id — string form or `{streamId}` object form.
+ *     id (string form, `{streamId}` object form, or an any/all/not list).
  *   - accesses.create/update: called directly by the app-scope
  *     provisioning hook before it creates a `:_cmc:apps:<app>` leaf.
  *
  * Cost guard (this now sits on a polling path): a per-process memo of
  * already-ensured user-ids short-circuits repeat calls, and on a memo
  * miss a single cheap stream read decides whether provisioning is
- * needed at all — so the steady state of an inbox watcher is one Set
- * lookup, not five create attempts.
+ * needed at all, so the steady state of an inbox watcher is one Set
+ * lookup, not six create attempts.
  *
  * Failure is non-fatal (logged): the downstream call surfaces its own
  * clearer error if provisioning truly didn't take.
@@ -600,13 +606,14 @@ function createEnsureReservedParentsHook (deps: ProvisionDeps): Middleware {
 }
 
 /**
- * events.get hook — defense-in-depth: strip any
+ * events.get hook, defense-in-depth: strip any
  * `:_cmc:_internal:*` stream-ids from `params.streams` (string form OR
  * `{streamId, ...}` object form) before the query reaches the store.
  *
  * Today the plugin auto-provisions internal streams (`:_cmc:_internal`,
- * `:_cmc:_internal:retries`, `:_cmc:_internal:offer:*`,
- * `:_cmc:_internal:responses:*`) with no app-visible permissions, so
+ * `:_cmc:_internal:retries`, `:_cmc:_internal:members`,
+ * `:_cmc:_internal:offer:*`, `:_cmc:_internal:responses:*`) with no
+ * app-visible permissions, so
  * an explicit query for an internal id returns empty regardless. This
  * hook is the belt-and-braces against future regressions (e.g. an
  * admin permission bundle inadvertently granting read on the subtree,
@@ -620,7 +627,7 @@ function createEnsureReservedParentsHook (deps: ProvisionDeps): Middleware {
  * direct stream-id targeting; the wildcard residual is closed at the
  * `*`-expansion seam, not here).
  *
- * MUST be wired AFTER `coerceStreamsParam` — that step normalises the
+ * MUST be wired AFTER `coerceStreamsParam`: that step normalises the
  * wire forms (a single-value `streams=<id>` arrives as a bare string,
  * not an array) into an array, so running before it would let a
  * single-value internal query slip past the array filter.
@@ -649,7 +656,7 @@ function createEventsGetInternalGuardHook (): Middleware {
 }
 
 /**
- * events.getOne hook — defense-in-depth: if the fetched
+ * events.getOne hook, defense-in-depth: if the fetched
  * event lives in `:_cmc:_internal:*`, return 404 instead of leaking
  * its existence (mirrors the existing pattern for hidden system
  * streams in `checkIfAuthorized`).
@@ -657,7 +664,7 @@ function createEventsGetInternalGuardHook (): Middleware {
  * Wired AFTER the existing `findEvent` middleware (which loads
  * `context.event`) so this hook sees the resolved event. Does NOT
  * mutate the event when it has mixed streamIds (some internal, some
- * not) — caller invariant is that internal events are *only* in the
+ * not): caller invariant is that internal events are *only* in the
  * internal subtree, so any presence of an internal id means "this
  * shouldn't be visible at all".
  */
@@ -679,7 +686,7 @@ function createEventGetOneInternalGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * streams.get hook — defense-in-depth: prune the
+ * streams.get hook, defense-in-depth: prune the
  * `:_cmc:_internal` subtree from the response tree. The tree returned
  * by `findAccessibleStreams` is shaped as a forest of `{id, children}`
  * nodes; we recursively drop any node whose id starts in the internal
@@ -707,14 +714,15 @@ function createStreamsGetInternalGuardHook (): Middleware {
 }
 
 /**
- * events.create hook — `content.from` forge-prevention for
+ * events.create hook (also run on updates by createEventUpdateGuardHook):
+ * `content.from` forge-prevention for
  * chat / system messages delivered into our per-app streams by a
  * counterparty-marked access (i.e. peer outbound POSTs that landed on
  * our :_cmc:apps:<app>:[<sub>:]chats:<slug> or
  * :_cmc:apps:<app>:[<sub>:]collectors:<slug>).
  *
  * `inboxWriteHook` already handles writes to `:_cmc:inbox` (lifecycle
- * events) — including from-stamping with stricter validation
+ * events), including from-stamping with stricter validation
  * (rejection on missing identity). This hook is the sibling for
  * non-inbox CMC writes coming from peers. The peer's authentication
  * token is a counterparty-marked shared access on our server; its
@@ -726,12 +734,16 @@ function createStreamsGetInternalGuardHook (): Middleware {
  *
  * Behaviour:
  *   - Passthrough if no `context.newEvent`.
- *   - Passthrough if writer is not a counterparty-marked access
- *     (i.e. self-writes from a personal/app token — local content.from
- *     is the app's hygiene problem, not a cross-actor forge vector).
- *   - Passthrough if event type isn't a chat/system family member.
- *   - Passthrough on writes to `:_cmc:inbox` — `inboxWriteHook` owns
+ *   - Passthrough if event type isn't a chat/system family member (chat,
+ *     alert, ack, scope request, scope update).
+ *   - Passthrough if writer is not a relationship access (role
+ *     `counterparty` or `member`), i.e. self-writes from a personal/app
+ *     token: local content.from is the app's hygiene problem, not a
+ *     cross-actor forge vector (a chat create still loses `sentBy`, below).
+ *   - Passthrough on writes to `:_cmc:inbox`: `inboxWriteHook` owns
  *     those (different rejection semantics on missing identity).
+ *   - An access without a stored counterparty identity is refused
+ *     (`cmc-counterparty-identity-missing`).
  *   - Otherwise: overwrite content.from with the access's stored
  *     counterparty identity.
  *
@@ -783,7 +795,7 @@ function createCounterpartyFromStampingHook (deps: StampingDeps): Middleware {
 
     const counterparty = accessCmc.counterparty;
     if (counterparty?.username == null || counterparty?.host == null) {
-      // No identity stored on access — can't stamp safely. Reject so the
+      // No identity stored on access: can't stamp safely. Reject so the
       // peer's malformed access surfaces rather than persisting a write
       // with whatever they hand-crafted.
       return next(deps.errors.invalidOperation(
@@ -1012,6 +1024,12 @@ async function namesOwnSide (context: MethodContext, deps: { mall?: { accesses: 
  * recorded) permit everything, as documented. A relationship provisioned
  * without chat has no chat stream or permission, so its write fails earlier;
  * this hook is what protects relationships provisioned before that.
+ *
+ * A membership access (role `member`) is judged first, with its own id
+ * (`cmc-member-channel-not-supported`): it may only create a chat reply on a
+ * patient chat stream of its teams (memberChatRefusal), within its chat
+ * budget (429 `cmc-member-chat-rate-limited` when spent); any other chat,
+ * alert or ack write of it, an update included, is refused.
  */
 type ChatBudget = {
   reserve: (kind: 'chat', membershipAccessId: string) => Promise<{ ok: true } | { ok: false; retryAfterSeconds: number }>;
@@ -1146,13 +1164,16 @@ function isPersonalAccess (access: MethodContext['access']): boolean {
  * Refused (403, `cmc-protected-event-write`):
  *   - any update of an event that is, or would be, on `:_cmc:inbox` or under
  *     `:_cmc:_internal` (those records are written by peers and the plugin;
- *     the latter whatever the token);
- *   - a type change to or from a CMC type.
+ *     the latter whatever the token, a personal one included);
+ *   - a type change to or from a CMC type;
+ *   - an update of a member record (MEMBER_RECORD_TYPES, below).
+ * A counterparty's change to a channel message it did not write is refused
+ * first (403, `cmc-counterparty-not-author`).
  * Then, as on create: the CMC content is validated on the merged event, and a
  * counterparty's `content.from` is stamped from its access.
- * A personal access is not restricted, but its update is validated as its
- * create would be, when it changes the content, the type or the streams.
- * Personal accesses pass through unchanged.
+ * A personal access is not restricted otherwise, but its update is validated
+ * as its create would be, when it changes the content, the type or the
+ * streams.
  */
 // The group account's member records: the ask (`consent/member-access-cmc`)
 // and the offboarding sweep (`consent/member-revoke-cmc`), and the record of a
@@ -1164,8 +1185,10 @@ const MEMBER_RECORD_TYPES = new Set<string>([C.ET_MEMBER_ACCESS, C.ET_MEMBER_REV
 /**
  * events.delete hook: an app or shared access may not delete a member record
  * (above), nor an event on `:_cmc:inbox` or under `:_cmc:_internal` (403,
- * `cmc-protected-event-write`). Runs after the stored event is loaded
- * (`context.oldEvent`). Personal accesses pass through unchanged.
+ * `cmc-protected-event-write`); a membership may not delete a chat message
+ * (same id), and a counterparty may not delete a channel message it did not
+ * write (403, `cmc-counterparty-not-author`). Runs after the stored event is
+ * loaded (`context.oldEvent`). Personal accesses pass through unchanged.
  */
 // The message types of a CMC channel (chat, system messages, scope requests
 // and updates): the ones a peer delivers.
@@ -1355,7 +1378,8 @@ function createInternalWriteGuardHook (deps: Deps): Middleware {
 /**
  * accesses.create / accesses.update hook: an app or shared access may not
  * grant a permission on the plugin-internal subtree (`:_cmc:_internal`: the
- * capability offers and responses, the retry queue), whatever a `*`
+ * capability offers and responses, the retry queue, the member ledger),
+ * whatever a `*`
  * permission of its own would resolve to (403, `cmc-protected-stream-grant`).
  * A capability's offer is valid only because nothing but the requester's core
  * writes or exposes its offer stream (handleAccept). Personal accesses pass.
@@ -1379,7 +1403,7 @@ function createAccessInternalPermissionsGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * accesses.create / accesses.update hook — forge-prevention.
+ * accesses.create hook: forge-prevention.
  *
  * The `clientData.cmc` namespace is owned end-to-end by the CMC plugin:
  * `role`, `appCode`, `counterparty`, `capability`, `requestEventId`,
@@ -1392,12 +1416,17 @@ function createAccessInternalPermissionsGuardHook (deps: Deps): Middleware {
  * `capability.state` to confuse the lifecycle.
  *
  * The CMC plugin reaches the storage layer via `mall.accesses.create` /
- * `mall.accesses.update`, NOT via the api-server route — so blocking
+ * `mall.accesses.update`, NOT via the api-server route, so blocking
  * `clientData.cmc.*` at the route level is safe.
  *
  * Behaviour: if `params.clientData?.cmc != null` (any nested fields),
- * reject with `cmc-clientdata-cmc-forbidden`. Other `clientData.*` keys
- * pass through unchanged.
+ * reject with `cmc-clientdata-cmc-forbidden`, with one exception: a
+ * delegable (`app`) consent grant may create a member's child access with
+ * exactly `{ role: 'member-child', member: { username, host } }`
+ * (memberChildStamp), stored rebuilt from the grant; a malformed stamp, or
+ * a `*` / `:_cmc:` permission on such a child, is refused with
+ * `cmc-member-stamp-invalid`. Other `clientData.*` keys pass through
+ * unchanged.
  *
  * Pair: `createAccessUpdateForgePreventionHook` does the same for the
  * `params.update.clientData.cmc` path on `accesses.update`.
@@ -1541,12 +1570,12 @@ function createAccessUpdateStampGuardHook (deps: Deps): Middleware {
 }
 
 /**
- * accesses.create / accesses.update post-hook — per-app appScope lazy provisioning.
+ * accesses.create / accesses.update post-hook: per-app appScope lazy provisioning.
  *
  * The reserved parents under `:_cmc:` are pre-provisioned at user
- * creation by `provisioning.ts`. Per-app sub-trees under
- * `:_cmc:apps:<app-code>` were historically created on demand at
- * CMC-acceptance time (see `provisioning.ts:21-26`). The OAuth-grant
+ * creation by `provisioning.ts` (best effort; ensured again here). Per-app
+ * sub-trees under `:_cmc:apps:<app-code>` were historically created on
+ * demand at CMC-acceptance time (see the `provisioning.ts` header). The OAuth-grant
  * flow used by doctor-dashboard never reaches an acceptance event
  * before the first invite, so the per-app *root* `:_cmc:apps:<app-code>`
  * is missing when downstream `streams.create` for a child of it runs,
@@ -1556,19 +1585,19 @@ function createAccessUpdateStampGuardHook (deps: Deps): Middleware {
  * `result.access.permissions` is the post-state. It scans those perms
  * for any `streamId` resolving to a valid app-code via `getAppCode()`
  * and pre-creates the leaf `:_cmc:apps:<app-code>` as a child of
- * `:_cmc:apps` via mall.streams.create — bypassing api-server
- * middleware, the same pattern `provisioning.ts:provisionUserStreams`
- * uses (otherwise the reserved-root hook would reject the create).
+ * `:_cmc:apps` through the mall (createUnderReservedParent), bypassing
+ * api-server middleware and the access's own stream permissions, the same
+ * pattern `provisioning.ts:provisionUserStreams` uses.
  *
  * Deep app sub-trees (`:_cmc:apps:<app>:chats:*` /
  * `:_cmc:apps:<app>:<...>:collectors:*`) keep their on-demand-at-
- * acceptance-time behaviour — this hook only provisions the leaf root.
+ * acceptance-time behaviour: this hook only provisions the leaf root.
  *
  * Provisioning failures are logged but do NOT fail the access response:
  * the access already exists, surfacing an error here would confuse the
  * caller (access stored but response 5xx). If the stream truly can't be
  * created, the caller's first `streams.create` against the child will
- * surface the same downstream error — matching pre-fix behaviour, not
+ * surface the same downstream error, matching pre-fix behaviour, not
  * worse.
  */
 
@@ -1584,7 +1613,7 @@ type ProvisionDeps = {
   logger?: ProvisionLogger;
 };
 
-// Matches the slug.ts SLUG_PIECE_RE — `manage` perm on an app-code
+// Matches the slug.ts SLUG_PIECE_RE: a permission on an app-code
 // segment is only allowed to provision a stream whose name passes the
 // same shape check the rest of the plugin uses for slug pieces.
 const APP_CODE_RE = /^[a-z0-9-]+$/;
@@ -1626,7 +1655,7 @@ function createAccessProvisionAppScopeHook (deps: ProvisionDeps): Middleware {
     // once the reserved tree has been provisioned. On a grant-first
     // account (an access minted before any other CMC operation) that
     // parent is absent and every leaf create below fails with
-    // `unknown-referenced-resource` — the same read-first class of gap
+    // `unknown-referenced-resource`: the same read-first class of gap
     // as open-pryv.io#111, reached through the access path. Ensure the
     // tree first (memoised + probe-guarded, so this is nearly free).
     try {
@@ -1695,8 +1724,9 @@ function createAccessProvisionAppScopeHook (deps: ProvisionDeps): Middleware {
 function createEnsureAcceptScopeHook (deps: ProvisionDeps): Middleware {
   return async function cmcEnsureAcceptScope (context, params, _result, next) {
     const userId = context?.user?.id;
-    // Runs before the stream existence check, which is also where
-    // `context.newEvent` gets set: read the event from the call params.
+    // Runs before the stream existence check and before `context.newEvent`
+    // is set (applyPrerequisitesForCreation): read the event from the call
+    // params.
     const newEvent = (context?.newEvent ?? params) as MethodContext['newEvent'] | null | undefined;
     if (userId == null || newEvent == null) return next();
     if (newEvent.type !== C.ET_ACCEPT && newEvent.type !== C.ET_REFUSE) return next();

@@ -16,7 +16,8 @@ import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — system-channel handlers (alerts + acks).
+ * CMC plugin: system-channel handlers (alerts, acks, scope requests and
+ * scope updates).
  *
  * The system channel carries operator-grade signalling between a user and
  * a counterparty: e.g. a peer is down, a scope-change happened, the
@@ -26,12 +27,13 @@ const require = createRequire(import.meta.url);
  *
  * Plugin orchestration (mirror of chat):
  *   1. Parse the trigger stream-id to extract counterparty slug + app scope.
- *   2. Resolve the user's counterparty-access by (app-code, username, host).
+ *   2. Resolve the user's relationship access by (scope stream,
+ *      counterparty slug, app-code).
  *   3. Look up the remote system stream-id stored on the access's
- *      clientData.cmc.counterparty.remoteCollectorStreamId (filled at
- *      acceptance time). For now, callers may pass it
- *      explicitly via the access.
- *   4. POST `notification/alert-cmc` or `notification/ack-cmc` to the peer.
+ *      clientData.cmc.counterparty.remoteCollectorStreamId (filled when the
+ *      back-channel handshake completes).
+ *   4. POST the trigger's type and content (plus `from`) to the peer's
+ *      collectors stream.
  */
 
 const C = require('./constants.ts');
@@ -126,14 +128,7 @@ async function deliverSystemToPeer (params: DeliverSystemParams): Promise<Delive
   });
 }
 
-/**
- * Shared dispatch core for notification/alert-cmc + notification/ack-cmc.
- *
- * Both event types share the same routing: pull counterparty access,
- * deliver to peer's collectors stream. The only thing that differs is
- * the type field carried into the peer body, so the handler accepts it
- * as a parameter.
- */
+/** The trigger types handleSystemEvent delivers. */
 const SYSTEM_EVENT_TYPES = new Set([
   C.ET_SYSTEM_ALERT,
   C.ET_SYSTEM_ACK,
@@ -141,6 +136,15 @@ const SYSTEM_EVENT_TYPES = new Set([
   C.ET_SYSTEM_SCOPE_UPDATE,
 ]);
 
+/**
+ * Shared delivery core for the SYSTEM_EVENT_TYPES.
+ *
+ * Every type shares the same routing: resolve the relationship access,
+ * deliver to the peer's collectors stream. The type field carried into the
+ * peer body is the trigger's own. Alerts and acks may address a membership
+ * and are refused when the relationship disabled `systemMessaging`; scope
+ * requests and updates address a counterparty grant only.
+ */
 async function handleSystemEvent (params: {
   userId: string;
   triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[] };
@@ -174,11 +178,11 @@ async function handleSystemEvent (params: {
 
   // Resolve the counterparty-access for this (appCode, counterparty).
   // The access stores the remote apiEndpoint + collectors stream-id.
-  // We need to map the hostSlug back to the actual host — we read both
+  // We need to map the hostSlug back to the actual host: we read both
   // off the access (the hostSlug in the trigger stream-id is just a
   // routing tag, the access's stored host is canonical).
   const accessesList = await deps.mall.accesses.get(userId, {});
-  // Resolve by the relationship's scope — the trigger arrived on
+  // Resolve by the relationship's scope: the trigger arrived on
   // `<scope>:collectors:<peer>`, so the scope identifies which of this
   // peer's relationships this alert belongs to. Shared with the inbound
   // matcher so stamping and delivery cannot disagree.
@@ -211,12 +215,12 @@ async function handleSystemEvent (params: {
   const notAllowed = relationshipHostFailure(deps, userId, chosen);
   if (notAllowed != null) return notAllowed;
 
-  // Features gating — the offer's negotiated
+  // Features gating: the offer's negotiated
   // `features.systemMessaging` is the relationship's binding contract.
-  // When the counterparty access carries
+  // When the relationship access carries
   // `clientData.cmc.features.systemMessaging === false`, alert + ack
   // sends are rejected. Scope-request / scope-update events are NOT
-  // subject to this gate — they're protocol-level (relationship
+  // subject to this gate: they're protocol-level (relationship
   // governance), not user-level messaging.
   const isUserMessaging = triggerEvent.type === C.ET_SYSTEM_ALERT ||
                           triggerEvent.type === C.ET_SYSTEM_ACK;
@@ -270,7 +274,7 @@ async function handleSystemEvent (params: {
 /**
  * Handle a `notification/alert-cmc` trigger.
  *
- * Thin wrapper around handleSystemEvent — kept distinct so the dispatch
+ * Thin wrapper around handleSystemEvent, kept distinct so the dispatch
  * switch is one-handler-per-event-type and future divergence (e.g. alert
  * needs to also write a local sentinel) is a localised change.
  */
@@ -304,14 +308,15 @@ async function handleSystemAck (params: {
 /**
  * Handle a `consent/scope-request-cmc` trigger.
  *
- * Issued when the LOCAL side wants to request additional permissions on
- * an existing data-grant the peer holds. The content carries the requested
- * permissions diff; this handler delivers it via the system channel.
+ * Issued when the LOCAL side (the collector) wants other permissions on the
+ * data-grant the peer issued to it. The content carries the requested
+ * permission set; this handler delivers it via the system channel, nothing
+ * is changed here.
  *
- * Peer-side application of the change (approval, applying the
- * accesses.update) happens on the peer when they receive
- * consent/scope-update-cmc from us — that's a separate trigger
- * issued AFTER local consent.
+ * The grant is changed on the peer's account, if at all, once the peer's
+ * user consents: the peer writes its own `consent/scope-update-cmc` trigger
+ * (handleSystemScopeUpdate), which applies the change there and notifies
+ * this side.
  */
 async function handleSystemScopeRequest (params: {
   userId: string;
@@ -600,16 +605,16 @@ async function stampScopeRequest (
   }
 }
 
-/**
- * Best-effort: write the outcome recorded on the trigger (`applied`,
- * `accessId`, `newPermissions`) before the peer delivery, which may take up to
- * the outbound timeout. A reader polling the trigger then sees the truth while
- * delivery is still in flight, not a bare `delivered`. Only those keys are set,
- * on the trigger as stored at write time: the in-memory copy is the hydrated
- * one (it may carry a credential) and may be older than the row.
- */
 const TRIGGER_OUTCOME_KEYS = C.SCOPE_UPDATE_OUTCOME_FIELDS;
 
+/**
+ * Best-effort: write the outcome recorded on the trigger (`applied`,
+ * `accessRef`, `accessId`, `newPermissions`) before the peer delivery, which
+ * may take up to the outbound timeout. A reader polling the trigger then sees
+ * the truth while delivery is still in flight, not a bare `delivered`. Only
+ * those keys are set, on the trigger as stored at write time: the in-memory
+ * copy may be older than the row.
+ */
 async function persistTriggerOutcome (
   userId: string,
   triggerEvent: ScopeUpdateParams['triggerEvent'],
@@ -647,10 +652,11 @@ function writerOf (createdBy: unknown, accessList: AccessLike[]): { ref: string;
  * Handle a `consent/scope-update-cmc` trigger.
  *
  * The local grant change is APPLIED here, before the peer is notified, and
- * the trigger records it: `accessId`, `newPermissions` (the user-facing set
- * applied) and `applied: true` are written onto the trigger content, so a
- * `completed` status means the grant changed. A refusal applies nothing and
- * records `applied: false`.
+ * the trigger records it: `accessId`, `accessRef` (the grant's id with its
+ * new serial), `newPermissions` (the user-facing set applied) and
+ * `applied: true` are written onto the trigger content, so a `completed`
+ * status means the grant changed. A refusal applies nothing and records
+ * `applied: false`.
  *
  * Accepted shapes are listed on `resolveScopeUpdateTarget`. The collector
  * receives the same content (plus `from`), so it learns the permission set
@@ -723,15 +729,16 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   const machinery = Array.isArray(acc?.permissions) ? acc.permissions.filter(isCmcMachinery) : [];
   const mergedPerms = [...userFacing, ...machinery];
 
-  // Chain check (defense in depth) — the api-server's accesses.update
+  // Chain check (defense in depth): the api-server's accesses.update
   // route runs the equivalent `canUpdateAccess` + `canCreateAccess`
   // permission-subset checks in applyPrerequisitesForUpdate. The
   // mall.accesses.update path bypasses them. Personal tokens
   // short-circuit both to true; non-personal tokens are blocked by
   // cmcAcceptAccessGateHook at events.create already, so this re-check
   // closes the bypass for any path that reaches the handler without
-  // the gate. Skip when triggerAccess isn't plumbed (unit-test dispatch
-  // with mocked deps) — the gate is the primary guard.
+  // the gate. Skipped when triggerAccess isn't plumbed (unit-test dispatch
+  // with mocked deps, and a retry-loop re-dispatch, which replays a trigger
+  // the live attempt already checked): the gate is the primary guard.
   const triggerAccess = deps.triggerAccess;
   if (triggerAccess?.canUpdateAccess != null && triggerAccess?.canCreateAccess != null) {
     let canUpdate = true;

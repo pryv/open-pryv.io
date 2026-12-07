@@ -18,19 +18,19 @@
  * core the grant is unpaired, or, when its delivery was answered, kept for
  * good. This module ends that relationship, on both sides:
  *
- *   1. a fresh read of the account's accesses, and three guards, all
- *      required: the relationship carries this link's id (only an accept
- *      through this link writes it) with the `counterparty` role; the link
- *      names a consumer and it is not this relationship; and another
- *      relationship is positively that consumer (another access of the
- *      account whose reference is the link's, or the invite's
+ *   1. a fresh read of the account's accesses;
+ *   2. three guards, all required: the relationship carries this link's id
+ *      (only an accept through this link writes it) with the `counterparty`
+ *      role; the link names a consumer and it is not this relationship; and
+ *      another relationship is positively that consumer (another access of
+ *      the account whose reference is the link's, or the invite's
  *      `backChannelAccessId`, which a later revoke of the winner keeps);
- *   2. the member accesses made through its grant are swept (group accounts);
- *   3. the relationship record turns `ended` (`endedBy: 'self'`);
- *   4. the relationship access is deleted; one that survives fails the
+ *   3. the member accesses made through its grant are swept (group accounts);
+ *   4. the relationship record turns `ended` (`endedBy: 'self'`);
+ *   5. the relationship access is deleted; one that survives fails the
  *      accept retryably before anything is posted, so the accepter's grant
  *      stays alive for the next run (which reads it before its refusal);
- *   5. the accepter is told by a `consent/revoke-cmc` through the grant (its
+ *   6. the accepter is told by a `consent/revoke-cmc` through the grant (its
  *      core deletes the grant, and any older grant of the same relationship,
  *      and marks the accept withdrawn), once, queued for the retry loop when
  *      its core is down. A run cut between the delete and the notice leaves

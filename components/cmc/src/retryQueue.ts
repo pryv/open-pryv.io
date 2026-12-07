@@ -10,37 +10,42 @@ import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — outbound retry queue.
+ * CMC plugin: outbound retry queue.
  *
  * Zero new storage primitive: retry "queue" is just events in a hidden
  * companion stream `:_cmc:_internal:retries` (one event per pending
- * retry). The event content carries:
+ * retry). The event content carries (see RetryContent for the rest:
+ * originalCreatedBy, delivery, settledReason):
  *
  *   - originalEventId      : the trigger event we're re-attempting
- *   - originalType         : the cmc/* event type (e.g. consent/accept-cmc)
+ *   - originalType         : the CMC event type (e.g. consent/accept-cmc)
  *   - originalStreamIds    : original streamIds (for re-dispatch context)
  *   - originalContent      : original trigger content (so dispatch can
  *                            re-run with the same payload even if the
  *                            trigger event has been GC'd)
- *   - attempts             : number of attempts so far (1-based)
+ *   - attempts             : the number of the record's next loop attempt
+ *                            (1 at enqueue); on a failed-permanent record,
+ *                            the loop attempts made
  *   - lastFailureReason    : reason string from last attempt
  *   - lastFailureDetail    : detail object (optional)
  *   - nextAttemptAfter     : ms-epoch; loop skips events with future timestamps
  *   - status               : 'pending' | 'succeeded' | 'failed-permanent'
  *
- * Backoff schedule (ms): 1_000, 5_000, 25_000, 125_000, 600_000 — capped
- * at MAX_DELAY_MS = 10 minutes. After MAX_ATTEMPTS = 6 the event is
- * marked 'failed-permanent' and stops getting picked up; operator can
- * decide whether to delete or hand-process. When the peer answered 408 or
- * 429 with a Retry-After, the next attempt is no earlier than it says
- * (capped: RETRY_AFTER_MAX_MS, DELIVERY_RETRY_AFTER_MAX_MS).
+ * Backoff schedule (ms): 1_000, 5_000, 25_000, 125_000, then 600_000
+ * (capped at MAX_DELAY_MS = 10 minutes). After MAX_ATTEMPTS = 6 loop
+ * attempts the event is marked 'failed-permanent' and stops getting picked
+ * up; it is pruned after FAILED_RETENTION_MS (below). When the peer answered
+ * 408 or 429, or 503, with a Retry-After, the next attempt is no earlier than
+ * it says (capped: RETRY_AFTER_MAX_MS, DELIVERY_RETRY_AFTER_MAX_MS).
  *
  * A second kind of record, the DELIVERY (`content.delivery`), queues one
  * outbound request rather than a trigger: a `consent/revoke-cmc` notice
- * whose counterparty could not be reached. The trigger it came from is
- * already complete (the local teardown is authoritative) and the access
- * that held the peer endpoint is gone, so the record carries the endpoint
- * and the body itself; it is re-sent as is, on its own, longer schedule
+ * whose counterparty could not be reached, or the back-channel info an
+ * incoming accept sends back (consent/back-channel-cmc). The trigger it came
+ * from is already complete (for a revoke, the local teardown is
+ * authoritative and the access that held the peer endpoint is gone), so the
+ * record carries the endpoint and the body itself; it is re-sent as is, on
+ * its own, longer schedule
  * (DELIVERY_BACKOFF_BASE_MS × 5^n capped at DELIVERY_MAX_DELAY_MS: 1 min,
  * 5 min, 25 min, about 2 h, then 6 h; DELIVERY_MAX_ATTEMPTS = 8 re-sends
  * from the loop after the in-request round, about 27 h in all) and marked
@@ -56,12 +61,13 @@ const require = createRequire(import.meta.url);
  *
  * Terminal records are pruned by the loop: a succeeded one on the next
  * pass, a failed-permanent one after FAILED_RETENTION_MS. The loop reads
- * the stream in pages, so a pending record is never hidden behind newer
- * ones.
+ * the stream in pages (up to MAX_PAGES), so a pending record is not hidden
+ * behind newer ones.
  *
- * The loop is run by master workers on an interval; the actual
- * scheduling is wired separately. This module is pure: it depends only
- * on mall and an injected dispatch function.
+ * The loop is run on an interval by one designated API worker; the
+ * scheduling is wired separately (bootRetryLoop.ts). This module runs no
+ * timer of its own: it depends on the mall, an injected dispatch, the
+ * `fetch` in the dispatch deps (deliveries) and the configured seal.
  *
  * Credentials at rest. A pending record holds credentials: a delivery's
  * peer endpoint (its token), this account's own back-channel endpoint in a
@@ -101,7 +107,7 @@ const DELIVERY_BACKOFF_BASE_MS = 60_000;
 const STALE_AFTER_MS = 2 * 60 * 60 * 1000; // 2 h
 const DELIVERY_STALE_AFTER_MS = 30 * 60 * 60 * 1000; // 30 h
 const FAILED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000; // 30 d
-// The longest wait a peer's Retry-After (408 / 429) may impose on one
+// The longest wait a peer's Retry-After (408 / 429 / 503) may impose on one
 // attempt. A trigger record keeps its own cap (MAX_DELAY_MS), so its six
 // attempts stay well inside STALE_AFTER_MS; a delivery record waits at most
 // 30 min on the attempts whose normal delay is shorter, so its eight attempts
@@ -195,7 +201,8 @@ type DeliveryDeps = {
   fetch: (url: string, init?: Record<string, unknown>) => Promise<Response>;
   timeoutMs?: number;
   logger?: CmcLogger;
-  // Which platforms may be called (peerHostGate.ts); a revocation always is.
+  // Which platforms may be called (business/src/outbound/peerAllowList.ts,
+  // enforced by outbound.requestPeer); a revocation always is.
   peerPolicy?: PeerHostPolicy;
 };
 
@@ -235,8 +242,8 @@ const MAX_UNREADABLE_PATH_LENGTH = 200;
 /**
  * Set by the host once, at start (the core's token protection: its
  * `sealSecret` / `openSecret`); `null` unsets it. Without it, enqueueing
- * throws (every caller logs "could not be queued") and a sealed record
- * cannot be opened.
+ * throws (every caller logs that the record could not be written and goes
+ * on without it) and a sealed record cannot be opened.
  */
 function configureCredentialSeal (seal: CredentialSeal | null): void {
   credentialSeal = seal;
@@ -315,7 +322,7 @@ function nextAttemptAt (params: { attempts: number; now: number }): number {
 
 /**
  * The peer's Retry-After carried by a failure detail (`retryAfterMs`, set by
- * the handlers from an outbound 408 / 429), or null.
+ * the handlers from an outbound 408 / 429 / 503), or null.
  */
 function retryAfterHintOf (detail: unknown): number | null {
   if (detail == null || typeof detail !== 'object') return null;
@@ -473,7 +480,8 @@ function setDeliveryBackoffBaseMsForTests (ms: number | null): void {
 
 /**
  * Queue one outbound request whose first attempts failed retryably (the
- * peer down, a 5xx, a timeout): a revoke notice. `originalEventId` and
+ * peer down, a 5xx, a timeout): a revoke notice, or an incoming accept's
+ * back-channel info. `originalEventId` and
  * `originalType` name the trigger it came from, for the operator; the
  * request itself (`delivery`) is what the loop re-sends. Returns the record.
  */
@@ -856,8 +864,10 @@ function serverModification (deps: RetryDeps): { modified: number; modifiedBy: s
 /**
  * Process a single retry event: rebuild a synthetic trigger from
  * content, call dispatch, then either mark succeeded, increment attempts
- * (and schedule next), or mark failed-permanent if we've exhausted
- * MAX_ATTEMPTS.
+ * (and schedule next), or mark failed-permanent on a non-retryable reason
+ * or once MAX_ATTEMPTS is exhausted. A record whose credential does not
+ * open, a stale one and a server-authored accept are retired first, never
+ * dispatched; a delivery record goes to processDeliveryEvent.
  */
 async function processRetryEvent (params: {
   userId: string;
@@ -967,7 +977,7 @@ async function processRetryEvent (params: {
     c.originalContent = original;
   }
 
-  // Success path: dispatch returned status='completed' (handler ok).
+  // Success path: dispatch returned status 'completed' or 'delivered'.
   if (dispatched.status === 'completed' || dispatched.status === 'delivered') {
     await writeRecord(userId, retryEvent, { ...c, status: 'succeeded' }, deps);
     deps.logger?.debug?.('cmc/retry: succeeded', { retryEventId: retryEvent.id });
@@ -980,7 +990,7 @@ async function processRetryEvent (params: {
     await writeRecord(userId, retryEvent, {
       ...c,
       status: 'failed-permanent',
-      attempts: nextAttempts - 1,   // didn't actually take a new attempt
+      attempts: nextAttempts - 1,   // the loop attempts made; no next one
       lastFailureReason: dispatched.reason ?? 'unknown',
       lastFailureDetail: dispatched.detail ?? null,
     }, deps);
@@ -1094,8 +1104,9 @@ function isForeignRetryRecord (ev: RetryEvent): boolean {
 }
 
 /**
- * One pass of the retry loop: pull all due events from the retries
- * stream, process each.
+ * One pass of the retry loop: read the retries stream, prune terminal
+ * records, scrub old clear ones, retire foreign pending ones, then process
+ * up to `limit` due pending records, oldest first.
  */
 async function runRetryLoop (params: {
   userId: string;
@@ -1240,7 +1251,7 @@ async function runRetryLoop (params: {
  *   - cmc-handler-counterparty-unknown
  *   - cmc-handler-data-grant-no-apiendpoint
  *   - cmc-handler-data-grant-name-conflict (name collision survives the
- *     uniquified retry — no attempt can converge)
+ *     uniquified retry: no attempt can converge)
  *   - cmc-handler-delivery-rejected (4xx), and the capability refusals
  *     reported in its place (consumed / invalidated / already accepted)
  *   - cmc-offer-empty-permissions
@@ -1320,7 +1331,7 @@ const NON_RETRYABLE_REASONS = new Set([
   // the writer's request; re-running can only reach the same verdict, and a
   // replay must never be what carries out a revoke the writer was refused.
   CmcErrorIds.REVOKE_FORBIDDEN,
-  // Wrong delivery stream is a property of the event, not of the moment —
+  // Wrong delivery stream is a property of the event, not of the moment:
   // re-running it can only reach the same verdict. Retrying would also hand a
   // peer probing this path six attempts instead of one.
   'cmc-back-channel-wrong-stream',
@@ -1384,7 +1395,7 @@ function isRetryableReason (reason: string, detail?: { peerReason?: string; reas
   if (detail?.peerReason === 'http-5xx') return true;
   if (detail?.peerReason === 'network') return true;
   if (detail?.peerReason === 'timeout') return true;
-  // Unknown reasons default to retryable (cheap insurance — the queue
+  // Unknown reasons default to retryable (cheap insurance: the queue
   // discards after MAX_ATTEMPTS anyway).
   return true;
 }

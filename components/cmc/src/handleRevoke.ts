@@ -13,7 +13,7 @@ import { accessBaseId } from 'business/src/accesses/refs.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — handleRevoke entry point.
+ * CMC plugin: handleRevoke entry point.
  *
  * Triggered by `consent/revoke-cmc` written to a user-managed
  * `:_cmc:apps:*` scope stream (the client helpers' default) or to a
@@ -23,26 +23,31 @@ const require = createRequire(import.meta.url);
  *   :_cmc:apps:<app-code>:[<path>:]collectors:<slug>
  *
  * Effect (acceptance-time chain):
- *   1. Resolve the local counterparty-access — by the trigger's
- *      `content.accessId` (authoritative), falling back to the
- *      (appCode + counterparty) tuple from the trigger stream or
- *      content.counterparty for legacy triggers without an id.
+ *   1. Resolve the local relationship access (counterparty or membership)
+ *      by the trigger's `content.accessId` (authoritative), falling back
+ *      to the (appCode + counterparty) tuple from the trigger stream or
+ *      content.counterparty for legacy triggers without an id. The
+ *      writer must be allowed to end it (mayRevokeRelationship).
  *   2. Look for a paired `role: 'data-grant'` access (legacy pairing
  *      model). NOTE: nothing in the current codebase stamps that role or
  *      `peerAccessId`, so this lookup never matches in practice and
- *      step 3 is effectively dead — retained only for accounts that may
+ *      step 3 is effectively dead, retained only for accounts that may
  *      still hold accesses minted under the old model.
- *   3. Delete that data-grant access locally, if one was found.
- *   4. Deliver `consent/revoke-cmc` to the peer via the counterparty-access's
- *      stored apiEndpoint. The receiving side classifies it as peer-delivered
- *      and runs `handleIncomingRevoke`, which deletes the access the revoke
- *      arrived through — i.e. OUR access on their account, the token this side
- *      was using against them. So both halves do die, but each is deleted by
- *      the server that hosts it: we never delete anything on the peer, and the
- *      peer-side teardown depends on delivery succeeding (see below).
- *   5. Delete our counterparty-access — this is the step that actually
+ *   3. Delete that data-grant access locally, if one was found. (Group
+ *      accounts: the member children of a patient relationship are swept
+ *      next, through its grant, before the endpoint is lost.)
+ *   4. Deliver `consent/revoke-cmc` to the peer via the relationship
+ *      access's stored peer endpoint. The receiving side classifies it as
+ *      peer-delivered and runs `handleIncomingRevoke`, which deletes the
+ *      access the revoke arrived through, i.e. OUR access on their account,
+ *      the token this side was using against them. So both halves do die,
+ *      but each is deleted by the server that hosts it: we never delete
+ *      anything on the peer, and the peer-side teardown depends on delivery
+ *      succeeding (see below).
+ *   5. Delete our relationship access: this is the step that actually
  *      enforces the revocation on our side (it destroys the token the
- *      peer was using against this account).
+ *      peer was using against this account). A revoked membership is then
+ *      swept; on the requester side the relationship record turns `ended`.
  *   6. Record it: on the requester side the single-use invite is stamped
  *      `revoked`; on the accepter side the person's `consent/accept-cmc`
  *      gets `content.withdrawal` (`by: 'revoke-cmc'`). Best-effort.
@@ -51,15 +56,16 @@ const require = createRequire(import.meta.url);
  * requester cancels an open invite via `consent/invalidate-link-cmc`,
  * and an invited party declines via `consent/refuse-cmc`. (An earlier
  * `content.capabilityUrl` branch tried to deliver pre-acceptance
- * revokes through the capability access; it was unreachable — no
- * client emits such triggers — and undeliverable — the capability
- * access has neither inbox permission nor counterparty role — so it
+ * revokes through the capability access; it was unreachable (no
+ * client emits such triggers) and undeliverable (the capability
+ * access has neither inbox permission nor counterparty role), so it
  * was removed.)
  *
- * Delivery failures DO NOT roll back the local deletes — local revocation
+ * Delivery failures DO NOT roll back the local deletes: local revocation
  * is the authoritative signal; peer eventual-consistency is the retry
- * loop's job. When delivery never succeeds, the peer never runs its own
- * teardown either, so our access on THEIR account outlives the relationship
+ * loop's job (the notice is queued when the loop runs and the peer was
+ * unreachable, see step 4 in the code). When delivery never succeeds, the
+ * peer never runs its own teardown either, so our access on THEIR account outlives the relationship
  * until their operator script prunes it. That is the residual cost of
  * best-effort delivery, not a second policy: on this side the revocation is
  * complete the moment step 5 returns.
@@ -109,7 +115,7 @@ type RevokeHandlerResult =
     // side knows must read this, not `ok`.
     peerNotified: boolean;
     peerDeliveryStatus?: number;
-    // Present only when peerNotified is false — why the peer was not
+    // Present only when peerNotified is false: why the peer was not
     // told, so the trigger event can report it instead of looking like
     // an unqualified success.
     deliveryFailure?: { reason: string; status?: number };
@@ -128,11 +134,12 @@ type RevokeHandlerResult =
  * Handle a `consent/revoke-cmc` trigger event.
  *
  * Inputs (on triggerEvent.content):
- *   - accessId: string                   — the relationship access to revoke
- *                                          (authoritative; the client helpers
- *                                          always send it)
- *   - counterparty: { username, host }   — legacy fallback selector
- *   - appCode: string                    — optional; narrows tuple matching
+ *   - accessId: string                   the relationship access to revoke
+ *                                        (authoritative; the client helpers
+ *                                        always send it)
+ *   - counterparty: { username, host }   legacy fallback selector
+ *   - appCode: string                    optional; narrows tuple matching
+ *   - scopeStreamId: string              optional; narrows tuple matching
  *
  * The handler reads counterparty + appCode from triggerEvent.streamIds
  * when the trigger sits on a chats/collectors stream-id. Falls back to
@@ -172,8 +179,8 @@ async function handleRevoke (params: {
   }
 
   // Source the (counterparty, appCode) tuple. Priority:
-  //   1. triggerEvent.streamIds — parse chats/collectors streams to extract slug + appCode
-  //   2. triggerEvent.content.{counterparty, appCode} — when triggered from :_cmc:inbox
+  //   1. triggerEvent.streamIds: parse chats/collectors streams to extract slug + appCode
+  //   2. triggerEvent.content.{counterparty, appCode}: legacy triggers that carry them
   let counterparty: Counterparty | null = null;
   let appCode: string | null = null;
   let scopeStreamId: string | null = null;
@@ -183,13 +190,13 @@ async function handleRevoke (params: {
     if (parsed != null) {
       appCode = parsed.appCode;
       scopeStreamId = parsed.scopeStreamId;
-      // Need the canonical host for outbound + access matching. The slug
-      // gives us hostSlug; we keep both and match on slug below.
+      // The slug gives only hostSlug; access matching below re-slugifies
+      // this host, so the approximation is enough to match on.
       counterparty = {
         username: parsed.counterparty.username,
-        // hostSlug → host fallback (caller-supplied content.counterparty
-        // takes priority if present, but we always have slug to match
-        // existing accesses).
+        // hostSlug → host approximation (dashes read as dots). The stream
+        // wins over content.counterparty, which is read only when no
+        // stream parses.
         host: parsed.counterparty.hostSlug.replace(/-/g, '.'),
       };
       break;
@@ -217,8 +224,8 @@ async function handleRevoke (params: {
   if (appCode == null && typeof triggerEvent.content?.appCode === 'string') {
     appCode = triggerEvent.content.appCode;
   }
-  // Forwarded revokes arriving on :_cmc:inbox carry the scope in content —
-  // there is no channel stream-id to parse on that path.
+  // A trigger on a plain scope stream has no channel stream-id to parse: it
+  // may carry the scope in content instead.
   if (scopeStreamId == null && typeof triggerEvent.content?.scopeStreamId === 'string') {
     scopeStreamId = triggerEvent.content.scopeStreamId;
   }
@@ -227,14 +234,14 @@ async function handleRevoke (params: {
   // data-grant access, then tear both down.
   //
   // Selection order:
-  //   1. `content.accessId` (when present) — resolved by id and required
+  //   1. `content.accessId` (when present): resolved by id and required
   //      to be a CMC relationship access. NO tuple fallback when the id
   //      doesn't resolve: on a duplicate revoke (access already gone,
   //      e.g. after a raw accesses.delete) a fallback would select a
   //      DIFFERENT relationship to the same counterparty and tear that
   //      one down instead.
-  //   2. (username, host, appCode) tuple match — legacy triggers without
-  //      an explicit id.
+  //   2. (username, host, appCode, scope) tuple match: legacy triggers
+  //      without an explicit id.
   const accesses = await mall.accesses.get(userId, {});
   let counterpartyAccess: AccessLike | null = null;
   if (explicitAccessId != null) {
@@ -252,7 +259,7 @@ async function handleRevoke (params: {
     }
     // The trigger may sit on a plain app-scope stream (the client
     // helpers default to the invite's own stream, which is neither
-    // chats nor collectors) — derive the counterparty identity from
+    // chats nor collectors): derive the counterparty identity from
     // the resolved access when the trigger didn't provide one.
     const cp = counterpartyAccess.clientData?.cmc?.counterparty;
     if (counterparty == null && typeof cp?.username === 'string' && typeof cp?.host === 'string') {
@@ -276,23 +283,25 @@ async function handleRevoke (params: {
   // priority: peerAccessId pointer, then counterparty-tuple match.
   const dataGrantAccess = findPairedDataGrant(accesses, counterpartyAccess, counterparty, appCode);
 
-  // Permission check — the trigger-writing access must be able to delete
-  // each target (data-grant + counterparty) per the standard
-  // AccessLogic.canDeleteAccess rule (the same rule the api-server's
-  // accesses.delete route enforces). Reuses the existing primitive —
-  // honours the `selfRevoke` feature permission on the target accesses.
-  // No parallel "can revoke" logic.
+  // Permission check: the trigger-writing access must be allowed to end
+  // each target (data-grant + relationship access) per
+  // `mayRevokeRelationship`: the standard AccessLogic.canDeleteAccess rule
+  // (the same rule the api-server's accesses.delete route enforces,
+  // honouring the `selfRevoke` feature permission), or an app access with
+  // `contribute` or `manage` on a counterparty relationship's scope stream.
+  // The events.create revoke gate applies the same rule at write time.
   //
   // Personal token: always passes (isPersonal short-circuits).
-  // Self-revoke (the access being revoked is the same as the trigger
-  //   writer): passes if the target carries selfRevoke != 'forbidden'
-  //   (default allow). This is the natural Pryv model — a relationship's
-  //   data-grant access can be used by its holder to terminate the
-  //   relationship without bouncing to the user.
+  // Self-revoke (the access being revoked is the trigger writer): passes
+  //   unless the writer's own `selfRevoke` is 'forbidden'. A relationship
+  //   access writing here is a peer delivery, routed away by dispatch (see
+  //   below), so in practice this branch does not apply.
   // App-token created the target: passes (createdBy match).
+  // App-token with contribute / manage on the scope: passes for a
+  //   `counterparty` target, never for a membership.
   // Otherwise: rejected with cmc-revoke-forbidden.
   //
-  // Plugin-managed peer-delivered revokes never reach this handler — dispatch
+  // Plugin-managed peer-delivered revokes never reach this handler: dispatch
   // routes them to `handleIncomingRevoke` and returns 'skipped' before this
   // code runs, on `isPeerDeliveredEvent` OR on the event sitting on
   // `:_cmc:inbox` (the latter keeps holding once the incoming handler has
@@ -363,8 +372,8 @@ async function handleRevoke (params: {
     }
   }
 
-  // Step 4: deliver to peer via stored back-channel apiEndpoint. Best
-  // effort — local revocation is authoritative even on delivery failure.
+  // Step 4: deliver to peer via the stored peer endpoint. Best
+  // effort: local revocation is authoritative even on delivery failure.
   // Requester side: the `counterparty` peer endpoint; the accepter side
   // mirrors it there once the back-channel lands, with `backChannel` as the
   // fallback for accesses minted before the mirror existed.
@@ -425,7 +434,7 @@ async function handleRevoke (params: {
       }
     }
   } else {
-    // No endpoint stored on the relationship access — this side has never
+    // No endpoint stored on the relationship access: this side has never
     // been told where the peer lives, so the revocation CANNOT be
     // delivered, now or ever, for this relationship. Distinct from a
     // transient delivery failure: retrying changes nothing, the
@@ -612,11 +621,11 @@ async function survivingAccessIds (mall: MallLike, userId: string, ids: string[]
  * POST the revoke to the peer, retrying transient failures a bounded
  * number of times in-request.
  *
- * Why in-request rather than the durable retry queue: by the time we get
- * here the local accesses are already deleted (revocation must cut access
- * immediately — it cannot wait on a peer). A queued retry re-runs the
- * original trigger, which would then find no relationship access and fail
- * with `cmc-revoke-counterparty-access-not-found` — it can never converge.
+ * Why in-request rather than the durable retry queue: the relationship
+ * access is deleted right after this returns, whatever the delivery outcome
+ * (local revocation does not wait on the peer's answer). A queued retry of
+ * the original trigger would then find no relationship access and fail with
+ * `cmc-revoke-counterparty-access-not-found`: it can never converge.
  * So the short bounded retry here absorbs the common transient blip, and a
  * peer still down afterwards gets the notice itself queued (the endpoint
  * with it) in `:_cmc:_internal:retries`, which no API read path reaches,
@@ -651,7 +660,7 @@ async function deliverRevokeWithRetry (params: {
         status: delivery.status,
         reason: (delivery as { reason?: string }).reason ?? 'cmc-revoke-delivery-failed',
       };
-      // A 4xx is the peer's considered answer — retrying re-sends the same
+      // A 4xx is the peer's considered answer: retrying re-sends the same
       // rejected payload. Stop.
       if (!outbound.isRetryableFailure(delivery)) break;
       // A 408 / 429, or a 503 naming a Retry-After, asks to come back later:

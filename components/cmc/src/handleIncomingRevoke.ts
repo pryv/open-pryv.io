@@ -5,18 +5,19 @@
  * Refer to LICENSE file
  */
 /**
- * CMC plugin — handleIncomingRevoke.
+ * CMC plugin: handleIncomingRevoke.
  *
  * Runs on the side that RECEIVES a `consent/revoke-cmc` from its peer (the
- * counterparty withdrew consent). It does two things, in this order:
+ * counterparty withdrew consent). It does two things, in this order, then
+ * adds this side's ids for the relationship to the arrival (ENRICH):
  *
- *   1. ENFORCE — delete the relationship access the revoke arrived through.
+ *   1. ENFORCE: delete the relationship access the revoke arrived through.
  *      That access is the credential the withdrawing peer holds against THIS
  *      account, so deleting it is what makes the revocation real on our side.
  *      Without it the peer withdrew, both sides consider the relationship
  *      over, and their token kept reading our data until their own app got
  *      around to removing it.
- *   2. BOOKKEEP — when this account published the invite the relationship
+ *   2. BOOKKEEP: when this account published the invite the relationship
  *      descends from (requester side), mark a single-use invite `revoked`.
  *      An open-link invite needs nothing: the deleted access was the
  *      subject's join, so they can accept the same link again. When this
@@ -31,15 +32,18 @@
  * Identity is taken from the creating access's SERVER-stamped counterparty,
  * never from the peer-supplied `content.from` / `content.accessId` /
  * `content.scopeStreamId`. A peer can therefore only ever destroy what it
- * already holds on this account. The deletes go through the mall rather than
- * the api-server route, so they do not fire the accesses-delete hook: this
- * handler still POSTs nothing and cannot loop.
+ * already holds on this account. Peer content may only narrow the teardown:
+ * an `acceptEventId` naming an earlier accept drops the notice, and
+ * `revokedAt` keeps the siblings created after it. The deletes go through the
+ * mall rather than the api-server route, so they do not fire the
+ * accesses-delete hook: this handler still POSTs nothing and cannot loop.
  *
  * Sibling sweep: the accepter mints a NEW data-grant on every accept while the
  * requester heals its single access in place, so one relationship can be served
  * by several grants, each of which handed the peer a live token. Every access
- * with the same server-stamped counterparty AND the same non-null scope stream
- * is the same relationship, and all of them die together. Scope-less (ancient)
+ * with the same role, the same server-stamped counterparty AND the same
+ * non-null scope stream is the same relationship, and all of them die
+ * together (see tearDownRelationship). Scope-less (ancient)
  * accesses are never swept: without a scope one relationship with a peer cannot
  * be told from another under the same app, and a wrong sweep would tear down a
  * live sibling relationship.
@@ -91,7 +95,7 @@ async function handleIncomingRevoke (params: {
   const { userId, event, deps } = params;
   const { mall, logger } = deps;
 
-  // Resolve the access that created this peer-delivered revoke — the
+  // Resolve the access that created this peer-delivered revoke: the
   // relationship access the withdrawing peer holds on our mall. `createdBy`
   // may be `<accessId> <callerId>`; take the access id (same split as
   // dispatch.isPeerDeliveredEvent).
@@ -129,7 +133,7 @@ async function handleIncomingRevoke (params: {
     return { ok: true, inviteRevoked: false, deletedAccessIds: [], reason: 'not-counterparty-access' };
   }
 
-  // Withdrawing subject — SERVER-stamped identity only, never content.from.
+  // Withdrawing subject: SERVER-stamped identity only, never content.from.
   const accepter = cmcCd.counterparty;
 
   // A notice that names another accept than the one this access pairs with
@@ -168,7 +172,7 @@ async function handleIncomingRevoke (params: {
   const revokedAtRaw = (event.content as { revokedAt?: unknown } | null | undefined)?.revokedAt;
   const revokedAt = typeof revokedAtRaw === 'number' && Number.isFinite(revokedAtRaw) ? revokedAtRaw : null;
 
-  // Step 1 — ENFORCE. Everything the later steps need has been read off the
+  // Step 1: ENFORCE. Everything the later steps need has been read off the
   // access above, so the teardown can run before them.
   const scopeStreamId: string | null = relationshipKey.scopeOfAccess(createdByAccess);
   const peerScope = (event.content as { scopeStreamId?: unknown } | null | undefined)?.scopeStreamId;
@@ -236,7 +240,7 @@ async function handleIncomingRevoke (params: {
     });
   }
 
-  // Step 2 — BOOKKEEP. On the requester side, mark the single-use invite this
+  // Step 2: BOOKKEEP. On the requester side, mark the single-use invite this
   // relationship descends from as `revoked`. For an open-link invite the
   // teardown above already was the un-join. A failure only costs a stale
   // invite status.
@@ -268,7 +272,7 @@ async function handleIncomingRevoke (params: {
     });
   }
 
-  // Step 3 — ENRICH. The arrival names the SENDER's access id, which this
+  // Step 3: ENRICH. The arrival names the SENDER's access id, which this
   // account has never seen. Add the ids this side already holds for the
   // relationship, resolved from the access the revoke came through, so an app
   // can join the withdrawal to the invite it knows about. Runs last: it is a
@@ -286,8 +290,9 @@ async function handleIncomingRevoke (params: {
 
   if (teardown.failed.length > 0) {
     // An access this side holds for the withdrawn relationship is still live:
-    // a retryable failure (the bookkeeping above covers what was deleted; the
-    // retry finds the rest).
+    // reported as a failure (the bookkeeping above covers what was deleted).
+    // Dispatch does not act on it: the arrival is neither stamped failed nor
+    // queued for a retry.
     return {
       ok: false,
       reason: CmcErrorIds.REVOKE_DELETE_FAILED,
@@ -443,24 +448,26 @@ async function enrichArrival (params: {
  * Delete the access the revoke arrived through, plus every other access
  * serving the SAME relationship, and return the ids actually deleted.
  *
- * "Same relationship" = same server-stamped counterparty AND the same scope
- * stream, which must be non-null on both sides. The counterparty is compared
- * exactly (`sameIdentity`: user name, host with its port) when both accesses
- * record the endpoint it was verified on (`counterparty.verifiedEndpoint`,
- * since the identity check), or when both name that same endpoint (one account
- * under two spellings); else by its slug (username + `slugifyHost`, the key
- * `selectRelationshipAccess` uses), as for a relationship recorded before. Two
- * counterparties that share a slug, both recorded since, are two relationships:
- * one's revoke never ends the other's. A
- * scope-less access is never swept: it cannot be told apart from another
- * relationship with the same peer under the same app code, and tearing down the
- * wrong one is precisely the defect class this component already paid for once.
+ * "Same relationship" = same role, same server-stamped counterparty AND the
+ * same scope stream, which must be non-null on both sides; when the notice
+ * carries `revokedAt`, a sibling created after it is kept. Counterparties
+ * always share the slug (username + `slugifyHost`, the key
+ * `selectRelationshipAccess` uses). When both accesses record the endpoint
+ * the counterparty was verified on (`counterparty.verifiedEndpoint`, since the
+ * identity check), they must also name the same endpoint (one account under
+ * two spellings) or the exact same identity (`sameIdentity`: user name, host
+ * with its port); a relationship recorded before matches on the slug alone.
+ * Two counterparties that share a slug, both recorded since, are two
+ * relationships: one's revoke never ends the other's. A scope-less access is
+ * never swept: it cannot be told apart from another relationship with the
+ * same peer under the same app code, and tearing down the wrong one is
+ * precisely the defect class this component already paid for once.
  *
- * Every delete is independent: a "unknown resource" race with a local delete
- * is expected and tolerated per item; any other failure leaves that access
- * in place and is returned in `failed`, so the arrival is reported as failed
- * (and retried) rather than recorded as applied. Neither prevents the
- * invite bookkeeping that follows for what was deleted.
+ * Every delete is independent: an "unknown resource" / "not found" race with
+ * a local delete is expected and tolerated per item; any other failure leaves
+ * that access in place and is returned in `failed`, so the handler reports
+ * the arrival as failed rather than applied. Neither prevents the invite
+ * bookkeeping that follows for what was deleted.
  */
 async function tearDownRelationship (params: {
   userId: string;

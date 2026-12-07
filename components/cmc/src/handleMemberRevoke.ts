@@ -32,7 +32,7 @@
  *     the residual's life when a patient core stays down.
  *
  * No peer body is ever persisted: a failure detail is at most
- * `{ childAccessId, peerErrorId, httpStatus }`.
+ * `{ childAccessId, peerErrorId, httpStatus, retryAfterMs }`.
  */
 
 import * as C from './constants.ts';
@@ -90,7 +90,7 @@ async function deleteChildThroughGrant (grantApiEndpoint: string, childAccessId:
     }
     return { result: 'residual', reason: 'peer-rejected', peerErrorId, httpStatus: r.status };
   }
-  // A 408 / 429 keeps its Retry-After: the queued retry of the trigger waits for it.
+  // A 408 / 429, or a 5xx, keeps its Retry-After: the queued retry of the trigger waits for it.
   const retryAfterMs = outbound.retryAfterOf(r);
   return { result: 'residual', reason: r.reason, httpStatus: r.status || undefined, ...(retryAfterMs != null ? { retryAfterMs } : {}) };
 }
@@ -114,9 +114,10 @@ async function childrenStillOnGrant (grantApiEndpoint: string, deps: OutboundDep
 
 /**
  * Sweep a set of ledger records through their grants and settle each one's
- * state. Shared by the membership sweep (this handler) and the relationship
- * end (memberSweep.sweepRelationship). Records already settled (`deleted` or
- * `absent`) are skipped.
+ * state. Shared by the membership sweep (this handler), the relationship
+ * end (memberSweep.sweepRelationship) and the periodic pass's re-sweep of
+ * residuals (memberSweep.runLedgerPass). Records already settled (`deleted`
+ * or `absent`) are skipped.
  *
  * A record names the grant that made its child (`grantKey`). A record of
  * another grant than the relationship's current one is not sent to the

@@ -6,19 +6,23 @@
  */
 
 /**
- * CMC plugin — accesses.delete post-hook.
+ * CMC plugin: accesses.delete post-hook.
  *
  * After a successful `accesses.delete` on the api-server route, examine
  * every access removed by the call (the addressed access + its cascade
  * of related deletions). For each one that is a CMC relationship access
- * (`clientData.cmc.role === 'counterparty'` — the single access each
- * side of a relationship holds for the other party), deliver a
+ * (`clientData.cmc.role` in `RELATIONSHIP_ROLES`: `counterparty`, the
+ * single access each side of a relationship holds for the other party, or
+ * `member`, a group's membership access), deliver a
  * `consent/revoke-cmc` lifecycle event to the counterparty's
  * `:_cmc:inbox` via the stored peer apiEndpoint.
  *
+ * The same hook is built for the delegation detach and, without a `mall`,
+ * for the account-deletion teardown.
+ *
  * Why: a data subject who withdraws consent will often do it from a
  * generic account / "connected apps" screen, which calls plain
- * `accesses.delete` — not the CMC revoke helpers. Without this hook the
+ * `accesses.delete`, not the CMC revoke helpers. Without this hook the
  * peer is never notified: nothing lands in its inbox, its bookkeeping
  * goes stale, and the loss is only discovered when the dead token fails
  * on use. With it, a raw delete is indistinguishable, from the
@@ -34,14 +38,14 @@
  *
  * Delivery is fire-and-forget: by the time the hook runs the access is
  * already deleted (the authoritative signal); a delivery failure only
- * delays the peer's bookkeeping — mirroring handleRevoke's "local
- * revocation is authoritative" semantics — and a peer still down after
+ * delays the peer's bookkeeping (mirroring handleRevoke's "local
+ * revocation is authoritative" semantics), and a peer still down after
  * the in-request attempts gets the notice queued for the retry loop.
  *
  * What the peer does with the delivery: `handleIncomingRevoke` deletes the
  * access the revoke arrived through, which is our access on their account. So
  * a raw `accesses.delete` here ends both halves of the relationship, each
- * deleted by the server hosting it — as long as delivery succeeds.
+ * deleted by the server hosting it, as long as delivery succeeds.
  *
  * On the person's own side the delete is recorded too: on the accepter side
  * (the deleted access is the data grant) the `consent/accept-cmc` event the
@@ -68,17 +72,19 @@ import type { DeletionOutbox } from './retryQueue.ts';
 // invite bookkeeping (marking a single-use invite revoked). mall is optional:
 // older unit constructions pass none and just skip it.
 // Group accounts (memberSweep.ts): a deleted membership is offboarded
-// (`sweepReason` names the path: the route, a delegation detach, the
-// account's deletion; `sweepPersist: false` on the latter, whose streams are
-// being erased); a deleted patient relationship has its member children swept
-// through the grant before the revoke is delivered.
+// (`sweepReason` names the path: the route, a delegation detach;
+// `sweepPersist: false` writes no sweep trigger); a deleted patient
+// relationship has its member children swept through the grant before the
+// revoke is delivered. The account-deletion teardown passes no `memberSweep`
+// (it runs memberSweep.sweepErasedAccount itself).
 type DeleteHookDeps = OutboundDeps & {
   mall?: MallLike;
   memberSweep?: Pick<MemberSweep, 'sweepMembership' | 'sweepRelationship'>;
   sweepReason?: string;
   sweepPersist?: boolean;
-  // A notice the peer could not take is queued for the retry loop (needs
-  // `mall`) when this is true: the wiring says so from `cmc.retryLoop.enabled`.
+  // A notice the peer could not take is queued for the retry loop (in the
+  // account's own queue with a `mall`, else in `deletionOutbox`) when this
+  // is true: the wiring says so from `cmc.retryLoop.enabled`.
   // Absent or false, nothing is queued (a record carries the peer token, so a
   // wiring that forgets the flag fails safe).
   enqueueRetries?: boolean;
@@ -111,11 +117,12 @@ type NotifyEventChanged = (userId: string, event: { id?: string }) => void;
  * Build a post-hook callable. Invocation:
  * `await hook(userId, deletedAccesses, notifyEventChanged?)` where `deletedAccesses` are the
  * full access objects captured BEFORE deletion (the route's target +
- * cascade). `userId` is an interface seam only — every input access is
- * already scoped to that user by the caller; nothing here re-reads by
- * id. Returns one result per input access (asserted by unit tests; the
- * production wiring is fire-and-forget and only surfaces warn logs).
- * Never throws — failures are logged.
+ * cascade). `userId` is the account they were deleted from: every input
+ * access is already scoped to it by the caller, and it addresses the sweep,
+ * the local bookkeeping and the retry queue. Returns one result per input
+ * access that has an id (asserted by unit tests; the production wiring is
+ * fire-and-forget and only surfaces logs). Never throws: failures are
+ * logged.
  */
 function createAccessesDeletePostHook (deps: DeleteHookDeps) {
   return async function accessesDeletePostHook (
@@ -129,11 +136,12 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
     for (const access of deletedAccesses) {
       if (access?.id == null) continue;
       const cmc = access.clientData?.cmc;
-      // A membership access deleted outright: the member is told like any
-      // peer (the sweep of what was minted for them is the caller's job).
+      // A membership access deleted outright is a relationship access too:
+      // what was minted for the member is swept below (when `memberSweep` is
+      // wired), then the member is told like any peer.
       if (cmc == null || !C.RELATIONSHIP_ROLES.includes(cmc.role as string)) {
         // Not a CMC relationship access (plain app/shared token, or a
-        // CMC capability access — deleting an unconsumed invite has no
+        // CMC capability access: deleting an unconsumed invite has no
         // counterparty to notify).
         results.push({ accessId: access.id, attempted: false, reason: 'not-a-cmc-relationship-access' });
         continue;
@@ -225,11 +233,11 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
       if (typeof apiEndpoint !== 'string' || apiEndpoint.length === 0) {
         // The back-channel handshake never completed for this
         // relationship, so this side has no endpoint for the peer and
-        // the revocation cannot be forwarded — not now, and not by
+        // the revocation cannot be forwarded, not now and not by
         // retrying: the missing precondition is the handshake, not the
         // network. Unlike the helper flow there is no trigger event to
         // report on here (this hook is fire-and-forget off the delete
-        // route), so the log IS the only signal — hence `error`, not a
+        // route), so the log IS the only signal, hence `error`, not a
         // debug-level shrug: a consent withdrawal silently failing to
         // reach the counterparty is exactly what an operator needs to
         // see.
@@ -254,7 +262,7 @@ function createAccessesDeletePostHook (deps: DeleteHookDeps) {
       // Parity with handleRevoke: the invite the relationship descends from,
       // for a peer running a build older than the receiver-side enrichment.
       if (typeof cmc.inviteEventId === 'string') content.inviteEventId = cmc.inviteEventId;
-      // Which relationship is being withdrawn — parity with handleRevoke, so
+      // Which relationship is being withdrawn (parity with handleRevoke), so
       // a peer holding several relationships with us under one app can tell
       // which one this raw-delete revocation refers to (the sender's
       // accessId is meaningless on their account).

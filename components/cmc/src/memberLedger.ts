@@ -22,9 +22,11 @@
  * where (the relationship access holds the grant endpoint).
  *
  * `state`: `live` (the child was minted and not known to be gone),
- * `deleted` (the sweep deleted it), `absent` (the patient core no longer has
- * it: deleted by the patient, or expired), `residual` (a sweep could not
- * delete it; the child's own expiry bounds its life). A record whose
+ * `deleted` (a sweep, or a re-mint replacing a stale child, deleted it),
+ * `absent` (the patient core no longer has
+ * it: deleted by the patient, or expired), `residual` (a sweep, or a mint
+ * whose membership ended meanwhile, could not delete it; the child's own
+ * expiry bounds its life). A record whose
  * `expires` passed and whose state is not `live` is pruned by the periodic
  * pass.
  *
@@ -387,9 +389,9 @@ async function updateInPlace (deps: LedgerDeps, userId: string, content: LedgerR
 }
 
 /**
- * Write a record: in place when `existing` is given (the pair's record is
- * reused for the new child), as a new event at the pair's id otherwise; an
- * `existing` record at a random id moves to the pair's id. Returns the event
+ * Write a record: in place when `existing` is the record at the pair's id
+ * (it is reused for the new child), as a new event at the pair's id
+ * otherwise; an `existing` record at a random id moves to the pair's id. Returns the event
  * id, or null when the write did not apply: the stored record no longer
  * names `existing.childAccessId`, or the pair's id holds a record of another
  * child already (another worker recorded the pair meanwhile), so the
@@ -427,7 +429,7 @@ async function writeRecord (deps: LedgerDeps, userId: string, record: LedgerReco
  * pair's id can take the record of a new child while the old child stays
  * tracked (a child made through a former grant of the relationship, which
  * the current grant cannot see). The copy keeps the old child's id, name,
- * expiry and grant key; the periodic pass settles it by expiry and prunes it.
+ * expiry and grant key; the periodic pass prunes it once expired.
  * Returns the copy's event id; throws when the write fails.
  */
 async function displace (deps: LedgerDeps, userId: string, record: StoredLedgerRecord): Promise<string> {

@@ -12,27 +12,31 @@ import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — accepter-side handler for `consent/back-channel-cmc` events
+ * CMC plugin: accepter-side handler for `consent/back-channel-cmc` events
  * arriving on the accepter's `:_cmc:inbox`.
  *
  * Context: handleAccept on the accepter creates the data-grant access
  * with `clientData.cmc.counterparty = {username, host}` but no
- * apiEndpoint / remote stream-ids — the requester hasn't minted the
+ * apiEndpoint / remote stream-ids: the requester hasn't minted the
  * back-channel yet. After handleIncomingAccept on the requester mints
  * it, the requester POSTs `consent/back-channel-cmc` to the accepter's inbox
  * via the data-grant URL (which carries `:_cmc:inbox` create-only
  * specifically for this handshake step). This handler picks that event
- * up, finds the matching data-grant access (by counterparty username +
- * host), and stamps:
+ * up, takes the data-grant access the delivery was written with (or, for a
+ * delivery without a resolvable writer, the one matching the counterparty
+ * and the relationship's scope), checks the delivered endpoint against the
+ * counterparty's verified one, and stamps:
  *
  *   clientData.cmc.counterparty.apiEndpoint   (without its token)
+ *   clientData.cmc.counterparty.verifiedEndpoint
  *   clientData.cmc.counterparty.remoteChatStreamId
  *   clientData.cmc.counterparty.remoteCollectorStreamId
+ *   clientData.cmc.backChannelApiEndpoint     (without its token)
  *   peerEndpoints                             (the token-bearing URL, server-only)
  *
  * After this update, the accepter's chat / system handlers can resolve
  * a remote endpoint to POST to (the requester's back-channel URL on
- * the requester's side) — completing the bidirectional channel.
+ * the requester's side), completing the bidirectional channel.
  *
  * The arrival is also the proof that the requester took this grant's
  * accept: any older grant of the same relationship (same role, counterparty
@@ -113,7 +117,7 @@ async function handleIncomingBackChannel (params: {
   // Dispatch routes this event type by type alone, regardless of the stream it
   // landed on, and `content.from` is server-stamped (by inboxWriteHook) ONLY
   // for inbox writes. On other CMC-writable streams the sender controls `from`
-  // outright — so without this gate a peer holding any CMC access can deliver
+  // outright, so without this gate a peer holding any CMC access can deliver
   // a back-channel claiming to be someone else and have it applied to a
   // relationship that is not theirs, redirecting that relationship's traffic
   // to an endpoint of their choosing.
@@ -148,9 +152,10 @@ async function handleIncomingBackChannel (params: {
     return { ok: false, reason: 'cmc-back-channel-mall-no-get' };
   }
 
-  // Find the data-grant access matching this counterparty. The accepter's
-  // data-grant access has clientData.cmc.role='counterparty' AND the
-  // counterparty {username, host} we're being told about.
+  // Find the data-grant access for this delivery. The accepter's
+  // data-grant access has a relationship role (clientData.cmc.role
+  // 'counterparty', or 'member' on a group account) AND the counterparty
+  // {username, host} we're being told about.
   const accesses = await deps.mall.accesses.get(userId, {});
 
   // Which relationship is this delivery for? The sender names it directly

@@ -6,7 +6,7 @@
  */
 
 /**
- * CMC plugin — reserved stream-id namespace + event-type constants.
+ * CMC plugin: reserved stream-id namespace + event-type constants.
  *
  * Stream-id model:
  *
@@ -23,7 +23,7 @@
  *       :_cmc:_internal:retries             retry queue (per-user, plugin-managed)
  *       :_cmc:_internal:members             group-member ledger (plugin-managed)
  *       :_cmc:_internal:offer:<capId>       per-capability single-event stream
- *       :_cmc:_internal:responses:<capId>   per-capability single-write stream
+ *       :_cmc:_internal:responses:<capId>   per-capability accepts / refusals (create-only)
  *
  * Why nested under app + user-chosen path: an app's access can be scoped
  * to `:_cmc:apps:<app-code>:*` (all the app's data including its chats and
@@ -191,7 +191,7 @@ function isPluginManagedStreamId (streamId: string): boolean {
 
 /**
  * True for any stream-id under the plugin-internal subtree
- * (`:_cmc:_internal`, `:_cmc:_internal:retries`,
+ * (`:_cmc:_internal`, `:_cmc:_internal:retries`, `:_cmc:_internal:members`,
  * `:_cmc:_internal:offer:*`, `:_cmc:_internal:responses:*`). The
  * defense-in-depth filter on events.get / events.getOne /
  * streams.get uses this so internal events / streams cannot leak via
@@ -322,9 +322,10 @@ const MEMBER_ACCESS_CONFIG_DEFAULTS = {
 // apiEndpoint + remote stream-ids so future chat / system deliveries from
 // the accepter to the requester resolve cleanly.
 const ET_BACK_CHANNEL = 'consent/back-channel-cmc';
-// Per-capability invalidation (open-link mode). The requester
-// writes this to one of their own `:_cmc:apps:*` streams; the plugin
-// flips the capability access state to `'invalidated'` so further
+// Per-capability invalidation: an open link closed to new joiners, or a
+// single-use invite withdrawn before any accept. The requester writes this
+// to the `:_cmc:apps:*` stream holding the invite (or an ancestor of it);
+// the plugin flips the capability access state to `'invalidated'` so further
 // accepts are rejected by the responses-stream write-hook. Already
 // established data-grant + back-channel relationships are NOT touched
 // (per-relationship teardown remains `consent/revoke-cmc`).
@@ -386,11 +387,11 @@ const SYSTEM_ACCESS_ID = 'system';
  * True if the given event type is one that the CMC plugin owns
  * (and therefore should be intercepted by the dispatch / hooks).
  *
- * Since the rename to class/format-style types (`consent/*`,
- * `message/chat-cmc`, `notification/cmc-*`, `cmc-internal/retry-cmc`),
- * a single `startsWith('cmc/')` no longer works — the types span
- * four classes. Centralised here so callers don't have to know the
- * full list.
+ * Since the rename to class/format-style types (`consent/*-cmc`,
+ * `message/chat-cmc`, `notification/*-cmc`, `cmc-internal/*-cmc`),
+ * a single `startsWith('cmc/')` no longer works: the types span
+ * four classes. Only the exact types listed above match. Centralised
+ * here so callers don't have to know the full list.
  */
 function isCmcEventType (eventType: unknown): boolean {
   return typeof eventType === 'string' && ALL_EVENT_TYPES_SET.has(eventType);

@@ -14,9 +14,10 @@ const require = createRequire(import.meta.url);
  * `validate(eventType, content)` dispatches by type and is what the
  * events.create write-hook calls.
  *
- * Validators check write-side schema only (what the app writes). Plugin-
- * stamped fields (status, capabilityUrl, content.from, etc.) are NOT
- * validated here — they're added by the plugin after the trigger lands.
+ * Validators check the shape the writer gives (an app, a peer's core, or
+ * the plugin for the server-written types). The fields the plugin stamps
+ * on a trigger (status, failure, capabilityUrl, etc.) are NOT validated
+ * here: they are added by the plugin after the trigger lands.
  *
  * Kept hand-rolled rather than pulling in a JSON-schema library: the
  * shapes are small and stable, and we want the error messages to be
@@ -24,7 +25,7 @@ const require = createRequire(import.meta.url);
  */
 
 const C = require('./constants.ts');
-// Permission-lexicon single point — validators accept the FULL
+// Permission-lexicon single point: validators accept the FULL
 // accesses.create grammar (stream AND feature permissions).
 const permissionSet = require('business/src/accesses/permissionSet.ts');
 const { canonicalStreamId } = require('mall/src/helpers/storeDataUtils.ts');
@@ -46,7 +47,7 @@ function isPlainObject (v: unknown): v is Record<string, unknown> {
 }
 
 function isLocalizableText (v: unknown): boolean {
-  // { en: 'hello', fr: 'bonjour' } — at least one non-empty string value,
+  // { en: 'hello', fr: 'bonjour' }: at least one non-empty string value,
   // all keys 2-3 char lowercase, all values strings.
   if (!isPlainObject(v)) return false;
   const entries = Object.entries(v);
@@ -204,17 +205,18 @@ function validateAccept (content: unknown): ValidationResult {
   const errors: string[] = [];
 
   // consent/accept-cmc has TWO shapes:
-  //   A. LOCAL TRIGGER  — written by the accepter's app to their own
+  //   A. LOCAL TRIGGER: written by the accepter's app to their own
   //      :_cmc:apps:<app>:* stream to start the accept flow. Required:
   //      capabilityUrl. Optional: accessName, extra.
-  //   B. PEER-DELIVERED — written by the accepter's plugin to the
-  //      requester's :_cmc:_internal:responses:<capId> stream (via
-  //      capability) AND/OR to the requester's :_cmc:inbox (via the
-  //      requester's back-channel after accepting). Required:
-  //      grantedAccess.apiEndpoint (or content.from for the inbox case).
+  //   B. PEER-DELIVERED: written by the accepter's plugin to the
+  //      requester's :_cmc:_internal:responses:<capId> stream (through
+  //      the capability). Required: grantedAccess.apiEndpoint; a content
+  //      carrying only `from` ({username, host}) passes too. A peer
+  //      cannot write an accept on the requester's :_cmc:inbox (the copy
+  //      there is written by the requester's own core).
   //
   // The shape is disambiguated by which fields are present. Strict
-  // schema would split this into two event types — kept as one for v1
+  // schema would split this into two event types; kept as one for v1
   // wire-compat. Either shape passes; arbitrary extras outside the
   // two field-sets pass too (the dispatch ignores them).
   const hasCapabilityUrl = typeof content.capabilityUrl === 'string' && content.capabilityUrl.length > 0;
@@ -508,8 +510,9 @@ const MEMBERSHIP_LEVELS = new Set(['read', 'contribute']);
  * be one consent click away.
  *
  * Takes the offer's `request` object; returns the violations (empty when the
- * offer is admissible). Shape errors (a non-array, an unknown level) are
- * reported by `validateRequest`; this only judges an array of permissions.
+ * offer is admissible). At write, shape errors are also reported by
+ * `validateRequest`; the accept, which judges the offer as read, gets a
+ * violation for a non-object request or a non-array `permissions` too.
  */
 function membershipOfferViolations (request: unknown): string[] {
   const errors: string[] = [];
@@ -544,7 +547,7 @@ function membershipOfferViolations (request: unknown): string[] {
   return errors;
 }
 
-/** True when `candidate` is a stream permission (no feature permission). */
+/** `isPermissionArray`, plus: every entry is a stream permission (no feature permission). */
 function isStreamPermissionArray (v: unknown): { ok: boolean; reason?: string } {
   const check = isPermissionArray(v);
   if (!check.ok) return check;
@@ -559,10 +562,11 @@ function isStreamPermissionArray (v: unknown): { ok: boolean; reason?: string } 
 /**
  * `consent/member-access-cmc`, as a member writes it: the patient, optionally
  * the relationship scope (default: the trigger's stream), the permissions
- * asked (stream permissions only; default: the offer's data streams at read)
- * and the child's lifetime in seconds. The server-owned outcome fields are
- * not judged here: a client value is dropped before the write
- * (memberAccessServerOwnedFieldsHook.ts).
+ * asked (stream permissions only; default: each stream the group was offered,
+ * at read, or at create-only where only that was offered) and the child's
+ * lifetime in seconds. The server-owned outcome fields are not judged here: a
+ * client value is dropped before the write
+ * (memberAccessHooks.ts, createMemberAccessServerOwnedFieldsHook).
  */
 function validateMemberAccess (content: unknown): ValidationResult {
   if (!isPlainObject(content)) return fail('content must be an object');
@@ -664,8 +668,6 @@ function validateRelationship (content: unknown): ValidationResult {
   return errors.length === 0 ? ok() : fail(...errors);
 }
 
-// --- Dispatcher ---
-
 function validateBackChannel (raw: unknown): ValidationResult {
   if (!isPlainObject(raw)) {
     return fail('content: must be an object');
@@ -685,6 +687,8 @@ function validateBackChannel (raw: unknown): ValidationResult {
   // and falls back to whatever was already on the data-grant access).
   return errors.length === 0 ? ok() : fail(...errors);
 }
+
+// --- Dispatcher ---
 
 const VALIDATORS: { [k: string]: (content: unknown, opts?: ValidateOptions) => ValidationResult } = {
   [C.ET_REQUEST]: validateRequest,

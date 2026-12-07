@@ -6,7 +6,7 @@
  */
 
 /**
- * CMC plugin — invite state on the `consent/request-cmc` trigger.
+ * CMC plugin: invite state on the `consent/request-cmc` trigger.
  *
  * The trigger event is the state record the requester's app watches, so the
  * outcome of an invite is written there, one write per transition:
@@ -30,8 +30,9 @@
  * `capabilityId`). A transition outside this table writes nothing, which is
  * what keeps a late write from overturning a final state.
  *
- * `delivered` counts as `pending`: the dispatch loop stamps it on every CMC
- * trigger it picks up, requests included.
+ * `delivered` counts as `pending`: it is the dispatch loop's first status
+ * stamp. The loop skips request triggers (dispatch.ts), so it does not stamp
+ * an invite today; an invite stored with it is still pending.
  *
  * Best-effort: callers log the outcome and never fail a handshake on it.
  */

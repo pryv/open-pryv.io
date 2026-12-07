@@ -10,7 +10,7 @@ import type { CmcLogger, MallLike } from './_types.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — events.create middleware that mints a capability access
+ * CMC plugin: events.create middleware that mints a capability access
  * for `consent/request-cmc` triggers with `capabilityRequested: true`.
  *
  * Runs synchronously inside the events.create chain BEFORE `createEvent`:
@@ -18,9 +18,10 @@ const require = createRequire(import.meta.url);
  *     calls capability.mintCapability (which creates 2 streams + offer
  *     event + shared access via direct mall calls);
  *   - stamps context.newEvent.content with capabilityUrl +
- *     capabilityExpiresAt + capabilityAccessId before the trigger gets
- *     persisted, so the integrity hash + the events.create response
- *     include the capability handles.
+ *     capabilityExpiresAt + capabilityAccessId + capabilityId, and
+ *     `status: 'pending'`, before the trigger gets persisted, so the
+ *     integrity hash + the events.create response include the capability
+ *     handles.
  *
  * Errors during minting surface as middleware errors (the trigger is
  * NOT persisted). The events.create caller sees a normal API error.
@@ -79,10 +80,6 @@ type MwNext = (err?: unknown) => unknown;
 type Middleware = (context: MwContext, params: unknown, result: unknown, next: MwNext) => unknown | Promise<unknown>;
 
 /**
- * Returns a middleware that fires for consent/request-cmc events with
- * capabilityRequested:true on context.newEvent. Other events passthrough.
- */
-/**
  * Post-create middleware: AFTER `createEvent` persists the
  * consent/request-cmc trigger and assigns its real event id, stamp
  * that id onto the capability access's `clientData.cmc.requestEventId`.
@@ -131,6 +128,10 @@ function createCapabilityPostCreateHook (deps: Deps): Middleware {
   };
 }
 
+/**
+ * Returns a middleware that fires for consent/request-cmc events with
+ * capabilityRequested:true on context.newEvent. Other events passthrough.
+ */
 function createCapabilityMintHook (deps: Deps): Middleware {
   return async function cmcCapabilityMintHook (context, _params, _result, next) {
     const event = context?.newEvent;

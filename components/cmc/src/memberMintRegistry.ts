@@ -34,9 +34,9 @@
  *     paces a membership, it does not protect the patients: a membership
  *     already reaches every patient its team covers, the controls that end
  *     the exposure are the membership's expiry and its revocation.
- *     The mint token is taken after the gate has loaded the group's accesses
- *     and the ledger record (an ask for a live access is admitted on a spent
- *     mint budget): what bounds the group core's work for a runaway client
+ *     The mint token is taken after the gate has loaded the group's accesses,
+ *     and on a spent mint budget the ledger record is read too (an ask for a
+ *     live access is admitted then): what bounds the group core's work for a runaway client
  *     is the ask budget, to be sized against that load.
  *   - the in-flight locks per (membership, patient relationship): a second
  *     mint for the same pair while one is running is refused, so two
@@ -278,7 +278,10 @@ class MemberMintRegistry {
     return membershipAccessId + ':' + relationshipAccessId;
   }
 
-  /** Take a lock on `key`; false when `maxInFlightPerMembership` are held. */
+  /**
+   * Take a lock on `key` (a pair, `keyOf`); false when
+   * `maxInFlightPerMembership` locks are already held on that key.
+   */
   acquire (key: string): boolean {
     const now = this.now();
     const staleMs = this.options.staleMs ?? DEFAULT_STALE_MS;

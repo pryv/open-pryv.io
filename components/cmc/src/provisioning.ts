@@ -10,7 +10,7 @@ import type { MallStreamsLike } from './_types.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — auto-provisioning of reserved parent streams on user creation.
+ * CMC plugin: auto-provisioning of reserved parent streams on user creation.
  *
  * The six reserved parents (`:_cmc:`, `:_cmc:inbox`, `:_cmc:apps`,
  * `:_cmc:_internal`, `:_cmc:_internal:retries`, `:_cmc:_internal:members`) must auto-exist on every
@@ -21,7 +21,7 @@ const require = createRequire(import.meta.url);
  *     for the retry queue.
  *
  * Per-app sub-trees (`:_cmc:apps:<app-code>:chats:*` /
- * `:_cmc:apps:<app-code>:<...>:collectors:*`) are NOT pre-provisioned —
+ * `:_cmc:apps:<app-code>:<...>:collectors:*`) are NOT pre-provisioned:
  * the plugin creates them on demand at acceptance time, nested under
  * whichever stream the trigger event was written to. Same for the
  * per-capability streams under `:_cmc:_internal:offer:*` /
@@ -78,7 +78,7 @@ function isAlreadyExistsError (err: unknown): boolean {
 }
 
 /**
- * Create the seven CMC reserved parent streams for the given user.
+ * Create the six CMC reserved parent streams (`RESERVED_TREE`) for the given user.
  * Each create is wrapped to ignore "already exists" so the function
  * is idempotent. Returns the list of stream-ids that were newly created
  * (does not include ids that were already present).

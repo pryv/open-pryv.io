@@ -12,20 +12,22 @@ import { isAccountGoneError } from './accountWriteGuard.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — accesses.update post-hook + cls-style suppression.
+ * CMC plugin: accesses.update post-hook + cls-style suppression.
  *
  * After any successful `accesses.update`, the post-hook examines the
  * updated access:
  *
- *   - If the access is NOT a CMC counterparty / data-grant access
- *     (clientData.cmc.role missing), skip — nothing to do.
  *   - If the suppression flag is set (this update was triggered by a
  *     CMC handler that's already going to deliver the notification),
  *     skip to avoid double-fire.
- *   - Otherwise: auto-deliver a `consent/scope-update-cmc` event to
- *     the peer via the access's stored apiEndpoint AND write a local
- *     audit event under the user's collectors stream so the user's
- *     app sees the change in real time.
+ *   - If the access is NOT a CMC counterparty / data-grant / membership
+ *     access (any other or no clientData.cmc.role), skip: nothing to do.
+ *   - A membership (group accounts) first has what was minted for its
+ *     member under scopes it no longer covers swept (`narrowed`).
+ *   - Then: write a local audit event under the user's collectors stream
+ *     so the user's app sees the change in real time, AND auto-deliver a
+ *     `consent/scope-update-cmc` event to the peer via the access's stored
+ *     apiEndpoint (unless the operator's peer-host list excludes the peer).
  *
  * Suppression mechanism: an AsyncLocalStorage-backed flag. CMC handlers
  * that intentionally call accesses.update (e.g. handleSystemScopeUpdate)
@@ -62,7 +64,7 @@ type MallLike = { events: MallEventsLike; accesses?: MallAccessesLike };
 
 /**
  * Group accounts: the scope streams a membership still covers after an
- * update (its `read` / `contribute` permissions on user-creatable
+ * update (its `read` / `contribute` / `manage` permissions on user-creatable
  * `:_cmc:apps:*` ids). A ledger record whose relationship scope is under none
  * of them is swept (`narrowed`).
  */
@@ -131,7 +133,7 @@ type PostHookResult = {
  * doesn't supply it). `after` is the updated access.
  *
  * Returns a PostHookResult describing what happened (used by tests +
- * operator audit). Never throws — failures are logged.
+ * operator audit). Never throws: failures are logged.
  */
 function createAccessesUpdatePostHook (deps: PostHookDeps) {
   return async function accessesUpdatePostHook (
@@ -144,8 +146,8 @@ function createAccessesUpdatePostHook (deps: PostHookDeps) {
     }
 
     const cmc = after?.clientData?.cmc;
-    // Only counterparty / data-grant accesses matter to CMC. Other roles
-    // (e.g. capability) don't get scope-update notifications.
+    // Only counterparty / data-grant / membership accesses matter to CMC.
+    // Other roles (e.g. capability) don't get scope-update notifications.
     if (cmc == null || (cmc.role !== 'counterparty' && cmc.role !== 'data-grant' && cmc.role !== C.ROLE_MEMBER)) {
       return { ran: false, reason: 'not-a-cmc-managed-access' };
     }
@@ -215,7 +217,7 @@ function createAccessesUpdatePostHook (deps: PostHookDeps) {
 
     // Step 2: deliver to peer via the stored apiEndpoint. Target the
     // peer's COLLECTORS stream (stored on the access at handshake time),
-    // exactly like handleSystemScopeUpdate does — NOT their :_cmc:inbox:
+    // exactly like handleSystemScopeUpdate does, NOT their :_cmc:inbox:
     // `consent/scope-update-cmc` is a SYSTEM-family type and the peer's
     // inboxWriteHook only admits the lifecycle family there, so an inbox
     // delivery is rejected with `cmc-event-type-not-allowed`. On the

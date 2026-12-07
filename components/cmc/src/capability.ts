@@ -9,21 +9,21 @@ import type { CmcAccessLike as AccessRow, MallLike } from './_types.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — capability access mint + GC.
+ * CMC plugin: capability access mint, state changes and GC.
  *
  * When a `consent/request-cmc` is written with `capabilityRequested: true`, the
  * plugin creates a `shared` access scoped to two real per-capability
  * streams under `:_cmc:_internal:`:
  *
- *   :_cmc:_internal:offer:<capId>     read   — bears the request event
- *   :_cmc:_internal:responses:<capId> create-only — accepts one accept/refuse
+ *   :_cmc:_internal:offer:<capId>     read: bears the request event
+ *   :_cmc:_internal:responses:<capId> create-only: takes the accepts / refusals
  *
  * The access's apiEndpoint becomes the capability URL. State is tracked on
  * the access (see CapabilityMode). Nothing is garbage-collected
  * automatically; `gcCapability` is an operator-driven helper.
  *
  * Pure orchestration module: takes mall + id-gen + clock via deps so tests
- * can inject fakes. Issues no HTTP calls — that's the job of outbound.ts.
+ * can inject fakes. Issues no HTTP calls (that's the job of outbound.ts).
  */
 
 const crypto = require('node:crypto');
@@ -36,7 +36,7 @@ const { CmcErrorIds } = require('./errorIds.ts');
 /**
  * Capability semantics chosen at mint time.
  *
- *   'single-use' — the first accept closes the link. Re-clicks return
+ *   'single-use': the first accept closes the link. Re-clicks return
  *                  `cmc-capability-consumed` (state-flip detected by the
  *                  responses-stream write-hook). A refusal does not close
  *                  it: the subject may still accept later. The requester
@@ -44,7 +44,7 @@ const { CmcErrorIds } = require('./errorIds.ts');
  *                  `consent/invalidate-link-cmc` (state 'invalidated').
  *                  This is the default.
  *
- *   'open-link'  — multiple accepts allowed until the requester
+ *   'open-link':  multiple accepts allowed until the requester
  *                  explicitly invalidates the link (open-link
  *                  writes do NOT transition state to
  *                  'consumed' on accept; invalidation transitions to
@@ -52,7 +52,7 @@ const { CmcErrorIds } = require('./errorIds.ts');
  *                  multi-patient study invite.
  *
  * Already-established relationships (data-grants + back-channels)
- * are UNTOUCHED by capability state changes — only the join channel
+ * are UNTOUCHED by capability state changes: only the join channel
  * is affected. Per-relationship revocation uses `consent/revoke-cmc`.
  */
 type CapabilityMode = 'single-use' | 'open-link';
@@ -83,14 +83,13 @@ type MintResult = {
 };
 
 /**
- * Default capability TTL: 7 days (to be aligned with future OAuth2 token
- * TTL in a follow-up).
+ * Default capability TTL: 7 days.
  */
 const DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60;
 
 /**
  * Bounds for caller-supplied per-invite TTLs (via
- * `consent/request-cmc` `content.request.expiresAt` — the absolute
+ * `consent/request-cmc` `content.request.expiresAt`: the absolute
  * unix-seconds timestamp at which the capability access should expire).
  * Out-of-range values are rejected at mint time by the
  * `capabilityMintHook` with `cmc-capability-ttl-out-of-range`. The
@@ -113,9 +112,9 @@ function maxTtlSecondsFor (mode: CapabilityMode): number | null {
 }
 
 function defaultIdGen (): string {
-  // URL-safe, CSPRNG-backed: 22 characters that may hold `-` and `_`. Not
-  // cuid-shaped like the id the events method passes via deps.idGen; a caller
-  // whose ids must match an id pattern passes its own idGen.
+  // URL-safe, CSPRNG-backed: 22 characters that may hold `-` and `_`, the
+  // same shape as the id the events method passes via deps.idGen. A caller
+  // whose ids must match another id pattern passes its own idGen.
   return randomBytes(16).toString('base64url');
 }
 
@@ -131,11 +130,10 @@ function defaultNow (): number {
  *   2. events.create the request event into the offer stream (read-side payload)
  *   3. accesses.create a shared access with read/create-only on the two streams
  *
- * Returns the new capability handles. The caller updates the original
- * trigger event's content with capabilityUrl + capabilityExpiresAt.
- *
- * NOTE: this function does NOT update the trigger event itself — that's
- * the orchestration loop's job (so the loop can update status alongside).
+ * Returns the new capability handles. This function does NOT update the
+ * trigger event itself: the caller (capabilityMintHook.ts) stamps them on the
+ * trigger's content (capabilityUrl, capabilityExpiresAt, capabilityAccessId,
+ * capabilityId, status `pending`) before the trigger is stored.
  */
 async function mintCapability (params: {
   userId: string;
@@ -152,7 +150,8 @@ async function mintCapability (params: {
   // trigger carried. The accepter verifies it against the capability URL;
   // the host is the canonical one (in subdomain-style deployments, e.g.
   // https://<username>.pryv.me/, the URL's host bakes the username in and
-  // would give a different slug on each side). The selfIdentity result.
+  // would give a different slug on each side). From the mint hook's
+  // `selfIdentityFor`.
   requesterIdentity: { username: string; host: string };
 }): Promise<MintResult> {
   const { userId, triggerEvent, deps } = params;
@@ -209,7 +208,7 @@ async function mintCapability (params: {
   // We strip fields the recipient shouldn't see (capabilityRequested
   // is the requester's intent flag, not part of the offer).
   // We STAMP capabilityId on the offer so the accepter can recover
-  // it for the responses-stream-id computation — without this, the
+  // it for the responses-stream-id computation: without this, the
   // accepter has the capabilityUrl (which carries only the token) but
   // not the capId, and can't build :_cmc:_internal:responses:<capId>
   // to POST the accept response into.
@@ -221,12 +220,14 @@ async function mintCapability (params: {
   delete offerContent.status;
   delete offerContent.failure;
   offerContent.capabilityId = capabilityId;
-  // Stamp the requester's app-scope stream-id so the accepter can pass
-  // it back in the consent/accept-cmc delivery — preserving per-request
-  // scoping (e.g. :_cmc:apps:my-app:study-1 vs bare :_cmc:apps:my-app).
-  // Without this, handleIncomingAccept on the requester side falls back
-  // to bare :_cmc:apps:<app-code> and chat/system handlers that target
-  // a per-request scope can't find the back-channel access.
+  // Stamp the requester's app-scope stream-id, preserving per-request
+  // scoping (e.g. :_cmc:apps:my-app:study-1 vs bare :_cmc:apps:my-app):
+  // handleIncomingAccept on the requester side reads it from this offer
+  // copy to anchor the relationship, and the accepter passes it back in
+  // its consent/accept-cmc delivery (`requesterOriginStreamId`). Without
+  // it, the requester falls back to the request the accept names, else to
+  // bare :_cmc:apps:<app-code>, and chat/system handlers that target a
+  // per-request scope can't find the back-channel access.
   const triggerStreamIds: string[] = Array.isArray(triggerEvent.streamIds) ? triggerEvent.streamIds : [];
   for (const sid of triggerStreamIds) {
     if (typeof sid === 'string' && sid.startsWith(C.NS_APPS + ':')) {
@@ -271,16 +272,16 @@ async function mintCapability (params: {
         kind: 'capability',
         capabilityId,
         requestEventId: triggerEvent.id ?? null,
-        // Capability lifecycle: a two-state machine on the access itself.
+        // Capability lifecycle: a state machine on the access itself.
         // `state` is 'open' at mint, flips to 'consumed' on the first
-        // successful accept (single-use mode only). Open-link mode
-        // stays 'open' until explicit invalidation.
+        // successful accept (single-use mode only), or to 'invalidated'
+        // when the requester withdraws the link (either mode).
         capability: {
           mode,
           state: 'open',
           stateChangedAt: now(),
         },
-        // Legacy advisory flag — kept for back-compat with anything
+        // Legacy advisory flag, kept for back-compat with anything
         // that may have grepped for it.
         singleUse: mode === 'single-use',
       },
@@ -310,7 +311,7 @@ async function mintCapability (params: {
 }
 
 /**
- * Plugin GC for a consumed or expired capability — deletes the access
+ * Plugin GC for a consumed or expired capability: deletes the access
  * AND the two per-capability streams. Idempotent: tolerates "not found"
  * on either delete so re-running on an already-cleaned capability is safe.
  *
@@ -361,7 +362,7 @@ async function setRequestEventIdOnAccess (params: {
   if (deps.mall.accesses?.get == null || deps.mall.accesses?.update == null) {
     return { ok: false, reason: 'mall-accesses-get-or-update-unavailable' };
   }
-  // The mint hook minted by id; we have it directly — but the access
+  // The mint hook minted by id; we have it directly, but the access
   // shape we need to preserve is unknown without a read. accesses.update
   // top-level merge replaces `clientData` whole-sale, so we read first.
   let acc: AccessRow | null;
@@ -392,9 +393,11 @@ async function setRequestEventIdOnAccess (params: {
 }
 
 /**
- * Find the capability access for a given capabilityId. Used by the
- * responses-stream write-hook to read the access's state before
- * letting an accept/refuse pass through.
+ * Find the capability access for a given capabilityId. Used to read the
+ * link's state when an accept or a refusal is handled (handleIncomingAccept,
+ * handleIncomingRefuse), when it is withdrawn (handleInvalidateLink) and by
+ * the state changes below. (The responses-stream write-hook reads the state
+ * on the writing access itself.)
  *
  * Returns null if no matching access exists (the rare case where the
  * stream-id was forged or the access was deleted out-of-band).
@@ -445,12 +448,13 @@ function consumedByRef (relationshipAccessId: string): string {
 
 /**
  * Transition a capability access from `state: 'open'` to
- * `state: 'consumed'`. Called by the responder-side handler after a
- * successful accept lands (single-use mode). Idempotent — calling on
- * an already-consumed access is a no-op (no-op write): `consumedBy` is
- * written by the first consume only, never overwritten. Open-link mode
- * callers should NOT call this; their consumption tracking is via the
- * open-link capability lifecycle.
+ * `state: 'consumed'`. Called by handleIncomingAccept on the requester's
+ * core once the accept's relationship access is minted (single-use mode).
+ * Idempotent: calling on an already-consumed access writes nothing, and
+ * `consumedBy` is written by the first consume only, never overwritten.
+ * Open-link mode callers should NOT call this: who joined an open link is
+ * the set of relationship accesses carrying its capabilityId (see
+ * findLiveRelationshipForCapability).
  *
  * `consumedBy` is the relationship access the accept made (its id): stored as
  * `consumedByRef(id)`. An accept re-run on the consumed link passes only for
@@ -553,7 +557,7 @@ function counterpartyKey (username: string, host: string): string {
  * Transition a capability access from `state: 'open'` to
  * `state: 'invalidated'`. Called by handleInvalidateLink when the
  * requester closes their own capability: an open-link to new joiners, or
- * a single-use invite nobody accepted yet. Idempotent —
+ * a single-use invite nobody accepted yet. Idempotent:
  * already-`'invalidated'` is a no-op success. Already-`'consumed'`
  * capabilities are also a no-op success (a single-use link was accepted;
  * nothing to invalidate, the relationship is revoked instead).

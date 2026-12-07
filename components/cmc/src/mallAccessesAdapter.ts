@@ -8,37 +8,36 @@ import { createRequire } from 'node:module';
 import type { CmcLogger, CmcAccessLike as AccessRow } from './_types.ts';
 
 /**
- * CMC plugin — `mall.accesses` adapter.
+ * CMC plugin: `mall.accesses` adapter.
  *
- * The Mall doesn't expose `accesses` — those live in
+ * The Mall doesn't expose `accesses`: those live in
  * `storageLayer.accesses` with a callback-style interface
  * (`insertOne(user, data, cb)`). The CMC handlers were written
  * against a clean promise-based `mall.accesses.{create, get, update,
  * delete}` shape so they could be unit-tested with simple fakes.
  *
  * This adapter wraps `storageLayer.accesses` into that shape, plus
- * builds the `apiEndpoint` on returned create results (which CMC needs
- * for outbound delivery to peers).
+ * builds the `apiEndpoint` on returned rows (which CMC needs for
+ * outbound delivery to peers).
  *
- * Construct once in api-server boot and inject into the dispatch deps
- * + capabilityMintHook + accessesUpdateHook factories that need
- * `mall.accesses`.
+ * Constructed once by the api-server (methods/helpers/cmcMall.ts), which
+ * hands it to the plugin as the `accesses` group of the mall every CMC
+ * handler and hook receives.
  *
- * NOTE: this adapter is intentionally minimal — it does NOT enforce
+ * NOTE: this adapter is intentionally minimal: it does NOT enforce
  * the chain rules / composite-id semantics that the full
- * `accesses.update` method path applies. CMC handlers that need full
- * chain-rule validation should call through the api-server's own
- * `accesses.update` API method instead (via the api-method registry).
- * For now, CMC only uses this adapter for:
+ * `accesses.update` method path applies; the calling handler does.
+ * What CMC uses it for, among others:
  *   - create: capability access (capabilityMintHook), data-grant
  *     access (handleAccept), back-channel access (handleIncomingAccept).
- *   - get: enumerate accesses to find counterparties (handleChat,
- *     handleSystem, handleRevoke).
+ *   - get / getOne: find the relationship accesses (handleChat,
+ *     handleSystem, handleRevoke, the incoming handlers).
  *   - delete: tear down access pair on revoke.
  *   - update: scope-change application (handleSystemScopeUpdate
  *     local-apply branch), relationship heals, and the plugin's own marks in
  *     `clientData`. A change of permissions is versioned as by
  *     `accesses.update` (see `update`).
+ *   - rotateDelegateToken: the delegation plugin's delegate token rotation.
  */
 
 const require = createRequire(import.meta.url);
@@ -72,7 +71,7 @@ type AdapterDeps = {
    * subsequent token-auth resolutions on the updated access see fresh
    * permissions. `accessToken` (when available) lets the implementation
    * broadcast the invalidation to OTHER workers even if the calling
-   * worker never cached the access itself — without it, a worker that
+   * worker never cached the access itself; without it, a worker that
    * handled the write but not the original auth would skip the
    * cross-worker unset and siblings would serve stale permissions until
    * cache TTL. No-op when undefined (e.g. unit tests).
@@ -241,12 +240,13 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
     },
 
     /**
-     * List accesses for a user. Optional `query` for filtering — currently
-     * accepts no filters and returns all accesses (CMC code filters
-     * client-side on clientData.cmc.role). Rows carry `apiEndpoint` (same
-     * stamping as create) so handlers reusing an existing access — e.g.
-     * an accept re-dispatch finding its own prior data-grant — have a
-     * delivery target without a second storage round-trip.
+     * List accesses for a user, ordered by name (the storage's default
+     * order, not creation order). `query` is ignored: every access is
+     * returned (CMC code filters client-side on clientData.cmc.role). Rows
+     * carry `apiEndpoint` (same stamping as create) so handlers reusing an
+     * existing access (e.g. an accept re-dispatch finding its own prior
+     * data-grant) have a delivery target without a second storage
+     * round-trip.
      */
     async get (userId: string, _query?: AccessQuery): Promise<AccessRow[]> {
       if (storageAccesses.find == null) {
@@ -279,7 +279,7 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
 
     /**
      * Update an access. Minimal shape: { id, update: { permissions?,
-     * clientData?, name?, expires? } }. Does NOT enforce the chain rules of
+     * clientData?, peerEndpoints?, name?, expires? } }. Does NOT enforce the chain rules of
      * the api-server's own accesses.update; the caller does.
      *
      * A change of `permissions` is versioned as by accesses.update (history
@@ -324,7 +324,7 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
           after.apiEndpoint = apiEndpointBuild(username, after.token);
         }
       }
-      // Cache invalidation — without this the per-user access-logic
+      // Cache invalidation: without this the per-user access-logic
       // cache keeps stale permissions and subsequent token-auth
       // resolutions on the updated access miss the new scope until
       // the cache TTL expires. The token lets the invalidation reach

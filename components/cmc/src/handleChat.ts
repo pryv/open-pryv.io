@@ -12,7 +12,7 @@ import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * CMC plugin — handleChat entry point.
+ * CMC plugin: handleChat entry point.
  *
  * Triggered when an app writes `message/chat-cmc` to its OWN per-counterparty
  * chat stream:
@@ -21,10 +21,11 @@ const require = createRequire(import.meta.url);
  *
  * The handler:
  *   1. Parses the trigger stream-id (chatOrchestration.parseChatStreamId).
- *   2. Resolves the user's counterparty-access for this (appCode,
- *      counterparty) pair.
- *   3. Reads remote apiEndpoint + remoteChatStreamId off the access's
- *      clientData.cmc.counterparty (stamped at acceptance time).
+ *   2. Resolves the user's counterparty-access for this counterparty under
+ *      the chat stream's scope (relationshipKey.selectRelationshipAccess).
+ *   3. Reads the peer's endpoint (peerEndpoints.peerEndpointOf) and
+ *      remoteChatStreamId (clientData.cmc.counterparty), both stamped at
+ *      acceptance time.
  *   4. POSTs message/chat-cmc to the peer's chats stream via outbound.
  *
  * Same shape as handleSystemEvent. Kept separate so future divergence
@@ -58,8 +59,7 @@ type ChatHandlerResult =
 type ChatContent = { content?: unknown; [k: string]: unknown };
 type ParsedChatStreamId = {
   appCode: string;
-  // The per-request scope prefix — the relationship's identity. Returned by
-  // parseChatStreamId all along; it simply used to be discarded here.
+  // The per-request scope prefix: the relationship's identity.
   scopeStreamId: string;
   counterpartySlug: string;
   counterparty: { username: string; hostSlug: string; [k: string]: unknown };
@@ -106,8 +106,6 @@ async function handleChat (params: {
     return { ok: false, reason: 'cmc-chat-stream-not-chat', detail: { streamIds } };
   }
 
-  // Resolve the counterparty access. Match on (username, slugifyHost(host),
-  // appCode) — the access's stored hostSlug must round-trip from the live host.
   const accessesList = await deps.mall.accesses.get(userId, {});
   // Resolve by the relationship's scope, not by (peer, appCode): the trigger
   // arrived on `<scope>:chats:<peer>`, so the scope says which of this peer's
@@ -150,7 +148,7 @@ async function handleChat (params: {
   const notAllowed = peerHostGate.peerHostFailure(deps, cmc?.counterparty?.host, { userId, stage: 'relationship', direction: 'outbound' });
   if (notAllowed != null) return notAllowed;
 
-  // Features gating — the offer's negotiated `features.chat` is the
+  // Features gating: the offer's negotiated `features.chat` is the
   // relationship's binding contract ("an access is a contract that
   // MUST be true"). When the counterparty access carries
   // `clientData.cmc.features.chat === false`, the send is rejected so
@@ -169,8 +167,9 @@ async function handleChat (params: {
     return { ok: false, reason: 'cmc-chat-no-remote-chat-stream', detail: { accessId: chosen.id } };
   }
 
-  // Body shape mirrors chatOrchestration.deliverChatToPeer but we pass the
-  // full payload through so apps can attach metadata (attachments, etc.).
+  // The message's own `content` is passed through as written, so apps can
+  // attach metadata (attachments, etc.); chatOrchestration.deliverChatToPeer
+  // adds `from` (and `sentBy`).
   const content = triggerEvent.content?.content;
   // A member's reply relayed as the group: what the group discloses of who
   // wrote it travels with it, as recorded on the stored message when it was
@@ -205,7 +204,7 @@ async function handleChat (params: {
 
   if (!delivery.ok) {
     const detail: { status?: number; peerReason?: string; retryAfterMs?: number } = { status: delivery.status, peerReason: delivery.reason };
-    // A 408 / 429 with Retry-After: the retry queue waits at least that long.
+    // A 408 / 429, or a 5xx, with Retry-After: the retry queue waits at least that long.
     const retryAfterMs = retryAfterOf(delivery);
     if (retryAfterMs != null) detail.retryAfterMs = retryAfterMs;
     return {
