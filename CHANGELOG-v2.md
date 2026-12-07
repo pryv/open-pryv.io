@@ -48,7 +48,10 @@
 - **Registration in forced external-id mode (`externalId.mode: "forced"`): an id another account of this core
   claims between the check and the account write refuses the registration (`409 external-id-already-claimed`)
   with everything it reserved given back.** The account was created unlinked (`externalIdLinked: false`), which
-  forced mode exists to prevent. The id is now linked before the account is written in that mode.
+  forced mode exists to prevent. The id is now linked before the account is written in that mode. A core that
+  stops between the link and the account write (a crash) leaves the id claimed by an account that does not
+  exist: every forced registration with that id answers `409 external-id-already-claimed` until the operator
+  runs `bin/reconcile-user-cores.js --ext-ids` on that core, which releases it.
 - **Operator tool `bin/backup.js`: a restore stops when the backup holds events and the storage engine cannot
   import them** (no `events.importAll`), instead of restoring the account without its events and saying
   nothing. The PostgreSQL and SQLite engines import them.
