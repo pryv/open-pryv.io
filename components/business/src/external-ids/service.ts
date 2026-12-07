@@ -380,14 +380,13 @@ export class ExternalIdsService {
 
   /**
    * Forced mode: the id was linked before the account write, which failed.
-   * Remove the local row of that account, then give the platform row back
-   * unless another account of this core holds the id.
+   * Remove the local row of that account (by owner: the id may have been
+   * released and claimed by another account meanwhile; the account rolled
+   * back holds nothing else in that namespace), then give the platform row
+   * back unless another account of this core holds the id.
    */
   async unlinkRegistrationClaim (userId: string, claim: RegistrationClaim): Promise<void> {
-    const row = await this.db.getByTokens(claim.field.tokens.nsToken, claim.field.tokens.valueToken);
-    if (row != null && row.userId === userId) {
-      await this.db.deleteByTokens(claim.field.tokens.nsToken, claim.field.tokens.valueToken);
-    }
+    await this.db.deleteByUserAndNamespace(userId, claim.field.tokens.nsToken);
     await this.releaseRegistrationClaim(claim);
   }
 
