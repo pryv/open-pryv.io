@@ -26,11 +26,27 @@
 // A key with no row reads the configuration files and the environment, as
 // before; a row replaces that value on every core. `set`, `import` and
 // `revert` refuse a value the boot checks of its area refuse on this core
-// (as the API does), unless `--force`.
+// (as the API does), unless `--force`. A key that only lengthens (the erasure
+// ledger's retention) refuses a lower value or the removal of its row,
+// `--force` or not, as the API does; `set` / `unset` of that key alone with
+// `--shorten-ledger-retention` lower or remove it (from a core's shell only:
+// the trust of its files), recorded in this core's platform trail.
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
 const fs = require('fs');
+
+// --shorten-ledger-retention: the one way to lower or remove the store row of
+// the erasure ledger's retention (the API refuses it). Each write it allows
+// that shortens the retention leaves a record in this core's platform trail;
+// when that record should go there and this process cannot write it, nothing
+// is done.
+const SHORTEN_KEY = 'accountErasure.ledger.retentionDays';
+const ACT_SHORTENED = 'admin.cli.platformConfig.ledgerRetentionShortened';
+const SHORTEN_HINT = '\n(--force does not lift it; --shorten-ledger-retention does, recorded in this core\'s platform trail.)';
+// Exit status when the write was done but its platform-trail record could not be written.
+const EXIT_RECORD_MISSING = 3;
+let recordsMissing = 0;
 
 const argv = process.argv.slice(2);
 
@@ -86,8 +102,8 @@ require('@pryv/boiler').init({
     switch (args.command) {
       case 'list': status = await listCommand(ctx); break;
       case 'get': status = await getCommand(ctx, args.key); break;
-      case 'set': status = await setCommand(ctx, args.key, args.value, args.force); break;
-      case 'unset': status = await unsetCommand(ctx, args.key); break;
+      case 'set': status = await setCommand(ctx, args.key, args.value, args.force, args.shortenLedgerRetention); break;
+      case 'unset': status = await unsetCommand(ctx, args.key, args.shortenLedgerRetention); break;
       case 'seed': status = await seedCommand(ctx, args.keys); break;
       case 'export': status = await exportCommand(ctx); break;
       case 'import': status = await importCommand(ctx, args.file, args.force); break;
@@ -215,33 +231,51 @@ function crossCheckRefused (problems, force) {
   return true;
 }
 
-async function setCommand ({ config, db, pc }, key, raw, force) {
+async function setCommand ({ config, db, pc }, key, raw, force, shorten) {
   const value = parseValue(raw);
   if (crossCheckRefused((await crossCheck(config, pc, key, value)).map((p) => key + ': ' + p), force)) return 1;
+  if (shorten) refuseUnrecordedShortening(config);
   try {
-    const { rev } = await pc.setEntry(db, key, value, by(config), writeOptions(config));
-    log(config, 'set ' + key);
+    const { before, rev } = await pc.setEntry(db, key, value, by(config), { ...writeOptions(config), allowShortening: shorten === true });
+    if (shorten) await recordShortening(config, pc, key, before, value);
+    log(config, 'set ' + key + (shorten ? ' --shorten-ledger-retention' : ''));
     console.log(key + ' = ' + JSON.stringify(value) + ' in the platform store (revision ' + rev + '). Running cores read it within platform.configPollSeconds' +
       whenApplied(pc, key));
-    return 0;
+    return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
   } catch (err) {
     if (err instanceof pc.InvalidValueError) {
       console.error('platform-config: ' + err.message + ': ' + err.errors.map((e) => (e.path || '#') + ' ' + (e.message || e.code)).join('; '));
+      return 1;
+    }
+    if (err instanceof pc.LengthenOnlyError) {
+      console.error('platform-config: refused, ' + err.message + SHORTEN_HINT);
       return 1;
     }
     throw err;
   }
 }
 
-async function unsetCommand ({ config, db, pc }, key) {
-  const { before, rev } = await pc.unsetEntry(db, key, by(config), writeOptions(config));
+async function unsetCommand ({ config, db, pc }, key, shorten) {
+  if (shorten) refuseUnrecordedShortening(config);
+  let removed;
+  try {
+    removed = await pc.unsetEntry(db, key, by(config), { ...writeOptions(config), allowShortening: shorten === true });
+  } catch (err) {
+    if (err instanceof pc.LengthenOnlyError) {
+      console.error('platform-config: refused, ' + err.message + SHORTEN_HINT);
+      return 1;
+    }
+    throw err;
+  }
+  const { before, rev } = removed;
   if (before == null) {
     console.log(key + ' has no row in the platform store: nothing to do.');
     return 0;
   }
-  log(config, 'unset ' + key);
+  if (shorten) await recordShortening(config, pc, key, before, undefined);
+  log(config, 'unset ' + key + (shorten ? ' --shorten-ledger-retention' : ''));
   console.log(key + ' removed from the platform store (revision ' + rev + '): each core reads its configuration files again.');
-  return 0;
+  return recordsMissing > 0 ? EXIT_RECORD_MISSING : 0;
 }
 
 async function seedCommand ({ config, db, pc }, keys) {
@@ -411,6 +445,43 @@ function iso (ms) {
   return new Date(ms).toISOString();
 }
 
+function shellTrail () {
+  return require('../components/api-server/src/methods/helpers/shellActTrail.ts');
+}
+
+/** Throws (nothing done) when the record of a shortening should go to the trail and this process cannot write it. */
+function refuseUnrecordedShortening (config) {
+  let plan;
+  try {
+    plan = shellTrail().shellTrailPlan(config, ACT_SHORTENED);
+  } catch (err) {
+    plan = { problem: (err && err.message) || String(err) };
+  }
+  if (plan?.problem != null) {
+    throw new Error('refused, nothing done: a shortening of the erasure ledger\'s retention is recorded in the platform trail of this core and this process cannot write it: ' +
+      plan.problem + '. Run this tool as the OS user the server runs as (with docker: docker exec --user <that user> ...).');
+  }
+}
+
+/** The record of a write that lowered or removed the row (`after` undefined: removed); nothing when it did not shorten. */
+async function recordShortening (config, pc, key, before, after) {
+  const current = before?.value;
+  if (before == null || pc.lengthenOnlyRefusal(key, current, after) == null) return;
+  try {
+    const plan = shellTrail().shellTrailPlan(config, ACT_SHORTENED);
+    if (plan == null) return;
+    if (plan.problem != null) throw new Error(plan.problem);
+    await shellTrail().writeShellRecord(plan, 'platform-config-cli', {
+      target: { key },
+      diff: { before: current, after: after === undefined ? null : after },
+      shortening: true
+    });
+  } catch (err) {
+    recordsMissing++;
+    console.error('platform-config: the platform-trail record of the shortening was not written: ' + ((err && err.message) || err));
+  }
+}
+
 /** One line per write in the tool's log (the row records `updatedBy: cli` too). */
 function log (config, act) {
   let osUser = 'unknown';
@@ -419,7 +490,7 @@ function log (config, act) {
 }
 
 function parseArgs (list) {
-  const out = { command: null, key: null, value: null, file: null, keys: null, config: null, rev: null, force: false };
+  const out = { command: null, key: null, value: null, file: null, keys: null, config: null, rev: null, force: false, shortenLedgerRetention: false };
   const rest = [];
   for (let i = 0; i < list.length; i++) {
     const a = list[i];
@@ -431,6 +502,7 @@ function parseArgs (list) {
     if (a === '--keys') out.keys = value().split(',').map((s) => s.trim()).filter((s) => s !== '');
     else if (a === '--config') out.config = value();
     else if (a === '--force') out.force = true;
+    else if (a === '--shorten-ledger-retention') out.shortenLedgerRetention = true;
     else if (a.startsWith('--')) throw new Error('unknown option ' + a);
     else rest.push(a);
   }
@@ -447,6 +519,9 @@ function parseArgs (list) {
   }
   if (out.keys != null && out.command !== 'seed') throw new Error('--keys goes with seed');
   if (out.force && !['set', 'import', 'revert'].includes(out.command)) throw new Error('--force goes with set, import or revert');
+  if (out.shortenLedgerRetention && (!['set', 'unset'].includes(out.command) || out.key !== SHORTEN_KEY)) {
+    throw new Error('--shorten-ledger-retention goes with set or unset of ' + SHORTEN_KEY + ' only');
+  }
   return out;
 }
 
@@ -479,6 +554,12 @@ function printUsage (stream) {
     '  --config <file>   a host-config file layered on top (multi-core joiner), as for bin/master.js',
     '  --force           set, import, revert: write a value although the boot checks of its area on this',
     '                    core refuse it (as the API does, they refuse it without this option)',
+    '  --shorten-ledger-retention',
+    '                    set, unset of accountErasure.ledger.retentionDays only: lower or remove its store',
+    '                    row, which the store otherwise only lengthens (the API, the portal and --force',
+    '                    refuse it). From a core\'s shell only; recorded in this core\'s platform trail',
+    '                    (admin.cli.platformConfig.ledgerRetentionShortened); the next pass of the sweep',
+    '                    then purges the erasure records past the shorter retention',
     ''
   ].join('\n'));
 }

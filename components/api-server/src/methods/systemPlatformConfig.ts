@@ -12,7 +12,7 @@ import { auditAs, wrap } from './helpers/adminAudit.ts';
 import {
   schema, keyDef, configPath, isValidKeyName, valueErrors, listEntries, getEntry, setEntry, unsetEntry, currentRev, coresBehind,
   notAppliedRows, configStoreSettings, isPinnedLocal, UnknownKeyError, InvalidValueError, RevisionMovedError, SOURCE_LABEL,
-  restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed
+  restartPending, listHistory, revertProblem, crossCheckProblems, readerWith, seed, LengthenOnlyError, lengthenOnlyRefusal
 } from 'business/src/platformConfig/index.ts';
 import type { ScopedConfig, Entry, KeyDef, KvStore, NotApplied, UpdatedBy, WriteOptions } from 'business/src/platformConfig/index.ts';
 import { askMaster } from './helpers/workersRestart.ts';
@@ -76,6 +76,13 @@ import { platform } from 'platform';
  * the origin the request itself comes from. Not for the admin key (bound to
  * no origin) nor a page of this core's own origin (always accepted). It
  * speaks for this core: another core accepts by its own files and rows.
+ *
+ * A key that only lengthens (`lengthenOnly`, the erasure ledger's
+ * retention): a write that lowers its row in force, or the removal of the
+ * row, is refused (409 `platform-config-lengthen-only`, `data.current`: the
+ * row's value); the dry run answers the same. No parameter of these routes
+ * lifts it: only `bin/platform-config.js --shorten-ledger-retention`, from a
+ * core's shell (`WriteOptions.allowShortening`, never set here).
  *
  * Seed (`system.platformConfig.seed`, body `{ keys }`): copies this core's
  * local values of the keys into the store where no row exists, under the
@@ -234,6 +241,20 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? { ok: true, ifRev: n } : { ok: false };
   }
 
+  function lengthenOnly (key: string, current: unknown, reason: string) {
+    return new APIError('platform-config-lengthen-only',
+      `The value of "${key}" in the platform store may only be lengthened: ${reason}.`,
+      { httpStatus: 409, data: { key, current } });
+  }
+
+  /** The refusal of a key that only lengthens, against its row as read now (the write checks it again on the row it replaces). */
+  async function lengthenOnlyCheck (key: string, next: unknown) {
+    if (keyDef(key)?.lengthenOnly == null) return null;
+    const current = (await getEntry(db(), key))?.value;
+    const why = lengthenOnlyRefusal(key, current, next);
+    return why == null ? null : lengthenOnly(key, current, why);
+  }
+
   function revMoved (err: RevisionMovedError) {
     return new APIError('platform-config-rev-moved',
       `The platform configuration changed since the revision given (now ${err.rev}): read it again, then repeat the request.`,
@@ -388,6 +409,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     }
     const lockedOut = await lockoutRefusal(context.adminSubject, new Map([[key, params.value]]));
     if (lockedOut != null) return lockedOut;
+    const shortens = await lengthenOnlyCheck(key, params.value);
+    if (shortens != null) return shortens;
     if (dryRun) {
       if (rev.ifRev != null) {
         const now = await currentRev(db());
@@ -407,6 +430,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (err instanceof InvalidValueError) return errors.invalidParametersFormat(`The value of "${key}" does not match its schema.`, { key, errors: err.errors });
       if (err instanceof UnknownKeyError) return unknownKey(key);
       if (err instanceof RevisionMovedError) return revMoved(err);
+      if (err instanceof LengthenOnlyError) return lengthenOnly(key, err.current, lengthenOnlyRefusal(key, err.current, params.value) ?? err.message);
       throw err;
     }
     // The row landed: record it first, nothing after this fails the call.
@@ -440,6 +464,8 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       if (notHeld != null) return notHeld;
       const lockedOut = await lockoutRefusal(context.adminSubject, new Map([[key, undefined]]));
       if (lockedOut != null) return lockedOut;
+      const shortens = await lengthenOnlyCheck(key, undefined);
+      if (shortens != null) return shortens;
       if (stepUpMissing(def ?? UNKNOWN_KEY_DEF, context.adminSubject)) return errors.forbidden(STEP_UP_MESSAGE, { stepUp: true });
       let removed;
       try {
@@ -447,6 +473,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       } catch (err) {
         if (err instanceof UnknownKeyError) return unknownKey(key);
         if (err instanceof RevisionMovedError) return revMoved(err);
+        if (err instanceof LengthenOnlyError) return lengthenOnly(key, err.current, lengthenOnlyRefusal(key, err.current, undefined) ?? err.message);
         throw err;
       }
       if (removed.before != null) {

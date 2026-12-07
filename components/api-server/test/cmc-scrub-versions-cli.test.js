@@ -211,16 +211,15 @@ describe('[CSVR] bin/cmc-scrub-credentials.js: version rows and deleted CMC reco
   });
 
   it('[CSV6] the version rows a core writes with forceKeepHistory are rewritten', async function () {
-    const store = mall.events.eventsStores.get('local');
     await head('kept', { content: { status: 'pending', capabilityUrl: dirtyUrl } });
-    const { keepHistory } = store;
-    store.keepHistory = true;
+    // read by the store at each update
+    const restore = require('test-helpers').injectTestConfigSnapshot({ versioning: { forceKeepHistory: true } });
     try {
       for (const status of ['delivered', 'completed']) {
         await mall.events.update(username, { ...(await mall.events.getOne(username, ids.kept)), content: { status, capabilityUrl: dirtyUrl } });
       }
     } finally {
-      store.keepHistory = keepHistory;
+      restore();
     }
     assert.strictEqual((await mall.events.getHistory(username, ids.kept)).length, 2, 'two versions');
     const out = runCli();

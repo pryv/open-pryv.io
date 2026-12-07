@@ -2,6 +2,78 @@
 
 ## Unreleased
 
+### Platform configuration: the data policy in the platform store
+
+Operators: these settings can be changed once for the whole platform, from the portal or
+`bin/platform-config.js`. Nothing changes until a value is written: the files are read as before.
+
+- **New keys of `/system/admin/platform-config`**, one per setting:
+  - read when the workers start (`appliesAt: restart`, listed in `restartPending` until the core's workers
+    restart): `uploads.maxSizeMb`, `uploads.maxFiles`, `accessTracking.isActive` (fully after the restart;
+    the sign-in recording and the auto-deletion triggers follow the row at once),
+    `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`;
+  - read at use (`live`): `versioning.forceKeepHistory` and `versioning.deletionMode` (the next update or
+    deletion); `webhooks.minIntervalMs`, `maxRetries` (for the webhooks created after the change),
+    `maxPerAccess`, `maxPerUser`, `maxScopes`, `requestTimeoutMs` (a webhooks service run on its own,
+    `webhooks.inProcess: false`, reads the files only);
+    `user-account.delete`; `updates.ignoreProtectedFields`; `auth.usernameChangeLimit`;
+    `account.maxEmails`; the `account.emailVerification.*` settings (lifetimes, cool-downs, code
+    attempts and daily budgets, `requireAtRegistration`); the `account.autoDeletion.*` settings but the
+    sweep interval (`enabled`, `dryRun`, `inactivity.defaultDays`, `minDays`, `maxDays`, `countAppUse`,
+    `userOverride`, `allowUserOptOut`, `date.minLeadDays`, `reminders.leadDays`, `minNoticeDays`,
+    `maxDeletionsPerPass`, `transfer.claimWindowDays`); `managedStorage.onUserDelete` and
+    `managedStorage.retentionDays` (capability `managedStorage`); `accountErasure.ledger.retentionDays`.
+- **Owner only (`config:security`) with a recent second factor:** `versioning.*`, `user-account.delete`,
+  `auth.usernameChangeLimit`, `accessTracking.isActive` (it decides whether account use is recorded),
+  every `account.autoDeletion.*` key, `managedStorage.*`, `accountErasure.ledger.retentionDays`. A recent
+  second factor only: `account.emailVerification.requireAtRegistration`, and the limits of the unauthenticated mail paths
+  (`registrationCodesPerIpPerHour`, `addressesPerAccountPerDay`, `resendCooldownMs`,
+  `registrationCodeResendCooldownMs`). The others: `config:write`.
+- **Bounded values:** each key takes a whole number in a range, a boolean or one of a list (for example
+  `uploads.maxSizeMb` 1 to 1024, `webhooks.minIntervalMs` at least 1000, `account.maxEmails` at most 20,
+  `account.autoDeletion.sweepIntervalMs` at least one minute). `inactivity.defaultDays` and
+  `managedStorage.retentionDays` take a number of days: "no preset" / "kept until purged" is the removal
+  of the row (or null in the files).
+- **A row cannot turn off the limits of the unauthenticated mail paths:** in the store,
+  `registrationCodesPerIpPerHour` and `addressesPerAccountPerDay` take at least 1, the two resend
+  cool-downs at least 10000 ms; 0 is refused at write (400) and a row of 0 put straight into the store is
+  not loaded. The files can still set 0.
+- **Checks of the area at a write and at each load:** reminders not in decreasing order, a preset outside
+  the periods a user may choose, an inactivity preset with access tracking off (either key),
+  `requireAtRegistration: true` on a core that cannot send mail: refused at write (400
+  `platform-config-cross-check`), and a row written elsewhere is not loaded on such a core (`notApplied`).
+- **`accountErasure.ledger.retentionDays` from the store only lengthens the retention:**
+  - a write that lowers the row in force, or deletes it, is refused: 409 `platform-config-lengthen-only`
+    (`data.key`, `data.current`: the row's value), also for a `validateOnly` dry run, and no parameter of
+    the API (nor the portal) lifts it; `bin/platform-config.js` refuses it too (`set`, `unset`, `import`,
+    `revert`), `--force` or not. 0 is forever: from 0 to a number of days is a lowering. Raising it, or 0,
+    is accepted. A seed (take-over) only writes where no row is, so it never replaces the row in force.
+  - to shorten it, from a core's shell (the same trust as editing its files):
+    `node bin/platform-config.js set accountErasure.ledger.retentionDays <days> --shorten-ledger-retention`
+    (or `unset ... --shorten-ledger-retention`). The flag goes with `set` / `unset` of this key only. Each
+    such write is recorded in this core's platform trail (`admin.cli.platformConfig.ledgerRetentionShortened`:
+    the key, the values before and after, `shortening: true`, `subject: { via: 'cli', osUser }`); when that
+    record cannot be written by the process, nothing is done. The next pass of the sweep then purges the
+    erasure records past the shorter retention.
+  - at load, a row applies on a core only when it keeps the records at least as long as that core's own
+    value (its files, or the default 1825 days); 0 applies everywhere, and a core whose files say 0
+    applies only 0. So a row written while none was in force, or put straight into the store, never
+    shortens a core's own retention.
+- **Never in the store:** `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
+  `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration
+  session cannot weaken the record of its own acts nor the proof of its erasures;
+  `webhooks.allowedPrivateHosts`, which opens a core's private network (instance metadata included) to the
+  calls the core makes, and differs from core to core; `integrity.*` and `storages.contentIndexes`, read
+  when the storages start, before the platform store answers. A `PUT` of them answers 404
+  `unknown-resource`, and a row put straight into the store is not loaded.
+- **Behaviour change:** the JSON body parser of the API workers is built at their first request instead
+  of when the worker starts, so `uploads.maxSizeMb` from the platform store also bounds JSON bodies after
+  a restart of the workers. The limit itself is unchanged. The local and managed stores read
+  `versioning.*` at each update and deletion instead of once when the worker starts (no change while the
+  value stays in the files).
+- **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that use
+  it (on a rollback to an earlier release, remove them). A core of an earlier release ignores the new rows.
+
 ### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
 
 - Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed

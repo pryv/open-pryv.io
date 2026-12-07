@@ -159,10 +159,8 @@ describe('[IOFU] an update while integrity is off leaves no stale hash', functio
   });
 
   it('[IOFC] events.update: the event keeps no hash, its version row still verifies, the next update hashes it', async function () {
-    // Versioning on for the local store, restored after.
-    const localEvents = mall.storesById.get('local').events;
-    const keepHistoryBefore = localEvents.keepHistory;
-    localEvents.keepHistory = true;
+    // Versioning on (versioning.forceKeepHistory, read at each update), restored after.
+    const restoreVersioning = require('test-helpers').injectTestConfigSnapshot({ versioning: { forceKeepHistory: true } });
     try {
       const s = await newAccount();
       const create = await coreRequest.post('/' + s.username + '/events').set('Authorization', s.personalToken)
@@ -197,7 +195,7 @@ describe('[IOFU] an update while integrity is off leaves no stale hash', functio
       report = await checker.checkUser(s.user.id);
       assert.deepEqual(report.events.errors, []);
     } finally {
-      localEvents.keepHistory = keepHistoryBefore;
+      restoreVersioning();
     }
   });
 
