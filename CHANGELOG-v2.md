@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Fixes: access rename conflicts, series batch on PostgreSQL, platform prefix scans, attachments, backup decryption
+
+- `accesses.update`: renaming an access (`name` or `deviceName`) onto another live access of the
+  same type now answers `item-already-exists` (409), as `accesses.create` does; it answered an
+  unexpected error on PostgreSQL and wrote a duplicate on SQLite. Test `[ACRN1]`.
+- PostgreSQL series engine: a series batch holding two elements for the same event with a shared
+  `deltaTime` was refused (500); the last point is now kept, as on SQLite and InfluxDB. Tests
+  `[SRDUP]`, `[HBDUP]`.
+- Platform store: prefix scans are exact and case-sensitive on both platform engines. Deleting the
+  mail templates of a type and language (the system mail-template route without a part,
+  `bin/mail.js templates delete <type> <lang>`) no longer treats `_` or `%` in the type or language
+  as wildcards, and rqlite no longer matches keys that differ in letter case from the prefix. Tests
+  `[KPFX1]` to `[KPFX4]`.
+- Filesystem file engine: deleting an attachment whose file is missing on disk now succeeds and
+  removes it from the event, as on the s3 and PostgreSQL file engines. Test `[EFRM1]`.
+- `decrypt-backup.mjs` (shipped in encrypted backups): an incremental run whose `encryption.json` is
+  missing (or a run listed by `chain.json` whose directory is gone) is reported as damaged, naming
+  the run, instead of being left out of the mirror with exit 0. A run directory copied out of its
+  chain to any location is decrypted alone (it was refused unless still under an `incrementals/`
+  directory), every file still bound to the run and chain named by the run's manifest. Tests
+  `[BKCS3]`, `[BKCS4]`.
+
 ### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
 
 - Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed
