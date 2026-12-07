@@ -561,7 +561,6 @@ describe('[OBSU] observability choke point', function () {
       observability.recordApiCall('events.get', 12);
       observability.recordApiCall('events.create', 40, err);
       observability.recordApiCall('alice@example.com', 5);
-      observability.recordError(err, 'events.get');
       // A lost audit record, and the same smuggling through its two labels.
       observability.recordAuditLoss('error', 'storage-write-failed');
       observability.recordAuditLoss('alice@example.com', 'storage-write-failed');
