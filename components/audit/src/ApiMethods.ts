@@ -179,7 +179,7 @@ const ALL_METHODS = [
   // OAuth 2.0 authorization-server events. Emitted directly via
   // audit.eventForUser() from the oauth2 component's grant/consent paths
   // (they are NOT api.register API methods, so they never pass through
-  // throwIfMethodIsNotDeclared — but they must be declared here so the
+  // throwIfMethodIsNotDeclared, but they must be declared here so the
   // AuditFilter recognises them, otherwise isAudited() returns undefined).
   'oauth.consent.shown',
   'oauth.consent.granted',
@@ -312,9 +312,9 @@ const WITHOUT_USER_METHODS = [
   'system.roles.claim',
   'system.roles.delete',
   'mfa.recover',
-  // OAuth events with no resolvable user at emit time (pre-consent /authorize,
-  // /refuse, or reuse of an already-consumed code/refresh where the user is
-  // unknown). These go to syslog and the platform trail, never to an account's
+  // OAuth events with no resolvable user at emit time (pre-consent /authorize
+  // and /refuse, a reused code, a token introspection, a refused token
+  // exchange, a client metadata document fetched or refused). These go to syslog and the platform trail, never to an account's
   // trail, so they must NOT reach storage.forUser(undefined). Keep in lock-step with
   // components/oauth2/src/audit.ts#USERLESS_EVENTS.
   'oauth.consent.shown',

@@ -6,7 +6,7 @@
  */
 
 /**
- * OAuth2 — CORS middleware for the public OAuth surface.
+ * OAuth2: CORS middleware for the public OAuth surface.
  *
  * Policy: allow-all origins, NO credentials. Browser clients use PKCE
  * for binding; cookies must not cross. Same policy as Google/Auth0/

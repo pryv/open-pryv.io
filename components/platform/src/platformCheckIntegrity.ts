@@ -16,7 +16,7 @@ type PiiHasherLike = { hashFor: (field: string, value: string) => string };
 type IntegrityOptions = { hasher?: PiiHasherLike | null };
 // A (user, field) can hold SEVERAL PlatformDB rows: the `email` field may own
 // more than one value (multiple emails per account), so entries are kept as a
-// list per field. Only `email` is legitimately multi-row — the primary is
+// list per field. Only `email` is legitimately multi-row: the primary is
 // matched against the repository and any leftover email rows are cross-checked
 // against the account's `:_emails:` container; a leftover on any OTHER field is
 // reported as an orphan.
@@ -39,25 +39,25 @@ export default async function platformCheckIntegrity (
     hasher == null ? plaintext : hasher.hashFor(field, plaintext);
 
   // --- platformDB
+  // The `user` prefix covers `user-unique/`, `user-indexed/` and `user-core/`.
   const allEntries = await platformWideDB.getAllWithPrefix('user');
   const platformEntryByUser: PerUserEntries = {};
   for (const entry of allEntries) {
-    // Skip internal fields (e.g. _core for multi-core mapping)
+    // Skip fields starting with `_` (internal, never an account field)
     if (entry.field && entry.field.startsWith('_')) continue;
     // Skip `alias`: a per-access routable de-identifying name reserved for
     // cross-core uniqueness. It is NOT a user account (System Streams) field,
     // so it has no repository counterpart by design.
     if (entry.field === 'alias') continue;
     // NOTE: `sso-<provider>` third-party-sign-in bindings are ALSO platform-only
-    // (no System Streams counterpart), but they are NOT skipped here — they are
+    // (no System Streams counterpart), but they are NOT skipped here: they are
     // removed per known user in the match pass below, so an sso row owned by no
     // repository user (a partially-failed delete) still surfaces as an orphan.
     // Because these rows route logins, orphan detection matters.
-    // Skip entries without a username (e.g. user-core/ prefix entries)
+    // Skip entries without a username (the user-core/ rows parse without one)
     if (entry.username == null) continue;
-    // Skip reserved usernames (e.g. __cores__ for core registration).
-    // In hashed mode reserved usernames stay cleartext (they're not user
-    // PII — they're well-known sentinels) so the `__` check still works.
+    // Skip owners starting with `__`: never an account name (a guard for
+    // sentinel rows; none is written today).
     if (entry.username.startsWith('__')) continue;
     if (platformEntryByUser[entry.username] == null) platformEntryByUser[entry.username] = {};
     if (platformEntryByUser[entry.username][entry.field] == null) platformEntryByUser[entry.username][entry.field] = [];
@@ -71,7 +71,7 @@ export default async function platformCheckIntegrity (
   const indexedFields = accountStreams.indexedFieldNames;
 
   // Lazy requires (circular-import avoidance, same as the repository require
-  // above — emails/container.ts imports `platform`). Used only to cross-check
+  // above: emails/container.ts imports `platform`). Used only to cross-check
   // leftover `email` rows against a user's `:_emails:` container events; the
   // container is fetched only for users who actually hold extra email rows.
   const emailsContainer = require('business/src/emails/container.ts');
@@ -114,7 +114,7 @@ export default async function platformCheckIntegrity (
         errors.push(`Found email row with value: "${row.value}" for username "${username}" in the platform db with no matching email on the account`);
       }
     }
-    // Reverse (opportunistic — the container was fetched anyway): every
+    // Reverse (opportunistic, the container was fetched anyway): every
     // container email must own a platform row. A container email whose row was
     // lost while NO other leftover row exists is not caught here (the container
     // is never fetched for a single-row user); full reverse coverage would cost
@@ -228,12 +228,12 @@ export default async function platformCheckIntegrity (
 
     // Remove THIS known user's platform-only `sso-<provider>` binding rows. The
     // account-field pass above never matches them (they have no System Streams
-    // counterpart), but they legitimately belong to this repository user — so
+    // counterpart), but they legitimately belong to this repository user, so
     // dropping them here leaves only sso rows owned by NO repository user to
     // survive to the leftover pass, where they are correctly reported as
     // orphans (a stale binding that could mis-route an SSO login).
     // Guard: never drop a real (possibly custom) account field that merely
-    // happens to be named `sso-*` — those are handled by the match pass above,
+    // happens to be named `sso-*`: those are handled by the match pass above,
     // so a leftover one is a genuine error we must NOT hide.
     if (platformEntryByUser[usernameKey] != null) {
       for (const field of Object.keys(platformEntryByUser[usernameKey])) {
@@ -260,7 +260,7 @@ export default async function platformCheckIntegrity (
   }
 
   // data left in platformEntryByUser is what has not be found in users from repository.
-  // In hashed mode the leftover keys are HMAC tokens — we cannot reverse-resolve
+  // In hashed mode the leftover keys are HMAC tokens: we cannot reverse-resolve
   // back to a plaintext username for repository lookup, so the "found in platform
   // but not in repo" diagnostic surfaces the token. Operators correlate via the
   // home core's user-account storage.

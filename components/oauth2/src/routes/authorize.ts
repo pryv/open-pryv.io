@@ -6,15 +6,16 @@
  */
 
 /**
- * OAuth2 — `GET /oauth2/authorize` handler.
+ * OAuth2: `GET` / `POST /oauth2/authorize` handler.
  *
  * Validates the OAuth client's request, looks up the client metadata,
  * exact-matches the presented `redirect_uri` against the registered
  * set (with loopback-port carve-out per RFC 8252), and either:
  *   - Redirects to the consent UI (signed-state in URL parameter) on
  *     success, or
- *   - Renders an HTML 400 if `redirect_uri` is invalid (open-redirector
- *     defense — never bounce the user-agent to an unverified URL), or
+ *   - Renders an HTML 400 if the client is unknown or not active, or
+ *     `redirect_uri` is invalid (open-redirector defense: never bounce the
+ *     user-agent to an unverified URL), or
  *   - Redirects to the verified `redirect_uri` with an RFC 6749 error
  *     enum + the client's `state` + `iss` parameter (RFC 9207) for
  *     other validation failures.
@@ -102,7 +103,7 @@ export function handleAuthorize (deps: AuthorizeDeps) {
     }
     const q = raw as Record<string, string | undefined>;
 
-    // 1. Parameter shape — these MUST be present before we can do anything
+    // 1. Parameter shape: these MUST be present before we can do anything
     //    useful, including building an error redirect.
     if (!isNonEmptyString(q.client_id)) {
       return sendHtmlError(res, 400, 'Missing client_id parameter.');
@@ -114,7 +115,7 @@ export function handleAuthorize (deps: AuthorizeDeps) {
     // 2. Look up the client + validate redirect_uri BEFORE redirecting
     //    anywhere. An invalid redirect_uri renders HTML 400; we never
     //    bounce the user-agent to an unverified URL (open-redirector
-    //    defense — T-04).
+    //    defense).
     // A client metadata document URL (when this core accepts them): the
     // row is read, or fetched and written, before anything else; a refusal
     // says why (URL rules) or only that the document is unusable.
@@ -242,7 +243,7 @@ export function handleAuthorize (deps: AuthorizeDeps) {
       return authorizeRegistryClient();
     }
 
-    // Scope validation — must parse cleanly through the registered
+    // Scope validation: must parse cleanly through the registered
     // namespace parsers, and the resulting tokens must be a subset of
     // the client's registered scope set.
     const scopeStr = isNonEmptyString(q.scope) ? String(q.scope) : '';
@@ -273,8 +274,8 @@ export function handleAuthorize (deps: AuthorizeDeps) {
         'scope must be exactly one cmc:<offer-name> consent-offer reference');
     }
 
-    // Resolve the referenced offer (registration guarantees the map
-    // entry exists) — its granular permissions + consent texts travel
+    // Resolve the referenced offer (a scope without its map entry is
+    // refused): its granular permissions + consent texts travel
     // to the consent UI inside the signed state, so accept-time
     // minting can only use what the server itself resolved here.
     let offer = null;
@@ -303,7 +304,7 @@ export function handleAuthorize (deps: AuthorizeDeps) {
       }
     }
 
-    // All good — emit consent.shown audit, sign the state, redirect to
+    // All good: emit consent.shown audit, sign the state, redirect to
     // the consent UI.
     await audit('oauth.consent.shown', {
       clientId: client.clientId,
@@ -449,6 +450,6 @@ function sendErrorRedirect (
   res.end();
 }
 
-// `mapError` is re-exported so M3/M4 grant handlers can route Pryv
-// `error.id` to RFC 6749 enums consistently with this layer.
+// `mapError` (Pryv `error.id` to RFC 6749 enums) is re-exported from here;
+// the package index exports it too.
 export { mapError };

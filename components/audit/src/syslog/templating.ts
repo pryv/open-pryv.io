@@ -35,7 +35,7 @@ class Plugin extends SyslogTransform {
 
   constructor (key: string, format: FormatDef) {
     super(key);
-    // Resolve plugin paths relative to service-core root (config is unified there)
+    // Resolve plugin paths relative to the repository root (where the config lives)
     const rootPath = path.resolve(__dirname, '../../../../');
     this.plugin = require(path.resolve(rootPath, format.plugin!));
     logger.debug('Loaded plugin for [' + key + ']: ' + format.plugin);
@@ -73,12 +73,13 @@ class Template extends SyslogTransform {
 
 /**
  * @typedef LogItem
- * @property {string} level - one of: notice, warning, error, critical, alert, emerg
+ * @property {string} level - a winston syslog level: emerg, alert, crit, error, warning, notice, info, debug
  * @property {string} message
  */
 
 /**
- * Get the Syslog string correspondig to this event
+ * The syslog line and level of a record: the format `log/<key>` named by its
+ * type, else `log/default`.
  */
 function logForEvent (userId: string, event: AuditEventLike): LogItem {
   if (event.type in templates) {
@@ -106,7 +107,7 @@ export { loadTemplates, logForEvent };
 // ---- utils
 
 /**
- * Get a syslog line from a tenplate + event + userid
+ * Get a syslog line from a template + event + userid
  * @param template - of the form "{userid} {content.message}"
  * @param userId  - the userid
  */

@@ -69,7 +69,7 @@ const KNOWN_GRANT_TYPES = ['authorization_code', 'refresh_token'];
 const NEGATIVE_CACHE_SIZE = 1024;
 const BUDGET_WINDOW_MS = 60 * 1000;
 const LAST_USED_WRITE_INTERVAL_MS = 3600 * 1000;
-/** Days a metadata-document row outlives the absolute refresh lifetime after its last use. */
+/** How long (7 days, in ms) a metadata-document row outlives the absolute refresh lifetime after its last use. */
 const PRUNE_EXTRA_MS = 7 * 24 * 3600 * 1000;
 
 // The document members this server reads; any other is ignored.
@@ -703,7 +703,8 @@ async function refreshRow (platform: PlatformDB, url: string, settings: ClientMe
   } catch (err: unknown) {
     // The document passed; the row is refused by the registry rules (the
     // template, most likely): an operator matter.
-    // One sampling key for the error line and the audit row (reason `invalid`).
+    // One sampling key (reason `derived-row`) for the error line and the
+    // audit row, which records reason `invalid`.
     const s = sampled ? sampledRefusal(host, 'derived-row', now) : { emit: true, suppressed: 0, dropped: 0 };
     if (s.emit) {
       logServerError(`client metadata document on ${host}: the derived client row is refused` + countsSuffix(s), err);

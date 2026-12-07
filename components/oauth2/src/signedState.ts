@@ -6,7 +6,7 @@
  */
 
 /**
- * OAuth2 — signed URL-parameter state.
+ * OAuth2: signed URL-parameter state.
  *
  * The `/oauth2/authorize` handler validates the client's parameters and
  * then redirects the user-agent to the consent UI (typically served
@@ -16,11 +16,12 @@
  *
  * Payload shape (JSON before base64url):
  *   { clientId, redirectUri, state, codeChallenge, codeChallengeMethod,
- *     scope: string[], userIdHint?: string, iat, exp }
+ *     scope: string[], userIdHint?, offer?, offerRef?, audience?, nonce?,
+ *     issuer?, iat, exp }  (see `SignedStatePayload`)
  *
  * Wire format:  `<base64url(JSON)>.<base64url(HMAC-SHA256)>`
  *
- * Lifetime is short (default 5 minutes — enough for the user to be
+ * Lifetime is short (default 5 minutes: enough for the user to be
  * routed through the consent UI, not so long that a leaked state is
  * dangerous). A stolen state is useless without the matching PKCE
  * `code_verifier` (which never leaves the client).
@@ -51,7 +52,7 @@ export type SignedStatePayload = {
    * Present when scope is a `cmc:<offer-name>` reference: the offer
    * material resolved server-side at authorize time (granular
    * permissions + consent texts + capability handle). The accept path
-   * mints ONLY from this signed copy — the consent UI displays it and
+   * mints ONLY from this signed copy: the consent UI displays it and
    * returns a subset, never a source of truth of its own.
    */
   offer?: {
@@ -121,7 +122,7 @@ function base64urlDecode (s: string): Buffer {
 }
 
 /**
- * Sign a payload. `iat` + `exp` are stamped by this function — callers
+ * Sign a payload. `iat` + `exp` are stamped by this function; callers
  * pass only the request-derived fields.
  */
 export function signState (
@@ -138,7 +139,7 @@ export function signState (
   return body + '.' + mac;
 }
 
-/** Outcome of a verify call — typed result rather than throw, since callers branch. */
+/** Outcome of a verify call: typed result rather than throw, since callers branch. */
 export type VerifyResult =
   | { ok: true; payload: SignedStatePayload }
   | { ok: false; reason: 'malformed' | 'bad_signature' | 'expired' | 'not_yet_valid' };

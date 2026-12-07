@@ -35,7 +35,8 @@ type SeriesRepoLike = {
 /** Holds metadata related to series for some time so that we don't have to
  * compile it every time we store data in the server.
  *
- * Caches data about a series first by `accessToken`, then by `eventId`.
+ * Caches the metadata of a series per `username/eventId/accessToken`, with
+ * the keys listed per event and per token so an event update drops them.
  * */
 class MetadataCache {
   loader: MetadataLoader;
@@ -61,8 +62,8 @@ class MetadataCache {
     // the cached metadata WITHOUT re-authenticating (the MISS path's loader is
     // what runs the client-revoke check), so a 5-min TTL would let a revoked
     // oauth token keep writing HF series long past oauth.clientRevokeCheckSeconds.
-    // Bounding the TTL makes an entry expire — and thus re-auth + re-check —
-    // within the revoke window.
+    // Bounding the TTL makes an entry expire (and thus re-auth + re-check)
+    // within the revoke window (30 s when the setting is absent).
     let revokeMs = 30_000;
     const configuredRevoke = Number(config.get('oauth:clientRevokeCheckSeconds'));
     if (Number.isFinite(configuredRevoke) && configuredRevoke > 0) revokeMs = configuredRevoke * 1000;
@@ -104,7 +105,6 @@ class MetadataCache {
     const eventKey = usernameEvent.username + '/' + usernameEvent.event.id;
     const cachedTokenListForEvent = cache.get(eventKey) as string[] | undefined;
     if (cachedTokenListForEvent != null) {
-      // what does this return
       cachedTokenListForEvent.forEach((token: string) => {
         cache.delete(eventKey + '/' + token);
       });
@@ -367,10 +367,3 @@ type UserModel = {
   id: string;
   username: string;
 };
-/** A repository for meta data on series.
- * @typedef {Object} MetadataRepository
- */
-
-/** Meta data on series.
- * @typedef {Object} SeriesMetadata
- */

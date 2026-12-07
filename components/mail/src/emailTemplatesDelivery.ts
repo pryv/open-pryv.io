@@ -72,32 +72,6 @@ class PlainSubjectEmailTemplates extends EmailTemplates {
 }
 
 /**
- * Adapter that makes the `email-templates` npm module (on-disk Pug renderer)
- * read from PlatformDB instead. Strategy: materialize the PlatformDB rows to
- * a process-local tmp directory on init, instantiate `email-templates` with
- * `views.root` pointing at that tmp dir, and re-materialize on demand when
- * templates change.
- *
- * Each refresh materialises into a NEW directory with a new renderer, then
- * swaps them in: compiled templates are cached by file name (consolidate and
- * pug, on whenever NODE_ENV is not development/test), so rewriting the same
- * files would keep rendering the old template. The previous directory stays
- * until the next refresh, for a send still reading it.
- *
- * This avoids forking `email-templates` while still keeping PlatformDB as
- * the authoritative template store cluster-wide.
- *
- * @param opts.getAllMailTemplates   async () → Array<{ type, lang, part, pug }>
- * @param opts.smtp                  nodemailer-compatible transport config
- * @param opts.from                  default `from` (name + address)
- * @param [opts.tmpDirRoot]          override tmpdir (tests)
- * @param [opts.rules]               what the configuration says about templates
- *          (templateSet.ts), read at each refresh
- * @returns delivery handle — { send, templateExists, refresh, close, tmpDir }
- *          (signatures are in the TS types below; tmpDir is the current
- *          directory, it changes on refresh)
- */
-/**
  * The bound, in milliseconds, of each wait of the SMTP transport (opening the
  * connection, the server's greeting, any silence afterwards) when the
  * configuration sets none: a relay that stops answering fails the send
@@ -136,6 +110,32 @@ type DeliveryReturn = {
   tmpDir: string;
 };
 
+/**
+ * Adapter that makes the `email-templates` npm module (on-disk Pug renderer)
+ * read from PlatformDB instead. Strategy: materialize the PlatformDB rows
+ * (the allowed ones, see templateSet.ts) to a process-local tmp directory on
+ * init, instantiate `email-templates` with `views.root` pointing at that tmp
+ * dir, and re-materialize on demand when templates change.
+ *
+ * Each refresh materialises into a NEW directory with a new renderer, then
+ * swaps them in, so a send never reads a half-written set (the
+ * compiled-template cache is off, see `views.locals`). The previous directory
+ * stays until the next refresh, for a send still reading it.
+ *
+ * This avoids forking `email-templates` while still keeping PlatformDB as
+ * the authoritative template store cluster-wide.
+ *
+ * @param opts.getAllMailTemplates   async () → Array<{ type, lang, part, pug }>
+ * @param opts.smtp                  nodemailer-compatible transport config, or
+ *          a transport instance (see `withTimeouts`)
+ * @param opts.from                  default `from` (a string, or name + address)
+ * @param [opts.tmpDirRoot]          override tmpdir (tests)
+ * @param [opts.rules]               what the configuration says about templates
+ *          (templateSet.ts), read at each refresh
+ * @returns delivery handle: { send, templateExists, refresh, close, tmpDir }
+ *          (signatures are in the TS types above; tmpDir is the current
+ *          directory, it changes on refresh)
+ */
 async function createEmailTemplatesDelivery (opts: DeliveryOpts): Promise<DeliveryReturn> {
   const { getAllMailTemplates, smtp, from } = opts;
   if (typeof getAllMailTemplates !== 'function') {

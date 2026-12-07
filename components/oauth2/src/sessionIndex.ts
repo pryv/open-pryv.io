@@ -8,11 +8,13 @@
 /**
  * OAuth2: session index write at mint time (see storage.ts `oauth-at/`).
  *
- * Every OAuth session token (code exchange and refresh, every client kind)
- * gets an index row, so a later reader (token introspection) can find the
- * home core, user and client of a token from the token alone. A failed write
- * is logged and never fails the mint: such a token is then simply unknown to
- * the index (it introspects inactive).
+ * The session tokens minted at consent (handed out by the code exchange), by
+ * a refresh and by a token exchange, for every client kind, get an index row,
+ * so a later reader (token introspection, revocation) can find the home core,
+ * user and client of a token from the token alone. Tokens of the
+ * client_credentials grant are not indexed. A failed write is logged and
+ * never fails the mint: such a token is then simply unknown to the index (it
+ * introspects inactive).
  */
 
 import type { PlatformDB } from '../../../storages/interfaces/platformStorage/PlatformDB.ts';

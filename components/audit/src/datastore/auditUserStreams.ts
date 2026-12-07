@@ -69,7 +69,7 @@ const auditUserStreams: AuditUserStreams = ds.createUserStreams({
     if (query.parentId === '*' || query.parentId == null) {
       // Return fresh clones: `auditStreams` and its members are Object.freeze'd
       // module-scope singletons. The caller (mall's addStoreIdPrefixToStreams)
-      // mutates stream.id in place — that mutation silently no-op'd in
+      // mutates stream.id in place; that mutation silently no-op'd in
       // pre-strict CJS but throws TypeError under ESM strict mode. Cloning
       // gives the caller mutable copies without exposing the singleton state.
       return auditStreams.map((s) => ({ ...s, children: [...s.children] }));
@@ -125,7 +125,8 @@ const auditUserStreams: AuditUserStreams = ds.createUserStreams({
       } else if (streamId.startsWith('action-')) {
         parentId = actionsStream.id;
       }
-      // here check that this access or action stream exists
+      // Not checked against the trail: any id is answered as a stream (an
+      // `access-` or `action-` id under its parent, any other at the root).
       return {
         id: streamId,
         name: streamId,

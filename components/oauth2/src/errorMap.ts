@@ -6,7 +6,7 @@
  */
 
 /**
- * OAuth2 — hand-maintained Pryv error.id → RFC 6749 §5.2 error enum map.
+ * OAuth2: hand-maintained Pryv error.id → RFC 6749 §5.2 error enum map.
  *
  * Mapping at the endpoint edge (rather than auto-deriving from the
  * Pryv error catalogue) keeps the OAuth surface decoupled from
@@ -16,7 +16,9 @@
  * Pryv-specific error.ids to vanilla OAuth clients.
  *
  * Add new entries here whenever a Pryv error.id surfaces on an
- * /oauth2/* route. See IMPLEMENTERS-GUIDE.md.
+ * /oauth2/* route. See IMPLEMENTERS-GUIDE.md. (No /oauth2/* route calls
+ * `mapError` today: the routes and grants write their RFC 6749 error
+ * bodies directly.)
  */
 
 /**
@@ -34,7 +36,7 @@ export type OAuth2Error =
   | 'unsupported_response_type'
   | 'server_error'
   | 'temporarily_unavailable'
-  // RFC 6750 §3.1 — resource-server use
+  // RFC 6750 §3.1: resource-server use
   | 'invalid_token'
   | 'insufficient_scope';
 

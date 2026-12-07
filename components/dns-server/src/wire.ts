@@ -130,7 +130,8 @@ export function parseName (buf: Buffer, start: number): ParsedName {
 /**
  * Walk one domain name with the checks of `parseName`. Labels are decoded into
  * `labels` only when it is given; with null nothing is allocated (the records
- * skipped to reach the OPT), and `labelCount` 0 means the root name.
+ * skipped to reach the OPT) and `dotInLabel` stays false. `labelCount` 0
+ * means the root name.
  */
 function walkName (buf: Buffer, start: number, labels: string[] | null): WalkedName {
   let labelCount = 0;

@@ -15,7 +15,8 @@
  * version, `oauth.developerTerms`) and, while the publisher is not validated,
  * the name it asks to be shown under. Refused for a suspended publisher. A
  * compare-and-set update with a trail entry (`reason: request`; at most 10
- * of them are kept, never pushing the reviewers' decisions out). A request
+ * of them are kept, the oldest dropped first rather than a reviewer's
+ * decision; a trail past 50 entries then drops its oldest). A request
  * that changes nothing (same status, name and terms version) writes
  * nothing; at most MAX_PUBLISHER_REQUESTS_PER_DAY a day change the row
  * (`too-many-requests`). The acceptance of the terms is recorded when a
@@ -149,7 +150,7 @@ export async function requestPublisher (deps: Deps, actor: DeveloperActor, param
       const kept = agreement ?? before?.agreement;
       if (kept != null) next.agreement = kept;
       const entry: PublisherLogEntry = { at: now, by: actorTag(actor), from: before?.status ?? 'absent', to: status, reason: 'request' };
-      // The account's own requests never push the reviewers' decisions out of the trail.
+      // Past 10 requests, the oldest request leaves the trail, not a reviewer's decision.
       next.statusLog = appendPublisherLog(before?.statusLog, entry);
       next.updatedAt = now;
       return { next: JSON.stringify(next), result: next };

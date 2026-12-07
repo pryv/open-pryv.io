@@ -6,13 +6,14 @@
  */
 
 /**
- * OAuth2 — client_secret hashing helpers.
+ * OAuth2: client_secret hashing helpers, and client authentication at the
+ * endpoints that authenticate a client (`authenticateClient`).
  *
  * bcrypt is the operator-vetted choice (already in deps). Functionally
  * equivalent to Argon2id for OAuth's needs: one-way, salted, slow
  * enough that an offline crack costs more than legitimate use. Cost
- * factor 10 (the bcrypt default) → ~100ms/verify on commodity hardware
- * — fine for a token-endpoint call rate; impossibly slow for a brute
+ * factor 10 (the bcrypt default) → ~100ms/verify on commodity hardware:
+ * fine for a token-endpoint call rate; impossibly slow for a brute
  * force.
  *
  * The hash is safe to replicate cluster-wide (PlatformDB
@@ -30,12 +31,12 @@ import { markClientAssertionJtiUsed } from './storage.ts';
 import { hasKeySet } from './clientAuth.ts';
 import { getClientJwks, JwksFetchError } from './jwksUri.ts';
 import { logServerError, logServerWarning } from './serverLog.ts';
-// bcrypt ships no type declarations — keep it on the require shim so the
+// bcrypt ships no type declarations: keep it on the require shim so the
 // import does not trip noImplicitAny (real ESM import needs @types/bcrypt).
 const require = createRequire(import.meta.url);
 const bcrypt = require('bcrypt');
 
-/** Cost factor — 10 ≈ 100ms/verify on commodity hardware. */
+/** Cost factor: 10 ≈ 100ms/verify on commodity hardware. */
 const BCRYPT_COST = 10;
 
 /** Plaintext secret length in bytes (256 bits of entropy after base64url). */
@@ -81,7 +82,7 @@ export type ClientAuthResult =
 /**
  * A single uniform failure for the `private_key_jwt` (assertion) path:
  * bad signature, bad claims, replayed jti, wrong assertion type, or no
- * JWKS on file — all return the SAME `invalid_client` with no
+ * JWKS on file: all return the SAME `invalid_client` with no
  * distinguishing description, so the response is not an oracle.
  */
 const ASSERTION_FAIL: ClientAuthResult = {
@@ -115,7 +116,8 @@ export function previousSecretValid (client: ClientAuthView, now: number = Date.
 export const MAX_PREVIOUS_SECRET_WINDOW_MS = 30 * 24 * 3600 * 1000;
 
 /**
- * Authenticate a client at the token endpoint per its confidentiality.
+ * Authenticate a client per its confidentiality (token, introspection and
+ * revocation endpoints).
  *
  * A client is CONFIDENTIAL when it has a `clientSecretHash`
  * (`client_secret_basic` / `client_secret_post`) OR a key set (inline `jwks` or `jwks_uri`)
@@ -126,25 +128,25 @@ export const MAX_PREVIOUS_SECRET_WINDOW_MS = 30 * 24 * 3600 * 1000;
  * discovery document's `token_endpoint_auth_methods_supported`.
  *
  * Precedence: when a `client_assertion` is presented it takes precedence
- * and is fully verified — a bad assertion fails even if a valid secret is
+ * and is fully verified: a bad assertion fails even if a valid secret is
  * also presented. Every assertion-path failure is uniform `invalid_client`.
  *
- * `client` may be null (no cached registration) — treated as public, so
+ * `client` may be null (no cached registration): treated as public, so
  * callers that don't (yet) have a registration on the exchange path keep
  * working while confidential clients are still verified once registered.
  */
 export async function authenticateClient (params: {
   client: ClientAuthView;
-  /** The request's authenticated client_id — needed for the assertion iss/sub check + jti burn. */
+  /** The request's client_id (the row key): the assertion iss/sub check (unless a metadata-document client) + the jti burn. */
   clientId?: string | undefined;
   presentedSecret?: string | undefined;
   /** `client_assertion` form value (private_key_jwt), when present. */
   assertion?: string | undefined;
-  /** `client_assertion_type` form value — must be the jwt-bearer URN. */
+  /** `client_assertion_type` form value: must be the jwt-bearer URN. */
   assertionType?: string | undefined;
   /** Required to burn the assertion jti (single-use); absent → assertion path fails uniformly. */
   platform?: PlatformDB | undefined;
-  /** Server-derived acceptable `aud` values (token-endpoint + issuer URLs). */
+  /** Server-derived acceptable `aud` values (issuer + token-endpoint URLs, plus the endpoint's own at introspection and revocation). */
   expectedAudiences?: string[] | undefined;
   /** Injectable clock for tests (ms since epoch). */
   now?: number | undefined;
@@ -154,10 +156,10 @@ export async function authenticateClient (params: {
   const jwks = params.client?.jwks;
   const hasJwks = hasKeySet(params.client);
 
-  // --- private_key_jwt (RFC 7521/7523) — takes precedence when presented. --- //
+  // --- private_key_jwt (RFC 7521/7523): takes precedence when presented. --- //
   if (typeof params.assertion === 'string' && params.assertion.length > 0) {
     if (params.assertionType !== CLIENT_ASSERTION_TYPE) return ASSERTION_FAIL;
-    if (!hasJwks) return ASSERTION_FAIL; // no keys on file — uniform, no oracle
+    if (!hasJwks) return ASSERTION_FAIL; // no keys on file: uniform, no oracle
     if (params.platform == null || typeof params.clientId !== 'string' || params.clientId.length === 0) {
       return ASSERTION_FAIL;
     }
@@ -192,7 +194,7 @@ export async function authenticateClient (params: {
           verified = await verifyWith(await getClientJwks(jwksUri, { unknownKid: true, now }));
         }
       }
-      // Burn the jti for its remaining lifetime — a replay within the window fails.
+      // Burn the jti for its remaining lifetime: a replay within the window fails.
       const fresh = await markClientAssertionJtiUsed(
         params.platform, params.clientId, verified.jti, verified.exp * 1000
       );
@@ -208,7 +210,7 @@ export async function authenticateClient (params: {
       } else if (!(err instanceof JwksFetchError)) {
         logServerError('client ' + params.clientId + ': client assertion check failed', err);
       }
-      return ASSERTION_FAIL; // bad signature / claims — uniform
+      return ASSERTION_FAIL; // bad signature / claims: uniform
     }
 
     return { ok: true };
@@ -232,7 +234,7 @@ export async function authenticateClient (params: {
     // Confidential via private_key_jwt, but no assertion was presented.
     return { ok: false, status: 401, error: 'invalid_client', description: 'client authentication required' };
   }
-  return { ok: true }; // public client — PKCE only
+  return { ok: true }; // public client: PKCE only
 }
 
 function base64url (buf: Buffer): string {

@@ -6,10 +6,11 @@
  */
 
 /**
- * OAuth2 component — public entry point.
+ * OAuth2 component: public entry point.
  *
- * Re-exports the substrate: scope registry, error map, client registry,
- * well-known handler, audit helper, WWW-Authenticate builder, and the
+ * Re-exports the substrate: scope registry, scope grammar, extension
+ * contract, error map, client registry, storage, JWK Set helpers, signing
+ * keys, well-known handler, audit helper, WWW-Authenticate builder, and the
  * routes barrel consumed by api-server's boot pipeline.
  */
 
@@ -41,7 +42,7 @@ export {
   extension,
 };
 
-// Convenience top-level re-exports — the most-frequently-used surface.
+// Convenience top-level re-exports: the most-frequently-used surface.
 export const {
   registerScopeParser,
   parseScopes,
@@ -67,9 +68,10 @@ export const {
   handleWellKnown,
 } = wellKnown;
 
-// Operator DPoP-key revoke tombstones — direct storage fns (no wrapping logic,
-// unlike client persist/remove which the clientRegistry decorates). Consumed by
-// bin/oauth-client.js (revoke-key / unrevoke-key / list-revoked-keys).
+// Operator DPoP-key revoke tombstones and the keys seen per client: direct
+// storage fns (no wrapping logic, unlike client persist/remove which the
+// clientRegistry decorates). Consumed by bin/oauth-client.js (revoke-key /
+// unrevoke-key / list-revoked-keys / list-keys).
 export const {
   revokeDpopKey,
   unrevokeDpopKey,
@@ -77,7 +79,7 @@ export const {
   listDpopKeysSeen,
 } = storage;
 
-// Public JWK Set helpers — validation (registration write path) + RFC 7638
+// Public JWK Set helpers: validation (registration write path) + RFC 7638
 // thumbprint summary (operator `show`/`list` never print full key material).
 export const {
   validatePublicJwkSet,

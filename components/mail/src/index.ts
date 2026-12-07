@@ -12,20 +12,20 @@ const require = createRequire(import.meta.url);
  * In-process mail façade.
  *
  * Shape:
- *   - `init(opts)` wires the delivery adapter + repository on first call.
- *     Must be called from master/worker boot once `services.email.method`
- *     is `'in-process'` and PlatformDB is ready.
+ *   - `init(opts)` wires the delivery adapter + repository on first call (a
+ *     second call is ignored). With `services.email.method: in-process`, the
+ *     API server's mail helper calls it in a worker at its first send, once
+ *     PlatformDB is ready; `bin/mail.js send-test` calls it too.
  *   - `isActive()` true only after a successful init.
  *   - `send({ type, lang, recipient, substitutions })` renders + delivers.
  *     Silent no-op (returns `{ sent: false, skipped: 'not-active' }`) when
- *     the module wasn't initialised — callers don't need to guard.
+ *     the module wasn't initialised. Throws `invalid-request-structure` when
+ *     `type` or `recipient.email` is missing or `type` is not a path segment,
+ *     `unknown-resource` when no template is found in the language or the
+ *     default one (a missing or unusable `lang` is read as `en`).
  *   - `refresh()` re-materialises the tmp template dir from PlatformDB
  *     (the admin API write path calls this, and every sibling worker on its
  *     invalidation nudge; `bin/mail.js` writes notify no worker).
- *
- * Current scope: façade + ports only. Callers still go through the
- * microservice HTTP path; flipping `services.email.method` to `in-process`
- * lands later, once PlatformDB template wiring + the admin surface ship.
  */
 
 const { Sender } = require('./Sender.ts');

@@ -6,10 +6,10 @@
  */
 
 /**
- * DPoP (RFC 9449) proof verification — pure module, no HTTP and no
+ * DPoP (RFC 9449) proof verification: pure module, no HTTP and no
  * storage. Verifies a `DPoP` header value (a compact JWS) against the
  * request it claims to cover and derives the key's RFC 7638 thumbprint
- * (`jkt`). Replay accounting (`jti` single-use) is the CALLER's job —
+ * (`jkt`). Replay accounting (`jti` single-use) is the CALLER's job:
  * this module only validates shape, signature and claims.
  *
  * Deliberately ES256-only (EC P-256), verification-only, and
@@ -28,7 +28,7 @@ const MAX_PROOF_LENGTH = 4096;
 export interface VerifiedDPoPProof {
   /** RFC 7638 JWK thumbprint (base64url) of the proof's public key. */
   jkt: string;
-  /** The proof's unique identifier — caller enforces single use. */
+  /** The proof's unique identifier: the caller enforces single use. */
   jti: string;
   /** The proof's issued-at (seconds since epoch, as claimed). */
   iat: number;
@@ -117,7 +117,7 @@ export function computeJkt (jwk: EcPublicJwk): string {
 /**
  * htu comparison form (RFC 9449 §4.3): scheme and host lowercased,
  * default ports elided, query and fragment stripped. Paths compare
- * verbatim — '/a' and '/a/' are different resources.
+ * as the URL parser serialises them: '/a' and '/a/' are different resources.
  */
 export function normalizeHtu (uri: string): string {
   let url: URL;
@@ -147,13 +147,13 @@ export async function verifyDPoPProof (proof: unknown, opts: DPoPVerifyOptions):
   if (header.alg !== 'ES256') fail('header.alg must be ES256');
   const jwk = checkJwk(header.jwk);
 
-  // ES256 JWS signatures are the raw 64-byte r||s concatenation —
+  // ES256 JWS signatures are the raw 64-byte r||s concatenation:
   // exactly the form webcrypto ECDSA verify expects.
   const signature = b64urlDecode(signatureB64);
   if (signature.length !== 64) fail('signature is not a raw ES256 signature');
   let valid = false;
   try {
-    // Import ONLY the sanitized members — never the raw header object.
+    // Import ONLY the sanitized members, never the raw header object.
     const key = await subtle.importKey(
       'jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']
     );
@@ -164,7 +164,7 @@ export async function verifyDPoPProof (proof: unknown, opts: DPoPVerifyOptions):
       Buffer.from(`${headerB64}.${payloadB64}`, 'utf8')
     );
   } catch {
-    // e.g. coordinates not on the curve — a proof defect, not a server error.
+    // e.g. coordinates not on the curve: a proof defect, not a server error.
     fail('public key rejected');
   }
   if (!valid) fail('signature verification failed');

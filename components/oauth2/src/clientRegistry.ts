@@ -6,7 +6,7 @@
  */
 
 /**
- * OAuth2 — App-account client registry.
+ * OAuth2: client registry.
  *
  * Reads from the PlatformDB cache row at key `oauth-client/<clientId>`
  * via the storage.ts wrapper (NOT directly from the App-account
@@ -22,8 +22,8 @@
  *
  * Operator policy: `oauth.clientRegistration` (`curated` or `delegated`,
  * see clientValidation.ts); anonymous registration is never offered.
- * Errors are mapped at endpoint edge via `errorMap.ts`, NOT
- * auto-derived.
+ * A row the rules refuse throws a plain `Error` naming the rule; its caller
+ * reports it.
  */
 
 import { createRequire } from 'node:module';
@@ -54,7 +54,7 @@ export async function getClient (platform: PlatformDB, clientId: string, read?: 
 
 /**
  * Validate a presented redirect_uri against a client's registered set.
- * RFC 9700 §2.1 + RFC 8252 §7.5: exact string match, ONE carve-out:
+ * RFC 9700 §2.1 + RFC 8252 §7.3: exact string match, ONE carve-out:
  * on plain-http URIs whose host is one of `LOOPBACK_HOSTS` (`127.0.0.1`,
  * `[::1]`, `localhost`) the port may vary.
  *
@@ -65,7 +65,7 @@ export function validateRedirectUri (registered: string[], presented: string): b
   if (!Array.isArray(registered) || registered.length === 0) return false;
   if (typeof presented !== 'string' || presented.length === 0) return false;
   // RFC 6749 §3.1.2: a redirect_uri MUST NOT carry a fragment. Reject at the
-  // authorize gate too (registration already rejects it) — defense-in-depth so
+  // authorize gate too (registration already rejects it), defense-in-depth so
   // a fragment URI can never be accepted even if one slipped into storage.
   if (presented.includes('#')) return false;
   // The URL parser drops tabs and newlines, so such a URI could match and
@@ -97,7 +97,7 @@ function matchLoopback (registered: string, presented: string): boolean {
   if (r.protocol !== p.protocol) return false;
   if (r.hostname !== p.hostname) return false;
   if (!LOOPBACK_HOSTS.includes(r.hostname)) return false;
-  // port may differ — that's the carve-out.
+  // port may differ: that's the carve-out.
   if (r.username !== p.username) return false;
   if (r.password !== p.password) return false;
   if (r.pathname !== p.pathname) return false;
@@ -107,10 +107,9 @@ function matchLoopback (registered: string, presented: string): boolean {
 }
 
 /**
- * Persist a client (cluster-wide) — called from the CLI write path
- * AFTER the App-account `:_app:*` streams have been updated. The
- * dual-write is atomic at the CLI layer; this module owns the
- * cache-row format + validation.
+ * Persist a client (cluster-wide): the operator CLI's write path, and
+ * through `persistDeveloperClient` the developer API's. Only the PlatformDB
+ * row is written; this module owns its format + validation.
  */
 export async function persistClient (platform: PlatformDB, client: OAuthClient): Promise<void> {
   await storage.setClient(platform, checkedClientRow(client, Date.now()));
@@ -152,7 +151,7 @@ export function checkedClientRow (client: OAuthClient, updatedAt: number): OAuth
     // RFC 6749 §3.1.2: the redirection endpoint URI MUST NOT include a
     // fragment. authorize appends `?code=…&state=…`; on a fragment URI that
     // query lands INSIDE the fragment (`…#frag?code=…`) and the browser never
-    // sends `code` to the server — the flow silently breaks. Reject at
+    // sends `code` to the server: the flow silently breaks. Reject at
     // registration so a mis-registered client fails loud, not at redeem time.
     if (uri.includes('#')) {
       throw new Error(`redirectUris: "${uri}" must not contain a fragment (#) — RFC 6749 §3.1.2`);
@@ -416,7 +415,8 @@ function validateCmcOffers (client: OAuthClient): void {
 const AUTH_METHODS = ['none', 'client_secret_basic', 'private_key_jwt'];
 
 /**
- * Rules for a registry client (operator-registered, no app account). Its
+ * Rules for a registry client (no app account: registered by the operator, a
+ * developer, or derived from a metadata document). Its
  * `scope` is a maximum scope set in the installed extension's grammar, which
  * the CLI process does not load: it is checked at /authorize.
  */
@@ -771,7 +771,7 @@ export function isRegistryClient (client: OAuthClient | null | undefined): boole
 }
 
 /**
- * Remove a client from the cache — called from the CLI revoke path.
+ * Remove a client from the cache: called from the CLI revoke path.
  * Idempotent on a missing client.
  */
 export async function removeClient (platform: PlatformDB, clientId: string): Promise<void> {

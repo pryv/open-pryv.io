@@ -18,8 +18,9 @@ const logger = getLogger('mail-template-repository');
  * Resolves a {mailType, requestedLanguage} pair to a `Template` whose
  * sources are known to exist. Falls back to the default language when the
  * requested one is missing. Existence is delegated to the caller via
- * `templateExists` — in the merged module this probes PlatformDB-backed
- * template rows; in the standalone service-mail origin it probed disk.
+ * `templateExists`, which `Template` calls with each part's path
+ * (`<type>/<lang>/subject.pug`, `.../html.pug`): here the renderer's check for
+ * that file in the directory the PlatformDB rows are materialised to.
  */
 type TemplateExistsFn = (mailType: string, language: string) => boolean | Promise<boolean>;
 type TemplateLike = { exists: () => Promise<boolean> };

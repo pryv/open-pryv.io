@@ -6,7 +6,7 @@
  */
 
 /**
- * OAuth2 — audit-event emission helper.
+ * OAuth2: audit-event emission helper.
  *
  * Thin wrapper around components/audit/'s public singleton so every OAuth
  * grant + consent + revoke path emits structured audit rows without each
@@ -18,14 +18,16 @@
  * Events split into two classes (mirrored by ApiMethods.WITHOUT_USER_METHODS
  * in components/audit/):
  *  - user-resolved (consent.granted, code.exchanged, nonce.reused,
- *    token.issued.authorization_code, token.refreshed, token.revoked) — carry
- *    a `userId` and are persisted to that user's audit storage (+ syslog).
+ *    token.issued.authorization_code, token.issued.client_credentials,
+ *    token.refreshed, token.reuse_detected, token.dpop_mismatch,
+ *    token.revoked, token.exchanged): carry a `userId` and are persisted to
+ *    that user's audit storage (+ syslog).
  *  - user-less (consent.shown, consent.refused, code.reused,
  *    token.introspected, token.exchange_refused, client.metadata_fetched,
- *    client.metadata_refused): no user is known (pre-consent / reuse of an
- *    already-consumed code or refresh token / a resource server asking about
- *    any token), so they go to syslog only (per-user storage needs a user to
- *    key on).
+ *    client.metadata_refused): no user is known (pre-consent / a code or
+ *    refresh token that no longer resolves / a resource server asking about
+ *    any token), so they go to syslog and, when the audit storage keeps one,
+ *    the core's platform trail, never to an account's trail.
  */
 
 import { createRequire } from 'node:module';
@@ -64,11 +66,12 @@ export type OAuthAuditEvent =
 /**
  * OAuth events for which no user is resolvable at emit time (pre-consent
  * /authorize + /refuse, and reuse of an already-consumed code/refresh where the
- * user is unknown). These route to syslog only, never per-user storage.
+ * user is unknown). These route to syslog and the platform trail, never
+ * per-user storage.
  * Exported and kept in lock-step with
  * components/audit/src/ApiMethods.ts#WITHOUT_USER_METHODS (asserted in tests).
  *
- * NB: oauth.token.issued.client_credentials is NOT here — that grant resolves
+ * NB: oauth.token.issued.client_credentials is NOT here: that grant resolves
  * the app-account userId, so it is user-scoped (persisted to the app's trail).
  */
 export const USERLESS_EVENTS: ReadonlySet<OAuthAuditEvent> = new Set([
@@ -100,7 +103,7 @@ export type OAuthAuditPayload = {
   codeId?: string;
   oldTokenId?: string;
   newTokenId?: string;
-  attemptedBy?: string; // for oauth.code.reused — IP / fingerprint of the second attempt
+  attemptedBy?: string; // for oauth.code.reused: IP / fingerprint of the second attempt
   dpopJkt?: string; // DPoP-bound issuances: RFC 7638 thumbprint of the bound key
   offerName?: string;
   offerCapabilityId?: string;
@@ -155,7 +158,7 @@ export async function audit (event: OAuthAuditEvent, payload: OAuthAuditPayload)
     // eslint-disable-next-line no-console
     console.debug('[oauth.audit]', event, payload);
   }
-  // Config gate. getConfigSync() throws until boiler is fully initialized —
+  // Config gate. getConfigSync() throws until boiler is fully initialized:
   // in pure unit tests / pre-boot that is expected, so treat it as a silent
   // no-op (there is no audit subsystem to emit into yet) rather than an
   // emission failure worth logging.
@@ -170,7 +173,7 @@ export async function audit (event: OAuthAuditEvent, payload: OAuthAuditPayload)
   const userId = payload.userId ?? undefined;
   // Defensive: a user-scoped event (one NOT in USERLESS_EVENTS) reaching here
   // without a userId would hit storage.forUser(undefined), which the storage
-  // engine rejects (PG user_id NOT NULL / SQLite bad user dir) — swallowed
+  // engine rejects (PG user_id NOT NULL / SQLite bad user dir), swallowed
   // below as a lost row + error log. Correct classification + the matching
   // WITHOUT_USER_METHODS entries keep this from happening; if a future
   // miswiring breaks that, drop the row with a clear log instead.

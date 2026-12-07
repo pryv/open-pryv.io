@@ -6,30 +6,34 @@
  */
 
 /**
- * OAuth2 — typed storage layer over PlatformDB's generic primitives.
+ * OAuth2: typed storage layer over PlatformDB's generic primitives.
  *
  * This module owns the OAuth-specific row shapes + key namespaces and
  * consumes the engine ONLY via two generic primitives:
  *
  *   - `setAccessState` / `getAccessState` / `deleteAccessState` /
- *     `sweepExpiredAccessStates` — for TTL'd ephemeral state
- *     (authorization codes, refresh tokens). Lazy-expire built-in.
+ *     `consumeAccessState` / `setAccessStateIfAbsent` /
+ *     `sweepExpiredAccessStates`: TTL'd ephemeral state (authorization
+ *     codes, refresh tokens, session index, single-use markers).
+ *     Lazy-expire built-in.
  *
  *   - `setPlatformKv` / `getPlatformKv` / `deletePlatformKv` /
- *     `listPlatformKvKeys` / `listPlatformKvEntries` — for indefinite
- *     cluster-wide kv (client metadata). No TTL. Scans that need the
- *     values read them with `listPlatformKvEntries` (one query).
+ *     `listPlatformKvKeys` / `listPlatformKvEntries`: indefinite
+ *     cluster-wide kv (client metadata, revoke tombstones). No TTL. Scans
+ *     that need the values read them with `listPlatformKvEntries` (one query).
  *
  * Key prefixes are owned here, not the engine:
- *   - oauth-client/<clientId>             — indefinite
+ *   - oauth-client/<clientId>: indefinite
  *     (a metadata-document client's id is `url~` + a digest of its URL)
- *   - oauth-ac/<sha256(code)>             — 600s TTL; the exchange is served by
- *                                           the issuing core (`coreId` in the row)
- *   - oauth-rt/<coreId>/<sha256(token)>   — sliding 30d, cap 90d absolute (per-core:
- *                                           refresh re-mints via home-core storage)
- *   - oauth-rt-used/<coreId>/<sha256(token)> — reuse-detection marker
- *   - oauth-at/<sha256(accessToken)>      — session index for introspection, TTL =
- *                                           the session's expiry
+ *   - oauth-ac/<sha256(code)>: 600s TTL; the exchange is served by
+ *     the issuing core (`coreId` in the row)
+ *   - oauth-rt/<coreId>/<sha256(token)>: sliding TTL with an absolute cap
+ *     (`oauth:refreshTokenTTL`, default 30 d, `oauth:refreshTokenAbsoluteTTL`,
+ *     default 90 d, or the client's own; per-core: refresh re-mints via
+ *     home-core storage)
+ *   - oauth-rt-used/<coreId>/<sha256(token)>: reuse-detection marker
+ *   - oauth-at/<sha256(accessToken)>: session index (introspection,
+ *     revocation), TTL = the session's expiry
  *
  * PlatformDB is replicated to every core, so no credential is stored in it:
  * codes and refresh tokens appear only as SHA-256 digests in the key, rows
@@ -89,9 +93,10 @@ export interface OAuthClient {
   grantTypes: string[];
   applicationType?: 'web' | 'native';
   /**
-   * bcrypt hash of the client_secret (used for client_credentials
-   * grant + future confidential-client auth on the auth-code grant).
-   * One-way; cluster-wide caching is safe — by design.
+   * bcrypt hash of the client_secret: client authentication
+   * (client_secret_basic / client_secret_post) wherever a client
+   * authenticates (/oauth2/token, /revoke, /introspect).
+   * One-way; cluster-wide caching is safe by design.
    */
   clientSecretHash?: string;
   jwksRef?: string;
@@ -100,7 +105,7 @@ export interface OAuthClient {
    * assertions (RFC 7521/7523). EC P-256 / P-384 and RSA (2048 bits or
    * more) public keys; validated on write (private material is rejected,
    * a set of several keys needs a distinct `kid` on each).
-   * A client with a jwks on file is CONFIDENTIAL — private_key_jwt
+   * A client with a jwks on file is CONFIDENTIAL: private_key_jwt
    * satisfies client authentication wherever client_secret_basic does.
    * Public keys, so cluster-wide caching is safe by design. Distinct
    * from the reserved `jwksRef` (a future by-reference pointer).
@@ -142,7 +147,8 @@ export interface OAuthClient {
    * Vetting status (absent reads as `active`). `suspended` (the operator's
    * `suspend`) and `review` (a registry client whose redirect URIs, keys or
    * scope changed without the operator's approval) refuse /authorize, the
-   * consent, /token and introspection for this client, cluster-wide.
+   * consent, /token and introspection for this client, cluster-wide, and
+   * the data API refuses its sessions while so.
    */
   status?: ClientStatus;
   /**
@@ -368,7 +374,7 @@ export interface LegacyOAuthCode extends OAuthCode {
   apiEndpoint?: string;
 }
 
-/** Refresh-token row (per-issuing-core, sliding 30d + 90d absolute). */
+/** Refresh-token row (per-issuing-core, sliding TTL + absolute cap; defaults 30 d and 90 d). */
 export interface OAuthRefresh {
   clientId: string;
   userId: string;
@@ -378,11 +384,11 @@ export interface OAuthRefresh {
   expiresAt: number;
   absoluteExpiresAt: number;
   /**
-   * Granular-grant binding (cmc scopes) — see OAuthCode. The refresh
+   * Granular-grant binding (cmc scopes): see OAuthCode. The refresh
    * grant re-reads the data-grant before re-minting: if it is gone
    * (revoked), the refresh chain dies with `invalid_grant`; otherwise
    * the re-mint uses `permissions` (this session's granted subset)
-   * INTERSECTED with the data-grant's CURRENT permissions — consent
+   * INTERSECTED with the data-grant's CURRENT permissions: consent
    * narrowing propagates at the next refresh, widening never happens
    * without a fresh consent.
    */
@@ -393,7 +399,7 @@ export interface OAuthRefresh {
    * this chain is bound to. Set at issuance when the token request
    * carried a valid DPoP proof; every rotation must present a proof by
    * the SAME key, and the re-minted access inherits the binding. Absent
-   * on Bearer chains — a chain never changes kind after issuance.
+   * on Bearer chains; a chain never changes kind after issuance.
    */
   jkt?: string;
   /** Registry clients: see OAuthCode. */
@@ -412,10 +418,10 @@ export interface OAuthRefresh {
 }
 
 /**
- * "Consumed marker" — a short-lived shadow of a refresh row written the moment
+ * "Consumed marker": a short-lived shadow of a refresh row written the moment
  * it is rotated. Its presence when a token no longer resolves distinguishes
  * genuine REUSE (a rotated token replayed) from expired/never-issued. Carries
- * only what reuse-detection needs to revoke the chain — NO live credentials.
+ * only what reuse-detection needs to revoke the chain, NO live credentials.
  * TTL matches the consumed row's remaining validity (bounded growth, swept by
  * sweepExpiredAccessStates). Cluster-wide storage, per-issuing-core key.
  *
@@ -434,7 +440,7 @@ export interface OAuthRefreshUsed {
   clientId: string;
   userId: string;
   dataGrantAccessId?: string;
-  consumedAt: number; // Date.now() at rotation — drives the grace window
+  consumedAt: number; // Date.now() at rotation: drives the grace window
   revoked?: true;
   rotated?: true;
 }
@@ -455,7 +461,7 @@ const PREFIX_OIDC_NONCE = 'oauth-nonce/';
 const PREFIX_DPOP_JKT_REVOKED = 'dpop-jkt-revoked/';
 const PREFIX_DPOP_JKT_SEEN = 'dpop-jkt-seen/';
 
-// An RFC 7638 thumbprint is base64url(SHA-256(jwk)) — 32 bytes → exactly 43
+// An RFC 7638 thumbprint is base64url(SHA-256(jwk)): 32 bytes → exactly 43
 // unpadded base64url chars. Guarding writes on this shape means a typo'd jkt
 // fails loud at the operator CLI instead of silently tombstoning nothing.
 const JKT_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -498,7 +504,7 @@ export async function setClient (platform: PlatformDB, client: OAuthClient): Pro
   await platform.setPlatformKv(PREFIX_CLIENT + client.clientId, JSON.stringify(payload));
   // NB: re-registering a revoked client id does NOT clear the tombstone. The
   // revoke is a token EPOCH (`revokedAt`): tokens minted BEFORE it stay dead,
-  // tokens minted AFTER (a fresh registration mints new ones) are honoured — so
+  // tokens minted AFTER (a fresh registration mints new ones) are honoured, so
   // a compromised app's old sessions can't be resurrected by re-using its id,
   // and a concurrent revoke-vs-re-register can't lose the revoke.
 }
@@ -532,7 +538,7 @@ export async function deleteClient (platform: PlatformDB, clientId: string): Pro
   }
   // Deleting the client row stops NEW grants + kills refresh; the tombstone
   // (below) is what makes the operator revoke reach LIVE access tokens
-  // cluster-wide — the resource server rejects any oauth-session access whose
+  // cluster-wide: the resource server rejects any oauth-session access whose
   // client is tombstoned (checked lazily, per-core cached). Cross-core-safe:
   // it is a PlatformDB write each core reads locally (cores are independent,
   // no cross-core bus).
@@ -628,7 +634,7 @@ export async function listClients (platform: PlatformDB): Promise<OAuthClient[]>
 //
 // A tombstone marks a clientId whose LIVE access tokens must stop working, even
 // before they expire. `deleteClient` writes it; `setClient` (re-register) does
-// NOT clear it — the revoke is a token epoch, see the note in `setClient`. The
+// NOT clear it (the revoke is a token epoch, see the note in `setClient`). The
 // resource-server validation path consults these (per-core cached) to reject a
 // revoked client's oauth-session accesses minted before the epoch.
 
@@ -645,9 +651,10 @@ export async function getRevokedAt (platform: PlatformDB, clientId: string, read
 }
 
 /**
- * Clock margin of the revoke epoch (ms): the epoch is the clock of the process
- * that ran the revoke (an operator's shell, maybe not a core), an artefact the
- * clock of the core that issued it. The CLI host and the cores are expected
+ * Clock margin of the revoke epoch (ms): the epoch is read on the clock of the
+ * process that ran the revoke (an operator's shell, maybe not a core), an
+ * artefact's issue time on the clock of the core that issued it. The CLI host
+ * and the cores are expected
  * NTP-synced; a skew above this is an operations fault the margin does not cover.
  */
 export const REVOKE_CLOCK_MARGIN_MS = 5000;
@@ -692,8 +699,10 @@ export async function listRevokedClientIds (platform: PlatformDB): Promise<strin
 }
 
 /**
- * Drop tombstones older than `maxAgeMs` — a revoked client's tokens are all
- * expired by then, so the marker's job is done. Optional housekeeping; the
+ * Drop tombstones older than `maxAgeMs` (to be chosen above the longest token
+ * lifetime: a revoked client's tokens are all expired by then, so the
+ * marker's job is done). An unreadable tombstone reads as epoch 0 and is
+ * dropped too. Optional housekeeping; the
  * set is tiny, so this is not required for correctness. Returns the count pruned.
  */
 export async function pruneRevokedClients (platform: PlatformDB, maxAgeMs: number, now: number = Date.now()): Promise<number> {
@@ -736,7 +745,7 @@ export async function deleteCode (platform: PlatformDB, code: string): Promise<v
 /**
  * Atomic single-use consume of an authorization code: returns the row AND
  * deletes it in one linearized op, or null if absent/expired/already used.
- * Use this instead of getCode + deleteCode — those race, letting two
+ * Use this instead of getCode + deleteCode: those race, letting two
  * concurrent `/token` submissions of one code both mint a chain.
  */
 export async function consumeCode (platform: PlatformDB, code: string): Promise<OAuthCode | LegacyOAuthCode | null> {
@@ -750,10 +759,11 @@ export async function consumeCode (platform: PlatformDB, code: string): Promise<
 // --- Session index (cluster-wide, TTL = session expiry) --- //
 
 /**
- * Where an OAuth session token lives, keyed by its SHA-256, written at every
- * session mint: lets any core tell which user, client and core a token
- * belongs to (token introspection reads it). No token, no username, no alias
- * in the row.
+ * Where an OAuth session token lives, keyed by its SHA-256, written when a
+ * session is minted at consent, by a refresh or by a token exchange (not for
+ * client_credentials tokens, see sessionIndex.ts): lets any core tell which
+ * user, client and core a token belongs to (token introspection and
+ * revocation read it). No token, no username, no alias in the row.
  */
 export interface OAuthSessionIndex {
   userId: string;
@@ -818,7 +828,7 @@ export async function setRefresh (
   platform: PlatformDB, coreId: string, token: string, payload: OAuthRefresh
 ): Promise<void> {
   // Use the SOONER of expiresAt (sliding) and absoluteExpiresAt as the
-  // access-state ttl boundary — lazy-expire then enforces both.
+  // access-state ttl boundary: lazy-expire then enforces both.
   const ttl = Math.min(
     typeof payload.expiresAt === 'number' ? payload.expiresAt : Number.POSITIVE_INFINITY,
     typeof payload.absoluteExpiresAt === 'number' ? payload.absoluteExpiresAt : Number.POSITIVE_INFINITY
@@ -838,7 +848,7 @@ export async function deleteRefresh (platform: PlatformDB, coreId: string, token
 /**
  * Atomic single-use consume of a refresh token: returns the row AND deletes
  * it in one linearized op, or null if absent/expired/already rotated. Use
- * this instead of getRefresh + deleteRefresh — those race, letting two
+ * this instead of getRefresh + deleteRefresh: those race, letting two
  * concurrent refreshes both mint a new chain and defeating reuse-detection.
  */
 export async function consumeRefresh (platform: PlatformDB, coreId: string, token: string): Promise<OAuthRefresh | null> {
@@ -851,7 +861,7 @@ export async function consumeRefresh (platform: PlatformDB, coreId: string, toke
 /**
  * Record that a refresh token was just consumed (rotated). `expiresAt` should be
  * the SOONER of the consumed row's sliding + absolute expiry, so the marker lives
- * exactly as long as the token would have remained valid — past that, a replay is
+ * exactly as long as the token would have remained valid; past that, a replay is
  * indistinguishable from expired and correctly classified as such.
  */
 export async function markRefreshConsumed (
@@ -982,7 +992,7 @@ export async function getRefreshConsumed (platform: PlatformDB, coreId: string, 
 /**
  * DPoP jti single-use marker (RFC 9449 §11.1 replay prevention). Atomic
  * first-writer-wins: returns true when THIS call recorded the jti,
- * false when it was already seen — two concurrent identical proofs
+ * false when it was already seen: two concurrent identical proofs
  * yield exactly one true. TTL covers the proof's iat acceptance window;
  * past it the iat check rejects the replay anyway. Swept with the rest
  * of the access-state keyspace.
@@ -996,7 +1006,7 @@ export async function markDPoPJtiUsed (
 /**
  * `private_key_jwt` client-assertion jti single-use marker (RFC 7523
  * replay prevention). Atomic first-writer-wins: returns true when THIS
- * call recorded the (clientId, jti), false when it was already seen — two
+ * call recorded the (clientId, jti), false when it was already seen: two
  * concurrent identical assertions yield exactly one true. TTL is the
  * assertion's remaining lifetime (its `exp`); past that the exp check
  * rejects the replay anyway. Namespaced by clientId so two clients cannot
@@ -1032,8 +1042,8 @@ function nonceKey (clientId: string, nonce: string): string {
 
 // --- DPoP key revoke tombstones (indefinite, cluster-wide) --- //
 //
-// An operator can revoke a specific DPoP key thumbprint (jkt) — e.g. a leaked
-// device key — so every access bound to that key stops working cluster-wide,
+// An operator can revoke a specific DPoP key thumbprint (jkt), e.g. a leaked
+// device key, so every access bound to that key stops working cluster-wide,
 // even before its token expires. The tombstone is written to PlatformDB (the
 // only cross-core mechanism the independent-cores design allows) and read
 // locally by each core (per-core cached, see revokedKeysCache.ts).
@@ -1041,10 +1051,10 @@ function nonceKey (clientId: string, nonce: string): string {
 // Semantics are PRESENCE (blocklist), NOT the token-EPOCH used for client
 // revoke: a clientId is a re-assignable name (re-registration is a fresh trust
 // decision whose new tokens must live), but a jkt IS the key itself. There is
-// no legitimate "re-register the same key" — legitimate rotation means a NEW
+// no legitimate "re-register the same key": legitimate rotation means a NEW
 // key. So any token bound to a tombstoned jkt is dead regardless of when it was
 // minted; a refresh-rotation after the revoke that re-mints on the same key is
-// still refused (an epoch check would have honoured it — a fail-open we avoid).
+// still refused (an epoch check would have honoured it: a fail-open we avoid).
 // The stored `revokedAt` is used only for CLI display and the age-based prune.
 
 /**
@@ -1058,7 +1068,7 @@ export async function revokeDpopKey (platform: PlatformDB, jkt: string): Promise
   await platform.setPlatformKv(PREFIX_DPOP_JKT_REVOKED + jkt, JSON.stringify({ revokedAt: Date.now() }));
 }
 
-/** Remove a DPoP key tombstone — operator recovery from a mistaken revoke. */
+/** Remove a DPoP key tombstone: operator recovery from a mistaken revoke. */
 export async function unrevokeDpopKey (platform: PlatformDB, jkt: string): Promise<void> {
   if (typeof jkt !== 'string' || !JKT_RE.test(jkt)) {
     throw new Error('unrevokeDpopKey: jkt must be a 43-char base64url RFC 7638 thumbprint');
@@ -1074,7 +1084,7 @@ export async function getDpopKeyRevokedAt (platform: PlatformDB, jkt: string): P
   try { const at = Number(JSON.parse(raw).revokedAt); return Number.isFinite(at) ? at : 0; } catch { return 0; }
 }
 
-/** True when the jkt carries a revoke tombstone (presence — the enforcement test). */
+/** True when the jkt carries a revoke tombstone (presence: the enforcement test). */
 export async function isDpopKeyRevoked (platform: PlatformDB, jkt: string): Promise<boolean> {
   return (await getDpopKeyRevokedAt(platform, jkt)) != null;
 }
@@ -1102,7 +1112,7 @@ export async function pruneRevokedDpopKeys (platform: PlatformDB, maxAgeMs: numb
     let revokedAt = NaN;
     try { revokedAt = Number(JSON.parse(value).revokedAt); } catch { revokedAt = NaN; }
     // A corrupt/unparseable tombstone is ENFORCED as revoked (fail-closed:
-    // getDpopKeyRevokedAt → 0, still non-null). Keep it here too — only prune
+    // getDpopKeyRevokedAt → 0, still non-null). Keep it here too: only prune
     // rows with a real, aged epoch. Parsing a bad value to 0 would make
     // `now - 0 > maxAgeMs` always true and silently un-revoke the key.
     if (Number.isFinite(revokedAt) && revokedAt > 0 && now - revokedAt > maxAgeMs) {
@@ -1116,7 +1126,7 @@ export async function pruneRevokedDpopKeys (platform: PlatformDB, maxAgeMs: numb
 //
 // A denormalized record of which key thumbprints an operator has seen bound for
 // each client, so `bin/oauth-client.js list-keys` can show the operator a
-// pick-list to revoke from. ADVISORY ONLY — revoke-by-jkt works without it, so
+// pick-list to revoke from. ADVISORY ONLY: revoke-by-jkt works without it, so
 // writes are best-effort (fire-and-forget at the token endpoint) and reads
 // never throw. Key: `dpop-jkt-seen/<clientId>/<jkt>` (jkt is a fixed 43-char
 // base64url with no '/', so it parses back unambiguously even if a clientId
@@ -1124,7 +1134,7 @@ export async function pruneRevokedDpopKeys (platform: PlatformDB, maxAgeMs: numb
 
 /**
  * Upsert the seen-record for (clientId, jkt): stamp `lastSeenAt`, preserve the
- * original `firstSeenAt`. Advisory — silently no-ops on a malformed input
+ * original `firstSeenAt`. Advisory: silently no-ops on a malformed input
  * rather than throwing (it must never break issuance).
  */
 export async function recordDpopKeySeen (platform: PlatformDB, clientId: string, jkt: string): Promise<void> {
@@ -1160,7 +1170,7 @@ export async function listDpopKeysSeen (
 }
 
 /**
- * Drop seen-records not touched within `maxAgeMs` — past the max token lifetime
+ * Drop seen-records not touched within `maxAgeMs`: past the max token lifetime
  * a key with no recent issuance has no live tokens, so its inventory row is
  * stale. Keeps the (per-session-key) set bounded over the cluster's life.
  * Returns the count pruned.

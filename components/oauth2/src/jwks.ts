@@ -96,7 +96,10 @@ export const MAX_PUBLISHED_JWKS_KEYS = 100;
 
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
 
-/** The algorithm a key of this type verifies by default (an RSA key verifies RS256 too). */
+/**
+ * One algorithm a key of this type verifies, for messages: ES256 or ES384 by
+ * curve, RS384 for an RSA key (which, without `alg`, verifies RS256 too).
+ */
 export function algForKey (jwk: ClientPublicJwk): string {
   if (jwk.kty === 'RSA') return 'RS384';
   return jwk.crv === 'P-384' ? 'ES384' : 'ES256';
@@ -168,10 +171,11 @@ export function validatePublicJwk (jwk: unknown): ClientPublicJwk {
 }
 
 /**
- * Validate a whole `{ keys: [...] }` JWK Set, as registered by the operator.
- * Returns the sanitized set or throws Error with a human message. At least
- * one key; with more than one, every key carries a distinct `kid` (an
- * assertion must name the key it is signed with).
+ * Validate a whole `{ keys: [...] }` JWK Set given inline (a registered
+ * client's `jwks`, or a client metadata document's). Returns the sanitized
+ * set or throws Error with a human message. At least one key and at most
+ * `MAX_JWKS_KEYS`, every one usable; with more than one, every key carries a
+ * distinct `kid` (an assertion must name the key it is signed with).
  */
 export function validatePublicJwkSet (jwks: unknown): PublicJwkSet {
   const keys = rawKeys(jwks);
@@ -187,9 +191,10 @@ export function validatePublicJwkSet (jwks: unknown): PublicJwkSet {
 /**
  * A JWK Set as published by a client at its `jwks_uri`: keys this server
  * cannot use (encryption keys, other key types) are skipped; a key carrying
- * private material refuses the whole set; at least one usable key remains.
- * Every usable key is kept, up to `MAX_PUBLISHED_JWKS_KEYS` keys in the set
- * (verification only tries the keys the assertion names).
+ * private material refuses the whole set, so does a set of more than
+ * `MAX_PUBLISHED_JWKS_KEYS` keys; at least one usable key must remain.
+ * Every usable key is kept, `kid` or not (verification only tries the keys
+ * the assertion names, and needs a `kid` when more than one is usable).
  */
 export function usablePublicJwkSet (jwks: unknown): PublicJwkSet {
   const keys = rawKeys(jwks, MAX_PUBLISHED_JWKS_KEYS);

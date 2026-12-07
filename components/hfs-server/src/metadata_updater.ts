@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import type { Logger } from '@pryv/boiler';
 const require = createRequire(import.meta.url);
 
-// In-process metadata updater — replaces the former TChannel RPC service.
+// In-process metadata updater (replaces the former TChannel RPC service).
 // Batches series metadata updates and flushes them to the database periodically.
 
 const { getLogger } = require('@pryv/boiler');
@@ -24,6 +24,7 @@ const logger = getLogger('metadata-updater');
 
 // `authorId`: the writing access id (plus caller id), never a token
 export type UpdateRequest = {
+  // The username (or an alias of it), resolved to the account id at flush.
   userId: string;
   eventId: string;
   authorId: string;

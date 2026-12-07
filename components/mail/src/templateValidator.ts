@@ -82,7 +82,7 @@ export type ValidationResult = {
   problems: string[];
   /** The secret variables the template names (empty: not a secret template). */
   secretLocals: string[];
-  /** The hosts of its literal links, images and text addresses. */
+  /** The hosts of its links, images (a templated host with `*` for each variable label) and text addresses. */
   hosts: string[];
   /** What an administrator should look at, not refused. */
   warnings: string[];

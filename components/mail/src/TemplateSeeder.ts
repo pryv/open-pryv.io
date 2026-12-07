@@ -18,8 +18,8 @@ const require = createRequire(import.meta.url);
  *     <rootDir>/<type>/<lang>/html.pug
  *
  * Idempotent: if any `mail-template/*` row already exists, the seeder
- * is a no-op. Re-seeding after the first boot is the job of the admin
- * CLI / admin API that ships in a later slice.
+ * is a no-op. Re-seeding after the first boot is the job of `bin/mail.js`
+ * (its `seed` overwrites existing rows) and of the admin API.
  *
  * A file that is not allowed is not seeded: the template shipped with the
  * release is, in its place (see templateSet.ts).
@@ -32,11 +32,6 @@ const { describe } = require('./templateValidator.ts');
 const { effectiveTemplates, readTemplatesDir } = require('./templateSet.ts');
 const logger = getLogger('mail-template-seeder');
 
-/**
- * @param opts.platformDB     — the PlatformDB instance (setMailTemplate + getAllMailTemplates)
- * @param opts.templatesRootDir — absolute path to the Pug root
- * @param [opts.rules]: what the configuration says about templates (templateSet.ts)
- */
 type PlatformDBLike = {
   getAllMailTemplates: () => Promise<unknown[]>;
   setMailTemplate: (type: string, lang: string, part: string, pug: string) => Promise<unknown>;
@@ -44,6 +39,14 @@ type PlatformDBLike = {
 type TemplateRules = import('./templateSet.ts').TemplateRules;
 type SeedResult = { seeded: boolean; count: number; reason?: string };
 
+/**
+ * @param opts.platformDB  the PlatformDB instance (setMailTemplate + getAllMailTemplates)
+ * @param opts.templatesRootDir  absolute path to the Pug root
+ * @param [opts.rules]  what the configuration says about templates (templateSet.ts)
+ * @returns `seeded: false` with a `reason` (`templatesRootDir-not-set`,
+ *   `already-seeded` with the stored row count, `root-unreadable`), else the
+ *   count of rows written.
+ */
 async function seedIfEmpty ({ platformDB, templatesRootDir, rules }: { platformDB: PlatformDBLike; templatesRootDir: string; rules?: TemplateRules }): Promise<SeedResult> {
   if (!platformDB) throw new Error('TemplateSeeder: platformDB is required');
   if (!templatesRootDir) {

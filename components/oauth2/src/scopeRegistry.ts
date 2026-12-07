@@ -6,15 +6,16 @@
  */
 
 /**
- * OAuth2 — pluggable scope-parser registry.
+ * OAuth2: pluggable scope-parser registry (app-account clients).
  *
  * The OAuth `scope` parameter is a space-separated list of tokens.
- * Each token has the shape `<namespace>:<token-body>` (e.g.
- * `cmc:study-A`). The namespace selects a parser registered in this
- * module.
+ * For an app-account client each token has the shape
+ * `<namespace>:<token-body>` (e.g. `cmc:study-A`), and the namespace selects
+ * a parser registered in this module. A registry client's scope is handed
+ * whole to the extension's grammar instead (see scopeGrammar.ts).
  *
  * Ships with the `cmc` namespace registered (granular consent-offer
- * references — every authorization-code grant goes through an explicit
+ * references: every authorization-code grant goes through an explicit
  * granular permission set; there are no coarse wildcard scopes). Other
  * grammars (e.g. resource/action tokens such as `ext:records/item.read`)
  * layer on by registering a parser; no migration of persisted scope
@@ -40,7 +41,7 @@ type ParserFn = (tokenBody: string) => ParsedScope;
 const registry = new Map<string, ParserFn>();
 
 /**
- * Register a parser for a namespace. Throws on duplicate registration —
+ * Register a parser for a namespace. Throws on duplicate registration:
  * register at boot only, before `registerRoutes()` is called.
  */
 export function registerScopeParser (namespace: string, parser: ParserFn): void {
@@ -85,7 +86,7 @@ export function listNamespaces (): string[] {
 }
 
 /**
- * Test-only — reset the registry. Production code never calls this.
+ * Test-only: reset the registry. Production code never calls this.
  */
 export function _resetForTests (): void {
   registry.clear();
@@ -102,7 +103,7 @@ export class ScopeParseError extends Error {
 // --- Default `cmc` parser ---
 
 /**
- * `cmc:<offer-name>` — reference to a consent offer registered on the
+ * `cmc:<offer-name>`: reference to a consent offer registered on the
  * OAuth client (`OAuthClient.cmcOffers[<offer-name>]`). The offer is a
  * cross-account-messaging-and-consent request published by the app's
  * account; it carries the granular `permissions[]` + consent texts the
@@ -113,7 +114,7 @@ export class ScopeParseError extends Error {
 const CMC_OFFER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 /**
- * Shared shape check for cmc offer names — used by this parser AND by
+ * Shared shape check for cmc offer names, used by this parser AND by
  * client-registration validation (`clientRegistry.persistClient`) so
  * the two can never drift.
  */

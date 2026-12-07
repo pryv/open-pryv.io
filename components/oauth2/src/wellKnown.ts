@@ -6,18 +6,23 @@
  */
 
 /**
- * OAuth2 — RFC 8414 `.well-known/oauth-authorization-server` handler.
+ * OAuth2: RFC 8414 `.well-known/oauth-authorization-server` and OpenID
+ * Connect discovery documents.
  *
  * `issuer` + endpoints derive from the operator's `oauth.issuer` /
- * topology config; operators MUST keep `oauth.*` in sync across cores.
+ * topology config (or, with `oauth:perUserIssuer` on, the account's own
+ * host: see perUserIssuer.ts); operators MUST keep `oauth.*` in sync across
+ * cores.
  *
  * Multi-core routing contract: `/oauth2/authorize`, `/accept`, and the
  * code-grant `/token` all derive from this `issuer`. `/accept` (mints the
  * access) and the refresh grant (re-mints) both touch the user's HOME-CORE
- * per-user storage and cannot run cross-core, and there is no username-based
- * routing on `/oauth2/*`. So for a given user's flow the `issuer` MUST
- * resolve to that user's home core — a bare load balancer spraying across
- * cores cannot serve the login/accept step. The code-grant `/token` is bound
+ * per-user storage and cannot run cross-core, and nothing on `/oauth2/*`
+ * forwards a request to another core (a consent for an account of another
+ * core answers 421 `wrong_core`, see wrongCore.ts). So for a given user's
+ * flow the `issuer` MUST resolve to that user's home core: a bare load
+ * balancer spraying across cores cannot serve the login/accept step. The
+ * code-grant `/token` is bound
  * to the same core: the code row carries the access id and the issuing
  * `coreId`, never the token, so only the core that ran /accept can read the
  * access back, and another core answers `invalid_grant`. A true shared-LB
@@ -35,11 +40,11 @@ import { logServerError } from './serverLog.ts';
  * for a given deployment.
  */
 export type DiscoveryConfig = {
-  /** The LB-facing service URL — e.g. `https://reg.pryv.me`. */
+  /** The issuer the document is served for (issuer.ts, or a per-user issuer), e.g. `https://reg.pryv.me`. */
   issuer: string;
-  /** Supported scope namespaces (rendered as `cmc:*` etc.). */
+  /** The `scopes_supported` list, already rendered (`cmc:*` etc., plus the extension's and core tokens). */
   scopesSupported: string[];
-  /** Grant types currently wired. Defaults conservatively. */
+  /** Grant types advertised (`oauth:grantTypesSupported`); default `authorization_code` only. */
   grantTypesSupported?: string[];
   /** OpenID Connect is on (a signing key is configured): the JWK Set is published. */
   oidc?: boolean;
@@ -71,20 +76,20 @@ export function buildDiscoveryDocument (cfg: DiscoveryConfig): Record<string, un
     grant_types_supported: cfg.grantTypesSupported ?? ['authorization_code'],
     // A client with a secret may send it as Basic or in the form body.
     token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post', 'private_key_jwt', 'none'],
-    // RFC 7523 §2.2 — JWS algorithms accepted for a `private_key_jwt`
+    // RFC 8414 §2: JWS algorithms accepted for a `private_key_jwt`
     // client-authentication assertion, each bound to one key type.
     token_endpoint_auth_signing_alg_values_supported: [...CLIENT_ASSERTION_ALGS],
     code_challenge_methods_supported: ['S256'],
     // Per RFC 9700 §2.1: no plain, no implicit, no RoPC.
     // PKCE is mandatory for all clients.
-    // RFC 9207 — iss parameter in authorization response.
+    // RFC 9207: iss parameter in authorization response.
     authorization_response_iss_parameter_supported: true,
-    // RFC 9449 §5.1 — DPoP proof signing algorithms the server accepts.
+    // RFC 9449 §5.1: DPoP proof signing algorithms the server accepts.
     // A client that presents a DPoP proof on /oauth2/token receives a
     // sender-constrained (DPoP) token; omitting it yields a Bearer token.
     dpop_signing_alg_values_supported: ['ES256'],
     ...(cfg.oidc === true ? { jwks_uri: issuer + '/oauth2/jwks' } : {}),
-    // RFC 8414 §2: introspection is for confidential clients only (no `none`).
+    // Introspection is for confidential clients only (no `none`, see introspection.ts).
     ...(cfg.introspection === true
       ? {
           introspection_endpoint: issuer + '/oauth2/introspect',
@@ -162,10 +167,11 @@ export function handleJsonDocument (
 }
 
 /**
- * Express-style handler: `GET /.well-known/oauth-authorization-server`.
- * Per-deployment static doc; emits `application/json` with a short
- * cache (5 minutes — discovery doc can change on config update; not
- * frequent but not infinite either).
+ * Express-style handler serving a static RFC 8414 document built once from
+ * `cfg`; emits `application/json` with a short cache (5 minutes: the
+ * discovery doc can change on config update; not frequent but not infinite
+ * either). Exported by the component; `registerRoutes` serves the live
+ * documents through `handleJsonDocument` instead.
  */
 export function handleWellKnown (cfg: DiscoveryConfig) {
   const doc = buildDiscoveryDocument(cfg);
@@ -173,7 +179,7 @@ export function handleWellKnown (cfg: DiscoveryConfig) {
   return function (req: Request, res: Response): void {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300');
-    // CORS — allow all origins (PKCE
+    // CORS: allow all origins (PKCE
     // is the defence). Same policy as Google/Auth0/Okta.
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.statusCode = 200;

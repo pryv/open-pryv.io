@@ -6,8 +6,8 @@
  */
 import type {} from 'node:fs';
 
-// A small class that helps clean up the tracing code in the controller code
-// above.
+// A small class that helps clean up the tracing code in the series operations
+// (this directory): one child span per named step.
 //
 
 type TracerSpan = { finish: () => void };

@@ -6,7 +6,7 @@
  */
 
 /**
- * OAuth2 — `POST /oauth2/token` handler.
+ * OAuth2: `POST /oauth2/token` handler.
  *
  * Dispatches by `grant_type` to a grant-specific handler. CORS is
  * applied on the whole OAuth surface (corsMiddleware, mounted by the app
@@ -47,7 +47,7 @@ export type TokenDeps = {
    * Required for DPoP-bound authorization_code exchanges: write the
    * key-thumbprint binding onto the access that was pre-minted at
    * /authorize/accept (the proof only appears here, at /token).
-   * Storage-direct — wired in the api-server layer.
+   * Storage-direct, wired in the api-server layer.
    */
   bindAccessDpop?: (params: {
     userId: string; username: string; accessId: string; clientId: string; jkt: string;
@@ -95,7 +95,9 @@ export function handleToken (deps: TokenDeps) {
     const basic = decodeBasicAuth(req.headers?.authorization);
     // RFC 6749 §2.3.1 / §3.2.1: a client authenticating with HTTP Basic is
     // identified by it, so client_id in the body is optional then. When both
-    // are given and differ, the grant refuses the request (invalid_client).
+    // are given and differ, the authorization_code, refresh_token and token
+    // exchange grants refuse the request (invalid_client); client_credentials
+    // takes the Basic one.
     const rawBody = req.body ?? {};
     const noBodyClientId = typeof rawBody.client_id !== 'string' || rawBody.client_id === '';
     // A metadata-document client names itself by its URL (never in Basic: it
@@ -138,7 +140,7 @@ export function handleToken (deps: TokenDeps) {
     // DPoP (RFC 9449 §5): a proof on the token request opts this
     // issuance into key binding. Verified BEFORE any grant runs, so a
     // bad proof burns nothing (no code/refresh consumed). The proof
-    // covers this endpoint (no ath — no access token exists yet) and
+    // covers this endpoint (no ath: no access token exists yet) and
     // its jti is burned atomically: of two concurrent identical proofs
     // exactly one proceeds.
     let dpopJkt: string | null = null;
@@ -163,8 +165,8 @@ export function handleToken (deps: TokenDeps) {
         // Refuse issuance for an operator-revoked key BEFORE burning the jti or
         // running any grant: a revoked key must neither mint (authorization_code)
         // nor rotate (refresh_token) tokens. Enforcement at the resource server
-        // (MethodContext.checkDpopKeyNotRevoked) kills born-dead tokens anyway —
-        // this just prevents minting them and dying the chain promptly. Direct
+        // (MethodContext.checkDpopKeyNotRevoked) kills born-dead tokens anyway;
+        // this just prevents minting them and ends the chain promptly. Direct
         // (uncached) read: the token path is low-frequency, so no TTL lag.
         if (await getDpopKeyRevokedAt(deps.platform, verified.jkt) != null) {
           throw new DPoPProofError('key revoked');
@@ -175,7 +177,7 @@ export function handleToken (deps: TokenDeps) {
         if (!fresh) throw new DPoPProofError('jti replayed');
         dpopJkt = verified.jkt;
       } catch (err: unknown) {
-        // Uniform response for every proof defect — reasons stay server-side.
+        // Uniform response for every proof defect: reasons stay server-side.
         if (err instanceof DPoPProofError) {
           outcome = { ok: false as const, status: 400, error: 'invalid_dpop_proof', description: 'DPoP proof verification failed' };
         } else {
@@ -189,7 +191,7 @@ export function handleToken (deps: TokenDeps) {
     } else if (grantType === 'authorization_code') {
       if (dpopJkt != null && typeof deps.bindAccessDpop !== 'function') {
         // Advertised-but-not-wired server misconfiguration (see the
-        // mint-dep guards below) — refuse BEFORE the grant consumes the
+        // mint-dep guards below): refuse BEFORE the grant consumes the
         // code, so the client can retry without re-authorizing.
         outcome = { ok: false, status: 500, error: 'server_error', description: 'DPoP binding is not wired on this deployment' };
       } else {
@@ -233,14 +235,14 @@ export function handleToken (deps: TokenDeps) {
         );
       }
     } else if (dpopJkt != null && grantType === 'client_credentials') {
-      // Not supported for this grant in v1 — refuse loudly rather than
+      // Not supported for this grant: refuse loudly rather than
       // silently issuing an unbound token to a client that asked for
       // binding.
       outcome = { ok: false, status: 400, error: 'invalid_request', description: 'DPoP is not supported for the client_credentials grant' };
     } else if (grantType === 'client_credentials') {
       if (typeof deps.mintClientAccess !== 'function' || typeof deps.resolveAccountUserId !== 'function') {
         // Server misconfiguration (advertised-but-not-wired), not a client
-        // error — see the refresh_token branch above. 5xx, not 501+400-enum.
+        // error: see the refresh_token branch above. 5xx, not 501+400-enum.
         outcome = { ok: false, status: 500, error: 'server_error', description: 'client_credentials grant is advertised but not wired on this deployment' };
       } else {
         outcome = await handleClientCredentials(
@@ -288,7 +290,7 @@ export function handleToken (deps: TokenDeps) {
     // Advisory key inventory (operator `list-keys` discoverability): record the
     // (clientId, jkt) pair on a successful bound issuance. The grant already
     // validated body/basic client_id against the code/refresh row, so it is the
-    // authenticated client here. Fire-and-forget — it must NEVER fail or delay
+    // authenticated client here. Fire-and-forget: it must NEVER fail or delay
     // issuance; revoke-by-jkt works without it.
     if (outcome.ok && dpopJkt != null) {
       const clientId = typeof body.client_id === 'string' && body.client_id.length > 0

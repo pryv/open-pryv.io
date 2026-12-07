@@ -6,14 +6,14 @@
  */
 
 /**
- * OAuth2 — `POST /oauth2/authorize/accept` handler.
+ * OAuth2: `POST /oauth2/authorize/accept` handler.
  *
  * Called from the consent UI after the user accepts. Body:
  *   { state: <signed-state>, username: <user>, userToken: <user's
  *     personal access token>,
- *     grantedPermissions: Permission[] }   — the kept subset of the
+ *     grantedPermissions: Permission[] }   (the kept subset of the
  *     signed offer's granular permission set (full accesses.create
- *     lexicon: stream AND feature permissions).
+ *     lexicon: stream AND feature permissions)).
  *
  * Server flow:
  *   1. Verify the signed state (400 on tamper/expired).
@@ -24,7 +24,7 @@
  *      whatever the host app needs to make subsequent API calls on
  *      behalf of the user (a MethodContext in the real wiring).
  *   4. Use the injected `createAccess` helper to mint an app access
- *      under that user. The user is the auth principal — full
+ *      under that user. The user is the auth principal: the full
  *      accesses.create chain runs (permission checks + hooks).
  *   5. Persist the code row in PlatformDB, keyed by the code's SHA-256:
  *      {accessId, coreId, userId, …}, never the access token nor the
@@ -44,7 +44,7 @@
  * mode without both `shownDigest` and the acknowledgement, answers 400
  * `invalid_request` with a machine-readable `reason`
  * (`consent-out-of-date`, `subject-change-unacknowledged`). Other refusals
- * the consent UI tells apart carry one too: `permission-level-conflict`,
+ * the consent UI tells apart carry one too, among them `permission-level-conflict`,
  * `keep-one-stream`, `consent-widens-offer`, `grant-too-large` (the
  * grant the consent would leave is above the client's entry ceiling, with
  * or without `shownDigest`) and `request-no-reach`. Both fields are ignored
@@ -59,7 +59,7 @@
  * with that core's URL instead of the uniform 401 (see wrongCore.ts).
  *
  * Refuse path: when the user declines, the consent UI does NOT call
- * this endpoint — it calls `POST /oauth2/authorize/refuse` (see
+ * this endpoint: it calls `POST /oauth2/authorize/refuse` (see
  * refuse.ts), which verifies the signed state and returns the
  * `redirect_uri?error=access_denied&state=…&iss=…` URL to navigate to.
  */
@@ -95,7 +95,7 @@ const { indexSession } = require('../sessionIndex.ts');
 const { clientPolicy, testersRefusal, scopeTemplateRefusal, reserveLevelGrant, releaseLevelGrant } = require('../clientValidation.ts');
 const { audit } = require('../audit.ts');
 const { logServerError, logServerWarning } = require('../serverLog.ts');
-// Permission-lexicon single point — the consent-grant rule (subset +
+// Permission-lexicon single point: the consent-grant rule (subset +
 // all-or-nothing default + mandatory locks) is shared with the cmc
 // accept path.
 const { checkConsentGrant, normalizePermissions } =
@@ -293,7 +293,7 @@ export const STALE_SCREEN = 'the consent screen is out of date, restart the auth
 /** A change of subject mode reached /accept without the user's acknowledgement. */
 export const SUBJECT_CHANGE_UNACKNOWLEDGED = 'the change of identity mode must be acknowledged';
 
-/** Authorization-code lifetime (10 minutes per RFC 6749 §4.1.2), owned by storage. */
+/** Authorization-code lifetime (10 minutes, the maximum RFC 6749 §4.1.2 recommends), owned by storage. */
 export const CODE_TTL_SECONDS = STORED_CODE_TTL_SECONDS;
 
 /** Express-style handler factory. */
@@ -327,8 +327,9 @@ export function handleAccept (deps: AcceptDeps) {
     // The consent goes on at the issuer the authorization was made at.
     const otherIssuer = stateIssuerRefusal(deps.config, payload.issuer, current);
     if (otherIssuer != null) return sendJson(res, otherIssuer.status, otherIssuer.body);
-    // A client suspended or put under review since /authorize consents to
-    // nothing, whatever its kind (no grant, no consent record, no session).
+    // A client suspended, put under review or not served in this core's
+    // region consents to nothing, whatever its kind (no grant, no consent
+    // record, no session).
     const stateClient = await getClient(deps.platform, payload.clientId);
     const unavailable = stateClient != null ? clientUnavailable(stateClient, deps.config) : null;
     if (unavailable != null) {
@@ -337,7 +338,7 @@ export function handleAccept (deps: AcceptDeps) {
 
     // Consent contract (selected by the signed state, never the
     // caller): the granular cmc-offer grant carries
-    // `grantedPermissions` — the kept subset of the offer's signed
+    // `grantedPermissions`: the kept subset of the offer's signed
     // permission set (full lexicon: stream AND feature permissions).
     // A registry client's state carries the offer by reference: re-derive
     // it (digest-checked) instead of reading it from the state.
@@ -648,7 +649,7 @@ export function handleAccept (deps: AcceptDeps) {
         const r = consentAudienceAnswer('mismatch');
         return sendJson(res, r.status, r.body);
       }
-      // The data holder (peer) refused the consent accept — e.g. the open-link
+      // The data holder (peer) refused the consent accept, e.g. the open-link
       // capability already recorded this accepter, or a consumed / invalidated
       // link. Client-correctable, not a server fault → 400 carrying the peer's
       // machine-readable reason so the client can distinguish the cases.

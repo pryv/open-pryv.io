@@ -7,9 +7,8 @@
 import type {} from 'node:fs';
 
 // No-op tracing middleware. Was an opentracing-driven span/header injection
-// layer; now a passthrough. Preserved as a registration slot so a future
-// tracer can re-introduce per-request span lifecycle without touching
-// hfs-server/src/server.js.
+// layer; now a passthrough that server.ts does not mount. Kept as the slot
+// where a future tracer can re-introduce per-request span lifecycle.
 
 function tracingMiddleware (_ctx: unknown, _req: unknown, _res: unknown, next: (...a: unknown[]) => unknown) {
   return next();

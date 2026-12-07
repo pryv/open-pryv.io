@@ -23,14 +23,14 @@ type CtxLike = {
   metadataUpdater: { scheduleUpdate: (req: { entries: UpdateRequest[] }) => Promise<unknown> };
 };
 
-//  POST /events/:event_id/series - Store data in a series.
+//  POST /:user_name/events/:event_id/series - Store data in a series.
 const errors = require('errors').factory;
 const business = require('business');
 const ApiConstants = require('../api_constants.ts');
 const { requestClientIp } = require('../../metadata_cache.ts');
 const TracedOperations = require('./traced_operations.ts').default;
 const setCommonMeta = require('api-server/src/methods/helpers/setCommonMeta.ts').setCommonMeta;
-/** POST /events/:event_id/series - Store data in a series.
+/** POST /:user_name/events/:event_id/series - Store data in a series.
  */
 async function storeSeriesData (ctx: CtxLike, req: Request, res: Response) {
   const trace = new TracedOperations(ctx);

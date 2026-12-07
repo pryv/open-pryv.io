@@ -14,7 +14,8 @@
  * refuses it (Platform.refreshPlatformNames) and check-config judges the
  * topology (issuerHostCheck.ts). Only the explicit `oauth.issuer` counts: a
  * derived issuer is the core's own host, already reserved as a core id.
- * Pure: no I/O, no dependency, so the platform and the CLI checks share it.
+ * Pure: no I/O, no dependency, so the platform, the embedded DNS server and
+ * the CLI checks share it.
  */
 
 type ConfigReader = { get (key: string): unknown };

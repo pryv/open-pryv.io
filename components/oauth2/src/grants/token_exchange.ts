@@ -23,8 +23,10 @@
  * audience-less: `invalid_grant`), the subject's audience against the
  * caller's list (`invalid_target`), the optional `subject_token_resource`
  * against that audience (`invalid_target`), the home core (another core:
- * 421 `wrong_core`), the subject session and its client on the home core,
- * and the account a per-user audience names (`invalid_grant`).
+ * 421 `wrong_core`, or `invalid_grant` when no core URL lookup is wired),
+ * then on the home core the subject session, the account a per-user
+ * audience names, the subject's client (`invalid_grant`) and the lifetime
+ * left (`invalid_grant` under two seconds).
  *
  * Deliberate departure from RFC 8693 § 2.2.2: an unusable subject token is
  * `invalid_grant`, not `invalid_request`, so a resource server can tell "the

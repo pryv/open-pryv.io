@@ -9,7 +9,8 @@
  * OAuth2: operator-installed extension (`customExtensions:oauthExtension`).
  *
  * An extension supplies a whole-scope grammar for registry clients (clients
- * registered by the operator, with no app account behind them) and may add
+ * with no app account behind them: registered by the operator or a
+ * developer, or derived from a client metadata document) and may add
  * fields to the token response. The core keeps every OAuth mechanic; the
  * extension only maps its scope vocabulary to Pryv permissions and adds
  * domain fields.

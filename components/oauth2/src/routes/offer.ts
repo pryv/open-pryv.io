@@ -16,8 +16,9 @@
  * at /accept, so what the user saw is what gets minted.
  *
  * Unauthenticated like /oauth2/authorize: the state's HMAC bounds it. The
- * re-derivation is memoised per state (bounded, for the state's lifetime), so
- * replaying one valid state does not run the grammar again.
+ * re-derivation is memoised per request (the client version, scope and
+ * digest; bounded, for the state's lifetime), so replaying one valid state
+ * does not run the grammar again.
  *
  * Signed in (optional `username` + `userToken`, the owner's personal token):
  * the answer is the consent screen composed with the user's current grant

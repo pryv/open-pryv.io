@@ -181,8 +181,8 @@ export function metadataClientStamp (row: StampSource | null | undefined): Metad
 /**
  * The display stamp of an access minted for an OAuth client: a
  * metadata-document client's (see `metadataClientStamp`), or, for a registry
- * client the operator registered, its registered name with `origin:
- * 'operator'`; null for any other row (an app-account client's consent is a
+ * client, its registered name with `origin: 'developer'` when a developer
+ * registered it, else `origin: 'operator'`; null for any other row (an app-account client's consent is a
  * CMC grant, named by its own rules) and when there is no row.
  */
 export function clientStamp (row: StampSource | null | undefined): ClientStamp | null {

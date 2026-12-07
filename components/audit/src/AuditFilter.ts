@@ -65,7 +65,8 @@ class AuditFilter {
   filter: { methods: Record<string, FilterEntry> };
 
   /**
-   * Builds the syslogFilter & storageFilter maps used by the filter.
+   * Builds the per-method destinations from the syslog, storage and platform
+   * trail filters (no platform trail filter: `DEFAULT_PLATFORM_TRAIL_FILTER`).
    * Throws an error if the config audit:syslog:filter, audit:storage:filter or audit:platformTrail:filter parameters are invalid
    */
   constructor (
@@ -196,8 +197,10 @@ class AuditFilter {
   }
 
   /**
-   * Returns { syslog?: true, storage?: true } if at least one of them is audited
-   * otherwise, returns false
+   * The destinations of a method (`syslog`, `storage`, `platformTrail` and
+   * its `platformTrailValidOnly` / `platformTrailAdminOnly` flags, see
+   * `filter`), false when none, undefined for an id not declared in
+   * ApiMethods.ts.
    * @param method - the method name. Ex.: events.get
    */
   isAudited (method: string) {
