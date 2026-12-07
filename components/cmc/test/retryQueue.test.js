@@ -176,6 +176,82 @@ describe('[CMCRQ] cmc/retryQueue', () => {
       });
       assert.equal(ev, null);
     });
+    it('[RQ34] notBeforeMs holds the first attempt back, never brings it forward', async () => {
+      const now = 1_000_000;
+      const held = await enqueueRetry({
+        userId: 'u1',
+        trigger: makeTrigger(),
+        failureReason: 'cmc-incoming-accept-unfinished',
+        notBeforeMs: 120_000,
+        deps: { mall: fakeMall(), dispatch: async () => ({}), dispatchDeps: {}, now: () => now },
+      });
+      assert.equal(held.content.nextAttemptAfter, now + 120_000);
+      // A peer's Retry-After further out than notBeforeMs wins.
+      const later = await enqueueRetry({
+        userId: 'u1',
+        trigger: makeTrigger(),
+        failureReason: 'cmc-handler-delivery-failed',
+        failureDetail: { peerReason: 'http-retry-later', retryAfterMs: 300_000 },
+        notBeforeMs: 120_000,
+        deps: { mall: fakeMall(), dispatch: async () => ({}), dispatchDeps: {}, now: () => now },
+      });
+      assert.equal(later.content.nextAttemptAfter, now + 300_000);
+      const none = await enqueueRetry({
+        userId: 'u1',
+        trigger: makeTrigger(),
+        failureReason: 'cmc-handler-delivery-failed',
+        notBeforeMs: 0,
+        deps: { mall: fakeMall(), dispatch: async () => ({}), dispatchDeps: {}, now: () => now },
+      });
+      assert.equal(none.content.nextAttemptAfter, now + BACKOFF_BASE_MS);
+    });
+    it('[RQ35] settleRecord marks a record handled live, credentials scrubbed; the next pass prunes it', async () => {
+      const { settleRecord } = require('../src/retryQueue.ts');
+      const mall = fakeMall();
+      mall.events.delete = async (_u, ev) => { mall._events.delete(ev.id); };
+      const ev = await enqueueRetry({
+        userId: 'u1',
+        trigger: makeTrigger(),
+        failureReason: 'cmc-incoming-accept-unfinished',
+        notBeforeMs: 120_000,
+        deps: { mall, dispatch: async () => ({}), dispatchDeps: {}, now: () => 0 },
+      });
+      assert.equal(openedContent('u1', mall._events.get(ev.id)).originalContent.capabilityUrl, 'https://t@peer.example.com/', 'sealed while pending');
+      await settleRecord({ userId: 'u1', record: ev, deps: { mall, now: () => 1000 } });
+      const c = mall._events.get(ev.id).content;
+      assert.equal(c.status, 'succeeded');
+      assert.equal(c.settledReason, 'handled-live');
+      assert.equal(JSON.stringify(c).includes('t@peer'), false, 'no credential left');
+      assert.equal(JSON.stringify(c).includes('sealed:'), false, 'nothing sealed left either');
+      const pass = await runRetryLoop({ userId: 'u1', deps: { mall, dispatch: async () => { throw new Error('never dispatched'); }, dispatchDeps: {}, now: () => 2000 } });
+      assert.equal(pass.processed, 0);
+      assert.equal(pass.pendingTotal, 0);
+      assert.equal(mall._events.has(ev.id), false, 'pruned');
+    });
+    it('[RQ36] rearmRecord turns the record into the retry of a live failure: one record, the real reason, the normal schedule', async () => {
+      const { rearmRecord } = require('../src/retryQueue.ts');
+      const mall = fakeMall();
+      const ev = await enqueueRetry({
+        userId: 'u1',
+        trigger: makeTrigger(),
+        failureReason: 'cmc-incoming-accept-unfinished',
+        notBeforeMs: 120_000,
+        deps: { mall, dispatch: async () => ({}), dispatchDeps: {}, now: () => 0 },
+      });
+      await rearmRecord({ userId: 'u1', record: ev, failureReason: 'cmc-incoming-accept-grant-unreadable', failureDetail: { cause: 'http-503' }, deps: { mall, now: () => 10_000 } });
+      assert.equal(mall._events.size, 1);
+      const c = openedContent('u1', mall._events.get(ev.id));
+      assert.equal(c.status, 'pending');
+      assert.equal(c.attempts, 1);
+      assert.equal(c.lastFailureReason, 'cmc-incoming-accept-grant-unreadable');
+      assert.deepEqual(c.lastFailureDetail, { cause: 'http-503' });
+      assert.equal(c.nextAttemptAfter, 10_000 + BACKOFF_BASE_MS);
+      assert.equal(c.originalContent.capabilityUrl, 'https://t@peer.example.com/', 'still sealed and usable');
+      assert.equal(JSON.stringify(mall._events.get(ev.id).content).includes('t@peer'), false, 'stored sealed');
+      // A Retry-After is honoured as for an enqueue.
+      await rearmRecord({ userId: 'u1', record: ev, failureReason: 'cmc-incoming-accept-grant-unreadable', failureDetail: { peerReason: 'http-retry-later', retryAfterMs: 60_000 }, deps: { mall, now: () => 10_000 } });
+      assert.equal(openedContent('u1', mall._events.get(ev.id)).nextAttemptAfter, 70_000);
+    });
   });
 
   describe('[CMCRQ-PR] processRetryEvent', () => {

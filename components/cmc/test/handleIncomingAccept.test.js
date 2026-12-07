@@ -1543,4 +1543,395 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal(mall.accesses.list.filter((a) => a.clientData?.cmc?.role === 'counterparty').length, 1);
     });
   });
+
+  describe('[CMCIA-RESUME] an accept run again on a single-use link', () => {
+    const C = require('../src/constants.ts');
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    const { isRetryableReason } = require('../src/retryQueue.ts');
+    const { consumedByRef } = require('../src/capability.ts');
+    const SCOPE = ':_cmc:apps:my-app:campaign-2026';
+    const GRANTED = 'https://granted-tok@accepter.pryv.me/';
+    // What the retry loop hands a re-dispatched accept.
+    const RETRY = { attempts: 1, lastFailureReason: 'cmc-incoming-accept-unfinished', lastFailureDetail: null };
+
+    /**
+     * A requester-side store: the capability access (single-use unless said),
+     * its offer copy, the invite, relationship accesses, events and streams.
+     */
+    function resumeStore (opts = {}) {
+      const capability = {
+        id: 'cap-acc-1',
+        clientData: {
+          cmc: {
+            kind: 'capability',
+            capabilityId: 'cap-xyz',
+            requestEventId: 'invite-1',
+            capability: { mode: opts.mode ?? 'single-use', state: opts.state ?? 'open', stateChangedAt: 1, ...(opts.consumedBy != null ? { consumedBy: opts.consumedBy } : {}) },
+          },
+        },
+      };
+      const accesses = [capability, ...(opts.relationships ?? []).map((a) => structuredClone(a))];
+      const offer = { id: 'orig-req-1', type: C.ET_REQUEST, streamIds: [C.offerStreamIdFor('cap-xyz')], content: { originStreamId: SCOPE, request: {} } };
+      const events = new Map([['invite-1', { id: 'invite-1', type: C.ET_REQUEST, streamIds: [SCOPE], content: { status: 'delivered' } }]]);
+      const streams = new Map();
+      const calls = { created: [], updated: [], eventsCreated: [], eventsGot: [] };
+      let minted = 0;
+      return {
+        calls,
+        capability,
+        accesses: {
+          list: accesses,
+          async create (_u, params) {
+            calls.created.push(params);
+            const a = { id: 'acc-new-' + (++minted), type: 'shared', apiEndpoint: 'https://back-tok@requester.example.com/', ...structuredClone(params) };
+            accesses.push(a);
+            return a;
+          },
+          async get () { return accesses.map((a) => structuredClone(a)); },
+          async getOne (_u, { id }) { const a = accesses.find((x) => x.id === id); return a == null ? null : structuredClone(a); },
+          async update (_u, params) {
+            calls.updated.push(params.id);
+            const a = accesses.find((x) => x.id === params.id);
+            if (a == null) return null;
+            Object.assign(a, structuredClone(params.update));
+            return structuredClone(a);
+          },
+        },
+        events: {
+          rows: events,
+          async getOne (_u, id) { return events.has(id) ? structuredClone(events.get(id)) : null; },
+          async get (_u, params) {
+            calls.eventsGot.push(params);
+            const any = params?.streams?.[0]?.any ?? [];
+            const types = params?.types;
+            const all = [offer, ...events.values()];
+            return structuredClone(all.filter((e) => e.streamIds.some((s) => any.includes(s)) && (types == null || types.includes(e.type))));
+          },
+          async create (_u, params) {
+            calls.eventsCreated.push(params);
+            const id = params.id ?? 'ev-' + (events.size + 1);
+            events.set(id, { ...structuredClone(params), id });
+            return { ...params, id };
+          },
+          async update (_u, event) { events.set(event.id, structuredClone(event)); return event; },
+          async updateWithMerge (_u, id, merge) {
+            const next = merge(structuredClone(events.get(id)));
+            if (next != null) events.set(id, { ...next, id });
+            return next;
+          },
+        },
+        streams: {
+          rows: streams,
+          async create (_u, params) {
+            if (streams.has(params.id)) { const e = new Error('exists'); e.id = 'item-already-exists'; throw e; }
+            streams.set(params.id, structuredClone(params));
+            return { id: params.id };
+          },
+          async getOneWithNoChildren (_u, id) { return streams.has(id) ? structuredClone(streams.get(id)) : null; },
+          async update (_u, params) { streams.set(params.id, { ...streams.get(params.id), ...structuredClone(params) }); return streams.get(params.id); },
+        },
+      };
+    }
+    /** A relationship this account holds with `username`@pryv.me through the link (as a run that minted it left it). */
+    function relationshipOf (id, username, endpoint) {
+      const slug = username + '--pryv-me';
+      return {
+        id,
+        type: 'shared',
+        name: 'cmc-back-channel-' + id,
+        apiEndpoint: 'https://' + id + '-tok@requester.example.com/',
+        permissions: [{ streamId: C.NS_INBOX, level: 'create-only' }, { streamId: SCOPE + ':collectors:' + slug, level: 'contribute' }],
+        clientData: {
+          cmc: {
+            role: 'counterparty',
+            appCode: 'my-app',
+            scopeStreamId: SCOPE,
+            capabilityId: 'cap-xyz',
+            counterparty: { username, host: 'pryv.me', apiEndpoint: endpoint },
+          },
+        },
+      };
+    }
+    const ALICE_OWN = () => relationshipOf('acc-alice', 'alice', 'https://accepter.pryv.me/');
+    const BOB_REL = () => relationshipOf('acc-bob', 'bob', 'https://bob.pryv.me/');
+    function acceptEvent () {
+      return {
+        id: 'accept-1',
+        type: C.ET_ACCEPT,
+        streamIds: [':_cmc:_internal:responses:cap-xyz'],
+        createdBy: 'cap-acc-1 caller-1',
+        created: 1000,
+        content: { grantedAccess: { apiEndpoint: GRANTED }, from: { username: 'alice', host: 'pryv.me' }, capabilityId: 'cap-xyz', originalEventId: 'orig-req-1', acceptEventId: 'alice-accept-1' },
+      };
+    }
+    async function run (mall, extraDeps = {}) {
+      const posted = [];
+      const fetch = async (url, init) => {
+        posted.push({ url, body: JSON.parse(init.body) });
+        return { status: 201, ok: true, headers: new Headers(), async json () { return {}; }, async text () { return '{}'; } };
+      };
+      const r = await handleIncomingAccept({ userId: 'u1', acceptEvent: acceptEvent(), selfIdentity: SELF, deps: { mall, fetch, ...extraDeps } });
+      return { r, posted };
+    }
+    const mirrorsOf = (mall) => [...mall.events.rows.values()].filter((e) => e.type === C.ET_ACCEPT && e.streamIds.includes(C.NS_INBOX));
+
+    for (const [label, extra] of [['live', {}], ['retry', { retryContext: RETRY }]]) {
+      it('[IA36] a consumed link with no relationship of this accepter is refused as consumed, nothing minted, written or posted (' + label + ')', async () => {
+        const mall = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [BOB_REL()] });
+        const before = structuredClone(mall.accesses.list);
+        const { r, posted } = await run(mall, extra);
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, CmcErrorIds.CAPABILITY_CONSUMED);
+        assert.equal(isRetryableReason(r.reason), false);
+        assert.deepEqual(mall.calls.created, []);
+        assert.deepEqual(mall.calls.updated, []);
+        assert.deepEqual(mall.accesses.list, before);
+        assert.deepEqual(mall.calls.eventsCreated, []);
+        assert.equal(mall.streams.rows.size, 0, 'no anchor stream');
+        assert.deepEqual(posted, []);
+      });
+    }
+
+    it('[IA37] the accepter\'s own relationship exists, but the link names another relationship as its consumer: refused, its relationship untouched and never paired', async () => {
+      // A's run was cut after its mint and before its consume; B took and
+      // consumed the link meanwhile.
+      const mall = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [ALICE_OWN(), BOB_REL()] });
+      const before = structuredClone(mall.accesses.list);
+      const { r, posted } = await run(mall, { retryContext: RETRY });
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, CmcErrorIds.CAPABILITY_CONSUMED);
+      assert.deepEqual(mall.calls.created, []);
+      assert.deepEqual(mall.calls.updated, []);
+      assert.deepEqual(mall.accesses.list, before);
+      assert.deepEqual(mall.calls.eventsCreated, []);
+      assert.deepEqual(posted, []);
+    });
+
+    it('[IA38] the link consumed by this very accept: the re-run completes (mirror, invite, back-channel); a link consumed without a reference is refused', async () => {
+      const mall = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      const { r, posted } = await run(mall, { retryContext: RETRY });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.backChannelAccessId, 'acc-alice');
+      assert.deepEqual(mall.calls.created, [], 'healed in place, no second access');
+      assert.equal(mall.capability.clientData.cmc.capability.consumedBy, consumedByRef('acc-alice'));
+      assert.equal(mall.capability.clientData.cmc.capability.stateChangedAt, 1, 'the consume is not rewritten');
+      assert.equal(mall.events.rows.get('invite-1').content.status, 'accepted');
+      assert.equal(mirrorsOf(mall).length, 1);
+      assert.equal(posted.length, 1);
+      assert.equal(posted[0].body.type, C.ET_BACK_CHANNEL);
+
+      // Consumed by a release that did not record the consumer: nothing tells
+      // whose consume it was.
+      const legacy = resumeStore({ state: 'consumed', relationships: [ALICE_OWN()] });
+      const again = await run(legacy, { retryContext: RETRY });
+      assert.equal(again.r.ok, false);
+      assert.equal(again.r.reason, CmcErrorIds.CAPABILITY_CONSUMED);
+      assert.deepEqual(legacy.calls.updated, []);
+      assert.deepEqual(again.posted, []);
+    });
+
+    for (const [label, extra] of [['live', {}], ['retry', { retryContext: RETRY }]]) {
+      it('[IA43] the link consumed by another accept between the re-read and this accept\'s consume: not paired, no invite stamp, no inbox copy, no back-channel (' + label + ')', async () => {
+        // A's handling has its relationship (healed in place); while it runs,
+        // B's accept consumes the link (A's handling outlived its claim).
+        const mall = resumeStore({ relationships: [ALICE_OWN(), BOB_REL()] });
+        const update = mall.accesses.update;
+        mall.accesses.update = async (u, params) => {
+          const r = await update(u, params);
+          if (params.id === 'acc-alice') {
+            Object.assign(mall.capability.clientData.cmc.capability, { state: 'consumed', consumedBy: consumedByRef('acc-bob'), stateChangedAt: 2 });
+          }
+          return r;
+        };
+        const { r, posted } = await run(mall, extra);
+        assert.equal(r.ok, false, JSON.stringify(r));
+        assert.equal(r.reason, CmcErrorIds.CAPABILITY_CONSUMED);
+        assert.equal(isRetryableReason(r.reason), false);
+        assert.deepEqual(posted, [], 'nothing posted to A');
+        assert.equal(mirrorsOf(mall).length, 0, 'no inbox copy');
+        assert.equal(mall.events.rows.get('invite-1').content.status, 'delivered', 'the invite is not stamped for A');
+        assert.equal(mall.capability.clientData.cmc.capability.consumedBy, consumedByRef('acc-bob'), 'B stays the consumer');
+        assert.equal(mall.capability.clientData.cmc.capability.stateChangedAt, 2);
+      });
+    }
+
+    it('[IA44] a link withdrawn while a cut accept waits: the re-run whose relationship through this link exists is finished; live, or without that relationship, refused as invalidated', async () => {
+      // Open link: the earlier run was cut after its mint, then the link withdrawn.
+      const mall = resumeStore({ mode: 'open-link', state: 'invalidated', relationships: [ALICE_OWN()] });
+      const { r, posted } = await run(mall, { retryContext: RETRY });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.equal(r.backChannelAccessId, 'acc-alice');
+      assert.deepEqual(mall.calls.created, [], 'healed in place');
+      assert.equal(mirrorsOf(mall).length, 1);
+      assert.equal(posted.length, 1);
+      assert.equal(posted[0].body.type, C.ET_BACK_CHANNEL);
+      assert.equal(mall.capability.clientData.cmc.capability.state, 'invalidated', 'the link stays withdrawn');
+
+      // Single-use, cut before its consume: finished as well, the link left withdrawn.
+      const single = resumeStore({ state: 'invalidated', relationships: [ALICE_OWN()] });
+      const s = await run(single, { retryContext: RETRY });
+      assert.equal(s.r.ok, true, JSON.stringify(s.r));
+      assert.equal(s.posted.length, 1);
+      assert.equal(single.capability.clientData.cmc.capability.state, 'invalidated');
+
+      // Refused: live; a re-run without a relationship; a re-run whose
+      // relationship with this accepter came through another link.
+      const otherLink = ALICE_OWN();
+      otherLink.clientData.cmc.capabilityId = 'cap-other';
+      for (const [label, relationships, extra] of [
+        ['live', [ALICE_OWN()], {}],
+        ['no relationship', [], { retryContext: RETRY }],
+        ['another link', [otherLink], { retryContext: RETRY }],
+      ]) {
+        const refused = resumeStore({ mode: 'open-link', state: 'invalidated', relationships });
+        const before = structuredClone(refused.accesses.list);
+        const out = await run(refused, extra);
+        assert.equal(out.r.ok, false, label);
+        assert.equal(out.r.reason, CmcErrorIds.CAPABILITY_INVALIDATED, label);
+        assert.deepEqual(refused.calls.created, [], label);
+        assert.deepEqual(refused.accesses.list, before, label);
+        assert.deepEqual(out.posted, [], label);
+      }
+
+      // Withdrawn between the first read and the re-read before the mint: the same rule.
+      for (const [label, relationships, ok] of [['own join', [ALICE_OWN()], true], ['no relationship', [], false]]) {
+        const late = resumeStore({ mode: 'open-link', relationships });
+        let reads = 0;
+        const getOne = late.accesses.getOne;
+        late.accesses.getOne = async (u, p) => {
+          if (p.id === 'cap-acc-1' && ++reads === 2) late.capability.clientData.cmc.capability.state = 'invalidated';
+          return getOne(u, p);
+        };
+        const out = await run(late, { retryContext: RETRY });
+        assert.equal(out.r.ok, ok, label + ' ' + JSON.stringify(out.r));
+        if (!ok) assert.equal(out.r.reason, CmcErrorIds.CAPABILITY_INVALIDATED, label);
+      }
+    });
+
+    it('[IA45] a consumed link whose accept\'s relationship could not be looked up (the lookup threw) is a retryable failure, not a refusal: nothing written', async () => {
+      for (const [label, extra] of [['live', {}], ['retry', { retryContext: RETRY }]]) {
+        // Consumed by this very accept's relationship, which the lookup could
+        // not find: two candidates on the scope, one of them unreadable (its
+        // `created` throws when the lookup orders them).
+        const mall = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+        const broken = { ...ALICE_OWN(), id: 'acc-alice-2', name: 'cmc-back-channel-acc-alice-2' };
+        Object.defineProperty(broken, 'created', { enumerable: true, get () { throw new Error('unreadable row'); } });
+        const get = mall.accesses.get;
+        mall.accesses.get = async (u, p) => [...(await get(u, p)), broken];
+        const before = structuredClone(mall.accesses.list);
+        const { r, posted } = await run(mall, extra);
+        assert.equal(r.ok, false, label);
+        assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_CAPABILITY_UNREADABLE, label + ' ' + JSON.stringify(r));
+        assert.equal(r.detail.cause, 'relationships-unreadable', label);
+        assert.equal(isRetryableReason(r.reason), true, label);
+        assert.deepEqual(mall.calls.created, [], label);
+        assert.deepEqual(mall.calls.updated, [], label);
+        assert.deepEqual(mall.accesses.list, before, label);
+        assert.deepEqual(mall.calls.eventsCreated, [], label);
+        assert.deepEqual(posted, [], label);
+      }
+    });
+
+    it('[IA39] a retry takes the single-use link\'s claim with the write hook\'s key; refused or throwing, nothing is written and it is retried; live and open links ask nothing', async () => {
+      const { accepterClaimKey } = require('../src/capabilityResponseHook.ts');
+      // Taken: the re-run goes on in the claim's name.
+      const asked = [];
+      const taken = resumeStore({ relationships: [] });
+      const ok = await run(taken, { retryContext: RETRY, claimAccept: async (...a) => { asked.push(a); return true; } });
+      assert.equal(ok.r.ok, true, JSON.stringify(ok.r));
+      assert.deepEqual(asked, [['u1', 'cap-xyz', accepterClaimKey({ username: 'alice', host: 'pryv.me' })]]);
+      assert.equal(accepterClaimKey({ username: 'Alice', host: 'Pryv.ME' }), 'alice|pryv.me');
+      for (const claimAccept of [async () => false, async () => { throw new Error('kv down'); }]) {
+        const mall = resumeStore({ relationships: [] });
+        const { r, posted } = await run(mall, { retryContext: RETRY, claimAccept });
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_LINK_CLAIMED);
+        assert.equal(isRetryableReason(r.reason), true);
+        assert.deepEqual(mall.calls.created, []);
+        assert.deepEqual(mall.calls.eventsCreated, []);
+        assert.equal(mall.streams.rows.size, 0, 'no anchor stream');
+        assert.deepEqual(posted, []);
+        assert.equal(mall.capability.clientData.cmc.capability.state, 'open');
+      }
+      // Live (the write hook took it) and an open link (no claim): not asked.
+      const notAsked = async () => { throw new Error('asked'); };
+      assert.equal((await run(resumeStore({ relationships: [] }), { claimAccept: notAsked })).r.ok, true);
+      assert.equal((await run(resumeStore({ mode: 'open-link', relationships: [] }), { retryContext: RETRY, claimAccept: notAsked })).r.ok, true);
+    });
+
+    it('[IA40] a retry writes the inbox mirror once: kept when an earlier run wrote it, written when absent or when the inbox cannot be read; live reads nothing', async () => {
+      // An earlier run of this accept was cut after its mirror (and its consume).
+      const mall = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      mall.events.rows.set('mirror-0', { id: 'mirror-0', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-1' } });
+      // Another accept's mirror on the same relationship (an older accept): not this one's.
+      mall.events.rows.set('mirror-old', { id: 'mirror-old', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-0' } });
+      const first = await run(mall, { retryContext: RETRY });
+      assert.equal(first.r.ok, true, JSON.stringify(first.r));
+      assert.equal(mirrorsOf(mall).length, 2, 'no second mirror of this accept');
+      assert.equal(first.posted.length, 1, 'the back-channel is still posted');
+      const read = mall.calls.eventsGot.find((p) => p.types != null);
+      assert.deepEqual(read.streams, [{ any: [C.NS_INBOX] }]);
+      assert.deepEqual(read.types, [C.ET_ACCEPT]);
+
+      // Only the older accept's mirror: this one's is written.
+      const absent = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      absent.events.rows.set('mirror-old', { id: 'mirror-old', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-0' } });
+      assert.equal((await run(absent, { retryContext: RETRY })).r.ok, true);
+      assert.equal(mirrorsOf(absent).length, 2);
+      assert.equal(mirrorsOf(absent).filter((m) => m.content.acceptEventId === 'alice-accept-1').length, 1);
+
+      // The inbox cannot be read: written (a duplicate is the lesser fault).
+      const unreadable = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [ALICE_OWN()] });
+      unreadable.events.rows.set('mirror-0', { id: 'mirror-0', type: C.ET_ACCEPT, streamIds: [C.NS_INBOX], content: { backChannelAccessId: 'acc-alice', acceptEventId: 'alice-accept-1' } });
+      const get = unreadable.events.get;
+      unreadable.events.get = async (u, p) => { if (p?.types != null) throw new Error('storage down'); return get(u, p); };
+      assert.equal((await run(unreadable, { retryContext: RETRY })).r.ok, true);
+      assert.equal(mirrorsOf(unreadable).length, 2);
+
+      // Live: no inbox read.
+      const live = resumeStore({ relationships: [] });
+      assert.equal((await run(live, {})).r.ok, true);
+      assert.equal(live.calls.eventsGot.some((p) => p.types != null), false);
+      assert.equal(mirrorsOf(live).length, 1);
+    });
+
+    it('[IA41] on a retry a capability that cannot be read is a retryable failure, nothing written; live, the re-read failure is only logged', async () => {
+      for (const failing of ['first', 'second']) {
+        const mall = resumeStore({ relationships: [] });
+        let reads = 0;
+        const getOne = mall.accesses.getOne;
+        mall.accesses.getOne = async (u, p) => {
+          if (p.id === 'cap-acc-1') {
+            reads++;
+            if ((failing === 'first' && reads === 1) || (failing === 'second' && reads === 2)) throw new Error('storage down');
+          }
+          return getOne(u, p);
+        };
+        const { r, posted } = await run(mall, { retryContext: RETRY });
+        assert.equal(r.ok, false, failing);
+        assert.equal(r.reason, CmcErrorIds.INCOMING_ACCEPT_CAPABILITY_UNREADABLE, failing);
+        assert.equal(isRetryableReason(r.reason), true);
+        assert.deepEqual(mall.calls.created, [], failing);
+        assert.deepEqual(posted, [], failing);
+        assert.equal(mall.capability.clientData.cmc.capability.state, 'open', failing);
+      }
+      const live = resumeStore({ relationships: [] });
+      let reads = 0;
+      const getOne = live.accesses.getOne;
+      live.accesses.getOne = async (u, p) => { if (p.id === 'cap-acc-1' && ++reads === 2) throw new Error('storage down'); return getOne(u, p); };
+      const { r } = await run(live, {});
+      assert.equal(r.ok, true, JSON.stringify(r));
+    });
+
+    it('[IA42] on a retry a capability access that is gone (the link deleted) refuses the accept: nothing minted', async () => {
+      const mall = resumeStore({ relationships: [] });
+      mall.accesses.list.splice(0, 1);
+      const { r, posted } = await run(mall, { retryContext: RETRY });
+      assert.equal(r.ok, false);
+      assert.equal(r.reason, CmcErrorIds.CAPABILITY_INVALIDATED);
+      assert.deepEqual(mall.calls.created, []);
+      assert.deepEqual(posted, []);
+      assert.equal(mall.streams.rows.size, 0, 'no anchor stream');
+    });
+  });
 });

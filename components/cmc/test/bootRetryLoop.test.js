@@ -229,6 +229,8 @@ describe('[CMCBRL] cmc/bootRetryLoop', () => {
       lineageOf: () => null,
       relationshipExists: async () => true,
       primaryEmailProved: async () => true,
+      // A retried incoming accept takes the single-use link's claim.
+      claimAccept: async () => true,
     };
     const sched = startRetryLoopIfEnabled({
       ...STUB_DEPS,

@@ -78,6 +78,9 @@ type BootDeps = {
   // at the retry-loop interval, once at boot (a row queued before a restart
   // goes out as soon as it is due).
   deletionOutbox?: () => Promise<DeletionOutbox>;
+  // The single-use link claim, forwarded to the dispatch: a retried incoming
+  // accept takes it like a delivered one (handleIncomingAccept).
+  claimAccept?: (userId: string, capabilityId: string, accepter: string) => Promise<boolean>;
 };
 
 /**
@@ -208,6 +211,7 @@ function startRetryLoopIfEnabled (deps: BootDeps): unknown {
       relationshipExists: deps.relationshipExists,
       primaryEmailProved: deps.primaryEmailProved,
       memberSweep: deps.memberSweep,
+      claimAccept: deps.claimAccept,
       // The retry loop OWNS the retry lifecycle: processRetryEvent
       // reschedules (or retires) the very event it is re-dispatching. The
       // dispatch it calls must therefore NOT also auto-enqueue a fresh retry
