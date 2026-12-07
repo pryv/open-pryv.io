@@ -293,8 +293,11 @@ the same on every core); when it is empty, it is derived from `auth.adminAccessK
 The service information (`service.name`, `home`, `support`, `terms`, `eventTypes`, `assets.definitions`, `account`),
 the sign-in pages and the lists of access requests (`auth.passwordResetPageURL`, `auth.emailVerificationPageURL`,
 `access.defaultAuthUrl`, `trustedAuthUrls`, `returnOrigins`, `logoHosts`), `oauth.consentUrl` and `oauth.logoHosts`,
-the portal (`portal.*`) and the registration policy below can be set once for the whole platform, through the API
-(`/system/admin/platform-config`, the portal) or from a core's shell:
+the portal (`portal.*`), the registration policy below and the data policy (`versioning.*`, `uploads.*`, the webhook
+limits and `webhooks.allowedPrivateHosts`, `accessTracking.isActive`, `user-account.delete`,
+`updates.ignoreProtectedFields`, `auth.usernameChangeLimit`, the account policy `account.*` one key per setting,
+`managedStorage.onUserDelete` and `retentionDays`, `accountErasure.ledger.retentionDays`) can be set once for the
+whole platform, through the API (`/system/admin/platform-config`, the portal) or from a core's shell:
 
 ```
 node bin/platform-config.js list
@@ -379,8 +382,22 @@ node bin/platform-config.js seed
 - Keys marked `ownerOnly` (in the list) also need the permission `config:security` (owner only, at scope platform):
   where users sign in, grant or follow a mailed link (`service.account`, `auth.*`, `access.defaultAuthUrl`,
   `oauth.consentUrl`), the allow-lists (`access.trustedAuthUrls`, `returnOrigins`, `logoHosts`, `oauth.logoHosts`) and
-  the portal's address and origins (`portal.site`, `portal.url`, `portal.cors.allowedOrigins`). A core that keeps its
-  own value pins the key (`localOnly`).
+  the portal's address and origins (`portal.site`, `portal.url`, `portal.cors.allowedOrigins`), what a deletion keeps
+  (`versioning.*`), who may delete an account (`user-account.delete`), the private webhook receivers
+  (`webhooks.allowedPrivateHosts`), the auto-deletion settings (`account.autoDeletion.*`), what becomes of the managed
+  data of an erased account (`managedStorage.onUserDelete`, `retentionDays`), the erasure ledger's retention and
+  `auth.usernameChangeLimit`. A core that keeps its own value pins the key (`localOnly`).
+- Data policy keys read when the workers start (`appliesAt: restart`): `versioning.*`, `uploads.*`,
+  `accessTracking.isActive`, `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`. The others
+  apply at once (`webhooks.minIntervalMs` and `maxRetries` to the webhooks created after the change).
+- `accountErasure.ledger.retentionDays` from the store only lengthens the retention: a core whose own value (its files,
+  or the default of 1825 days) keeps the records longer does not apply a shorter row (`notApplied`), so a row never
+  erases records a core keeps. `inactivity.defaultDays` and `managedStorage.retentionDays` take a number of days in the
+  store: "none" is the removal of the row (the files' value).
+- Never in the store, whatever the API: `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
+  `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration session cannot
+  weaken the record of its own acts nor the proof of its erasures; `integrity.*` and `storages.contentIndexes`, read
+  when the storages start, before the store answers. Set them in each core's files.
 - Slimming a core's files: `node bin/platform-config.js files-report` lists every key set in this core's files,
   environment or command line, with `removable` (its value is the default, or the store value this core applies:
   remove the line), `movable` (the store can hold it: `seed` or the portal, then remove the line) or `floor` (it

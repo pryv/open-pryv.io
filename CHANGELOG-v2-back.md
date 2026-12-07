@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Platform configuration: data policy keys
+
+- `business/src/platformConfig/schema.ts`: 47 data policy keys (`versioning`, `uploads`, `webhooks`,
+  `accessTracking`, `user-account`, `updates`, `auth.usernameChangeLimit`, `account.*`,
+  `managedStorage.onUserDelete` / `retentionDays`, `accountErasure.ledger.retentionDays`), each after a
+  check of its readers (read per call, or captured when the workers start). Cross-checks with the areas'
+  boot checks: `describeWebhooksConfig`, `describeAutoDeletionConfig` (with access tracking, mail and the
+  account app), the mail capability for the registration gate, `describeErasureLedgerConfig`. A
+  `localCheck` on the ledger's retention keeps a row from shortening a core's own value.
+- `NOT_IN_STORE`: `audit.active`, `audit.onUserDelete` and `accountErasure.ledger.enabled` YAML-only by
+  decision (the record of the administrators' own acts, the proof of erasures); `integrity.*` and
+  `storages.contentIndexes` out (read when the storages start, before the scope load, in the master and
+  in the API workers: `app.initiate()` runs before `runPlatformConfigBoot`); `integrity.algorithm` gets
+  its own classification rule.
+- `api-server/src/expressApp.ts`: the JSON body parser is built at the first request (after the worker
+  loaded the platform store's values), as the attachment parser already was.
+- `config/lockdown-profiles/gitops.yml`: the new keys.
+- Tests: `[PCD]` (business unit), `[PDX]` (api-server). `[PLCS7]` lists `auth.usernameChangeLimit` as a
+  replace-and-pin key, `[PLCSA]` `webhooks.allowedPrivateHosts` as an allow-list, `[PLCS11]` the ledger
+  retention's `localCheck`; `[CFC1]` fixture (`integrity.algorithm` has its own rule).
+
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
 
 - `pg-protocol` before 1.15.0 serialises every message of the process through shared buffers: a statement parameter

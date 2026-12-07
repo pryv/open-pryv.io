@@ -74,6 +74,8 @@ storages:
   # (correct without indexes — sequential scan). Declaring paths here only
   # creates acceleration indexes for them; declare identically on every core.
   # Engines without index support (SQLite) ignore this and serve by scan.
+  # In the configuration files only: read when the storages start, before the
+  # platform store answers.
   # Each entry: { field: content|clientData, path: <dot-path or $>, types?: [<event types>] }
   # Example:
   #   contentIndexes:
@@ -297,6 +299,8 @@ auth:
   # personal token). Every former username stays held by the account as an
   # alias: accesses issued under it keep working, and nobody else can take it.
   # Sign-in accepts a former username too. 0 disables the change.
+  # PLATFORM-WIDE: a value written to the platform store replaces this one on
+  # every core at once (owner only).
   usernameChangeLimit: 2
   # Lifetime of a personal sign-in session (auth.login), in milliseconds: 14
   # days. Each use of the session extends it by this much.
@@ -702,7 +706,9 @@ services:
 testNotifications:
   enabled: false
 
-# === PLATFORM-WIDE policy (YAML-only in v2, post-v2 move targeted) ===
+# === PLATFORM-WIDE policy ===
+# A value written to the platform store (bin/platform-config.js, the portal)
+# replaces this one on every core at once.
 updates:
   ignoreProtectedFields: false
 
@@ -710,9 +716,12 @@ updates:
 tcpBroker:
   port: 4222
 
-# === PLATFORM-WIDE policy (YAML-only in v2, post-v2 move targeted) ===
+# === PLATFORM-WIDE policy ===
 # `minIntervalMs` and `maxRetries` define the user-visible webhook contract.
 # `runsSize` is a local buffer — PER-CORE is acceptable.
+# A value of the other settings written to the platform store replaces this
+# one on every core at once (`minIntervalMs` and `maxRetries` for the webhooks
+# created after it; `allowedPrivateHosts` owner only).
 webhooks:
   minIntervalMs: 5000
   maxRetries: 5
@@ -739,18 +748,28 @@ webhooks:
   # not followed: a 3xx answer counts as failed too.
   requestTimeoutMs: 10000
 
-# === PLATFORM-WIDE policy (YAML-only in v2, post-v2 move targeted) ===
+# === PLATFORM-WIDE policy ===
+# A value written to the platform store (owner only) replaces this one on every
+# core once its workers restart.
 versioning:
   forceKeepHistory: false
   deletionMode: 'keep-nothing'
 
-# === PLATFORM-WIDE policy (YAML-only in v2, post-v2 move targeted) ===
+# === PLATFORM-WIDE policy ===
+# A value written to the platform store (owner only) replaces this one on every
+# core at once.
 user-account:
   delete: # array of entities that can delete a user account
     - 'adminToken' # enable deletion from admin Panel
     #- 'personalToken' # enable self deletion request with a personal token
 
-# === PER-CORE: account policy ===
+# === PLATFORM-WIDE: account policy ===
+# Each setting below (one key per leaf, e.g. account.maxEmails or
+# account.autoDeletion.inactivity.defaultDays) may be written to the platform
+# store, which replaces it on every core: at once, except
+# storageUsed.intervalHours and autoDeletion.sweepIntervalMs (after a restart
+# of the workers). The autoDeletion settings are owner only. A core under
+# another rule pins them (platform.configStore.localOnly).
 account:
   # Maximum number of emails an account may hold (primary included). The value
   # is clamped to a hard ceiling of 20 regardless of what is configured here.
@@ -831,8 +850,10 @@ account:
   # the account's personal accesses (the holder's sign-ins and personal
   # tokens, and a delegate's own token); app accesses count only with
   # inactivity.countAppUse; shared accesses never count. Users set it in the account app
-  # (account.setAutoDeletion). Per core: for a platform-wide preset set the
-  # same values on every core.
+  # (account.setAutoDeletion). For a platform-wide preset write the values to
+  # the platform store (or set the same values on every core).
+  # `inactivity.defaultDays` in the store takes a number of days: no preset is
+  # the removal of the row (or null here).
   autoDeletion:
     # false hides the feature; nothing is scheduled or deleted by it. The
     # sweep then only completes account erasures left unfinished (a failed
@@ -904,13 +925,18 @@ accountErasure:
   # after its backup unless --restore-erased; bin/erasures.js --replay erases
   # again the accounts a restore of the storage itself brought back.
   ledger:
-    # false: erasures leave no record (no proof, no restore check).
+    # false: erasures leave no record (no proof, no restore check). In the
+    # configuration files only (never through /system/admin/platform-config):
+    # an administration session cannot turn off the proof of its erasures.
     enabled: true
     # Days a record is kept after the erasure, then removed by the sweep;
     # 0 keeps them forever. Keep them at least as long as your longest backup
     # retention, or a restore of an older backup is not checked. Every core
     # purges the shared ledger with its own value: the shortest one set on any
-    # core applies to all, so set the same value everywhere.
+    # core applies to all, so set the same value everywhere. A value written
+    # to the platform store (owner only) applies on a core only when it keeps
+    # the records longer than that core's own value (0: forever): a row
+    # lengthens the retention, it never shortens it.
     retentionDays: 1825
     # Key of the hashes (base64 of 32 bytes, YAML only like other secrets),
     # the same on every core. Empty: derived from auth.adminAccessKey. Set it
@@ -979,7 +1005,9 @@ logs:
     path: "var-pryv/logs/core-sync.log"
     level: warn
 
-# === PLATFORM-WIDE policy (YAML-only in v2, post-v2 move targeted) ===
+# === PLATFORM-WIDE policy ===
+# A value written to the platform store replaces this one on every core once
+# its workers restart.
 uploads:
   # Maximum size of a JSON request body, of each attachment file and of the
   # JSON part of a multipart (attachment) request. Multipart requests apply 50
@@ -1161,6 +1189,8 @@ trace:
 # The `integrity` values are unkeyed checksums of events, accesses and
 # attachments: they detect corruption, not a change made by someone who can
 # write the storage. `algorithm`: sha256 or sha512 (md5 and sha1 refuse the boot).
+# In the configuration files only: read when the storages start, before the
+# platform store answers.
 integrity:
   isActive:
     attachments: true
@@ -1168,7 +1198,9 @@ integrity:
     accesses: true
   algorithm: sha256
 
-# === PLATFORM-WIDE policy (YAML-only in v2, post-v2 move targeted) ===
+# === PLATFORM-WIDE policy ===
+# A value written to the platform store replaces this one on every core once
+# its workers restart (refused while an auto-deletion preset needs it).
 accessTracking:
   isActive: true
 
@@ -1575,6 +1607,9 @@ migrations:
 
 # === MIXED ===
 # `audit.active` is PLATFORM-WIDE policy; `audit.storage`/`audit.syslog` contain per-core sinks.
+# Every `audit` setting is in the configuration files only (never through
+# /system/admin/platform-config): an administration session cannot turn off
+# or shorten the record of its own acts.
 # --- Audit ---
 audit:
   active: true
@@ -1684,6 +1719,9 @@ managedStorage:
   # >= 1) is purged by the pass that follows each account auto-deletion sweep
   # (account.autoDeletion.sweepIntervalMs, every 6 hours by default).
   # null (default): kept until purged.
+  # `onUserDelete` and `retentionDays`: a value written to the platform store
+  # (owner only) replaces this one on every core at once; there `retentionDays`
+  # takes a number of days (null: remove the row).
   retentionDays: null
 
 

@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+### Platform configuration: the data policy in the platform store
+
+Operators: these settings can be changed once for the whole platform, from the portal or
+`bin/platform-config.js`. Nothing changes until a value is written: the files are read as before.
+
+- **New keys of `/system/admin/platform-config`**, one per setting:
+  - read when the workers start (`appliesAt: restart`, listed in `restartPending` until the core's workers
+    restart): `versioning.forceKeepHistory`, `versioning.deletionMode`, `uploads.maxSizeMb`,
+    `uploads.maxFiles`, `accessTracking.isActive`, `account.storageUsed.intervalHours`,
+    `account.autoDeletion.sweepIntervalMs`;
+  - read at use (`live`): `webhooks.minIntervalMs`, `maxRetries` (for the webhooks created after the
+    change), `maxPerAccess`, `maxPerUser`, `maxScopes`, `requestTimeoutMs`, `allowedPrivateHosts`;
+    `user-account.delete`; `updates.ignoreProtectedFields`; `auth.usernameChangeLimit`;
+    `account.maxEmails`; the `account.emailVerification.*` settings (lifetimes, cool-downs, code
+    attempts and daily budgets, `requireAtRegistration`); the `account.autoDeletion.*` settings but the
+    sweep interval (`enabled`, `dryRun`, `inactivity.defaultDays`, `minDays`, `maxDays`, `countAppUse`,
+    `userOverride`, `allowUserOptOut`, `date.minLeadDays`, `reminders.leadDays`, `minNoticeDays`,
+    `maxDeletionsPerPass`, `transfer.claimWindowDays`); `managedStorage.onUserDelete` and
+    `managedStorage.retentionDays` (capability `managedStorage`); `accountErasure.ledger.retentionDays`.
+- **Owner only (`config:security`) with a recent second factor:** `versioning.*`, `webhooks.allowedPrivateHosts`,
+  `user-account.delete`, `auth.usernameChangeLimit`, every `account.autoDeletion.*` key, `managedStorage.*`,
+  `accountErasure.ledger.retentionDays`. A recent second factor only: `accessTracking.isActive`,
+  `account.emailVerification.requireAtRegistration`. The others: `config:write`.
+- **Bounded values:** each key takes a whole number in a range, a boolean or one of a list (for example
+  `uploads.maxSizeMb` 1 to 1024, `webhooks.minIntervalMs` at least 1000, `account.maxEmails` at most 20,
+  `account.autoDeletion.sweepIntervalMs` at least one minute). `inactivity.defaultDays` and
+  `managedStorage.retentionDays` take a number of days: "no preset" / "kept until purged" is the removal
+  of the row (or null in the files).
+- **Checks of the area at a write and at each load:** a private-host entry the boot refuses (`0.0.0.0/0`),
+  reminders not in decreasing order, a preset outside the periods a user may choose, an inactivity preset
+  with access tracking off (either key), `requireAtRegistration: true` on a core that cannot send mail:
+  refused at write (400 `platform-config-cross-check`), and a row written elsewhere is not loaded on such a
+  core (`notApplied`).
+- **`accountErasure.ledger.retentionDays` from the store only lengthens the retention:** a core whose own
+  value (its files, or the default 1825 days) keeps the records longer does not apply a shorter row; 0
+  (forever) applies everywhere. A row never removes records a core keeps.
+- **Never in the store:** `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
+  `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration
+  session cannot weaken the record of its own acts nor the proof of its erasures; `integrity.*` and
+  `storages.contentIndexes`, read when the storages start, before the platform store answers. A `PUT` of
+  them answers 404 `unknown-resource`.
+- **Behaviour change:** the JSON body parser of the API workers is built at their first request instead
+  of when the worker starts, so `uploads.maxSizeMb` from the platform store also bounds JSON bodies after
+  a restart of the workers. The limit itself is unchanged.
+- **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that use
+  it (on a rollback to an earlier release, remove them). A core of an earlier release ignores the new rows.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:
