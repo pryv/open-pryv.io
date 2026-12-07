@@ -204,7 +204,7 @@ async function newCore (opts: NewCoreOpts) {
   let registered = false;
   try {
     registered = true;
-    await DnsRegistration.registerNewCore({ platformDB, coreId, ip, url, hosting });
+    await DnsRegistration.registerNewCore({ platformDB, coreId, ip, url, hosting, replacedIp: typeof previousInfo?.ip === 'string' ? previousInfo.ip : null });
 
     const ackUrl = ackUrlBase.replace(/\/+$/, '') + ACK_PATH;
     const platformSecrets: {

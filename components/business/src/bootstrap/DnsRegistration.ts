@@ -44,6 +44,7 @@ type PlatformDBLike = {
   getDnsRecord: (subdomain: string) => Promise<DnsRecord | null>;
   setDnsRecord: (subdomain: string, rec: DnsRecord) => Promise<unknown>;
   deleteDnsRecord: (subdomain: string) => Promise<unknown>;
+  getAllCoreInfos?: () => Promise<CoreInfo[]>;
 };
 
 type RegisterOpts = {
@@ -52,6 +53,7 @@ type RegisterOpts = {
   ip: string;
   url?: string | null;
   hosting?: string | null;
+  replacedIp?: string | null;
 };
 type UnregisterOpts = {
   platformDB: PlatformDBLike;
@@ -63,15 +65,18 @@ type RequireOpts = { platformDB: PlatformDBLike | null | undefined; coreId: stri
 /**
  * Pre-register a new core in PlatformDB (core-info row, `available: false`)
  * and publish its DNS entries. Idempotent: re-running with the same inputs
- * leaves the state unchanged. An IP the core had before stays in `lsc`.
+ * leaves the state unchanged.
  *
  * @param opts.platformDB - object exposing setCoreInfo / getDnsRecord / setDnsRecord (PlatformDB interface)
  * @param opts.coreId     - e.g. 'core-b'
  * @param opts.ip         - the new core's IP address (IPv4 or IPv6)
  * @param [opts.url=null]     - explicit core.url (DNSless multi-core); optional
  * @param [opts.hosting=null] - hosting region, e.g. 'us-east-1'
+ * @param [opts.replacedIp=null] - the IP of the core-info row this one
+ *   replaces (`new-core --replace`): removed from `lsc` when it differs from
+ *   `ip` and no other core has it. Kept when the engine cannot list the cores.
  */
-async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = null }: RegisterOpts): Promise<{ coreInfo: CoreInfo; perCoreAAdded: boolean; lscIpsAfter: string[] }> {
+async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = null, replacedIp = null }: RegisterOpts): Promise<{ coreInfo: CoreInfo; perCoreAAdded: boolean; lscIpsAfter: string[] }> {
   requireInput({ platformDB, coreId, ip });
 
   const coreInfo = {
@@ -97,7 +102,14 @@ async function registerNewCore ({ platformDB, coreId, ip, url = null, hosting = 
   // lsc.{domain}: append semantics. Read, merge, write.
   const lscBefore = await platformDB.getDnsRecord(LSC_SUBDOMAIN);
   const lscIpsBefore = (lscBefore && Array.isArray(lscBefore.a)) ? lscBefore.a : [];
-  const lscIpsAfter = lscIpsBefore.includes(ip) ? lscIpsBefore : [...lscIpsBefore, ip];
+  let lscIpsAfter = lscIpsBefore.includes(ip) ? lscIpsBefore : [...lscIpsBefore, ip];
+  if (replacedIp != null && replacedIp !== ip && lscIpsAfter.includes(replacedIp) &&
+      typeof platformDB.getAllCoreInfos === 'function') {
+    const others = (await platformDB.getAllCoreInfos()).filter((c) => c.id !== coreId);
+    if (!others.some((c) => c.ip === replacedIp)) {
+      lscIpsAfter = lscIpsAfter.filter((x: string) => x !== replacedIp);
+    }
+  }
   if (lscIpsAfter !== lscIpsBefore) {
     await platformDB.setDnsRecord(LSC_SUBDOMAIN, { ...(lscBefore || {}), a: lscIpsAfter });
   }
