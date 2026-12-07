@@ -32,8 +32,9 @@
   not touched. The refusal keeps its id; its `failure.detail` says `relationshipEnded` (and the `notice` outcome).
   A relationship the losing accept had re-pointed to its new grant (the same account accepting a second invite on
   the same scope) is ended as well, on both sides: the former grant is no longer held, and its invite already reads
-  `revoked`; the requester invites again. On the accepter, the revoke deletes the grant (and any older grant of the
-  same relationship) and marks the accept `withdrawal.by: 'peer-revoke'`; a retry still pending there ends
+  `revoked`; the requester invites again. On the accepter (a core from 2.0.0-rc.19; an older one receives the revoke
+  but keeps the grant), the revoke deletes the grant (and any older grant of the same relationship) and marks the
+  accept `withdrawal.by: 'peer-revoke'`; a retry still pending there ends
   `cmc-accept-withdrawn`. No new error id, event type or field.
 
 ### Fix (CMC): an accept whose handling is cut on the requester's core is finished after a restart

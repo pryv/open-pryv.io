@@ -41,7 +41,8 @@
  * already closed out) is ended too: the former grant's token is no longer
  * stored anywhere on this side, so it cannot be restored. The invite, the
  * link and the winner's relationship are never written. No wire change: the
- * notice is the revoke every release receives.
+ * notice is the revoke every release receives; a core older than 2.0.0-rc.19
+ * records it but does not delete the grant.
  */
 
 import * as C from './constants.ts';
