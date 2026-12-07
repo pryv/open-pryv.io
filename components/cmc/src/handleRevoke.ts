@@ -382,34 +382,9 @@ async function handleRevoke (params: {
     peerNotified = true;
     peerDeliveryStatus = priorDelivery.peerDeliveryStatus;
   } else if (typeof remoteApiEndpoint === 'string' && remoteApiEndpoint.length > 0) {
-    // `accessId` is REQUIRED by the peer's revoke content schema
-    // (validators.validateRevoke) — without it the peer's content
-    // validation hook rejects the inbox write with 400 and the
-    // revocation is never observable on the other side. Use the id of
-    // the relationship access being torn down here; stamp the
-    // correlation ids (appCode / offer / accept event ids) when the
-    // access carries them so the peer can match the revocation to the
-    // originating invite.
-    const revokeContent: Record<string, unknown> = {
-      accessId: counterpartyAccess.id,
-      from: selfIdentity,
-      reason: triggerEvent.content?.reason,
-    };
-    const cpCmc = counterpartyAccess.clientData?.cmc;
-    if (typeof cpCmc?.appCode === 'string') revokeContent.appCode = cpCmc.appCode;
-    // Which relationship is being revoked — lets the peer tear down THIS one
-    // rather than whichever of ours it happens to match on (peer, appCode).
-    const revokedScope = relationshipKey.scopeOfAccess(counterpartyAccess);
-    if (typeof revokedScope === 'string') revokeContent.scopeStreamId = revokedScope;
-    if (typeof cpCmc?.offerEventId === 'string') revokeContent.offerEventId = cpCmc.offerEventId;
-    if (typeof cpCmc?.acceptEventId === 'string') revokeContent.acceptEventId = cpCmc.acceptEventId;
-    // When this revoke was issued: a notice that lands hours later (the
-    // retry loop) must not take a relationship re-established meanwhile.
-    revokeContent.revokedAt = Date.now() / 1000;
-    // The invite the relationship descends from. Carried so the peer can match
-    // the arrival against the request it already holds even when it is running
-    // a build older than the receiver-side enrichment.
-    if (typeof cpCmc?.inviteEventId === 'string') revokeContent.inviteEventId = cpCmc.inviteEventId;
+    // The notice names the relationship access torn down here (see
+    // revokeNoticeContent for what the peer requires).
+    const revokeContent = revokeNoticeContent(counterpartyAccess, selfIdentity, triggerEvent.content?.reason);
     const body = { streamIds: [C.NS_INBOX], type: C.ET_REVOKE, content: revokeContent };
     const delivery = await deliverRevokeWithRetry({
       apiEndpoint: remoteApiEndpoint,
@@ -566,6 +541,41 @@ async function handleRevoke (params: {
     deliveryFailure,
     deliveryQueued,
   };
+}
+
+/**
+ * The content of the `consent/revoke-cmc` notice that ends `access` (a
+ * relationship access of this account) on the peer's account. `accessId` is
+ * REQUIRED by the peer's revoke content schema (validators.validateRevoke):
+ * without it the peer's content validation hook refuses the inbox write with
+ * 400 and the revocation is never observable on the other side. The
+ * correlation ids (appCode, scope, offer / accept / invite event ids) are
+ * stamped when the access carries them, so the peer can match the revocation
+ * to the originating invite. `reason` is the localized text map of the
+ * revoke trigger; undefined, it is not sent (JSON drops it).
+ */
+function revokeNoticeContent (access: AccessLike, selfIdentity: Counterparty, reason?: unknown): Record<string, unknown> {
+  const revokeContent: Record<string, unknown> = {
+    accessId: access.id,
+    from: selfIdentity,
+    reason,
+  };
+  const cpCmc = access.clientData?.cmc;
+  if (typeof cpCmc?.appCode === 'string') revokeContent.appCode = cpCmc.appCode;
+  // Which relationship is being revoked: lets the peer tear down THIS one
+  // rather than whichever of ours it happens to match on (peer, appCode).
+  const revokedScope = relationshipKey.scopeOfAccess(access);
+  if (typeof revokedScope === 'string') revokeContent.scopeStreamId = revokedScope;
+  if (typeof cpCmc?.offerEventId === 'string') revokeContent.offerEventId = cpCmc.offerEventId;
+  if (typeof cpCmc?.acceptEventId === 'string') revokeContent.acceptEventId = cpCmc.acceptEventId;
+  // When this revoke was issued: a notice that lands hours later (the
+  // retry loop) must not take a relationship re-established meanwhile.
+  revokeContent.revokedAt = Date.now() / 1000;
+  // The invite the relationship descends from. Carried so the peer can match
+  // the arrival against the request it already holds even when it is running
+  // a build older than the receiver-side enrichment.
+  if (typeof cpCmc?.inviteEventId === 'string') revokeContent.inviteEventId = cpCmc.inviteEventId;
+  return revokeContent;
 }
 
 /**
@@ -825,6 +835,8 @@ async function defaultAccessLogicFor (userId: string, row: AccessLike): Promise<
 
 export {
   handleRevoke,
+  revokeNoticeContent,
+  deliverRevokeWithRetry,
   relationshipAccessById,
   writerCanDeleteAccess,
   mayRevokeRelationship,

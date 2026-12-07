@@ -105,10 +105,15 @@ async function expressAppInit (logging: { getLogger: (name: string) => unknown }
     next();
   });
   // Parse JSON bodies (same size default as multipart uploads when the
-  // setting is absent):
-  app.use(express.json({
-    limit: effectiveMaxSizeMb(config.get('uploads:maxSizeMb')) + 'mb'
-  }));
+  // setting is absent). Built at the first request, once the worker has
+  // loaded the platform configuration (the app is built before): a value of
+  // `uploads.maxSizeMb` held in the platform store applies from the next
+  // restart of the workers, as the attachment parser's does.
+  let jsonParser: ((req: Request, res: Response, next: NextFunction) => void) | null = null;
+  app.use(function jsonBody (req: Request, res: Response, next: NextFunction) {
+    const parser = jsonParser ?? (jsonParser = express.json({ limit: effectiveMaxSizeMb(config.get('uploads:maxSizeMb')) + 'mb' }));
+    parser(req, res, next);
+  });
   // This object will contain key-value pairs, where the value can be a string
   // or array (when extended is false), or any type (when extended is true).
   app.use(express.urlencoded({

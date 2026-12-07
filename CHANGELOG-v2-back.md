@@ -75,6 +75,54 @@
 - Mail: `effectiveTemplates` keeps the `replacedBy` of a refused row already replaced in its own
   language (status only, sends unchanged). Test `[MTS8]`. `templateExists` is typed
   `(view: string) => boolean | Promise<boolean>` in `TemplateRepository.ts` and `index.ts`.
+### Platform configuration: data policy keys
+
+- `business/src/platformConfig/schema.ts`: 46 data policy keys (`versioning`, `uploads`, `webhooks` but
+  `allowedPrivateHosts`, `accessTracking`, `user-account`, `updates`, `auth.usernameChangeLimit`,
+  `account.*`, `managedStorage.onUserDelete` / `retentionDays`, `accountErasure.ledger.retentionDays`),
+  each after a check of its readers (read per call, or captured when the workers start). Cross-checks
+  with the areas' boot checks: `describeWebhooksConfig`, `describeAutoDeletionConfig` (with access
+  tracking, mail and the account app), the mail capability for the registration gate,
+  `describeErasureLedgerConfig`. The ledger's retention: a `localCheck` (a row applies on a core only
+  when it is at least that core's own value, files or the default) and a new `KeyDef.lengthenOnly`
+  check on the row in force, run inside the compare-and-set of `setEntry` and `unsetEntry`
+  (`LengthenOnlyError`, API 409 `platform-config-lengthen-only`, also on the dry run;
+  `bin/platform-config.js` `set` / `unset` print it). `WriteOptions.allowShortening` lifts it, set only by
+  `bin/platform-config.js --shorten-ledger-retention` (`set` / `unset` of that key alone), which first
+  checks it can write the platform trail (`shellActTrail.ts`, as `bin/dns-records.js`) and records the
+  write there (`admin.cli.platformConfig.ledgerRetentionShortened`, new audit method id, an
+  administration act); never set by an API method (unknown parameters are refused).
+  `accessTracking.isActive` is owner-only with a step-up. The limits of the unauthenticated mail paths (`registrationCodesPerIpPerHour`,
+  `addressesPerAccountPerDay`, the two resend cool-downs) are `stepUp` with a schema floor (1, and
+  10000 ms), so a row can neither turn them off nor be loaded at 0.
+- `NOT_IN_STORE`: `audit.active`, `audit.onUserDelete` and `accountErasure.ledger.enabled` YAML-only by
+  decision (the record of the administrators' own acts, the proof of erasures);
+  `webhooks.allowedPrivateHosts` YAML-only by decision (each core's private network, instance metadata
+  included), with its own classification rule; `integrity.*` and `storages.contentIndexes` out (read
+  when the storages start, before the scope load, in the master and in the API workers:
+  `app.initiate()` runs before `runPlatformConfigBoot`); `integrity.algorithm` gets its own
+  classification rule.
+- `versioning.*` read at use: the mall hands the local and managed stores a `versioning` object whose
+  properties read the configuration at each access (`mall/src/index.ts` `liveVersioningSettings`), and
+  the PostgreSQL and SQLite event stores compute what a deletion keeps and whether an update keeps the
+  previous version at each call (`storages/shared/DeletionModesFields.ts` `deletionSettingsOf`,
+  `keepsHistory`). An API worker builds its mall during `app.initiate()` (the attachment access
+  middleware of the events routes), before it loads the platform store's values, so a value captured at
+  the build never followed a row. The stores no longer carry `deletionSettings` / `keepHistory`
+  properties.
+- `api-server/src/expressApp.ts`: the JSON body parser is built at the first request (after the worker
+  loaded the platform store's values), as the attachment parser already was.
+- `config/lockdown-profiles/gitops.yml`: the new keys.
+- Tests: `[PCD]` (business unit; `[PCD6]` the private hosts stay in the files, `[PCD7]` the mail limits'
+  floor, `[PCD8]` the ledger retention only lengthens through a write), `[PDX13]` (the same over HTTP, no
+  parameter lifts it), `[PDX14]` (the command-line flag lowers and removes the row and writes the trail
+  records; without it, `--force` or not, refused; on another key or command refused), `[PDX]` (api-server; `[PDX1]` checks what a worker's start reads for each restart key,
+  `[PDX5B]` a webhook call times out at the row's `requestTimeoutMs`, `[PDX9B]` a private-hosts row put in
+  the store is not loaded, `[PDX11]` an update and a deletion follow the `versioning` rows in stores built
+  before them, `[PDX12]` the JSON body parser bounded by the row). `[PLCS7]` lists
+  `auth.usernameChangeLimit` as a replace-and-pin key, `[PLCS11]` the ledger retention's `localCheck`;
+  `[CFC1]` fixture (`integrity.algorithm` and `webhooks.allowedPrivateHosts` have their own rule).
+  `[EGVI]` and `[CSV6]` turn versioning on through the configuration instead of a store property.
 
 ### Fixes: access-scope matching by base id, one usable-core-url check
 
@@ -137,6 +185,23 @@
   cursor is declared. A guard test keeps it so.
 - Tests: `[STMC3]` (a cancelled `events.get` cursor over HTTP and inside a batch), `[RS2T]`, `[PGQI9]` (repeated reads
   leave no prepared statement on the connection).
+
+
+### CMC: the relationship of a losing accept is ended at its refusal
+
+- New `components/cmc/src/losingAccept.ts`, `endLosingRelationship`: on a fresh read of the accesses, with three
+  guards (the relationship carries the link's `capabilityId` and the `counterparty` role; the link names a consumer
+  other than it; another access, or the invite's `backChannelAccessId`, is that consumer), it sweeps the member
+  accesses of the grant, ends the record (`recordEnd`, `endedBy: 'self'`), deletes the access and only then posts
+  the revoke notice once (`deliverRevokeWithRetry({ attempts: 1 })`, queued with `retryQueue.enqueueDelivery` when
+  the loop runs). A surviving access returns before anything is posted, so the accepter's grant stays alive for the
+  retry's grant check. Never `stampRevokedFromRelationship`, never a write on the invite or the link.
+- `handleIncomingAccept`: the three `cmc-capability-consumed` refusals (first read, re-read before the mint, the
+  consume) call it through `endLoserAndRefuse` when the accept's relationship exists; a surviving access fails
+  `cmc-revoke-delete-failed` (retryable), an unreadable guard read `cmc-incoming-accept-capability-unreadable`.
+  Its deps take `enqueueRetries` (dispatch already passes its own).
+- `handleRevoke`: the notice content is built by the exported `revokeNoticeContent` (no behaviour change);
+  `deliverRevokeWithRetry` is exported.
 
 
 ### CMC: a received accept is recorded before it is handled; a re-run is judged

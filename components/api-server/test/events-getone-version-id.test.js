@@ -19,14 +19,14 @@ const require = createRequire(import.meta.url);
  * Pattern C: initCore + coreRequest + getNewFixture + cuid.
  */
 
-/* global initTests, initCore, coreRequest, getNewFixture, cuid */
+/* global initTests, initCore, coreRequest, getNewFixture, cuid, injectTestConfigSnapshot */
 
 const assert = require('node:assert/strict');
 
 describe('[EGVI] events.getOne with the storage id of a history version', function () {
   this.timeout(20000);
 
-  let fixtures, username, personalToken, userId, localEvents, keepHistoryBefore;
+  let fixtures, username, personalToken, userId, localEvents, restoreVersioning;
 
   before(async function () {
     await initTests();
@@ -39,15 +39,15 @@ describe('[EGVI] events.getOne with the storage id of a history version', functi
     await user.access({ token: personalToken, type: 'personal' });
     await user.session(personalToken);
     await user.stream({ id: 'egvi', name: 'EGVI' });
-    // Versioning on for the local store (versioning.forceKeepHistory), restored after.
+    // Versioning on for the local store (versioning.forceKeepHistory, read at
+    // each update), restored after.
     const mall = await require('mall').getMall();
     localEvents = mall.storesById.get('local').events;
-    keepHistoryBefore = localEvents.keepHistory;
-    localEvents.keepHistory = true;
+    restoreVersioning = injectTestConfigSnapshot({ versioning: { forceKeepHistory: true } });
   });
 
   after(async function () {
-    if (localEvents != null) localEvents.keepHistory = keepHistoryBefore;
+    if (restoreVersioning != null) restoreVersioning();
     if (fixtures) await fixtures.context.cleanEverything();
   });
 
@@ -102,8 +102,7 @@ describe('[EGVI] events.getOne with the storage id of a history version', functi
   });
 
   it('[EGVI2] the deletions listing holds head events only, even when a version row carries a deletion time', async function () {
-    const deletionSettingsBefore = localEvents.deletionSettings;
-    localEvents.deletionSettings = { mode: 'keep-everything', fields: ['integrity'], removeAttachments: false };
+    const restoreMode = injectTestConfigSnapshot({ versioning: { forceKeepHistory: true, deletionMode: 'keep-everything' } });
     let stampedEventId = null;
     try {
       const path = '/' + username + '/events';
@@ -137,7 +136,7 @@ describe('[EGVI] events.getOne with the storage id of a history version', functi
         assert.equal(ids.filter((id) => id === eventId).length, 1, 'the deleted event is listed once: ' + JSON.stringify(res.body.eventDeletions));
       }
     } finally {
-      localEvents.deletionSettings = deletionSettingsBefore;
+      restoreMode();
       // Back to the stored state, which the integrity check after each test verifies.
       if (stampedEventId != null) await markVersionsDeleted(stampedEventId, null);
     }
