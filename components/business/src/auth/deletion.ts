@@ -278,7 +278,12 @@ class Deletion {
     const conn = require('storages').seriesConnection;
     if (conn) {
       const usersRepository = await getUsersRepository();
-      const namespaces = ownNamespaces(context, await accountSeriesNamespaces(usersRepository.usersIndex, context.user.id, context.user.username));
+      // With those an erasure taken over from another name recorded (no
+      // longer listed when that name was freed since).
+      const namespaces = ownNamespaces(context, [...new Set([
+        ...await accountSeriesNamespaces(usersRepository.usersIndex, context.user.id, context.user.username),
+        ...(context.seriesNamespaces ?? [])
+      ])]);
       context.seriesNamespaces = namespaces;
       for (const namespace of namespaces) {
         await conn.dropDatabase(namespace);
@@ -663,8 +668,23 @@ class Deletion {
         const trigger = context.erasureTrigger ?? (context.deletionByAdmin === true ? 'admin' : 'holder');
         record = { userId: context.user.id, username: context.user.username, trigger, startedAt: now, updatedAt: now, doneSteps: [], seriesNamespaces: null, attempts: 1, lastError: null };
         if (existing != null) {
-          // A record of the same id under another name: not this erasure.
+          // A record of the same id under another name (the account was
+          // renamed during or after an erasure that did not finish): taken
+          // over as the same-name one is, only once it stopped moving. Its
+          // history is carried over (data may already be gone), but every
+          // step runs again under the new name: a step done under the old
+          // one (the series of a name) does not cover the new one.
+          if (now - existing.updatedAt < STALE_ERASURE_MS || !(await store.claim(context.user.id, existing.updatedAt, now))) {
+            return next(inProgress());
+          }
+          record = { ...record, startedAt: existing.startedAt, attempts: existing.attempts + 1, seriesNamespaces: existing.seriesNamespaces };
           await store.put(record);
+          if (existing.seriesNamespaces != null) context.seriesNamespaces = existing.seriesNamespaces;
+          // The old name may be another account's by now: its series are left alone.
+          context.foreignNames = await this.#foreignNames(context.user.id, [context.user.username, existing.username, ...(existing.seriesNamespaces ?? []).map((ns) => ns.startsWith(NAMESPACE_PREFIX) ? ns.slice(NAMESPACE_PREFIX.length) : ns)]);
+          this.logger.warn(`erasure of account "${context.user.username}" (${context.user.id}): taking over the unfinished erasure recorded under "${existing.username}" ` +
+            `(started at ${new Date(existing.startedAt).toISOString()}, attempt ${record.attempts}); every step runs again under the new name` +
+            (context.foreignNames.size > 0 ? `; now held by another account, left alone: ${[...context.foreignNames].join(', ')}` : ''));
         } else if (!(await store.insertIfAbsent(record))) {
           return next(inProgress());
         }

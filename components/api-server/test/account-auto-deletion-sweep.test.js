@@ -586,6 +586,47 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(left ?? null, null, 'session removed');
   });
 
+  // Mutation caught: a record of the account under another name was
+  // overwritten (a running erasure taken over, its history lost).
+  it('[ADSW14E] a record of the account under another name: refused while it moves, then taken over with its history, every step run again', async function () {
+    const u = await freshUser();
+    const store = await getErasuresLocal();
+    const deletion = new Deletion(null, storageLayer, config);
+    const other = {
+      userId: u.id,
+      username: 'adsw14e' + Date.now(),
+      trigger: 'date',
+      startedAt: 1000,
+      updatedAt: Date.now(),
+      doneSteps: ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles'],
+      seriesNamespaces: null,
+      attempts: 2,
+      lastError: 'deleteHFData: earlier failure'
+    };
+    await store.put(other);
+    await assert.rejects(deletion.eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' }), /already in progress/);
+    assert.deepEqual(await store.get(u.id), other, 'the running erasure keeps its record');
+    assert.equal(await exists(u), true, 'nothing erased');
+
+    await ageRecord(u);
+    const fault = await injectFault('before');
+    try {
+      await assert.rejects(deletion.eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' }));
+    } finally {
+      fault.restore();
+    }
+    const record = await store.get(u.id);
+    assert.equal(record.username, u.username);
+    assert.equal(record.startedAt, 1000, 'started when the first erasure started');
+    assert.equal(record.attempts, 3);
+    assert.equal(record.trigger, 'admin');
+    assert.deepEqual(record.doneSteps, ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments'], 'run again under the new name');
+
+    await ageRecord(u);
+    await deletion.eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' });
+    await assertFullyErased(u);
+  });
+
   it('[ADSW19] auth.delete records its erasure too: one that fails after the removal of the account is completed by the sweep, feature off included', async function () {
     // auth.delete binds its steps when registered: registered with the fault
     // in place, on the application coreRequest serves (initCore's)
