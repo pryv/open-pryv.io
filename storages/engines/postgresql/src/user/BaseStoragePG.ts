@@ -261,7 +261,10 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
             idx++;
           }
         }
-        if (op.$in !== undefined) {
+        if (op.$in !== undefined && op.$in.length === 0) {
+          // `IN ()` is a syntax error here: an empty list matches nothing.
+          conditions.push('FALSE');
+        } else if (op.$in !== undefined) {
           const placeholders = op.$in.map(() => `$${idx++}`);
           conditions.push(`${col} IN (${placeholders.join(', ')})`);
           params.push(...op.$in);
