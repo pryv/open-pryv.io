@@ -6,7 +6,8 @@
  */
 
 /**
- * Helper of `bin/hfs-author-scrub.js`: tells whether an event's `modifiedBy`
+ * Helpers of `bin/hfs-author-scrub.js` (`pagedRows` also serves
+ * `bin/events-stamp-backfill.js`): tells whether an event's `modifiedBy`
  * holds an access credential (as written by series ingest before it recorded
  * the access id) and what it should read instead.
  */

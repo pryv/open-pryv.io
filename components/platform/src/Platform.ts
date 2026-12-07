@@ -92,8 +92,14 @@ export const PLATFORM_IDENTITY_DOMAIN_KEY = 'platform-identity/dns.domain';
 const USERNAME_FIELD = 'username';
 /** Key prefix of the name→core rows in the engines (`user-core/<username>`). */
 const USER_CORE_ROW_PREFIX = 'user-core/';
+/**
+ * Key prefix of the unique-value rows in the engines
+ * (`user-unique/<field>/<value>`, the row's value is its owner: see
+ * storages/interfaces/platformStorage/userRowKey.ts).
+ */
+const USER_UNIQUE_ROW_PREFIX = 'user-unique/';
 /** `consumedBy` of an invitation whose account was deleted: never a valid username. */
-const INVITATION_CONSUMER_DELETED = '(deleted)';
+const { INVITATION_CONSUMER_DELETED } = require('./invitationConsumers.ts');
 
 /** How often a multi-core core re-reads the other cores' URLs (as the embedded DNS does). */
 const CORE_URL_REFRESH_INTERVAL_MS = 30_000;
@@ -120,8 +126,10 @@ function ttlOr (value: unknown, fallback: number): number {
 }
 
 /**
- * @class Platform
- * @property {Users} users
+ * Access layer over the platform-wide store (PlatformDB, rqlite-replicated to
+ * every core): name→core rows, unique and indexed user fields, core info,
+ * DNS records, invitation tokens, observability settings. Usernames and
+ * unique values go through `hashFor` (HMAC tokens in `piiMode: hashed`).
  */
 class Platform {
   #initialized: boolean;
@@ -153,8 +161,8 @@ class Platform {
   // Null in `cleartext` mode (the opt-out; `default-config.yml` sets
   // `platform.piiMode: hashed`, and a config without the key reads as
   // cleartext); a PiiHasher instance when
-  // `platform.piiMode === 'hashed'`. Wrapped by `#hashFor(field, value)`
-  // — every PlatformDB call that takes a PII argument routes through
+  // `platform.piiMode === 'hashed'`. Wrapped by `hashFor(field, value)`:
+  // every PlatformDB call that takes a PII argument routes through
   // that helper so `cleartext` mode is byte-identical to pre-hashing
   // behaviour while `hashed` mode swaps in HMAC-SHA-256 tokens.
   //
@@ -164,12 +172,12 @@ class Platform {
   // plaintext username; in `hashed` mode that is the HMAC token. Callers
   // that pass the result back into Platform for a chained lookup must
   // use the explicit pre-hashed variants (`*ByPreHashedUsername`) to
-  // avoid double-hashing — see B.4 follow-up.
+  // avoid double-hashing.
   #piiHasher: InstanceType<typeof PiiHasher> | null = null;
   // When `platform.piiMode === 'hashed'` was requested but `piiHmacKey`
   // is missing/blank, the throw is DEFERRED to the first PII operation
   // (hashFor / piiModeIsHashed-true call site). Init must stay successful
-  // so CLI tools and tests that never touch PII paths can boot — same
+  // so CLI tools and tests that never touch PII paths can boot; same
   // failure surface for actual hashed operations, no surprise behaviour.
   // Servers never get this far without a key: the boot validator
   // (config/plugins/config-validation.js) refuses to start them.
@@ -215,7 +223,7 @@ class Platform {
 
   async #initOnce () {
     this.#initialized = true;
-    this.initialized = true; // intentionally public — see original code note
+    this.initialized = true; // public mirror of #initialized (no reader in this repository)
     this.#config = await getConfig();
     this.#db = await getPlatformDB();
     if (!this.#db) {
@@ -251,7 +259,7 @@ class Platform {
    * `piiMode: hashed` without `piiHmacKey` is captured as a deferred error
    * (#piiInitError) rather than thrown at init time, so CLI tools and
    * tests that never touch PII paths can boot. The same descriptive error
-   * surfaces at first `hashFor()` or `piiModeIsHashed`-true call site —
+   * surfaces at the first `hashFor()` or `piiModeIsHashed` call: a
    * silent cleartext fallback would defeat the operator's intent and is
    * never allowed.
    *
@@ -291,13 +299,13 @@ class Platform {
    *
    * Public so callers that need to compare a plaintext against a PlatformDB
    * row value (which may itself be hashed) can derive the comparison token
-   * consistently with this layer's writes. Cleartext-mode return is the
-   * input verbatim (post-normalisation in hashed mode; raw in cleartext
-   * mode — normalisation is part of the hashing contract, not of cleartext
-   * storage).
+   * consistently with this layer's writes. In cleartext mode the input is
+   * returned verbatim, not normalised (normalisation is part of the hashing
+   * contract, not of cleartext storage); in hashed mode, the HMAC token of
+   * the normalised value.
    *
    * Throws if init recorded a deferred config error (piiMode=hashed but no
-   * pepper) — same error message as the historical eager throw.
+   * pepper).
    */
   hashFor (field: string, value: string): string {
     if (this.#piiInitError != null) throw this.#piiInitError;
@@ -308,7 +316,7 @@ class Platform {
   /**
    * True when this core stores PlatformDB rows as HMAC tokens.
    *
-   * Throws if init recorded a deferred config error — callers branching on
+   * Throws if init recorded a deferred config error: callers branching on
    * this getter MUST get the same loud failure they would have at boot.
    */
   get piiModeIsHashed (): boolean {
@@ -526,7 +534,7 @@ class Platform {
    * and write below uses that token so the PlatformDB row VALUE for an
    * isUnique-field row is the HMAC username (matching what
    * `getUsersUniqueField` returns to chained callers). Unique-field
-   * VALUES are hashed per-call with their own field as salt — distinct
+   * VALUES are hashed per-call with their own field as salt: distinct
    * fields holding the same plaintext never collide.
    *
    * Indexed-field values are non-PII routing/metadata (e.g. preferred
@@ -554,10 +562,7 @@ class Platform {
             const valueToken = await this.#claimUniqueValue(usernameToken, op.key, op.value);
             const previousToken = this.hashFor(op.key, op.previousValue ?? '');
             if (previousToken !== valueToken) {
-              const existingUsernameValue = await this.#db.getUsersUniqueField(op.key, previousToken);
-              if (existingUsernameValue !== null && existingUsernameValue === usernameToken) {
-                await this.#db.deleteUserUniqueField(op.key, previousToken);
-              }
+              await this.#deleteUniqueValueIfOwner(op.key, previousToken, usernameToken);
             }
           } else {
             await this.#db.setUserIndexedField(usernameToken, op.key, op.value);
@@ -567,12 +572,12 @@ class Platform {
         case 'delete':
           if (op.isUnique) {
             const valueToken = this.hashFor(op.key, op.value);
-            const existingValue = await this.#db.getUsersUniqueField(op.key, valueToken);
-            if (existingValue !== null && existingValue !== usernameToken) {
-              throw (errors.forbidden('unique field ' + op.key + ' with value ' + op.value + ' is associated to another user'));
-            }
-            if (existingValue != null) {
-              await this.#db.deleteUserUniqueField(op.key, valueToken);
+            if (!await this.#deleteUniqueValueIfOwner(op.key, valueToken, usernameToken)) {
+              // Nothing of ours removed: refused when another account holds it.
+              const existingValue = await this.#db.getUsersUniqueField(op.key, valueToken);
+              if (existingValue !== null && existingValue !== usernameToken) {
+                throw (errors.forbidden('unique field ' + op.key + ' with value ' + op.value + ' is associated to another user'));
+              }
             }
           } else {
             await this.#db.deleteUserIndexedField(usernameToken, op.key);
@@ -593,7 +598,7 @@ class Platform {
    * names), it releases EVERY unique-field value the user owns, including
    * several values under one field (e.g. multiple verified emails), not just
    * a single derived value. Robust to runtime changes in
-   * `accountStreams.{uniqueFieldNames,indexedFieldNames}` — those are mutable
+   * `accountStreams.{uniqueFieldNames,indexedFieldNames}`: those are mutable
    * module-level bindings rebound by `reloadForTests`:
    * a fixture user created under one systemStreams config can be removed
    * under another without leaking the custom-field entries.
@@ -604,7 +609,28 @@ class Platform {
   async deleteUser (username: string, _user: unknown) {
     await this.deleteUserRowsByPreHashedUsername(this.hashFor(USERNAME_FIELD, username));
     // The invitations it consumed stay consumed, without its name.
-    await this.#db.reassignInvitationConsumer(username, INVITATION_CONSUMER_DELETED);
+    await this.#reassignInvitations(username, INVITATION_CONSUMER_DELETED);
+  }
+
+  /**
+   * Re-assign the invitations consumed by `username` to `to` (stored as is).
+   * They name it by its token (see #invitationConsumer); in hashed mode the
+   * rows written before that rule, which hold the plain username until
+   * `bin/platform-pii-migrate.js` rewrites them, are re-assigned too.
+   */
+  async #reassignInvitations (username: string, to: string) {
+    const consumer = this.#invitationConsumer(username);
+    await this.#db.reassignInvitationConsumer(consumer, to);
+    if (consumer !== username) await this.#db.reassignInvitationConsumer(username, to);
+  }
+
+  /**
+   * The `consumedBy` an invitation row stores for `username`: its username
+   * token, as on every other platform row, so hashed mode replicates no
+   * plain username with the invitations (the admin listing shows the token).
+   */
+  #invitationConsumer (username: string): string {
+    return this.hashFor(USERNAME_FIELD, username);
   }
 
   /**
@@ -640,8 +666,9 @@ class Platform {
 
   /**
    * Re-key all of a user's PlatformDB rows from `oldUsername` to
-   * `newUsername` (the change-username flow). Operates directly on the engine
-   * in storage form (like {@link deleteUser}) to avoid double-hashing.
+   * `newUsername` (the change-username flow), and the invitations it
+   * consumed. Operates directly on the engine in storage form (like
+   * {@link deleteUserRowsByPreHashedUsername}) to avoid double-hashing.
    *  - `username` unique-field: self-referential (its value IS the username) →
    *    delete the old (field,value) row, recreate it with the new value + owner;
    *  - other unique fields (email, alias, …): value unchanged → re-own to the
@@ -667,7 +694,7 @@ class Platform {
           await this.#db.setUserUniqueField(newToken, entry.field, this.hashFor(entry.field, newUsername));
           await this.#db.deleteUserUniqueField(entry.field, entry.value);
         } else {
-          // value unchanged — just re-own to the new username token.
+          // value unchanged: just re-own to the new username token.
           await this.#db.setUserUniqueField(newToken, entry.field, entry.value);
         }
       } else {
@@ -675,7 +702,7 @@ class Platform {
         await this.#db.deleteUserIndexedField(oldToken, entry.field);
       }
     }
-    await this.#db.reassignInvitationConsumer(oldUsername, newUsername);
+    await this.#reassignInvitations(oldUsername, this.#invitationConsumer(newUsername));
   }
 
   // ----------------  Core identity (multi-core)  ----------------
@@ -700,15 +727,17 @@ class Platform {
    * Build the public URL for a core given its ID.
    *
    * Resolution order:
-   *  1. In-memory cache populated from PlatformDB core info (`url` field) — set
-   *     by other cores via `registerSelf()` when they have an explicit `core.url`.
-   *  2. Derivation from `core.id + dns.domain` (legacy multi-core).
-   *  3. Self URL (single-core / fallback).
+   *  1. In-memory cache populated from PlatformDB core info (`url` field), set
+   *     by each core's `registerSelf()` when it has an explicit `core.url`
+   *     (a peer row whose id or URL breaks the rules is left out).
+   *  2. Derivation `https://<coreId>.<dns.domain>`.
+   *  3. This core's `core.url` when there is no `dns.domain`.
+   * Always with a trailing `/`; the empty string for an invalid core id or
+   * when none of these gives a URL.
    *
-   * Stays synchronous so existing call sites (~10 across api-server) don't need
-   * a cascade rewrite. The cache is refreshed on `init()`, after this core's
-   * `registerSelf()`, and every 30 s on a multi-core core (`startCoreUrlRefresh`).
-   *
+   * Stays synchronous so its many call sites don't need a cascade rewrite.
+   * The cache is refreshed on `init()`, after this core's `registerSelf()`,
+   * and every 30 s on a multi-core core (`startCoreUrlRefresh`).
    */
   coreIdToUrl (coreId: string): string {
     // A malformed id would make the derived host whatever precedes a '/', '@'
@@ -774,9 +803,11 @@ class Platform {
 
   /**
    * Reload the coreId → URL cache from PlatformDB. Idempotent.
-   * Adds an entry only when a core info row carries an explicit `url` —
+   * Adds an entry only when a core info row carries an explicit `url`:
    * empty url means "fall through to derivation" so a core with neither an
-   * override nor a domain doesn't poison the cache with `null`.
+   * override nor a domain doesn't poison the cache with `null`. Also
+   * refreshes the hosted-site names advertised on the core-info rows.
+   * Throws when the platform store cannot be read (the previous cache stays).
    */
   async _refreshCoreUrlCache () {
     const cores = await this.#db.getAllCoreInfos();
@@ -1007,7 +1038,7 @@ class Platform {
     // dns-active deployments rarely set core.ip explicitly (the config
     // wizard and the bootstrap bundle only carry dns.publicIp), yet the
     // embedded DNS answers the reserved service names (reg/access/mfa) and
-    // `<coreId>.<domain>` from CoreInfo.ip — without this fallback those
+    // `<coreId>.<domain>` from CoreInfo.ip; without this fallback those
     // names return empty answers while service/info still advertises them.
     const ip = (this.#config.get('core:ip') as string) ||
       (this.#config.get('dns:active') ? (this.#config.get('dns:publicIp') as string) : undefined) ||
@@ -1059,7 +1090,7 @@ class Platform {
       ' hash=' + hash + ' ' +
       JSON.stringify(snapshot) +
       ' — these values MUST be identical across cores in a multi-core deployment. ' +
-      'Compare hashes across core logs to detect drift. See CONFIG-SEPARATION.md.');
+      'Compare hashes across core logs to detect drift.');
     await this.#warnPlatformConfigOverrides();
   }
 
@@ -1086,11 +1117,12 @@ class Platform {
    * observes. Mirrors the boot log so operators can cross-reference a
    * CLI read (e.g. `bin/observability.js show`) against the value
    * each core logs at startup. `auth.adminAccessKey` is surfaced only
-   * as a short keyed fingerprint (see secretFingerprint), null when the
-   * second secret is unset: the secret itself never leaves config. The
-   * rqlite HTTP API password and `cluster.peerKey` get one each, only when
-   * set (the hash of a platform without them is unchanged).
-   *
+   * as a short keyed fingerprint (see secretFingerprint), null when it or
+   * the second secret (`auth.filesReadTokenSecret`) is unset: the secret
+   * itself never leaves config. The rqlite HTTP API credentials and
+   * `cluster.peerKey` get one each, only when set (the hash of a platform
+   * without them is unchanged), null without the second secret.
+   * `hash` is the first 16 hex characters of the SHA-256 of the snapshot.
    */
   getPlatformConfigSnapshot () {
     const snapshot: Record<string, unknown> = {
@@ -1148,7 +1180,7 @@ class Platform {
   /**
    * Variant of `getUserCore` for callers that already hold the hashed
    * token (e.g. as the return value of `getUsersUniqueField` in hashed
-   * mode). In `cleartext` mode this is equivalent to `getUserCore` —
+   * mode). In `cleartext` mode this is equivalent to `getUserCore`:
    * tokens and plaintexts coincide.
    */
   async getUserCoreByPreHashedUsername (usernameToken: string) {
@@ -1250,7 +1282,7 @@ class Platform {
   }
 
   /**
-   * Resolve an HMAC username token back to its cleartext username — but
+   * Resolve an HMAC username token back to its cleartext username, but
    * ONLY for users hosted on THIS core. The reverse map is derived from
    * this core's local user index (`usersLocalIndex.getAllByUsername()`),
    * which is per-core and never replicated, so cleartext usernames never
@@ -1358,14 +1390,16 @@ class Platform {
   //
   // These public methods mirror the engine's PlatformDB surface but apply
   // the hashing transform on the way in. Callers that need fine-grained
-  // PlatformDB access (e.g. the legacy /reg/admin/users routes + the
-  // `/system/users` reservation endpoint) MUST go through these rather
+  // PlatformDB access (e.g. the `/system/users` reservation routes and the
+  // users repository's alias reservations) MUST go through these rather
   // than `require('storages').platformDB.*` directly, otherwise hashed
   // mode would drift between two write paths.
 
   /**
-   * Atomically reserve a unique field — fails if another user already owns
-   * the (field, value) pair. Plaintext inputs; hashed internally.
+   * Atomically reserve a unique field: false if another user already owns
+   * the (field, value) pair (in cleartext mode, for a field compared in any
+   * case, also in another spelling); true when `username` owns it now.
+   * Plaintext inputs; hashed internally.
    */
   async setUserUniqueFieldIfNotExists (username: string, field: string, value: string): Promise<boolean> {
     const usernameToken = this.hashFor(USERNAME_FIELD, username);
@@ -1424,20 +1458,25 @@ class Platform {
    * user was removed; false when nothing was removed.
    */
   async releaseUserUniqueValue (username: string, field: string, value: string): Promise<boolean> {
-    const usernameToken = this.hashFor(USERNAME_FIELD, username);
-    const valueToken = this.hashFor(field, value);
-    const owner = await this.#db.getUsersUniqueField(field, valueToken);
-    if (owner == null || owner !== usernameToken) return false;
-    await this.#db.deleteUserUniqueField(field, valueToken);
-    return true;
+    return await this.#deleteUniqueValueIfOwner(field, this.hashFor(field, value), this.hashFor(USERNAME_FIELD, username));
+  }
+
+  /**
+   * Delete the unique-value row (storage form) only while `usernameToken`
+   * holds it, in one compare-and-delete statement: a row released and claimed
+   * by another account between a read and the delete is never removed. True
+   * when this call removed the row.
+   */
+  async #deleteUniqueValueIfOwner (field: string, valueToken: string, usernameToken: string): Promise<boolean> {
+    return await this.#db.replacePlatformKvIfValue(USER_UNIQUE_ROW_PREFIX + field + '/' + valueToken, usernameToken, null);
   }
 
   /**
    * Enumerate EVERY value row a user owns for one unique field. This is the
    * mechanism delete / compensation / re-own paths use to find all of a
    * user's rows for a field, rather than assuming a single derived value.
-   * Mirrors {@link deleteUser}'s enumeration (scan the `user` prefix, match on
-   * the stored username token).
+   * Mirrors {@link deleteUserRowsByPreHashedUsername}'s enumeration (the
+   * engine's `getAllForUser`, matched on the stored username token).
    *
    * Hashed-mode semantics: returns each row's VALUE exactly as PlatformDB
    * holds it, consistent with {@link getUsersUniqueField}. In cleartext mode
@@ -1504,7 +1543,7 @@ class Platform {
   // Thin pass-throughs to the engine's indefinite KV primitives. Typed
   // domain layers (oauth2 storage, accessIndex) own their key prefixes and
   // row shapes and consume these; going through the wrapper keeps every
-  // PlatformDB write on one path. These store OPAQUE strings — any PII a
+  // PlatformDB write on one path. These store OPAQUE strings: any PII a
   // caller puts in a value is the caller's responsibility to hash (via
   // `hashFor`), exactly as the accessIndex layer does for usernames.
 
@@ -1576,11 +1615,13 @@ class Platform {
   // --- Persistent DNS records --- //
 
   /**
-   * Set a persistent DNS record. Runtime-managed entries like ACME challenges.
-   * Static infrastructure records stay in YAML config; admin MUST NOT shadow them.
+   * Set a persistent DNS record (runtime-managed entries like ACME challenges).
+   * Throws when the record is not one the embedded DNS serves. Only the
+   * record is checked here: which names may be written (a static entry's
+   * name, see isStaticEntryName; a name an account holds) is the callers'.
    *
    * DNS-record subdomains are operator infrastructure names (`_acme-challenge`,
-   * `www`, static records), NOT user PII — so they are stored cleartext even
+   * `www`, static records), NOT user PII, so they are stored cleartext even
    * in `hashed` mode. (Usernames used as `<username>.<domain>` DNS names are
    * resolved through the hashed `user-core/` mapping via `getUserCore`, not
    * through this persistent-record store.)
@@ -1666,9 +1707,11 @@ class Platform {
    * Validate a registration request locally:
    * - Check invitation token
    * - Check reserved usernames
-   * - Check username existence
-   * - Atomically reserve unique fields
-   * - Assign user to core (multi-core: may redirect)
+   * - Check username existence (platform-wide)
+   * - Select a core (multi-core: may answer `{ redirect }`, nothing written)
+   * - Consume the invitation token, claim the name→core row, then atomically
+   *   reserve the other unique fields
+   * Answers `{ redirect: <core URL> }` or `{ invitationClaimed }`.
    *
    * @param uniqueFields - e.g. { username: 'bob', email: 'bob@example.com' }
    * @param [hosting] - hosting key from the registration payload;
@@ -1727,7 +1770,7 @@ class Platform {
     //    presenting the same token, only one goes on. Released below if this
     //    registration fails afterwards (and by the caller if creation fails).
     if (invitationKey != null) {
-      const claimed = await this.#db.claimInvitationToken(invitationKey, username, Date.now());
+      const claimed = await this.#db.claimInvitationToken(invitationKey, this.#invitationConsumer(username), Date.now());
       if (!claimed) {
         throw errors.invalidOperation(ErrorMessages[ErrorIds.InvalidInvitationToken]);
       }
@@ -1785,7 +1828,7 @@ class Platform {
         await this.#db.deleteUserUniqueField(field, valueToken);
       }
       // Release the username claim from step 7 so the name is free to retry.
-      // Guard on the local index (B3): never remove a row a concurrent
+      // Guard on the local index: never remove a row a concurrent
       // same-name winner already owns locally. insertOne has not run in this
       // call, so in the common single-registration case the guard passes and
       // the just-made claim is freed (matching the pre-reorder behaviour, where
@@ -1829,7 +1872,7 @@ class Platform {
       return { valid: true, key: null };
     }
 
-    // PlatformDB has tokens — check against them (keyed by the token's hash).
+    // PlatformDB has tokens: check against them (keyed by the token's hash).
     const key = this.#hashInvitationToken(invitationToken);
     const tokenInfo = await this.#db.getInvitationToken(key);
     if (tokenInfo == null || tokenInfo.consumedBy != null) return { valid: false };
@@ -1849,14 +1892,14 @@ class Platform {
     const resolved = await this.#resolveInvitationToken(token);
     if (!resolved.valid) return 'invalid';
     if (resolved.key == null) return 'not-consumable';
-    const claimed = await this.#db.claimInvitationToken(resolved.key, username, Date.now());
+    const claimed = await this.#db.claimInvitationToken(resolved.key, this.#invitationConsumer(username), Date.now());
     return claimed ? 'claimed' : 'invalid';
   }
 
-  /** Best-effort release of a claim; a failure leaves the token consumed. */
+  /** Best-effort release of a claim made for `username`; a failure leaves the token consumed. */
   async #releaseInvitationKey (key: string, username: string) {
     try {
-      await this.#db.releaseInvitationToken(key, username);
+      await this.#db.releaseInvitationToken(key, this.#invitationConsumer(username));
     } catch (err) {
       logger.warn('failed to release an invitation token after a failed registration', {
         username,
@@ -1879,10 +1922,10 @@ class Platform {
    * Consume an invitation token (mark as used), atomically: false when it was
    * already consumed or is not a PlatformDB token (static config tokens are
    * never consumed).
-   * @param username - the user who consumed it
+   * @param username - the user who consumed it (stored as its username token)
    */
   async consumeInvitationToken (token: string, username: string): Promise<boolean> {
-    return await this.#db.claimInvitationToken(this.#hashInvitationToken(token), username, Date.now());
+    return await this.#db.claimInvitationToken(this.#hashInvitationToken(token), this.#invitationConsumer(username), Date.now());
   }
 
   /**
@@ -1914,7 +1957,9 @@ class Platform {
   /**
    * Get all invitation tokens (admin listing). The `id` is the storage key,
    * which is the token's SHA-256 (not a usable token), and the internal
-   * `keyHashed` marker is stripped.
+   * `keyHashed` marker is stripped. `consumedBy` is in storage form: the
+   * consuming account's username token in hashed mode (a plain username on a
+   * row written before, until `bin/platform-pii-migrate.js` rewrites it).
    */
   async getAllInvitationTokens () {
     const entries = await this.#db.getAllInvitationTokens();
@@ -2061,23 +2106,26 @@ class Platform {
    *   1. Defaults + local YAML override (under `observability:` in config).
    *   2. Cluster-wide values from PlatformDB (under `observability/<key>`).
    *   3. Derived fields: `hostname` from the MACHINE (`os.hostname()`,
-   *      never the URL layer — see `#deriveHostname`), `appName` fallback
-   *      to `dns.domain` when unset.
+   *      never the URL layer, see `#deriveHostname`), `appName` fallback
+   *      to `open-pryv.io (<dns.domain>)` when unset.
    *
    * Secrets (the backend auth headers) are at-rest-encrypted via `AtRestEncryption`
-   * with HKDF-derived keys per provider. The source material is
-   * `auth.adminAccessKey` — every cluster has one, and it's already
+   * with an HKDF-derived key per setting. The source material is
+   * `auth.adminAccessKey`: every cluster has one, and it's already
    * the operator-sync secret.
    *
    * Resolution rule: local `observability.enabled: false` ALWAYS wins
-   * (emergency off-switch). Otherwise PlatformDB is authoritative.
+   * (emergency off-switch). Otherwise PlatformDB wins for `enabled`,
+   * `provider`, `logLevel` and `appName`, and the local YAML wins for the
+   * `otlp` endpoint, headers and flush interval.
    *
+   * @returns {Promise<{
    *   enabled: boolean,
    *   provider: string,
    *   appName: string,
    *   logLevel: 'error' | 'warn' | 'info' | 'debug',
    *   hostname: string,
-   *   otlp: { endpoint: string, headers: Record<string, string> }
+   *   otlp: { endpoint: string, headers: Record<string, string>, flushIntervalSeconds: number | null }
    * }>}
    */
   async getObservabilityConfig () {
@@ -2092,7 +2140,7 @@ class Platform {
    */
   async getObservabilityResolution () {
     type Origin = 'local' | 'db' | 'default';
-    // `observability` config section — operator YAML overrides.
+    // `observability` config section: operator YAML overrides.
     type ObservabilityYaml = {
       enabled?: boolean;
       provider?: string;
@@ -2139,11 +2187,11 @@ class Platform {
 
     // Telemetry destination. The endpoint is plain config; the headers
     // carry the backend's credential (an api-key, a bearer token, basic
-    // auth — whatever that backend wants), so they are stored encrypted at
+    // auth, whatever that backend wants), so they are stored encrypted at
     // rest. Keeping auth as an opaque header map rather than a named
     // vendor key is what makes the destination interchangeable: any
     // OTLP-ingesting backend is reachable with a URL and its own header.
-    // YAML wins over DB, consistent with the `enabled` override path.
+    // YAML wins over DB here (unlike provider, logLevel and appName).
     const endpoint = localYaml.otlp?.endpoint ||
       (db['otlp-endpoint'] != null ? parseJsonString(db['otlp-endpoint']) : '');
     const headers = localYaml.otlp?.headers ||
@@ -2181,7 +2229,7 @@ class Platform {
    * Cores read these rows at their start: a change applies at the next
    * restart of each core.
    *
-   * @param value — JSON-encodable.
+   * @param value - JSON-encodable (a secret key's value is stored as its string form).
    */
   async setObservabilityValue (key: string, value: unknown) {
     const serialised = SECRET_OBSERVABILITY_KEYS.has(key)

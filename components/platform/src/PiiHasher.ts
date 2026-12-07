@@ -9,21 +9,21 @@
  * Deterministic HMAC-SHA-256 of PII values destined for PlatformDB.
  *
  * Problem: PlatformDB is replicated cluster-wide via rqlite Raft. In a
- * multi-region cluster, every row crosses every jurisdiction. Today those
- * rows carry plaintext usernames + `isUnique`-system-stream values (the
- * default `isUnique` field is email), so PII leaves the user's home region
- * as a side effect of the routing/uniqueness index.
+ * multi-region cluster, every row crosses every jurisdiction. In cleartext
+ * mode those rows carry plaintext usernames + `isUnique`-system-stream values
+ * (the default `isUnique` field is email), so PII leaves the user's home
+ * region as a side effect of the routing/uniqueness index.
  *
- * Mitigation: when operator opts into `platform.piiMode: hashed`, callers
- * derive an opaque HMAC token from every PII value before writing or
- * querying. The keyed hash is deterministic (same plaintext + same pepper
+ * Mitigation: in `platform.piiMode: hashed` (the default; `cleartext` is the
+ * opt-out), callers derive an opaque HMAC token from every PII value before
+ * writing or querying. The keyed hash is deterministic (same plaintext + same pepper
  * → same token) so equality lookups still work; the inverse is infeasible
  * without the cluster pepper.
  *
  * Wiring (primitive only; callers thread the hasher through separately):
  *   - Pepper: 32 bytes, base64, distributed via bootstrap bundle to every
  *     core, persisted in each core's override-config.yml as
- *     `platform.piiHmacKey` — operator-sync responsibility, same shape as
+ *     `platform.piiHmacKey`: operator-sync responsibility, same shape as
  *     `letsEncrypt.atRestKey`.
  *   - Cross-field collisions are avoided by mixing the field name into the
  *     HMAC input: `HMAC(pepper, field || "\0" || normalize(value))`. Two
@@ -31,7 +31,7 @@
  *     a custom field also storing `alice`) yield distinct tokens.
  *   - Normalisation (lowercase + trim) is applied to `email`-shaped fields
  *     so `User@x.com` and `user@x.com` still collide. Other fields are
- *     trimmed only — case-sensitive equality is preserved.
+ *     trimmed only: case-sensitive equality is preserved.
  *
  * Hashing is pseudonymisation (EDPB / WP29 Opinion 05/2014), NOT
  * anonymisation: input domains (usernames, emails) are low-entropy enough
@@ -50,7 +50,7 @@ const PEPPER_BYTES = 32;
 /**
  * Supported PII hashing algorithms, keyed by the `platform.piiAlgorithm`
  * config value. Today there is exactly one (`hmac-sha256`). The algorithm
- * is a CLUSTER-WIDE choice (like the pepper) — every core must agree —
+ * is a CLUSTER-WIDE choice (like the pepper): every core must agree. It is
  * NOT a per-token attribute, so tokens are stored bare (no scheme prefix).
  *
  * Upgrade path when a second algorithm is introduced (e.g. a slow KDF to
@@ -58,7 +58,7 @@ const PEPPER_BYTES = 32;
  * then run a coordinated re-derive-from-plaintext migration (the same
  * rotation tooling that swaps the pepper) and flip `platform.piiAlgorithm`
  * cluster-wide. Because a new algorithm produces different digests, the
- * migration is all-at-once anyway — there is no need for per-token scheme
+ * migration is all-at-once anyway: there is no need for per-token scheme
  * tags or mixed-scheme operation.
  */
 const SUPPORTED_ALGORITHMS = new Set<string>(['hmac-sha256']);
@@ -66,10 +66,10 @@ const DEFAULT_ALGORITHM = 'hmac-sha256';
 
 /**
  * Fields whose values are normalised to lowercase (and trimmed) before
- * hashing. Anything not in this set is only trimmed — case is preserved.
+ * hashing. Anything not in this set is only trimmed: case is preserved.
  *
  * Email is the canonical isUnique system-stream field. Custom operator
- * deployments may add other case-insensitive fields here — but the entry
+ * deployments may add other case-insensitive fields here, but the entry
  * MUST agree across every core in the cluster, otherwise the same logical
  * value would hash to different tokens depending on which core processed
  * the write.
@@ -112,8 +112,8 @@ class PiiHasher {
    * Normalise + HMAC a PII value. Returns the lowercase hex digest.
    *
    * `field` is mixed into the HMAC input so the same value stored under
-   * two different field names hashes to distinct tokens — avoids cross-
-   * field collisions on the rqlite `keyValue` index.
+   * two different field names hashes to distinct tokens (no cross-field
+   * collisions on the rqlite `keyValue` index).
    *
    * @param field - PlatformDB field name (e.g. 'username', 'email', or a
    *   custom isUnique system-stream field).

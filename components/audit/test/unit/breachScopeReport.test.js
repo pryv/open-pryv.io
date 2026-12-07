@@ -68,6 +68,21 @@ describe('[BSRP] breachScopeReport (pure module)', () => {
     assert.strictEqual(r.access.indexDivergence, true); // null access row
   });
 
+  it('[BSRD1] an index divergence is worded by case: no access row, or a row the index disagrees with', () => {
+    const noRow = buildReport([readRow()], null, { accessId: BASE, type: 'app' }, meta());
+    assert.strictEqual(noRow.access.indexDivergence, true);
+    assert.strictEqual(noRow.access.rowFound, false);
+    assert.ok(renderMarkdown(noRow).includes('no authoritative access row found'));
+    const differs = buildReport([readRow()], { id: BASE, name: 'app', type: 'app', permissions: [] }, { accessId: BASE, type: 'shared' }, meta());
+    assert.strictEqual(differs.access.indexDivergence, true);
+    assert.strictEqual(differs.access.rowFound, true);
+    const md = renderMarkdown(differs);
+    assert.ok(!md.includes('no authoritative access row found'), 'the row exists');
+    assert.ok(md.includes('disagrees with the home core\'s access row'));
+    const agrees = renderMarkdown(buildReport([readRow()], { id: BASE, name: 'app', type: 'app', permissions: [] }, { accessId: BASE, type: 'app' }, meta()));
+    assert.ok(!agrees.includes('index divergence'));
+  });
+
   it('[BSR3] flags recordCountIncomplete', () => {
     const rows = [readRow({ content: { action: 'events.get', recordCount: 2, recordCountIncomplete: true, scopedStreamIds: ['s0'], scopedStreamCount: 1 } })];
     const r = buildReport(rows, null, null, meta());

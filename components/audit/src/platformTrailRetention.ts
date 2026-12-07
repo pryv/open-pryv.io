@@ -44,7 +44,11 @@ export const RETENTION_ADVISORY_DAYS = 365;
 /** Records removed per statement, statements per pass: what is left goes at the next pass. */
 export const PRUNE_BATCH = 1000;
 export const PRUNE_MAX_BATCHES = 50;
-/** One pass per core in this window (the platform's expiring state), released when a pass fails or stops at its cap. */
+/**
+ * One pass per core in this window (the platform's expiring state), released
+ * when a pass fails, cannot write its record, finds a removal by hand
+ * running, or stops at its cap.
+ */
 export const PRUNE_WINDOW_MS = 23 * 60 * 60 * 1000;
 export const PRUNE_STATE_PREFIX = 'trail-prune/';
 /**

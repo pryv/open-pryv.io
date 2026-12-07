@@ -69,6 +69,25 @@ async function getMall () {
   }
 }
 
+/**
+ * The `versioning` settings handed to the local and managed stores: each
+ * property reads the configuration when the store reads it (at each update
+ * and deletion), so a value of the platform store applies at once, whenever
+ * this process built its mall (an API worker builds it before it loads the
+ * platform store's values).
+ */
+function liveVersioningSettings (config: { get: (key: string) => unknown }): { readonly deletionMode: string | undefined; readonly forceKeepHistory: boolean } {
+  return Object.freeze({
+    get deletionMode () {
+      const mode = config.get('versioning:deletionMode');
+      return typeof mode === 'string' ? mode : undefined;
+    },
+    get forceKeepHistory () {
+      return config.get('versioning:forceKeepHistory') === true;
+    }
+  });
+}
+
 async function buildMall () {
   const config = await getConfig();
   const logger = getLogger('mall');
@@ -99,9 +118,10 @@ async function buildMall () {
   const storages = require('storages');
   await storages.init(config);
   const dataStoreModule = storages.dataStoreModule;
+  const versioning = liveVersioningSettings(config);
   const localSettings = {
     attachments: { setFileReadToken: true },
-    versioning: config.get('versioning')
+    versioning
   };
   newMall.addStore(dataStoreModule, { id: 'local', name: 'Local', settings: localSettings });
   // account (system streams backed by baseStorage account fields)
@@ -122,7 +142,7 @@ async function buildMall () {
     newMall.addStore(storages.managedStore, {
       id: storeDataUtils.ManagedStoreId,
       name: 'Managed',
-      settings: { versioning: config.get('versioning') }
+      settings: { versioning }
     });
   }
 

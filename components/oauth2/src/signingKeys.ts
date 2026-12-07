@@ -25,7 +25,8 @@
  * expired (`oauth:idTokenTTL`), remove the old one.
  *
  * No `signingKeys`: OpenID Connect is off on this core (`openid` is refused at
- * /oauth2/authorize, the discovery document and the JWK Set answer 404). A
+ * /oauth2/authorize, the OpenID Connect discovery document and the JWK Set
+ * answer 404; the RFC 8414 document is still served). A
  * malformed entry throws: the route mount fails the boot.
  *
  * Private keys never leave this module: not logged, not in PlatformDB, and the

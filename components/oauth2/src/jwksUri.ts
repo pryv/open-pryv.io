@@ -9,8 +9,9 @@
  * OAuth2: a client's public JWK Set published at its `jwks_uri` (RFC 7591
  * §2), fetched to verify its `private_key_jwt` assertions.
  *
- * The URL is registered by the operator but served by the client, so the
- * fetch goes through `peerFetch` (the counterparty client): a loopback,
+ * The URL is registered with the client (or read from its client metadata
+ * document) but served by the client, so the fetch goes through `peerFetch`
+ * (the counterparty client, which also caps any answer at 1 MiB): a loopback,
  * private, link-local or reserved address is refused before any socket
  * connects (`cmc.allowedPrivateHosts` lists the exceptions), a host name is
  * resolved with a checked lookup pinned to the connection, redirects are not

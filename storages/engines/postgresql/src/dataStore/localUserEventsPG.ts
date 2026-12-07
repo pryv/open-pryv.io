@@ -30,16 +30,11 @@ const errors = ds.errors;
 const { DatabasePG } = require('../DatabasePG.ts');
 const { checkedColumn } = require('../columnNames.ts');
 const timestamp = require('unix-timestamp');
-const { DeletionModesFields } = require('../../../../shared/DeletionModesFields.ts');
+const { deletionSettingsOf, keepsHistory } = require('../../../../shared/DeletionModesFields.ts');
 const { localStoreEventQueries } = require('../../../../shared/localStoreEventQueries.ts');
 /** Datastore-level event: the canonical stored shape plus the open tail the
  *  deletion-mode field scrubbing indexes dynamically. */
 type EventLike = StoredEvent & { [k: string]: unknown };
-type DeletionSettings = {
-  mode: 'keep-nothing' | 'keep-authors' | 'keep-everything' | string;
-  fields: string[];
-  removeAttachments: boolean;
-};
 type Settings = { versioning?: { deletionMode?: string; forceKeepHistory?: boolean } };
 type SystemStreams = { accountStreamIds?: string[] };
 type QueryResult = { rows: Array<Record<string, unknown>>; rowCount?: number };
@@ -74,8 +69,6 @@ type Store = {
   settings: Settings;
   setIntegrityOnEvent: (event: EventLike) => void;
   accountStreamIds: string[];
-  deletionSettings: DeletionSettings;
-  keepHistory: boolean;
   // own helper methods of the store literal, so `this.<helper>()` typechecks
   _generateVersionIfNeeded (userId: string, eventId: string, originalEvent: EventLike | null, queryFn: QueryFn): Promise<void>;
   _syncEventStreams (userId: string, eventId: string, streamIds: string[], queryFn: QueryFn): Promise<void>;
@@ -176,24 +169,16 @@ const USER_EVENTS_IMPL = {
   t: LOCAL_EVENT_TABLES,
   db: null,
   eventsFileStorage: null,
-  deletionSettings: null,
-  keepHistory: false,
   setIntegrityOnEvent: null,
 
+  // `settings.versioning` is read at each update and deletion (the mall hands
+  // an object that reads the configuration at each access).
   init (this: Store, db: DbLike, eventsFileStorage: EventsFileStorageLike, settings: Settings, setIntegrityOnEventFn: (event: EventLike) => void, systemStreams: SystemStreams): void {
     this.db = db;
     this.eventsFileStorage = eventsFileStorage;
     this.settings = settings;
     this.setIntegrityOnEvent = setIntegrityOnEventFn;
     this.accountStreamIds = systemStreams?.accountStreamIds || [];
-    const mode = settings.versioning?.deletionMode || 'keep-nothing';
-    const fields = DeletionModesFields[mode] || ['integrity'];
-    this.deletionSettings = {
-      mode,
-      fields,
-      removeAttachments: fields.includes('attachments')
-    };
-    this.keepHistory = settings.versioning?.forceKeepHistory || false;
   },
 
   async getOne (this: Store, userId: string, eventId: string): Promise<EventLike | null> {
@@ -440,23 +425,24 @@ const USER_EVENTS_IMPL = {
     await this._generateVersionIfNeeded(userId, originalEvent.id, originalEvent, this.db.query.bind(this.db));
     const deletedEventContent: EventLike = structuredClone(originalEvent);
     const eventId = deletedEventContent.id;
+    const deletion = deletionSettingsOf(this.settings?.versioning);
 
     // Remove attachments if configured
-    if (this.deletionSettings.removeAttachments &&
+    if (deletion.removeAttachments &&
         deletedEventContent.attachments != null &&
         deletedEventContent.attachments.length > 0) {
       await this.eventsFileStorage.removeAllForEvent(userId, eventId);
     }
 
     // Handle history based on deletion mode
-    if (this.deletionSettings.mode === 'keep-nothing') {
+    if (deletion.mode === 'keep-nothing') {
       await this.db.query(
         `DELETE FROM ${this.t.events} WHERE user_id = $1 AND head_id = $2`,
         [userId, eventId]
       );
     }
-    if (this.deletionSettings.mode === 'keep-authors') {
-      const unsetCols = this.deletionSettings.fields
+    if (deletion.mode === 'keep-authors') {
+      const unsetCols = deletion.fields
         .map((f: string) => `${toCol(f)} = NULL`)
         .join(', ');
       if (unsetCols) {
@@ -469,7 +455,7 @@ const USER_EVENTS_IMPL = {
 
     // Prepare deleted event content
     deletedEventContent.deleted = timestamp.now();
-    const fieldsToUnset: Set<string> = new Set(this.deletionSettings.fields);
+    const fieldsToUnset: Set<string> = new Set(deletion.fields);
     for (const field of fieldsToUnset) {
       delete deletedEventContent[field];
     }
@@ -511,7 +497,7 @@ const USER_EVENTS_IMPL = {
   },
 
   async _generateVersionIfNeeded (this: Store, userId: string, eventId: string, originalEvent: EventLike | null, queryFn: QueryFn): Promise<void> {
-    if (!this.keepHistory) return;
+    if (!keepsHistory(this.settings?.versioning)) return;
     let versionItem: EventLike;
     if (originalEvent != null) {
       versionItem = structuredClone(originalEvent);

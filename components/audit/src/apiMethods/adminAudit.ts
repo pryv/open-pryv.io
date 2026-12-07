@@ -16,7 +16,8 @@ export const all: readonly string[] = Object.freeze([
   // The read of the platform trail (GET /system/admin/audit).
   'system.audit.get',
   // The record of those reads: the first of a subject (an administrator
-  // session, the admin key) and filter set in an hour, written by the method.
+  // session, the admin key, the setup session) and filter set in an hour on
+  // this core, written by the method.
   'system.audit.read',
   // The removal of the oldest records of the trail past
   // `audit.platformTrail.retentionDays`, written by the server's pass
@@ -53,7 +54,8 @@ export const all: readonly string[] = Object.freeze([
   'system.reg.records.set',
   'system.reg.records.delete',
   // Reads of account data with the admin key under /reg (an account's
-  // details, the names of a core's accounts), recorded as system.getUserInfo.
+  // details, the names of a core's accounts), recorded in the platform trail
+  // as system.getUserInfo is.
   'system.reg.users.get',
   'system.reg.servers.users.list',
   // The read of the invitation tokens with the admin key under /reg: how many

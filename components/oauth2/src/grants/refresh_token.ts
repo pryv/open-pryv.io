@@ -6,12 +6,14 @@
  */
 
 /**
- * OAuth2 — `grant_type=refresh_token` handler.
+ * OAuth2: `grant_type=refresh_token` handler.
  *
  * Exchange flow:
  *   1. Authenticate the client (Basic / `client_id` consistency, secret or
- *      assertion, active) and check, on a NON-consuming read of the
- *      row, that the token was issued to it. None of these refusals consumes
+ *      assertion, available, its level's policy, offline access) and check,
+ *      on a NON-consuming read of the row, that the token was issued to it,
+ *      for this resource and at this issuer, and that the request's DPoP
+ *      proof matches the chain's binding. None of these refusals consumes
  *      the token: a presenter holding only a leaked refresh token cannot burn
  *      it (which would make the legitimate client's next refresh a "reuse"
  *      and end the user's grant).
@@ -27,21 +29,20 @@
  *   4. Mint a NEW app access under the same user/scope/client via the
  *      injected `mintRefreshedAccess` callback. The grant runs without
  *      a user context (the user is gone by refresh time), so the host
- *      app's callback is expected to use the storage layer directly —
+ *      app's callback is expected to use the storage layer directly:
  *      the original `accesses.create` chain ran at /authorize/accept
  *      time and already validated permissions; refresh just rotates
  *      credentials, never widens authority.
  *   5. Mint a NEW refresh token with sliding TTL bounded by the
  *      original absolute cap (a refresh chain cannot outlive the
- *      original consent's hard ceiling — RFC 6749 §6).
+ *      original consent's hard ceiling, RFC 6749 §6).
  *   6. Return RFC 6749 §5.1 JSON + the Pryv `apiEndpoint` extension.
  *
- * Reuse-detection (T-10 mitigation): a second presentation of an
- * already-deleted refresh token SHOULD trigger a cluster-wide revoke
- * of the entire (clientId, userId) chain. The pubsub fan-out arrives
- * in a follow-up; for now the row simply isn't there and `invalid_grant`
- * is returned, denying the attacker the new tokens but leaving the
- * legitimately rotated chain intact.
+ * Reuse detection: a rotated token presented again by its own client past
+ * `oauth:refreshReuseGraceSeconds` collapses the (clientId, userId) chain
+ * through the injected `revokeChain` (the grant and every live session of
+ * the client for that user); within the grace window, or by another client,
+ * it is only audited. Every case answers the same `invalid_grant`.
  *
  * A chain ended while its rotation is in flight (the session deleted, or the
  * token revoked, between the consume and the response):
@@ -98,7 +99,7 @@ export type MintRefreshedAccess = (params: {
   /**
    * Granular (cmc) grants: the durable data-grant the chain is bound
    * to + this session's granted subset. The mint callback re-reads the
-   * data-grant — gone (consent revoked) → it throws an error with
+   * data-grant: gone (consent revoked) → it throws an error with
    * `code: 'data-grant-revoked'`, which this grant maps to
    * `invalid_grant` (the whole refresh chain dies); otherwise the new
    * access is minted from `permissions ∩ data-grant.permissions`
@@ -135,7 +136,7 @@ export type MintRefreshedAccess = (params: {
 /**
  * Collapse a refresh chain on detected reuse: soft-delete the durable data-grant
  * (kills future refreshes) + all live session accesses for (user, client), and
- * best-effort notify the counterparty app. Storage-direct — wired in the
+ * best-effort notify the counterparty app. Storage-direct, wired in the
  * api-server layer where the accesses repository + cache live. Errors are the
  * caller's to swallow (a revoke failure must not turn the reuse response into a 500).
  */
@@ -190,6 +191,31 @@ export type RefreshGrantParams = {
   /** RFC 8707 resource indicator: when given, the one the chain was granted for. */
   resource?: unknown;
 };
+
+/**
+ * Whether a proof's thumbprint (`dpopJkt`, null without a proof) breaks a
+ * chain's binding (`boundJkt`, absent on an unbound chain): no proof or a
+ * proof by another key on a bound chain, any proof on an unbound one.
+ */
+function dpopMismatch (boundJkt: unknown, dpopJkt: string | null): boolean {
+  return typeof boundJkt === 'string' ? dpopJkt !== boundJkt : dpopJkt != null;
+}
+
+/**
+ * The uniform DPoP refusal, audited distinctly so that a later
+ * `reuse_detected` on the same chain is not misread as its cause.
+ */
+async function dpopRefusal (row: { clientId: string; userId: string; dataGrantAccessId?: string; jkt?: unknown }): Promise<
+  { ok: false; status: number; error: string; description: string }
+> {
+  await audit('oauth.token.dpop_mismatch', {
+    clientId: row.clientId,
+    userId: row.userId,
+    ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
+    reason: typeof row.jkt === 'string' ? 'wrong-key' : 'proof-on-unbound-chain',
+  });
+  return { ok: false, status: 400, error: 'invalid_dpop_proof', description: 'DPoP proof verification failed' };
+}
 
 /**
  * Run the grant. Returns the response body on success, or an OAuth
@@ -288,12 +314,19 @@ export async function handleRefreshToken (
   if (peek != null && (peek.issuer ?? issuerFromConfig(deps.config)) !== (deps.requestIssuer || issuerFromConfig(deps.config))) {
     return { ok: false, status: 400, error: 'invalid_grant', description: 'refresh_token was not issued by this issuer' };
   }
+  // DPoP binding continuity (RFC 9449 §5): a bound chain rotates only with a
+  // proof by the SAME key; an unbound chain never acquires a binding mid-life
+  // (the kind is fixed at issuance). Refused on the same non-consuming read:
+  // a presenter holding the refresh token but not the key cannot burn it.
+  if (peek != null && dpopMismatch(peek.jkt, dpopJkt)) {
+    return await dpopRefusal(peek);
+  }
 
   // ATOMIC single-use: consume deletes-and-returns in one linearized op, so
   // two concurrent refreshes of the same token cannot both mint a new chain
   // (which also defeated reuse-detection, since both reads saw the row).
   const row = await storage.consumeRefresh(deps.platform, coreId, params.refresh_token);
-  // Uniform failure description for BOTH the never-existed and the reuse branch —
+  // Uniform failure description for BOTH the never-existed and the reuse branch:
   // a distinct message would let an unauthenticated caller probe whether a token
   // was real + recently consumed (and tell an attacker their theft was detected).
   const INVALID = { ok: false as const, status: 400, error: 'invalid_grant', description: 'refresh_token is invalid or already used' };
@@ -304,7 +337,7 @@ export async function handleRefreshToken (
     // (a rotated token replayed) from expired/never-issued.
     const marker = await storage.getRefreshConsumed(deps.platform, coreId, params.refresh_token);
     if (marker == null) {
-      // Expired or never issued — not reuse. Keep the user-less probe signal.
+      // Expired or never issued: not reuse. Keep the user-less probe signal.
       await audit('oauth.code.reused', { clientId: params.client_id, codeId: tokenRef(params.refresh_token) });
       return INVALID;
     }
@@ -353,7 +386,7 @@ export async function handleRefreshToken (
         logServerError('refresh_token: revokeChain failed after reuse detection', err);
       }
     }
-    return INVALID; // never 500 on the reuse path — the audit row carries the signal
+    return INVALID; // never 500 on the reuse path: the audit row carries the signal
   }
 
   // Mark the just-consumed token so a later replay is detectable as reuse. TTL =
@@ -445,26 +478,13 @@ export async function handleRefreshToken (
     return { ok: false, status: 400, error: 'invalid_grant', description: 'the client registration changed, re-authorize' };
   }
 
-  // DPoP binding continuity (RFC 9449 §5): a bound chain must rotate
-  // with a proof by the SAME key; an unbound chain can never acquire a
-  // binding mid-life (the kind is fixed at issuance). Uniform failure
-  // body either way. NOTE the row is already consumed above — a failed
-  // check burns the rotation, which is the safe direction: a thief
-  // holding the refresh token but not the key can at worst force a
-  // re-authorization, never take over the chain.
+  // Defence for a peek/consume interleaving (the DPoP binding is checked on
+  // the peek above): a proof by the wrong key is the request's fault, not the
+  // chain's, so the row goes back and the token stays usable.
   const boundJkt = typeof row.jkt === 'string' ? row.jkt : null;
-  if ((boundJkt != null && dpopJkt !== boundJkt) || (boundJkt == null && dpopJkt != null)) {
-    // The row is already consumed (single-use), so this rotation is burned —
-    // the safe direction: a thief holding only the refresh token cannot take
-    // over the chain. Audit it distinctly so the next legitimate refresh's
-    // reuse_detected is not misread as the root cause.
-    await audit('oauth.token.dpop_mismatch', {
-      clientId: row.clientId,
-      userId: row.userId,
-      ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
-      reason: boundJkt == null ? 'proof-on-unbound-chain' : 'wrong-key',
-    });
-    return { ok: false, status: 400, error: 'invalid_dpop_proof', description: 'DPoP proof verification failed' };
+  if (dpopMismatch(row.jkt, dpopJkt)) {
+    await undoConsume();
+    return await dpopRefusal(row);
   }
 
   // Enforce the absolute-lifetime cap BEFORE minting anything. Checking
@@ -526,6 +546,19 @@ export async function handleRefreshToken (
     return await serverError('failed to mint refreshed access');
   }
 
+  // Removes the access just minted, when the answer that would carry it fails.
+  const mintedAccessId: string = access.accessId;
+  const resolvedUsername: string = username;
+  const revokeUnanswered = async (): Promise<void> => {
+    if (typeof deps.revokeAccessLocal !== 'function') return;
+    try {
+      const revoked = await deps.revokeAccessLocal({ userId: row.userId, username: resolvedUsername, accessId: mintedAccessId, clientId: row.clientId });
+      if (revoked !== false) await audit('oauth.token.revoked', { clientId: row.clientId, userId: row.userId, accessId: mintedAccessId, reason: 'issuance failed' });
+    } catch (revokeErr: unknown) {
+      logServerError('refresh_token: revoke of the unanswered access failed', revokeErr);
+    }
+  };
+
   // Registry client: the scope echo follows the EFFECTIVE permissions (a
   // grant narrowed since the last rotation narrows the answer). Computed
   // before the new refresh row exists; on failure the new access is removed.
@@ -550,39 +583,41 @@ export async function handleRefreshToken (
       });
     } catch (err: unknown) {
       logServerError('refresh_token: registry token response failed', err);
-      if (typeof deps.revokeAccessLocal === 'function') {
-        try {
-          const revoked = await deps.revokeAccessLocal({ userId: row.userId, username, accessId: access.accessId, clientId: row.clientId });
-          if (revoked !== false) await audit('oauth.token.revoked', { clientId: row.clientId, userId: row.userId, accessId: access.accessId, reason: 'issuance failed' });
-        } catch (revokeErr: unknown) {
-          logServerError('refresh_token: revoke of the unanswered access failed', revokeErr);
-        }
-      }
+      await revokeUnanswered();
       return await serverError('failed to build the token response');
     }
   }
 
   // Mint a new refresh token. Sliding TTL, but never past the original
-  // absolute cap (RFC 6749 §6 — refresh chain ≤ original consent ceiling).
+  // absolute cap (RFC 6749 §6: refresh chain ≤ original consent ceiling).
+  // A failed write means the rotation did not happen: the new access is
+  // removed and the consumed row goes back, so the client's retry is a plain
+  // refresh, not a reuse.
   const newRefresh = generateToken();
-  await storage.setRefresh(deps.platform, coreId, newRefresh, {
-    clientId: row.clientId,
-    userId: row.userId,
-    scope: row.scope,
-    issuedAt: now,
-    lastUsedAt: now,
-    expiresAt: newRefreshExpiresAt,
-    absoluteExpiresAt: row.absoluteExpiresAt,
-    ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
-    ...(row.permissions != null ? { permissions: row.permissions } : {}),
-    ...(boundJkt != null ? { jkt: boundJkt } : {}),
-    ...(row.kind === 'registry'
-      ? { kind: 'registry', coreTokens: row.coreTokens ?? [], grammarTokens: row.grammarTokens ?? [] }
-      : {}),
-    ...(row.audience != null ? { audience: row.audience } : {}),
-    ...(row.issuer != null ? { issuer: row.issuer } : {}),
-    accessId: access.accessId,
-  });
+  try {
+    await storage.setRefresh(deps.platform, coreId, newRefresh, {
+      clientId: row.clientId,
+      userId: row.userId,
+      scope: row.scope,
+      issuedAt: now,
+      lastUsedAt: now,
+      expiresAt: newRefreshExpiresAt,
+      absoluteExpiresAt: row.absoluteExpiresAt,
+      ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
+      ...(row.permissions != null ? { permissions: row.permissions } : {}),
+      ...(boundJkt != null ? { jkt: boundJkt } : {}),
+      ...(row.kind === 'registry'
+        ? { kind: 'registry', coreTokens: row.coreTokens ?? [], grammarTokens: row.grammarTokens ?? [] }
+        : {}),
+      ...(row.audience != null ? { audience: row.audience } : {}),
+      ...(row.issuer != null ? { issuer: row.issuer } : {}),
+      accessId: access.accessId,
+    });
+  } catch (err: unknown) {
+    logServerError('refresh_token: writing the new refresh token failed', err);
+    await revokeUnanswered();
+    return await serverError('failed to store the new refresh token');
+  }
 
   await indexSession(deps.platform, access.accessToken, {
     userId: row.userId,

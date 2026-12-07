@@ -100,8 +100,9 @@ export function handleIntrospect (deps: IntrospectDeps) {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const basic = decodeBasicAuth(req.headers?.authorization);
     const bodyClientId = typeof body.client_id === 'string' ? body.client_id : '';
-    // Next to a client_assertion, client_id is optional (RFC 7523 §3): the
-    // assertion's iss names the client, authenticated below as any other.
+    // Next to a client_assertion, client_id is optional (RFC 7521 §4.2): the
+    // assertion's iss (equal to its sub) names the client, authenticated
+    // below as any other.
     // A metadata-document client names itself by its URL (body or assertion):
     // its row key here (such a client is never allowed to introspect: refused below).
     const clientId = basic?.client_id ?? clientKeyOf(bodyClientId !== ''

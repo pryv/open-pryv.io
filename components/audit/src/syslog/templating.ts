@@ -35,7 +35,7 @@ class Plugin extends SyslogTransform {
 
   constructor (key: string, format: FormatDef) {
     super(key);
-    // Resolve plugin paths relative to service-core root (config is unified there)
+    // Resolve plugin paths relative to the repository root (where the config lives)
     const rootPath = path.resolve(__dirname, '../../../../');
     this.plugin = require(path.resolve(rootPath, format.plugin!));
     logger.debug('Loaded plugin for [' + key + ']: ' + format.plugin);
@@ -73,28 +73,31 @@ class Template extends SyslogTransform {
 
 /**
  * @typedef LogItem
- * @property {string} level - one of: notice, warning, error, critical, alert, emerg
+ * @property {string} level - a winston syslog level: emerg, alert, crit, error, warning, notice, info, debug
  * @property {string} message
  */
 
 /**
- * Get the Syslog string correspondig to this event
+ * The syslog line and level of a record: the format whose key is the part of
+ * its type after the family (`pryv-api` for `audit-log/pryv-api`, `test` for
+ * `log/test`), else the `default` format.
  */
 function logForEvent (userId: string, event: AuditEventLike): LogItem {
-  if (event.type in templates) {
-    return templates[event.type].transform(userId, event);
-  }
-  return templates['log/default'].transform(userId, event);
+  const slash = event.type.indexOf('/');
+  const key = slash === -1 ? event.type : event.type.slice(slash + 1);
+  const format = Object.hasOwn(templates, key) ? templates[key] : templates.default;
+  if (format == null) throw new Error(`No syslog format for type [${event.type}] and no "default" format`);
+  return format.transform(userId, event);
 }
 
-const templates: Record<string, SyslogTransform> = {};
+const templates: Record<string, SyslogTransform> = Object.create(null);
 function loadTemplates (templatesFromConfig: Record<string, FormatDef>) {
   for (const key of Object.keys(templatesFromConfig)) {
     const format = templatesFromConfig[key];
     if (format.template) {
-      templates['log/' + key] = new Template(key, format);
+      templates[key] = new Template(key, format);
     } else if (format.plugin) {
-      templates['log/' + key] = new Plugin(key, format);
+      templates[key] = new Plugin(key, format);
     } else {
       throw new Error(`Invalid syslog format [${key}] ${format}`);
     }
@@ -106,15 +109,16 @@ export { loadTemplates, logForEvent };
 // ---- utils
 
 /**
- * Get a syslog line from a tenplate + event + userid
+ * Get a syslog line from a template + event + userid
  * @param template - of the form "{userid} {content.message}"
  * @param userId  - the userid
  */
 function transformFromTemplate (template: string, userId: string, event: AuditEventLike): string {
   logger.debug('transformFromTemplate', template);
-  const result = template.replace('{userid}', userId);
+  const result = template.replaceAll('{userid}', String(userId));
   return result.replace(/{([^}]*)}/g, function (match: string, key: string): string {
-    let res: unknown = getKey(key, event) || match;
+    // A missing value keeps the placeholder; a falsy one (0, false, '') is printed.
+    let res: unknown = getKey(key, event) ?? match;
     if (typeof res === 'object') {
       res = JSON.stringify(res);
     }
@@ -127,6 +131,6 @@ function transformFromTemplate (template: string, userId: string, event: AuditEv
  */
 function getKey (key: string, obj: unknown): unknown {
   return key.split('.').reduce(function (a: unknown, b: string) {
-    return a && (a as Record<string, unknown>)[b];
+    return a == null ? undefined : (a as Record<string, unknown>)[b];
   }, obj);
 }

@@ -38,7 +38,7 @@ export type OrphanSweepDeps = {
   resolveUsername: UsernameResolver;
   /** Legacy HTTP self-revoke; injectable for tests. */
   revokeHttp?: typeof revokeOrphanAccess;
-  /** Upper bound of revokes per call, to keep one sweep tick bounded. */
+  /** Upper bound of revoke attempts per call (default 300), to keep one sweep tick bounded. */
   maxPerTick?: number;
 };
 

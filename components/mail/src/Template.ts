@@ -8,7 +8,8 @@
 /**
  * Ported verbatim from the standalone service-mail repo. Represents a
  * single {type, language} template; presence is probed via the injected
- * `templateExists` function (disk in service-mail, PlatformDB here).
+ * `templateExists` function (here, a file of the directory the PlatformDB
+ * rows are materialised to).
  */
 type TemplateExistsFn = (path: string) => boolean | Promise<boolean>;
 type SendOpLike = { sendMail: (root: string) => Promise<unknown> };

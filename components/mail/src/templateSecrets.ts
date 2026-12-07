@@ -10,7 +10,8 @@
  * the mail never sends it to another host. A template that names a secret
  * variable (see `isSecretName`) is a "secret template" and must satisfy:
  *   - no raw HTML: all markup goes through Pug tags and attributes of the
- *     lists below (no `<` in text, no buffered comment, a bare doctype);
+ *     lists below (no `<` in text, no buffered comment, only a named
+ *     doctype such as `doctype html`);
  *   - a variable as attribute value only as the whole `href` of an `a`, and
  *     only a `*_LINK` or `*_URL` one;
  *   - literal `href` / `src` on an allowed host (or `mailto:`, `cid:`), no
@@ -253,7 +254,7 @@ function alwaysPrintsText (node: PugNode): boolean {
 export type TemplateInspection = {
   /** The secret variables the template names. */
   secretLocals: string[];
-  /** The hosts of its literal links and images, and of the addresses in its text. */
+  /** The hosts of its links and images (a templated host with `*` for each variable label), and of the addresses in its text. */
   hosts: string[];
   /** Addresses in the text of a secret template on a host that is not allowed. */
   warnings: string[];

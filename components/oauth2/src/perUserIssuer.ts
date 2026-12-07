@@ -40,7 +40,7 @@ export type PerUserIssuerOf = (req: unknown) => Promise<PerUserIssuer | null>;
 /** The issuer a request is served by, and its per-user part (null: the configured issuer). */
 export type RequestIssuer = { issuer: string; perUser: PerUserIssuer | null };
 
-/** The setting as a boolean, or null when it is neither a boolean nor `true` / `false`. */
+/** The setting as a boolean (unset: false), or null when it is neither a boolean nor the string `true` / `false`. */
 export function parsePerUserIssuer (value: unknown): boolean | null {
   if (value == null) return false;
   if (typeof value === 'boolean') return value;

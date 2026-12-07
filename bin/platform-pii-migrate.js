@@ -32,10 +32,13 @@
 //   - Skips rows whose key already looks HMAC-shaped (64 lowercase hex
 //     chars), and access-index rows already carrying a `usernameToken` (or a
 //     tombstone carrying neither). Hence the script is idempotent + restartable.
-//   - Touches `user-*` keys (user-core / user-unique / user-indexed) and
-//     `access-index/` rows. DNS-record subdomains are operator infrastructure
-//     names, NOT user PII, so they are stored cleartext and left untouched.
-//     Other PlatformDB namespaces (`core-info/`, `invitation/`, `tls-cert/`,
+//   - Touches `user-*` keys (user-core / user-unique / user-indexed),
+//     `access-index/` rows, and the `consumedBy` of `invitation/` rows (the
+//     consuming account's username, replaced by its token; rows already holding
+//     a token or the deleted-account marker are skipped). DNS-record subdomains
+//     are operator infrastructure names, NOT user PII, so they are stored
+//     cleartext and left untouched.
+//     Other PlatformDB namespaces (`core-info/`, `tls-cert/`,
 //     `acme-account`, `observability/*`, `mail-template/*`,
 //     `access-state/*`, `platform-secrets/*`) likewise stay untouched.
 //   - External ids (`ext-id/` rows) are NOT migrated here: each home core holds
@@ -78,6 +81,7 @@ require('@pryv/boiler').init({
 
 const HEX_64 = /^[0-9a-f]{64}$/;
 const USERNAME_FIELD = 'username';
+const { planInvitationConsumerRehash, applyInvitationConsumerRehash } = require('platform/src/invitationConsumers.ts');
 
 (async () => {
   try {
@@ -110,6 +114,7 @@ const USERNAME_FIELD = 'username';
     console.log('  user-unique/    ' + plan.userUnique.length.toString().padStart(6) + ' cleartext  ' + plan.alreadyHashed.userUnique.toString().padStart(6) + ' already-hashed');
     console.log('  user-indexed/   ' + plan.userIndexed.length.toString().padStart(6) + ' cleartext  ' + plan.alreadyHashed.userIndexed.toString().padStart(6) + ' already-hashed');
     console.log('  access-index/   ' + plan.accessIndex.length.toString().padStart(6) + ' cleartext  ' + plan.alreadyHashed.accessIndex.toString().padStart(6) + ' already-hashed');
+    console.log('  invitation/     ' + invitationRowCount(plan.invitations).toString().padStart(6) + ' cleartext  ' + plan.invitations.alreadyHashed.toString().padStart(6) + ' already-hashed (consumedBy)');
     // External ids are rebuilt by each home core from its local table (which
     // this tool, running on one core, cannot reach): not migrated here.
     const extIdRows = (await platformDB.getAllCoreRows('ext-id/')).length;
@@ -138,6 +143,7 @@ const USERNAME_FIELD = 'username';
     console.log('  user-unique/    ' + counts.userUnique);
     console.log('  user-indexed/   ' + counts.userIndexed);
     console.log('  access-index/   ' + counts.accessIndex);
+    console.log('  invitation/     ' + counts.invitations + ' (consumedBy)');
     if (extIdNote != null) console.log(extIdNote);
     await exitOnceWritten(0);
   } catch (err) {
@@ -196,10 +202,19 @@ async function buildPlan ({ platformDB }) {
     plan.accessIndex.push({ key, entry });
   }
 
+  // --- invitation/ (consumedBy: the account that registered with the token) ---
+  plan.invitations = await planInvitationConsumerRehash(platformDB);
+
   // DNS-record subdomains are operator infrastructure names, not user PII —
   // stored cleartext in all modes, so they are intentionally NOT migrated.
 
   return plan;
+}
+
+function invitationRowCount (invitations) {
+  let rows = 0;
+  for (const count of invitations.consumers.values()) rows += count;
+  return rows;
 }
 
 /** Apply the plan: write hashed row, delete cleartext row. Row-level
@@ -245,6 +260,8 @@ async function applyPlan ({ platformDB, hasher, plan }) {
     await platformDB.setPlatformKv(key, JSON.stringify(entry));
     counts.accessIndex++;
   }
+
+  counts.invitations = await applyInvitationConsumerRehash(platformDB, hasher, plan.invitations);
 
   return counts;
 }

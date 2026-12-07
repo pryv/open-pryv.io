@@ -132,9 +132,9 @@ function isHostName (name: unknown): boolean {
  * problems; an empty list means the entry is valid. Every present key must be
  * one of `a` / `aaaa` / `cname` / `txt` / `mx` / `caa`, at least one must be
  * present, and each value must match its type. A name with a `cname` holds no
- * `mx` nor `caa` (RFC 1034 section 3.6.2; rows mixing a `cname` with `a` or
- * `txt`, accepted by earlier versions, keep being read and answer the CNAME
- * alone). The bare domain's row (`@`) has its own shape: see
+ * `mx` nor `caa` (RFC 1034 section 3.6.2); a `cname` next to `a`, `aaaa` or
+ * `txt` is still accepted (earlier versions wrote such rows) and the name
+ * then answers the CNAME alone. The bare domain's row (`@`) has its own shape: see
  * `validateApexRecord`.
  */
 export function validateDnsRecord (subdomain: unknown, records: unknown): string[] {
@@ -430,8 +430,9 @@ export function toCharacterStrings (value: string): Buffer[] {
 }
 
 /**
- * Normalise a stored DNS row before it is validated: lowercase the subdomain
- * and the CNAME target, and strip one trailing dot from each (the zone-file
+ * Normalise a stored DNS row before it is validated: lowercase the subdomain,
+ * the CNAME target, the MX exchanges and the NS names, and strip one trailing
+ * dot from each (the zone-file
  * form of an absolute name). Both forms are valid DNS and were accepted by
  * earlier versions, so a row written that way keeps resolving. Anything that
  * is not a string is returned unchanged for the validator to refuse.

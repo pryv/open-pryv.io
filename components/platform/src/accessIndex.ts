@@ -6,7 +6,7 @@
  */
 
 /**
- * Access reverse-index — typed rows over PlatformDB's generic key/value
+ * Access reverse-index: typed rows over PlatformDB's generic key/value
  * primitives (same shape as the oauth2 storage layer).
  *
  * Purpose: resolve a bare `accessId` to its owning user + a little
@@ -26,10 +26,10 @@
  * therefore joins the existing PII regime (see PiiHasher / Platform):
  *   - cleartext mode: the row carries the plaintext `username`.
  *   - hashed mode:    the row carries `usernameToken` = hashFor('username',
- *                     …) — the SAME HMAC token the `user-core/` map stores,
+ *                     …), the SAME HMAC token the `user-core/` map stores,
  *                     so token -> core resolution reuses the existing
  *                     pre-hashed lookup. No plaintext username is replicated.
- * The access `name` (user-authored free text) is deliberately NOT stored —
+ * The access `name` (user-authored free text) is deliberately NOT stored:
  * it is not needed for routing and is recoverable from the home core; and
  * the access `token` (a secret) is NEVER stored.
  */
@@ -64,7 +64,7 @@ export interface PlatformIndexHandle {
 }
 
 /**
- * A raw access row (storage form) — only the fields the index reads.
+ * A raw access row (storage form): only the fields the index reads.
  * Timestamps are Pryv unix-timestamps (SECONDS, from `timestamp.now()`), the
  * same unit carried on the access row; the index copies them verbatim so a
  * row's `created` / `lastModified` / `deleted` are all one unit.
@@ -86,7 +86,7 @@ export interface AccessIndexEntry {
   type: string;
   expires?: number | null;
   created: number; // access `created` timestamp (set once)
-  lastModified: number; // timestamp of the last index write (NOT last use)
+  lastModified: number; // the access's `modified` (else `created`), or the time of a delete / tombstone (NOT last use)
   deleted?: number | null; // deletion timestamp; row RETAINED when set
   userDeleted?: boolean; // set when the owning user was erased (tombstone)
 }
@@ -111,8 +111,9 @@ function readStoredUser (entry: AccessIndexEntry): string | null {
 /**
  * Build a complete index entry from an authoritative access row. Stateless
  * (no read-modify-write of the existing index row) so concurrent writers
- * cannot race on field preservation — `created` always comes from the
- * access row, `lastModified` from now.
+ * cannot race on field preservation: `created` comes from the access row
+ * (else `opts.now`, else now), `lastModified` from `opts.lastModified`, else
+ * the row's `modified`, else `created`.
  */
 function buildEntry (platform: PlatformIndexHandle, username: string, row: AccessRowLike, opts: PutOptions = {}): AccessIndexEntry {
   const stored = platform.hashFor(USERNAME_FIELD, username);
@@ -135,7 +136,8 @@ function buildEntry (platform: PlatformIndexHandle, username: string, row: Acces
  * Upsert the index row for an access from its authoritative storage row.
  * Used by the create and update mutation hooks (full-row write), and by the
  * delete hook (via {@link markAccessDeletedInIndex}, which passes `deleted`).
- * Throws on a PlatformDB failure — call sites wrap in {@link safeIndexAccessMutation}.
+ * Throws on a PlatformDB failure: call sites use the non-fatal wrappers
+ * ({@link safeIndexAccessMutation}, {@link reindexAccessNonFatal}).
  */
 export async function putAccessIndex (platform: PlatformIndexHandle, username: string, row: AccessRowLike, opts: PutOptions = {}): Promise<void> {
   const entry = buildEntry(platform, username, row, opts);
@@ -146,7 +148,7 @@ export async function putAccessIndex (platform: PlatformIndexHandle, username: s
  * Mark an access deleted in the index while RETAINING the row (a breach is
  * often scoped after the access was revoked, so it must stay resolvable).
  * Writes a complete row from the authoritative access row captured at delete
- * time — so it also covers the pre-backfill case (no prior index row) without
+ * time, so it also covers the pre-backfill case (no prior index row) without
  * a separate upsert path. Throws; wrap in {@link safeMarkAccessDeleted}.
  */
 export async function markAccessDeletedInIndex (platform: PlatformIndexHandle, username: string, row: AccessRowLike, ts: number = timestamp.now()): Promise<void> {
@@ -174,9 +176,9 @@ export async function listAccessIndexKeys (platform: PlatformIndexHandle): Promi
 }
 
 /**
- * Delete every index row owned by a user — the Art.17 default when a user is
- * erased. The key is the accessId, so this is a prefix scan matching the stored
- * username token, read in ONE query: a read per row would cost one network
+ * Delete every index row owned by a user: the Art.17 default when a user is
+ * erased. The key is the accessId, so this is a scan of the whole prefix
+ * matching the stored username (token in hashed mode), read in ONE query: a read per row would cost one network
  * round trip each on a core that is not the PlatformDB leader (minutes for a
  * few thousand rows). Returns the number of rows removed.
  */
@@ -200,7 +202,7 @@ async function entriesOwnedBy (platform: PlatformIndexHandle, username: string):
 }
 
 /**
- * Tombstone every index row owned by a user — used instead of deletion when
+ * Tombstone every index row owned by a user, used instead of deletion when
  * the operator runs `audit.onUserDelete: keep`. Strips the username/token and
  * sets `userDeleted`, keeping `type` + `deleted` + timestamps so a late-
  * discovered breach can still confirm "this accessId belonged to a since-
@@ -308,7 +310,7 @@ export async function pruneAccessIndexRow (platform: PlatformIndexHandle, key: s
   await platform.setPlatformKv(key, JSON.stringify(entry));
 }
 
-// --- Non-fatal wrappers for the mutation hooks (R4) --- //
+// --- Non-fatal wrappers for the mutation hooks --- //
 //
 // The index is a secondary breach-scoping artefact: a PlatformDB write
 // failure (e.g. rqlite quorum loss) must NEVER break access CRUD. These
@@ -342,7 +344,7 @@ export async function safeMarkAccessDeleted (platform: PlatformIndexHandle, user
 // These fetch the platform handle themselves and narrow a loosely-typed
 // access row, so the three access-creation sites + the update/delete paths
 // call ONE function each without duplicating the platform-fetch + non-fatal
-// wiring. Never reject — a PlatformDB (or platform-init) failure is logged
+// wiring. Never reject: a PlatformDB (or platform-init) failure is logged
 // and swallowed so it can't break access CRUD.
 
 /** A loosely-typed access row as handed by the storage/method layer. */
@@ -365,14 +367,13 @@ export function coerceAccessRow (input: LooseAccessRow | null | undefined): Acce
 export async function reindexAccessNonFatal (username: string, input: LooseAccessRow | null | undefined): Promise<void> {
   const row = coerceAccessRow(input);
   if (row == null) return;
+  const platform = await platformOrNull(`could not index access ${row.id}`);
+  if (platform == null) return;
   try {
-    const { getPlatform } = require('./index.ts');
-    const platform = await getPlatform();
     await putAccessIndex(platform, username, row);
   } catch (err) {
-    // platform is unavailable here (the fetch above failed), so no mode-aware
-    // token is obtainable — the access id identifies the divergent row.
-    logger.warn(`[access-index] platform unavailable, could not index access ${row.id}: ${(err as Error).message}`);
+    // No mode-aware token is logged: the access id identifies the divergent row.
+    logger.warn(`[access-index] could not index access ${row.id}: ${(err as Error).message}`);
   }
 }
 
@@ -380,12 +381,23 @@ export async function reindexAccessNonFatal (username: string, input: LooseAcces
 export async function tombstoneAccessesNonFatal (username: string, inputs: Array<LooseAccessRow | null | undefined>, ts: number): Promise<void> {
   const rows = inputs.map(coerceAccessRow).filter((r): r is AccessRowLike => r != null);
   if (rows.length === 0) return;
+  const platform = await platformOrNull('could not tombstone deleted access(es)');
+  if (platform == null) return;
   try {
-    const { getPlatform } = require('./index.ts');
-    const platform = await getPlatform();
     for (const row of rows) await markAccessDeletedInIndex(platform, username, row, ts);
   } catch (err) {
-    logger.warn(`[access-index] platform unavailable, could not tombstone deleted access(es): ${(err as Error).message}`);
+    logger.warn(`[access-index] could not tombstone deleted access(es): ${(err as Error).message}`);
+  }
+}
+
+/** The platform handle, or null (logged as unavailable, with `what` was not done) when it cannot be had. */
+async function platformOrNull (what: string): Promise<PlatformIndexHandle | null> {
+  try {
+    const { getPlatform } = require('./index.ts');
+    return await getPlatform();
+  } catch (err) {
+    logger.warn(`[access-index] platform unavailable, ${what}: ${(err as Error).message}`);
+    return null;
   }
 }
 
@@ -394,7 +406,7 @@ export async function tombstoneAccessesNonFatal (username: string, inputs: Array
  * delete every row the user owns. Under `audit.onUserDelete: keep`: tombstone
  * instead (strip username, keep type + deleted) so a late-discovered breach can
  * still confirm the accessId belonged to a since-erased account. Takes the
- * platform handle the caller already holds. Never rejects — a failure leaves
+ * platform handle the caller already holds. Never rejects: a failure leaves
  * (repairable) rows rather than blocking the user deletion.
  */
 export async function cleanupUserAccessIndexNonFatal (platform: PlatformIndexHandle, username: string, keepMode: boolean): Promise<void> {

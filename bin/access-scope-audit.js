@@ -23,8 +23,12 @@
 //     does not carry that entry;
 //   - "exceeds level": a granted stream is above the creator's level there
 //     (for example after the creator was narrowed).
+//   - "lacks forced streams": the creator holds forced streams (the
+//     `forcedStreams` feature of accesses migrated from v1) the access does
+//     not carry, so its event reads are not kept inside them; accesses created
+//     before such streams were handed down to the accesses an app creates.
 // Output: counts, then one line per access found (username, access id,
-// creator id). Tokens are never printed.
+// creator id, and the missing stream ids). Tokens are never printed.
 //
 // It also lists the live accesses whose non-personal creator is gone ("no
 // longer managed"): before this release a consent grant revoked through the
@@ -119,8 +123,9 @@ require('@pryv/boiler').init({
       usernames = [args.user];
     }
 
-    const counts = { users: usernames.length, usersConcerned: 0, checked: 0, carveOut: 0, exceedsLevel: 0, creatorGone: 0 };
+    const counts = { users: usernames.length, usersConcerned: 0, checked: 0, carveOut: 0, exceedsLevel: 0, forcedStreams: 0, creatorGone: 0 };
     const lines = [];
+    const forcedLines = [];
     const orphanLines = [];
     for (const username of usernames) {
       const userId = byUsername[username];
@@ -130,7 +135,12 @@ require('@pryv/boiler').init({
       const res = await auditAccessScope(userId, live || [], deleted || []);
       counts.checked += res.checked;
       counts.creatorGone += res.creatorGone;
-      if (res.findings.length > 0) counts.usersConcerned++;
+      if (res.findings.length > 0 || res.forcedStreams.length > 0) counts.usersConcerned++;
+      for (const f of res.forcedStreams) {
+        counts.forcedStreams++;
+        forcedLines.push('    ' + username + ' access ' + f.accessId + ' (' + f.type + ', created by ' + f.creatorId +
+          '): lacks its creator\'s forced streams ' + f.missingStreams.join(', '));
+      }
       for (const f of res.findings) {
         if (f.reason === 'reaches-carve-out') {
           counts.carveOut++;
@@ -156,6 +166,7 @@ require('@pryv/boiler').init({
     console.log('  accesses checked            ' + counts.checked);
     console.log('  reaching a carve-out        ' + counts.carveOut);
     console.log('  exceeding creator\'s level   ' + counts.exceedsLevel);
+    console.log('  lacking forced streams      ' + counts.forcedStreams);
     console.log('  users concerned             ' + counts.usersConcerned);
     console.log('  no longer managed           ' + counts.creatorGone);
     for (const line of lines) console.log(line);
@@ -163,6 +174,16 @@ require('@pryv/boiler').init({
       console.log('');
       console.log('  The accesses listed above reach data their creator cannot. Narrow them');
       console.log('  (accesses.update with a personal token) or delete them; this tool changes nothing.');
+    }
+    if (forcedLines.length > 0) {
+      console.log('');
+      console.log('  Lacking their creator\'s forced streams (created before such streams were handed down):');
+      for (const line of forcedLines) console.log(line);
+      console.log('');
+      console.log('  Their event reads are not kept inside the streams their creator is held to. An');
+      console.log('  accesses.update that sets the permissions of such an access (its own, sent back as');
+      console.log('  read, will do) adds them; or review it with the account owner and delete it');
+      console.log('  (accesses.delete with a personal token); this tool changes nothing.');
     }
     if (orphanLines.length > 0) {
       console.log('');
@@ -219,7 +240,8 @@ function parseArgs (argv) {
 function printUsage (stream) {
   stream.write([
     'List the accesses an app access created that reach further than their creator',
-    '(a stream the creator is kept out of, or a level above the creator\'s).',
+    '(a stream the creator is kept out of, or a level above the creator\'s), and the ones',
+    'lacking forced streams their creator holds.',
     'Report only: nothing is written. Tokens are never printed.',
     '',
     'Usage:',

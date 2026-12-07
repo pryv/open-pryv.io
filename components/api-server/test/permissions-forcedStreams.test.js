@@ -228,4 +228,71 @@ describe('[PFRC] permissions forcedStreams', function () {
       assertSeen(await contentsFor(tokenCreateOnly, { state: 'trashed' }), ['tInA'], ['tInAK']);
     });
   });
+
+  /**
+   * An access holding forced streams (stored as accesses migrated from v1 tag
+   * permissions hold them) hands them down to the shared accesses it creates
+   * or updates: the child reads no event its creator could not.
+   */
+  describe('[PF03] forced streams are handed down to child accesses', function () {
+    let fixtures, username, basePath, personalToken, parentToken;
+
+    before(async function () {
+      await initTests();
+      await initCore();
+      fixtures = getNewFixture();
+      username = cuid();
+      basePath = `/${username}`;
+      personalToken = cuid();
+      parentToken = cuid();
+      const user = await fixtures.user(username, {});
+      await user.access({ type: 'personal', token: personalToken });
+      await user.session(personalToken);
+      await user.stream({ id: 'pfi-a', name: 'A' });
+      await user.stream({ id: 'pfi-forced', name: 'forced' });
+      await user.access({
+        type: 'app',
+        token: parentToken,
+        permissions: [
+          { streamId: 'pfi-a', level: 'read' },
+          { streamId: 'pfi-forced', level: 'read' },
+          { feature: 'forcedStreams', streams: ['pfi-forced'] }
+        ]
+      });
+      await user.event({ id: cuid(), type: 'note/txt', content: 'outside', streamIds: ['pfi-a'] });
+      await user.event({ id: cuid(), type: 'note/txt', content: 'inside', streamIds: ['pfi-a', 'pfi-forced'] });
+    });
+    after(async () => {
+      await fixtures.clean();
+    });
+
+    async function contentsFor (token) {
+      const res = await coreRequest.get(`${basePath}/events`).set('Authorization', token).query({ streams: ['pfi-a'] });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      return res.body.events.map(e => e.content).sort();
+    }
+
+    it('[PFI1] premise: the creator reads only the event inside its forced stream', async function () {
+      assert.deepStrictEqual(await contentsFor(parentToken), ['inside']);
+    });
+
+    it('[PFI2] a shared access it creates reads no event outside the forced stream', async function () {
+      const res = await coreRequest.post(`${basePath}/accesses`).set('Authorization', parentToken)
+        .send({ type: 'shared', name: 'pfi child', permissions: [{ streamId: 'pfi-a', level: 'read' }] });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      assert.ok(res.body.access.permissions.some(p => p.feature === 'forcedStreams' &&
+        JSON.stringify(p.streams) === JSON.stringify(['pfi-forced'])), JSON.stringify(res.body.access.permissions));
+      assert.deepStrictEqual(await contentsFor(res.body.access.token), ['inside']);
+    });
+
+    it('[PFI3] an update of that shared access keeps it inside the forced stream', async function () {
+      const created = await coreRequest.post(`${basePath}/accesses`).set('Authorization', parentToken)
+        .send({ type: 'shared', name: 'pfi child 2', permissions: [{ streamId: 'pfi-forced', level: 'read' }] });
+      assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+      const res = await coreRequest.put(`${basePath}/accesses/${created.body.access.id}`).set('Authorization', parentToken)
+        .send({ permissions: [{ streamId: 'pfi-a', level: 'read' }] });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      assert.deepStrictEqual(await contentsFor(created.body.access.token), ['inside']);
+    });
+  });
 });

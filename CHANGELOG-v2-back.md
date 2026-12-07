@@ -2,6 +2,128 @@
 
 ## Unreleased
 
+### Fixes: forced streams handed down to child accesses
+
+- `AccessLogic.inheritForcedStreams` appends the creator's forced streams to a candidate child once
+  `canManageAsChild` has accepted it (so on `accesses.create`, `accesses.update` of a managed
+  shared access, and the CMC re-grant check, which write the candidate array), in the shape the
+  loader reads. Unit tests `[FSIH1]` to `[FSIH4]`.
+- `scopeAudit` returns `forcedStreams` (access id, type, creator id, missing stream ids) for the
+  live accesses with stream permissions created by a live non-personal access, apart from its
+  `findings`; `bin/access-scope-audit.js` prints them.
+
+### Fixes: OAuth2 grants, client tombstones, client authentication, registry clients
+
+- Refresh grant: the DPoP binding is checked on the non-consuming read of the refresh row; the
+  check after the consume stays (concurrent requests) and gives the row back (`undoConsume`). A
+  failure writing the rotated refresh token removes the new access and gives the consumed row back
+  (`500 server_error`: the client retries with the same token instead of meeting reuse detection).
+  Tests `[RTDP1]`, `[RTDP2]`, `[RTSF1]`.
+- Authorization-code grant: any error after the code is consumed removes the access minted at
+  consent (it was done for capacity refusals only). Test `[ACTH1]`.
+- The `client_credentials` grant writes the session index row (user, access, client, core,
+  expiry), so revocation, introspection and access deletion find its tokens.
+- An unreadable OAuth client revoke tombstone (not JSON, or no positive `revokedAt`) now fails
+  closed: it reads as `UNREADABLE_REVOKE_EPOCH`, so every token of the client is refused until an
+  operator rewrites or removes it, and `pruneRevokedClients` keeps it (it read as epoch 0: nothing
+  refused, and pruned). Test `[CRTB1]`.
+- `authenticateClient` reads the row's `tokenEndpointAuthMethod`: the credentials of another
+  method are not read, and a `client_secret_basic` / `private_key_jwt` row without its credential
+  is refused with a server warning naming the client. Rows without a method keep the rule on the
+  credentials on file. Tests `[OCAM1]` to `[OCAM4]`.
+- Registry clients: an inline `jwks` is refused on a client whose `tokenEndpointAuthMethod` is not
+  `private_key_jwt` (as `jwksUri` and pinned algorithms already were, and as developer
+  registration does). Rows are checked on write only: a stored row is still loaded, and a write
+  that keeps a key set stored before that rule unchanged (approve, review withdrawal, secret
+  rotation, testers) is accepted (`checkedClientRow` takes the stored row it replaces). Tests
+  `[ORKS1]`, `[RJWS1]`, `[RJWS2]`.
+- `lastForwardedValue` (last entry of a forwarding header) is shared from
+  `middleware/src/clientIp.ts` by the OAuth external URI and the worker ingress.
+- `client_credentials` revocation is covered end to end against the real session lookup. Tests
+  `[CCRV1]`, `[CCRV2]`.
+- The OAuth skip warning at boot names every issuer source (`oauth:issuer`, `dnsLess:publicUrl`,
+  `service:api`). Test `[ORNI1]`.
+- Tests lock in that a non-boolean `oauth.audienceBoundSessions` or `oauth.perUserIssuer` refuses
+  the boot. Tests `[CVOB1]`, `[CVOB2]`.
+
+### Fixes: platform unique values, invitation consumers, access index, bootstrap notes
+
+- Platform: removing a unique value only while the account holds it (release, the previous value of
+  an update, a delete operation) is one compare-and-delete on the owner
+  (`replacePlatformKvIfValue(key, owner, null)`), so a value another account claimed meanwhile is
+  never removed. No storage interface change. Tests `[UVCD1]` to `[UVCD6]`.
+- `invitationConsumers.ts`: the plan and rewrite of plain `consumedBy` values used by
+  `bin/platform-pii-migrate.js`, and `rotateInvitationConsumers` (old token to new token for the
+  accounts the core hosts, one conditional update per account found, counts only on a dry run)
+  used by `bin/platform-pii-rotate.js`. Tests `[INVH4]`, `[INVH5]`.
+- Access index: a failed index or tombstone write is logged with its own error; "platform
+  unavailable" only when the platform could not be had. The platform-config snapshot boot line no
+  longer points to a missing document. Tests `[AIXW1]` to `[AIXW3]`.
+- Bootstrap: the description of the stored `lsc` record corrected (the embedded DNS answers `lsc`
+  from the available cores' rows; the record is returned by the join acknowledgement and can feed
+  an operator's own DNS).
+
+### Fixes: webhooks loading, HF metadata cache, syslog formats, mail template status
+
+- `WebhooksService.loadWebhook` (returns whether the webhook was in storage, throws on failure) is
+  what `onCreate` (logs the failure) and `activateWebhook` (lets `onActivate` log it) call.
+- HF `MetadataCache.forSeries` reads and writes its per-event and per-token lists after the load,
+  with no await in between; an `invalidations` counter, bumped by `invalidateEvent` and
+  `forgetUsername`, keeps a load that overlapped an invalidation out of the cache.
+- Audit syslog formats are keyed by their configuration key (no `log/` prefix) in a prototype-free
+  map, looked up by the part of the record type after its first `/`, else `default`.
+- Mail: `effectiveTemplates` keeps the `replacedBy` of a refused row already replaced in its own
+  language (status only, sends unchanged). Test `[MTS8]`. `templateExists` is typed
+  `(view: string) => boolean | Promise<boolean>` in `TemplateRepository.ts` and `index.ts`.
+### Platform configuration: data policy keys
+
+- `business/src/platformConfig/schema.ts`: 46 data policy keys (`versioning`, `uploads`, `webhooks` but
+  `allowedPrivateHosts`, `accessTracking`, `user-account`, `updates`, `auth.usernameChangeLimit`,
+  `account.*`, `managedStorage.onUserDelete` / `retentionDays`, `accountErasure.ledger.retentionDays`),
+  each after a check of its readers (read per call, or captured when the workers start). Cross-checks
+  with the areas' boot checks: `describeWebhooksConfig`, `describeAutoDeletionConfig` (with access
+  tracking, mail and the account app), the mail capability for the registration gate,
+  `describeErasureLedgerConfig`. The ledger's retention: a `localCheck` (a row applies on a core only
+  when it is at least that core's own value, files or the default) and a new `KeyDef.lengthenOnly`
+  check on the row in force, run inside the compare-and-set of `setEntry` and `unsetEntry`
+  (`LengthenOnlyError`, API 409 `platform-config-lengthen-only`, also on the dry run;
+  `bin/platform-config.js` `set` / `unset` print it). `WriteOptions.allowShortening` lifts it, set only by
+  `bin/platform-config.js --shorten-ledger-retention` (`set` / `unset` of that key alone), which first
+  checks it can write the platform trail (`shellActTrail.ts`, as `bin/dns-records.js`) and records the
+  write there (`admin.cli.platformConfig.ledgerRetentionShortened`, new audit method id, an
+  administration act); never set by an API method (unknown parameters are refused).
+  `accessTracking.isActive` is owner-only with a step-up. The limits of the unauthenticated mail paths (`registrationCodesPerIpPerHour`,
+  `addressesPerAccountPerDay`, the two resend cool-downs) are `stepUp` with a schema floor (1, and
+  10000 ms), so a row can neither turn them off nor be loaded at 0.
+- `NOT_IN_STORE`: `audit.active`, `audit.onUserDelete` and `accountErasure.ledger.enabled` YAML-only by
+  decision (the record of the administrators' own acts, the proof of erasures);
+  `webhooks.allowedPrivateHosts` YAML-only by decision (each core's private network, instance metadata
+  included), with its own classification rule; `integrity.*` and `storages.contentIndexes` out (read
+  when the storages start, before the scope load, in the master and in the API workers:
+  `app.initiate()` runs before `runPlatformConfigBoot`); `integrity.algorithm` gets its own
+  classification rule.
+- `versioning.*` read at use: the mall hands the local and managed stores a `versioning` object whose
+  properties read the configuration at each access (`mall/src/index.ts` `liveVersioningSettings`), and
+  the PostgreSQL and SQLite event stores compute what a deletion keeps and whether an update keeps the
+  previous version at each call (`storages/shared/DeletionModesFields.ts` `deletionSettingsOf`,
+  `keepsHistory`). An API worker builds its mall during `app.initiate()` (the attachment access
+  middleware of the events routes), before it loads the platform store's values, so a value captured at
+  the build never followed a row. The stores no longer carry `deletionSettings` / `keepHistory`
+  properties.
+- `api-server/src/expressApp.ts`: the JSON body parser is built at the first request (after the worker
+  loaded the platform store's values), as the attachment parser already was.
+- `config/lockdown-profiles/gitops.yml`: the new keys.
+- Tests: `[PCD]` (business unit; `[PCD6]` the private hosts stay in the files, `[PCD7]` the mail limits'
+  floor, `[PCD8]` the ledger retention only lengthens through a write), `[PDX13]` (the same over HTTP, no
+  parameter lifts it), `[PDX14]` (the command-line flag lowers and removes the row and writes the trail
+  records; without it, `--force` or not, refused; on another key or command refused), `[PDX]` (api-server; `[PDX1]` checks what a worker's start reads for each restart key,
+  `[PDX5B]` a webhook call times out at the row's `requestTimeoutMs`, `[PDX9B]` a private-hosts row put in
+  the store is not loaded, `[PDX11]` an update and a deletion follow the `versioning` rows in stores built
+  before them, `[PDX12]` the JSON body parser bounded by the row). `[PLCS7]` lists
+  `auth.usernameChangeLimit` as a replace-and-pin key, `[PLCS11]` the ledger retention's `localCheck`;
+  `[CFC1]` fixture (`integrity.algorithm` and `webhooks.allowedPrivateHosts` have their own rule).
+  `[EGVI]` and `[CSV6]` turn versioning on through the configuration instead of a store property.
+
 ### Fixes: access-scope matching by base id, one usable-core-url check
 
 - `accessMatchesQuery` (utils `eventMatchQuery`) takes an optional `accessKey` mapping an access id

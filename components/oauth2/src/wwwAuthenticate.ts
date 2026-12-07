@@ -6,11 +6,11 @@
  */
 
 /**
- * OAuth2 — WWW-Authenticate challenge header builders (RFC 6750 §3).
+ * OAuth2: WWW-Authenticate challenge header builders (RFC 6750 §3).
  *
- * Used by components/middleware/getAuth.ts on 401 responses. The
- * helpers keep the header-format minutiae in one place so middleware
- * stays clean.
+ * Exported by the component (`WWW_AUTHENTICATE_BEARER`) for hosts that build
+ * a challenge. The data API does not call them: its challenges are written
+ * where the access is checked (business MethodContext.ts).
  */
 
 import type { OAuth2Error } from './errorMap.ts';
@@ -34,10 +34,10 @@ export function WWW_AUTHENTICATE_BEARER (
 }
 
 /**
- * `DPoP`-scheme challenge — same shape as Bearer, different scheme
- * keyword. Not emitted by the current surface; reserved so the
- * middleware edit that adds DPoP support can reference both schemes
- * consistently.
+ * `DPoP`-scheme challenge: same shape as Bearer, different scheme
+ * keyword, plus the `algs` the server accepts. Not used: the data API's
+ * DPoP challenge is written by MethodContext.ts, and this builder is not
+ * exported from the component index.
  */
 export function WWW_AUTHENTICATE_DPOP (
   realm: string = 'pryv.io',

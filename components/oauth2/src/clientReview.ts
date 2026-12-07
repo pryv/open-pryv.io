@@ -222,7 +222,7 @@ export async function approveClient (platform: PlatformDB, clientId: string,
       next = withEntry({ ...next, validation: { app: { v: VALIDATION_DIGEST_VERSION, at: now, by: opts.by, digest: current as string } } },
         { from: status, to: status, reason: 'validate' }, opts, now);
     }
-    return checkedClientRow(next, now);
+    return checkedClientRow(next, now, row);
   });
 }
 
@@ -234,7 +234,7 @@ export async function withdrawReview (platform: PlatformDB, clientId: string, op
     const status = row.status ?? 'active';
     const next: OAuthClient = { ...row };
     delete next.validation;
-    return checkedClientRow(withEntry(next, { from: status, to: status, reason: 'unvalidate' }, opts, now), now);
+    return checkedClientRow(withEntry(next, { from: status, to: status, reason: 'unvalidate' }, opts, now), now, row);
   });
 }
 
@@ -398,7 +398,7 @@ export async function approveSubmission (platform: PlatformDB, clientId: string,
     const status = next.status ?? 'active';
     next = withEntry({ ...next, validation: { app: { v: VALIDATION_DIGEST_VERSION, at: now, by: opts.by, digest } }, updatedAt: now },
       { from: status, to: status, reason: 'validate', ...(submission.fields.length > 0 ? { fields: submission.fields } : {}) }, opts, now);
-    return checkedClientRow(next, now);
+    return checkedClientRow(next, now, row);
   });
 }
 

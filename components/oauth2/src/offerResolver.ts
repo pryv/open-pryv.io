@@ -6,23 +6,23 @@
  */
 
 /**
- * OAuth2 — `cmc:<offer-name>` scope resolution.
+ * OAuth2: `cmc:<offer-name>` scope resolution.
  *
  * A cmc scope token references a consent offer registered on the
- * client (`OAuthClient.cmcOffers[<name>].capabilityUrl` — an open-link
+ * client (`OAuthClient.cmcOffers[<name>].capabilityUrl`: an open-link
  * `consent/request-cmc` capability published by the app's account).
  * At /oauth2/authorize time this module reads the offer through the
  * capability connection and returns the granular grant material the
  * consent UI displays and the accept path mints.
  *
  * Reuses the cmc component's own capability-read + permission
- * normalization primitives — the offer wire contract lives in ONE
+ * normalization primitives: the offer wire contract lives in ONE
  * place (cmc/src/acceptOrchestration.ts + the permission-lexicon
  * single point it delegates to).
  *
  * Capability lifecycle nuance: an `invalidated` open-link capability
  * still answers reads (only its responses stream is write-blocked), so
- * a stale offer surfaces at accept time with a typed cmc error — same
+ * a stale offer surfaces at accept time with a typed cmc error, the same
  * behavior as the native CMC accept flow.
  */
 
@@ -54,7 +54,7 @@ export type ResolvedOffer = {
   offerName: string;
   capabilityUrl: string;
   capabilityId: string | null;
-  /** Offer event id — the stable key linking data-grant accesses back
+  /** Offer event id: the stable key linking data-grant accesses back
    * to this offer (`clientData.cmc.offerEventId`), used to detect a
    * re-authorization by the same user. */
   offerEventId: string | null;
@@ -63,7 +63,7 @@ export type ResolvedOffer = {
    * validation, `optIn` for display only (it decides whether the entry
    * opens selected, never what may be granted). */
   permissions: Array<Record<string, unknown>>;
-  /** Default FALSE — the consent is ALL OR NOTHING; true lets the user
+  /** Default FALSE: the consent is ALL OR NOTHING; true lets the user
    * cherry-pick entries (mandatory ones stay locked). */
   allowUserChoice: boolean;
   title?: LocalizableText;
@@ -83,7 +83,8 @@ export class OfferResolveError extends Error {
 
 /**
  * The offer's URL is the client's: read like any counterparty's
- * (private and reserved destinations, http and redirects refused).
+ * (private and reserved destinations, http unless
+ * `cluster.allowInsecurePeerUrl`, and redirects refused).
  */
 const guardedFetch = ((url: string, init?: Parameters<typeof peerFetch>[1]) => peerFetch(url, init)) as unknown as typeof fetch;
 
@@ -97,7 +98,7 @@ type ResolveDeps = {
  * that travels as a redirect URL parameter. The signed state is a
  * mandatory hop of every authorization; an over-large offer would blow
  * the URL length budget (availability) and inflate every downstream
- * verify. Enforced at resolve time — an offer past either bound is
+ * verify. Enforced at resolve time: an offer past either bound is
  * rejected as an invalid scope rather than propagated.
  */
 const MAX_PERMISSION_ENTRIES = 100;

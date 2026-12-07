@@ -67,7 +67,7 @@ class Application {
     const logger = this.logger;
     logger.info('Webhooks service is mounting services');
     const settings = this.settings;
-    // Connect to MongoDB
+    // The storage layer of the configured engine
     const storageLayer = await storage.getStorageLayer();
     // Construct the service
     const service: WebhooksServiceLike = new services.WebhooksService({

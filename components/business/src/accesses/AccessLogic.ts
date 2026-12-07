@@ -610,9 +610,35 @@ class AccessLogic {
     // can only manage shared accesses with permissions
     if (!hasStreamPermissions) return false;
 
-    // Accepted: carry this access's narrower entries into the child.
+    // Accepted: carry this access's forced streams and narrower entries into the child.
+    this.inheritForcedStreams(candidate);
     await this.inheritCarveOuts(candidate);
     return true;
+  }
+
+  /**
+   * Append this access's forced streams to the candidate child, in the shape
+   * they are stored in (`{ feature: 'forcedStreams', streams }`, the union of
+   * every such entry), so the child's event reads stay inside them as this
+   * access's do. Without it a holder could create a child that reads around
+   * the constraint. A candidate cannot ask for forced streams itself
+   * (`_canCreateAccessWithFeaturePermission` refuses the name), so this is
+   * the only entry of that feature it carries.
+   *
+   * Mutates `candidate.permissions` in place: callers persist that array.
+   */
+  inheritForcedStreams (candidate: { permissions?: Permission[] }) {
+    const streams: string[] = [];
+    for (const perm of (this.permissions ?? []) as unknown as Array<Record<string, unknown> | null>) {
+      if (perm?.feature !== 'forcedStreams' || !Array.isArray(perm.streams)) continue;
+      for (const streamId of perm.streams) {
+        if (typeof streamId === 'string' && !streams.includes(streamId)) streams.push(streamId);
+      }
+    }
+    if (streams.length === 0) return candidate;
+    if (!Array.isArray(candidate.permissions)) candidate.permissions = [];
+    candidate.permissions.push({ feature: 'forcedStreams', streams } as unknown as Permission);
+    return candidate;
   }
 
   /**

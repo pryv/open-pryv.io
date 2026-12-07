@@ -43,4 +43,30 @@ const DeletionModesFields: Record<string, string[]> = {
   ]
 };
 
-export { DeletionModesFields };
+/** The `versioning` settings a store reads: `versioning` of the configuration. */
+type VersioningSettings = { deletionMode?: string; forceKeepHistory?: boolean } | null | undefined;
+
+type DeletionSettings = {
+  mode: string;
+  fields: string[];
+  removeAttachments: boolean;
+};
+
+/**
+ * What a deletion keeps, from the settings as they are now. The stores call
+ * it at each deletion: their settings read the configuration at each access
+ * (mall), so a value of the platform store applies to the next deletion.
+ */
+function deletionSettingsOf (versioning: VersioningSettings): DeletionSettings {
+  const mode = versioning?.deletionMode || 'keep-nothing';
+  const fields = DeletionModesFields[mode] || ['integrity'];
+  return { mode, fields, removeAttachments: fields.includes('attachments') };
+}
+
+/** Whether an update or a deletion keeps the previous version, from the settings as they are now. */
+function keepsHistory (versioning: VersioningSettings): boolean {
+  return versioning?.forceKeepHistory === true;
+}
+
+export { DeletionModesFields, deletionSettingsOf, keepsHistory };
+export type { DeletionSettings, VersioningSettings };

@@ -13,8 +13,9 @@
  *   `allowList` (only documents on `allowedHosts` become clients) or `any`
  *   (any https host that passes the URL rules); `deniedHosts` is refused in
  *   both modes. A host entry is a lower-case host name (exact match), with
- *   `:port` for another port than 443, or `*.example.com` (exactly one more
- *   label, never the apex).
+ *   `:port` for another port than 443, or `*.example.com` (on `allowedHosts`
+ *   exactly one more label, never the apex; on `deniedHosts` the apex and
+ *   every depth below it, see `hostListed`).
  * - The cache and fetch bounds (`cacheSeconds`, `staleGraceSeconds`,
  *   `negativeCacheSeconds`, `fetchTimeoutMs`, `maxDocumentBytes`,
  *   `fetchesPerMinute`), and the bounds of rows written before any consent

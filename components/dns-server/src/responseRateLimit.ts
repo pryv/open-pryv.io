@@ -9,7 +9,8 @@
  * Response rate limit of the embedded DNS over UDP (`dns.responseRateLimit`).
  *
  * A UDP source address can be forged, and every query for a random
- * `<name>.<domain>` costs PlatformDB reads (core info, then username). Each
+ * `<name>.<domain>` costs PlatformDB reads (the username, and the core info
+ * when the refreshed core list is stale). Each
  * client network (/24 for IPv4, /56 for IPv6) gets at most `perSecond` such
  * lookup answers a second, counted together whatever the name; answers that
  * need no lookup (apex, static names, service names, hosted sites) are not

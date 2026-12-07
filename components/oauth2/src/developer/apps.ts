@@ -73,7 +73,7 @@ export const PREFIX_REQUESTS = 'oauth-dev-requests/';
 export const MAX_ROTATIONS_PER_DAY = 10;
 /** Publisher requests that change the row, a day, per account. */
 export const MAX_PUBLISHER_REQUESTS_PER_DAY = 10;
-/** How many `developer-submit` entries a client trail keeps (the reviewers' entries are never pushed out by them). */
+/** How many `developer-submit` entries a client trail keeps (past that, the oldest of them goes, not another entry). */
 export const MAX_SUBMIT_LOG_ENTRIES = 10;
 export const DAY_MS = 24 * 3600 * 1000;
 /** An index entry whose row never came (or is gone) is dropped once this old. */
@@ -282,7 +282,12 @@ function assertAudiencesAllowed (config: ConfigReader, audiences: unknown, code:
   throw new DeveloperError(code, problem, { problems: [problem] });
 }
 
-/** A client trail with one more entry of the developer's own acts: at most MAX_SUBMIT_LOG_ENTRIES of them are kept, never pushing out another. */
+/**
+ * A client trail with one more entry of the developer's own acts: at most
+ * MAX_SUBMIT_LOG_ENTRIES of them are kept (the oldest of them dropped, not
+ * another entry); then a trail longer than MAX_STATUS_LOG drops its oldest
+ * entries, whatever they are.
+ */
 function appendDeveloperEntry (log: OAuthClient['statusLog'], entry: NonNullable<OAuthClient['statusLog']>[number]): NonNullable<OAuthClient['statusLog']> {
   const all = [...(Array.isArray(log) ? log : []), entry];
   let drop = Math.max(0, all.filter((e) => e.reason === 'developer-submit').length - MAX_SUBMIT_LOG_ENTRIES);
@@ -295,11 +300,14 @@ function appendDeveloperEntry (log: OAuthClient['statusLog'], entry: NonNullable
 
 // --- Checks on a row built from a registration --- //
 
-/** The row through the registration rules, and its scope through the installed grammar. */
-function checkRow (row: OAuthClient, now: number, code: 'invalid-registration' | 'invalid-draft'): OAuthClient {
+/**
+ * The row through the registration rules, and its scope through the installed
+ * grammar. `stored`: the row a draft is applied over, if any.
+ */
+function checkRow (row: OAuthClient, now: number, code: 'invalid-registration' | 'invalid-draft', stored?: OAuthClient): OAuthClient {
   let checked: OAuthClient;
   try {
-    checked = checkedClientRow(row, now);
+    checked = checkedClientRow(row, now, stored);
   } catch (err) {
     throw new DeveloperError(code, (err as Error).message, { problems: [(err as Error).message] });
   }
@@ -328,7 +336,7 @@ export function draftCandidate (stored: OAuthClient, draftContent: unknown, now:
     throw new DeveloperError('invalid-draft', 'A draft may not switch the application to or from client_secret_basic: ' +
       'register another application for that.');
   }
-  const row = checkRow(applyRegistration(stored, registration), now, 'invalid-draft');
+  const row = checkRow(applyRegistration(stored, registration), now, 'invalid-draft', stored);
   return { row, digest: validationDigest(row) as string };
 }
 
@@ -344,9 +352,9 @@ export type CreateOutcome = { app: AppView; clientSecret?: string };
 
 /**
  * A new client for the account: refused while the publisher is suspended,
- * unless `whoMayRegister` admits the account (`validatedPublishers`: its
- * publisher row is validated), when the current developer terms are not
- * accepted, and past the limits (apps held, creations a day). The client is
+ * when `whoMayRegister` does not admit the account (`validatedPublishers`:
+ * its publisher row must be validated), when the current developer terms are
+ * not accepted, and past the limits (apps held, creations a day). The client is
  * written at once, status `active`, its regions those of the publisher row
  * (none: reviewed at scope platform). A `client_secret_basic` client gets a
  * secret, answered here once.
@@ -424,13 +432,15 @@ export type SubmitOutcome = { app: AppView; applied: boolean; pending: boolean }
  * - the client's app review stands (App Validated): nothing applied, the
  *   row gets `pending` (the digest of the registration submitted); a second
  *   submit replaces it. Exception: a draft that leaves the review digest
- *   unchanged is applied at once, with no `pending`. `requestReview: false`
- *   is refused here.
+ *   unchanged is applied at once, without a new `pending` (an earlier one is
+ *   kept), unless the row is `suspended` or under `review`. `requestReview:
+ *   false` is refused here.
  * - otherwise: the draft is applied to the row at once (status unchanged:
  *   no review hold) and `pending` set to the digest of the row as applied
  *   (the request for an app review), unless `requestReview: false`, which
- *   applies only (and drops a `pending` the change made out of date). A row
- *   `suspended` or under `review` is never changed: it only gets `pending`.
+ *   applies only (and drops any `pending`). A row `suspended` or under
+ *   `review` is never changed: it only gets `pending` (`requestReview`
+ *   is not read for it).
  *
  * `draftModified` (required) is the `modified` time of the draft event as
  * the submitter read it: a draft changed since (a team member may update it
@@ -497,7 +507,10 @@ export async function submitApp (deps: DeveloperDeps, actor: DeveloperActor, par
       }
       const app = stored.validation!.app!;
       const version = Number.isInteger(app.v) ? app.v as number : 1;
-      if (validationDigest(candidate, version) === app.digest) {
+      // A row suspended or under review is never changed, even by a draft
+      // the review digest does not see (`contacts`, `softwareId`).
+      const held = stored.status === 'suspended' || stored.status === 'review';
+      if (!held && validationDigest(candidate, version) === app.digest) {
         // Nothing the review covers changed: applied at once.
         next = candidate;
         outcome = { applied: true, pending: stored.pending != null };
@@ -599,27 +612,30 @@ Promise<{ app: AppView; clientSecret: string }> {
     throw new DeveloperError('too-many-rotations', `The secret of this application was replaced ${MAX_ROTATIONS_PER_DAY} times in a day, the most it may.`,
       { limit: MAX_ROTATIONS_PER_DAY, retryAfterSeconds: Math.max(1, Math.ceil((refusedUntil - now) / 1000)) });
   }
+  // Nothing written (no secret minted, or the update refused or failed): the
+  // rotation is not counted.
   let secret: Awaited<ReturnType<typeof mintSecret>>;
+  let done: { result: OAuthClient } | null | undefined;
   try {
     secret = await mintSecret();
+    done = await updatePlatformKv(store(deps), PREFIX_CLIENT + live.clientId, (raw) => {
+      const stored = parseRow(raw);
+      if (!owned(stored, actor.userId) || stored.tokenEndpointAuthMethod !== 'client_secret_basic') throw unknownClient(live.clientId);
+      const { previousSecretHash: _h, previousSecretExpiresAt: _e, ...rest } = stored;
+      const row: OAuthClient = {
+        ...rest,
+        clientSecretHash: secret.hash,
+        ...((keep as number) > 0 && typeof stored.clientSecretHash === 'string'
+          ? { previousSecretHash: stored.clientSecretHash, previousSecretExpiresAt: now + (keep as number) * 1000 }
+          : {}),
+        updatedAt: now,
+      };
+      return { next: JSON.stringify(checkedClientRow(row, now, stored)), result: row };
+    });
   } catch (err) {
     await deps.platform.releaseWindowedCounter(counter).catch(() => {});
     throw err;
   }
-  const done = await updatePlatformKv(store(deps), PREFIX_CLIENT + live.clientId, (raw) => {
-    const stored = parseRow(raw);
-    if (!owned(stored, actor.userId) || stored.tokenEndpointAuthMethod !== 'client_secret_basic') throw unknownClient(live.clientId);
-    const { previousSecretHash: _h, previousSecretExpiresAt: _e, ...rest } = stored;
-    const row: OAuthClient = {
-      ...rest,
-      clientSecretHash: secret.hash,
-      ...((keep as number) > 0 && typeof stored.clientSecretHash === 'string'
-        ? { previousSecretHash: stored.clientSecretHash, previousSecretExpiresAt: now + (keep as number) * 1000 }
-        : {}),
-      updatedAt: now,
-    };
-    return { next: JSON.stringify(checkedClientRow(row, now)), result: row };
-  });
   return { app: await appView(deps, done!.result), clientSecret: secret.plaintext };
 }
 
@@ -653,7 +669,7 @@ export async function setAppTesters (deps: DeveloperDeps, actor: DeveloperActor,
     if (!owned(stored, actor.userId)) throw unknownClient(live.clientId);
     const { testers: _t, ...rest } = stored;
     const row = { ...rest, ...(list.length > 0 ? { testers: list } : {}), updatedAt: now } as OAuthClient;
-    return { next: JSON.stringify(checkedClientRow(row, now)), result: row };
+    return { next: JSON.stringify(checkedClientRow(row, now, stored)), result: row };
   });
   return { app: await appView(deps, done!.result) };
 }

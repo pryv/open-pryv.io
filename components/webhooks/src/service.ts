@@ -99,6 +99,22 @@ class WebhooksService {
   }
 
   async onCreate (usernameWebhook: UsernameWebhook) {
+    // An event listener: a failed load is logged, never an unhandled rejection
+    // (there is no handler for those in the server process, so one would stop
+    // the worker).
+    try {
+      await this.loadWebhook(usernameWebhook);
+    } catch (err) {
+      this.logger.error(`Could not load webhook ${usernameWebhook.webhook?.id} for ${usernameWebhook.username}: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Loads the webhook named by the message from storage and runs it in place
+   * of its running copy. Returns false when it is not in storage; a storage or
+   * account lookup failure is thrown.
+   */
+  async loadWebhook (usernameWebhook: UsernameWebhook): Promise<boolean> {
     const username = usernameWebhook.username;
     const usersRepository = await getUsersRepository();
     const userId = await usersRepository.getUserIdForUsername(username);
@@ -112,9 +128,10 @@ class WebhooksService {
     const stored = await this.repository.getById(user, usernameWebhook.webhook.id);
     if (stored == null) {
       this.logger.warn(`Webhook ${usernameWebhook.webhook.id} for ${username} not found in storage, not loaded.`);
-      return;
+      return false;
     }
-    this.addWebhook(username, stored);
+    await this.addWebhook(username, stored);
+    return true;
   }
 
   async onActivate (usernameWebhook: UsernameWebhook) {
@@ -166,9 +183,11 @@ class WebhooksService {
     }
     // Reloaded from storage (the reactivation is stored), not flipped in
     // memory: the stored webhook says what it may do (a secret that does not
-    // open keeps it from calling at all). The reload replaces the running copy.
-    await this.onCreate({ username, webhook: { id: stoppedWebhook.id } });
-    this.logger.info(`Reactivated webhook ${stoppedWebhook.id} for ${username}`);
+    // open keeps it from calling at all). The reload replaces the running copy;
+    // a failure is thrown to the caller.
+    if (await this.loadWebhook({ username, webhook: { id: stoppedWebhook.id } })) {
+      this.logger.info(`Reactivated webhook ${stoppedWebhook.id} for ${username}`);
+    }
   }
 
   stopWebhook (username: string, webhookId: string) {

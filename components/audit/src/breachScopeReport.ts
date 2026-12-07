@@ -6,7 +6,7 @@
  */
 
 /**
- * Breach-scope report builder — a PURE module (no storage / config / I/O).
+ * Breach-scope report builder: a PURE module (no storage / config / I/O).
  *
  * Given the audit rows recorded against a single access over a time window,
  * plus the authoritative access row and the reverse-index entry, it produces
@@ -14,7 +14,7 @@
  * (categories + approximate number of records/subjects affected), rendered as
  * a canonical JSON object and an auditor-facing Markdown document.
  *
- * The audit log carries method + query scope + record COUNT only — never event
+ * The audit log carries method + query scope + record COUNT only, never event
  * bodies or event types. So this report classifies by stream and method and
  * quantifies by record count, and says so explicitly. Deriving event-type
  * categories would require re-querying CURRENT event storage (post-hoc state,
@@ -31,7 +31,7 @@ export const REPORT_VERSION = 1;
 /** An audit row as read from the per-user audit storage. */
 export interface AuditRow {
   streamIds: string[];
-  type: string; // 'audit-log/pryv-api' | 'audit-log/pryv-api-error'
+  type: string; // 'audit-log/pryv-api' | 'audit-log/pryv-api-error', or a server record type (SERVER_RECORD_TYPES)
   time: number; // pryv seconds
   content: {
     action?: string;
@@ -100,7 +100,7 @@ function classOf (action: string | undefined): string {
   return 'other';
 }
 
-/** Static caveats — every entry emitted unconditionally (the report is a bug
+/** Static caveats: every entry emitted unconditionally (the report is a bug
  * without them). No socket.io caveat: that hole is fixed and audited now. */
 export const CAVEATS: Array<{ code: string; text: string }> = [
   { code: 'G2', text: 'Methods excluded by the active audit storage filter leave no storage row; syslog-only methods appear audited but have no storage row. The active filter config is printed below as evidence.' },
@@ -159,6 +159,8 @@ export interface BreachScopeReport {
     serialsSeen: string[];
     indexRow: Record<string, unknown> | null;
     indexDivergence: boolean;
+    /** Whether the home core's access row was found (false: the facts come from the index entry). */
+    rowFound: boolean;
   };
   activity: {
     totalCalls: number;
@@ -252,8 +254,8 @@ export function buildReport (
   let maxScopedStreamCount = 0;
 
   for (const row of auditRows) {
-    // What the server did (to the access, or the account's creation) is
-    // listed, not counted as a call of it.
+    // What the server did (to the access, or to the account) is listed in
+    // the byAction histogram, not counted as a call of it.
     const isCall = !SERVER_RECORD_TYPES.has(row.type);
     if (isCall) totalCalls++;
     const action = row.content?.action;
@@ -292,7 +294,7 @@ export function buildReport (
         const ssi = row.content?.scopedStreamIds;
         // The wildcard sentinel carries scopedStreamCount = the full expansion
         // size (e.g. 37) while scopedStreamIds is ['*'] (length 1). That is NOT
-        // truncation of an id list — a full-account read is a distinct breach
+        // truncation of an id list: a full-account read is a distinct breach
         // narrative (fullScopeReads), never conflated with a capped explicit
         // read. Exclude the sentinel from both the truncation flag and the
         // capped-read category-count survivor.
@@ -370,7 +372,8 @@ export function buildReport (
       permissions: accessRow?.permissions ?? [],
       serialsSeen: [...serialsSeen].sort(),
       indexRow: indexEntry,
-      indexDivergence
+      indexDivergence,
+      rowFound: accessRow != null
     },
     activity: {
       totalCalls,
@@ -479,7 +482,11 @@ export function renderMarkdown (report: BreachScopeReport): string {
   L.push(`- type: ${r.access.type ?? '(unknown)'}`);
   L.push(`- created: ${isoOrNull(r.access.created)}  expires: ${r.access.expires ?? 'never'}  revoked: ${r.access.deleted ?? 'no'}`);
   L.push(`- versions (serials) active during the window: ${r.access.serialsSeen.length ? r.access.serialsSeen.join(', ') : '(none seen)'}`);
-  if (r.access.indexDivergence) L.push('- ⚠ index divergence: no authoritative access row found; facts fall back to the index entry.');
+  if (r.access.indexDivergence) {
+    L.push(r.access.rowFound
+      ? '- ⚠ index divergence: the index entry disagrees with the home core\'s access row (type, creation, revocation or expiry); the row wins, the facts above come from it.'
+      : '- ⚠ index divergence: no authoritative access row found; facts fall back to the index entry.');
+  }
   L.push('');
   L.push('Declared permissions (worst-case bound on what this access could touch):');
   L.push('');

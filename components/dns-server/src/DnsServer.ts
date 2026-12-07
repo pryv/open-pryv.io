@@ -6,7 +6,15 @@
  */
 
 /**
- * Optional DNS server for resolving {username}.{domain} to core IPs.
+ * Optional embedded DNS server, authoritative for `dns.domain` (a name outside
+ * it is REFUSED). Inside the domain it answers, in this order: the bare domain
+ * (the store's `@` row, else `dns.records.root`, NS and SOA generated when
+ * neither gives them); `lsc` and the service names `reg` / `access` / `mfa`
+ * (every core not marked unavailable); hosted sites (the cores advertising
+ * them); static entries and stored records (`dns.staticEntries`, PlatformDB
+ * rows such as `_acme-challenge`); then `<coreId>` and `<username>` from
+ * PlatformDB (NXDOMAIN when neither exists; SERVFAIL instead while the stored
+ * records were never read).
  *
  * The server owns its own UDP (dgram) and TCP (net) listeners and validates
  * every incoming message on the raw buffer (see `wire.ts`) before anything
@@ -291,7 +299,7 @@ class DnsServer {
 
   /**
    * @param opts.config - @pryv/boiler config
-   * @param opts.platform - Platform instance (needs getAllDnsRecords/setDnsRecord/deleteDnsRecord for persistence; DNS-record methods are optional — absence disables PlatformDB persistence)
+   * @param opts.platform - Platform instance (needs getAllDnsRecords/setDnsRecord/deleteDnsRecord for persistence; DNS-record methods are optional: without them no DNS record is persisted to nor read from PlatformDB)
    * @param opts.logger - logger with .info/.warn/.error
    * @param [opts.platformRefreshIntervalMs] - override refresh interval (tests)
    * @param [opts.tcpIdleTimeoutMs] - override the TCP idle timeout (tests)
@@ -305,7 +313,7 @@ class DnsServer {
     this.#domain = config.get('dns:domain') as string;
     this.#ttl = (config.get('dns:defaultTTL') as number) || 300;
     this.#fileApex = this.#readFileApex((config.get('dns:records:root') as Record<string, unknown>) || {});
-    // Deep-copy static entries from config so runtime updates don't mutate config
+    // Copy static entries from config into a working map, so runtime updates replace map values and never mutate config
     const configEntries = (config.get('dns:staticEntries') as Record<string, DnsRecordEntry>) || {};
     for (const [k, v] of Object.entries(configEntries)) this.#staticEntries.set(k, v);
     this.#configKeys = new Set(Object.keys(configEntries));
@@ -428,7 +436,8 @@ class DnsServer {
 
   /**
    * NS: `<coreId>.<domain>` for every core whose core-info row says it runs
-   * a DNS server and has an address, this core included, in core-id order.
+   * a DNS server (this core's row whatever its `dns` flag) and has an
+   * address, in core-id order; this core alone when no row qualifies.
    * A core marked unavailable (pre-registered and not joined yet, or taken
    * out) is left out, as from the cluster names: resolvers keep the NS set,
    * and a core that does not answer in it is a lame nameserver for every
@@ -467,8 +476,10 @@ class DnsServer {
   /**
    * What this core's DNS serves for its zone: the bare domain type by type
    * with its source, this core's static entries compared with the store, the
-   * names the platform answers itself, and the cores that would drop the new
-   * record kinds.
+   * names the platform reserves (core ids, `lsc` and the service names, hosted
+   * sites, which it answers itself, and the OAuth issuer label, answered only
+   * through a static entry or a stored record), and the cores that would drop
+   * the new record kinds.
    */
   zoneView (): ZoneView {
     const apex = {} as ZoneView['apex'];
@@ -556,15 +567,17 @@ class DnsServer {
   }
 
   /**
-   * Reload runtime DNS records from PlatformDB. Config entries are authoritative —
-   * they are NOT overwritten. Runtime entries that no longer exist in PlatformDB
-   * are removed from the in-memory map. A stored row is normalised first
-   * (lowercase, one trailing dot stripped from the name and the CNAME target);
-   * a row still invalid after that is skipped (never served) with a warning
-   * naming it, logged once while it stays refused.
+   * Reload the core-info rows and the runtime DNS records from PlatformDB.
+   * Config entries are authoritative: they are NOT overwritten. Runtime entries
+   * that no longer exist in PlatformDB are removed from the in-memory map. A
+   * stored row is normalised first (lowercase, one trailing dot stripped from
+   * the name, the CNAME target, MX exchanges and NS names); a row still invalid
+   * after that is skipped (never served) with a warning naming it, logged once
+   * while it stays refused. A failed core-info read keeps the previous rows; a
+   * failed record read rejects.
    *
-   * No-op if the platform instance doesn't expose `getAllDnsRecords` (allows the
-   * DnsServer to be used with a minimal platform mock in tests).
+   * When the platform instance doesn't expose `getAllDnsRecords` (a minimal
+   * platform mock in tests), only the core-info rows are reloaded.
    *
    * The `@` row is the bare domain: it replaces this core's
    * `dns.records.root` type by type (see #computeApex).
@@ -980,11 +993,13 @@ class DnsServer {
   }
 
   /**
-   * Update a runtime DNS entry at runtime (e.g. from admin API / ACME).
-   * Persists the record to PlatformDB when the platform exposes `setDnsRecord`,
-   * so it survives restart and replicates to other cores.
-   * Config-sourced static entries are authoritative and cannot be shadowed —
-   * an attempt to update one throws an error. An invalid record is rejected.
+   * Update a runtime DNS entry directly on this server. The admin API and ACME
+   * do not call this: they write PlatformDB and then trigger
+   * `refreshFromPlatform`. Persists the record to PlatformDB when the platform
+   * exposes `setDnsRecord`, so it survives restart and replicates to other
+   * cores. Config-sourced static entries are authoritative and cannot be
+   * shadowed: an attempt to update one throws an error. An invalid record is
+   * rejected (throws).
    *
    * @param subdomain - e.g. '_acme-challenge'
    * @param records - e.g. { txt: ['validation-token'] } or { cname: 'target.example.com' }
@@ -1020,7 +1035,9 @@ class DnsServer {
   }
 
   /**
-   * Delete a runtime DNS entry. No-op for config-sourced static entries.
+   * Delete a runtime DNS entry (from PlatformDB when the platform exposes
+   * `deleteDnsRecord`, and from memory). Throws for a config-sourced static
+   * entry.
    */
   async deleteStaticEntry (subdomain: string) {
     if (this.#configKeys.has(subdomain)) {
@@ -1079,7 +1096,7 @@ class DnsServer {
         // reuse the name (config check), and of the username lookup.
         await this.#answerHostedSite(response, qname, qtype, prefix);
       } else if (this.#staticEntries.has(prefix)) {
-        // Static subdomain (www, sw, reg, _acme-challenge, etc.). Operator
+        // Static subdomain (www, sw, _acme-challenge, etc.). Operator
         // overrides win over PlatformDB-derived core entries below.
         this.#answerStatic(response, qname, qtype, this.#staticEntries.get(prefix)!);
       } else if (udpClientAddress != null && this.#rateLimited(response, udpClientAddress)) {
@@ -1299,12 +1316,16 @@ class DnsServer {
    * Answer `<site>.{domain}` with the A / AAAA of every core advertising the
    * site (see #freshCoreInfos). A name configured here that no row advertises
    * yet (this core's registration not replicated) answers with this core's own row.
+   * A core marked unavailable takes no share, as for the cluster names; core
+   * ids and site names compare in any case, as the queried name is lowercased.
    */
   async #answerHostedSite (response: BuiltResponse, qname: string, qtype: number, name: string) {
-    const cores = await this.#allCoreInfos();
-    let serving = cores.filter((core) => Array.isArray(core.sites) && core.sites.includes(name));
+    const cores = (await this.#allCoreInfos()).filter((core) => core.available !== false);
+    let serving = cores.filter((core) => Array.isArray(core.sites) &&
+      core.sites.some((site) => typeof site === 'string' && site.toLowerCase() === name));
     if (serving.length === 0 && this.#localSites.has(name)) {
-      serving = cores.filter((core) => core.id === this.#coreId);
+      const self = this.#findCoreInfo(cores, this.#coreId);
+      serving = self == null ? [] : [self];
     }
     const ttl = this.#ttl;
     for (const core of serving) {
@@ -1356,8 +1377,9 @@ class DnsServer {
   }
 
   /**
-   * Answer {username}.{domain} — look up user's core, return its IP or CNAME.
-   * Returns whether the name was found.
+   * Answer {username}.{domain}: look up the account's core and answer with
+   * its addresses, or its CNAME. Returns whether the name was found (NXDOMAIN
+   * set otherwise).
    */
   async #answerUsername (response: BuiltResponse, qname: string, qtype: number, username: string): Promise<boolean> {
     // Cached per process: a query for a random name costs one PlatformDB read
@@ -1400,7 +1422,7 @@ class DnsServer {
    * the username path).
    *
    * Without this branch the hostname advertised in `hostings.*.availableCore`
-   * — and used for inter-core HTTP routing in multi-core — is unreachable
+   * (and used for inter-core HTTP routing in multi-core) is unreachable
    * via the embedded DNS unless the operator pre-populates `dns.staticEntries`.
    *
    * Answered from the refreshed list when it is fresh (a name not in it is not
@@ -1440,11 +1462,6 @@ class DnsServer {
     response.header.rcode = 3; // NXDOMAIN
   }
 
-  /**
-   * Record a per-request failure. Failures are coalesced into one warning per
-   * window so a flood of bad requests cannot flood the log; the qname in a
-   * sample is JSON-escaped by the caller.
-   */
   /**
    * Response rate limit of a UDP answer (a lookup answer, or any answer above
    * 512 octets): true (with `response.limited` set) when the client's network
@@ -1494,6 +1511,11 @@ class DnsServer {
     }
   }
 
+  /**
+   * Record a per-request failure. Failures are coalesced into one warning per
+   * window so a flood of bad requests cannot flood the log; the qname in a
+   * sample is JSON-escaped by the caller.
+   */
   #warnAgg (category: string, detail?: string) {
     this.#warnPending++;
     if (this.#warnSample == null) this.#warnSample = detail ? `${category}: ${detail}` : category;

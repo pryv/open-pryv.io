@@ -6,7 +6,7 @@
  */
 
 /**
- * OAuth2 — issuer derivation.
+ * OAuth2: issuer derivation.
  *
  * The OAuth issuer (RFC 8414 `issuer`, the `iss` parameter, and the
  * `pryvApi` value handed to the consent UI) must be a concrete URL the
@@ -15,19 +15,19 @@
  * Derived TOPOLOGY-FIRST, from the deployment's authoritative public
  * base URL, in precedence order:
  *
- *   1. `oauth:issuer` — explicit operator override. The escape hatch for
+ *   1. `oauth:issuer`: explicit operator override. The escape hatch for
  *      deployments where the public issuer URL differs from the internally
  *      configured service URLs (reverse proxy, custom domain, TLS
  *      terminator). Authoritative when set.
- *   2. `dnsLess:publicUrl` — the single concrete base URL of a dnsLess
+ *   2. `dnsLess:publicUrl`: the single concrete base URL of a dnsLess
  *      deployment (username lives in the path). Read directly, NOT gated on
  *      the `dnsLess:isActive` flag: only dnsLess-style deployments set
  *      `publicUrl` (multi-core leaves it unset and resolves via step 3),
  *      while `isActive`'s resolved value is scope-priority- and timing-
  *      dependent at route-mount time (default-config sets it true,
- *      test-config false, initCore re-injects true) — keying on it mounts
+ *      test-config false, initCore re-injects true): keying on it mounts
  *      the OAuth surface inconsistently across app instances.
- *   3. `service:api` per-user TEMPLATE, reverse-engineered — back-compat
+ *   3. `service:api` per-user TEMPLATE, reverse-engineered: back-compat
  *      fallback. `service:api` is not a base URL:
  *        - dnsLess:    `https://host/{username}/`   (placeholder in path)
  *        - multi-core: `https://{username}.domain/` (placeholder in host)
@@ -75,15 +75,16 @@ export function issuerFromConfig (config: { get (key: string): unknown }): strin
  * The audience values a `private_key_jwt` client assertion (RFC 7523)
  * may name: the issuer URL OR the token-endpoint URL. BOTH are derived
  * SERVER-SIDE from config exactly as the discovery document derives them
- * (`issuerFromConfig` + the `/oauth2/token` path) — never from request
- * headers — so the token endpoint's trust posture is unchanged (no
- * header is consulted to decide who the assertion was addressed to).
- * Returns [] when the issuer is not derivable (fail-closed: aud cannot
- * be satisfied, so the assertion is refused).
+ * (`issuerFromConfig` + the `/oauth2/token` path), never from request
+ * headers as is, so no header alone decides who the assertion was
+ * addressed to. Returns [] when the issuer is not derivable (fail-closed:
+ * aud cannot be satisfied, so the assertion is refused).
  *
  * `requestIssuer`: the issuer the request is served by when it is not the
- * configured one (a per-user issuer, see perUserIssuer.ts: decided by the
- * core from the platform's own names, never taken from a header as is).
+ * configured one (a per-user issuer, see perUserIssuer.ts: the request's
+ * host is accepted only when it is the own host, under the platform's
+ * domain, of an account this core serves; never taken from a header as is).
+ * When given, it replaces the configured issuer in both values.
  */
 export function tokenEndpointAudiences (config: { get (key: string): unknown }, requestIssuer?: string): string[] {
   const issuer = requestIssuer || issuerFromConfig(config);

@@ -117,6 +117,18 @@ type AccessesDeleteResult = { accessDeletion?: ItemDeletion; relatedDeletions?: 
 type AccessesCheckAppParams = { requestingAppId: string; deviceName?: string; requestedPermissions: StreamPermission[]; clientData?: Record<string, unknown> | null; expireAfter?: number; token?: string };
 type AccessesCheckAppResult = { matchingAccess?: AccessLike; mismatchingAccess?: AccessLike; checkedPermissions?: StreamPermission[]; error?: unknown };
 
+// `forcedStreams` entries an accesses.update request sent back, set aside
+// before the schema runs, keyed by the call's params.
+const sentForcedStreams = new WeakMap<object, unknown[]>();
+
+function isForcedStreamsEntry (perm: unknown): boolean {
+  return perm != null && typeof perm === 'object' && (perm as { feature?: unknown }).feature === 'forcedStreams';
+}
+
+function storedForcedStreams (access: AccessLike | null | undefined): unknown[] {
+  return ((access?.permissions ?? []) as unknown[]).filter(isForcedStreamsEntry);
+}
+
 export default async function produceAccessesApiMethods (api: { register (...args: unknown[]): unknown }) {
   const dbFindOptions = { projection: { calls: 0, deleted: 0 } };
   const config = await ready();
@@ -584,6 +596,38 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   }
 
   /**
+   * The `forcedStreams` feature permission is server-owned: no request writes
+   * one (accesses migrated from v1 hold it, and a child access gets its
+   * creator's), yet an access read back shows it. A client that sends back
+   * the permissions it read (read, modify, write) sends it too, in a shape
+   * the schema has no room for. Such entries are set aside here, before the
+   * schema judges the request, and checked once the access is loaded
+   * (refuseChangedForcedStreamsForUpdate). The stored ones are kept by
+   * enforceUpdateChainRules whatever the request sends.
+   */
+  function setAsideForcedStreamsForUpdate (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
+    const permissions = params?.update?.permissions as unknown;
+    if (!Array.isArray(permissions) || !permissions.some(isForcedStreamsEntry)) return next();
+    sentForcedStreams.set(params, permissions.filter(isForcedStreamsEntry));
+    params.update.permissions = permissions.filter((p: unknown) => !isForcedStreamsEntry(p));
+    next();
+  }
+
+  // A `forcedStreams` entry sent back must be one the access holds, unchanged.
+  function refuseChangedForcedStreamsForUpdate (context: MethodContext, params: AccessesUpdateParams, result: AccessesUpdateResult, next: MethodNext) {
+    const sent = sentForcedStreams.get(params);
+    if (sent == null) return next();
+    sentForcedStreams.delete(params);
+    const stored = storedForcedStreams(params.targetAccess);
+    for (const entry of sent) {
+      if (!stored.some((s) => isDeepStrictEqual(s, entry))) {
+        return next(errors.forbidden('The forcedStreams permission is set by the server: send it back as read, or leave it out; it cannot be created or changed through accesses.update.'));
+      }
+    }
+    next();
+  }
+
+  /**
    * Rewrites every permission `streamId` to its canonical spelling before any
    * check reads it. The permission walk and the plugin guards below compare
    * ids, and the stored value is the canonical one: a check that judged
@@ -985,6 +1029,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
   api.register(
     'accesses.update',
     commonFns.basicAccessAuthorizationCheck,
+    setAsideForcedStreamsForUpdate,
     commonFns.getParamsValidation(methodsSchema.update.params),
     // Only the declared updatable fields may change; anything else (type,
     // token, id, createdBy, alias...) is refused, never silently ignored.
@@ -998,6 +1043,7 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     loadAccessForUpdate,
     checkAccessSizesForUpdate,
     refuseUnknownFeaturePermissionsForUpdate,
+    refuseChangedForcedStreamsForUpdate,
     cmcAccessUpdateStampGuardHook,
     delegationAccessesUpdateGuardHook,
     delegationAccessesUpdateMarkerPreserveHook,
@@ -1267,6 +1313,14 @@ export default async function produceAccessesApiMethods (api: { register (...arg
       }
     } catch (err) {
       return next(errors.unexpectedError(err));
+    }
+    // The stored forced streams are server-owned: a new permission set keeps
+    // them (next to the creator's, which canManageAsChild may have added).
+    if (wantsPermChange) {
+      const permissions = updates.permissions as unknown[];
+      for (const entry of storedForcedStreams(target)) {
+        if (!permissions.some((p) => isDeepStrictEqual(p, entry))) permissions.push(entry);
+      }
     }
     next();
   }

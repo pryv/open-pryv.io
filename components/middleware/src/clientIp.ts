@@ -188,4 +188,19 @@ function clientIp (req: RequestLike): string | null {
   return normaliseIp(isIP(resolved) ? resolved : peer);
 }
 
-export { configureTrustedProxies, trustedProxyFn, expressTrustProxy, currentTrustedProxies, trustedProxiesSummary, checkTrustedProxiesConfig, clientIp, normaliseIp, addressBucket, DEFAULT_TRUSTED_PROXIES };
+/**
+ * The last entry of a forwarding header (`X-Forwarded-Host`,
+ * `X-Forwarded-Proto`) as received from a trusted proxy: the one that proxy
+ * wrote. A proxy that appends to the header (rather than overwriting it)
+ * leaves the client's own value on the left, so the leftmost entry is
+ * whatever the client sent. Same reading as the client address
+ * (`X-Forwarded-For`, read from the right). Null when there is none.
+ */
+function lastForwardedValue (raw: unknown): string | null {
+  const v = Array.isArray(raw) ? raw.join(',') : raw;
+  if (typeof v !== 'string') return null;
+  const last = v.split(',').at(-1)!.trim();
+  return last.length > 0 ? last : null;
+}
+
+export { configureTrustedProxies, trustedProxyFn, expressTrustProxy, currentTrustedProxies, trustedProxiesSummary, checkTrustedProxiesConfig, clientIp, normaliseIp, addressBucket, lastForwardedValue, DEFAULT_TRUSTED_PROXIES };

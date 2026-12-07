@@ -6,11 +6,11 @@
  */
 
 /**
- * OAuth2 — `private_key_jwt` client-authentication assertion verification
+ * OAuth2: `private_key_jwt` client-authentication assertion verification
  * (RFC 7521 + RFC 7523). Pure module: no HTTP, no storage. Validates the
  * `client_assertion` (a compact JWS) against the client's public JWK Set
- * (inline, or fetched from its `jwks_uri` by the caller) and the
- * token-endpoint's expected audiences. Replay accounting (`jti` single-use)
+ * (inline, or fetched from its `jwks_uri` by the caller) and the audiences
+ * the calling endpoint accepts. Replay accounting (`jti` single-use)
  * is the CALLER's job: this module only validates shape, signature and claims.
  *
  * Algorithms: ES256, ES384, RS256 and RS384, each bound to one key type (EC
@@ -30,7 +30,7 @@ import {
 const { subtle } = webcrypto;
 
 /**
- * RFC 7521 §4.2 — the `client_assertion_type` a `private_key_jwt`
+ * RFC 7521 §4.2: the `client_assertion_type` a `private_key_jwt`
  * request MUST carry.
  */
 export const CLIENT_ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
@@ -40,7 +40,7 @@ const MAX_ASSERTION_LENGTH = 8192;
 
 /**
  * Clock-skew tolerance (seconds) applied to `exp`/`iat`. A small fixed
- * constant — deliberately NOT reusing the DPoP config key, and small
+ * constant, deliberately NOT reusing the DPoP config key, and small
  * enough that a leaked assertion is short-lived.
  */
 const CLOCK_SKEW_SECONDS = 60;
@@ -52,14 +52,14 @@ const CLOCK_SKEW_SECONDS = 60;
 const MAX_LIFETIME_SECONDS = 300;
 
 export interface VerifiedClientAssertion {
-  /** The assertion's unique identifier — caller enforces single use. */
+  /** The assertion's unique identifier: the caller enforces single use. */
   jti: string;
-  /** The assertion's expiry (seconds since epoch) — caller uses as the jti-burn TTL. */
+  /** The assertion's expiry (seconds since epoch): the caller uses it as the jti-burn TTL. */
   exp: number;
 }
 
 export interface ClientAssertionVerifyOptions {
-  /** The request's authenticated client_id — must equal iss and sub. */
+  /** The request's client_id: must equal iss and sub. */
   clientId: string;
   /** The client's public JWK Set (inline or fetched; re-validated here). */
   jwks: { keys: unknown[] } | null | undefined;
@@ -68,7 +68,10 @@ export interface ClientAssertionVerifyOptions {
    * or empty: any supported algorithm that fits a key of the set.
    */
   allowedAlgs?: string[] | undefined;
-  /** Acceptable `aud` values — the token-endpoint URL and the issuer URL. */
+  /**
+   * Acceptable `aud` values: the issuer URL and the token-endpoint URL, plus
+   * the endpoint's own URL at introspection and revocation.
+   */
   expectedAudiences: string[];
   /** Injectable clock for tests (ms since epoch). */
   now?: number;
@@ -190,7 +193,7 @@ export async function verifyClientAssertion (
         break;
       }
     } catch {
-      // e.g. coordinates not on the curve — try the next candidate.
+      // e.g. coordinates not on the curve: try the next candidate.
     }
   }
   if (!valid) fail('signature verification failed');
@@ -201,7 +204,7 @@ export async function verifyClientAssertion (
   if (typeof payload.iss !== 'string' || payload.iss !== opts.clientId) fail('iss must equal client_id');
   if (typeof payload.sub !== 'string' || payload.sub !== opts.clientId) fail('sub must equal client_id');
 
-  // aud: the token-endpoint URL or the issuer URL (server-derived). May be a
+  // aud: one of the caller's expected audiences (server-derived). May be a
   // single string or an array; at least one entry must match.
   const audValues: string[] = Array.isArray(payload.aud)
     ? payload.aud.filter((a): a is string => typeof a === 'string')

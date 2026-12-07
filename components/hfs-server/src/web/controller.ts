@@ -41,9 +41,8 @@ function catchAndNext (handler: ExpressHandler): ExpressHandler {
   };
 }
 const TAG_ERROR_MESSAGE = 'error.message';
-// Tries to store the current error in the active trace. Traces are then
-// all closed down by the 'trace' middleware, yielding a correct error trace
-// in every case.
+// Tries to store the current error in the active trace. With the no-op
+// tracing in place (`cls.getRootSpan()` is null), it does nothing.
 //
 // NOTE This method should not throw an error!
 //
@@ -66,20 +65,3 @@ export default function (ctx: HfsContext) {
     storeSeriesBatch: mount(ctx, require('./op/store_series_batch.ts').default)
   };
 }
-
-/**
- * @typedef {(
- *   ctx: Context,
- *   req: express$Request,
- *   res: express$Response,
- *   next: express$NextFunction
- * ) => unknown} ControllerMethod
- */
-
-/**
- * @typedef {(
- *   req: express$Request,
- *   res: express$Response,
- *   next: express$NextFunction
- * ) => unknown} ExpressHandler
- */

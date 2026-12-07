@@ -6,16 +6,17 @@
  */
 
 /**
- * OAuth2 — Express route mount barrel.
+ * OAuth2: Express route mount barrel.
  *
  * Called by `components/api-server` at boot:
  *   import * as oauth2 from 'oauth2';
  *   oauth2.registerRoutes(app, { platform, config });
  *
- * If `service:api` is not configured, the OAuth surface is skipped
- * with a single warn log — the host app boots normally. This lets
- * deployments that do not yet enable OAuth (and the test matrix)
- * load this module without any extra config wiring.
+ * If no issuer can be derived from the configuration (`oauth:issuer`,
+ * `dnsLess:publicUrl` or `service:api`, see issuer.ts), the OAuth surface is
+ * skipped with a single warn log and the host app boots normally. This lets
+ * deployments that do not yet enable OAuth (and the test matrix) load this
+ * module without any extra config wiring.
  */
 
 import { createRequire } from 'node:module';
@@ -120,13 +121,14 @@ export type Deps = {
   /**
    * Raw PlatformDB instance (`require('storages').platformDB`). Required
    * for the public auth flow (/oauth2/authorize, /accept, /token);
-   * `.well-known` works without it.
+   * `.well-known` and `/oauth2/jwks` work without it.
    */
   platform?: PlatformDB;
   /**
    * Resolve a user's personal access token to a session handle, or
    * null on failure. Wired by the host app from the existing
-   * personal-token validation path. Required for /oauth2/authorize/accept.
+   * personal-token validation path. Required for the flow routes (none of
+   * /oauth2/authorize, /offer, /accept, /token is mounted without it).
    * May answer `{ refused: true, description }` (a valid token that may
    * not consent) or `{ wrongCore: true, coreUrl }` (the account is served
    * by another core, see wrongCore.ts).
@@ -137,7 +139,7 @@ export type Deps = {
   /**
    * Mint an app access under the resolved user. Wired by the host app
    * to api.call('accesses.create', ...) (or equivalent). Required for
-   * /oauth2/authorize/accept.
+   * the flow routes, like `resolveUser`.
    */
   createAccess?: (params: {
     session: { userId: string; username: string; [key: string]: unknown };
@@ -160,7 +162,7 @@ export type Deps = {
   /**
    * Mint an app access at /oauth2/token client_credentials-grant time.
    * Storage-layer-direct (same shape as mintRefreshedAccess). Targets
-   * the App account's own underlying user — no end-user involved. If
+   * the App account's own underlying user: no end-user involved. If
    * not provided alongside `resolveAccountUserId`, the client_credentials
    * grant answers 500 server_error (see routes/token.ts).
    */
@@ -190,8 +192,8 @@ export type Deps = {
   /**
    * Write the DPoP key-thumbprint binding onto the access pre-minted at
    * /accept (authorization_code + DPoP proof at /token). Storage-layer-
-   * direct. If absent, DPoP token requests fail with server_error —
-   * wire it wherever the auth flow deps are wired.
+   * direct. If absent, a DPoP-bound code exchange answers server_error
+   * (before the code is used): wire it wherever the auth flow deps are wired.
    */
   bindAccessDpop?: (params: {
     userId: string; username: string; accessId: string; clientId: string; jkt: string;
@@ -247,11 +249,12 @@ export type Deps = {
 };
 
 /**
- * Mount OAuth2 routes on an Express app. Idempotent across calls
- * (re-mount during hot reload is safe). Soft-degrades to a no-op
- * when `service:api` is not configured. The public auth flow routes
- * (/oauth2/authorize, /accept, /token) mount only when their required
- * deps (platform + resolveUser + createAccess) are provided.
+ * Mount OAuth2 routes on an Express app, once per app (a second call on the
+ * same app adds a second, shadowed set of handlers). Soft-degrades to a
+ * no-op when no issuer can be derived (see the file header). The public auth
+ * flow routes (/oauth2/authorize, /offer, /accept, /refuse, /token) mount only
+ * when their required deps (platform + resolveUser + createAccess +
+ * resolveUsername) are provided.
  */
 export function registerRoutes (app: { get?: Function; post?: Function; use?: Function }, deps: Deps): void {
   if (typeof app?.get !== 'function') {
@@ -260,7 +263,8 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
 
   const issuer = issuerFromConfig(deps.config);
   if (!issuer) {
-    console.warn('[oauth2] service:api not configured — OAuth routes not mounted');
+    console.warn('[oauth2] no OAuth issuer can be derived from the configuration (oauth:issuer, dnsLess:publicUrl, service:api): ' +
+      'OAuth routes not mounted');
     return;
   }
 
@@ -442,10 +446,11 @@ export function registerRoutes (app: { get?: Function; post?: Function; use?: Fu
 
 /**
  * Convert the live scope-parser registry into a `scopes_supported`
- * advertisement. No namespace ships a closed enum — scope tokens
- * reference per-client consent offers (`cmc:<offer-name>`) or other
- * parser-owned grammars — so each namespace advertises a wildcard
- * hint per RFC 8414 conventions. An installed extension adds what its
+ * advertisement. No namespace ships a closed enum (scope tokens
+ * reference per-client consent offers, `cmc:<offer-name>`, or other
+ * parser-owned grammars), so each namespace advertises a wildcard
+ * hint (`<namespace>:*`, informative: RFC 8414 defines no wildcard
+ * form). An installed extension adds what its
  * grammar advertises, and the core tokens it serves (`openid` when this core
  * has a signing key, `offline_access`). Memoised per installed extension.
  */

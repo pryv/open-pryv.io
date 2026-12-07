@@ -101,8 +101,9 @@ export async function effectiveTemplates (rows: TemplateRow[], rules: TemplateRu
     if (shipped == null) continue;
     templates = templates.filter((t) => !inDefault(t));
     for (const { part, pug } of shipped) templates.push({ type, lang: defaultLang, part, pug });
+    // A refused row already replaced by the shipped template of its own language keeps that status.
     for (const s of status) {
-      if (s.row.type === type && (!s.ok || s.row.lang === defaultLang)) Object.assign(s, { inUse: false, replacedBy: shippedType(type, rules) + '/en' });
+      if (s.row.type === type && ((!s.ok && s.replacedBy == null) || s.row.lang === defaultLang)) Object.assign(s, { inUse: false, replacedBy: shippedType(type, rules) + '/en' });
     }
   }
   return { templates, status };

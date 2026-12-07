@@ -247,12 +247,15 @@ describe('[SYOP] administration operations routes: invitations, observability, D
       assert.equal(res.status, 200, JSON.stringify(res.body));
       return res.body.invitations;
     };
+    // The account is named as the platform store holds it: its username token in hashed mode.
+    const consumer = platform.hashFor('username', 'syop-consumer');
     const platformWide = await listed(await session('auditor'));
     const usedRow = platformWide.find((i) => i.id === used.id);
-    assert.deepEqual({ consumed: usedRow.consumed, consumedBy: usedRow.consumedBy }, { consumed: true, consumedBy: 'syop-consumer' });
+    assert.deepEqual({ consumed: usedRow.consumed, consumedBy: usedRow.consumedBy }, { consumed: true, consumedBy: consumer });
+    if (platform.piiModeIsHashed) assert.ok(!JSON.stringify(platformWide).includes('syop-consumer'), 'no plain username in hashed mode');
     assert.equal(typeof usedRow.consumedAt, 'number');
     assert.deepEqual(platformWide.find((i) => i.id === free.id).consumed, false);
-    assert.equal((await listed(adminKey)).find((i) => i.id === used.id).consumedBy, 'syop-consumer', 'the admin key too');
+    assert.equal((await listed(adminKey)).find((i) => i.id === used.id).consumedBy, consumer, 'the admin key too');
     const scoped = await listed(await session('support', 'core:' + coreId));
     const scopedRow = scoped.find((i) => i.id === used.id);
     assert.equal(scopedRow.consumed, true);

@@ -15,6 +15,8 @@
  * the configuration files (a unit test checks it).
  */
 
+import { DEFAULT_RETENTION_DAYS, describeErasureLedgerConfig } from '../erasureLedger/config.ts';
+
 /** What a key's `localCheck` reads: this core's own values (files, environment). */
 export type LocalReader = { get: (key: string) => unknown; getLocal?: (key: string) => unknown };
 
@@ -59,6 +61,15 @@ export type KeyDef = {
    * the other cores load it. Reads this core's own values only.
    */
   localCheck?: (config: LocalReader, value: unknown) => string | null;
+  /**
+   * Why a write of the store may not replace the row in force (`current`,
+   * undefined: no row) with `next` (undefined: the row deleted), or null.
+   * Checked against the row as the write finds it (setEntry, unsetEntry; a
+   * seed only inserts where no row is): the API answers 409
+   * `platform-config-lengthen-only`. Lifted only by
+   * `WriteOptions.allowShortening` (a command-line flag, never the API).
+   */
+  lengthenOnly?: (current: unknown, next: unknown) => string | null;
   /**
    * The problems the boot checks of the key's area find in a configuration
    * (`config.get` of the candidate: this core's values with the value written
@@ -358,7 +369,182 @@ const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
   }
 };
 
-export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...SIGN_IN_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS, ...MANAGED_STORAGE_KEYS });
+/**
+ * Data policy: what a deletion keeps, the limits of uploads and webhooks, the
+ * account policy (emails, verification codes, auto-deletion), what an
+ * erasure leaves behind. One key per leaf, so a row replaces one setting and
+ * leaves the others to the files.
+ *
+ * Where a value decides what is kept of the data, what is deleted, or where
+ * the core may call: owner-only, with a recent second factor (`GUARDED`).
+ *
+ * Left in the files (see `NOT_IN_STORE`): what governs the record of the
+ * administrators' own acts or the proof of erasures (`audit.active`,
+ * `audit.onUserDelete`, `accountErasure.ledger.enabled`; and the retention of
+ * the platform trail, per core), what is read before the platform store
+ * answers (`integrity.isActive.*`, `storages.contentIndexes`),
+ * `integrity.algorithm` (a change re-hashes every stored checksum) and
+ * `webhooks.allowedPrivateHosts` (opens a core's private network).
+ */
+const GUARDED = Object.freeze({ stepUp: true, ownerOnly: true });
+const DATA = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  ({ schema, appliesAt: 'live', sensitive: false, capability: 'config', ...extra });
+const INT = (minimum: number, maximum: number) => Object.freeze({ type: 'integer', minimum, maximum });
+const BOOL = Object.freeze({ type: 'boolean' });
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_DAYS = 36500;
+
+/** The problems of the `webhooks` block (business/src/webhooks/destination.ts), its module loaded at use. */
+async function webhooksProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeWebhooksConfig } = await import('../webhooks/destination.ts');
+  return describeWebhooksConfig(config.get('webhooks')).problems.map((p) => p.message);
+}
+
+/**
+ * The problems of `account.autoDeletion` with the facts it depends on (access
+ * tracking, mail, the account app), as the boot checks it.
+ */
+async function autoDeletionProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  const { describeAutoDeletionConfig } = await import('../autoDeletion/config.ts');
+  const { describeMailCapability, isMissingOrSentinel } = await import('../emails/mailCapability.ts');
+  return describeAutoDeletionConfig(config.get('account:autoDeletion'), {
+    accessTrackingActive: config.get('accessTracking:isActive') !== false,
+    mailOk: describeMailCapability(config).ok,
+    accountAppSet: !isMissingOrSentinel(config.get('service:account'))
+  }).problems.map((p) => 'account.autoDeletion.' + p.path.slice(2).join('.') + ' ' + p.message);
+}
+
+/** The registration gate needs a complete mail configuration (the boot refuses it otherwise). */
+async function registrationGateProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  if (config.get('account:emailVerification:requireAtRegistration') !== true) return [];
+  const { describeMailCapability } = await import('../emails/mailCapability.ts');
+  const capability = describeMailCapability(config);
+  return capability.ok ? [] : ['account.emailVerification.requireAtRegistration needs a complete mail configuration on this core: ' + capability.problems.join('; ')];
+}
+
+/** The problems of `accountErasure.ledger`. */
+async function erasureLedgerProblems (config: { get: (key: string) => unknown }): Promise<string[]> {
+  return describeErasureLedgerConfig(config.get('accountErasure:ledger')).problems.map((p) => p.message);
+}
+
+/**
+ * The erasure ledger's retention: every core purges the shared records with
+ * its own value, so a row applies on a core only when it keeps the records at
+ * least as long as that core's own value (files, else the default); 0 keeps
+ * them forever. This is the load side, relative to each core's files (a row
+ * put straight into the store, or written while no row was in force); the
+ * write side refuses lowering or deleting the row in force
+ * (`ledgerRetentionLengthenOnly`). Reads this core's own value.
+ */
+function ledgerRetentionCheck (config: LocalReader, value: unknown): string | null {
+  const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
+  const raw = read('accountErasure:ledger:retentionDays');
+  const local = Number.isInteger(raw) && (raw as number) >= 0 ? raw as number : DEFAULT_RETENTION_DAYS;
+  if (value === 0 || typeof value !== 'number') return null;
+  if (local === 0) return 'this core keeps the erasure records forever (its own files): a row applies here only when it keeps them forever (0)';
+  return value < local ? `this core keeps the erasure records ${local} days (its own files): a row applies here only when it keeps them at least as long` : null;
+}
+
+/**
+ * The erasure ledger's retention in the store only lengthens: a write that
+ * lowers the row in force, or deletes it, is refused (it would make every
+ * core purge proof of erasures the row was keeping); 0 is forever, so 0 to a
+ * number of days is a lowering. To shorten it: `bin/platform-config.js set`
+ * or `unset` with `--shorten-ledger-retention`, from a core's shell (the
+ * trust of its files; `WriteOptions.allowShortening`, never set by the API),
+ * recorded in that core's platform trail. A malformed row (not loaded, so not
+ * in force) may be replaced or deleted. Without a row, a value applies on a
+ * core only when it is at least that core's own (`ledgerRetentionCheck`).
+ */
+const SHORTEN_FROM_SHELL = 'shorten it from a core\'s shell: bin/platform-config.js with --shorten-ledger-retention';
+function ledgerRetentionLengthenOnly (current: unknown, next: unknown): string | null {
+  if (current === undefined || !Number.isInteger(current) || (current as number) < 0) return null;
+  const now = current as number;
+  const inForce = now === 0 ? 'forever (0)' : now + ' days';
+  if (next === undefined) return `the platform store keeps the erasure records ${inForce}: deleting the row would shorten the retention; a store write may only lengthen it (${SHORTEN_FROM_SHELL})`;
+  if (next === 0 || (now !== 0 && (next as number) >= now)) return null;
+  return `the platform store keeps the erasure records ${inForce}: ${String(next)} days would shorten the retention; a store write may only lengthen it (${SHORTEN_FROM_SHELL})`;
+}
+
+/**
+ * The limits that keep the unauthenticated mail paths (registration codes,
+ * address verification) from becoming a mail relay: written with a recent
+ * second factor, and a row cannot turn them off (0 is refused at write and a
+ * row of 0 is not loaded, the schema being checked at each load). The files
+ * can still set 0. A cooldown below `MIN_COOLDOWN_MS` no longer slows a
+ * script asking for codes, while 10 seconds still lets a person ask again
+ * almost at once.
+ */
+const MIN_COOLDOWN_MS = 10000;
+const ABUSE_LIMIT = (schema: Record<string, unknown>): KeyDef => DATA(schema, { stepUp: true });
+
+const AUTO_DELETION = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
+  DATA(schema, { ...GUARDED, crossCheck: autoDeletionProblems, ...extra });
+
+const DATA_POLICY_KEYS: Record<string, KeyDef> = {
+  // Read by the local and managed stores at each update and deletion (the
+  // mall's settings read the configuration at each access), and by
+  // events.get for the deletion records: the next change applies it.
+  'versioning.forceKeepHistory': DATA(BOOL, GUARDED),
+  'versioning.deletionMode': DATA({ enum: ['keep-nothing', 'keep-authors', 'keep-everything'] }, GUARDED),
+  // The JSON body parser and the attachment parser are built once per worker.
+  'uploads.maxSizeMb': DATA(INT(1, 1024), { appliesAt: 'restart' }),
+  'uploads.maxFiles': DATA(INT(1, 100), { appliesAt: 'restart' }),
+  // Read at each call: `minIntervalMs` and `maxRetries` are stamped on the
+  // webhooks created after the change, the others apply to the next call.
+  'webhooks.minIntervalMs': DATA(INT(1000, DAY_MS)),
+  'webhooks.maxRetries': DATA(INT(0, 100)),
+  'webhooks.maxPerAccess': DATA(INT(0, 10000)),
+  'webhooks.maxPerUser': DATA(INT(0, 100000)),
+  'webhooks.maxScopes': DATA(INT(0, 1000)),
+  'webhooks.requestTimeoutMs': DATA(INT(1000, 120000), { crossCheck: webhooksProblems }),
+  // `webhooks.allowedPrivateHosts` stays in each core's files (NOT_IN_STORE).
+  // The access-usage recorder is registered when the API methods are.
+  'accessTracking.isActive': DATA(BOOL, { appliesAt: 'restart', ...GUARDED, crossCheck: autoDeletionProblems }),
+  'user-account.delete': DATA({ type: 'array', maxItems: 2, uniqueItems: true, items: { enum: ['adminToken', 'personalToken'] } }, GUARDED),
+  'updates.ignoreProtectedFields': DATA(BOOL),
+  'auth.usernameChangeLimit': DATA(INT(0, 100), GUARDED),
+  'managedStorage.onUserDelete': DATA({ enum: ['keep', 'erase'] }, { ...GUARDED, capability: 'managedStorage' }),
+  'managedStorage.retentionDays': DATA(INT(1, MAX_DAYS), { ...GUARDED, capability: 'managedStorage' }),
+  'accountErasure.ledger.retentionDays': DATA(INT(0, MAX_DAYS), { ...GUARDED, localCheck: ledgerRetentionCheck, lengthenOnly: ledgerRetentionLengthenOnly, crossCheck: erasureLedgerProblems }),
+  'account.maxEmails': DATA(INT(1, 20)),
+  'account.emailVerification.tokenMaxAgeMs': DATA(INT(60000, 30 * DAY_MS)),
+  'account.emailVerification.resendCooldownMs': ABUSE_LIMIT(INT(MIN_COOLDOWN_MS, DAY_MS)),
+  'account.emailVerification.codeMaxAttempts': DATA(INT(1, 20)),
+  'account.emailVerification.codeFailuresPerDay': DATA(INT(1, 100)),
+  'account.emailVerification.requireAtRegistration': DATA(BOOL, { stepUp: true, crossCheck: registrationGateProblems }),
+  'account.emailVerification.registrationCodeMaxAgeMs': DATA(INT(60000, DAY_MS)),
+  'account.emailVerification.registrationCodeMaxAttempts': DATA(INT(1, 20)),
+  'account.emailVerification.registrationCodeResendCooldownMs': ABUSE_LIMIT(INT(MIN_COOLDOWN_MS, DAY_MS)),
+  'account.emailVerification.registrationCodeDailyLimit': DATA(INT(1, 1000)),
+  'account.emailVerification.registrationCodeFailuresPerDay': DATA(INT(1, 1000)),
+  'account.emailVerification.registrationProofMaxAgeMs': DATA(INT(60000, DAY_MS)),
+  'account.emailVerification.registrationCodesPerIpPerHour': ABUSE_LIMIT(INT(1, 10000)),
+  'account.emailVerification.addressesPerAccountPerDay': ABUSE_LIMIT(INT(1, 1000)),
+  // The storage-size job is scheduled when the workers start; 0 turns it off.
+  'account.storageUsed.intervalHours': DATA(INT(0, 8760), { appliesAt: 'restart' }),
+  // Auto-deletion: read at each pass of the sweep (and each request of the
+  // account app), but the interval of the sweep, set when the workers start.
+  // `inactivity.defaultDays` takes a number of days: "no preset" is the
+  // removal of the row (the files' value) or the files' null.
+  'account.autoDeletion.enabled': AUTO_DELETION(BOOL),
+  'account.autoDeletion.dryRun': AUTO_DELETION(BOOL),
+  'account.autoDeletion.inactivity.defaultDays': AUTO_DELETION(INT(1, MAX_DAYS)),
+  'account.autoDeletion.inactivity.minDays': AUTO_DELETION(INT(1, MAX_DAYS)),
+  'account.autoDeletion.inactivity.maxDays': AUTO_DELETION(INT(1, MAX_DAYS)),
+  'account.autoDeletion.inactivity.countAppUse': AUTO_DELETION(BOOL),
+  'account.autoDeletion.userOverride': AUTO_DELETION(BOOL),
+  'account.autoDeletion.allowUserOptOut': AUTO_DELETION(BOOL),
+  'account.autoDeletion.date.minLeadDays': AUTO_DELETION(INT(1, MAX_DAYS)),
+  // Strictly decreasing: the cross-check says so.
+  'account.autoDeletion.reminders.leadDays': AUTO_DELETION({ type: 'array', minItems: 1, maxItems: 20, items: INT(1, MAX_DAYS) }),
+  'account.autoDeletion.reminders.minNoticeDays': AUTO_DELETION(INT(1, MAX_DAYS)),
+  'account.autoDeletion.sweepIntervalMs': AUTO_DELETION(INT(60000, 7 * DAY_MS), { appliesAt: 'restart' }),
+  'account.autoDeletion.maxDeletionsPerPass': AUTO_DELETION(INT(0, 100000)),
+  'account.autoDeletion.transfer.claimWindowDays': AUTO_DELETION(INT(1, MAX_DAYS))
+};
+
+export const SCHEMA: SchemaMap = Object.freeze({ ...SERVICE_KEYS, ...SIGN_IN_KEYS, ...OAUTH_KEYS, ...PORTAL_KEYS, ...MANAGED_STORAGE_KEYS, ...DATA_POLICY_KEYS });
 
 /**
  * The keys a boot check of this release requires a local value for
@@ -406,6 +592,10 @@ const YAML_SOURCE = 'YAML-only by decision: where the service information is fet
 const YAML_PEER_AUTH = 'YAML-only by decision: governs core-to-core authentication, read at boot';
 const YAML_STORE_ACCESS = 'YAML-only by decision: how a core reaches the platform store, read at boot before the platform store';
 const YAML_MOUNT = 'YAML-only by decision: mounts the managed store at boot, on every core alike';
+const YAML_EVIDENCE = 'YAML-only by decision: governs the record of the administrators\' own acts or the proof of erasures; a row written by an administration session could weaken it on every core';
+const YAML_PRIVATE_NETWORK = 'YAML-only by decision: opens a core\'s private network (instance metadata included) to the calls the core makes; each core\'s network differs, and a row written by an administration session would open it on every core';
+const YAML_REHASH = 'YAML-only by decision: changes how every stored checksum is computed (needs a migration), set on every core alike';
+const BEFORE_STORE = 'not in the store: read when the storages start, before the platform store answers (needs the boot cache, later)';
 const LIST_ITEMS = 'held by the list key in the schema: its items are written with it, never one by one';
 
 const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
@@ -424,10 +614,15 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'auth.passwordAgeMinDays', 'auth.passwordPreventReuseHistoryLength', 'auth.passwordAttempts.**',
     'auth.sessionMaxAge', 'services.mfa.mode'
   ]],
-  [LEAF_KEYS, ['oauth.clientRegistration.**']],
+  [LEAF_KEYS, [
+    'oauth.clientRegistration.**', 'versioning.**', 'uploads.**', 'webhooks.**', 'accessTracking.**', 'user-account.**',
+    'updates.**', 'account.**'
+  ]],
+  [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'accountErasure.ledger.enabled']],
+  [YAML_PRIVATE_NETWORK, ['webhooks.allowedPrivateHosts']],
+  [YAML_REHASH, ['integrity.algorithm']],
+  [BEFORE_STORE, ['integrity.**', 'storages.contentIndexes.**']],
   [BATCH_3, [
-    'versioning.**', 'integrity.**', 'uploads.**', 'webhooks.**', 'accessTracking.**', 'user-account.**', 'updates.**',
-    'audit.active',
     // When moved: `method`, `url`, `key`, `smtp.*`, `from.*`, every `*Template`,
     // `templatesRootDir` and `templateLinkHosts` must be ownerOnly with a
     // step-up, as the mail templates that carry a secret are: whoever writes
@@ -456,17 +651,15 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
   [LIST_ITEMS, ['managedStorage.userAccess.permissions.**']],
   [DEVELOPER, ['oauth.developerTerms.**', 'oauth.clientRegistration.limits.**', 'oauth.clientRegistration.audiences']],
   [UNSCHEDULED, [
-    'reporting.**', 'storages.contentIndexes.**',
-    'auth.usernameChangeLimit', 'auth.trustedApps', 'auth.passwordResetRequestMaxAge',
+    'reporting.**',
+    'auth.trustedApps', 'auth.passwordResetRequestMaxAge',
     'services.mfa.active', 'services.mfa.defaultMethod', 'services.mfa.methods.totp.active', 'services.mfa.methods.totp.issuer',
     'services.mfa.methods.totp.digits', 'services.mfa.methods.totp.periodSeconds', 'services.mfa.methods.totp.driftSteps',
     'services.mfa.methods.sms.active', 'services.mfa.methods.sms.mode', 'services.mfa.methods.sms.contentKeys',
     'services.mfa.methods.sms.codeLength', 'services.mfa.methods.sms.codeTtlSeconds', 'services.mfa.methods.sms.sendLimits.**',
     'services.mfa.sessions.**', 'services.mfa.attempts.**', 'services.mfa.allowLoginWhenMethodInactive',
-    'account.**', 'accountErasure.ledger.enabled', 'accountErasure.ledger.retentionDays',
     'setup.codeTtlHours', 'setup.registrationWhilePending',
     'admin.session.ttlMinutes', 'admin.session.stepUpMinutes', 'admin.session.requireMfa',
-    'audit.onUserDelete', 'managedStorage.onUserDelete', 'managedStorage.retentionDays',
     'oauth.**', 'sharedSecrets.**', 'delegation.**', 'cmc.**',
     'limits.account.**', 'limits.fields.**', 'limits.accesses.**', 'limits.events.maxAttachments', 'limits.events.maxContentBytes'
   ]]

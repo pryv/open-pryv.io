@@ -23,7 +23,8 @@ type AuditDataStore = {
 };
 
 /**
- * Audit data store.
+ * The `_audit` data store: an account's audit trail, read through the
+ * `accesses` and `actions` streams and their events.
  */
 const auditDataStore: AuditDataStore = ds.createDataStore({
   id: '_audit',

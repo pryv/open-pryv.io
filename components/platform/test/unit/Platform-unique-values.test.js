@@ -46,6 +46,14 @@ function makeFakePlatformDB () {
       return unique.get(k) === username;
     },
     async deleteUserUniqueField (field, value) { unique.delete(field + SEP + value); },
+    // As the engines, for the unique-row key `user-unique/<field>/<value>`.
+    async replacePlatformKvIfValue (key, expected, next) {
+      const m = /^user-unique\/([^/]*)\/(.*)$/s.exec(key);
+      const k = m == null ? null : m[1] + SEP + m[2];
+      if (k == null || next !== null || unique.get(k) !== expected) return false;
+      unique.delete(k);
+      return true;
+    },
     async getUsersUniqueField (field, value) {
       const k = field + SEP + value;
       return unique.has(k) ? unique.get(k) : null;

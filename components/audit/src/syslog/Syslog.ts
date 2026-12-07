@@ -28,13 +28,9 @@ type SyslogFormatOptions = {
 };
 
 /**
- * Supported messages are:
- * - emerg : Emergency
- * - alert : Alert
- * - critical : Critical
- * - error: Error
- * - warning: Warning
- * - notice: Notice
+ * The syslog mirror of the audit records. A format's `level` is one of
+ * winston's syslog levels: emerg, alert, crit, error, warning, notice, info,
+ * debug.
  */
 class Syslog {
   syslogger?: WinstonLoggerLike;
@@ -50,7 +46,7 @@ class Syslog {
     // templates
     templates.loadTemplates(templateSetings);
 
-    // console
+    // the syslog logger
     const syslogger: WinstonLoggerLike = winston.createLogger({
       levels: winston.config.syslog.levels,
       format: generateFormat(options.format)
@@ -59,7 +55,7 @@ class Syslog {
     // syslogger.add(new winston.transports.Console());
     const syslogTransport = new winston.transports.Syslog(options);
     // The transport's underlying unix-dgram socket emits 'error' on first send
-    // when the configured socket path (default /dev/log) doesn't exist —
+    // when the configured socket path (default /dev/log) doesn't exist,
     // common in containerized deploys with no syslog daemon. Without a
     // listener, Writable.emit('error', err) throws synchronously, crashing
     // the api-server worker on the first audited request. Best-effort
@@ -72,7 +68,7 @@ class Syslog {
   }
 
   /**
-   * send an new event for syslog
+   * Sends a record to syslog, as its format (templating.ts) renders it.
    */
   eventForUser (userId: string, event: unknown): void {
     logger.debug('eventForUser', userId);
@@ -87,10 +83,8 @@ export default Syslog;
 export { Syslog };
 
 /**
- * Generate syslog Format for Winston
- * @param options.color - set to true to have colors
- * @param options.time - set to true to for timestamp
- * @param options.align - set to true to allign logs items
+ * The winston format of the syslog lines: the rendered message as is.
+ * `options` (`audit:syslog:options.format`) is not used.
  */
 function generateFormat (options: SyslogFormatOptions['format']): WinstonFormat {
   const formats: WinstonFormat[] = [];

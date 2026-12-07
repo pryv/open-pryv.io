@@ -166,8 +166,10 @@ export function resolveRequestedScope (
 }
 
 /**
- * Parse a registry client's maximum scope set (its registered `scope`). Used
- * at /authorize (memoised) and by the boot pass over registry rows.
+ * Parse a registry client's maximum scope set (its registered `scope`),
+ * memoised like the set /authorize checks against. Used by the boot pass over
+ * registry rows and by the registration checks (developer apps, client
+ * validation).
  */
 export function checkMaxSet (client: OAuthClient): { ok: true; permissions: ExtPermission[] } | { ok: false; description: string } {
   const ext: OAuthExtension | null = getExtension();

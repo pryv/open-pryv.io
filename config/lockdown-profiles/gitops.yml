@@ -38,8 +38,42 @@ admin:
         - access.logoHosts
         - access.returnOrigins
         - access.trustedAuthUrls
+        - accessTracking.isActive
+        - account.autoDeletion.allowUserOptOut
+        - account.autoDeletion.date.minLeadDays
+        - account.autoDeletion.dryRun
+        - account.autoDeletion.enabled
+        - account.autoDeletion.inactivity.countAppUse
+        - account.autoDeletion.inactivity.defaultDays
+        - account.autoDeletion.inactivity.maxDays
+        - account.autoDeletion.inactivity.minDays
+        - account.autoDeletion.maxDeletionsPerPass
+        - account.autoDeletion.reminders.leadDays
+        - account.autoDeletion.reminders.minNoticeDays
+        - account.autoDeletion.sweepIntervalMs
+        - account.autoDeletion.transfer.claimWindowDays
+        - account.autoDeletion.userOverride
+        - account.emailVerification.addressesPerAccountPerDay
+        - account.emailVerification.codeFailuresPerDay
+        - account.emailVerification.codeMaxAttempts
+        - account.emailVerification.registrationCodeDailyLimit
+        - account.emailVerification.registrationCodeFailuresPerDay
+        - account.emailVerification.registrationCodeMaxAgeMs
+        - account.emailVerification.registrationCodeMaxAttempts
+        - account.emailVerification.registrationCodeResendCooldownMs
+        - account.emailVerification.registrationCodesPerIpPerHour
+        - account.emailVerification.registrationProofMaxAgeMs
+        - account.emailVerification.requireAtRegistration
+        - account.emailVerification.resendCooldownMs
+        - account.emailVerification.tokenMaxAgeMs
+        - account.maxEmails
+        - account.storageUsed.intervalHours
+        - accountErasure.ledger.retentionDays
         - auth.emailVerificationPageURL
         - auth.passwordResetPageURL
+        - auth.usernameChangeLimit
+        - managedStorage.onUserDelete
+        - managedStorage.retentionDays
         - managedStorage.userAccess.permissions
         - oauth.clientRegistration.levels.appValidated.consent
         - oauth.clientRegistration.levels.appValidated.maxGrants
@@ -68,6 +102,18 @@ admin:
         - service.name
         - service.support
         - service.terms
+        - updates.ignoreProtectedFields
+        - uploads.maxFiles
+        - uploads.maxSizeMb
+        - user-account.delete
+        - versioning.deletionMode
+        - versioning.forceKeepHistory
+        - webhooks.maxPerAccess
+        - webhooks.maxPerUser
+        - webhooks.maxRetries
+        - webhooks.maxScopes
+        - webhooks.minIntervalMs
+        - webhooks.requestTimeoutMs
     permissions:
       refused:
         - dns:zone

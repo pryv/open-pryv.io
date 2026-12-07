@@ -25,9 +25,6 @@ const util = require('util');
 const { createId: cuid } = require('@paralleldrive/cuid2');
 const timestamp = require('unix-timestamp');
 
-/**
- * EventEmitter interface is just for tests syncing for now
- */
 type Tracing = { startSpan (n: string): void; finishSpan (n: string): void; logForSpan (n: string, ctx: Record<string, unknown>): void };
 type AccessRef = { id: string; serial?: string | null; clientData?: { delegation?: { kind?: string; delegate?: { username?: string; hostSlug?: string } } } | null };
 type MethodContext = {
@@ -165,7 +162,7 @@ class Audit {
     const event = buildCounted('valid', context.tracing, 'audit.validApiCall', (): AuditEventLike | null => {
       if (!this.filter.isAudited(methodId)) { return null; }
       context.tracing.startSpan('audit.validApiCall');
-      // Some audited methods legitimately run without an access — a credential
+      // Some audited methods legitimately run without an access: a credential
       // handed over by one-time key authenticates the request without one. Same
       // substitution errorApiCall already makes; without it buildDefaultEvent
       // dereferences null and the SUCCESS path throws while the failure path
@@ -316,7 +313,7 @@ class Audit {
     const methodId = event.content.action!;
     // Validate the event shape. WITHOUT_USER methods carry no userId, so they
     // use the user-agnostic check; the rest require a userId. Both return `true`
-    // on success or a diagnostic string on failure — anything other than `true`
+    // on success or a diagnostic string on failure; anything other than `true`
     // is invalid (a returned string is truthy, which is why the historical
     // `if (!isValid)` never fired).
     let isValid: string | boolean = false;
@@ -333,7 +330,7 @@ class Audit {
     // An audit record has to be identifiable: without an id it cannot be read
     // back by `getOneEvent`, updated, or chained into a history. The audited
     // API path already assigns one in buildDefaultEvent; a caller handing us an
-    // event directly may not, and the engines then disagree — PostgreSQL
+    // event directly may not, and the engines then disagree: PostgreSQL
     // rejects the write with a NOT NULL violation while SQLite quietly stores a
     // null-id row, which is the worse of the two. Assign it here, above both.
     if (event.id == null) event.id = cuid();
@@ -445,7 +442,7 @@ function buildDefaultEvent (context: MethodContext): AuditEventLike {
   if (context.callerId != null) {
     event.content.callerId = context.callerId;
   }
-  // Delegation attribution — when the acting access is a delegate PAT, the
+  // Delegation attribution: when the acting access is a delegate PAT, the
   // control access itself, or an access a delegate granted (delegated-child), stamp the delegate identity onto the audit event.
   // Per-delegate attribution is already automatic (each delegate has its own
   // access, so records land under `access-<its-id>`); this makes the acting

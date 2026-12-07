@@ -35,7 +35,8 @@ type SeriesRepoLike = {
 /** Holds metadata related to series for some time so that we don't have to
  * compile it every time we store data in the server.
  *
- * Caches data about a series first by `accessToken`, then by `eventId`.
+ * Caches the metadata of a series per `username/eventId/accessToken`, with
+ * the keys listed per event and per token so an event update drops them.
  * */
 class MetadataCache {
   loader: MetadataLoader;
@@ -53,6 +54,10 @@ class MetadataCache {
 
   // Removers for the listeners added to the process-wide `pubsub.series`.
   unsubscribers: Array<() => void> = [];
+
+  // Bumped by every invalidation: a load that started before one is returned
+  // but not cached, as it may hold the metadata from before the change.
+  invalidations: number = 0;
   constructor (series: SeriesRepoLike, metadataLoader: MetadataLoader, config: { get: (key: string) => unknown }) {
     this.loader = metadataLoader;
     this.series = series;
@@ -61,8 +66,8 @@ class MetadataCache {
     // the cached metadata WITHOUT re-authenticating (the MISS path's loader is
     // what runs the client-revoke check), so a 5-min TTL would let a revoked
     // oauth token keep writing HF series long past oauth.clientRevokeCheckSeconds.
-    // Bounding the TTL makes an entry expire — and thus re-auth + re-check —
-    // within the revoke window.
+    // Bounding the TTL makes an entry expire (and thus re-auth + re-check)
+    // within the revoke window (30 s when the setting is absent).
     let revokeMs = 30_000;
     const configuredRevoke = Number(config.get('oauth:clientRevokeCheckSeconds'));
     if (Number.isFinite(configuredRevoke) && configuredRevoke > 0) revokeMs = configuredRevoke * 1000;
@@ -100,11 +105,11 @@ class MetadataCache {
   }
 
   invalidateEvent (usernameEvent: UsernameEvent) {
+    this.invalidations++;
     const cache = this.cache;
     const eventKey = usernameEvent.username + '/' + usernameEvent.event.id;
     const cachedTokenListForEvent = cache.get(eventKey) as string[] | undefined;
     if (cachedTokenListForEvent != null) {
-      // what does this return
       cachedTokenListForEvent.forEach((token: string) => {
         cache.delete(eventKey + '/' + token);
       });
@@ -122,6 +127,7 @@ class MetadataCache {
   // it is gathered at the next username change, or by
   // bin/gather-former-series.js).
   forgetUsername (change: { username: string; newUsername?: string }) {
+    this.invalidations++;
     const prefix = change.username + '/';
     for (const [key, value] of this.cache.entries()) {
       const holdsName = value instanceof SeriesMetadataImpl && value.userName === change.username;
@@ -174,26 +180,33 @@ class MetadataCache {
     const key = [userName, eventId, accessToken].join('/');
     // to make sure we update the tokenList "recently used info" cache we also get eventKey
     const eventKey = [userName, eventId].join('/');
-    const cachedTokenListForEvent = cache.get(eventKey) as string[] | undefined;
-    // also keep a list of used Token to invalidate them
-    const cachedEventListForTokens = cache.get(accessToken) as string[] | undefined;
+    // Read (not used here) so the per-event and per-token lists stay as
+    // recently used as the entries they list, and are not evicted first.
+    cache.get(eventKey);
+    cache.get(accessToken);
     const cachedValue = cache.get(key);
     if (cachedValue != null) {
       logger.debug(`Using cached credentials for ${userName} / ${eventId}.`);
       return cachedValue;
     }
+    const invalidationsBefore = this.invalidations;
     const newValue = await this.loader.forSeries(userName, eventId, accessToken, clientIp);
-    // new event we add it to the list
-    if (cachedTokenListForEvent != null) {
-      cache.set(eventKey, cachedTokenListForEvent.concat(accessToken));
-    } else {
+    // Invalidated while loading: the value may predate the change.
+    if (this.invalidations !== invalidationsBefore) return newValue;
+    // The lists are read after the load, with no await before they are
+    // written: two loads of the same event close together each add their
+    // token, neither overwrites the other's.
+    const cachedTokenListForEvent = cache.get(eventKey) as string[] | undefined;
+    if (cachedTokenListForEvent == null) {
       cache.set(eventKey, [accessToken]);
+    } else if (!cachedTokenListForEvent.includes(accessToken)) {
+      cache.set(eventKey, cachedTokenListForEvent.concat(accessToken));
     }
-    // new token we add it to the list
-    if (cachedEventListForTokens != null) {
-      cache.set(accessToken, cachedEventListForTokens.concat(key));
-    } else {
+    const cachedEventListForTokens = cache.get(accessToken) as string[] | undefined;
+    if (cachedEventListForTokens == null) {
       cache.set(accessToken, [key]);
+    } else if (!cachedEventListForTokens.includes(key)) {
+      cache.set(accessToken, cachedEventListForTokens.concat(key));
     }
     cache.set(key, newValue);
     return newValue;
@@ -367,10 +380,3 @@ type UserModel = {
   id: string;
   username: string;
 };
-/** A repository for meta data on series.
- * @typedef {Object} MetadataRepository
- */
-
-/** Meta data on series.
- * @typedef {Object} SeriesMetadata
- */

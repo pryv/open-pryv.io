@@ -127,9 +127,11 @@ describe('[ASM] audit.getSummary', function () {
     const res = await summaryUntil(personalToken, query, 6);
     const total = sums(res.body.summary.buckets);
     assert.deepEqual(total, { total: 6, reads: 4, writes: 2, session: 0, other: 0, errors: 1 }, JSON.stringify(total));
-    // The same rows, listed.
-    const rows = await call(personalToken).get(basePath + '/events')
-      .query({ streams: JSON.stringify([':_audit:access-' + appAccess.attrs.id]), fromTime: startTime, toTime, limit: 1000 });
+    // The same rows, listed. The batch envelope's own row is written after the calls it carries:
+    // wait for it too, or the listing can run before it lands.
+    const rows = await pollUntil(() => call(personalToken).get(basePath + '/events')
+      .query({ streams: JSON.stringify([':_audit:access-' + appAccess.attrs.id]), fromTime: startTime, toTime, limit: 1000 }),
+    (r) => r.status !== 200 || r.body.events.some((e) => e.content?.action === 'callBatch'), { timeoutMs: 5000 });
     assert.equal(rows.status, 200, JSON.stringify(rows.body));
     const counted = rows.body.events.filter((e) => e.content?.action !== 'callBatch');
     assert.ok(rows.body.events.length > counted.length, 'the batch envelope row exists in the trail');

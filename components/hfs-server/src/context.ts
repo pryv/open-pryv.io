@@ -99,7 +99,7 @@ class Context {
     const rootSpan = cls.getRootSpan();
     const spanOpts = Object.assign({}, { childOf: rootSpan }, opts);
     const span = tracer.startSpan(name, spanOpts);
-    // It becomes our new root - setRootSpan hooks the span to detect an end.
+    // It becomes the new root span (the current cls shim keeps none).
     cls.setRootSpan(span);
     return span;
   }

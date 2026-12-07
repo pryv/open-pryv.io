@@ -6,18 +6,18 @@
  */
 
 /**
- * OAuth2 — `grant_type=client_credentials` handler.
+ * OAuth2: `grant_type=client_credentials` handler.
  *
  * Server-to-server flow. The OAuth client authenticates with its
  * client_id + client_secret (HTTP Basic per RFC 6749 §2.3.1, OR
- * client_secret_post in the body — both supported). The minted access
- * targets the App account's OWN underlying user — the app accesses
- * its own data; no end-user is involved.
+ * client_secret_post in the body), or with a `private_key_jwt` assertion.
+ * The minted access targets the App account's OWN underlying user: the app
+ * accesses its own data; no end-user is involved.
  *
  * Per RFC 6749 §4.4.3: no refresh token issued. Repeat client_credentials
  * if the access expires.
  *
- * Scope (opaque raw tokens — the minted access always targets the
+ * Scope (opaque raw tokens: the minted access always targets the
  * app's OWN account; permissions are fixed by the mint callback):
  *   - Body MAY include `scope` to request a narrower subset of the
  *     client's registered scopes.
@@ -35,9 +35,10 @@ import { logServerError } from '../serverLog.ts';
 import { legacyAccountUsername } from '../storage.ts';
 import { hasKeySet } from '../clientAuth.ts';
 import { clientLifetimes } from '../clientLifetimes.ts';
+import { indexSession } from '../sessionIndex.ts';
 import type { UsernameResolver } from './authorization_code.ts';
 
-/** Callback shape — same as refresh's mintRefreshedAccess (storage-direct). */
+/** Mints the app's access on its own account (storage-direct, like refresh's mintRefreshedAccess). */
 export type MintClientAccess = (params: {
   userId: string;
   username: string;
@@ -65,7 +66,7 @@ export type ClientCredentialsDeps = {
 };
 
 export type ClientCredentialsParams = {
-  /** From body (client_secret_post) — may also arrive via Authorization: Basic. */
+  /** From body (client_secret_post); may also arrive via Authorization: Basic. */
   client_id?: string;
   client_secret?: string;
   scope?: string;
@@ -84,7 +85,8 @@ export async function handleClientCredentials (
   | { ok: false; status: number; error: string; description?: string }
 > {
   // Auth-method precedence per RFC 6749 §2.3.1: if both Basic and body
-  // are present, Basic wins. A client_assertion (private_key_jwt) is the
+  // are present, Basic wins (a differing body client_id is ignored, not
+  // refused as at the other grants). A client_assertion (private_key_jwt) is the
   // alternative confidential credential and takes precedence over a secret.
   const clientId = params.basic?.client_id ?? params.client_id;
   const clientSecret = params.basic?.client_secret ?? params.client_secret;
@@ -101,8 +103,8 @@ export async function handleClientCredentials (
     return { ok: false, status: 401, error: 'invalid_client', description: 'unknown client' };
   }
   // client_credentials is a server-to-server grant: a PUBLIC client cannot
-  // use it. The client must be confidential — a client_secret OR an inline
-  // JWKS (private_key_jwt) on file.
+  // use it. The client must be confidential: a client_secret OR a key set
+  // (inline or by jwks_uri, private_key_jwt) on file.
   const hasHash = typeof client.clientSecretHash === 'string' && client.clientSecretHash.length > 0;
   const hasJwks = hasKeySet(client);
   if (!hasHash && !hasJwks) {
@@ -145,7 +147,7 @@ export async function handleClientCredentials (
   // Scope tokens are OPAQUE for this grant: the minted access always
   // manages the app's OWN account (permissions are fixed by the mint
   // callback, not scope-derived), so narrowing is a plain raw-token
-  // subset check against the registered set — no grammar parse.
+  // subset check against the registered set, no grammar parse.
   const registered = new Set<string>(client.scope ?? []);
   let granted: string[];
   if (typeof params.scope === 'string' && params.scope.length > 0) {
@@ -155,7 +157,7 @@ export async function handleClientCredentials (
         return { ok: false, status: 400, error: 'invalid_scope', description: `requested scope "${g}" is not registered for this client` };
       }
     }
-    // cmc offer references are user-consent grants — meaningless on
+    // cmc offer references are user-consent grants, meaningless on
     // the app's own account. Reject them when explicitly requested.
     if (granted.some((g) => g.startsWith('cmc:'))) {
       return { ok: false, status: 400, error: 'invalid_scope', description: 'cmc:<offer-name> scopes are user-consent grants; not available to client_credentials' };
@@ -199,9 +201,20 @@ export async function handleClientCredentials (
     };
   }
 
+  // Indexed like every other session, so the client can revoke the token
+  // (RFC 7009) and a resource server can introspect it (RFC 7662). Never
+  // fails the grant (see sessionIndex.ts).
+  await indexSession(deps.platform, access.accessToken, {
+    userId,
+    accessId: access.accessId,
+    clientId,
+    coreId: String(deps.config.get('core:id') ?? 'single'),
+    expiresAt,
+  });
+
   await audit('oauth.token.issued.client_credentials', {
     clientId,
-    userId, // app-account principal — this grant is user-scoped (its own trail)
+    userId, // app-account principal: this grant is user-scoped (its own trail)
     grantedScope: granted,
     accessId: access.accessId,
   });
@@ -214,7 +227,7 @@ export async function handleClientCredentials (
       expires_in: accessTokenTTL,
       scope: granted.join(' '),
       apiEndpoint: access.apiEndpoint,
-      // Per RFC 6749 §4.4.3 — no refresh_token for this grant.
+      // Per RFC 6749 §4.4.3: no refresh_token for this grant.
     },
   };
 }

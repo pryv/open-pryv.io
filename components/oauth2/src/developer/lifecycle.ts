@@ -99,7 +99,7 @@ async function replaceTesterEverywhere (platform: PlatformDB, username: string, 
         const testers = replacement != null && !kept.includes(replacement) ? [...kept, replacement] : kept;
         const { testers: _t, ...rest } = row;
         const next = { ...rest, ...(testers.length > 0 ? { testers } : {}) } as OAuthClient;
-        return { next: JSON.stringify(checkedClientRow(next, Date.now())), result: true };
+        return { next: JSON.stringify(checkedClientRow(next, Date.now(), row)), result: true };
       });
       if (done != null) changed++;
     } catch {

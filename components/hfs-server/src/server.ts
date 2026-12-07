@@ -64,9 +64,8 @@ class Server {
   }
 
   /**
-   * Starts the HTTP server.
-   *
-    started and accepts connections.
+   * Starts the HTTP server; resolves once it listens on `http.ip` /
+   * `http.hfsPort`.
    */
   async start () {
     await getConfig(); // makes sure config is loaded
@@ -92,9 +91,7 @@ class Server {
   }
 
   /**
-   * Stops a running server instance.
-   *
-    stopped.
+   * Stops a running server instance; resolves once it is closed.
    */
   async stop () {
     const server = this.server;

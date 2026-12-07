@@ -31,7 +31,7 @@ interface HfsContextLike {
   series: SeriesRepoLike;
 }
 
-/** GET /events/:event_id/series - Query a series for a data subset.
+/** GET /:user_name/events/:event_id/series - Query a series for a data subset.
  */
 async function querySeriesData (ctx: HfsContextLike, req: Request, res: Response) {
   const metadata = ctx.metadata;

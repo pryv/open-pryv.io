@@ -6,7 +6,7 @@
  */
 
 /**
- * OAuth2 — `grant_type=authorization_code` handler.
+ * OAuth2: `grant_type=authorization_code` handler.
  *
  * Exchange flow:
  *   1. Consume the code row atomically (key: `oauth-ac/<sha256(code)>`;
@@ -14,18 +14,26 @@
  *      access minted at /accept (see accept.ts for why creation happens
  *      there) and the id of the core that minted it, never its token.
  *   2. Verify PKCE: SHA256(code_verifier) base64url == codeChallenge.
- *   3. Verify client_id + redirect_uri match the row.
- *   4. Read the access back from this core's storage (it must be the
- *      issuing core: the token is not in the platform store).
- *   5. Mint a refresh token, persist via storage.setRefresh.
- *   6. Return RFC 6749 §5.1 JSON + Pryv `apiEndpoint` extension for the
- *      multi-core home-core hint.
+ *   3. Verify the row against the request: the client's revoke epoch,
+ *      client_id, redirect_uri, the issuer (RFC 9207) and the resource
+ *      (RFC 8707).
+ *   4. Authenticate the client and check it is available here.
+ *   5. Read the access back from this core's storage (it must be the
+ *      issuing core: the token is not in the platform store), bind it to the
+ *      DPoP key when a proof was given.
+ *   6. Registry client: the subject, the response parts (hooks) and the
+ *      OpenID Connect nonce burn.
+ *   7. Mint a refresh token when the client may have one, persist via
+ *      storage.setRefresh.
+ *   8. Return RFC 6749 §5.1 JSON + Pryv `apiEndpoint` extension for the
+ *      multi-core home-core hint (left out for an aliased registry grant).
+ * A refusal after step 1 revokes the access minted at /accept (best effort,
+ * on the issuing core only).
  *
- * Reuse-detection (T-05 mitigation): a second presentation of an
- * already-deleted code SHOULD trigger a cluster-wide revoke of every
- * access derived from it. That fan-out depends on the pubsub channel
- * shipped in a follow-up commit; this handler emits the audit signal
- * (`oauth.code.reused`) but does not yet revoke.
+ * Reuse detection: a consumed code is gone, so its second presentation
+ * cannot be told from an expired or unknown code. Each of them emits the
+ * audit signal (`oauth.code.reused`); nothing derived from the first
+ * exchange is revoked.
  */
 
 import crypto from 'node:crypto';
@@ -44,8 +52,6 @@ import { logServerError, logServerWarning } from '../serverLog.ts';
 import { clientLifetimes, offlineAccessAllowed } from '../clientLifetimes.ts';
 import { checkTokenResource } from '../resourceIndicator.ts';
 import { reassertPermanentRow } from '../clientMetadata.ts';
-import { concurrencyLimit } from 'utils';
-const { isCapacityRefusal } = concurrencyLimit;
 
 /** RFC 7636 §4.1 code_verifier: 43 to 128 unreserved characters. */
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9\-._~]{43,128}$/;
@@ -156,14 +162,13 @@ export async function handleAuthorizationCode (
   }
 
   // ATOMIC single-use: consume deletes-and-returns in one linearized op, so
-  // two concurrent `/token` submissions of the same code cannot both win —
+  // two concurrent `/token` submissions of the same code cannot both win:
   // exactly one gets the row, the other gets null. (getCode + deleteCode
   // raced: both reads saw the row before either deleted.)
   const row = await storage.consumeCode(deps.platform, params.code);
   if (row == null) {
-    // Either expired/never-issued OR already-exchanged. We can't tell
-    // them apart cheaply; the reuse-detection signal arrives by storing
-    // recently-consumed codes in a short-TTL keyspace in a follow-up.
+    // Either expired/never-issued OR already-exchanged: no record of
+    // consumed codes is kept, so they are not told apart.
     // Nothing was consumed here, so there is no orphaned access to revoke.
     await audit('oauth.code.reused', { clientId: params.client_id, codeId: storage.hashSecret(params.code) });
     return { ok: false, status: 400, error: 'invalid_grant', description: 'code is invalid or already used' };
@@ -172,7 +177,7 @@ export async function handleAuthorizationCode (
   // Past this point the code IS consumed (single-use): the access pre-minted
   // at /accept is now orphaned unless this exchange succeeds. completeExchange
   // runs the rest of the flow; the single guarded exit below then revokes that
-  // orphan on ANY failure return — present or future branch — so an abandoned
+  // orphan on ANY failure return or throw (present or future branch), so an abandoned
   // access is not left alive until its own TTL. The success path returns the
   // access to the client, so it is (correctly) not revoked. The access lives
   // on the issuing core, so only that core can delete it from storage; a row
@@ -198,16 +203,17 @@ export async function handleAuthorizationCode (
     }
   }
 
-  // A client check refused because the password-check slots are busy throws
-  // (answered 503 by the route guard). The code is spent by then, so its
-  // access is revoked as on any other failure before the refusal goes on.
+  // A throw after the consume (a client check refused because the
+  // password-check slots are busy, a platform database that does not answer
+  // the refresh-token write, ...) is answered by the route guard. The code is
+  // spent by then, so its access is revoked as on any other failure before
+  // the error goes on.
   let outcome: Awaited<ReturnType<typeof completeExchange>> | null = null;
-  let busy: unknown = null;
+  let thrown: unknown = null;
   try {
     outcome = await completeExchange(row);
   } catch (err) {
-    if (!isCapacityRefusal(err)) throw err;
-    busy = err;
+    thrown = err;
   }
   if ((outcome == null || !outcome.ok) && row.accessId != null) {
     if (isLegacy(row)) {
@@ -224,7 +230,7 @@ export async function handleAuthorizationCode (
       }
     }
   }
-  if (outcome == null) throw busy;
+  if (outcome == null) throw thrown;
   return outcome;
 
   async function completeExchange (row: OAuthCode | LegacyOAuthCode): Promise<
@@ -271,10 +277,10 @@ export async function handleAuthorizationCode (
     if (resourceRefusal != null) return resourceRefusal;
 
     // Confidential-client authentication (RFC 6749 §4.1.3): a client that
-    // has a client_secret on file MUST present it. Discovery advertises
-    // `client_secret_basic` + `none`; PKCE is mandatory for every client,
-    // so a public client (no secret on file) needs no secret here. When
-    // Basic credentials are presented their client_id must match.
+    // has a client_secret or a key set on file MUST authenticate with it.
+    // PKCE is mandatory for every client, so a public client (no credential
+    // on file) authenticates with nothing here. When Basic credentials are
+    // presented their client_id must match.
     if (params.basic != null && params.basic.client_id !== params.client_id) {
       return { ok: false, status: 401, error: 'invalid_client', description: 'client_id mismatch between request and Basic authorization' };
     }
@@ -311,7 +317,7 @@ export async function handleAuthorizationCode (
     const sessionPermissions = issued.permissions ?? ((row.permissions ?? []) as unknown as Array<Record<string, unknown>>);
 
     // DPoP binding (RFC 9449 §5): stamp the pre-minted access with the
-    // proof key's thumbprint BEFORE issuing any credential — a binding
+    // proof key's thumbprint BEFORE issuing any credential: a binding
     // failure must not leave a bound-looking chain with an unbound
     // access. On failure the code is already consumed (single-use); the
     // client re-authorizes, which is the safe direction.
@@ -419,7 +425,7 @@ export async function handleAuthorizationCode (
         expiresAt: now + refreshTokenTTL * 1000,
         absoluteExpiresAt: now + refreshTokenAbsoluteTTL * 1000,
         // Granular (cmc) grants: the refresh chain stays bound to the
-        // durable data-grant — refresh dies when the consent is revoked —
+        // durable data-grant (refresh dies when the consent is revoked)
         // and carries this session's granted subset for the re-mints.
         ...(row.dataGrantAccessId != null ? { dataGrantAccessId: row.dataGrantAccessId } : {}),
         ...(row.permissions != null ? { permissions: row.permissions } : {}),

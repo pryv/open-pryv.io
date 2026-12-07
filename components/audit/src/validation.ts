@@ -13,7 +13,7 @@ const validator = require('api-server/src/schema/validation.ts');
 const { ALL_METHODS, ALL_METHODS_MAP } = require('./ApiMethods.ts');
 
 /**
- * Utilities to validate Messages
+ * Validation of audit records and of the audit filter settings.
  */
 
 const filterSchema = helpers.object({
@@ -47,7 +47,7 @@ interface AuditFilter {
 }
 
 function eventForUser (userId: string | null | undefined, event: AuditEventLike | null | undefined): string | true {
-  // validate uiserid
+  // a record of an account needs its id
   if (!userId) return 'missing userId passed in validation';
   return eventWithoutUser(event);
 }
@@ -61,7 +61,9 @@ function eventWithoutUser (event: AuditEventLike | null | undefined): string | t
   }
   const typeSplit = event.type.split('/');
   // Real events use the `audit-log/*` family (CONSTANTS.EVENT_TYPE_VALID/ERROR,
-  // plus `audit-log/oauth`); test fixtures use `log/*`. Accept both.
+  // plus the types of the records written directly: `audit-log/oauth`,
+  // `audit-log/sso`, `audit-log/access`, `audit-log/account`, ...); test
+  // fixtures use `log/*`. Accept both.
   if (typeSplit[0] !== 'log' && typeSplit[0] !== 'audit-log') {
     return ('event.type must be in the format "log/*" or "audit-log/*"');
   }

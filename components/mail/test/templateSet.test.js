@@ -79,6 +79,17 @@ describe('[MTST] the templates mails are rendered from', () => {
     }
   });
 
+  it('[MTS8] a refused row replaced by the shipped template of its own language keeps that status when the default language is filled in', async () => {
+    const rows = [...pair('reset-password', 'de', '| S', BAD), ...pair('reset-password', 'fr', '| S', BAD)];
+    const { templates, status } = await effectiveTemplates(rows, { defaultLang: 'de' });
+    assert.strictEqual(textOf(templates, 'reset-password', 'de', 'html'), await readShipped('reset-password', 'en', 'html'));
+    assert.strictEqual(textOf(templates, 'reset-password', 'fr', 'html'), await readShipped('reset-password', 'fr', 'html'));
+    assert.deepStrictEqual(status.map((s) => [s.row.lang, s.inUse, s.replacedBy]), [
+      ['de', false, 'reset-password/en'], ['de', false, 'reset-password/en'],
+      ['fr', false, 'reset-password/fr'], ['fr', false, 'reset-password/fr']
+    ]);
+  });
+
   it('[MTS6] rows with a bad segment are left out, whatever their type', async () => {
     const { templates, status } = await effectiveTemplates([row('..', '..', 'x', 'p x'), row('reset-password', 'EN', 'html', 'p x')]);
     assert.deepStrictEqual(templates, []);
