@@ -65,7 +65,7 @@ const attachments = {
 // key 'EVENT:0:<id>:<modified>', integrity 'EVENT:0:sha256-<base64 hash>'),
 // `key` and `hash` each half of it; `set` writes `integrity` on the item and
 // returns it when integrity is active for that type, else returns undefined
-// (for events, any `integrity` already there is removed first).
+// (any `integrity` already there is removed first).
 
 // ------------- events ------------------ //
 
@@ -137,7 +137,10 @@ function rowFormHashAccess (access: AccessLike): string {
   return stableRepresentation.access.hash(access, algorithm);
 }
 
+// As setOnEvent: integrity off leaves no hash on the object. The engines call
+// it only while integrity is on, so this changes no stored row.
 function setOnAccess (access: AccessLike): AccessLike | undefined {
+  delete access.integrity;
   if (!accessesIsActive) return;
   access.integrity = hashAccess(access);
   return access;
