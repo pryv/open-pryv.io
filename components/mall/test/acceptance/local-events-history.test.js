@@ -11,6 +11,13 @@ const require = createRequire(import.meta.url);
 
 require('test-helpers/src/api-server-tests-config.ts');
 const { getMall } = require('mall');
+const { integrity } = require('business');
+
+/** The event with its integrity recomputed, as the mall writes it. */
+function sealed (event) {
+  integrity.events.set(event);
+  return event;
+}
 
 /**
  * [LEVH] The local events store, on the engine under test: the history
@@ -49,5 +56,39 @@ describe('[LEVH] local events store: history of updates', function () {
     const res = await store.update(userId, { id, type: 'note/txt', streamIds: [streamId], time: 1, content: 'x' }, null);
     assert.ok(!res, 'no update');
     assert.deepStrictEqual(await store.getHistory(userId, id), []);
+  });
+
+  async function newEvent () {
+    const id = cuid();
+    await mall.events.create(userId, { id, type: 'note/txt', streamIds: [streamId], time: 1000, content: 'first' });
+    return await store.getOne(userId, id);
+  }
+
+  it('[LEVH2] a compare-and-set update writes a version only when it applies', async function () {
+    const stored = await newEvent();
+    const first = await store.update(userId, sealed({ ...stored, trashed: true }), null, { onlyIfNotTrashed: true });
+    const second = await store.update(userId, sealed({ ...stored, trashed: true, description: 'lost' }), null, { onlyIfNotTrashed: true });
+    assert.ok(first, 'the first one applies');
+    assert.ok(!second, 'the second one loses');
+    const history = await store.getHistory(userId, stored.id);
+    assert.strictEqual(history.length, 1);
+    assert.ok(!history[0].trashed, 'the version is the state before the update');
+    const head = await store.getOne(userId, stored.id);
+    assert.strictEqual(head.trashed, true);
+    assert.strictEqual(head.description, undefined);
+
+    const raced = await newEvent();
+    const results = await Promise.all([1, 2, 3].map((n) =>
+      store.update(userId, sealed({ ...raced, trashed: true, description: 'racer ' + n }), null, { onlyIfNotTrashed: true })));
+    assert.strictEqual(results.filter((r) => r).length, 1, 'exactly one winner');
+    assert.strictEqual((await store.getHistory(userId, raced.id)).length, 1);
+  });
+
+  it('[LEVH3] an update without compare-and-set still writes its version', async function () {
+    const stored = await newEvent();
+    assert.ok(await store.update(userId, sealed({ ...stored, content: 'second' }), null));
+    assert.ok(await store.update(userId, sealed({ ...stored, content: 'third' }), null));
+    // both versions carry the same `modified`: compare as a set
+    assert.deepStrictEqual((await store.getHistory(userId, stored.id)).map((e) => e.content).sort(), ['first', 'second']);
   });
 });

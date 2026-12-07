@@ -380,28 +380,48 @@ const USER_EVENTS_IMPL = {
   async update (this: Store, userId: string, eventData: EventLike, transaction: Transaction, opts?: UpdateOpts): Promise<boolean> {
     const onlyIfNotTrashed = opts?.onlyIfNotTrashed;
     const queryFn: QueryFn = transaction ? transaction.query.bind(transaction) : this.db.query.bind(this.db);
-    if (!opts?.skipVersioning) await this._generateVersionIfNeeded(userId, eventData.id, null, queryFn);
+    const apply = async (q: QueryFn, casClause: string): Promise<boolean> => {
+      try {
+        const { setClauses, params } = buildSetClauses(userId, eventData);
+        if (setClauses.length === 0) return false;
 
-    try {
-      const { setClauses, params } = buildSetClauses(userId, eventData);
-      if (setClauses.length === 0) return false;
+        const sql = `UPDATE ${this.t.events} SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2${casClause}`;
+        const res = await q(sql, params);
+        // No event updated (a CAS miss, or the event or its account is gone):
+        // nothing to link in event_streams.
+        if (res.rowCount !== 1) return false;
 
-      const casClause = onlyIfNotTrashed ? ' AND (trashed IS NULL OR trashed = FALSE)' : '';
-      const sql = `UPDATE ${this.t.events} SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2${casClause}`;
-      const res = await queryFn(sql, params);
-      // No event updated (a CAS miss, or the event or its account is gone):
-      // nothing to link in event_streams.
-      if (res.rowCount !== 1) return false;
+        // Sync event_streams if streamIds changed
+        if (eventData.streamIds) {
+          await this._syncEventStreams(userId, eventData.id, eventData.streamIds, q);
+        }
 
-      // Sync event_streams if streamIds changed
-      if (eventData.streamIds) {
-        await this._syncEventStreams(userId, eventData.id, eventData.streamIds, queryFn);
+        return true;
+      } catch (err: unknown) {
+        throw errors.unexpectedError(err);
       }
+    };
 
-      return true;
-    } catch (err: unknown) {
-      throw errors.unexpectedError(err);
+    if (onlyIfNotTrashed && this.keepHistory && !opts?.skipVersioning) {
+      // Compare-and-set with history: a version row only for an update that
+      // applies, so the check, the version and the update run under the row
+      // lock, in one transaction (the caller's, or one of its own).
+      const run = async (q: QueryFn): Promise<boolean> => {
+        if (Object.keys(eventData).every((k) => k === 'id')) return false; // nothing to set
+        const res = await q(
+          `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2 AND (trashed IS NULL OR trashed = FALSE) FOR UPDATE`,
+          [userId, eventData.id]
+        );
+        if (res.rows.length === 0) return false;
+        await this._generateVersionIfNeeded(userId, eventData.id, rowToEvent(res.rows[0]), q);
+        return await apply(q, '');
+      };
+      if (transaction) return await run(queryFn);
+      return await this.db.withTransaction((client) => run(client.query.bind(client)));
     }
+
+    if (!opts?.skipVersioning) await this._generateVersionIfNeeded(userId, eventData.id, null, queryFn);
+    return await apply(queryFn, onlyIfNotTrashed ? ' AND (trashed IS NULL OR trashed = FALSE)' : '');
   },
 
   /**

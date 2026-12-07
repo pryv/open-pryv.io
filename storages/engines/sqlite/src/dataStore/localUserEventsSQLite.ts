@@ -229,8 +229,22 @@ const USER_EVENTS_IMPL = {
    */
   async update (this: Store, userId: string, eventData: EventLike, transaction: unknown, opts?: UpdateOpts): Promise<EventLike | null> {
     const db = await this.storage.forUser(userId);
-    if (!opts?.skipVersioning) await this._generateVersionIfNeeded(db, eventData.id, null, transaction);
+    const casWithHistory = opts?.onlyIfNotTrashed && this.keepHistory && !opts?.skipVersioning;
+    if (!opts?.skipVersioning && !casWithHistory) await this._generateVersionIfNeeded(db, eventData.id, null, transaction);
     try {
+      if (casWithHistory) {
+        // Compare-and-set with history: a version row only for an update that
+        // applies, so the check, the version and the update run in one
+        // immediate transaction.
+        const written = await db.updateEventAtomic(eventData.id, (stored) => {
+          if (stored.trashed) return null;
+          const versionItem = structuredClone(stored);
+          versionItem.headId = eventData.id;
+          versionItem.id = cuid();
+          return { next: eventData, versionItem };
+        });
+        return written || null;
+      }
       // await so a rejected update (e.g. a duplicate-id violation) is caught
       // below rather than escaping this try/catch.
       return await db.updateEvent(eventData.id, eventData, opts?.onlyIfNotTrashed);
