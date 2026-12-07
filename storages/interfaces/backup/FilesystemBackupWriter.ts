@@ -35,6 +35,19 @@ const MANAGED_RETAINED_DIR = 'managed-retained';
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9_-]{3,64}$/;
 
 /**
+ * `dir/name` when `name` is one entry of `dir` (the reader's rule for a user
+ * directory); throws otherwise (`..`, `a/../..`, an empty name, ...).
+ */
+function entryOf (dir: string, name: string, what: string): string {
+  const parent = path.resolve(dir);
+  const resolved = typeof name === 'string' && name !== '' ? path.resolve(parent, name) : null;
+  if (resolved == null || path.dirname(resolved) !== parent) {
+    throw new Error('Backup writer: invalid ' + what + ' (not one path segment): ' + JSON.stringify(name));
+  }
+  return path.join(dir, name);
+}
+
+/**
  * The run of a backup chain this writer writes. The full run writes at the
  * root and creates `chain.json`; an incremental run writes only under
  * `incrementals/<runId>/` and appends itself to the chain. Without a run, the
@@ -252,7 +265,7 @@ function createFilesystemBackupWriter (outputPath: string, options?: WriterOptio
 
   return createBackupWriter({
     async openUser (userId: string, username: string): Promise<UserBackupWriter> {
-      const userDir = path.join(runDir, 'users', userId);
+      const userDir = entryOf(path.join(runDir, 'users'), userId, 'user id');
       makePrivateDir(userDir);
       return createFilesystemUserBackupWriter(userDir, userId, username, opts);
     },
@@ -445,7 +458,7 @@ function createFilesystemUserBackupWriter (userDir: string, userId: string, user
 
     async writeAttachment (eventId: string, fileId: string, readStream: Readable) {
       const attachDir = path.join(userDir, 'attachments');
-      const filePath = path.join(attachDir, fileId);
+      const filePath = entryOf(attachDir, fileId, 'attachment file id');
       const rel = runFilePath(opts, filePath);
       makePrivateDir(attachDir);
       const writeStream = fs.createWriteStream(filePath, { mode: PRIVATE_FILE_MODE });

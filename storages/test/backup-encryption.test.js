@@ -500,6 +500,21 @@ describe('[BENC] backup encryption', () => {
       assert.deepStrictEqual(aloneStreams.trim().split('\n').map((l) => JSON.parse(l)), [{ id: 's1', name: 'Diary renamed' }]);
     });
 
+    it('[BKWP1] the writer refuses a user id or an attachment file id that is not one path segment', async () => {
+      const root = path.join(tmp, 'backup');
+      const writer = createFilesystemBackupWriter(root, { compress: false, encryptor: null });
+      for (const bad of ['../x', 'a/../../x', '..', '.', '']) {
+        await assert.rejects(writer.openUser(bad, 'mallory'), /invalid user id \(not one path segment\)/, JSON.stringify(bad));
+      }
+      const uw = await writer.openUser(userId, username);
+      for (const bad of ['../x', '../../../x', '..', '']) {
+        await assert.rejects(uw.writeAttachment('e1', bad, Readable.from(attachmentBytes)), /invalid attachment file id \(not one path segment\)/, JSON.stringify(bad));
+      }
+      for (const outside of [path.join(tmp, 'x'), path.join(root, 'x'), path.join(root, 'users', 'x'), path.join(root, 'users', userId, 'x')]) {
+        assert.ok(!fs.existsSync(outside), 'nothing written outside its directory: ' + outside);
+      }
+    });
+
     /** Run the bundled script; resolves { status, stdout, stderr } (no throw on exit 1). */
     function runScript (script, args, opts = {}) {
       const { spawnSync } = require('node:child_process');
