@@ -102,13 +102,23 @@ describe('[IOFU] an update while integrity is off leaves no stale hash', functio
     assert.equal(head.name, 'Renamed while off');
     assert.equal(head.integrity, undefined, 'no stale hash on the updated access');
     assert.deepEqual(await checkErrorsOf(s, 'accesses', s.sharedId), ['missing integrity property']);
+    const historyOff = await accessStorage.findHistory(s.user, s.sharedId);
+    assert.equal(historyOff.length, 1);
+    assert.equal(historyOff[0].integrity, undefined, 'the history row written while off holds no hash');
 
-    // integrity on again: the next update hashes the access, which verifies
+    // integrity on again: the next update hashes the access, which verifies;
+    // the history row written while off stays without a hash, the one written
+    // now is hashed
     const res = await coreRequest.put('/' + s.username + '/accesses/' + s.sharedId + ':1')
       .set('Authorization', s.personalToken).send({ name: 'Renamed while on' });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.ok((await storedAccess(s, s.sharedId)).integrity);
-    assert.deepEqual(await checkErrorsOf(s, 'accesses', s.sharedId), []);
+    const history = await accessStorage.findHistory(s.user, s.sharedId);
+    assert.equal(history.length, 2);
+    assert.ok(history.find((h) => h.id !== historyOff[0].id).integrity, 'the history row written while on is hashed');
+    const report = await checker.checkUser(s.user.id);
+    assert.deepEqual(report.accesses.errors.map((e) => [e.accessId, e.error]),
+      [[historyOff[0].id, 'missing integrity property']], 'every access error of the account');
   });
 
   it('[IOFB] accesses updateOne with tracking properties: no stale hash left', async function () {
@@ -148,23 +158,47 @@ describe('[IOFU] an update while integrity is off leaves no stale hash', functio
       JSON.stringify(report.accesses.errors));
   });
 
-  it('[IOFC] events.update: the event keeps no hash, the check does not report a mismatch', async function () {
-    const s = await newAccount();
-    const create = await coreRequest.post('/' + s.username + '/events').set('Authorization', s.personalToken)
-      .send({ streamIds: [s.streamId], type: 'note/txt', content: 'before' });
-    assert.equal(create.status, 201, JSON.stringify(create.body));
-    const id = create.body.event.id;
-    assert.ok((await mall.events.getOne(s.user.id, id)).integrity, 'hashed while integrity is on');
-    await withIntegrityOff('events', async () => {
+  it('[IOFC] events.update: the event keeps no hash, its version row still verifies, the next update hashes it', async function () {
+    // Versioning on for the local store, restored after.
+    const localEvents = mall.storesById.get('local').events;
+    const keepHistoryBefore = localEvents.keepHistory;
+    localEvents.keepHistory = true;
+    try {
+      const s = await newAccount();
+      const create = await coreRequest.post('/' + s.username + '/events').set('Authorization', s.personalToken)
+        .send({ streamIds: [s.streamId], type: 'note/txt', content: 'before' });
+      assert.equal(create.status, 201, JSON.stringify(create.body));
+      const id = create.body.event.id;
+      assert.ok((await mall.events.getOne(s.user.id, id)).integrity, 'hashed while integrity is on');
+      await withIntegrityOff('events', async () => {
+        const res = await coreRequest.put('/' + s.username + '/events/' + id).set('Authorization', s.personalToken)
+          .send({ content: 'updated while off' });
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        assert.equal(res.body.event.integrity, undefined);
+      });
+      const stored = await mall.events.getOne(s.user.id, id);
+      assert.equal(stored.content, 'updated while off');
+      assert.equal(stored.integrity, undefined, 'no stale hash on the updated event');
+      // the version row is the event before the update, with the hash that matched it
+      const history = await mall.events.getHistory(s.user.id, id);
+      assert.equal(history.length, 1);
+      assert.equal(history[0].content, 'before');
+      assert.ok(history[0].integrity, 'the version row keeps its hash');
+      let report = await checker.checkUser(s.user.id);
+      assert.deepEqual(report.events.errors.map((e) => [e.eventId, e.error]),
+        [[id, 'missing integrity property']], 'every event error of the account (the version row verifies)');
+
+      // integrity on again: the next update hashes the event, which verifies
       const res = await coreRequest.put('/' + s.username + '/events/' + id).set('Authorization', s.personalToken)
-        .send({ content: 'updated while off' });
+        .send({ content: 'updated while on' });
       assert.equal(res.status, 200, JSON.stringify(res.body));
-      assert.equal(res.body.event.integrity, undefined);
-    });
-    const stored = await mall.events.getOne(s.user.id, id);
-    assert.equal(stored.content, 'updated while off');
-    assert.equal(stored.integrity, undefined, 'no stale hash on the updated event');
-    assert.deepEqual(await checkErrorsOf(s, 'events', id), ['missing integrity property']);
+      assert.ok(res.body.event.integrity);
+      assert.equal((await mall.events.getOne(s.user.id, id)).integrity, res.body.event.integrity);
+      report = await checker.checkUser(s.user.id);
+      assert.deepEqual(report.events.errors, []);
+    } finally {
+      localEvents.keepHistory = keepHistoryBefore;
+    }
   });
 
   it('[IOFD] mall.events.update (whole event): no stale hash left', async function () {
