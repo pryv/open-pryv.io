@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 const assert = require('node:assert/strict');
 const {
   LEGACY_COLLECTOR_TYPES, takeLegacyCollector, accountedFor, scrubLegacyCollector, legacyCollectorCredentials, endpointNotUnderstood,
-  leftoverFields, legacyCollectorState, collectorRecordInClientData, endpointUsernames, isOwnEndpoint, endpointAccount,
+  leftoverFields, legacyCollectorState, collectorRecordInClientData, takeClientDataCopies, endpointUsernames, isOwnEndpoint, endpointAccount,
 } = require('../src/legacyCollectorScrub.ts');
 
 const [RESPONSE, INVITE, REQUEST] = LEGACY_COLLECTOR_TYPES;
@@ -146,12 +146,104 @@ describe('[LGCU] cmc/legacyCollectorScrub', () => {
     }
   });
 
+  it('[LGUE] every field is reached: a URL user part anywhere, then each token found removed from every string', () => {
+    const tok = 'tok-reach-000001';
+    const info = 'tok-info-000002';
+    const content = {
+      type: 'https://' + tok + '@t.example.com/bob/',
+      apiEndpoint: 'https://h.example.com/bob/?auth=' + tok,
+      requesterEventData: { ref: 'req-' + tok },
+      accessInfo: { id: 'a1', token: info, accessToken: info, note: 'issued ' + info + ' today', list: [info, 'kept'] },
+      unknownField: { deep: [{ text: 'see ' + tok }] },
+      status: 'Active',
+    };
+    const before = structuredClone(content);
+    const taken = takeLegacyCollector(REQUEST, content);
+    assert.deepEqual(taken.cleaned, {
+      type: 'https://t.example.com/bob/',
+      apiEndpoint: 'https://h.example.com/bob/?auth=',
+      requesterEventData: { ref: 'req-' },
+      accessInfo: { id: 'a1', note: 'issued  today', list: ['', 'kept'] },
+      unknownField: { deep: [{ text: 'see ' }] },
+      status: 'Active',
+    });
+    assert.deepEqual(content, before, 'the input is not mutated');
+    assert.equal(accountedFor(taken), true);
+    assert.equal(taken.explained, taken.changed);
+    assert.deepEqual(taken.found.map((c) => [c.token === tok ? 'tok' : 'info', c.field, c.bare === true]).sort(), [
+      ['info', 'accessInfo.token', false],
+      ['tok', 'apiEndpoint', true],
+      ['tok', 'other', true],
+      ['tok', 'requesterEventData', true],
+      ['tok', 'type', false],
+    ]);
+    assert.equal(taken.cut, 7, 'strings cut as text or removed (not URL user parts)');
+    assert.ok(!JSON.stringify(taken.cleaned).includes(tok) && !JSON.stringify(taken.cleaned).includes(info));
+    assert.deepEqual(leftoverFields(taken.cleaned, taken.found.map((c) => c.token)), []);
+    assert.equal(takeLegacyCollector(REQUEST, taken.cleaned).cleaned, null, 'idempotent');
+    // The same in the two other shapes (no accessInfo.token there).
+    for (const type of [RESPONSE, INVITE]) {
+      const other = takeLegacyCollector(type, { type: content.type, chat: tok, customData: { u: 'x-' + tok } });
+      assert.deepEqual(other.cleaned, { type: 'https://t.example.com/bob/', customData: { u: 'x-' } }, type);
+      assert.equal(accountedFor(other), true, type);
+    }
+  });
+
+  it('[LGUF] a token too short to tell, or one never found in a URL nor in accessInfo.token, stays', () => {
+    const taken = takeLegacyCollector(INVITE, { apiEndpoint: 'https://short@h.example.com/', note: 'short', bare: 'tok-never-found-1' });
+    assert.deepEqual(taken.cleaned, { apiEndpoint: 'https://h.example.com/', note: 'short', bare: 'tok-never-found-1' });
+    assert.equal(takeLegacyCollector(INVITE, { note: 'tok-never-found-1' }).cleaned, null);
+    // A token inside a longer one goes with it.
+    const long = 'tok-outer-tok-inner-1';
+    const inner = takeLegacyCollector(INVITE, { apiEndpoint: 'https://' + long + '@h.example.com/', a: 'https://tok-inner-1@k.example.com/', b: long + '/' + 'tok-inner-1' });
+    assert.deepEqual(inner.cleaned.b, '/');
+  });
+
+  it('[LGUG] a string the finder did not explain is refused', () => {
+    const taken = takeLegacyCollector(INVITE, { apiEndpoint: WITH_TOKEN, other: 'x ' + TOKEN });
+    assert.equal(accountedFor(taken), true);
+    assert.equal(taken.changed, 2);
+    assert.equal(accountedFor({ ...taken, explained: 1 }), false, 'one changed string without a token found');
+    assert.equal(accountedFor({ ...taken, found: [] }), false);
+    assert.equal(accountedFor({ ...taken, undelimited: 1 }), false, 'an occurrence inside a longer word');
+    assert.equal(accountedFor({ cleaned: null, found: [], changed: 0, explained: 0 }), true);
+  });
+
+  it('[LGUI] only an http(s) user part (or accessInfo.token) is looked for as text, never in an identity value nor inside a word', () => {
+    // Another scheme: removed from its URL only (it may be a plain user name).
+    const sftp = takeLegacyCollector(INVITE, { name: 'Lab', customData: { source: 'sftp://labresults@files.example.org/in', name: 'labresults-2024', folder: 'labresults' } });
+    assert.deepEqual(sftp.cleaned, { name: 'Lab', customData: { source: 'sftp://files.example.org/in', name: 'labresults-2024', folder: 'labresults' } });
+    assert.deepEqual(sftp.found.map((c) => [c.token, c.spreads]), [['labresults', false]]);
+    assert.equal(accountedFor(sftp), true);
+    assert.deepEqual(leftoverFields(sftp.cleaned, sftp.found.filter((c) => c.spreads !== false).map((c) => c.token)), []);
+    // A user part with a password: removed from its URL only.
+    const pw = takeLegacyCollector(INVITE, { customData: { u: 'https://johndoe12:secret@h.example.com/', note: 'johndoe12 here' } });
+    assert.deepEqual(pw.cleaned, { customData: { u: 'https://h.example.com/', note: 'johndoe12 here' } });
+    // A token equal to the username, a host label or a path segment of the row: not cut anywhere, listed.
+    const alice = takeLegacyCollector(REQUEST, {
+      apiEndpoint: 'https://alicesmith@alicesmith.example.me/',
+      accessInfo: { user: { username: 'alicesmith' } },
+      note: 'alicesmith',
+    });
+    assert.deepEqual(alice.cleaned, { apiEndpoint: 'https://alicesmith.example.me/', accessInfo: { user: { username: 'alicesmith' } }, note: 'alicesmith' });
+    assert.deepEqual(leftoverFields(alice.cleaned, ['alicesmith']), ['accessInfo', 'apiEndpoint', 'other']);
+    const path = takeLegacyCollector(INVITE, { apiEndpoint: 'https://bobsmith1@h.example.com/bobsmith1/', name: 'bobsmith1' });
+    assert.deepEqual(path.cleaned, { apiEndpoint: 'https://h.example.com/bobsmith1/', name: 'bobsmith1' });
+    // A token that is part of an id of the row: not cut.
+    const id = takeLegacyCollector(INVITE, { apiEndpoint: 'https://tok-sub-0001@h.example.com/pat/', sourceEventId: 'evt-tok-sub-0001-x', note: 'see tok-sub-0001' });
+    assert.deepEqual(id.cleaned, { apiEndpoint: 'https://h.example.com/pat/', sourceEventId: 'evt-tok-sub-0001-x', note: 'see tok-sub-0001' });
+    // An occurrence inside a longer word (a stream id, say): the row is refused.
+    const word = takeLegacyCollector(INVITE, { apiEndpoint: 'https://toksub00x1@h.example.com/pat/', customData: { stream: 'mytoksub00x1data', note: 'toksub00x1' } });
+    assert.equal(word.undelimited, 1);
+    assert.equal(accountedFor(word), false);
+  });
+
   it('[LGU6] endpointNotUnderstood flags what may still hold a token', () => {
     for (const apiEndpoint of ['tok@host.example.com/bob/', 'plain text', 'ftp://host/', 'https://host/?auth=tok', { a: 1 }, 12,
       'https://tok en@host/x/', 'https://tok\ten@host/x/']) {
       assert.equal(endpointNotUnderstood({ apiEndpoint }), true, JSON.stringify(apiEndpoint));
     }
-    for (const content of [{}, null, { apiEndpoint: null }, { apiEndpoint: '' }, { apiEndpoint: NO_TOKEN }]) {
+    for (const content of [{}, null, { apiEndpoint: null }, { apiEndpoint: '' }, { apiEndpoint: NO_TOKEN }, { apiEndpoint: NO_TOKEN + '?auth=' }]) {
       assert.equal(endpointNotUnderstood(content), false, JSON.stringify(content));
     }
   });
@@ -183,6 +275,39 @@ describe('[LGCU] cmc/legacyCollectorScrub', () => {
     for (const odd of [null, undefined, 'x', [], {}, { eventData: null }]) {
       assert.deepEqual(collectorRecordInClientData(odd), { present: false, holdsCredential: false });
     }
+  });
+
+  it('[LGUH] takeClientDataCopies: each copy cleaned as a record and as a whole, under any key, nothing else touched', () => {
+    const tok = 'tok-copy-000001';
+    const other = 'tok-account-0002';
+    const copyOf = (content, extra = {}) => ({ version: 0, eventData: { id: 'e', type: REQUEST, content }, ...extra });
+    const clientData = {
+      'app-a': copyOf({ apiEndpoint: 'https://' + tok + '@d.example.com/doc/', accessInfo: { token: 'tok-info-00003', id: 'a' } }, { note: 'copied ' + tok }),
+      nested: { deeper: [copyOf({ apiEndpoint: 'https://d.example.com/doc/', requesterEventData: { ref: 'r-' + other } })] },
+      unrelated: { u: 'https://keep-token@k.example.com/', t: tok, eventData: { type: 'note/txt', content: { apiEndpoint: 'https://' + tok + '@x.example.com/' } } },
+    };
+    const before = structuredClone(clientData);
+    const taken = takeClientDataCopies(clientData, [other]);
+    assert.equal(taken.present, true);
+    assert.deepEqual(taken.cleaned, {
+      'app-a': copyOf({ apiEndpoint: 'https://d.example.com/doc/', accessInfo: { id: 'a' } }, { note: 'copied ' }),
+      nested: { deeper: [copyOf({ apiEndpoint: 'https://d.example.com/doc/', requesterEventData: { ref: 'r-' } })] },
+      unrelated: before.unrelated,
+    });
+    assert.deepEqual(clientData, before, 'the input is not mutated');
+    // The copy's token in its endpoint and, as text, in `note`; the account's token is removed, not listed.
+    assert.deepEqual(taken.found.map((c) => c.token).sort(), [tok, tok, 'tok-info-00003']);
+    assert.equal(accountedFor(taken), true);
+    assert.equal(takeClientDataCopies(taken.cleaned, [other]).cleaned, null, 'idempotent');
+    assert.deepEqual(collectorRecordInClientData(taken.cleaned), { present: true, holdsCredential: false });
+    for (const odd of [null, undefined, 'x', [], {}, { eventData: null }, before.unrelated]) {
+      assert.equal(takeClientDataCopies(odd, [other]).cleaned, null, JSON.stringify(odd));
+    }
+    // A copy whose only token is one of the account's records, as text: cleaned, counted, not listed.
+    const onlyKnown = takeClientDataCopies({ k: copyOf({ apiEndpoint: 'https://d.example.com/doc/', note: 'see ' + other }) }, [other]);
+    assert.deepEqual(onlyKnown.cleaned, { k: copyOf({ apiEndpoint: 'https://d.example.com/doc/', note: 'see ' }) });
+    assert.deepEqual([onlyKnown.found.length, onlyKnown.known], [0, 1]);
+    assert.equal(accountedFor(onlyKnown), true);
   });
 
   it('[LGUA] endpointUsernames: path segment and host label, lower case', () => {
