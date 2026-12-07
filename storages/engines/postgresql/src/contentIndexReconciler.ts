@@ -10,14 +10,15 @@
  *
  * Operators declare paths in `storages.contentIndexes` (platform-wide
  * config); this module makes the `events` table's `pryv_cq_*` indexes
- * match the declaration: missing ones are created (CONCURRENTLY — no
- * production lock), undeclared or invalid ones are dropped.
+ * match the declaration: missing ones are created (CONCURRENTLY, so writes
+ * to `events` go on during the build), undeclared or invalid ones are dropped
+ * (CONCURRENTLY too). The caller runs it on the unlimited maintenance pool.
  *
- * Indexes are pure acceleration — content queries are correct without
+ * Indexes are pure acceleration: content queries are correct without
  * them (sequential scan). Two partial indexes per declared path:
- * - `_jb`: B-tree on the jsonb value — serves eq / in / range conditions
+ * - `_jb`: B-tree on the jsonb value, serves eq / in / range conditions
  *   (they compare in the jsonb domain).
- * - `_tx`: B-tree (text_pattern_ops) on the text value — serves prefix.
+ * - `_tx`: B-tree (text_pattern_ops) on the text value, serves prefix.
  */
 
 import { createRequire } from 'node:module';
@@ -50,7 +51,7 @@ function quoteIdentifier (name: string): string {
 
 /**
  * Build the two CREATE INDEX statements (and their names) for one declaration.
- * Throws on invalid declarations — config errors should fail loudly at boot.
+ * Throws on invalid declarations: config errors should fail loudly at boot.
  */
 function buildIndexStatements (declaration: IndexDeclaration): Array<{ name: string; sql: string }> {
   if (declaration == null || typeof declaration !== 'object') {
@@ -139,7 +140,7 @@ async function reconcileContentIndexes (db: DbLike, declarations: unknown, logge
     summary.created.push(name);
   }
 
-  // Refresh planner statistics after index changes — without this the
+  // Refresh planner statistics after index changes: without this the
   // planner can pick poor plans (e.g. for `= ANY(jsonb[])`) until the
   // next autovacuum ANALYZE.
   if (summary.created.length > 0 || summary.dropped.length > 0) {

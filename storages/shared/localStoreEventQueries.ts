@@ -5,8 +5,8 @@
  * Refer to LICENSE file
  */
 /**
- * Converters to common query logic for localStores
- * Might by moved tp @pryv/datastore repo
+ * Converters to common query logic for the engines' local stores
+ * (store query and options to the list of query items they translate).
  */
 import { createRequire } from 'node:module';
 import type { EventsQueryState } from '../interfaces/_shared/types.ts';

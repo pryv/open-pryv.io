@@ -124,7 +124,7 @@ function forgetErasedTestOnly (userId: string): void {
   if (basePath != null) fsSync.rmSync(getPathForUser(userId, ERASED_MARKER), { force: true });
 }
 
-// temporarly set baseBath for tests;
+// Sets the base path for tests (back to the configured one when `path` is empty).
 function setBasePathTestOnly (path: string | undefined) {
   basePath = path || (config.get('storages:engines:sqlite:path') as string);
 }
@@ -154,7 +154,8 @@ async function init () {
 }
 
 /**
- * Return and **creates** the desired user path
+ * Return and **creates** the desired user path. Throws `ErasedUserError`
+ * when the account was erased here and its directory is gone.
  * @param userId -- user id (cuid format)
  * @param [extraPath] -- Optional, extra path
  */
@@ -196,7 +197,7 @@ async function exists (target: string): Promise<boolean> {
 }
 
 /**
- * Return the local storage for this user. (does not create it)
+ * Return the local directory path for this user (does not create it).
  * @param userId -- user id (cuid format)
  * @param [extraPath] -- Optional, extra path
  */

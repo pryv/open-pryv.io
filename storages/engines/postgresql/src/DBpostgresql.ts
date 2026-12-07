@@ -11,7 +11,7 @@
  * Single `platform_kv` table mirroring the rqlite engine's `keyValue`
  * shape (same key namespaces), so platform data migrates between the two
  * engines without transformation. Uniqueness-critical operations rely on
- * the PRIMARY KEY constraint — PostgreSQL is the serialization point.
+ * the PRIMARY KEY constraint: PostgreSQL is the serialization point.
  *
  * Single-core deployments only: PostgreSQL is not replicated across
  * cores, so multi-core platforms keep the rqlite engine (enforced at
@@ -174,7 +174,7 @@ class DBpostgresql {
   // --- Migration methods --- //
 
   async exportAll (): Promise<PlatformEntry[]> {
-    // Only the two user-field namespaces — a bare 'user' prefix would also
+    // Only the two user-field namespaces: a bare 'user' prefix would also
     // match 'user-core/' rows, which parseEntry misreads (no username) and
     // importAll would then corrupt into bogus 'user-indexed/' keys.
     return [
@@ -467,7 +467,7 @@ class DBpostgresql {
   async getAllMailTemplates (): Promise<Array<{ type: string, lang: string, part: string, pug: string }>> {
     const rows = await this.#getWithPrefix('mail-template/');
     return rows.map((row) => {
-      // key shape: `mail-template/<type>/<lang>/<part>` — segments never
+      // key shape: `mail-template/<type>/<lang>/<part>`; segments never
       // contain '/' (guarded by setMailTemplate callers).
       const parts = row.key.split('/');
       return {
@@ -503,7 +503,7 @@ class DBpostgresql {
    * Atomic set-if-absent. A single upsert whose DO-UPDATE clause only
    * fires on rows already past their expiresAt: the INSERT wins on a
    * missing key, the conditional UPDATE reclaims an expired row, and a
-   * live row leaves rowCount at 0 — so of N concurrent callers exactly
+   * live row leaves rowCount at 0, so of N concurrent callers exactly
    * ONE reports true. Access-state payloads are always JSON written by
    * this class, so the ::jsonb cast on the conflicting row is safe.
    */
@@ -554,7 +554,7 @@ class DBpostgresql {
   /**
    * Atomic get-and-delete. A single `DELETE … RETURNING value` locks and
    * removes the row, so of N concurrent consumers of the same key exactly
-   * ONE gets the value and the rest get an empty result — the single-use
+   * ONE gets the value and the rest get an empty result: the single-use
    * guarantee. Honours the same lazy-expiry as getAccessState.
    */
   async consumeAccessState (key: string): Promise<{ value: unknown, expiresAt: number } | null> {
@@ -611,7 +611,7 @@ class DBpostgresql {
           if (await this.replacePlatformKvIfValue(row.key, row.value, null)) removed++;
         }
       } catch (_) {
-        // malformed payload — drop it; safer than leaving rot.
+        // malformed payload: drop it; safer than leaving rot.
         await this.#delete(row.key);
         removed++;
       }
@@ -633,7 +633,7 @@ class DBpostgresql {
       try {
         parsed = JSON.parse(row.value);
       } catch (_) {
-        continue; // malformed — the sweep drops it; nothing actionable here.
+        continue; // malformed: the sweep drops it; nothing actionable here.
       }
       if (typeof parsed.expiresAt === 'number' && now > parsed.expiresAt) {
         // Strip the internal 'access-state/' namespace so callers see the same

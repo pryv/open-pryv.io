@@ -9,15 +9,15 @@
  * Self-recovery artifacts written alongside an encrypted backup.
  *
  * The goal of encrypted backups is that the holder of the key can always get
- * the data back — even on a machine that does not have Pryv.io installed. So
+ * the data back, even on a machine that does not have Pryv.io installed. So
  * every encrypted backup ships two extra cleartext files at its root (and each
  * incremental run of a chain, in its own directory):
  *
- *   - `decrypt-backup.mjs` — a zero-dependency Node script (stdlib `crypto`
+ *   - `decrypt-backup.mjs`: a zero-dependency Node script (stdlib `crypto`
  *     only) that decrypts the whole tree into a plaintext mirror. It is a
  *     faithful, standalone re-implementation of the wire format so it does not
  *     need this codebase.
- *   - `RESTORE-README.md` — human instructions for both restore paths (the full
+ *   - `RESTORE-README.md`: human instructions for both restore paths (the full
  *     `bin/backup.js --restore` tool and the standalone decrypter).
  *
  * `decrypt-backup.mjs` is verified end-to-end by the test suite (it is executed

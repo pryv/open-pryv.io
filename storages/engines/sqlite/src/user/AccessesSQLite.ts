@@ -69,8 +69,8 @@ const VERSIONED_ROWS_WHERE = 'head_id IS NOT NULL' +
 
 /** Written in the users base directory once the recompute below completed. */
 const INTEGRITY_WIRE_FORM_MARKER = 'accesses-integrity-wire-form.done';
-/** Storage item for this collection — the canonical stored shape (the
- *  previous local type was misnamed AccessItem; rows are the base's DbRow). */
+/** Storage item for this collection: the canonical stored shape (rows are
+ *  the base's DbRow). */
 type AccessItem = StoredAccess;
 type AccessUpdate = UpdateData & { modified?: number; integrity?: string | null };
 
@@ -78,10 +78,9 @@ type AccessUpdate = UpdateData & { modified?: number; integrity?: string | null 
  * Fail loudly, at the write site, if integrity is active but the access
  * about to be persisted carries no `integrity` value. Without this the
  * gap only surfaces one operation later, when a full-store integrity scan
- * reports "access has no integrity property" — far from the write that
- * produced it. With the integrity ref now a required constructor arg, the
- * remaining root cause this guards is a business-side `set()` that failed
- * to stamp.
+ * reports "access has no integrity property", far from the write that
+ * produced it. The integrity ref being a required constructor argument, the
+ * cause this guards is a business-side `set()` that failed to stamp.
  */
 function assertIntegritySet (access: AccessItem): void {
   if (access.integrity != null) return;
@@ -963,7 +962,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     // Batch-unset (statement 1) and the per-row recompute pass (statement 2)
     // run inside ONE better-sqlite3 transaction so a concurrent integrity scan
     // never sees a soft-deleted row while its hash is transiently absent.
-    // The tx body must be synchronous — hence the *Sync cores.
+    // The tx body must be synchronous, hence the *Sync cores.
     this._userDbAndWrite(userOrUserId, callback, (udb) => udb.db.transaction(() => {
       const res = this._updateManySync(udb, query, updateData);
       const res2 = this._findAndUpdateIfNeededSync(udb, { integrityBatchCode }, {}, updateIfNeeded);
@@ -1130,8 +1129,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
 
   /**
    * Override `insertOne` to enforce the same uniqueness invariants the PG
-   * engine gets from UNIQUE INDEX `idx_access_token` + `idx_access_name_type_deviceName`
-   * (both `WHERE deleted IS NULL`). SQLite stores access fields inside a
+   * engine gets from UNIQUE INDEX `idx_access_token_hash` + `idx_access_name_type_deviceName`
+   * (both `WHERE deleted IS NULL AND head_id IS NULL`). SQLite stores access fields inside a
    * JSON `data` TEXT column, so we can't lean on a SQLite-side UNIQUE
    * constraint; check at the JS layer before INSERT and throw an error
    * shaped like PG's so api-server's `err.isDuplicateIndex('token')` /
@@ -1140,8 +1139,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   insertOne (userOrUserId: UserOrId, item: Partial<AccessItem>, callback: Callback<AccessItem | null>): void {
     const userId = this.getUserIdFromUserOrUserId(userOrUserId);
     const prepared = this.applyDefaults(Object.assign({ deleted: null }, item));
-    // Versioned snapshots (headId != null) bypass the uniqueness check —
-    // PG's `idx_access_token` predicate is `WHERE deleted IS NULL AND
+    // Versioned snapshots (headId != null) bypass the uniqueness check:
+    // PG's unique indexes have the predicate `WHERE deleted IS NULL AND
     // head_id IS NULL`, so multiple snapshots sharing token/name with a
     // live head are allowed there too.
     if (prepared.headId != null) {
@@ -1390,7 +1389,7 @@ function removeTokenMarker (): void {
  * protected, deleted accesses and the history rows of deleted accesses drop
  * their token. Refused when the marker or a database is under another key. A
  * database the walk misses is converted at its first use (`onUserDbReady`),
- * tokens and `integrity` only: the token of a deleted access is left until
+ * tokens, `integrity` and peer endpoints only: the token of a deleted access is left until
  * the next walk (`bin/hfs-author-scrub.js`, run before the first start, still
  * maps it). Returns null when skipped (marker of this walk for this key).
  */

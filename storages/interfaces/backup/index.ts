@@ -13,7 +13,6 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
-// Type-only import to mark this as a TS module (not a script).
 const {
   BackupWriter, createBackupWriter, validateBackupWriter,
   UserBackupWriter, createUserBackupWriter, validateUserBackupWriter

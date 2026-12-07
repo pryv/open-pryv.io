@@ -26,13 +26,12 @@ function createStoreRootStream (storeDescription: { id: string; name: string }, 
     modifiedBy: dataStoreDefaults.SystemAccessId
   }, extraProperties);
 }
-/**
- * Add storeId to streamIds to parentIds of a tree
- * Add storeId to "null" parentId
- * @param storeId  undefined
- * @param streams  undefined
- */
 type StreamLike = { id: string; parentId?: string | null; children?: StreamLike[] };
+/**
+ * Prefix the ids and parentIds of a stream tree with the store id, in place;
+ * a null parentId becomes the store root (`:storeId:`). Passthrough stores
+ * (local, account) keep their ids, and a null parentId becomes `*`.
+ */
 function addStoreIdPrefixToStreams (storeId: string, streams: StreamLike[]) {
   for (const stream of streams) {
     stream.id = getFullItemId(storeId, stream.id);

@@ -18,7 +18,8 @@ type FieldsObj = Record<string, unknown>;
 type SeriesPoint = Record<string, unknown> & { time?: number };
 
 /**
- * PostgreSQL implementation of the InfluxConnection interface.
+ * PostgreSQL implementation of the series connection (`SeriesConnection`,
+ * modelled on the InfluxDB engine's `InfluxConnection`), on `series_data`.
  */
 class PGSeriesConnection {
   db: PgDb;
@@ -227,7 +228,7 @@ function parseInfluxSelect (query: string): { measurement: string, conditions: A
     let match;
     while ((match = timeRegex.exec(whereStr)) !== null) {
       // `series.ts:timestampToDateString` emits InfluxQL-style time literals
-      // like '1970-01-01 00:00:01.000000000' (no TZ marker — InfluxDB treats
+      // like '1970-01-01 00:00:01.000000000' (no TZ marker: InfluxDB treats
       // these as UTC). `new Date()` without a TZ suffix parses as LOCAL time,
       // which yields a wrong nanos range on non-UTC machines and silently
       // returns 0 rows. Append 'Z' so JS parses as UTC, matching InfluxDB's

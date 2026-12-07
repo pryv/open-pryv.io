@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 
 /**
  * Options for a single event update.
- * - onlyIfNotTrashed: compare-and-set — apply only while the event is still
+ * - onlyIfNotTrashed: compare-and-set; apply only while the event is still
  *   untrashed, so exactly one of N concurrent callers can flip it.
  * - skipVersioning: do not snapshot the pre-update row into history. For an
  *   update whose purpose is to REMOVE something from the row, a version row
@@ -158,9 +158,9 @@ function rowToEvent (row: Record<string, unknown> | null | undefined): EventLike
       event[prop] = val;
     }
   }
-  // Remove trashed=false (matches MongoDB behaviour)
+  // Remove trashed=false: an untrashed event carries no `trashed`
   if (event.trashed === false) delete event.trashed;
-  // Remove deleted if null (matches MongoDB behaviour)
+  // Remove deleted if null: only a deletion record carries `deleted`
   if (event.deleted == null) delete event.deleted;
   // Remove headId if null
   if (event.headId == null) delete event.headId;
@@ -197,7 +197,7 @@ const USER_EVENTS_IMPL = {
   },
 
   async getOne (this: Store, userId: string, eventId: string): Promise<EventLike | null> {
-    // Return the event regardless of deletion status (matching MongoDB behavior).
+    // Return the event regardless of deletion status (a deletion record too).
     // Only exclude versioned copies (head_id IS NULL = current head).
     const res = await this.db.query(
       `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2 AND head_id IS NULL`,
@@ -371,9 +371,11 @@ const USER_EVENTS_IMPL = {
   },
 
   /**
-   * @param onlyIfNotTrashed compare-and-set: apply only while the event is
-   *   still untrashed, so exactly one of N concurrent callers can flip it.
-   *   Returns false for the losers instead of overwriting each other.
+   * Replace the event's columns with `eventData` (every property but `id`).
+   * @param opts see `UpdateOpts`; with `onlyIfNotTrashed` the losers of a
+   *   race get false instead of overwriting each other.
+   * @returns true when the event was updated; false when no row matched (a
+   *   lost compare-and-set, or the event is gone) or there was nothing to set
    */
   async update (this: Store, userId: string, eventData: EventLike, transaction: Transaction, opts?: UpdateOpts): Promise<boolean> {
     const onlyIfNotTrashed = opts?.onlyIfNotTrashed;
@@ -711,8 +713,8 @@ function createUserEventsPG (tables: EventTables) {
   return ds.createUserEvents(Object.assign({}, USER_EVENTS_IMPL, { t: Object.freeze(Object.assign({}, tables)) }));
 }
 
-// Expose rowToEvent for use by StorageLayer.iterateAllEvents
-// (also exported below as a named binding, but consumers reach for it via the userEvents namespace).
+// rowToEvent is also attached to userEvents; StorageLayer.iterateAllEvents
+// (the engine's index.ts) and the managed store import the named export.
 const userEventsWithRow = Object.assign(userEvents, { rowToEvent });
 
 export { userEventsWithRow as userEvents, rowToEvent, convertJsonCondition, createUserEventsPG, LOCAL_EVENT_TABLES };

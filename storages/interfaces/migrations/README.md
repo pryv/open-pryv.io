@@ -1,18 +1,18 @@
-# Storage migrations — primitive
+# Storage migrations: primitive
 
-Engine-agnostic schema/data migration runner for v2. Replaces the legacy MongoDB-specific `Versions` scheme.
+Engine-agnostic schema/data migration runner for v2.
 
 ## Scope
 
-- **What this handles:** runtime data and schema evolution inside a single engine (e.g. PostgreSQL `ALTER TABLE`, MongoDB `updateMany`, rqlite new key schemas).
-- **What this doesn't handle:** boot-time engine-plugin compatibility with the host's interface contracts — that's a separate interface-versioning concern (planned, not yet designed).
+- **What this handles:** runtime data and schema evolution inside a single engine (e.g. PostgreSQL `ALTER TABLE`, rqlite new key schemas).
+- **What this doesn't handle:** boot-time engine-plugin compatibility with the host's interface contracts. That is interface versioning, see [`../README.md`](../README.md).
 - **v1 → v2 migration is not an in-place upgrade.** It goes: bring to v1.9.3 on the `release/1.9.3` branch → export via `dev-migrate-v1-v2` → `bin/backup.js --restore` into v2.
 
 ## Version model
 
 - Each engine holds a single integer `version`, starting at 0.
 - Each applied migration bumps it by exactly +1.
-- Migrations are applied strictly in filename order — **no gaps, no branches, no merge numbers**.
+- Migrations are applied strictly in filename order: **no gaps, no branches, no merge numbers**.
 
 ## Filename format
 
@@ -22,7 +22,7 @@ Examples:
 - `20260414_143022_add_events_access_hash.js`
 - `20260501_091200_rename_platform_key.js`
 
-**Why timestamps:** branch-safe. Two parallel feature branches generate files that never lex-collide (unless two people commit in the same second — acceptable).
+**Why timestamps:** branch-safe. Two parallel feature branches generate files that never lex-collide (unless two people commit in the same second, which is acceptable).
 
 **Second resolution is enough.** Do not pad to milliseconds. Use UTC.
 
@@ -34,8 +34,8 @@ Examples:
 
 module.exports = {
   async up (context) {
-    // context.db     — engine-specific database handle
-    // context.logger — scoped logger
+    // context.db: engine-specific database handle
+    // context.logger: scoped logger
     await context.db.query('ALTER TABLE events ADD COLUMN IF NOT EXISTS access_hash TEXT');
   }
   // down() is allowed at the contract level but the runner ignores it.
@@ -44,25 +44,29 @@ module.exports = {
 
 ## Invariants a migration author must respect
 
-1. **Idempotent.** The runner bumps `schema_migrations.version` only after a successful `up()`. A crash mid-migration leaves the version un-bumped and the next run calls `up()` again — it must tolerate partial application.
+1. **Idempotent.** The runner bumps the engine's version only after a successful `up()`. A crash mid-migration leaves the version un-bumped and the next run calls `up()` again: it must tolerate partial application.
 2. **No cross-engine assumptions.** A migration file under `storages/engines/postgresql/` runs against PG only; the same change in rqlite needs its own file in `storages/engines/rqlite/migrations/`.
-3. **Additive where possible.** Prefer `ADD COLUMN`, backfill with a separate later migration, then drop-old in yet another — three small migrations are better than one clever one.
+3. **Additive where possible.** Prefer `ADD COLUMN`, backfill with a separate later migration, then drop-old in yet another: three small migrations are better than one clever one.
 4. **No data loss without explicit approval.** Migrations that drop columns, rename collections, or rewrite rows need a PR-level decision.
 5. **No `down()`.** Forward-only. If a migration was wrong, write a new forward migration that corrects it. The field exists in the contract for future optionality but the runner does not execute it.
 
 ## Engine responsibilities
 
-A migration-capable engine registers a capability object through its `_internals` wired by the storages barrel:
+A migration-capable engine module exports `getMigrationsCapability()`, which returns a capability object (or null
+while the engine is not initialized). `createMigrationRunner()` collects it from every engine selected for at least
+one storage type:
 
 ```js
-_internals.migrationsCapability = {
-  id: 'postgresql',
-  migrationsDir: path.join(__dirname, '..', 'migrations'),
-  async getVersion () { /* read from schema_migrations */ },
-  async setVersion (v) { /* write schema_migrations */ },
-  buildContext () { return { db: <handle>, logger: <scoped> }; },
-  async withLock (fn) { /* optional: hold a cross-process lock while fn runs */ }
-};
+function getMigrationsCapability () {
+  return {
+    id: 'postgresql',
+    migrationsDir: path.join(__dirname, '..', 'migrations'),
+    async getVersion () { /* read from schema_migrations */ },
+    async setVersion (v) { /* write schema_migrations */ },
+    buildContext () { return { db: <handle>, logger: <scoped> }; },
+    async withLock (fn) { /* optional: hold a cross-process lock while fn runs */ }
+  };
+}
 ```
 
 ### `schema_migrations` tracking
@@ -77,8 +81,6 @@ _internals.migrationsCapability = {
   Current version = `SELECT MAX(version) FROM schema_migrations`. One row per applied migration so we keep a history; `version = 0` means no rows.
 - **rqlite**: one row in the existing `keyValue` table under key `migrations/version` holding JSON `{ version, updated_at }`.
 
-MongoDB does not participate in the v2 primitive — if migrations are ever needed there, add a `schema_migrations` collection following the same shape.
-
 ## Runner behaviour
 
 1. For each registered engine:
@@ -89,7 +91,7 @@ MongoDB does not participate in the v2 primitive — if migrations are ever need
 2. For each pending migration (in order):
    - Call `up(buildContext())`.
    - On success, `setVersion(targetVersion)`.
-   - On failure, rethrow — runner stops, subsequent engines are not processed.
+   - On failure, rethrow: the runner stops, subsequent engines are not processed.
 
 `runAll({ targetVersion })` stops per-engine at the named target. Engines already at or past the target are left alone.
 
@@ -148,4 +150,4 @@ must come with a lock.
 
 # License
 
-[BSD-3-Clause](LICENSE)
+[BSD-3-Clause](../../LICENSE)

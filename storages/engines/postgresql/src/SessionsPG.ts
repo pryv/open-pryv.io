@@ -29,7 +29,7 @@ const DEFAULT_MAX_AGE = 14 * 24 * 60 * 60 * 1000; // 14 days
  * pass and receive the clear id.
  */
 class SessionsPG {
-  db: PgDbLike; // DatabasePG — query slice modelled here
+  db: PgDbLike; // DatabasePG: the query slice modelled here
   options: { maxAge: number };
   tokenProtection: TokenProtection;
 

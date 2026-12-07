@@ -25,7 +25,7 @@ export { LocalStoreId, AccountStoreId, ManagedStoreId, parseStoreIdAndStoreItemI
 
 /**
  * The canonical form of a stream id: the one string a guard can compare,
- * whatever store-prefixed spelling the client used. The parser above accepts
+ * whatever store-prefixed spelling the client used. The parser below accepts
  * several spellings of the same stream (`:local:<id>` for `<id>`,
  * `:account::system:email` for `:system:email`, repeated prefixes); a guard
  * that tests the raw string would see a non-matching alias and pass, while the
@@ -70,7 +70,7 @@ function canonicalStreamId (id: string): string {
 }
 
 /**
- * Whether the given store uses "passthrough" IDs — i.e. store-internal IDs
+ * Whether the given store uses "passthrough" IDs, i.e. store-internal IDs
  * are the same as external IDs (no prefix add/remove by Mall).
  *
  * - `local`: items have no store prefix (e.g. `myStream`)
@@ -91,11 +91,11 @@ function parseStoreIdAndStoreItemId (fullItemId: string): [string, string] {
   const endMarkerIndex = fullItemId.indexOf(STORE_ID_MARKER, 1);
   const storeId = fullItemId.substring(1, endMarkerIndex);
 
-  // System streams route to the account store (passthrough — prefixed IDs preserved)
+  // System streams route to the account store (passthrough: prefixed IDs preserved)
   if (storeId === 'system' || storeId === '_system') return [ACCOUNT_STORE_ID, fullItemId];
 
-  // CMC plugin streams route to the local store (passthrough — prefixed IDs preserved).
-  // CMC is a plugin (not a storage engine — see components/cmc/README.md "Design pillars");
+  // CMC plugin streams route to the local store (passthrough: prefixed IDs preserved).
+  // CMC is a plugin (not a storage engine, see components/cmc/README.md "Design pillars");
   // its :_cmc:* events / accesses / streams live alongside the user's other data in main
   // storage. Special-cased here so the same routing-by-prefix pattern that ships :_system:
   // also covers :_cmc: without forcing CMC to register its own storage backend.
@@ -115,7 +115,7 @@ function parseStoreIdAndStoreItemId (fullItemId: string): [string, string] {
   // The `:_system:` prefix cannot host it: every :_system: / :system: stream
   // routes to the single-field account adapter, which stores one value per
   // field and blocks deletion. The container needs one ordinary event per
-  // email, so it is a guarded local-store stream like the two namespaces above.
+  // email, so it is a guarded local-store stream like the namespaces above.
   if (storeId === '_emails') return [LOCAL_STORE_ID, fullItemId];
 
   let storeItemId: string;
@@ -139,6 +139,7 @@ function parseStoreIdAndStoreItemId (fullItemId: string): [string, string] {
 /**
  * Get full item id from the given store id and in-store item id.
  * For streams, converts the `*` id to the store's root pseudo-stream (`:store:`).
+ * Passthrough stores (local, account) return the item id unchanged, `*` included.
  */
 function getFullItemId (storeId: string, storeItemId: string): string {
   // Passthrough stores: store-internal IDs ARE the external IDs

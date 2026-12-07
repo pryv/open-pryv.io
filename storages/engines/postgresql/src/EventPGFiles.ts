@@ -34,7 +34,7 @@ interface EventStoreLike {
   deleteAttachment?: (userId: string, eventId: string, fileId: string, transaction: unknown) => Promise<EventWithAttachments>;
   getOne: (userId: string, eventId: string) => Promise<EventWithAttachments>;
   update: (userId: string, event: EventWithAttachments, transaction: unknown) => Promise<unknown>;
-  // Read-merge-write of one event (the local stores): the merged event, or false when it does not exist.
+  // Read-merge-write of one event (the local stores): the written event, null when `merge` returned null, false when it does not exist.
   updateWithMerge: (userId: string, eventId: string, merge: (stored: EventWithAttachments) => EventWithAttachments | null, transaction: unknown) => Promise<EventWithAttachments | null | false>;
   [k: string]: unknown;
 }
@@ -56,7 +56,7 @@ type PgDbLike = PgClientLike & {
 const CHUNK_SIZE = 1024 * 1024; // 1 MiB
 
 /**
- * Manages event attachment storage as chunked BYTEA rows in PostgreSQL —
+ * Manages event attachment storage as chunked BYTEA rows in PostgreSQL:
  * the zero-extra-service alternative to the s3 engine for the diskless
  * shape. One row per chunk in `attachment_files`, keyed
  * (user_id, event_id, file_id, seq).
@@ -76,11 +76,11 @@ class EventPGFiles {
     if (shared) {
       this.db = shared;
     } else {
-      // file engine is postgresql while baseStorage is not — dedicated pool
+      // file engine is postgresql while baseStorage is not: dedicated pool
       const { DatabasePG } = require('./DatabasePG.ts');
       this.db = new DatabasePG(_internals.config);
     }
-    // Idempotent (advisory-locked, guarded by _schemaReady) — guarantees
+    // Idempotent (advisory-locked, guarded by _schemaReady): guarantees
     // `attachment_files` exists whatever the boot order.
     await this.db.initSchema();
     this.logger.warn(
@@ -118,7 +118,7 @@ class EventPGFiles {
           pending = pending.subarray(CHUNK_SIZE);
         }
       }
-      // remainder — also writes the empty seq-0 row marking a 0-byte file
+      // remainder; also writes the empty seq-0 row marking a 0-byte file
       if (pending.length > 0 || seq === 0) await writeChunk(pending);
     });
     return fileId as string;

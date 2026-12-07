@@ -9,10 +9,10 @@
  * Engine-agnostic schema-migration runner.
  *
  * Consumes a list of `MigrationCapableEngine` objects and applies each
- * engine's pending migrations in filename order, bumping
- * `schema_migrations.version` by +1 per successful migration.
+ * engine's pending migrations in filename order, raising the engine's
+ * recorded version by one per successful migration.
  *
- * Filename format: `YYYYMMDD_HHMMSS_<slug>.js` — see `README.md`.
+ * Filename format: `YYYYMMDD_HHMMSS_<slug>.js` (see `README.md`).
  */
 
 import type { Migration, MigrationContext } from './migration.js';
@@ -66,7 +66,7 @@ export interface AppliedMigration {
   toVersion: number;
   /** Milliseconds spent inside `up()`. */
   durationMs: number;
-  /** True when invoked with `dryRun: true` — migration was not actually executed. */
+  /** True when invoked with `dryRun: true`: the migration was not actually executed. */
   dryRun: boolean;
 }
 
@@ -81,7 +81,7 @@ class MigrationRunner {
   constructor (engines: MigrationCapableEngine[], { logger }: RunnerOptions = {}) {
     this.engines = engines;
     const noop = (): void => {};
-    // Bind to the original logger instance — boiler's logger relies on
+    // Bind to the original logger instance: boiler's logger relies on
     // `this` inside `info()` / `warn()` / etc. Pulling the methods off
     // the object without binding loses `this` (TypeError:
     // this.log is not a function on first migration).
@@ -203,7 +203,7 @@ function discoverMigrations (dir: string): DiscoveredMigration[] {
  * Build a runner from the storages barrel's active engines.
  * Each engine that is selected for at least one storage type, exports
  * `getMigrationsCapability()` and returns a non-null capability
- * participates. Discovered-but-unselected engines are skipped — their
+ * participates. Discovered-but-unselected engines are skipped: their
  * backing store may not be running at all (e.g. rqlite when
  * `storages.platform.engine: postgresql`).
  */

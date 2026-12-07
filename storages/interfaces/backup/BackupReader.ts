@@ -38,7 +38,7 @@ export interface UserBackupReader {
   readEvents (): AsyncIterable<StoredEvent>;
   /** Raw audit rows as exported by UserAuditDatabase.exportAllEvents. */
   readAudit (): AsyncIterable<AuditExportRow>;
-  /** HF series rows — engine/CSV-derived, opaque at this level. */
+  /** HF series measurements as the series engine exported them: opaque at this level. */
   readSeries (): AsyncIterable<unknown>;
   /** `eventId` is null for a file no event of the backup references (not to be restored). */
   readAttachments (): AsyncIterable<{ eventId: string | null, fileId: string, stream: Readable }>;
@@ -102,7 +102,7 @@ const BackupReader: BackupReader = {
   readPlatformData (): AsyncIterable<PlatformBackupEntry> { throw new Error('Not implemented'); },
 
   /**
-   * Default implementation yields nothing — sources without register
+   * Default implementation yields nothing: sources without register
    * data (open-pryv.io v1.9, v2→v2 backups) inherit this no-op.
    */
   readServerMappings (): AsyncIterable<{ username: string, server: string }> {
@@ -137,7 +137,7 @@ function validateBackupReader (instance: unknown): BackupReader {
 }
 
 // ---------------------------------------------------------------------------
-// UserBackupReader prototype object — returned by BackupReader.openUser()
+// UserBackupReader prototype object, returned by BackupReader.openUser()
 // ---------------------------------------------------------------------------
 
 const UserBackupReader: UserBackupReader = {

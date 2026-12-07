@@ -6,10 +6,11 @@
  */
 
 /**
- * Per-user SQLite database holding high-frequency series points.
+ * SQLite database of one series namespace (`user.<username>`) holding its
+ * high-frequency series points.
  *
  * Schema (mirrors the PG `series_data` table minus the `user_id` column,
- * since the file is per-user):
+ * which holds the namespace there, since the file is per namespace):
  *
  *   CREATE TABLE series_data (
  *     event_id    TEXT    NOT NULL,

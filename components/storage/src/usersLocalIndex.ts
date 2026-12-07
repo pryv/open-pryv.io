@@ -136,7 +136,7 @@ class UsersLocalIndex {
     return userId == null ? undefined : { userId, isCanonical };
   }
 
-  /** Returns the canonical (primary) username for a userId — never an alias. */
+  /** Returns the canonical (primary) username for a userId, never an alias. */
   async getUsername (userId: string): Promise<string | undefined> {
     const res = await this.db.getNameForId(userId);
     logger.debug('nameForId', userId, res);
@@ -178,7 +178,7 @@ class UsersLocalIndex {
   }
 
   /**
-   * Reset everything – used by tests only
+   * Reset everything (the index and the whole cache): used by tests only
    */
   async deleteAll (): Promise<void> {
     logger.debug('deleteAll');

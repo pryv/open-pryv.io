@@ -121,7 +121,7 @@ export function foreignKeyMessage (where: string): string {
     'with the core stopped.';
 }
 
-/** A Error named `ForeignTokenKeyError`. */
+/** An Error named `ForeignTokenKeyError`. */
 export function foreignKeyError (where: string): Error {
   const err = new Error(foreignKeyMessage(where));
   err.name = FOREIGN_KEY_ERROR_NAME;

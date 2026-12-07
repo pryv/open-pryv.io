@@ -8,19 +8,20 @@
 /**
  * Validates a storage engine manifest.json against the expected schema.
  *
- * manifest.json only contains storage–service-core integration fields.
+ * manifest.json only contains the fields integrating the engine with this server.
  * Standard package metadata (name, version, description) belongs in package.json.
  *
  * Required fields:
- *   storageTypes  — array of supported storage types
- *   entrypoint    — path to the JS module exporting factory functions
+ *   storageTypes  : array of supported storage types
+ *   entrypoint    : path to the module exporting the engine's functions
  *
  * Optional fields:
- *   requiredInternals — host capabilities the engine needs at init
- *   scripts           — setup/start scripts paths
- *   interfaceVersions — per declared storage type, the interface version the
+ *   requiredInternals : host capabilities the engine needs at init
+ *   scripts           : setup/start scripts paths
+ *   interfaceVersions : per declared storage type, the interface version the
  *                       engine implements (positive integer; absent = 1),
  *                       see interfaces/README.md
+ * Other fields (e.g. `configuration`) are passed through unchecked.
  */
 
 const VALID_STORAGE_TYPES = ['baseStorage', 'dataStore', 'platformStorage', 'seriesStorage', 'fileStorage', 'auditStorage', 'managedStorage'];
@@ -87,7 +88,7 @@ function validateManifest (manifest: unknown, engineDir: string): EngineManifest
     }
   }
 
-  // scripts: optional object with string values
+  // scripts: optional object (its values are not checked)
   if (m.scripts != null) {
     if (typeof m.scripts !== 'object') {
       throw new Error(`Invalid manifest in ${engineDir}: "scripts" must be an object if present`);

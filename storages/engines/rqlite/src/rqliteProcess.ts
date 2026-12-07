@@ -10,7 +10,8 @@
  * Spawned by master.js before workers start.
  *
  * Single-core: starts rqlited as a standalone node (no join).
- * Multi-core: uses DNS discovery via lsc.{dns.domain} to find peers.
+ * Multi-core (`cluster.discoveryEnabled`): finds its peers through DNS
+ * discovery on lsc.{dns.domain}.
  */
 
 import type { ChildProcess } from 'child_process';
@@ -87,7 +88,8 @@ interface RqliteOpts {
 }
 
 /**
- * Build the argv passed to rqlited. Pure function — no side effects.
+ * Build the argv passed to rqlited. Pure function: no side effects (throws on
+ * an incomplete `tls` block or enforced `auth` without `authFile`).
  * Exported so callers can unit-test argv construction without spawning
  * a real process.
  */
@@ -162,7 +164,7 @@ function buildArgs (opts: RqliteOpts): string[] {
       args.push('-bootstrap-expect', '1');
     }
   }
-  // Single-core (discoveryEnabled=false) deliberately gets neither flag —
+  // Single-core (discoveryEnabled=false) deliberately gets neither flag:
   // rqlited auto-bootstraps a 1-node cluster on first run from an empty
   // data dir and reuses the raft log on restart.
 

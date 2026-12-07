@@ -6,8 +6,8 @@
  */
 
 /**
- * Sessions interface — contract for the global sessions storage.
- * Callback-based API matching the existing MongoDB implementation.
+ * Sessions interface: contract for the global sessions storage.
+ * Callback-based API.
  *
  * Use {@link validateSessions} to verify class-based instances.
  */
@@ -15,9 +15,9 @@
 import type { Callback } from '../_shared/types.ts';
 import type { SessionData } from '../_shared/domain.ts';
 
-/** Mongo-era migration document delivered by exportAll (and accepted, with
- *  variants, by importAll). `_id`-keyed and Date-typed for cross-engine
- *  migration compatibility. */
+/** Migration document delivered by exportAll (and accepted, with variants,
+ *  by importAll). `_id`-keyed and Date-typed, the legacy shape kept for
+ *  cross-engine migration compatibility. */
 export type SessionExportDoc = { _id: string; data: SessionData; expires: Date };
 export type SessionImportDoc = { _id?: string; id?: string; data: SessionData | string; expires: Date | number };
 
@@ -26,7 +26,7 @@ export interface Sessions {
   getMatching (data: SessionData, callback: Callback<string | null>): void;
   generate (data: SessionData, options: Record<string, unknown> | null, callback: Callback<string>): void;
   // touch/destroy/clearAll/expireNow/remove payloads are engine-specific
-  // write results (PG query result vs SQLite run result) — callers ignore
+  // write results (PG query result vs SQLite run result); callers ignore
   // them, so they stay `unknown` by design.
   touch (id: string, callback: Callback<unknown>): void;
   destroy (id: string, callback: Callback<unknown>): void;

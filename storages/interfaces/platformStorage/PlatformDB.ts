@@ -44,7 +44,7 @@ export interface CoreInfo {
    * The core's public base URL, written by `Platform.registerSelf()` only when
    * that core has an explicit `core.url` configured. Absent on a deployment
    * that lets the URL be derived from `core.id + dns.domain`, so a consumer
-   * must never treat "no url here" as "unknown core" — resolve through
+   * must never treat "no url here" as "unknown core": resolve through
    * `Platform.coreIdToUrl()` instead.
    */
   url?: string;
@@ -194,7 +194,7 @@ export interface PlatformDB {
    * ATOMIC claim-or-confirm: install `coreId` for `username` ONLY when no row
    * holds the key, in one linearized operation. Returns true when the surviving
    * row points at THIS `coreId` (this call won the claim, OR a pre-existing row
-   * already pointed here — idempotent for retries and self-pointing rows),
+   * already pointed here: idempotent for retries and self-pointing rows),
    * false only when the key is held by a DIFFERENT core. Concurrent claimants
    * on different cores: exactly ONE gets true. Use this (not getUserCore +
    * setUserCore, which races, nor plain setUserCore, which overwrites) to
@@ -284,7 +284,7 @@ export interface PlatformDB {
    * ATOMIC set-if-absent: install the value ONLY when no live entry
    * holds the key, in one linearized operation. Returns true when this
    * call installed the value (key absent, or held only an expired
-   * entry — expired rows count as absent and are replaced), false when
+   * entry: expired rows count as absent and are replaced), false when
    * a live entry exists (left untouched). Concurrent callers of the
    * same key: exactly ONE gets true. Use this (not getAccessState +
    * setAccessState, which races) for first-writer-wins state such as
@@ -303,7 +303,7 @@ export interface PlatformDB {
   /**
    * ATOMIC get-and-delete: return the entry AND delete it in one
    * linearized operation, or null if absent/expired. The single-use
-   * primitive — concurrent consumers of the same key: exactly ONE gets
+   * primitive: concurrent consumers of the same key, exactly ONE gets
    * the entry, all others get null. Use this (not getAccessState +
    * deleteAccessState, which races) for single-use tokens.
    */
@@ -324,7 +324,7 @@ export interface PlatformDB {
   /**
    * Non-destructive listing of the EXPIRED access-state entries whose
    * (caller-facing) key starts with `prefix`. Returns each match's key and
-   * parsed value — for callers that must act on an expired entry (e.g. revoke
+   * parsed value, for callers that must act on an expired entry (e.g. revoke
    * a resource its payload points at) BEFORE the sweep removes it. Does NOT
    * delete anything; the sweep still owns removal. Malformed payloads are
    * skipped (the sweep drops them). The `prefix` must not contain SQL LIKE
@@ -383,9 +383,9 @@ export interface PlatformDB {
 }
 
 /**
- * PlatformDB prototype object.
- * Backend implementations (rqlite) inherit from this; tests can use
- * `validatePlatformDB` to verify class-based instances at boot.
+ * PlatformDB prototype object: its own methods are the required ones.
+ * The engines (rqlite, postgresql) implement them as classes, checked by
+ * `validatePlatformDB` at boot.
  */
 const PlatformDB: PlatformDB = {
   async init () { throw new Error('Not implemented'); },

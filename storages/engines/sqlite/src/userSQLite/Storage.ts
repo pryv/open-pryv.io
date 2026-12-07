@@ -66,7 +66,7 @@ class SqliteStorage {
   }
 
   /**
-   * @throws if not initalized
+   * @throws if not initialized
    */
   checkInitialized (): void {
     if (!this.initialized) throw new Error('Initialize db component before using it');

@@ -10,7 +10,7 @@
  *
  * A migration file lives at `storages/engines/<engine>/migrations/<YYYYMMDD_HHMMSS>_<slug>.js`
  * and exports (at minimum) an `up` function. `down` is allowed but the
- * runner ignores it (forward-only policy — to undo a migration, write a
+ * runner ignores it (forward-only policy: to undo a migration, write a
  * new forward migration that fixes it).
  *
  * Invariants:
@@ -18,8 +18,8 @@
  *   bump, but a crashed run that left `schema_migrations.version` un-bumped
  *   will cause the next run to call `up` again.
  * - `up` SHOULD use DDL-in-transaction semantics where the engine supports
- *   it (PostgreSQL: yes; rqlite: single-statement atomicity only; MongoDB:
- *   no DDL transactions — design idempotent queries instead).
+ *   it (PostgreSQL: yes; rqlite: single-statement atomicity only, so design
+ *   idempotent statements instead).
  */
 
 export interface MigrationContext {

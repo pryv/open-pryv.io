@@ -29,7 +29,7 @@ export type EventsQueryState = 'default' | 'trashed' | 'all';
 // One canonical declaration; previously duplicated in BaseStoragePG.ts and
 // BaseStorageSQLite.ts. Engines may narrow promoted-column field types
 // locally (e.g. SQLite intersects `headId`/`deleted` with its bind-param
-// union) — the narrowing intersects with `unknown`, so it stays compatible.
+// union); the narrowing intersects with `unknown`, so it stays compatible.
 
 /**
  * An engine-agnostic document. `id`/`deleted`/`headId` map to promoted
@@ -99,7 +99,7 @@ export type EventSizes = Record<keyof EventSizeCaps, SizeFigure>;
 // ---- Logging ----
 
 /** Structural logger contract for storages/interfaces/** (the contract files
- *  stay boiler-free). Mirror of @pryv/boiler's `Logger`/`LogFn` exports —
+ *  stay boiler-free). Mirror of @pryv/boiler's `Logger`/`LogFn` exports:
  *  engines type-import from boiler directly (type-only, erased at runtime);
  *  keep the two declarations in sync. */
 export type LogFn = (...args: unknown[]) => void;

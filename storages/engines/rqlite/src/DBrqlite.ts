@@ -19,15 +19,17 @@ import { anyCaseLikePattern, TRIMMED_CHARS } from '../../../interfaces/platformS
 import { parseUserRowEntry } from '../../../interfaces/platformStorage/userRowKey.ts';
 import { authRefusedMessage, basicAuthHeader } from './auth.ts';
 
-// All queries here hit the `keyValue` table (key TEXT, value TEXT).
+// Rows of the `keyValue` table (key TEXT, value TEXT); the integrity check
+// reads other columns through the same shape.
 type Row = Record<string, string>;
-// rqlite speaks JSON — cell values are JSON scalars.
+// rqlite speaks JSON: cell values are JSON scalars.
 type RqliteCell = string | number | boolean | null;
 type RqliteResult = { columns?: string[]; values?: RqliteCell[][]; rows_affected?: number; error?: string };
 // rqlite read-consistency levels (see rqlite docs). Omitted → `weak`: served
 // by the leader (a follower forwards it), which can be stale for a short
 // while after a leader change; only `none` reads node-local state. `strong`
-// is confirmed through Raft and used for routing-/uniqueness-critical reads;
+// is confirmed through Raft and used for uniqueness-critical reads and claim
+// read-backs;
 // `linearizable` gives the same up-to-date guarantee without a Raft log entry
 // and serves the cached name→core routing read (getUserCore with purpose
 // 'routing'). At every level, no answer is an error, never "no row".
@@ -68,9 +70,10 @@ class RqliteAuthError extends Error {
 }
 
 /**
- * PlatformDB implementation backed by rqlite (distributed SQLite via Raft).
- * Same SQL as the local SQLite backend (DBsqlite.js) but accessed over HTTP.
- * Single-node: use SQLite engine. Multi-core: use this engine with rqlite sidecar.
+ * PlatformDB implementation backed by rqlite (distributed SQLite via Raft),
+ * accessed over its HTTP API. The default platform engine and the only one
+ * for a multi-core platform; a single-core platform may use the PostgreSQL
+ * engine instead (same key namespaces, see `DBpostgresql.ts`).
  */
 class DBrqlite {
   url: string;
@@ -284,7 +287,7 @@ class DBrqlite {
    * A follower that cannot reach its leader answers 200 with an error and no
    * result: the write is not done (or not known to be), and that is an error
    * here, never a success.
-   * @param [params]
+   * @param [params] values bound to the `?` placeholders of `sql`
    */
   async execute (sql: string, params?: unknown[]): Promise<RqliteResult> {
     const body = params ? [[sql, ...params]] : [[sql]];
@@ -321,12 +324,12 @@ class DBrqlite {
 
   /**
    * Execute a read query (SELECT).
-   * @param [params]
+   * @param [params] values bound to the `?` placeholders of `sql`
    * @param [level] rqlite read-consistency level. Omitted → rqlite's
    *   default (`weak`), served by the leader (a follower forwards it, one
    *   network round trip per query; only `none` reads node-local state).
-   *   Routing- and uniqueness-critical reads pass `'strong'` so the read is
-   *   confirmed through Raft.
+   *   Uniqueness-critical reads and claim read-backs pass `'strong'` so the
+   *   read is confirmed through Raft; the routing read passes `'linearizable'`.
    *
    * At every level, an answer without a result (no leader, leader
    * unreachable: an empty `results`, a top-level `error`, HTTP 503) or no
@@ -544,7 +547,7 @@ class DBrqlite {
   // --- Migration methods --- //
 
   async exportAll () {
-    // Only the two user-field namespaces — a bare 'user' prefix would also
+    // Only the two user-field namespaces: a bare 'user' prefix would also
     // match 'user-core/' rows, which parseEntry misreads (no username) and
     // importAll would then corrupt into bogus 'user-indexed/' keys.
     return [
@@ -914,11 +917,10 @@ class DBrqlite {
       "SELECT key, value FROM keyValue WHERE key LIKE 'mail-template/%'"
     );
     return rows.map((row: Row) => {
-      // key shape: `mail-template/<type>/<lang>/<part>`
+      // key shape: `mail-template/<type>/<lang>/<part>`; no segment contains
+      // a '/' (the callers of setMailTemplate validate each one), so the
+      // 4-segment split is safe.
       const parts = row.key.split('/');
-      // parts[0] = 'mail-template', parts[1..-1] = type segments, parts[-2] = lang, parts[-1] = part
-      // Templates never contain a '/' in any segment (guarded by setMailTemplate callers),
-      // so the canonical 4-segment split is safe.
       return {
         type: parts[1],
         lang: parts[2],
@@ -934,8 +936,8 @@ class DBrqlite {
       await this.execute('DELETE FROM keyValue WHERE key = ?', [storeKey]);
       return;
     }
-    // Type-wide delete (both parts + both langs if lang is also null-ish).
-    // Explicit branch per lang so a missing part doesn't accidentally wipe other langs.
+    // Lang-wide delete (every part of this type and lang); the prefix ends
+    // with the lang, so a missing part does not wipe other langs.
     const prefix = 'mail-template/' + type + '/' + lang + '/';
     await this.execute(
       "DELETE FROM keyValue WHERE key LIKE (? || '%')",
@@ -959,8 +961,9 @@ class DBrqlite {
    * missing key, the conditional UPDATE reclaims an expired row, and a
    * live row leaves changes at 0. rqlite linearizes writes through
    * Raft, so of N concurrent callers exactly ONE reports true.
-   * A conflicting row whose payload lacks a numeric expiresAt is
-   * treated as live (the WHERE is NULL) — the sweep cleans those up.
+   * A conflicting row whose payload lacks expiresAt is treated as live
+   * (the WHERE is NULL); the sweep does not remove it either (it drops
+   * expired rows and payloads that are not JSON).
    */
   async setAccessStateIfAbsent (key: string, value: unknown, expiresAt: number): Promise<boolean> {
     const storeKey = getAccessStateKey(key);
@@ -1018,7 +1021,7 @@ class DBrqlite {
    * Atomic get-and-delete. `DELETE … RETURNING value` is a single write,
    * and rqlite linearizes writes through Raft, so of N concurrent
    * consumers of the same key exactly ONE gets the row's value and the
-   * rest get an empty result — the single-use guarantee. Honours the same
+   * rest get an empty result: the single-use guarantee. Honours the same
    * lazy-expiry as getAccessState (an expired row consumes to null).
    */
   async consumeAccessState (key: string) {
@@ -1088,7 +1091,7 @@ class DBrqlite {
           if (await this.replacePlatformKvIfValue(row.key, row.value, null)) removed++;
         }
       } catch (_) {
-        // malformed payload — drop it; safer than leaving rot.
+        // malformed payload: dropped, safer than leaving rot.
         await this.execute('DELETE FROM keyValue WHERE key = ?', [row.key]);
         removed++;
       }
@@ -1114,7 +1117,7 @@ class DBrqlite {
       try {
         parsed = JSON.parse(row.value);
       } catch (_) {
-        continue; // malformed — the sweep drops it; nothing actionable here.
+        continue; // malformed: the sweep drops it; nothing actionable here.
       }
       if (typeof parsed.expiresAt === 'number' && now > parsed.expiresAt) {
         // Strip the internal 'access-state/' namespace so callers see the same
@@ -1189,9 +1192,8 @@ class DBrqlite {
   }
 }
 
-// SQL LIKE pattern escape — `_` and `%` are wildcards; defend at the boundary
-// by rejecting them in the caller's prefix (callers own their namespace
-// convention, e.g. 'oauth-client/').
+// `_` and `%` are SQL LIKE wildcards: rejected in the caller's prefix rather
+// than escaped (callers own their namespace convention, e.g. 'oauth-client/').
 function checkKvPrefix (method: string, prefix: string): void {
   if (typeof prefix !== 'string' || prefix.length === 0) {
     throw new Error(`${method}: prefix must be a non-empty string`);
@@ -1201,7 +1203,7 @@ function checkKvPrefix (method: string, prefix: string): void {
   }
 }
 
-// --- Key helpers (same as SQLite engine) --- //
+// --- Key helpers (same namespaces as the PostgreSQL engine) --- //
 
 function parseEntry (entry: Row): PlatformEntry {
   return parseUserRowEntry({ key: entry.key, value: entry.value });

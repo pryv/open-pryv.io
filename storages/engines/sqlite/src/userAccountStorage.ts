@@ -9,6 +9,7 @@
  * SQLite storage for per-user data such as:
  * - Password and password history
  * - Per-store key-value data
+ * - Account fields, with their history
  * The DB file is located in the root of each user account folder.
  */
 
@@ -172,8 +173,9 @@ async function getAccountField (userId: string, field: string): Promise<unknown 
 async function setAccountField (userId: string, field: string, value: unknown, createdBy: string, time: number = timestamp.now()): Promise<{ field: string, value: unknown, time: number, createdBy: string }> {
   const db = await getUserDB(userId);
   const item = { field, value: JSON.stringify(value), time, createdBy };
-  // Versions are keyed by their time (milliseconds): a write landing on the
-  // same instant as another version of the field goes just after it.
+  // Versions are keyed by their time (seconds, to the millisecond): a write
+  // landing on the same instant as another version of the field goes one
+  // millisecond after it.
   for (let attempt = 0; ; attempt++) {
     try {
       await concurrentSafeWrite.execute(() => {
@@ -304,7 +306,7 @@ class StoreKeyValueData {
 // COMMON FUNCTIONS
 
 /**
- * For tests
+ * Delete the user's password history (tests, and `_clearAll`).
  */
 async function clearHistory (userId: string): Promise<void> {
   const db = await getUserDB(userId);
@@ -324,7 +326,8 @@ async function _exportAll (userId: string): Promise<{ passwords: Array<{ hash: s
   return { passwords, storeKeyValues, accountFields };
 }
 
-// `created_by` is the PostgreSQL export spelling. Either may be absent: older
+// `created_by` (the PostgreSQL column spelling) is accepted as well as
+// `createdBy`. Either may be absent: older
 // SQLite exports omitted `createdBy` from the password history, and the
 // PostgreSQL column is nullable.
 type ImportData = {

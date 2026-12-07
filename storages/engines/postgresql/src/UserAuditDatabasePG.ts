@@ -27,7 +27,7 @@ const IDS_SEPARATOR = ' ';
 // without making a large read chatty; not configurable on purpose.
 const STREAM_BATCH_SIZE = 1000;
 type AuditRow = Record<string, unknown> & { eventid?: string | null; stream_ids?: string | null };
-// Query condition — `content` is polymorphic on `type`.
+// Query condition: `content` is polymorphic on `type`.
 type StreamsQuery = { any?: string[], not?: string[], all?: string[] };
 type ComparisonContent = { field?: string; value?: unknown };
 type QueryItem =
@@ -80,11 +80,13 @@ const DISTINCT_ACCESS_TERMS = `
   WHERE a.user_id = $1 AND a.time IS NULL AND left(t, ${COVERED_PREFIX.length}) = '${COVERED_PREFIX}'`;
 
 class UserAuditDatabasePG {
-  db: DbLike; // DatabasePG — not yet typed externally
+  /** The write pool: the writes, and every read that returns at once. */
+  db: DbLike;
   /**
    * The STREAMED-read pool, for every read that holds a connection for longer
-   * than a query: `_streamRows` (the audit read path) and
-   * `exportAllEventsStreamed` (backup). Everything else here returns in
+   * than a query: `_streamRows` (the audit read path),
+   * `exportAllEventsStreamed` (backup), and the grouped counts of `summarize`
+   * (one statement that may scan a long range). Everything else here returns in
    * milliseconds and belongs on the write pool with the writes. See the note in
    * the engine's `createAuditStorage` for why the two are kept apart.
    */
@@ -106,7 +108,7 @@ class UserAuditDatabasePG {
   }
 
   async init (): Promise<void> {
-    // No-op: schema created by DatabasePG.initSchema()
+    // No-op: the schema is created by DatabasePG at its first connection.
   }
 
   close (): void {
@@ -750,7 +752,7 @@ function convertCondition (item: QueryItem, idx: number, values: unknown[]): { c
       // reading another access's audit trail. Two rules follow from that.
       //
       // 1. The shape is the NORMALISED one every store receives: an OR of
-      //    AND-blocks, `[[{any:[…]},{not:[…]}], …]` — not a flat `{any,not}[]`.
+      //    AND-blocks, `[[{any:[…]},{not:[…]}], …]`, not a flat `{any,not}[]`.
       //    Reading it as flat made `any` undefined, produced no conditions, and
       //    returned null, which here means NO FILTER: the caller got every
       //    audit row of the user.
@@ -776,7 +778,7 @@ function convertCondition (item: QueryItem, idx: number, values: unknown[]): { c
       // the first and last terms, which have no separator on one side.
       const likeTerm = (sid: string, negated: boolean): string => {
         // `%` and `_` inside a stream id are LIKE wildcards. Unescaped, asking
-        // for `access-%` matches every access — the same disclosure by another
+        // for `access-%` matches every access: the same disclosure by another
         // route. Escaped the way the events store does it.
         values.push('% ' + sid.replace(/[\\%_]/g, (m) => '\\' + m) + ' %');
         return `(' ' || stream_ids || ' ') ${negated ? 'NOT LIKE' : 'LIKE'} $${idx++} ESCAPE '\\'`;
@@ -812,7 +814,7 @@ function convertCondition (item: QueryItem, idx: number, values: unknown[]): { c
         }
 
         // A block with NO items at all is not "match everything", it is input
-        // we cannot read — deny, per the rule above.
+        // we cannot read: deny, per the rule above.
         if (andItems.length === 0) return deny();
 
         // A block whose items are all unconstrained (e.g. `any: ['*']`) does

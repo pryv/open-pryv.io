@@ -32,7 +32,7 @@ function init (config: ConfigLike, getLogger: (name: string) => Logger, internal
 // -- SeriesStorage ----------------------------------------------------------
 
 /**
- * @param config — { host, port } from influxdb config section
+ * @param config `{ host, port }` of `storages.engines.influxdb` (the barrel also passes `databasePG`, unused here)
  */
 function createSeriesConnection (config: { host: string, port: number }): InfluxConnectionT {
   const { InfluxConnection } = require('./influx_connection.ts');

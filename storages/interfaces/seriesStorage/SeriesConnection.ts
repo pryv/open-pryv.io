@@ -7,7 +7,8 @@
 
 /**
  * SeriesConnection interface.
- * Both InfluxConnection and PGSeriesConnection must implement these methods.
+ * InfluxConnection, PGSeriesConnection and SeriesConnectionSQLite implement
+ * these methods.
  */
 
 export type SeriesPoint = {

@@ -31,7 +31,7 @@ async function getEventFiles () {
     const EventEngine = require(settings.engine.modulePath);
     newEventFiles = new EventEngine(settings.engine);
   } else if (fileEngine !== 'filesystem') {
-    // Non-default fileStorage engine (e.g. `s3`) — resolve through the
+    // Non-default fileStorage engine (e.g. `s3`): resolve through the
     // storages plugin registry. The barrel's init() has already run
     // pluginLoader.init() + the engine's init(config, getLogger, …) by
     // the time any consumer requests event files.

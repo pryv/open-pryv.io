@@ -8,17 +8,15 @@
 /**
  * SQLite storage engine plugin.
  *
- * State of implementation:
- *  - userAccountStorage    ✓ shipped
- *  - usersLocalIndex       ✓ shipped
- *  - auditStorage          ✓ shipped (per-user file via SqliteStorage)
- *  - baseStorage           ⚠ shared DB + stub classes wired; real Sessions/
- *                            PasswordResetRequests and per-user Accesses/
- *                            Webhooks/Profile/Streams land in follow-up work.
- *  - dataStore             ⚠ partial (events stream tail outstanding).
- *
- * Stubs satisfy validateUserStorage / validateSessions / validatePasswordResetRequests
- * (method-existence check only) but throw at runtime on first call.
+ *  - userAccountStorage, usersLocalIndex, external ids, deletion notices,
+ *    erasures: local SQLite stores.
+ *  - baseStorage: sessions and password reset requests in the shared
+ *    database (`DatabaseSQLite`); accesses, profile, streams and webhooks in
+ *    each user's `baseStorage` file (`UserBaseStorageDb`).
+ *  - dataStore: the user's events in their `local` file (`userSQLite`
+ *    storage), streams in the baseStorage file; plus the managed store.
+ *  - auditStorage: one file per user (`SqliteStorage` 'audit').
+ *  - seriesStorage: one file per series namespace (`seriesStorage/`).
  */
 
 import { createRequire } from 'node:module';
@@ -104,7 +102,7 @@ async function initStorageLayer (storageLayer: StorageLayerLike, _connection: un
 
   // Events export/import/clear for backup + restore. Live events for the
   // SQLite engine are in the per-user dataStore file (userSQLite storage
-  // 'local', `<userDir>/local-<version>.sqlite`) — NOT in the per-user
+  // 'local', `<userDir>/local-<version>.sqlite`), NOT in the per-user
   // baseStorage file, which only holds accesses/profile/streams/webhooks.
   // exportAll/importAll speak canonical (camelCase) event objects via
   // eventsSchema fromDB/toDB so backup archives round-trip across engines.
@@ -167,7 +165,7 @@ async function initStorageLayer (storageLayer: StorageLayerLike, _connection: un
         continue; // events table doesn't exist for this user yet
       }
       for (const row of rows) {
-        // Yield the canonical event shape WITHOUT a user marker — same as
+        // Yield the canonical event shape WITHOUT a user marker, same as
         // the PG engine (rowToEvent strips user_id). The integrity hash is
         // computed over this shape; an extra userId property breaks it.
         yield eventsSchema.fromDB(row);
@@ -263,7 +261,8 @@ async function initStorageLayer (storageLayer: StorageLayerLike, _connection: un
   storageLayer.clearCollection = async function (collectionName: string): Promise<void> {
     // For each user known to the index, DELETE every row from the named
     // table in their per-user baseStorage file. Used by
-    // `databaseFixture.cleanEverything()`.
+    // `databaseFixture.cleanEverything()`. The shared database (sessions,
+    // password reset requests) is not touched.
     const userIds = await listKnownUserIdsForCleanup();
     for (const userId of userIds) {
       const udb = await openUserBaseStorageDbSafe(userId);
@@ -282,7 +281,7 @@ async function initStorageLayer (storageLayer: StorageLayerLike, _connection: un
    * Returns userIds known to the local SQLite users index. Uses the
    * canonical singleton from `storage.getUsersLocalIndex()` so we don't
    * open redundant SQLite handles per call (multiple handles caused
-   * WAL-contention hangs in early L.5 attempts).
+   * WAL-contention hangs).
    */
   async function listKnownUserIdsForCleanup (): Promise<string[]> {
     try {

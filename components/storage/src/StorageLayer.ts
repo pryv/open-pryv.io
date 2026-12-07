@@ -16,16 +16,16 @@ const { validateSessions } = require('storages/interfaces/baseStorage/Sessions.t
 const { validatePasswordResetRequests } = require('storages/interfaces/baseStorage/PasswordResetRequests.ts');
 const { pluginLoader } = require('storages');
 
+type Connection = { waitForConnection: () => Promise<unknown> };
+type IntegrityOpts = { integrityAccesses?: unknown; tokenProtection?: unknown };
+
 /**
  * 'StorageLayer' is a component that contains all the vertical registries
  * for various database models.
  *
- * Engine selection is handled by the pluginLoader — each engine plugin
+ * Engine selection is handled by the pluginLoader: the baseStorage engine
  * provides an `initStorageLayer()` method that populates this instance.
  */
-type Connection = { waitForConnection: () => Promise<unknown> };
-type IntegrityOpts = { integrityAccesses?: unknown; tokenProtection?: unknown };
-
 class StorageLayer {
   connection: Connection | null = null;
   engine: string = '';
@@ -40,8 +40,8 @@ class StorageLayer {
 
   /**
    * Initialize the storage layer.
-   * @param connection - Database connection (MongoDB Database instance,
-   *   DatabasePG instance, or null for SQLite).
+   * @param connection - Database connection (DatabasePG instance, or null
+   *   for SQLite).
    * @param [options] - Additional options from the barrel.
    * @param [options.integrityAccesses] - Integrity module for accesses.
    * @param [options.tokenProtection] - Keyed hash + encrypted copy of access
@@ -80,7 +80,7 @@ class StorageLayer {
     validatePasswordResetRequests(this.passwordResetRequests);
   }
 
-  // iterateAllEvents() is set by the engine's initStorageLayer()
+  // iterateAllEvents() and getAllUserIdsFromCollections() are set by the engine's initStorageLayer()
 
   async waitForConnection () {
     const database = this.connection;

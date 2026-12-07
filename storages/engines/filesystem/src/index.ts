@@ -8,9 +8,8 @@
 /**
  * Filesystem storage engine plugin.
  *
- * Provides local filesystem-based event file attachment storage.
- * Currently delegates to existing EventLocalFiles implementation;
- * code will be physically moved here in a later cleanup phase.
+ * Provides local filesystem-based event file attachment storage
+ * (implementation: `EventLocalFiles.ts`).
  */
 
 import { createRequire } from 'node:module';

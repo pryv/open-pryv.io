@@ -13,8 +13,8 @@ import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * Options for a single event update — see the PostgreSQL engine for the
- * rationale; both engines accept the same shape.
+ * Options for a single event update (see the PostgreSQL engine for the
+ * rationale); both engines accept the same shape.
  */
 type UpdateOpts = { onlyIfNotTrashed?: boolean; skipVersioning?: boolean };
 
@@ -50,7 +50,7 @@ type Settings = { versioning?: { deletionMode?: string; forceKeepHistory?: boole
 type SystemStreams = { accountStreamIds?: string[] };
 type StoreQuery = unknown;
 type StoreOptions = unknown;
-// Per-user SQLite DB handle (userSQLite/UserDatabase) — the methods used here.
+// Per-user SQLite DB handle (userSQLite/UserDatabase): the methods used here.
 // getEvents is modelled as EventLike[]: better-sqlite3 `.all()` always yields an
 // array, so UserDatabase's `| null` branch is unreachable.
 type UserDbLike = {
@@ -222,9 +222,10 @@ const USER_EVENTS_IMPL = {
     }
   },
 
-  // `null` when no row matched — mirrors the PG peer's update semantics.
   /**
-   * @param onlyIfNotTrashed compare-and-set — see UserDatabase.updateEvent.
+   * @param opts.onlyIfNotTrashed compare-and-set, see UserDatabase.updateEvent.
+   * @returns the updated event, or null when no row matched (a compare-and-set
+   *   miss, or the event is gone); the PostgreSQL engine answers true / false.
    */
   async update (this: Store, userId: string, eventData: EventLike, transaction: unknown, opts?: UpdateOpts): Promise<EventLike | null> {
     const db = await this.storage.forUser(userId);

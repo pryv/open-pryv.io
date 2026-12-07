@@ -9,7 +9,7 @@
  * Public types of the mall component.
  *
  * `Mall` / `MallEvents` / `MallStreams` are the canonical contracts of the
- * data-access layer — import these instead of declaring local `MallLike`
+ * data-access layer: import these instead of declaring local `MallLike`
  * views. The implementing classes live in Mall.ts / MallUserEvents.ts /
  * MallUserStreams.ts and declare `implements` against them.
  *
@@ -38,7 +38,7 @@ export type DataStore = {
   countLocalEvents?: (userId: string, query: EventCountQuery, max: number) => Promise<number>;
   /** The same (see `Mall.localSizes`). */
   getLocalSizes?: (userId: string, caps: EventSizeCaps) => Promise<EventSizes>;
-  /** Capability announcement (content-query support, …) — see
+  /** Capability announcement (content-query support, …): see
    *  pryv-datastore's DataStore.supports. */
   supports?: () => StoreSupports;
   [k: string]: unknown;

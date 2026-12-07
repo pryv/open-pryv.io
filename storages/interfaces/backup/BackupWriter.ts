@@ -20,7 +20,9 @@ export type UserManifest = {
   chunks: Record<string, string[]>;
   /**
    * The account's routable aliases (minted access aliases and former
-   * usernames), re-reserved on restore. Absent in backups written before.
+   * usernames), re-reserved on restore. Added by the orchestrator to the
+   * run's manifest (not set by `close()`, not in `user-manifest.json`);
+   * absent in backups written before aliases were backed up.
    */
   aliases?: string[];
 };
@@ -38,7 +40,7 @@ export interface UserBackupWriter {
   writeEvents (items: AsyncIterable<unknown> | unknown[]): Promise<void>;
   /** Auto-chunks by maxChunkSize. */
   writeAudit (items: AsyncIterable<unknown> | unknown[]): Promise<void>;
-  /** Write HF series data (CSV format). */
+  /** Write HF series data: the series engine's exported measurements (one JSONL file). */
   writeSeries (items: AsyncIterable<unknown> | unknown[]): Promise<void>;
   writeAttachment (eventId: string, fileId: string, readStream: Readable): Promise<void>;
   /** Account data as returned by UserAccountStorage.exportAll(). */
@@ -109,8 +111,8 @@ export type BackupManifest = {
 /**
  * Top-level writer for a portable, engine-agnostic backup archive.
  * Data is written as JSONL (one JSON object per line), optionally
- * gzip-compressed. Large collections (events, audit) are chunked by
- * maxChunkSize.
+ * gzip-compressed. Large collections (events, audit, managed events) are
+ * chunked by maxChunkSize.
  */
 export interface BackupWriter {
   openUser (userId: string, username: string): Promise<UserBackupWriter>;
@@ -127,7 +129,7 @@ export interface BackupWriter {
    * The data of a record is in this run, or in an earlier run of the chain.
    */
   writeManagedRetainedRecords? (records: AsyncIterable<ManagedRetainedRecord> | ManagedRetainedRecord[]): Promise<void>;
-  /** Must be called last — acts as completion marker. */
+  /** Must be called last: the manifest is the run's completion marker. */
   writeManifest (params: BackupWriteManifestParams): Promise<void>;
   close (): Promise<void>;
 }
@@ -170,7 +172,7 @@ function validateBackupWriter (instance: unknown): BackupWriter {
 }
 
 // ---------------------------------------------------------------------------
-// UserBackupWriter prototype — returned by BackupWriter.openUser()
+// UserBackupWriter prototype, returned by BackupWriter.openUser()
 // ---------------------------------------------------------------------------
 
 const UserBackupWriter: UserBackupWriter = {

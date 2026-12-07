@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 
 const { BaseStorageSQLite } = require('./BaseStorageSQLite.ts') as typeof import('./BaseStorageSQLite.ts');
 
-/** Profile documents are free-form key/value sets — the base's default
+/** Profile documents are free-form key/value sets: the base's default
  *  `StoredItem` binding is the honest type. */
 class ProfileSQLite extends BaseStorageSQLite {
   constructor () {

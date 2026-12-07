@@ -155,10 +155,10 @@ function retainedEventsStoreQuery (tree: StreamLike[], query: RetainedEventsQuer
 }
 
 /**
- * Flat stream rows ordered parents before their children (rows whose parent
- * is not in the list, deletion records included, come first, in their order):
- * an engine computing a stream's path from its parent's needs the parent
- * written first.
+ * Flat stream rows reordered so that a parent comes before its children,
+ * otherwise in their input order (rows whose parent is not in the list,
+ * deletion records included, keep their place): an engine computing a
+ * stream's path from its parent's needs the parent written first.
  */
 function parentsFirst<T extends { id?: string, parentId?: string | null }> (streams: T[]): T[] {
   const byId = new Map<string, T>();

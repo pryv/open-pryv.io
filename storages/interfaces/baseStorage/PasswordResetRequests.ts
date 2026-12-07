@@ -6,8 +6,8 @@
  */
 
 /**
- * PasswordResetRequests interface — contract for the global password reset storage.
- * Callback-based API matching the existing MongoDB implementation.
+ * PasswordResetRequests interface: contract for the global password reset storage.
+ * Callback-based API.
  *
  * Use {@link validatePasswordResetRequests} to verify class-based instances.
  */
@@ -15,7 +15,7 @@
 import { createHash } from 'node:crypto';
 import type { Callback } from '../_shared/types.ts';
 
-/** Mongo-era reset-request document (`_id`-keyed, Date-typed) as delivered
+/** Reset-request document (legacy `_id`-keyed, Date-typed shape) as delivered
  *  by get/exportAll; importAll accepts looser legacy variants. `_id` is the
  *  hex sha256 of the mailed token: the token itself is never stored. */
 export type PasswordResetDoc = { _id: string; username: string; expires: Date };
@@ -25,13 +25,13 @@ export interface PasswordResetRequests {
   /** Live request matching the token for this username, or null. */
   get (token: string, username: string, callback: Callback<PasswordResetDoc | null>): void;
   /** Replace any request of this username with a new one; returns the token.
-   *  Also removes expired requests of every account: requests are 1 h-lived
-   *  and only created here, so no separate sweep is needed. */
+   *  Also removes expired requests of every account: requests live 1 h by
+   *  default and are only created here, so no separate sweep is needed. */
   generate (username: string, callback: Callback<string>): void;
   /** Atomically delete and return the live request matching the token for
    *  this username, or null. A token can be consumed once. */
   consume (token: string, username: string, callback: Callback<PasswordResetDoc | null>): void;
-  // destroy/clearAll payloads are engine-specific write results — ignored
+  // destroy/clearAll payloads are engine-specific write results, ignored
   // by callers, `unknown` by design.
   destroy (token: string, username: string, callback: Callback<unknown>): void;
   /** Delete every request of this username. */

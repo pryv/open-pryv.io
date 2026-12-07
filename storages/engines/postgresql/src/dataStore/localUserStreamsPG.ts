@@ -15,11 +15,11 @@ const { fromCallback } = require('utils');
 const assert = require('assert');
 const ds = require('@pryv/datastore');
 
-/** The PG streams storage handle is a BaseStoragePG instance — the UserStorage
- *  9-method contract plus its `.db` (used directly by createDeleted). */
+/** The PG streams storage handle is a StreamsPG instance: the UserStorage
+ *  contract plus its `.db` (used directly by createDeleted). */
 type PgDbLike = { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> };
 type UserStreamsStoragePG = UserStorage & { db: PgDbLike };
-/** Datastore-level stream — the canonical stored shape. */
+/** Query of `get` / `getOne`. */
 type StreamGetOptions = { includeTrashed?: boolean; childrenDepth?: number };
 type DeletionsQuery = { deletedSince: number };
 type DeletionsOptions = Record<string, unknown> | null;
@@ -101,7 +101,8 @@ const USER_STREAMS_IMPL = {
     if (allStreamsForAccount != null) return allStreamsForAccount;
 
     // Capture the cache epoch before the storage read so a concurrent invalidation
-    // landing during the await does not get a stale tree re-inserted (setAccessLogic-style fence).
+    // landing during the await does not get a stale tree re-inserted (the same
+    // fence as the access-logic cache's).
     const cacheEpoch = _internals.cache.getStreamsEpoch(userId, this.cacheStoreId);
     allStreamsForAccount = (await fromCallback((cb: NodeCallback<unknown[]>) =>
       this.userStreamsStorage.find({ id: userId }, {}, null, cb))) as StoredStream[];
