@@ -800,13 +800,19 @@ function convertCondition (item: QueryItem, idx: number, values: unknown[]): { c
 
           const any = (entry as StreamsQuery).any;
           const not = (entry as StreamsQuery).not;
+          const hasAny = Array.isArray(any) && any.length > 0;
+          const hasNot = Array.isArray(not) && not.length > 0;
 
-          if (Array.isArray(any) && any.length > 0) {
+          // An item holds `any` or `not`, never both (the SQLite engine
+          // refuses such an item): reading one of the two would widen the
+          // result.
+          if (hasAny && hasNot) return deny();
+          if (hasAny) {
             // '*' means every stream: no constraint from this item.
             if (!any.includes('*')) {
               andParts.push('(' + any.map((sid) => likeTerm(sid, false)).join(' OR ') + ')');
             }
-          } else if (Array.isArray(not) && not.length > 0) {
+          } else if (hasNot) {
             for (const sid of not) andParts.push(likeTerm(sid, true));
           } else {
             return deny(); // an item shape we do not understand
