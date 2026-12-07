@@ -134,6 +134,10 @@ async function handleIncomingAccept (params: {
     // The single-use claim (the write hook's, capabilityResponseHook.ts),
     // taken by a re-dispatched accept. Absent, a re-run takes none.
     claimAccept?: (userId: string, capabilityId: string, accepter: string) => Promise<boolean>;
+    // True when the retry loop runs: the revoke notice ending a losing
+    // accepter's relationship is then queued when its core is down
+    // (losingAccept.ts).
+    enqueueRetries?: boolean;
   };
 }): Promise<IncomingAcceptResult> {
   const { userId, acceptEvent, selfIdentity, deps } = params;
@@ -469,8 +473,20 @@ async function handleIncomingAccept (params: {
   // Whether the relationships this accept is judged against were read: the
   // account's accesses listed, and this accept's looked up among them.
   const relationshipsRead = accessList !== undefined && !relationshipLookupFailed;
+  // An accept refused as consumed whose own relationship exists (an earlier
+  // run of it was cut after the mint, or it healed an older relationship in
+  // place): that relationship is ended when the link's consumer is
+  // positively another relationship (losingAccept.ts). The refusal stands.
+  const refuseConsumed = (loser: AccessLike, consumedBy: unknown, inviteId: string | null): Promise<IncomingAcceptResult> => endLoserAndRefuse({
+    userId, loser, capabilityId: capabilityIdToConsume as string, consumedBy, inviteEventId: inviteId, grantedApiEndpoint, acceptEvent, selfIdentity, deps,
+  });
   const consumedVerdict = judgeConsumed(capabilityAccess, existingForScope, relationshipsRead, capabilityIdToConsume, acceptEvent, deps.logger);
-  if (consumedVerdict != null) return consumedVerdict;
+  if (consumedVerdict != null) {
+    if (isConsumedRefusal(consumedVerdict) && existingForScope != null) {
+      return await refuseConsumed(existingForScope, consumedByOf(capabilityAccess), requestEventIdOf(capabilityAccess));
+    }
+    return consumedVerdict;
+  }
   // A re-run on a single-use link takes the link's claim, as the write hook
   // does for a delivered accept, in the same name (its accepter): while
   // another accepter's accept is handled, this one does not run beside it.
@@ -665,7 +681,12 @@ async function handleIncomingAccept (params: {
       // Consumed since the first read: by this very accept (its own earlier
       // run, or a delivery of it racing this one), or refused.
       const consumedNow = judgeConsumed(fresh, existingForScope, relationshipsRead, capabilityIdToConsume, acceptEvent, deps.logger);
-      if (consumedNow != null) return consumedNow;
+      if (consumedNow != null) {
+        if (isConsumedRefusal(consumedNow) && existingForScope != null) {
+          return await refuseConsumed(existingForScope, consumedByOf(fresh), requestEventIdOf(fresh) ?? inviteEventId);
+        }
+        return consumedNow;
+      }
     }
   }
   // A relationship we already hold for this scope is healed in place.
@@ -852,13 +873,15 @@ async function handleIncomingAccept (params: {
     // outlived its claim, or two let through when the claim could not be
     // taken). This one stops here: the invite is not stamped for it, no inbox
     // copy, no back-channel, so its accepter is never paired through a link
-    // another accept consumed.
+    // another accept consumed; the relationship this run made or healed is
+    // ended (refuseConsumed).
     if (consumed?.alreadyConsumed === true &&
         (typeof access.id !== 'string' || consumed.consumedBy !== capabilityMod.consumedByRef(access.id))) {
       deps.logger?.info?.('cmc/handleIncomingAccept: the single-use link was consumed by another accept during this handling; not paired', {
         acceptEventId: acceptEvent.id ?? null, capabilityId: capabilityIdToConsume,
       });
-      return { ok: false, reason: CmcErrorIds.CAPABILITY_CONSUMED, detail: { cause: 'consumed-by-another', backChannelAccessId: access.id ?? null } };
+      if (typeof access.id === 'string') return await refuseConsumed(access, consumed.consumedBy ?? null, inviteEventId);
+      return { ok: false, reason: CmcErrorIds.CAPABILITY_CONSUMED, detail: { cause: 'consumed-by-another', backChannelAccessId: null } };
     }
   }
 
@@ -1124,7 +1147,8 @@ function refuseForeignHeal (existing: AccessLike, logger?: CmcLogger): IncomingA
  * failure or a cut, possibly once another accepter took the link. A link
  * consumed by an earlier release (no reference) is refused: nothing tells
  * whose consume it was. Null when the link is not consumed, or consumed by
- * this accept.
+ * this accept. A pure verdict: when it refuses an accept whose relationship
+ * exists, the caller ends that relationship (endLoserAndRefuse).
  */
 function judgeConsumed (
   capabilityAccess: object | null | undefined,
@@ -1149,6 +1173,86 @@ function judgeConsumed (
     acceptEventId: acceptEvent.id ?? null, capabilityId,
   });
   return { ok: false, reason: CmcErrorIds.CAPABILITY_CONSUMED };
+}
+
+/** A `judgeConsumed` verdict refusing the accept as consumed (not a read failure). */
+function isConsumedRefusal (verdict: IncomingAcceptResult): boolean {
+  return verdict.ok === false && verdict.reason === CmcErrorIds.CAPABILITY_CONSUMED;
+}
+
+/** The consumer reference a capability access copy records, or null. */
+function consumedByOf (capabilityAccess: object | null | undefined): string | null {
+  const v = ((capabilityAccess as { clientData?: unknown } | null | undefined)?.clientData as { cmc?: { capability?: { consumedBy?: unknown } } } | undefined)?.cmc?.capability?.consumedBy;
+  return typeof v === 'string' && v.length > 0 ? v : null;
+}
+
+/** The invite a capability access copy was minted for (`requestEventId`), or null. */
+function requestEventIdOf (capabilityAccess: object | null | undefined): string | null {
+  const v = ((capabilityAccess as { clientData?: unknown } | null | undefined)?.clientData as { cmc?: { requestEventId?: unknown } } | undefined)?.cmc?.requestEventId;
+  return typeof v === 'string' && v.length > 0 ? v : null;
+}
+
+/**
+ * The refusal of an accept on a single-use link another accept consumed,
+ * once the relationship that accept made (`loser`) was ended when the guards
+ * allow it (losingAccept.endLosingRelationship). `cmc-capability-consumed`
+ * whatever was ended (non-retryable: the accept is settled), with what was
+ * done in the detail; retried when the relationship access survived its
+ * delete (`cmc-revoke-delete-failed`) or what the guards read could not be
+ * read: the next run meets the consumed link again and ends it then.
+ */
+async function endLoserAndRefuse (params: {
+  userId: string;
+  loser: AccessLike;
+  capabilityId: string;
+  consumedBy: unknown;
+  inviteEventId: string | null;
+  grantedApiEndpoint: string;
+  acceptEvent: { id?: string };
+  selfIdentity: SelfIdentity;
+  deps: Parameters<typeof handleIncomingAccept>[0]['deps'];
+}): Promise<IncomingAcceptResult> {
+  const { loser, deps } = params;
+  // Required here, not at load: it reaches the retry queue, which the
+  // dispatch module loads with this one.
+  const losingAccept: typeof import('./losingAccept.ts') = require('./losingAccept.ts');
+  const outcome = await losingAccept.endLosingRelationship({
+    userId: params.userId,
+    loserAccessId: loser.id,
+    capabilityId: params.capabilityId,
+    consumedBy: typeof params.consumedBy === 'string' && params.consumedBy.length > 0 ? params.consumedBy : null,
+    grantedApiEndpoint: params.grantedApiEndpoint,
+    inviteEventId: params.inviteEventId,
+    acceptEvent: params.acceptEvent,
+    selfIdentity: params.selfIdentity,
+    deps: {
+      mall: deps.mall,
+      logger: deps.logger,
+      fetch: deps.fetch,
+      timeoutMs: deps.timeoutMs,
+      peerPolicy: deps.peerPolicy,
+      notifyEventChanged: deps.notifyEventChanged,
+      memberSweep: deps.memberSweep,
+      retryContext: deps.retryContext,
+      enqueueRetries: deps.enqueueRetries,
+    },
+  });
+  if (outcome.ended === false && outcome.cause === 'delete-failed') {
+    return { ok: false, reason: CmcErrorIds.REVOKE_DELETE_FAILED, detail: { accessIds: [loser.id], cause: 'losing-accept', notice: outcome.notice } };
+  }
+  if (outcome.ended === false && outcome.cause === 'unreadable') {
+    return capabilityUnreadable(params.capabilityId, 'losing-accept-unreadable');
+  }
+  return {
+    ok: false,
+    reason: CmcErrorIds.CAPABILITY_CONSUMED,
+    detail: {
+      cause: 'consumed-by-another',
+      backChannelAccessId: loser.id,
+      relationshipEnded: outcome.ended,
+      ...(outcome.ended ? { notice: outcome.notice } : { notEnded: outcome.cause }),
+    },
+  };
 }
 
 /**
