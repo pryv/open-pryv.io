@@ -243,14 +243,17 @@ describe('[ADER] account erasure by an administrator session', function () {
     const auth = await session();
     Object.defineProperty(platform, 'isSingleCore', { value: false, configurable: true });
     platform.getUserCore = async () => 'ader-core-other';
+    // This test core knows no other core's url: give that core one.
+    platform.coreIdToUrl = (id) => id === 'ader-core-other' ? 'https://ader-core-other.example.invalid/' : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
     try {
       const res = await erase(auth, { username: u.username });
       assert.equal(res.status, 400, JSON.stringify(res.body));
       assert.equal(res.body.error.id, 'invalid-operation');
-      assert.equal(res.body.error.data.homeCoreUrl, platform.coreIdToUrl('ader-core-other'));
+      assert.equal(res.body.error.data.homeCoreUrl, 'https://ader-core-other.example.invalid/');
     } finally {
       delete platform.isSingleCore;
       delete platform.getUserCore;
+      delete platform.coreIdToUrl;
     }
     assert.equal(await exists(u), true);
     // Its own core (routing to this core) goes on.
@@ -262,6 +265,28 @@ describe('[ADER] account erasure by an administrator session', function () {
       delete platform.isSingleCore;
       delete platform.getUserCore;
     }
+  });
+
+  it('[ADER22] an account of another core with no usable url: 503 api-unavailable without a home core url; nothing erased', async () => {
+    const u = await account();
+    const auth = await session();
+    const own = platform.coreIdToUrl(platform.coreId);
+    Object.defineProperty(platform, 'isSingleCore', { value: false, configurable: true });
+    platform.getUserCore = async () => 'ader-core-other';
+    try {
+      for (const url of ['', 'null/', own, own.replace(/\/$/, '').toUpperCase()]) {
+        platform.coreIdToUrl = (id) => id === 'ader-core-other' ? url : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
+        const res = await erase(auth, { username: u.username });
+        assert.equal(res.status, 503, JSON.stringify(url) + ': ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'api-unavailable');
+        assert.equal(res.body.error.data?.homeCoreUrl, undefined);
+      }
+    } finally {
+      delete platform.isSingleCore;
+      delete platform.getUserCore;
+      delete platform.coreIdToUrl;
+    }
+    assert.equal(await exists(u), true);
   });
 
   it('[ADER6] lockdown of `users` refuses it (session and key); break-glass refuses the key, not a session; the key in full scope erases', async () => {

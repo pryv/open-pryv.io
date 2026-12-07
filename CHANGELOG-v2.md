@@ -52,6 +52,14 @@
 - `POST /system/users/validate` (`uniqueFields`) and `PUT /system/users` (`user`, `fieldsToDelete`)
   answer `400 invalid-parameters-format` for a value that is null or not an object, instead of `500`.
   Tests `[GFNM1]`, `[GFNM2]`.
+- Administrator calls served by another core answer `503 api-unavailable` when the platform has no
+  usable address for that core (none, or one that resolves to this core's own, in any spelling),
+  instead of a `307` back to this core itself or to `null/`, or a `400 invalid-operation` whose
+  `data.homeCoreUrl` names this core or is empty: `POST /system/admin/auto-deletion/clear` and
+  `POST /system/admin/ext-id/release` (admin key and administrator session),
+  `GET /system/admin/roles/by-username/{username}`, `POST /system/admin/users/erase`, and the
+  administrator session and role-claim routes that need the account's home core. Tests `[ADCLM3]`,
+  `[ADER22]`, `[ADMRU]`, `[ADMS12]`.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

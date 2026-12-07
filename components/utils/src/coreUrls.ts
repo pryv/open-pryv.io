@@ -59,11 +59,20 @@ export function normalizedHttpUrl (url: unknown): string | null {
  */
 export function usableCoreUrlOf (platform: CoreUrlPlatform, coreId: string): string | null {
   const url = platform.coreIdToUrl(coreId);
+  if (coreId === platform.coreId) return isUsableCoreUrl(url) ? url : null;
+  return usableOtherCoreUrl(platform, url);
+}
+
+/**
+ * `url`, given as the url of ANOTHER core, or null when it cannot be sent to:
+ * not an http(s) URL, or this core's own url (its url row or its configured
+ * `core.url`, whatever the spelling), which would send the request back here.
+ * For a caller that holds the url only, not the core id.
+ */
+export function usableOtherCoreUrl (platform: CoreUrlPlatform, url: unknown): string | null {
   const normalized = normalizedHttpUrl(url);
   if (normalized == null) return null;
-  if (coreId !== platform.coreId) {
-    const own = [platform.coreIdToUrl(platform.coreId), platform.coreUrl].map(normalizedHttpUrl);
-    if (own.includes(normalized)) return null;
-  }
-  return url;
+  const own = [platform.coreIdToUrl(platform.coreId), platform.coreUrl].map(normalizedHttpUrl);
+  if (own.includes(normalized)) return null;
+  return url as string;
 }

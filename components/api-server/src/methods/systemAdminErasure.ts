@@ -20,6 +20,7 @@ import { getStorageLayer } from 'storage';
 import { factory as errors } from 'errors';
 import { ready, getLogger } from '@pryv/boiler';
 import { platform } from 'platform';
+import { homeCoreError } from './helpers/homeCoreAnswer.ts';
 
 /**
  * Account erasure by an administrator (route in
@@ -37,7 +38,8 @@ import { platform } from 'platform';
  *   step the `users` capability); a session needs a recent second factor,
  *   checked here so that a refusal is recorded; any other subject is refused;
  * - it is served by the account's home core only: another core answers 400
- *   `invalid-operation` with `data.homeCoreUrl`;
+ *   `invalid-operation` with `data.homeCoreUrl` (503 `api-unavailable` when
+ *   the platform has no usable url for it);
  * - the account of an administrator (an active role grant) is erased only by
  *   a subject that could revoke its roles itself (`roles:grant`: a platform
  *   owner) or the admin key: an owner scoped to a core erases ordinary
@@ -116,9 +118,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
     // The account's data lives on its home core: only that core erases it.
     if (!platform.isSingleCore) {
       const home = await platform.getUserCore(username);
-      if (home != null && home !== platform.coreId) {
-        return errors.invalidOperation('This account\'s home core answers this request: send it there.', { homeCoreUrl: platform.coreIdToUrl(home) });
-      }
+      if (home != null && home !== platform.coreId) return homeCoreError(platform, home);
     }
     context.erasureTrigger = 'admin';
     context.erasureDryRun = dryRun === true;

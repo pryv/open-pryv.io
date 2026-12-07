@@ -356,16 +356,27 @@ describe('[ADMS] setup, administrator sessions, roles and claim codes', function
     assert.equal((await coreRequest.post('/system/admin/session/renew').set(asSession(token)).send({ personalToken: user.token })).status, 404);
   });
 
-  it('[ADMS12] a session issued by another core (same platform store) is accepted here; its renewal is sent to its home core', async () => {
+  it('[ADMS12] a session issued by another core (same platform store) is accepted here; its renewal is sent to its home core, 503 when that core has no usable url', async () => {
     await ready();
     const user = await freshUser();
     await roles.grantRole(db, user.userId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() });
     const { token } = await sessions.createAdminSession(db, { userId: user.userId, homeCore: 'core-other', mfaAt: Date.now(), now: Date.now(), ttlMs: 60 * MIN });
     assert.equal((await coreRequest.get('/system/admin/users').set(asSession(token))).status, 200);
     assert.equal((await coreRequest.get('/system/admin/cores').set(asSession(token))).status, 200);
-    const renew = await coreRequest.post('/system/admin/session/renew').set(asSession(token)).send({ personalToken: user.token });
-    assert.equal(renew.status, 400);
-    assert.equal(typeof renew.body.error.data.homeCoreUrl, 'string');
+    // This test core knows no other core's url: it would answer its own.
+    const platform = require('platform').platform;
+    const own = platform.coreIdToUrl(coreId);
+    try {
+      for (const [url, status] of [['https://core-other.example.invalid/', 400], ['', 503], ['null/', 503], [own, 503]]) {
+        platform.coreIdToUrl = (id) => id === 'core-other' ? url : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
+        const renew = await coreRequest.post('/system/admin/session/renew').set(asSession(token)).send({ personalToken: user.token });
+        assert.equal(renew.status, status, JSON.stringify(url) + ': ' + JSON.stringify(renew.body));
+        assert.equal(renew.body.error.id, status === 400 ? 'invalid-operation' : 'api-unavailable');
+        assert.equal(renew.body.error.data?.homeCoreUrl, status === 400 ? url : undefined);
+      }
+    } finally {
+      delete platform.coreIdToUrl;
+    }
   });
 
   // --------------------- claim codes and roles ----------------- //

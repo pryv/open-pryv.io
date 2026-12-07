@@ -24,6 +24,7 @@ import { isGenuineLoginAccess } from 'delegation';
 import { getLogger } from '@pryv/boiler';
 import { platform } from 'platform';
 import { hasDelegationRelationship, delegatedAccountRefused } from '../methods/helpers/adminDelegation.ts';
+import { homeCoreError } from '../methods/helpers/homeCoreAnswer.ts';
 
 /**
  * Setup, administrator sessions, roles and claim codes. The /system gate
@@ -104,15 +105,14 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
   const systemAPI = app.systemAPI;
   const logger = getLogger('system-setup');
 
-  function homeCoreError (coreId: string) {
-    return errors.invalidOperation('This account\'s home core answers this request: send it there.', { homeCoreUrl: platform.coreIdToUrl(coreId) });
-  }
-
-  /** Refuses (with the home core's URL) a request for an account hosted on another core. */
+  /**
+   * Refuses (with the home core's URL) a request for an account hosted on
+   * another core; 503 `api-unavailable` when that core has no usable url.
+   */
   async function checkHomeCoreOfUsername (username: string): Promise<void> {
     if (platform.isSingleCore) return;
     const coreId = await platform.getUserCore(username);
-    if (coreId != null && coreId !== platform.coreId) throw homeCoreError(coreId);
+    if (coreId != null && coreId !== platform.coreId) throw homeCoreError(platform, coreId);
   }
 
   /**
@@ -176,7 +176,7 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
   const personalOfSession = withPersonal(async (req) => {
     const session = req.adminSubject?.session;
     if (session == null) throw errors.unknownResource();
-    if (session.homeCore !== platform.coreId) throw homeCoreError(session.homeCore);
+    if (session.homeCore !== platform.coreId) throw homeCoreError(platform, session.homeCore);
     const username = await (await getUsersRepository()).getUsernameForUserId(session.userId);
     if (username == null) throw errors.unknownResource();
     return { username, token: req.body?.personalToken };

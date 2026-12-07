@@ -34,7 +34,8 @@ describe('[XIDFC] forced external-id accept check (remote arm)', () => {
   const EXTERNAL_ID = { namespace: 'ehr-x', blindedValue: 'v'.repeat(43) };
 
   function remotePlatform () {
-    return { isSingleCore: false, coreId: 'core-a', getUserCore: async () => 'core-b', coreIdToUrl: () => CORE_B };
+    // This core has its own url: a url equal to it is refused as another core's.
+    return { isSingleCore: false, coreId: 'core-a', getUserCore: async () => 'core-b', coreIdToUrl: (id) => id === 'core-b' ? CORE_B : 'https://core-a.example.com/' };
   }
 
   /** access-info answers `accessStatus`; holds answers `holdsAnswer` (status, body) or throws. */

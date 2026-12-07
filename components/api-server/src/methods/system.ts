@@ -14,6 +14,8 @@ import { SECRET_FINGERPRINT_KEYS } from 'business/src/platformConfig/secretFinge
 import { permissionsOf } from 'business/src/admin/roles.ts';
 import type { AdminSubject } from 'middleware/src/adminAuth.ts';
 import { filesReport } from 'business/src/platformConfig/filesReport.ts';
+import { coreUrls } from 'utils';
+import { noKnownAddress } from './helpers/homeCoreAnswer.ts';
 
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
@@ -464,12 +466,18 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
   // An administrator session sent to the wrong core: a 400 naming the core to
   // ask. A browser following a 307 to another origin drops the session's
   // `Authorization` header, and a manual redirect hides the answer's body.
-  // The admin key keeps the 307.
+  // The admin key keeps the 307. Either way, a url the platform cannot send
+  // to (none, or this core's own: a redirect loop) answers 503 instead.
   function remoteAnswer (context: MethodContext, coreUrl: string, message: string, result: ResultBag): Error | undefined {
-    if ((context as { adminSubject?: { kind?: string } }).adminSubject?.kind === 'session') {
-      return errors.invalidOperation(message, { homeCoreUrl: coreUrl });
+    const usable = coreUrls.usableOtherCoreUrl(platform, coreUrl);
+    if (usable == null) {
+      return noKnownAddress('the core answering this administrator call (got ' + JSON.stringify(coreUrl) + ')',
+        'The core that answers this request has no known address: retry later.');
     }
-    result.redirect = coreUrl;
+    if ((context as { adminSubject?: { kind?: string } }).adminSubject?.kind === 'session') {
+      return errors.invalidOperation(message, { homeCoreUrl: usable });
+    }
+    result.redirect = usable;
     return undefined;
   }
 

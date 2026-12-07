@@ -41,7 +41,8 @@ describe('[RCCK] auth-request consent check (remote arm)', () => {
       isSingleCore: false,
       coreId: 'core-a',
       getUserCore: async () => 'core-b',
-      coreIdToUrl: () => coreUrl
+      // This core has its own url: a url equal to it is refused as another core's.
+      coreIdToUrl: (id) => id === 'core-b' ? coreUrl : 'https://core-a.example.com/'
     };
   }
 
