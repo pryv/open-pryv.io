@@ -54,6 +54,10 @@ class MetadataCache {
 
   // Removers for the listeners added to the process-wide `pubsub.series`.
   unsubscribers: Array<() => void> = [];
+
+  // Bumped by every invalidation: a load that started before one is returned
+  // but not cached, as it may hold the metadata from before the change.
+  invalidations: number = 0;
   constructor (series: SeriesRepoLike, metadataLoader: MetadataLoader, config: { get: (key: string) => unknown }) {
     this.loader = metadataLoader;
     this.series = series;
@@ -101,6 +105,7 @@ class MetadataCache {
   }
 
   invalidateEvent (usernameEvent: UsernameEvent) {
+    this.invalidations++;
     const cache = this.cache;
     const eventKey = usernameEvent.username + '/' + usernameEvent.event.id;
     const cachedTokenListForEvent = cache.get(eventKey) as string[] | undefined;
@@ -122,6 +127,7 @@ class MetadataCache {
   // it is gathered at the next username change, or by
   // bin/gather-former-series.js).
   forgetUsername (change: { username: string; newUsername?: string }) {
+    this.invalidations++;
     const prefix = change.username + '/';
     for (const [key, value] of this.cache.entries()) {
       const holdsName = value instanceof SeriesMetadataImpl && value.userName === change.username;
@@ -174,26 +180,33 @@ class MetadataCache {
     const key = [userName, eventId, accessToken].join('/');
     // to make sure we update the tokenList "recently used info" cache we also get eventKey
     const eventKey = [userName, eventId].join('/');
-    const cachedTokenListForEvent = cache.get(eventKey) as string[] | undefined;
-    // also keep a list of used Token to invalidate them
-    const cachedEventListForTokens = cache.get(accessToken) as string[] | undefined;
+    // Read (not used here) so the per-event and per-token lists stay as
+    // recently used as the entries they list, and are not evicted first.
+    cache.get(eventKey);
+    cache.get(accessToken);
     const cachedValue = cache.get(key);
     if (cachedValue != null) {
       logger.debug(`Using cached credentials for ${userName} / ${eventId}.`);
       return cachedValue;
     }
+    const invalidationsBefore = this.invalidations;
     const newValue = await this.loader.forSeries(userName, eventId, accessToken, clientIp);
-    // new event we add it to the list
-    if (cachedTokenListForEvent != null) {
-      cache.set(eventKey, cachedTokenListForEvent.concat(accessToken));
-    } else {
+    // Invalidated while loading: the value may predate the change.
+    if (this.invalidations !== invalidationsBefore) return newValue;
+    // The lists are read after the load, with no await before they are
+    // written: two loads of the same event close together each add their
+    // token, neither overwrites the other's.
+    const cachedTokenListForEvent = cache.get(eventKey) as string[] | undefined;
+    if (cachedTokenListForEvent == null) {
       cache.set(eventKey, [accessToken]);
+    } else if (!cachedTokenListForEvent.includes(accessToken)) {
+      cache.set(eventKey, cachedTokenListForEvent.concat(accessToken));
     }
-    // new token we add it to the list
-    if (cachedEventListForTokens != null) {
-      cache.set(accessToken, cachedEventListForTokens.concat(key));
-    } else {
+    const cachedEventListForTokens = cache.get(accessToken) as string[] | undefined;
+    if (cachedEventListForTokens == null) {
       cache.set(accessToken, [key]);
+    } else if (!cachedEventListForTokens.includes(key)) {
+      cache.set(accessToken, cachedEventListForTokens.concat(key));
     }
     cache.set(key, newValue);
     return newValue;

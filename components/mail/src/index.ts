@@ -38,7 +38,8 @@ const { getLogger } = require('@pryv/boiler');
 const logger = getLogger('mail');
 
 type Delivery = {
-  templateExists: (type: string, lang: string) => boolean;
+  /** `email-templates`' check for a view file, `<type>/<lang>/<part>.pug`. */
+  templateExists: (view: string) => boolean | Promise<boolean>;
   refresh: () => Promise<void>;
   close: () => Promise<void>;
   tmpDir: string;

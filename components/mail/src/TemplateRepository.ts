@@ -22,7 +22,7 @@ const logger = getLogger('mail-template-repository');
  * (`<type>/<lang>/subject.pug`, `.../html.pug`): here the renderer's check for
  * that file in the directory the PlatformDB rows are materialised to.
  */
-type TemplateExistsFn = (mailType: string, language: string) => boolean | Promise<boolean>;
+type TemplateExistsFn = (view: string) => boolean | Promise<boolean>;
 type TemplateLike = { exists: () => Promise<boolean> };
 
 class TemplateRepository {

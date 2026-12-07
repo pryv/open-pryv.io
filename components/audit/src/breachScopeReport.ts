@@ -159,6 +159,8 @@ export interface BreachScopeReport {
     serialsSeen: string[];
     indexRow: Record<string, unknown> | null;
     indexDivergence: boolean;
+    /** Whether the home core's access row was found (false: the facts come from the index entry). */
+    rowFound: boolean;
   };
   activity: {
     totalCalls: number;
@@ -370,7 +372,8 @@ export function buildReport (
       permissions: accessRow?.permissions ?? [],
       serialsSeen: [...serialsSeen].sort(),
       indexRow: indexEntry,
-      indexDivergence
+      indexDivergence,
+      rowFound: accessRow != null
     },
     activity: {
       totalCalls,
@@ -479,7 +482,11 @@ export function renderMarkdown (report: BreachScopeReport): string {
   L.push(`- type: ${r.access.type ?? '(unknown)'}`);
   L.push(`- created: ${isoOrNull(r.access.created)}  expires: ${r.access.expires ?? 'never'}  revoked: ${r.access.deleted ?? 'no'}`);
   L.push(`- versions (serials) active during the window: ${r.access.serialsSeen.length ? r.access.serialsSeen.join(', ') : '(none seen)'}`);
-  if (r.access.indexDivergence) L.push('- ⚠ index divergence: no authoritative access row found; facts fall back to the index entry.');
+  if (r.access.indexDivergence) {
+    L.push(r.access.rowFound
+      ? '- ⚠ index divergence: the index entry disagrees with the home core\'s access row (type, creation, revocation or expiry); the row wins, the facts above come from it.'
+      : '- ⚠ index divergence: no authoritative access row found; facts fall back to the index entry.');
+  }
   L.push('');
   L.push('Declared permissions (worst-case bound on what this access could touch):');
   L.push('');
