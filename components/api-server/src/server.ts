@@ -85,14 +85,14 @@ class Server {
     await require('business/src/admin/lockdownBoot.ts').runLockdownBoot({ config, logger: this.logger });
     // register API methods
     await this.registerApiMethods();
-    // Build the in-process HFS ingress dispatcher (no-op when no HFS
-    // worker is configured; the regex still matches but the upstream
-    // would 502 — the auto-derived `features.noHF: true` on
+    // Build the in-process HFS ingress dispatcher. It is built even when no
+    // HFS worker is configured: the series paths still match and the
+    // upstream answers 502; the auto-derived `features.noHF: true` on
     // /service/info keeps SDKs from making the request in the first
-    // place when hfsWorkers === 0).
+    // place when `cluster.hfsWorkers` is 0.
     //
     // Quick / out-of-the-box path. For long-term high-throughput
-    // installs, front master with nginx and let it do the routing —
+    // installs, front master with nginx and let it do the routing:
     // see docs/nginx-ingress-sample.conf.
     const hfsDispatch = buildHfsIngress({
       hfsHost: (config.get('http:ip') as string) || '127.0.0.1',
@@ -168,7 +168,7 @@ class Server {
     const serverInfos: { hostname: string | null } = {
       hostname: null
     };
-    if (config.get('http:ssl:backloop.dev')) { // SSL is used in openSource version
+    if (config.get('http:ssl:backloop.dev')) { // https with backloop.dev certificates (local development)
       // Lazy require: backloop.dev is a devDependency, not installed in
       // production images (Dockerfile does `npm install --omit=dev`).
       // Only load when actually wired into config.
@@ -328,7 +328,7 @@ class Server {
     logger.info(`client address attribution: X-Forwarded-For trusted from ${trustedProxiesSummary()} (http.trustedProxies)`);
     // Warning if ignoring forbidden updates
     if (config.get('updates:ignoreProtectedFields')) {
-      logger.warn('Server configuration has "ignoreProtectedFieldUpdates" set to true: ' +
+      logger.warn('Server configuration has "updates.ignoreProtectedFields" set to true: ' +
         'This means updates to protected fields will be ignored and operations will succeed. ' +
         'We recommend turning this off, but please be aware of the implications for your code.');
     }
@@ -347,7 +347,7 @@ class Server {
   }
 
   /**
-   * Sets up `Notifications` bus and registers it for everyone to consume.
+   * Sets up the test notification bus (IPC) and hands it to `pubsub`.
    */
   async setupTestsNotificationBus () {
     const testNotifier = await testMessaging.getTestNotifier();

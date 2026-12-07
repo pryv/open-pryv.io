@@ -14,8 +14,9 @@ export default (req: Request, res: Response, next: NextFunction) => {
   next();
 };
 function getAuth (req: Request): string | null {
-  // Only a string is a credential: a header sent twice, or a bracketed query
-  // key (`?auth[x]=y` parses to an object), carries no token at all.
+  // Only a string is a credential: a header value that is not one, or a
+  // bracketed query key (`?auth[x]=y` parses to an object), carries no token
+  // at all. (Node keeps the first of repeated `Authorization` headers.)
   let authorizationHeader: unknown = req.header('authorization');
   if (authorizationHeader != null) {
     if (typeof authorizationHeader !== 'string') { return null; }
@@ -25,7 +26,7 @@ function getAuth (req: Request): string | null {
         .toString('ascii')
         .split(':')[0];
     } else if (basic[0].toLowerCase() === 'bearer' && basic[1]) {
-      // RFC 6750 Bearer token — strip the scheme so the bare token reaches
+      // RFC 6750 Bearer token: strip the scheme so the bare token reaches
       // parseAuth. Keep any trailing " CALLERID" for its TOKEN/CALLERID split.
       authorizationHeader = authorizationHeader.substring(basic[0].length + 1);
     }

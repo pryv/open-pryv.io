@@ -212,10 +212,16 @@ function matchesType (eventType: string, filter: string): boolean {
  * dimensions must hold (AND): `accessIds` (id membership), `types` (access
  * type), `streams` (the access grants a permission on a stream within the
  * scope's expanded set). At least one dimension is required at registration.
+ *
+ * `accessKey` maps an access id to what identifies the access across its
+ * versions: an update gives the access a new versioned id, so a caller that
+ * knows the id format passes the base-id extractor and a scope listing any
+ * version of an access matches all of them. Without it ids compare exactly.
  */
-function accessMatchesQuery (access: AccessToMatch, query: EventMatchQuery): boolean {
+function accessMatchesQuery (access: AccessToMatch, query: EventMatchQuery, accessKey: (id: string) => string = (id) => id): boolean {
   if (query.accessIds != null && query.accessIds.length > 0) {
-    if (!query.accessIds.includes(access.id)) return false;
+    const key = accessKey(access.id);
+    if (!query.accessIds.some((id) => accessKey(id) === key)) return false;
   }
   if (query.types != null && query.types.length > 0) {
     if (access.type == null || !query.types.includes(access.type)) return false;

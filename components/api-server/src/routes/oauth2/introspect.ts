@@ -9,13 +9,14 @@
  * OAuth2 glue for token introspection (`POST /oauth2/introspect`, RFC 7662):
  *
  *   - `introspectAccess`: the session as the home core sees it, re-read from
- *     this core's storage: live, unexpired, and its consent grant still live;
- *     null otherwise.
- *   - `coreUrlFor`: the public URL of a core, for the wrong-core answer.
+ *     this core's storage: live, unexpired, and its consent grant (when it
+ *     names one) still live; null otherwise.
+ *   - `coreUrlFor`: the public URL of a core, for the wrong-core answers
+ *     (null when the platform has no usable url for it).
  */
 
 import type { DataGrant, GlueEnv } from './types.ts';
-import { ApiEndpoint } from 'utils';
+import { ApiEndpoint, coreUrls } from 'utils';
 import { getPlatform } from 'platform';
 
 /** The session glue introspection reads through (see sessions.ts). */
@@ -52,7 +53,9 @@ export function createIntrospect (_env: GlueEnv, sessions: SessionReads) {
     // The account's API base URL, without any credential: built on the
     // grant's alias when it has one, so an aliased grant never names the user.
     let apiBaseName = username;
-    const grantId = dataGrantAccessId ?? access.clientData?.oauth?.dataGrantId;
+    // The session row names its grant (authoritative over the index row's
+    // copy), as at the token exchange.
+    const grantId = access.clientData?.oauth?.dataGrantId ?? dataGrantAccessId;
     if (grantId != null) {
       try {
         const s = sessions.grantSubject(await sessions.readDataGrantHead(userId, username, grantId), userId);
@@ -80,9 +83,9 @@ export function createIntrospect (_env: GlueEnv, sessions: SessionReads) {
     };
   }
 
-  async function coreUrlFor (coreId: string): Promise<string> {
-    const platform = await getPlatform();
-    return platform.coreIdToUrl(coreId);
+  /** Null when the platform has no usable url for that core (none, or this core's own). */
+  async function coreUrlFor (coreId: string): Promise<string | null> {
+    return coreUrls.usableCoreUrlOf(await getPlatform(), coreId);
   }
 
   return { introspectAccess, coreUrlFor };

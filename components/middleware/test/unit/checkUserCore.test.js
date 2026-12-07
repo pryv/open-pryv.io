@@ -112,6 +112,23 @@ describe('[CUCB] wrong-core check: routing cache and per-client miss budget', fu
     assert.equal(readUnknownNamesPerMinute(() => -5), 60);
   });
 
+  it('[CUCB6] another core with no usable url (none, or this core\'s own in any spelling) answers 421 without a coreUrl', async function () {
+    for (const bad of ['', 'null/', 'https://core-a.example/', 'HTTPS://Core-A.Example:443', 'https://core-a.example:443/', 'https://configured.example/']) {
+      const platform = makePlatform({ alice: 'core-b' });
+      platform.coreUrl = 'https://Configured.example';
+      platform.coreIdToUrl = (id) => id === 'core-b' ? bad : 'https://core-a.example/';
+      checkUserCore._setPlatformForTests(platform);
+      const { res } = await run(request('alice'));
+      assert.equal(res.statusCode, 421, bad);
+      assert.equal(res.body.error.id, 'wrong-core', bad);
+      assert.equal('coreUrl' in res.body.error, false, bad);
+    }
+    const platform = makePlatform({ alice: 'core-b' });
+    platform.coreIdToUrl = (id) => id === 'core-b' ? 'https://core-a.example:8443/' : 'https://core-a.example/';
+    checkUserCore._setPlatformForTests(platform);
+    assert.equal((await run(request('alice'))).res.body.error.coreUrl, 'https://core-a.example:8443/', 'another port is another core');
+  });
+
   it('[CUCB5] a platform that fails to initialise once is tried again by the next request', async function () {
     require('test-helpers/src/api-server-tests-config.ts'); // the platform module logs at load
     const { platform } = require('platform');

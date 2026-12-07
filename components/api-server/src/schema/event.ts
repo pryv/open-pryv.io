@@ -59,14 +59,16 @@ export default function (action: string) {
     // multipart route, never in the params.
   }
 
-  // forbid attachments except on read and update (ignored for the latter)
+  // forbid attachments except on read and update; on update the key is not
+  // alterable, so the protected-field check refuses it (or drops it when
+  // `updates.ignoreProtectedFields` is on)
   if (action === Action.READ) {
     schema.properties.attachments = attachments;
   } else if (action === Action.UPDATE) {
     schema.properties.attachments = { type: 'array' };
     // whitelist for properties that can be updated
     schema.alterableProperties = ['streamIds', 'time', 'duration', 'type',
-      'content', 'references', 'description', 'clientData', 'trashed'];
+      'content', 'description', 'clientData', 'trashed'];
   }
 
   switch (action) {

@@ -24,6 +24,7 @@ import { isGenuineLoginAccess } from 'delegation';
 import { getLogger } from '@pryv/boiler';
 import { platform } from 'platform';
 import { hasDelegationRelationship, delegatedAccountRefused } from '../methods/helpers/adminDelegation.ts';
+import { homeCoreError } from '../methods/helpers/homeCoreAnswer.ts';
 
 /**
  * Setup, administrator sessions, roles and claim codes. The /system gate
@@ -31,17 +32,17 @@ import { hasDelegationRelationship, delegatedAccountRefused } from '../methods/h
  *
  *   GET    /system/setup/                    public, the built-in setup page (pending only)
  *   GET    /system/setup/status              public
- *   GET    /system/setup/checks              setup session, admin key (setup:read)
+ *   GET    /system/setup/checks              setup session, admin key or admin session (setup:read)
  *   POST   /system/setup/session { code }    public, 10 tries per 15 min per core
  *   POST   /system/setup/first-admin         setup session + { username, personalToken }
- *   POST   /system/setup/finish              setup session or admin key
- *   POST   /system/admin/setup/code          admin key, setup session (setup:write)
+ *   POST   /system/setup/finish              setup session or admin key (setup:write)
+ *   POST   /system/admin/setup/code          admin key, admin session or setup session (setup:write)
  *   POST   /system/admin/session { username } personal token (Authorization), home core
  *   GET    /system/admin/session             admin session
  *   DELETE /system/admin/session             admin session
  *   POST   /system/admin/session/renew       admin session + { personalToken }, home core
  *   POST   /system/admin/session/step-up     admin session + { personalToken }, home core
- *   POST   /system/admin/claim-codes         admin key, claimCodes:mint (step-up)
+ *   POST   /system/admin/claim-codes         admin key, or admin session with claimCodes:mint (step-up)
  *   POST   /system/admin/roles/claim { username, code } personal token, home core
  *   GET    /system/admin/roles               roles:read
  *   DELETE /system/admin/roles/:userId       roles:grant (step-up)
@@ -104,20 +105,20 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
   const systemAPI = app.systemAPI;
   const logger = getLogger('system-setup');
 
-  function homeCoreError (coreId: string) {
-    return errors.invalidOperation('This account\'s home core answers this request: send it there.', { homeCoreUrl: platform.coreIdToUrl(coreId) });
-  }
-
-  /** Refuses (with the home core's URL) a request for an account hosted on another core. */
+  /**
+   * Refuses (with the home core's URL) a request for an account hosted on
+   * another core; 503 `api-unavailable` when that core has no usable url.
+   */
   async function checkHomeCoreOfUsername (username: string): Promise<void> {
     if (platform.isSingleCore) return;
     const coreId = await platform.getUserCore(username);
-    if (coreId != null && coreId !== platform.coreId) throw homeCoreError(coreId);
+    if (coreId != null && coreId !== platform.coreId) throw homeCoreError(platform, coreId);
   }
 
   /**
    * A personal token of an account of this core, from a sign-in of that
-   * account itself; any failure is an unknown resource. A delegate token is
+   * account itself; any failure is an unknown resource, except an account
+   * hosted on another core (an error naming its home core's URL). A delegate token is
    * personal too, but it is the delegate's, not the account's: it opens no
    * administrator or setup session, claims no role and steps nothing up (the
    * account's own second factor never stood behind it). An account that has a
@@ -175,7 +176,7 @@ export default function systemSetup (expressApp: Application, app: AppLike) {
   const personalOfSession = withPersonal(async (req) => {
     const session = req.adminSubject?.session;
     if (session == null) throw errors.unknownResource();
-    if (session.homeCore !== platform.coreId) throw homeCoreError(session.homeCore);
+    if (session.homeCore !== platform.coreId) throw homeCoreError(platform, session.homeCore);
     const username = await (await getUsersRepository()).getUsernameForUserId(session.userId);
     if (username == null) throw errors.unknownResource();
     return { username, token: req.body?.personalToken };

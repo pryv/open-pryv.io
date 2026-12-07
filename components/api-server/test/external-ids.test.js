@@ -17,6 +17,13 @@ function blinded () {
   return crypto.randomBytes(32).toString('base64url');
 }
 
+// The url of 'core-elsewhere' while a test runs: this test core knows no other
+// core's url (it would answer its own, which the remote answers refuse).
+const ELSEWHERE_URL = 'https://core-elsewhere.example.invalid/';
+function stubElsewhereUrl (platform) {
+  platform.coreIdToUrl = (id) => id === 'core-elsewhere' ? ELSEWHERE_URL : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
+}
+
 describe('[XID] external ids (namespaces, claims, lookup)', function () {
   let fixtures, adminKey, ns;
   const users = {};
@@ -376,13 +383,14 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
       const platform = await require('platform').getPlatform();
       const key = field.tokens.nsToken + '/' + field.tokens.valueToken;
       assert.strictEqual(await platform.claimCoreRow('ext-id/', key, 'core-elsewhere'), true);
+      stubElsewhereUrl(platform);
       try {
         const res = await release({ namespace: ns, blindedValue: field.blindedValue, reason: 'r' });
         assert.strictEqual(res.status, 307, JSON.stringify(res.body));
-        const server = platform.coreIdToUrl('core-elsewhere').replace(/\/?$/, '/');
-        assert.strictEqual(res.headers.location, server + 'system/admin/ext-id/release');
+        assert.strictEqual(res.headers.location, ELSEWHERE_URL + 'system/admin/ext-id/release');
         assert.deepStrictEqual(Object.keys(res.body).filter((k) => k !== 'meta'), ['server']);
       } finally {
+        delete platform.coreIdToUrl;
         await platform.deleteCoreRowIfValue('ext-id/', key, 'core-elsewhere');
       }
     });
@@ -400,11 +408,12 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
       await roles.grantRole(db, adminId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
       const { token } = await sessions.createAdminSession(db, { userId: adminId, homeCore: platform.coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 3600 * 1000 });
       assert.strictEqual(await platform.claimCoreRow('ext-id/', key, 'core-elsewhere'), true);
+      stubElsewhereUrl(platform);
       try {
         const res = await release({ namespace: ns, blindedValue: field.blindedValue, reason: 'r' }, 'AdminSession ' + token);
         assert.strictEqual(res.status, 400, JSON.stringify(res.body));
         assert.strictEqual(res.body.error.id, 'invalid-operation');
-        assert.strictEqual(res.body.error.data.homeCoreUrl, platform.coreIdToUrl('core-elsewhere'));
+        assert.strictEqual(res.body.error.data.homeCoreUrl, ELSEWHERE_URL);
         assert.strictEqual(res.headers.location, undefined);
         assert.ok(!JSON.stringify(res.body).includes(field.blindedValue), 'no value');
         // A session on the holding core's side: an id nobody holds answers the same 404 as the admin key.
@@ -412,6 +421,7 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
         assert.strictEqual(none.status, 404, JSON.stringify(none.body));
         assert.deepStrictEqual(none.body.error.data, { id: 'unknown-external-id' });
       } finally {
+        delete platform.coreIdToUrl;
         await platform.deleteCoreRowIfValue('ext-id/', key, 'core-elsewhere');
         await db.deletePlatformKv(KEYS.rolePrefix + adminId);
       }
@@ -557,9 +567,11 @@ describe('[XID] external ids (namespaces, claims, lookup)', function () {
         const platform = await require('platform').getPlatform();
         const key = field.tokens.nsToken + '/' + field.tokens.valueToken;
         await platform.claimCoreRow('ext-id/', key, 'core-elsewhere');
+        stubElsewhereUrl(platform);
         try {
           bodies.push((await adminRelease(v4)).body);
         } finally {
+          delete platform.coreIdToUrl;
           await platform.deleteCoreRowIfValue('ext-id/', key, 'core-elsewhere');
         }
       });

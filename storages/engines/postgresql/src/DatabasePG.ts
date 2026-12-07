@@ -110,8 +110,15 @@ function sessionSurvives (err: unknown): boolean {
  */
 const IN_TRANSACTION_CODES = new Set(['25P02', '25001']);
 
-/** Every cursor name in this process is distinct (one transaction holds one). */
-let cursorSeq = 0;
+/**
+ * The name of `queryIterable`'s cursor. One name for every read: a cursor
+ * lives in its transaction (no WITH HOLD), the transaction is that read's own,
+ * on a client checked out for it alone, and it ends (commit or rollback)
+ * before the client goes back to the pool, else the client is discarded. So a
+ * session never holds two. A name per read made each read's DECLARE and FETCH
+ * a distinct statement text, one more entry in `pg_stat_statements` per read.
+ */
+const CURSOR_NAME = 'pryv_cursor';
 
 interface PgClient {
   query: (text: string, params?: unknown[]) => Promise<PgQueryResult>;
@@ -448,7 +455,7 @@ class DatabasePG {
     };
     client.on('error', swallowClientError);
 
-    const cursorName = 'pryv_cursor_' + (++cursorSeq);
+    const cursorName = CURSOR_NAME;
     const rowsPerFetch = Number.isFinite(batchSize) ? Math.max(1, Math.floor(batchSize)) : 1000;
     const fetchSql = `FETCH ${rowsPerFetch} FROM ${cursorName}`;
     // Set by a failure of the transaction's own statements (BEGIN, DECLARE,

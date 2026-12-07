@@ -224,4 +224,49 @@ describe('[STMC] a statement stopped by the database time limit, through the API
       sinon.restore();
     }
   });
+
+  // events.get is streamed: the statement runs when its cursor is first read,
+  // after the method has returned, and its failure reaches the transport from
+  // the stream. A batch drains that stream itself and answered the raw
+  // storage error as `unexpected-error`.
+  it('[STMC3] a cancelled events.get cursor answers 503 over HTTP and inside a batch', async function () {
+    const { databasePG } = require('storages');
+    if (databasePG == null) return this.skip(); // PostgreSQL only
+    const streamId = 'stmc3-' + cuid().slice(-10);
+    const created = await coreRequest.post('/' + username + '/streams').set('Authorization', token).send({ id: streamId, name: 'STMC3 ' + streamId });
+    assert.strictEqual(created.status, 201, JSON.stringify(created.body));
+    const ev = await coreRequest.post('/' + username + '/events').set('Authorization', token).send({ streamIds: [streamId], type: 'note/txt', content: 'x' });
+    assert.strictEqual(ev.status, 201, JSON.stringify(ev.body));
+    const original = databasePG.queryIterable.bind(databasePG);
+    let cancelled = 0;
+    sinon.stub(databasePG, 'queryIterable').callsFake((text, params, batchSize) => {
+      if (Array.isArray(params) && params.includes(streamId)) {
+        cancelled++;
+        return (async function * () {
+          const err = new Error('canceling statement due to statement timeout');
+          err.code = '57014';
+          throw err;
+        })();
+      }
+      return original(text, params, batchSize);
+    });
+    try {
+      const get = await coreRequest.get('/' + username + '/events').set('Authorization', token)
+        .query({ streams: JSON.stringify([streamId]) });
+      assert.strictEqual(get.status, 503, JSON.stringify(get.body));
+      assert.strictEqual(get.body.error.id, 'api-unavailable');
+      assert.match(get.body.error.message, /ran longer than this server allows/);
+      const batch = await coreRequest.post('/' + username).set('Authorization', token).send([
+        { method: 'events.get', params: { streams: [streamId] } },
+        { method: 'streams.get', params: {} }
+      ]);
+      assert.strictEqual(batch.status, 200, JSON.stringify(batch.body));
+      assert.strictEqual(batch.body.results[0].error?.id, 'api-unavailable', JSON.stringify(batch.body.results[0]));
+      assert.match(batch.body.results[0].error.message, /ran longer than this server allows/);
+      assert.ok(Array.isArray(batch.body.results[1].streams), 'the next call of the batch is served');
+      assert.strictEqual(cancelled, 2, 'both reads went through the stubbed cursor');
+    } finally {
+      sinon.restore();
+    }
+  });
 });

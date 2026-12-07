@@ -8,9 +8,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 // Backed by the in-house jsonValidator (ajv-draft-04 under the hood,
 // z-schema-shaped errors on the surface). See
-// components/utils/src/jsonValidator.js. business/src/types.js and the
-// test-side validators still use z-schema directly — those will follow in
-// a subsequent step once this site stabilises in production.
+// components/utils/src/jsonValidator.ts.
 const createValidator = require('utils').jsonValidator;
 const validator = createValidator({ breakOnFirstError: false });
 

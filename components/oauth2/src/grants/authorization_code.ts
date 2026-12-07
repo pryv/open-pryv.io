@@ -77,7 +77,7 @@ export type AuthCodeDeps = {
    * The dispatcher guarantees it is present whenever dpopJkt is.
    */
   bindAccessDpop?: (params: {
-    userId: string; username: string; accessId: string; jkt: string;
+    userId: string; username: string; accessId: string; clientId: string; jkt: string;
   }) => Promise<void>;
   /** Reads the pre-minted access back by id (its token is not in the code row). */
   resolveAccess?: AuthCodeAccessResolver;
@@ -324,7 +324,7 @@ export async function handleAuthorizationCode (
         // row itself); the binding still writes this core's storage.
         const bindUsername = username ?? await deps.resolveUsername(row.userId);
         if (bindUsername == null) throw new Error('user not on this core');
-        await deps.bindAccessDpop({ userId: row.userId, username: bindUsername, accessId: row.accessId, jkt: dpopJkt });
+        await deps.bindAccessDpop({ userId: row.userId, username: bindUsername, accessId: row.accessId, clientId: row.clientId, jkt: dpopJkt });
       } catch {
         return { ok: false, status: 500, error: 'server_error', description: 'failed to bind the access to the DPoP key' };
       }

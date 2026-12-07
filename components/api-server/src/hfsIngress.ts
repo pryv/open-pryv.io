@@ -13,7 +13,8 @@ import { buildWorkerProxy } from './workerIngress.ts';
  *
  * Raw deploys (master.js terminating TLS on :443 in-process) have no
  * external ingress layer to route HF series traffic from the public
- * HTTPS listener to the HFS worker on http://localhost:4000. This
+ * HTTPS listener to the HFS worker (`http.ip`:`http.hfsPort`, 4000 by
+ * default). This
  * module is that routing layer (the proxy itself is `workerIngress.ts`).
  *
  * Two URL families go to HFS (any method: ingest by POST, query by GET):
@@ -28,7 +29,7 @@ import { buildWorkerProxy } from './workerIngress.ts';
 // - subdomain-per-user (e.g. pryv.me's {username}.pryv.me): /events/<id>/series
 // HFS server has a subdomainToPath middleware that extracts the
 // username from the Host header in the subdomain case, so we don't
-// need to massage the URL — just route the request as-is. Match both.
+// need to massage the URL: just route the request as-is. Match both.
 const HFS_SERIES_RE = /^\/(?:[^/]+\/)?events\/[^/]+\/series(?:\/|\?|$)/;
 const HFS_BATCH_RE = /^\/(?:[^/]+\/)?series\/batch(?:\/|\?|$)/;
 

@@ -8,9 +8,10 @@ import type { Request, Response, Application as ExpressApp } from 'express';
 import type { AppLike } from '../_types.ts';
 
 /**
- * GET /apps — list applications linked to this service.
- * GET /apps/:appid — specific application metadata.
- * Config-based: reads from config 'appList'.
+ * GET /apps: list applications linked to this service.
+ * GET /apps/:appid: one application's metadata (404 `unknown-resource` when
+ * unknown).
+ * Config-based: reads config 'appList' once, when the routes are set up.
  * Served at the root of a core and under `/reg` (the register host
  * `reg.<domain>` maps its requests to `/reg/*`, see expressApp.ts).
  */

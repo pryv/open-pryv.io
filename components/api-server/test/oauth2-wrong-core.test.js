@@ -18,12 +18,17 @@ const require = createRequire(import.meta.url);
 const assert = require('node:assert/strict');
 const { wrongCoreOf } = require('../src/routes/oauth2/wrongCore.ts');
 
+const OWN_URL = 'https://core-a.example.com/';
+
+/** `coreIdToUrl` answering `url` for core-b and this core's own url for core-a. */
+const urlOfCoreB = (url) => (id) => id === 'core-b' ? url : OWN_URL;
+
 function platform (overrides = {}) {
   return {
     isSingleCore: false,
     coreId: 'core-a',
     getUserCore: async () => 'core-b',
-    coreIdToUrl: () => 'https://core-b.example.com/',
+    coreIdToUrl: urlOfCoreB('https://core-b.example.com/'),
     ...overrides
   };
 }
@@ -36,7 +41,7 @@ describe('[OAUTH-WCORE] consent wrong-core decision', () => {
 
   it('[OWCR2] a core with no usable URL keeps the uniform answer (never "null/")', async () => {
     for (const url of ['null/', '', 'not a url', 'ftp://core-b.example.com/']) {
-      assert.equal(await wrongCoreOf('alice', { platform: platform({ coreIdToUrl: () => url }) }), null, url);
+      assert.equal(await wrongCoreOf('alice', { platform: platform({ coreIdToUrl: urlOfCoreB(url) }) }), null, url);
     }
   });
 

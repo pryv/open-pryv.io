@@ -89,6 +89,20 @@ describe('[SNEN] NotificationEngine', function () {
       assert.deepEqual(sub.deliveries, [['shared', 'health', 'specific']]);
     });
 
+    it('[SNED10] an accessIds scope matches every version of a listed access, listed with or without its serial', function () {
+      const engine = new NotificationEngine();
+      const sub = fakeSubscriber('s1', [
+        { key: 'bare', kind: 'accesses', query: { accessIds: ['acc1'] } },
+        { key: 'versioned', kind: 'accesses', query: { accessIds: ['acc1:2'] } }
+      ]);
+      engine.register('alice', sub);
+      engine.onSignal('alice', { kind: 'accesses', changeType: 'update', access: { id: 'acc1:3', type: 'app', streamIds: [] } });
+      engine.onSignal('alice', { kind: 'accesses', changeType: 'delete', access: { id: 'acc1' } });
+      // another access whose id starts the same way is not matched
+      engine.onSignal('alice', { kind: 'accesses', changeType: 'update', access: { id: 'acc10:1', type: 'app', streamIds: [] } });
+      assert.deepEqual(sub.deliveries, [['bare', 'versioned'], ['bare', 'versioned']]);
+    });
+
     it('[SNED8] a managed-store change is delivered only when the subscriber admits it now; other changes need no admission', async function () {
       const ticks = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
       const engine = new NotificationEngine();

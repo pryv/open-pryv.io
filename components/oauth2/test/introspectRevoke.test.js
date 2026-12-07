@@ -187,13 +187,13 @@ describe('[OXINT] OAuth2: token introspection and revocation', () => {
   });
   afterEach(() => extension._resetForTests());
 
-  async function introspect (platform, { auth = basic('resource-srv', rsSecret.plaintext), token = 'session-token-1', session = SESSION, config = fakeConfig(), body = {} } = {}) {
+  async function introspect (platform, { auth = basic('resource-srv', rsSecret.plaintext), token = 'session-token-1', session = SESSION, config = fakeConfig(), body = {}, coreUrlFor = async (id) => 'https://' + id + '.example.com' } = {}) {
     const res = fakeRes();
     await handleIntrospect({
       config,
       platform,
       introspectAccess: async () => session,
-      coreUrlFor: async (id) => 'https://' + id + '.example.com',
+      coreUrlFor,
     })({ headers: auth != null ? { authorization: auth } : {}, body: { token, ...body } }, res);
     return res;
   }
@@ -341,10 +341,14 @@ describe('[OXINT] OAuth2: token introspection and revocation', () => {
     assert.equal((await introspect(other, { token: 'fresh-token' })).body.active, true);
   });
 
-  it('[OXI04] a session indexed by another core answers 421 with that core\'s URL', async () => {
-    const res = await introspect(await seeded(), { config: fakeConfig({ 'core:id': 'core-b' }) });
+  it('[OXI04] a session indexed by another core answers 421 with that core\'s URL, without one when it has no usable URL', async () => {
+    const platform = await seeded();
+    const res = await introspect(platform, { config: fakeConfig({ 'core:id': 'core-b' }) });
     assert.equal(res.statusCode, 421);
     assert.deepEqual(res.body, { error: 'wrong_core', coreUrl: 'https://core-a.example.com' });
+    const noUrl = await introspect(platform, { config: fakeConfig({ 'core:id': 'core-b' }), coreUrlFor: async () => null });
+    assert.equal(noUrl.statusCode, 421);
+    assert.deepEqual(noUrl.body, { error: 'wrong_core' });
   });
 
   it('[OXI05] an app-account session: no permissions member, no scope member; a missing token is invalid_request', async () => {
@@ -451,12 +455,16 @@ describe('[OXINT] OAuth2: token introspection and revocation', () => {
     assert.ok(await getSessionIndex(platform, 'session-token-1') != null);
   });
 
-  it('[ORVK4] a token living on another core answers 421 with that core\'s URL', async () => {
+  it('[ORVK4] a token living on another core answers 421 with that core\'s URL, without one when it has no usable URL', async () => {
     const platform = await seeded({ cores: [CORE_ID, 'core-b'] });
     const onB = fakeConfig({ 'core:id': 'core-b' });
     const access = await revoke(platform, { token: 'session-token-1', config: onB });
     assert.equal(access.res.statusCode, 421);
     assert.deepEqual(access.res.body, { error: 'wrong_core', coreUrl: 'https://core-a.example.com' });
+    const noUrl = await revoke(platform, { token: 'session-token-1', config: onB, deps: { coreUrlFor: async () => null } });
+    assert.equal(noUrl.res.statusCode, 421);
+    assert.deepEqual(noUrl.res.body, { error: 'wrong_core' });
+    assert.deepEqual(noUrl.calls, { sessions: [] });
     const refresh = await revoke(platform, { token: 'refresh-1', config: onB, hint: 'refresh_token' });
     assert.equal(refresh.res.statusCode, 421);
     assert.deepEqual(refresh.calls, { sessions: [] });

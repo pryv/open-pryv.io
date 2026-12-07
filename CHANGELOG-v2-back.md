@@ -51,6 +51,69 @@
   `[CFC1]` fixture (`integrity.algorithm` and `webhooks.allowedPrivateHosts` have their own rule).
   `[EGVI]` and `[CSV6]` turn versioning on through the configuration instead of a store property.
 
+### Fixes: access-scope matching by base id, one usable-core-url check
+
+- `accessMatchesQuery` (utils `eventMatchQuery`) takes an optional `accessKey` mapping an access id
+  to what identifies the access across its versions; the notification engine passes the base-id
+  extractor of `accesses/refs.ts`, so both sides of an `accessIds` comparison are base ids.
+- `usableCoreUrlOf` (utils `coreUrls`, re-exported by `routes/reg/userCore.ts`) is the one check of
+  another core's url: usable, and not this core's own (its url row or its configured `core.url`),
+  urls compared normalised (scheme, lowercased host, explicit or default port, path without a final
+  slash). `resolveUserCore`, the registry redirects, the wrong-core middleware and the OAuth2
+  `coreUrlFor` use it; `coreUrlFor` answers null for a core with no usable url, and introspection,
+  revocation and token exchange then leave `coreUrl` out of their `421`.
+- Tests `[SNAC3]` and `[SNAC4]` wait for the deliveries they expect instead of fixed sleeps, and
+  `[SNAC3]` asserts its negative case only once the scopes were resolved again (an event in a new
+  child stream reaches a scope on its parent) and a later marker event was delivered.
+
+### Small corrections: startup warning, custom auth step, registration and event update schemas
+
+- The startup warning for `updates.ignoreProtectedFields` named a key that does not exist
+  (`ignoreProtectedFieldUpdates`); it now names the configuration key.
+- `getCustomAuthFunction` returned `undefined` instead of the documented `null` when no custom auth
+  step is configured, and its debug line then reported a step as loaded. Callers test `!= null`, so
+  no behaviour changed. Test `[GCAF1]`.
+- Registration schema: `additionalProperties: true` sat inside the `messages` map (read as messages
+  for a parameter of that name); it is now a schema keyword. Unknown properties were and are
+  accepted. The required-field check of custom account fields compared the prefixed stream id with
+  the field names, so it never matched (no duplicate was produced, `password` being the only field
+  required beforehand); it now compares field names. The `regexError` type is `{ message, code }`,
+  as configured.
+- Event update schema: `references` is no longer listed among the alterable properties; the event
+  schema has no such property, so an update carrying it was already refused by the validation.
+- `resolveUserCore`'s `storage-error` outcome carries the original error (`error`), so a caller can
+  tell a platform database that did not answer from another failure.
+
+### OAuth2: introspection grant, DPoP binding at the code exchange
+
+- Introspection reads the consent grant the session row names, falling back to the session index
+  row's copy, as the token exchange does. Test `[OSGL1]`.
+- The DPoP binding at the authorization-code exchange writes only the exchanging client's own
+  session access (`oauth:<clientId>`); `bindAccessDpop` takes the client id. Test `[OSGL2]`.
+
+### PostgreSQL: one cursor name for every streamed read
+
+- `DatabasePG.queryIterable` declares its cursor as `pryv_cursor` for every read (was `pryv_cursor_<n>`, a new name
+  per read): each read's `DECLARE` and `FETCH` were a distinct statement text, so with `pg_stat_statements` (and
+  `track_utility`, its default) every streamed read added its own entries. One name is enough: the cursor lives in
+  the read's own transaction, on a client checked out for that read alone, and is closed by its commit or rollback
+  before the client goes back to the pool (else the client is discarded). Test `[PGQIA]`: one `DECLARE` and one
+  `FETCH` text over repeated reads, reads nested in another's loop and interleaved reads each complete, no cursor left.
+
+### API results: a source failing while drained is mapped to an API error
+
+- `Result.toObject` (the drain used by `callBatch`, socket.io and `callAudited`) now hands up a source's failure
+  mapped by `errors.factory.unexpectedError`, as `writeStreams` already did on the HTTP path: a cancelled statement
+  (SQLSTATE 57014) becomes `api-unavailable` (503), any other error an `unexpected-error` APIError keeping it as
+  `innerError`; an APIError (the `too-many-results` of the drain limit) is kept as it is.
+- PostgreSQL reads stay unnamed statements: PostgreSQL keeps a plan only for a named statement and may switch it to a
+  generic plan from its sixth execution, blind to the values: the paged events read with `types` and several
+  `streams` can then be many times slower on a large account. A streamed read is planned with its values when its
+  cursor is declared. A guard test keeps it so.
+- Tests: `[STMC3]` (a cancelled `events.get` cursor over HTTP and inside a batch), `[RS2T]`, `[PGQI9]` (repeated reads
+  leave no prepared statement on the connection).
+
+
 ### CMC: a received accept is recorded before it is handled; a re-run is judged
 
 - `dispatch` writes a pending trigger record for an accept received through an invite link before its `delivered`

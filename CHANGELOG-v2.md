@@ -74,6 +74,88 @@ Operators: these settings can be changed once for the whole platform, from the p
 - **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that use
   it (on a rollback to an earlier release, remove them). A core of an earlier release ignores the new rows.
 
+### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
+
+- Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed
+  access was deleted but never when it was updated, since an update gives the access a new
+  versioned id (`<id>:<serial>`). A listed id now matches every version of that access, whether it
+  is listed with or without its serial. Tests `[SNAC4]`, `[SNED10]`.
+- `GET /reg/admin/invitations` (admin key) is recorded in the platform trail as
+  `system.reg.invitations.list`, like the creation of invitation tokens: the subject and how many
+  were listed, never a token. Test `[SYAU25]`.
+- Multi-core: when the platform has no usable address for another core (none, or one that resolves
+  to this core's own: no url known for that core, no `dns.domain`), the accept checks and the
+  credential hand-off treat it as missing instead of calling this core back over HTTP, and the
+  wrong-core answers no longer send the client back here, to `null/` or to an empty url: the
+  API's `421 wrong-core`, the adapter ingress's, and the OAuth2 `421 wrong_core` of introspection,
+  revocation, token exchange and an account's host are answered without `coreUrl`. This core's own
+  address is recognised whatever its spelling (letter case, an explicit default port, a final
+  slash), and also as its configured `core.url`. Tests `[UCRS1]`, `[UCRS2]`, `[CUCB6]`, `[OSGL3]`,
+  `[OXI04]`, `[ORVK4]`, `[OTX06]`.
+
+### Fixes: socket.io accesses scopes, adapter routes timeouts and placement, empty API version
+
+- Socket.io: an `accesses`-kind subscription scope kept its filter only until the scopes were
+  resolved again (the periodic re-validation, every 30 s by default, or any stream or access change
+  of the account). It was then resolved as an events scope: `accessIds` was dropped and an
+  all-readable-streams filter added, so the subscriber was notified of changes of other accesses.
+  Scopes are now resolved again the way they were at subscription. Test `[SNAC3]`.
+- Adapter routes: a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs`
+  (120 s by default) had its client connection cut at the server's idle timeout, with no answer,
+  while the upstream was silent. The client connection's timeout is now raised above the route's
+  for the request, so the upstream's late answer, or the route's own `504`, reaches the client, and
+  set back to the server's when the response is over. Tests `[ADIT1]`, `[ADIT2]`.
+- Adapter routes, per-user addresses: when the platform database did not answer the account
+  placement lookup (a leader change), the answer was `500 unexpected-error`; it is now
+  `503 api-unavailable` with `Retry-After`, as the API and the other ingresses answer it. Any other
+  lookup failure still answers `500`. Test `[ADPU1]`.
+- An empty (or blank) `.api-version` file gave an empty `API-Version` header and version; it now
+  counts as no file (git tag, else `unset`). Test `[AV4E]`.
+
+### Fixes: registry lookups and redirects, administrator calls
+
+- `GET /reg/{email}/username`, `GET /reg/{email}/uid` and `GET|POST /reg/{username}/server` answer
+  `503 api-unavailable` when the platform has no usable address for the account's core, instead of
+  redirecting to this core itself, to `null/` or to a relative path. Test `[MCCU1]`.
+- `GET /reg/admin/servers/{name}/users` lists the accounts of the core `name` names exactly (its id,
+  its url with or without the final slash, or that url's host); a fragment of a core url, such as the
+  platform domain, no longer lists the first matching core's accounts (and the audit record named
+  that core). Test `[MCCU2]`.
+- `POST /system/users/validate` (`uniqueFields`) and `PUT /system/users` (`user`, `fieldsToDelete`)
+  answer `400 invalid-parameters-format` for a value that is null or not an object, instead of `500`.
+  Tests `[GFNM1]`, `[GFNM2]`.
+- Administrator calls served by another core answer `503 api-unavailable` when the platform has no
+  usable address for that core (none, or one that resolves to this core's own, in any spelling),
+  instead of a `307` back to this core itself or to `null/`, or a `400 invalid-operation` whose
+  `data.homeCoreUrl` names this core or is empty: `POST /system/admin/auto-deletion/clear` and
+  `POST /system/admin/ext-id/release` (admin key and administrator session),
+  `GET /system/admin/roles/by-username/{username}`, `POST /system/admin/users/erase`, and the
+  administrator session and role-claim routes that need the account's home core. Tests `[ADCLM3]`,
+  `[ADER22]`, `[ADMRU]`, `[ADMS12]`.
+
+### Fix: an access or event updated while its integrity is off keeps no stale `integrity`
+
+- With `integrity.isActive.accesses` (or `.events`) off, an update of an access (`accesses.update`, and the server's
+  own updates that set `modified`) or of an event kept the `integrity` stored while integrity was on, which no longer
+  matched the item: once integrity was turned on again, `bin/integrity-check.js` reported those items as an
+  `integrity mismatch`, the report of data changed behind the server's back. Such an update now removes the stored
+  value (the response carries no `integrity`); integrity turned on again reports the item as `missing integrity
+  property`, as any item written while integrity was off, and its next update hashes it again. The history row an
+  access update writes while integrity is off holds no value either, and stays reported as `missing integrity
+  property` (history rows are never updated). Deleting an access while access integrity is off likewise removes the
+  stored value of its history rows, whose token is dropped. Values already left stale by an earlier release are not
+  changed: they still read as a mismatch.
+
+
+### Fix: a statement stopped by the database time limit answers 503 in a batch and over socket.io
+
+- A read whose PostgreSQL statement is stopped by `storages.engines.postgresql.statementTimeoutMs` answers
+  `503 api-unavailable` (no `Retry-After`), as described when the time limits were introduced. For a streamed read
+  (`events.get`, the audit and deletion reads) that was only the case over plain HTTP: inside a `callBatch` call, over
+  socket.io and in the core's own in-process calls the same call answered `unexpected-error`. The batch's other calls
+  are served as before. Any other storage failure met while such a read is drained still answers `unexpected-error`.
+
+
 ### Security (CMC): an accept retried from the queue could open a second relationship on a single-use link
 
 - An accept received through a single-use invite link that failed retryably before its relationship was made (the

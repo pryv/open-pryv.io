@@ -10,7 +10,9 @@ import type { Request, Response, NextFunction, Application as ExpressApp } from 
 const require = createRequire(import.meta.url);
 /**
  * Legacy service-register routes preserved for backward compatibility.
- * These map onto service-core's PlatformDB and usersRepository.
+ * These map onto the platform (PlatformDB) and the users repository. Paths
+ * below are written as the register host serves them; they are mounted
+ * under `/reg`.
  */
 
 const errors = require('errors').factory;
@@ -20,6 +22,7 @@ const { clientIp } = require('middleware/src/clientIp.ts');
 const { redactUrl } = require('utils/src/redactUrl.ts');
 const { coreIdProblem } = require('platform/src/coreIdentity.ts');
 const { countEmailLookup } = require('./emailLookupBudget.ts');
+const { isUsableCoreUrl, usableCoreUrlOf } = require('./userCore.ts') as typeof import('./userCore.ts');
 const { getLogger } = require('@pryv/boiler');
 const { adminKeyAct, adminRoute, setRouteAct } = require('../../methods/helpers/adminAudit.ts') as typeof import('../../methods/helpers/adminAudit.ts');
 const { isValidInvitationDescription, invitationsLimitError, MAX_DESCRIPTION_LENGTH } = require('../../methods/helpers/invitationRules.ts') as typeof import('../../methods/helpers/invitationRules.ts');
@@ -84,10 +87,11 @@ export default function (expressApp: ExpressApp, app: App) {
    *    same resolution against its own local index.
    *
    * Returns one of:
-   *  - `{ username }`        — resolved here
-   *  - `{ redirect: url }`   — home core is elsewhere (slash-terminated url)
-   *  - `{ notFound: true }`  — no user owns this email (or token not
-   *                            resolvable locally even though it should be)
+   *  - `{ username }`: resolved here
+   *  - `{ redirect: url }`: home core is elsewhere (slash-terminated url;
+   *    throws 503 when the platform has no usable url for it)
+   *  - `{ notFound: true }`: no user owns this email (or token not
+   *    resolvable locally even though it should be)
    */
   async function resolveUsernameByEmail (email: string):
   Promise<{ username?: string; redirect?: string; notFound?: boolean }> {
@@ -106,7 +110,7 @@ export default function (expressApp: ExpressApp, app: App) {
       const homeCoreId = await platform.getUserCoreByPreHashedUsername(usernameOrToken);
       if (homeCoreId == null) return { notFound: true };
       if (homeCoreId !== platform.coreId) {
-        return { redirect: platform.coreIdToUrl(homeCoreId) };
+        return { redirect: usableCoreUrl(platform, homeCoreId) };
       }
     }
     const username = await platform.resolveLocalUsernameFromToken(usernameOrToken);
@@ -115,13 +119,15 @@ export default function (expressApp: ExpressApp, app: App) {
   }
 
   /**
-   * GET /:email/username — get username from email. Returns { username },
-   * a 307 redirect to the user's home core (hashed multi-core), or 404.
+   * GET /:email/username: get username from email. Returns { username },
+   * a 307 redirect to the user's home core (hashed multi-core), or 404
+   * `unknown-email`; 429 past the per-address email-lookup budget; 503
+   * `api-unavailable` when the home core has no known address.
    *
    * The 307 carries a `Location` header AND a JSON body (`{ server }`) so
    * non-redirect-following clients can act on it. The home core resolves
    * the HMAC username token back to cleartext from its in-region local
-   * index — cleartext usernames never cross Raft.
+   * index: cleartext usernames never cross Raft.
    */
   expressApp.get('/reg/:email/username', countEmailLookup(), async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -141,8 +147,8 @@ export default function (expressApp: ExpressApp, app: App) {
   });
 
   /**
-   * GET /:email/uid — deprecated alias, returns { uid }. Same redirect/
-   * resolve behaviour as /:email/username above.
+   * GET /:email/uid: deprecated alias, returns { uid }. Same redirect/
+   * resolve behaviour and budget as /:email/username above.
    */
   expressApp.get('/reg/:email/uid', countEmailLookup(), async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -166,13 +172,15 @@ export default function (expressApp: ExpressApp, app: App) {
   // =====================================================================
 
   /**
-   * GET /:uid/server — redirect to the core hosting this user.
+   * GET /:uid/server: redirect (302) to the core hosting this user, 404
+   * `unknown-user`, or 503 `api-unavailable` when that core has no known
+   * address.
    */
   expressApp.get('/reg/:uid/server', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const username = req.params.uid as string;
-      // Prefer PlatformDB (rqlite, replicated) over per-core usersLocalIndex —
-      // in multi-core mode, a user's SQLite index only exists on their home
+      // Prefer PlatformDB (rqlite, replicated) over per-core usersLocalIndex:
+      // in multi-core mode, a user's local index entry only exists on their home
       // core, so any core that is NOT the user's home would 404 even though
       // it can legitimately redirect them.
       const coreUrl = await getCoreUrlForUser(username);
@@ -189,7 +197,8 @@ export default function (expressApp: ExpressApp, app: App) {
   });
 
   /**
-   * POST /:uid/server — JSON response with server and alias.
+   * POST /:uid/server: JSON response with server and alias, 404
+   * `unknown-user`, or 503 `api-unavailable` as for GET.
    */
   expressApp.post('/reg/:uid/server', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -212,9 +221,10 @@ export default function (expressApp: ExpressApp, app: App) {
   // =====================================================================
 
   /**
-   * GET /admin/users/:username — get user details (system role).
-   * A read of an account's data: recorded in the platform trail (and in the
-   * account's trail when it is on this core), as `system.getUserInfo`.
+   * GET /admin/users/:username: get user details (admin key).
+   * A read of an account's data: recorded in the platform trail as
+   * `system.reg.users.get` (and in the account's trail as
+   * `account.readByAdmin` when it is on this core), as `system.getUserInfo` is.
    */
   expressApp.get('/reg/admin/users/:username', checkAdmin, adminKeyAct('system.reg.users.get', app.config), adminRoute(), async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -252,7 +262,7 @@ export default function (expressApp: ExpressApp, app: App) {
   // =====================================================================
 
   /**
-   * GET /admin/servers — list cores with user counts.
+   * GET /admin/servers: list cores with user counts.
    * Maps to the multi-core PlatformDB.
    */
   expressApp.get('/reg/admin/servers', checkAdmin, async (req: Request, res: Response, next: NextFunction) => {
@@ -284,7 +294,10 @@ export default function (expressApp: ExpressApp, app: App) {
   });
 
   /**
-   * GET /admin/servers/:serverName/users — list users on a specific core.
+   * GET /admin/servers/:serverName/users: list users on a specific core.
+   * `serverName` names one core exactly: its id, its url (as listed by
+   * GET /admin/servers, with or without the final slash) or the host of that
+   * url; anything else answers an empty list.
    * A read of account data (their names): recorded in the platform trail,
    * with the core asked and how many accounts were answered.
    */
@@ -296,11 +309,11 @@ export default function (expressApp: ExpressApp, app: App) {
       const platform = await getPlatform();
       const allUserCores = await getPlatformDB().getAllUserCores();
 
-      // Find coreId matching this serverName (could be URL or coreId)
+      // The core this serverName names exactly (id, url or host of the url):
+      // a fragment shared by several core urls must not pick the first one.
       const cores = await platform.getAllCoreInfos();
       const matchingCore = cores.find((c: { id: string }) =>
-        c.id === serverName ||
-        platform.coreIdToUrl(c.id).includes(serverName)
+        c.id === serverName || coreUrlNames(platform.coreIdToUrl(c.id), String(serverName))
       );
 
       if (!matchingCore) {
@@ -320,8 +333,9 @@ export default function (expressApp: ExpressApp, app: App) {
   });
 
   /**
-   * GET /admin/servers/:src/rename/:dst — rename server (migrate users).
-   * In multi-core: updates user-to-core mappings in PlatformDB.
+   * GET /admin/servers/:src/rename/:dst: rename server (migrate users).
+   * Moves every user-to-core mapping and external-id row of `src` to `dst`,
+   * a core the platform knows (400 otherwise).
    */
   expressApp.get('/reg/admin/servers/:srcServerName/rename/:dstServerName', checkAdmin, adminKeyAct('system.reg.servers.rename', app.config), adminRoute(), unlessLocked('cores'), async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -339,7 +353,7 @@ export default function (expressApp: ExpressApp, app: App) {
       }
       // getAllUserCores returns mappings with `username` in PlatformDB
       // storage form (HMAC token in hashed mode). Re-writing must skip
-      // the hashing layer to avoid double-hashing — use the
+      // the hashing layer to avoid double-hashing: use the
       // *ByPreHashedUsername variant.
       const allUserCores = await platform.getAllUserCores();
 
@@ -365,13 +379,16 @@ export default function (expressApp: ExpressApp, app: App) {
   // =====================================================================
 
   /**
-   * GET /admin/invitations — list all invitation tokens.
+   * GET /admin/invitations: list all invitation tokens.
+   * Recorded in the platform trail as `system.reg.invitations.list`, with how
+   * many were listed, never a token.
    */
-  expressApp.get('/reg/admin/invitations', checkAdmin, async (req: Request, res: Response, next: NextFunction) => {
+  expressApp.get('/reg/admin/invitations', checkAdmin, adminKeyAct('system.reg.invitations.list', app.config), adminRoute(), async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { getPlatform } = require('platform');
       const platform = await getPlatform();
       const invitations = await platform.getAllInvitationTokens();
+      setRouteAct(res, { result: { count: invitations.length } });
       res.json({ invitations });
     } catch (err) {
       next(err);
@@ -379,7 +396,7 @@ export default function (expressApp: ExpressApp, app: App) {
   });
 
   /**
-   * GET /admin/invitations/post — generate new invitation tokens.
+   * GET /admin/invitations/post: generate new invitation tokens.
    * Query params: count (an integer from 1 to MAX_INVITATIONS_PER_CALL,
    * default 1), message (optional description: at most 500 characters,
    * no control characters). At most MAX_INVITATION_ROWS rows stored (409
@@ -414,6 +431,32 @@ export default function (expressApp: ExpressApp, app: App) {
   // Helper
   // =====================================================================
 
+  /**
+   * The base URL of the core `coreId`, slash-terminated, for a redirect or a
+   * `server` answer. Throws 503 `api-unavailable` when the platform has no
+   * usable address for it (`usableCoreUrlOf`: no url, or this core's own url
+   * for another core, which would send the client back here in a loop).
+   */
+  function usableCoreUrl (platform: { coreId: string; coreIdToUrl: (id: string) => string }, coreId: string): string {
+    const url = usableCoreUrlOf(platform, coreId);
+    if (url == null) {
+      logger.warn('no usable url for core ' + JSON.stringify(coreId) + ' (set `core.url` on that core, or `dns.domain` platform-wide)');
+      throw errors.apiUnavailable('The core hosting this account has no known address: retry later.');
+    }
+    return url;
+  }
+
+  /**
+   * Does `name` name the core whose url is `coreUrl`: the url itself (with or
+   * without the final slash) or its host, case aside? Never a part of it.
+   */
+  function coreUrlNames (coreUrl: string, name: string): boolean {
+    if (!isUsableCoreUrl(coreUrl) || name.length === 0) return false;
+    const wanted = name.toLowerCase().replace(/\/$/, '');
+    if (coreUrl.toLowerCase().replace(/\/$/, '') === wanted) return true;
+    return new URL(coreUrl).host.toLowerCase() === wanted;
+  }
+
   async function getCoreUrlForUser (username: string) {
     const { getPlatform } = require('platform');
     const platform = await getPlatform();
@@ -421,13 +464,13 @@ export default function (expressApp: ExpressApp, app: App) {
     if (!platform.isSingleCore) {
       const coreId = await platform.getUserCore(username);
       if (coreId != null) {
-        return platform.coreIdToUrl(coreId);
+        return usableCoreUrl(platform, coreId);
       }
       // Multi-core + no user-core mapping → unknown user.
       return null;
     }
     // Single-core: verify the user actually exists before claiming to host
-    // them — otherwise `/reg/:uid/server` would return the local URL for
+    // them, otherwise `/reg/:uid/server` would return the local URL for
     // any arbitrary username, shadowing the 404 the route is supposed to
     // produce for unknown users.
     const usersRepo = await getUsersRepository();

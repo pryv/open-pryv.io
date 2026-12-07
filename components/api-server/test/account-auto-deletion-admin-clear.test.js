@@ -124,6 +124,12 @@ describe('[ADCL] admin reset of an auto-deletion schedule', function () {
   }
 
   const errorId = (res) => res.body?.error?.id;
+  // Gives `coreId` the url `url` (this test core knows no other core's url:
+  // it would answer its own, which the remote answers refuse).
+  function stubCoreUrl (platform, coreId, url) {
+    platform.coreIdToUrl = (id) => id === coreId ? url : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
+  }
+  const ELSEWHERE_URL = 'https://core-elsewhere.example.invalid/';
   const nowS = () => timestamp.now();
   const inactivity = (days, extra = {}) => ({ mode: 'inactivity', inactivityDays: days, action: 'delete', updatedAt: T0, ...extra });
   const onDate = (date, extra = {}) => ({ mode: 'date', date, action: 'delete', updatedAt: T0, ...extra });
@@ -574,13 +580,14 @@ describe('[ADCL] admin reset of an auto-deletion schedule', function () {
     const platform = await require('platform').getPlatform();
     const username = 'adclm' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-10);
     await platform.setUserCore(username, 'core-elsewhere');
+    stubCoreUrl(platform, 'core-elsewhere', ELSEWHERE_URL);
     try {
       const res = await reset({ username, reason: REASON });
       assert.equal(res.status, 307, JSON.stringify(res.body));
-      const server = platform.coreIdToUrl('core-elsewhere').replace(/\/?$/, '/');
-      assert.equal(res.headers.location, server + 'system/admin/auto-deletion/clear');
+      assert.equal(res.headers.location, ELSEWHERE_URL + 'system/admin/auto-deletion/clear');
       assert.deepEqual(Object.keys(res.body).filter((k) => k !== 'meta'), ['server']);
     } finally {
+      delete platform.coreIdToUrl;
       await platform.deleteUserCore(username);
     }
   });
@@ -596,13 +603,47 @@ describe('[ADCL] admin reset of an auto-deletion schedule', function () {
     await roles.grantRole(db, adminId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
     const { token } = await sessions.createAdminSession(db, { userId: adminId, homeCore: platform.coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 3600 * 1000 });
     await platform.setUserCore(username, 'core-elsewhere');
+    stubCoreUrl(platform, 'core-elsewhere', ELSEWHERE_URL);
     try {
       const res = await reset({ username, reason: REASON }, 'AdminSession ' + token);
       assert.equal(res.status, 400, JSON.stringify(res.body));
       assert.equal(errorId(res), 'invalid-operation');
-      assert.equal(res.body.error.data.homeCoreUrl, platform.coreIdToUrl('core-elsewhere'));
+      assert.equal(res.body.error.data.homeCoreUrl, ELSEWHERE_URL);
       assert.equal(res.headers.location, undefined);
     } finally {
+      delete platform.coreIdToUrl;
+      await platform.deleteUserCore(username);
+      await db.deletePlatformKv(KEYS.rolePrefix + adminId);
+    }
+  });
+
+  it('[ADCLM3] an account on another core with no usable url: 503 api-unavailable, neither a redirect nor a home core url', async function () {
+    const roles = require('business/src/admin/roles.ts');
+    const sessions = require('business/src/admin/sessions.ts');
+    const { KEYS } = require('business/src/admin/store.ts');
+    const db = require('storages').platformDB;
+    const platform = await require('platform').getPlatform();
+    const adminId = 'adclz' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+    const username = 'adclz' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-10);
+    await roles.grantRole(db, adminId, { role: 'owner', scope: 'platform', grantedBy: 'test', via: 'grant', now: Date.now() - 1000 });
+    const { token } = await sessions.createAdminSession(db, { userId: adminId, homeCore: platform.coreId, mfaAt: Date.now(), now: Date.now(), ttlMs: 3600 * 1000 });
+    await platform.setUserCore(username, 'core-elsewhere');
+    const own = platform.coreIdToUrl(platform.coreId);
+    try {
+      // '' (invalid id), 'null/' (no url at all), this core's own url in two spellings (a redirect loop).
+      for (const url of ['', 'null/', own, own.replace(/\/$/, '').toUpperCase()]) {
+        stubCoreUrl(platform, 'core-elsewhere', url);
+        for (const key of [adminKey, 'AdminSession ' + token]) {
+          const res = await reset({ username, reason: REASON }, key);
+          const what = JSON.stringify(url) + (key === adminKey ? ' admin key' : ' admin session') + ': ' + JSON.stringify(res.body);
+          assert.equal(res.status, 503, what);
+          assert.equal(errorId(res), 'api-unavailable', what);
+          assert.equal(res.headers.location, undefined, what);
+          assert.equal(res.body.error.data?.homeCoreUrl, undefined, what);
+        }
+      }
+    } finally {
+      delete platform.coreIdToUrl;
       await platform.deleteUserCore(username);
       await db.deletePlatformKv(KEYS.rolePrefix + adminId);
     }

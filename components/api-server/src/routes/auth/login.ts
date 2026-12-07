@@ -17,9 +17,8 @@ const { getConfigSync } = require('@pryv/boiler');
 const { parseAdminAuthorization, isOwnOrigin } = require('middleware/src/adminAuth.ts');
 
 /**
- * Auth routes.
- *
- * @param api The API object for registering methods
+ * Auth routes (login, logout and the retired who-am-i). Returns
+ * `{ hasProperties }` for tests.
  */
 export default function (expressApp: ExpressApp, app: AppLike) {
   const api = app.api;

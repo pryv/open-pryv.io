@@ -886,6 +886,83 @@ describe('[RGMC] register: multi-core', function () {
   });
 
   // ----------------------------------------------------------------
+  // 2c. Legacy redirects never point at a core whose address is unknown,
+  //     and the admin listing of a core's users names one core exactly.
+  // ----------------------------------------------------------------
+  describe('[MCCU] legacy routes and core addresses', function () {
+    let request;
+    let recEmail;
+    let recUser;
+    const ADMIN_KEY = 'some_key_yo';
+
+    // What coreIdToUrl answers for core-b while a test runs: '' (invalid id),
+    // 'null/' (no url at all) or this core's own url (unknown peer url).
+    function stubCoreBUrl (url) {
+      platform.coreIdToUrl = function (id) {
+        return id === CORE_B ? url : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
+      };
+    }
+
+    before(async function () {
+      await setupMultiCore(CORE_A);
+      await seedCore(CORE_B);
+      const app = getApplication(true);
+      await app.initiate();
+      request = await listeningAgent(app.expressApp);
+      recUser = 'mccu' + cuid.slug().toLowerCase();
+      recEmail = recUser + '@mccu.example.com';
+      await platform.setUserUniqueField(recUser, 'email', recEmail);
+      await platform.setUserCore(recUser, CORE_B);
+      // MCCU1 makes several email lookups from one address.
+      await require('../src/routes/reg/emailLookupBudget.ts').clear();
+    });
+
+    afterEach(function () { delete platform.coreIdToUrl; });
+    after(restoreSingleCore);
+
+    it('[MCCU1] the email lookup and /reg/:uid/server answer 503 instead of a redirect when the home core has no usable url', async function () {
+      for (const url of ['', 'null/', buildCoreUrl(CORE_A)]) {
+        stubCoreBUrl(url);
+        for (const path of ['/username', '/uid']) {
+          const res = await request.get('/reg/' + encodeURIComponent(recEmail) + path).redirects(0);
+          assert.strictEqual(res.status, 503, JSON.stringify({ url, path, body: res.body }));
+          assert.strictEqual(res.headers.location, undefined);
+          assert.strictEqual(res.body.error.id, 'api-unavailable');
+        }
+        const get = await request.get('/reg/' + recUser + '/server').redirects(0);
+        assert.strictEqual(get.status, 503, JSON.stringify({ url, body: get.body }));
+        assert.strictEqual(get.headers.location, undefined);
+        const post = await request.post('/reg/' + recUser + '/server');
+        assert.strictEqual(post.status, 503, JSON.stringify({ url, body: post.body }));
+        assert.strictEqual(post.body.server, undefined);
+      }
+      // A usable url still redirects.
+      delete platform.coreIdToUrl;
+      const ok = await request.get('/reg/' + recUser + '/server').redirects(0);
+      assert.strictEqual(ok.status, 302);
+      assert.ok(ok.headers.location.startsWith(buildCoreUrl(CORE_B)), ok.headers.location);
+    });
+
+    it('[MCCU2] /reg/admin/servers/:serverName/users matches a core by its id, url or host exactly, never by a fragment', async function () {
+      const list = async (name) => {
+        const res = await request.get('/reg/admin/servers/' + encodeURIComponent(name) + '/users').set('Authorization', ADMIN_KEY);
+        assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+        return res.body.users.map((u) => u.username);
+      };
+      const coreBUsers = await list(CORE_B);
+      assert.ok(coreBUsers.length >= 1, 'core-b holds the seeded account');
+      // The url as GET /reg/admin/servers lists it, without the final slash, its host.
+      assert.deepStrictEqual(await list(buildCoreUrl(CORE_B)), coreBUsers);
+      assert.deepStrictEqual(await list(buildCoreUrl(CORE_B).replace(/\/$/, '')), coreBUsers);
+      assert.deepStrictEqual(await list(CORE_B + '.' + DOMAIN), coreBUsers);
+      // A fragment of a core url names no core: of core-b's alone, or of every core's.
+      for (const fragment of ['ore-b', 'b.' + DOMAIN, DOMAIN, 'https', 'core-']) {
+        assert.deepStrictEqual(await list(fragment), [], fragment);
+      }
+    });
+  });
+
+  // ----------------------------------------------------------------
   // 3. /reg/hostings multi-core: regions with availability
   // ----------------------------------------------------------------
   describe('[MC03] GET /reg/hostings multi-core', function () {

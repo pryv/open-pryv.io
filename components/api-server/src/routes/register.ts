@@ -18,12 +18,12 @@ export default function (expressApp: ExpressApp, app: AppLike) {
   expressApp.get('/reg/service/info', setMethodId('service.info'), function (req: PryvRequest, res: Response, next: NextFunction) {
     api.call(req.context, req.query, methodCallback(res, next, 200));
   });
-  // Multi-core (dnsLess=false): also serve /service/info at the root so that
-  // clients hitting `https://reg.{domain}/service/info` — the natural URL
-  // for a distribution-reserved subdomain — get a valid response without
-  // the `/reg/` prefix.
-  // Inside the default-export function — called from app bootstrap
-  // post-`await getConfig()` — so the no-warnOnly variant is safe.
+  // Not dnsLess (dnsLess.isActive false): also serve /service/info at the
+  // root so that clients hitting `https://reg.{domain}/service/info` (the
+  // natural URL for a distribution-reserved subdomain) get a valid response
+  // without the `/reg/` prefix.
+  // Inside the default-export function, called from app bootstrap after
+  // `await getConfig()`, so the synchronous config read is safe.
   const config = getConfigSync();
   if (!config.get('dnsLess:isActive')) {
     expressApp.get('/service/info', setMethodId('service.info'), function (req: PryvRequest, res: Response, next: NextFunction) {

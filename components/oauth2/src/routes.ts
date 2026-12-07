@@ -185,8 +185,8 @@ export type Deps = {
   revokeSession?: RevokeSession;
   /** Re-read a session for /oauth2/introspect; the route mounts only with it. */
   introspectAccess?: IntrospectAccess;
-  /** Public URL of a core (wrong-core answer of /introspect and /revoke). */
-  coreUrlFor?: (coreId: string) => string | Promise<string>;
+  /** Public URL of a core (wrong-core answer of /introspect and /revoke); null when it has no usable one. */
+  coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /**
    * Write the DPoP key-thumbprint binding onto the access pre-minted at
    * /accept (authorization_code + DPoP proof at /token). Storage-layer-
@@ -194,7 +194,7 @@ export type Deps = {
    * wire it wherever the auth flow deps are wired.
    */
   bindAccessDpop?: (params: {
-    userId: string; username: string; accessId: string; jkt: string;
+    userId: string; username: string; accessId: string; clientId: string; jkt: string;
   }) => Promise<void>;
   /**
    * Read back, from this core's storage, the access pre-minted at /accept

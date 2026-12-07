@@ -16,6 +16,7 @@ import { factory as errors } from 'errors';
 import { ready } from '@pryv/boiler';
 import { getUsersRepository } from 'business/src/users/index.ts';
 import { hasDelegationRelationship, delegatedAccountGrantRefused } from './helpers/adminDelegation.ts';
+import { homeCoreError } from './helpers/homeCoreAnswer.ts';
 import { platform } from 'platform';
 import * as storages from 'storages';
 
@@ -163,9 +164,7 @@ export default async function (systemAPI: { register: (...args: unknown[]) => vo
       // The account id is known on its home core only (role rows never hold a username).
       if (!platform.isSingleCore) {
         const home = await platform.getUserCore(username);
-        if (home != null && home !== platform.coreId) {
-          return errors.invalidOperation('This account\'s home core answers this request: send it there.', { homeCoreUrl: platform.coreIdToUrl(home) });
-        }
+        if (home != null && home !== platform.coreId) return homeCoreError(platform, home);
       }
       let userId: string | null = null;
       try {

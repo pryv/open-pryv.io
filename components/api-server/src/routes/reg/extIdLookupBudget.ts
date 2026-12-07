@@ -11,8 +11,9 @@ import type { AddressBudget } from './addressBudget.ts';
 /**
  * Budgets of the external-id probes. Per address: `POST /reg/ext-id/cores`
  * (each lookup counts) and the claim refusals of `account.externalIds.claim` /
- * `.replace` (each 409 counts, a successful claim does not). Per account: the
- * same claim refusals. Whoever holds a namespace key can compute candidate
+ * `.replace` (each 409 counts, a successful claim does not), and the "not the
+ * holder" refusals of a forced auth-request accept (externalIdCheck.ts, which
+ * checks the budget before it runs). Per account: the claim refusals. Whoever holds a namespace key can compute candidate
  * values for a low-entropy id space; the budgets bound how fast an address, or
  * an account, can test them. The claim methods count their refusals
  * themselves, whatever the transport (HTTP, batch call, socket.io).

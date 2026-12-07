@@ -209,6 +209,7 @@ describe('[OTX] OAuth2: token exchange (RFC 8693)', () => {
     config = fakeConfig(),
     readSubjectSession,
     wired = true,
+    coreUrlFor = async (id) => 'https://' + id + '.example.com',
   } = {}) {
     const res = fakeRes();
     await handleToken({
@@ -221,7 +222,7 @@ describe('[OTX] OAuth2: token exchange (RFC 8693)', () => {
             issueDerivedSession: (p) => store.issue(p),
           }
         : {}),
-      coreUrlFor: async (id) => 'https://' + id + '.example.com',
+      coreUrlFor,
     })({
       headers: { ...(auth != null ? { authorization: auth } : {}), ...headers },
       // The exact request a resource server sends: nothing but these three.
@@ -356,7 +357,7 @@ describe('[OTX] OAuth2: token exchange (RFC 8693)', () => {
     assert.equal(res.statusCode, 200, res.raw);
   });
 
-  it('[OTX06] a subject token whose session lives on another core: 421 wrong_core with that core\'s URL; nothing issued', async () => {
+  it('[OTX06] a subject token whose session lives on another core: 421 wrong_core with that core\'s URL (none when it has no usable one); nothing issued', async () => {
     const platform = await seeded();
     const base = await getSessionIndex(platform, 'subject-token');
     await setSessionIndex(platform, 'subject-token', { ...base, coreId: 'core-b' });
@@ -364,6 +365,11 @@ describe('[OTX] OAuth2: token exchange (RFC 8693)', () => {
     const res = await exchange(platform, { store });
     assert.equal(res.statusCode, 421, res.raw);
     assert.deepEqual(res.body, { error: 'wrong_core', coreUrl: 'https://core-b.example.com' });
+    assert.equal(store.calls.length, 0);
+    // A core with no usable URL is not named.
+    const noUrl = await exchange(platform, { store, coreUrlFor: async () => null });
+    assert.equal(noUrl.statusCode, 421, noUrl.raw);
+    assert.deepEqual(noUrl.body, { error: 'wrong_core' });
     assert.equal(store.calls.length, 0);
     // A resource server the token was not issued for learns no core URL.
     const foreign = await exchange(platform, { auth: basic('other-rs', rsSecret.plaintext), store });

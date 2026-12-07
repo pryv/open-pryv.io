@@ -210,13 +210,36 @@ describe('[ADMR] role management', function () {
     // Another core holds the account.
     Object.defineProperty(platform, 'isSingleCore', { value: false, configurable: true });
     platform.getUserCore = async () => 'core-other';
+    // This test core knows no other core's url: give that core one.
+    platform.coreIdToUrl = (id) => id === 'core-other' ? 'https://core-other.example.invalid/' : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
     try {
       const elsewhere = await coreRequest.get('/system/admin/roles/by-username/' + user.username).set(asKey());
       assert.equal(elsewhere.status, 400, JSON.stringify(elsewhere.body));
-      assert.equal(typeof elsewhere.body.error.data.homeCoreUrl, 'string');
+      assert.equal(elsewhere.body.error.data.homeCoreUrl, 'https://core-other.example.invalid/');
     } finally {
       delete platform.isSingleCore;
       delete platform.getUserCore;
+      delete platform.coreIdToUrl;
+    }
+  });
+
+  it('[ADMRU] by username, another core\'s account with no usable url: 503 api-unavailable without a home core url', async () => {
+    const user = await freshUser();
+    const own = platform.coreIdToUrl(platform.coreId);
+    Object.defineProperty(platform, 'isSingleCore', { value: false, configurable: true });
+    platform.getUserCore = async () => 'core-other';
+    try {
+      for (const url of ['', 'null/', own]) {
+        platform.coreIdToUrl = (id) => id === 'core-other' ? url : Object.getPrototypeOf(platform).coreIdToUrl.call(platform, id);
+        const res = await coreRequest.get('/system/admin/roles/by-username/' + user.username).set(asKey());
+        assert.equal(res.status, 503, JSON.stringify(url) + ': ' + JSON.stringify(res.body));
+        assert.equal(res.body.error.id, 'api-unavailable');
+        assert.equal(res.body.error.data?.homeCoreUrl, undefined);
+      }
+    } finally {
+      delete platform.isSingleCore;
+      delete platform.getUserCore;
+      delete platform.coreIdToUrl;
     }
   });
 

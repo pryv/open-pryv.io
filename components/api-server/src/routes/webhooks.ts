@@ -15,8 +15,6 @@ const { setMethodId } = require('middleware');
 
 /**
  * Webhooks route handling.
- *
- * @param api The API object for registering methods
  */
 export default function (expressApp: ExpressApp, app: AppLike) {
   const api = app.api;

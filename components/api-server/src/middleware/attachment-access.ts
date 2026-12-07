@@ -38,7 +38,7 @@ type MallLike = {
 type AuditLike = { validApiCall: (context: ContextLike, err: unknown) => Promise<void> };
 type PryvRequest = Request & { context: ContextLike; params: { id: string; fileId: string } & Request['params'] };
 
-// Populated by the middleware factory before the middleware is returned —
+// Populated by the middleware factory before the middleware is returned:
 // the `mall!` / `audit!` uses in handlers rely on that ordering
 // (`audit!` additionally guarded by isAuditActive).
 let initialized = false;
@@ -121,12 +121,12 @@ function contentDisposition (fileName: unknown): string {
   }
 }
 
-// A middleware that checks permissions to access the file attachment, then
-// translates the request's resource path to match the actual physical path for
-// static-serving the file.
+// A middleware that checks the access may read the event (as events.get
+// would), then streams the attachment from the event's store with headers
+// taken from the attachment metadata, and audits the download once served.
 //
 async function attachmentsAccessMiddleware (req: PryvRequest, res: Response, next: NextFunction): Promise<void> {
-  // Express 4 does not catch async middleware rejections — without the
+  // Express 4 does not catch async middleware rejections: without the
   // try/catch a rejecting getAttachment (every file engine rejects on missing
   // content before a stream exists) crashes the worker instead of yielding a
   // 404.

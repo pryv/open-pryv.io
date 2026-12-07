@@ -40,7 +40,7 @@ const USERNAME_RE = new RegExp(USERNAME_REGEXP_STR);
  */
 function isUserNamespaceName (name: unknown): boolean {
   if (typeof name !== 'string' || name.length > MAX_NAMESPACE_LENGTH || !name.startsWith('/')) return false;
-  // Lower-cased like Manager.extractUsername (retro-compatibility).
+  // Checked lower-cased, as Manager.extractUsername checks it (retro-compatibility).
   const segments = name.slice(1).split('/').map((segment) => segment.toLowerCase());
   if (segments.length > 2) return false;
   if (segments.length === 2 && segments[0] !== segments[1]) return false;
@@ -111,8 +111,9 @@ async function setupSocketIO (server: HttpServer, api: { call: (...args: unknown
   // Operator client-revoke reaches ALREADY-OPEN sockets. A socket authenticates
   // once at handshake and then dispatches messages without re-auth, so the
   // per-request revoke check never fires for it. This per-worker timer
-  // periodically revalidates every connection (re-runs retrieveExpandedAccess →
-  // the revoke check → disconnect on failure), bounding a revoked client's
+  // periodically revalidates every connection (re-reads its access from
+  // storage and re-runs every expansion check, the revoke check included;
+  // disconnects on failure), bounding a revoked client's
   // socket lifetime to ~clientRevokeCheckSeconds instead of the connection's
   // full life. revalidateConnections is fire-and-forget per connection. The
   // sweep does not keep personal sessions alive (calls on the socket do). Its
@@ -147,8 +148,8 @@ async function setupSocketIO (server: HttpServer, api: { call: (...args: unknown
       try { socket.disconnect?.(true); } catch { /* already gone */ }
     });
   });
-    // add a middelware for authentication
-    // add middelware for authentication
+  // Handshake authentication: the `auth` query parameter's access for the
+  // namespace's account, then a connection slot.
   dynamicNamespace.use(async (socket: SocketLike, next: (err: unknown, success?: boolean) => void) => {
     try {
       const nsName = socket.nsp.name;
@@ -163,7 +164,7 @@ async function setupSocketIO (server: HttpServer, api: { call: (...args: unknown
         ip: clientIp({ headers: socket.handshake.headers, socket: { remoteAddress: socket.handshake.address } })
       };
       const context = new MethodContext(contextSource, userName, query.auth, customAuthStepFn);
-      // Initailizing Context
+      // Resolve the account (an alias to its canonical username)
       await context.init();
       // Load access
       await context.retrieveExpandedAccess(storageLayer);

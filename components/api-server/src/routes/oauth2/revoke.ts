@@ -139,7 +139,7 @@ export function createRevoke (env: GlueEnv, sessions?: SessionLookup) {
     pubsub.notifications.emit(username, USERNAME_BASED_ACCESSES_CHANGED);
     await oauth2.emitAudit('oauth.token.revoked', { clientId, userId, reason: 'refresh-token reuse detected' });
 
-    // 5. CMC back-channel notify (best-effort). The peer ENFORCES an inbound
+    // 4. CMC back-channel notify (best-effort). The peer ENFORCES an inbound
     //    revoke it accepts (handleIncomingRevoke tears down the back-channel
     //    access it holds), which is what a user-initiated revoke does too: the
     //    data-grant deleted above held this side's only pointer to that access.

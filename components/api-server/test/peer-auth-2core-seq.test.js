@@ -212,7 +212,7 @@ describe('[PR2C] core-to-core credential across two cores', function () {
   it('[PR2C4] the forced external-id check across cores works signed', async () => {
     const { checkForcedAcceptance } = require('../src/routes/reg/externalIdCheck.ts');
     const { extIdLookupBudget } = require('../src/routes/reg/extIdLookupBudget.ts');
-    const remotePlatform = { isSingleCore: false, coreId: CORE_A, getUserCore: async () => CORE_B, coreIdToUrl: () => CORE_B_URL };
+    const remotePlatform = { isSingleCore: false, coreId: CORE_A, getUserCore: async () => CORE_B, coreIdToUrl: (id) => 'https://' + id + '.' + DOMAIN + '/' };
     // access-info answered as core B would for an app access; the holder question goes to core B's real route.
     const fetchFn = async (url, init) => {
       if (String(url).endsWith('/access-info')) return { status: 200, ok: true, json: async () => ({ id: 'acc-1', type: 'app', permissions: [] }) };

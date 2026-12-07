@@ -14,6 +14,7 @@ const https = require('node:https');
 const net = require('node:net');
 const { buildAdapterIngress, attachAdapterContinueCheck } = require('../src/adapterIngress.ts');
 const { buildWorkerProxy } = require('../src/workerIngress.ts');
+const { applyResponseIdleTimeout } = require('../src/callLimits.ts');
 const { describeAdapterRoutes } = require('business/src/adapterRoutes.ts');
 const { configureTrustedProxies, currentTrustedProxies } = require('middleware/src/clientIp.ts');
 
@@ -155,6 +156,8 @@ describe('[ADRI] adapter routes in-process dispatcher', function () {
       ? https.createServer(opts.tls, (req, res) => dispatch(req, res, fallback))
       : http.createServer((req, res) => dispatch(req, res, fallback));
     attachAdapterContinueCheck(front, dispatch, quietLogger);
+    // The server-wide idle timeout (`http.responseIdleTimeoutMs`), as server.ts sets it.
+    if (opts.serverIdleMs != null) applyResponseIdleTimeout(front, opts.serverIdleMs);
     await listen(front);
     frontPort = front.address().port;
   }
@@ -505,6 +508,39 @@ describe('[ADRI] adapter routes in-process dispatcher', function () {
     assert.ok(alive.body.endsWith('data: done\n\n'), 'the stream ran past the idle timeout to its end');
   });
 
+  it('[ADIT1] a route idle timeout longer than the server\'s: a silent upstream still answers, or gets its 504', async function () {
+    await setup((req, res) => {
+      req.resume();
+      if (req.url.endsWith('/silent')) return;
+      // Silent for longer than the server's idle timeout, shorter than the route's.
+      setTimeout(() => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('late answer'); }, 700);
+    }, { idleTimeoutMs: 1500 }, { serverIdleMs: 300 });
+    const late = await request(frontPort, { path: '/adapter/calendar/late', headers: { connection: 'keep-alive' } });
+    assert.equal(late.status, 200);
+    assert.equal(late.body, 'late answer');
+    const silent = await request(frontPort, { path: '/adapter/calendar/silent' });
+    assert.equal(silent.status, 504);
+    assert.deepEqual(JSON.parse(silent.body), { error: { id: 'unexpected-error', message: 'adapter calendar timed out' } });
+  });
+
+  it('[ADIT2] without a keep-alive timeout the client socket gets the server\'s idle timeout back once the response is over', async function () {
+    let serverSocket = null;
+    await setup((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('answer');
+    }, { idleTimeoutMs: 1500 }, { serverIdleMs: 300 });
+    // Node sets no keep-alive timeout of its own: only the ingress can restore the server's.
+    front.keepAliveTimeout = 0;
+    front.on('connection', (socket) => { serverSocket = socket; });
+    const res = await request(frontPort, { path: '/adapter/calendar/quick', headers: { connection: 'keep-alive' } });
+    assert.equal(res.status, 200);
+    await sleep(20);
+    assert.ok(serverSocket != null, 'the server socket was seen');
+    assert.equal(serverSocket.destroyed, false, 'the connection is kept');
+    assert.equal(serverSocket.timeout, 300, 'the server\'s idle timeout is back on the client socket');
+  });
+
   it('[ADRI09] traversal: encoded separators, NUL and bad encodings answer 400; dot segments resolve before the match', async function () {
     await setup();
     for (const path of ['/adapter/calendar/a%2fb', '/adapter/calendar/a%2F..%2F..%2Foauth2', '/adapter/calendar/a%5cb', '/adapter/calendar/a%00b', '/adapter/calendar/%zz']) {
@@ -724,6 +760,7 @@ describe('[ADRU] adapter routes: the addressed account', function () {
       coreId: 'core-a',
       async getUserCore (username) {
         calls.push(username);
+        if (fail instanceof Error) throw fail;
         if (fail) throw new Error('platform store down');
         return map[username] ?? null;
       },
@@ -955,6 +992,18 @@ describe('[ADRU] adapter routes: the addressed account', function () {
     assert.equal(JSON.parse(failed.body).error.id, 'unexpected-error');
     assert.equal(upstream.seen.length, 0);
     assert.match(warnings.at(-1), /placement lookup failed/);
+  });
+
+  it('[ADPU1] placement: a platform database that does not answer gives 503 api-unavailable with Retry-After, never forwarded', async function () {
+    const { PLATFORM_NO_ANSWER_ERROR_NAME } = require('storages/interfaces/platformStorage/noAnswer.ts');
+    const noAnswer = new Error('no leader');
+    noAnswer.name = PLATFORM_NO_ANSWER_ERROR_NAME;
+    await setup(stubPlatform({ fail: noAnswer }));
+    const res = await request(frontPort, { path: '/adapter/calendar/x', headers: { host: 'alice.example.com' } });
+    assert.equal(res.status, 503);
+    assert.equal(JSON.parse(res.body).error.id, 'api-unavailable');
+    assert.ok(Number(res.headers['retry-after']) > 0, 'Retry-After set');
+    assert.equal(upstream.seen.length, 0);
   });
 
   it('[ADRU4b] a declared body over the cap is refused 413 before any lookup', async function () {

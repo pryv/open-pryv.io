@@ -11,6 +11,8 @@ import type { Logger } from '@pryv/boiler';
 import type { AdapterRoute } from 'business/src/adapterRoutes.ts';
 import { redactUrl } from 'utils/src/redactUrl.ts';
 import { failIngress, hasEncodedSeparatorOrDotSegment } from './ingressGuard.ts';
+import { isPlatformNoAnswer } from 'storages/interfaces/platformStorage/noAnswer.ts';
+import { PLATFORM_NO_ANSWER_MESSAGE, PLATFORM_NO_ANSWER_RETRY_AFTER_SECONDS } from 'errors/src/factory.ts';
 import { buildWorkerProxy } from './workerIngress.ts';
 import { addressableHost, addressedLabelOf, perUserAddressingFor } from './addressedAccount.ts';
 import type { PerUserAddressing } from './addressedAccount.ts';
@@ -23,10 +25,13 @@ import { resolveUserCore } from './routes/reg/userCore.ts';
  *
  * First in the request chain (only Socket.IO's own path is ahead of it): the
  * API middleware (CORS, JSON parser, username rewriting, auth, audit) never
- * sees these requests. The core forwards every method, the body and every
- * header except the hop-by-hop ones, sets X-Forwarded-For / -Proto / -Host,
- * and passes the answer back unchanged. It authenticates nothing on these
- * paths: the upstream must.
+ * sees these requests. The core forwards every method but TRACE, the body and
+ * every header except the hop-by-hop ones and the forwarding ones it owns
+ * (`Forwarded`, `X-Forwarded-Port` and the client's X-Adapter-Name /
+ * X-Adapter-Base are removed). It sets X-Forwarded-For, and X-Forwarded-Proto
+ * / -Host unless a trusted proxy sent them, and passes the answer back
+ * without its hop-by-hop headers. It authenticates nothing on these paths:
+ * the upstream must.
  *
  * Per-user addresses (with `addressing`, on a platform with per-user hosts):
  * a request on `https://<account>.<dns.domain>/adapter/<name>/...` is
@@ -68,10 +73,33 @@ function refuse (req: IncomingMessage, res: ServerResponse, status: number, id: 
 
 /**
  * The per-user address reading of a configuration (null in dnsLess mode, and
- * without `dns.domain`, then `logger` is warned once).
+ * without `dns.domain`, then `logger`, when given, is warned).
  */
 function adapterAddressingFor (config: { get: (key: string) => unknown }, logger?: { warn: (msg: string) => void }): AdapterAddressing | null {
   return perUserAddressingFor(config, logger);
+}
+
+/** Kept above a route's own idle timeout so that its 504 is sent before the client socket times out. */
+const CLIENT_IDLE_MARGIN_MS = 5000;
+
+/**
+ * The server's idle timeout (`http.responseIdleTimeoutMs`) also runs on the
+ * client socket of an adapter request: a route allowed to stay silent longer
+ * (`idleTimeoutMs`) would have its client cut with no answer before its own
+ * timer answers 504. While such a request runs, the client socket's timeout
+ * is raised above the route's; it is set back when the response is over,
+ * unless Node already set the keep-alive timeout.
+ */
+function raiseClientIdleTimeout (req: IncomingMessage, res: ServerResponse, routeIdleMs: number): void {
+  const socket = req.socket as (IncomingMessage['socket'] & { timeout?: number }) | null;
+  const current = socket?.timeout;
+  const raised = routeIdleMs + CLIENT_IDLE_MARGIN_MS;
+  // No timeout (0 or unset), or one already long enough: nothing to do.
+  if (socket == null || current == null || current <= 0 || current >= raised) return;
+  socket.setTimeout(raised);
+  res.once('close', () => {
+    if (!socket.destroyed && socket.timeout === raised) socket.setTimeout(current);
+  });
 }
 
 /** The query of a request target as received (from `?`, without a fragment). */
@@ -174,6 +202,7 @@ function buildAdapterIngress (opts: { routes: Map<string, AdapterRoute>; logger:
     res.once('close', () => {
       logger.debug(`[adapter-ingress] ${entry.route.name} ${req.method} ${shownPath} ${res.statusCode}${res.writableFinished ? '' : ' (not finished)'} ${Date.now() - started} ms`);
     });
+    raiseClientIdleTimeout(req, res, entry.route.idleTimeoutMs);
     const targetPath = url.pathname + rawSearchOf(req.url as string);
     const label = addressing == null ? null : addressedLabelOf(req.headers.host, addressing.isPlatformRoutedLabel, addressing.domain);
     // A platform address, or a declared body over the cap (refused by the
@@ -216,6 +245,12 @@ function buildAdapterIngress (opts: { routes: Map<string, AdapterRoute>; logger:
       return;
     }
     logger.warn(`[adapter-ingress] ${name}: account placement lookup failed ${req.method} ${shownPath}: ${placement.detail}`);
+    // The platform database did not answer (a leader change): 503 with
+    // Retry-After, as the API and the other ingresses answer it.
+    if (isPlatformNoAnswer(placement.error)) {
+      refuse(req, res, 503, 'api-unavailable', PLATFORM_NO_ANSWER_MESSAGE, {}, { 'retry-after': String(PLATFORM_NO_ANSWER_RETRY_AFTER_SECONDS) });
+      return;
+    }
     refuse(req, res, 500, 'unexpected-error', `adapter ${name}: account placement unavailable`);
   }
 

@@ -78,6 +78,19 @@ function historyRowOf (head: AccessItem, baseId: string): AccessItem {
   return row;
 }
 
+/**
+ * An update written while access integrity is off: it removes the stored
+ * hash, which no longer matches the row (computed while integrity was on).
+ * Integrity turned on again then finds the row without a hash, as any access
+ * written while it was off, not a mismatch.
+ */
+function clearingIntegrity (update: Update): Update {
+  delete update.integrity;
+  if (update.$set != null) delete update.$set.integrity;
+  update.$unset = Object.assign({}, update.$unset, { integrity: 1 });
+  return update;
+}
+
 /** The stored peer endpoints are one sealed value: no query reads into it. */
 function refusePeerEndpointsCondition (query: Record<string, unknown>): void {
   const clauses = [query, ...(Array.isArray(query.$or) ? query.$or as Array<Record<string, unknown>> : [])];
@@ -562,9 +575,8 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   }
 
   updateOne (userOrUserId: UserOrId, query: Query, update: Update & { modified?: number; integrity?: string; $set?: Record<string, unknown>; $unset?: Record<string, unknown> }, callback: Callback<AccessItem | null>): void {
-    if (update.modified == null || !this.integrityAccesses.isActive) {
-      return this.findOneAndUpdate(userOrUserId, query, update, callback);
-    }
+    if (update.modified == null) return this.findOneAndUpdate(userOrUserId, query, update, callback);
+    if (!this.integrityAccesses.isActive) return this.findOneAndUpdate(userOrUserId, query, clearingIntegrity(update), callback);
 
     if (update.integrity == null && update.$set?.integrity == null) {
       if (!update.$unset) update.$unset = {};
@@ -624,7 +636,7 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
       const query: Query = { id: target.id, deleted: null };
       if (this.integrityAccesses.isActive) return await this._updateWithIntegrityOn(client, userOrUserId, query, update);
       return await new Promise<AccessItem | null>((resolve, reject) => {
-        this._findOneAndUpdateOn(client, userOrUserId, query, update, (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
+        this._findOneAndUpdateOn(client, userOrUserId, query, clearingIntegrity(update), (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
       });
     }).then(
       (payload) => callback(null, payload),
@@ -1128,9 +1140,12 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
    * `item`: while integrity is active, re-hashed when the stored value
    * verifies on `item` (in the stored form of the row: sealed or clear);
    * any other value kept as stored, for the integrity check to report.
+   * While integrity is off, null: a stored value covered the `clientData`
+   * the move changes.
    */
   _integrityAfterMove (row: AccessRow, item: AccessItem, next: AccessItem): unknown {
-    if (!this.integrityAccesses.isActive || item.integrity == null) return row.integrity;
+    if (!this.integrityAccesses.isActive) return null;
+    if (item.integrity == null) return row.integrity;
     const check = Object.assign({}, item);
     this.integrityAccesses.set(check, true);
     if (check.integrity !== item.integrity) return row.integrity;
@@ -1372,8 +1387,9 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
    * returned. `modified` is untouched (history rows stay frozen otherwise).
    * While integrity is active, a row whose stored integrity verifies on the
    * row with its token is re-hashed without it; any other value is kept as
-   * stored, for the integrity check to report. One compare-and-set statement
-   * per row, on its raw token columns and integrity. Idempotent.
+   * stored, for the integrity check to report. While integrity is off, the
+   * stored integrity is removed (it covered the token). One compare-and-set
+   * statement per row, on its raw token columns and integrity. Idempotent.
    *
    * `deletedAt` (a deletion, with `userId`): only the history rows of the
    * heads that deletion marked (`deleted = deletedAt`; the heads themselves
@@ -1415,6 +1431,9 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
 
   async _dropTokenOfRow (queryable: PgDbLike, row: AccessRow): Promise<number> {
     let integrity: unknown = row.integrity;
+    // Integrity off: the stored hash covers the token dropped here, it goes
+    // (as the hash of the deletion record itself, see `delete`).
+    if (!this.integrityAccesses.isActive) integrity = null;
     if (this.integrityAccesses.isActive && row.integrity != null) {
       const without = this.rowToItem(Object.assign({}, row, { token: null, token_hash: null, token_enc: null }));
       let verifies = false;

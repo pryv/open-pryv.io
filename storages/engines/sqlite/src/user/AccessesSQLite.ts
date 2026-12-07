@@ -532,7 +532,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * `peerEndpointsEnc` (sealed; not kept on a deletion record), their
    * token-less form left in `clientData`, the integrity re-hashed when it
    * verifies (in the stored form of the row; any other value kept as
-   * stored). Null when there is nothing to move.
+   * stored; removed while integrity is off). Null when there is nothing to
+   * move.
    */
   _peerEndpointsMovedOutData (userId: string, row: DbRow, data: Record<string, unknown>): Record<string, unknown> | null {
     let item: AccessItem | null;
@@ -554,7 +555,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     const sealed = sealPeerEndpoints(this.tokenProtection, userId, row.id as string, peerEndpoints);
     if (sealed != null) out[PEER_ENDPOINTS_ENC] = sealed;
     const integrity = this._integrityAfterMove(userId, data, item, Object.assign({}, item, moved, { peerEndpoints }));
-    if (integrity !== undefined) out.integrity = integrity;
+    if (integrity === null) delete out.integrity;
+    else if (integrity !== undefined) out.integrity = integrity;
     return out;
   }
 
@@ -562,9 +564,12 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * The stored `integrity` for `next`, the new form of a row read as `item`:
    * while integrity is active, re-hashed when the stored value verifies on
    * `item` (sealed when the row's is); undefined: keep the stored value.
+   * While integrity is off, null (removed) when the row holds one: it covered
+   * the `clientData` the move changes.
    */
   _integrityAfterMove (userId: string, data: Record<string, unknown>, item: AccessItem, next: AccessItem): unknown {
-    if (!this.integrityAccesses.isActive || item.integrity == null) return undefined;
+    if (!this.integrityAccesses.isActive) return data.integrity != null ? null : undefined;
+    if (item.integrity == null) return undefined;
     const check = Object.assign({}, item);
     this.integrityAccesses.set(check, true);
     if (check.integrity !== item.integrity) return undefined;
@@ -629,10 +634,12 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
         const stored = JSON.parse(row.data as string);
         let data: Record<string, unknown> = stored;
         let peerLeft: unknown;
+        let integrityRemoved = false;
         if (stored[PEER_ENDPOINTS_ENC] != null) {
           const moved = this._peerEndpointsMovedBackData(userId, row, stored);
           if (moved != null) {
             data = moved;
+            integrityRemoved = stored.integrity != null && moved.integrity === undefined;
             if (report != null) report.peerEndpoints++;
           } else {
             // Unreadable: the value stays sealed (logged); the token and the
@@ -644,7 +651,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
         data = this.openData(userId, data, row.id);
         if (peerLeft !== undefined) { delete data.peerEndpoints; data[PEER_ENDPOINTS_ENC] = peerLeft; }
         // unreadable: left as stored (the previous image reports it), never dropped here
-        if (stored.integrity != null && data.integrity === undefined) data.integrity = stored.integrity;
+        // (removed by the move back while integrity is off: stays removed)
+        if (stored.integrity != null && data.integrity === undefined && !integrityRemoved) data.integrity = stored.integrity;
         count += upd.run(JSON.stringify(data), row.id, row.data).changes;
       }
     }).immediate());
@@ -681,7 +689,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     const next = Object.assign({}, item, { clientData }) as AccessItem;
     delete next.peerEndpoints;
     const integrity = this._integrityAfterMove(userId, stored, item, next);
-    if (integrity !== undefined) out.integrity = integrity;
+    if (integrity === null) delete out.integrity;
+    else if (integrity !== undefined) out.integrity = integrity;
     return out;
   }
 
@@ -798,7 +807,9 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * the caller's write transaction. `modified` is untouched. While integrity
    * is active, a row whose stored integrity verifies on the row with its
    * token is re-hashed without it; any other value is kept as stored, for the
-   * integrity check to report. Compare-and-set on the whole stored data.
+   * integrity check to report. While integrity is off, the stored integrity
+   * is removed (it covered the token). Compare-and-set on the whole stored
+   * data.
    *
    * `deletedAt` (a deletion): only the history rows of the heads that
    * deletion marked (`deleted = deletedAt`, read through the `deleted` and
@@ -826,6 +837,9 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
       delete out.tokenEnc;
       // The peer endpoints go with the token (a deleted access calls no peer; not in the hash).
       delete out[PEER_ENDPOINTS_ENC];
+      // Integrity off: the stored hash covers the token dropped here, it goes
+      // (as the hash of the deletion record itself, see `delete`).
+      if (!this.integrityAccesses.isActive) delete out.integrity;
       if (this.integrityAccesses.isActive && data.integrity != null) {
         let verifies = false;
         try {
@@ -959,9 +973,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   }
 
   updateOne (userOrUserId: UserOrId, query: Record<string, unknown>, update: AccessUpdate, callback: Callback<AccessItem | null>): void {
-    if (update.modified == null || !this.integrityAccesses.isActive) {
-      return this.findOneAndUpdate(userOrUserId, query, update, callback);
-    }
+    if (update.modified == null) return this.findOneAndUpdate(userOrUserId, query, update, callback);
+    if (!this.integrityAccesses.isActive) return this.findOneAndUpdate(userOrUserId, query, clearingIntegrity(update), callback);
     if (update.integrity == null && update.$set?.integrity == null) {
       if (!update.$unset) update.$unset = {};
       update.$unset.integrity = 1;
@@ -1002,7 +1015,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
       this._insertOneSync(udb, historyRowOf(head, target.id));
       return this.integrityAccesses.isActive
         ? this._updateWithIntegritySync(udb, { id: target.id }, update)
-        : this._findOneAndUpdateSync(udb, { id: target.id }, update);
+        : this._findOneAndUpdateSync(udb, { id: target.id }, clearingIntegrity(update));
     }).immediate());
   }
 
@@ -1175,6 +1188,19 @@ function historyRowOf (head: AccessItem, baseId: string): AccessItem {
   delete row.integrity;
   delete row.apiEndpoint;
   return row;
+}
+
+/**
+ * An update written while access integrity is off: it removes the stored
+ * hash, which no longer matches the row (computed while integrity was on).
+ * Integrity turned on again then finds the row without a hash, as any access
+ * written while it was off, not a mismatch.
+ */
+function clearingIntegrity (update: AccessUpdate): AccessUpdate {
+  delete update.integrity;
+  if (update.$set != null) delete update.$set.integrity;
+  update.$unset = Object.assign({}, update.$unset, { integrity: 1 });
+  return update;
 }
 
 /**

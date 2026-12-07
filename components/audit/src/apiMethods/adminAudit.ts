@@ -56,6 +56,9 @@ export const all: readonly string[] = Object.freeze([
   // details, the names of a core's accounts), recorded as system.getUserInfo.
   'system.reg.users.get',
   'system.reg.servers.users.list',
+  // The read of the invitation tokens with the admin key under /reg: how many
+  // were listed, never a token.
+  'system.reg.invitations.list',
   // An administration act, in the acting administrator's own trail (an
   // administrator session whose account is on this core).
   'admin.act',
@@ -93,6 +96,7 @@ export const withoutUser: readonly string[] = Object.freeze([
   'system.reg.records.delete',
   'system.reg.users.get',
   'system.reg.servers.users.list',
+  'system.reg.invitations.list',
   // Declared in ../ApiMethods.ts: an admin read of an account's data goes to
   // the platform trail (and to the account's trail, `account.readByAdmin`).
   'system.getUserInfo',

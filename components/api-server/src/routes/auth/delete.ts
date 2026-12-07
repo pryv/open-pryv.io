@@ -12,7 +12,7 @@ const methodCallback = require('../methodCallback.ts').default;
 const middleware = require('middleware');
 
 /**
- * Routes for users
+ * Account deletion route (`DELETE /users/:username`).
  */
 export default function (expressApp: ExpressApp, app: AppLike): void {
   const api = app.api;
@@ -35,7 +35,7 @@ export default function (expressApp: ExpressApp, app: AppLike): void {
       });
     },
     function callMethodAuthDelete (req: PryvRequest, res: Response, next: NextFunction) {
-      // express @types narrow params/headers slightly — both behave as `string`
+      // express @types narrow params/headers slightly; both behave as `string`
       // at runtime here (single-valued path param + standard Authorization header).
       req.context!.user.username = req.params.username as string;
       req.context!.authorizationHeader = res.locals.rawAuthorization;

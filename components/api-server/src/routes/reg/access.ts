@@ -16,9 +16,11 @@ const require = createRequire(import.meta.url);
  * OAuth-style access authorization routes.
  * Implements the polling flow: create request → poll → accept/refuse.
  *
- * POST /reg/access       — create access request, return polling key
- * GET  /reg/access/:key  — poll access state
- * POST /reg/access/:key  — update state (ACCEPTED/REFUSED)
+ * POST /reg/access       create an access request, return its polling key
+ * GET  /reg/access/:key  poll the request's state
+ * POST /reg/access/:key  decide it (ACCEPTED, REFUSED or ERROR; the first decision wins)
+ *
+ * Also serves the invitation token check (`/access/invitationtoken/check`).
  */
 
 const accessState = require('./accessState.ts');
@@ -83,7 +85,8 @@ function consentGrantMessage (reason: string): string {
  * pathname must equal the entry's pathname or extend it on a `/` segment
  * boundary (so `https://a.com/auth` doesn't trust `https://a.com/auth-evil`,
  * and `https://a.com` doesn't trust `https://a.com.evil.io`). Query strings
- * are free — the page itself is what's being trusted. URLs carrying
+ * are free: the page itself is what's being trusted. Only http(s) URLs are
+ * considered, and URLs carrying
  * credentials (`user:pass@`) are rejected outright.
  */
 function isTrustedAuthUrl (candidate: string, trustedEntries: unknown): boolean {
@@ -183,8 +186,9 @@ function parseDelegationHint (value: unknown, username: unknown): DelegationHint
 
 /** Default life of a decided request after a poll first reads it. */
 const DEFAULT_TERMINAL_RETENTION_MS = 120 * 1000;
-/** Default life of a credential hand-off secret, in seconds. Clamped to the
- * request's remaining life and to `sharedSecrets:maxTtl` when created. */
+/** Default life of a credential hand-off secret the server creates (the
+ * conversion of an inline token), in seconds. Clamped by the accept route to
+ * the request's remaining life and to `sharedSecrets:maxTtl`. */
 const DEFAULT_HANDOFF_TTL_S = 600;
 /** Default ceiling on the access requests one core holds at once.
  *
@@ -295,7 +299,10 @@ export default function (expressApp: ExpressApp, app: AppLike) {
   }
 
   /**
-   * POST /reg/access — Create a new access request.
+   * POST /reg/access: create a new access request (no credentials). 201 with
+   * the key and URLs; 400 on a malformed field; 413 over
+   * `access:maxRequestBytes`; 429 with Retry-After when the creator's address
+   * or the core holds too many live requests.
    */
   expressApp.post('/reg/access', async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
@@ -469,7 +476,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       const ipRef: string | null = perIpMax > 0 ? accessState.ipRefOf(clientIp(req)) : null;
       if (ipRef != null) state.ipRef = ipRef;
 
-      // Build poll URL from the LOCAL core's URL — accessState is stored
+      // Build poll URL from the LOCAL core's URL: accessState is stored
       // per core (core-local store, never replicated), so every poll GET
       // must hit the same core that served the POST. Using the
       // cluster-wide `service.register` URL (e.g. https://reg.pryv.me/...)
@@ -494,11 +501,12 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       const pollUrl = pollBase + 'access/' + key;
 
       // Build the popup auth-UI URL as `authUrl`. SDKs open this in a popup
-      // for the user to sign in. Base URL comes from `access.defaultAuthUrl`
-      // in config — operators deploy app-web-user-account (or an equivalent
-      // auth UI) at that address and set the config.
+      // for the user to sign in. Base URL comes from `access:defaultAuthUrl`
+      // in config: operators deploy app-web-user-account (or an equivalent
+      // auth UI) at that address and set the config. Without it (and without
+      // a trusted `authUrl` below), `authUrl` is null.
       //
-      // Apps may request their OWN auth page via `authUrl` in the body —
+      // Apps may request their OWN auth page via `authUrl` in the body,
       // honored only when it matches an operator-configured
       // `access:trustedAuthUrls` entry (this endpoint is unauthenticated;
       // an open `authUrl` passthrough would be a phishing/redirect vector).
@@ -542,7 +550,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       state.pollUrl = pollUrl;
       state.authUrl = authUrl;
 
-      // Persist the fully-built state once — buildState only prepared the
+      // Persist the fully-built state once: buildState only prepared the
       // shape; we write it here, after the URLs are computed. The write
       // carries both ceilings: how many requests this core holds (so the
       // count and the write cannot be raced apart) and how large one may be
@@ -587,7 +595,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       // Calling-app surface: only the fields the SDK needs to drive
       // the flow. The auth UI gets richer state from GET /reg/access/:key
       // (and from query parameters on `authUrl`). Service metadata
-      // belongs at `/service/info` — clients fetch it from there.
+      // belongs at `/service/info`: clients fetch it from there.
       const created: Record<string, unknown> = {
         status: state.status,
         key,
@@ -620,7 +628,9 @@ export default function (expressApp: ExpressApp, app: AppLike) {
   });
 
   /**
-   * GET /reg/access/:key — Poll access request state.
+   * GET /reg/access/:key: poll the access request's state. Answers with the
+   * state's own status code (201 pending, 200 ACCEPTED, 403 REFUSED or
+   * ERROR), or 400 `unknown-access-key` for an unknown or expired key.
    */
   expressApp.get('/reg/access/:key', async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
@@ -636,7 +646,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       };
 
       if (state.status === 'NEED_SIGNIN') {
-        // Embed service metadata only on NEED_SIGNIN polls — that's where
+        // Embed service metadata only on NEED_SIGNIN polls: that's where
         // the auth UI loads it during init. Later polls (lib-js polling
         // for ACCEPTED) don't need it; clients can hit `/service/info`
         // directly.
@@ -694,7 +704,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
       // then the key is gone, instead of lingering for the full request TTL.
       await accessState.markDelivered(req.params.key, state, terminalRetentionMs());
       // First read of a pending request gives it its full lifetime: any
-      // read, or with `access.openedOnlyByAuthPage` only the auth page's.
+      // read, or with `access:openedOnlyByAuthPage` only the auth page's.
       if (!openedOnlyByAuthPage() || req.query.authPage === '1') {
         await accessState.markOpened(req.params.key, state);
       }
@@ -704,7 +714,9 @@ export default function (expressApp: ExpressApp, app: AppLike) {
   });
 
   /**
-   * POST /reg/access/:key — Update access request (accept or refuse).
+   * POST /reg/access/:key: decide the access request (ACCEPTED, REFUSED or
+   * ERROR). A malformed post answers 400 and leaves the request pending; a
+   * different decision on a decided request answers 409 (see answerDecided).
    */
   expressApp.post('/reg/access/:key', async (req: PryvRequest, res: Response, next: NextFunction) => {
     try {
@@ -743,10 +755,8 @@ export default function (expressApp: ExpressApp, app: AppLike) {
 
       // A hand-off describes an accepted grant only (like the delegation hint).
       // Refuse it on any other status BEFORE anything is written: `handoff` is
-      // an updatable field, so a REFUSED/ERROR post carrying one
-      // would otherwise store an unvalidated object, and a later legitimate
-      // inline ACCEPTED would then drop the real token (the state store clears
-      // the token whenever a handoff is present) and serve the poisoned body.
+      // an updatable field, so a REFUSED/ERROR post carrying one would
+      // otherwise store an unvalidated object in the decided state.
       if (hasHandoffField && status !== 'ACCEPTED') {
         return res.status(400).json({
           error: { id: 'invalid-parameters', message: 'handoff is only valid with status ACCEPTED' }
@@ -1054,7 +1064,7 @@ export default function (expressApp: ExpressApp, app: AppLike) {
   }
 
   /**
-   * POST /access/invitationtoken/check — Check validity of an invitation token.
+   * POST /access/invitationtoken/check: check the validity of an invitation token.
    * Returns plain text 'true' or 'false'. Within a per-address budget (see
    * `invitationCheckBudget.ts`): past it, 429 with Retry-After.
    * Served at the root of a core and under `/reg` (the register host

@@ -21,8 +21,9 @@ type MethodContext = { methodId: string; tracing: { startSpan (n: string, tags?:
 
 let audit: AuditModule, throwIfMethodIsNotDeclared: (id: string) => void, isAuditActive: boolean;
 
-// When storing full events.get request instead of streaming it, the maximum
-// array size before returning an error.
+// When a streamed result is drained into an object instead of streamed
+// (`Result.toObject`, e.g. batch calls and socket.io), the most items one array may
+// hold before the call fails with too-many-results.
 const RESULT_TO_OBJECT_MAX_ARRAY_SIZE = 100000;
 
 // The string used as wildcard for method id filters. Must be 1-character long.
@@ -230,7 +231,7 @@ class API {
     const apiSpanName = 'api:' + methodId;
     // No user-identifying tags on spans. The former `context.username != null ?
     // {} : { username: context.username }` was an inverted ternary that never
-    // carried a real value — and must NOT be "fixed" by swapping the branches:
+    // carried a real value, and must NOT be "fixed" by swapping the branches:
     // that would start leaking usernames into spans the moment a real tracer
     // replaces the DummyTracing no-op. The method id (already in the span name)
     // is the only safe request-scoped label, matching the observability
@@ -331,7 +332,7 @@ class API {
     runNextMethod();
   }
 
-  // ----------------------------------------------------------- call statistics
+  // ------------------------------------------------------------- introspection
 
   /** True when `id` is a registered method id (wildcard filters are not). */
   has (id: string): boolean {

@@ -14,11 +14,10 @@ const { MethodContext } = require('business');
 
 type PryvRequest = Request & { context?: { init: () => Promise<unknown> }; tracing?: unknown };
 // Returns a middleware function that initializes the method context into
-// `req.context`. The context is initialized with the user (loaded from
-// username) and the access token. the access itself is **not** loaded from
-// token here as it may be modified in the course of method execution, for
-// example when calling a batch of methods. it is the api methods'
-// responsibility to load the access when needed.
+// `req.context`. The context is initialized with the account (the addressed
+// username or alias resolved to its user id and canonical username) and the
+// access token. The access itself is **not** loaded from the token here: the
+// routes that need it mount the `loadAccess` middleware after this one.
 //
 export default function initContext (storageLayer: unknown, customAuthStepFn: CustomAuthFunction) {
   return function (req: PryvRequest, res: Response, next: NextFunction) {
@@ -40,7 +39,7 @@ export default function initContext (storageLayer: unknown, customAuthStepFn: Cu
         htm: req.method,
         htu: externalRequestUri(req),
       };
-    } catch { /* no Host header — leave null */ }
+    } catch { /* no Host header: leave null */ }
     // Convert the above promise into a callback.
     return req.context!
       .init()

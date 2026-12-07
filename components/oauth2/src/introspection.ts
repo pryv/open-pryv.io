@@ -82,8 +82,8 @@ export type IntrospectDeps = {
   config: { get (key: string): unknown };
   platform: PlatformDB;
   introspectAccess: IntrospectAccess;
-  /** Public URL of a core, for the wrong-core answer. */
-  coreUrlFor?: (coreId: string) => string | Promise<string>;
+  /** Public URL of a core, for the wrong-core answer; null when it has no usable one (left out of the answer). */
+  coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`): the client assertion's audiences. */
   perUserIssuerOf?: PerUserIssuerOf;
 };
@@ -163,7 +163,8 @@ async function introspectToken (deps: IntrospectDeps, token: string, issuer: str
   const coreId = String(deps.config.get('core:id') ?? 'single');
   if (row.coreId !== coreId) {
     if (typeof deps.coreUrlFor !== 'function') return { status: 200, body: INACTIVE };
-    return { status: 421, body: { error: 'wrong_core', coreUrl: await deps.coreUrlFor(row.coreId) }, trail: { reason: 'wrong-core' } };
+    const coreUrl = await deps.coreUrlFor(row.coreId);
+    return { status: 421, body: { error: 'wrong_core', ...(coreUrl != null ? { coreUrl } : {}) }, trail: { reason: 'wrong-core' } };
   }
   const session = await deps.introspectAccess({
     userId: row.userId,

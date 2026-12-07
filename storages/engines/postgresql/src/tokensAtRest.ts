@@ -29,7 +29,12 @@ type PgDbLike = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Ar
 
 const logger = _internals.lazyLogger('storage:tokens-at-rest-pg');
 
-/** The token and integrity passes read and write stored values only: integrity is computed on items, not here. */
+/**
+ * The token and integrity passes read and write stored values only: integrity is computed on items, not here.
+ * Never use the accesses built with it to update or delete rows (`updateOne`, `updateVersioned`, `delete`,
+ * the token drop of deleted rows, `importAll`): with integrity off they remove the stored hash, and this
+ * instance reads as off on a core whose integrity is on.
+ */
 const NO_INTEGRITY = { isActive: false, set: () => {}, rowFormHash: () => '' };
 
 type ProtectResult = {

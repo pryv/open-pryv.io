@@ -83,13 +83,14 @@ type BuildStateParams = {
   cmcInvites?: unknown;
   /** External id the app wants linked to the account that signs in,
    * validated by the route; set only when the app sent one. The blinded
-   * value is a claim credential: it goes back only to the auth page, in the
-   * pending poll body. */
+   * value is a claim credential: it goes back only in the pending poll body
+   * (which the auth page needs, and which any holder of the key, the app
+   * that sent it included, can read). */
   externalId?: StoredExternalId;
   /** Name, logo and purpose line the app declares for itself (a claim the
    * auth page shows as such), validated by the route (`requesterDisplay.ts`);
    * set only when sent and kept by the operator mode. Not updatable, and not
-   * carried past the decision. */
+   * served once the request is decided (only the pending poll body has it). */
   requesterDisplay?: StoredRequesterDisplay;
 };
 
@@ -199,10 +200,10 @@ function generateKey (): string {
 }
 
 /**
- * Build a fresh access-request state in memory. Does NOT persist — callers
- * decorate the state with `pollUrl` / `authUrl` (computed from
- * core-affine routing) and then call `persist()` to flush it to the store
- * in a single write.
+ * Build a fresh access-request state in memory. Does NOT persist: the route
+ * decorates the state with `pollUrl` / `authUrl` (computed from
+ * core-affine routing) and then calls `persistNew()` to flush it to the
+ * store in a single write.
  *
  * Splitting create into build + persist avoids a read-modify-write
  * round-trip we'd otherwise need to add the URLs after the initial save.
@@ -252,9 +253,10 @@ function buildState (params: BuildStateParams, opts: { unopenedTtlMs?: number } 
 }
 
 /**
- * Persist an in-memory state to the store. Used both for the initial
- * write after `buildState()` and to push subsequent mutations of `state`
- * back to the store.
+ * Persist an in-memory state to the store, unconditionally: no ceiling, no
+ * size check, no compare-and-set. Used by `create()` and by tests; the
+ * route's first write goes through `persistNew()` and its decision through
+ * `update()`.
  *
  * @param [expiresAt] - defaults to `state.expiresAt`
  */
@@ -266,7 +268,8 @@ async function persist (key: string, state: AccessState, expiresAt?: number): Pr
 
 /**
  * First write of a NEW request, refused when this core already holds
- * `maxLive` of them. Returns whether it stored.
+ * `maxLive` of them. Returns whether it stored; throws a 'too-large'
+ * rejection when the state is over `maxBytes` (0 or absent: no size check).
  *
  * Creating a request takes no credentials, so this is what keeps a flood of
  * them from filling the core's memory. The count and the write happen in one
@@ -282,11 +285,10 @@ async function persistNew (key: string, state: AccessState, expiresAt: number, m
 }
 
 /**
- * Compatibility shim — older code paths called `create()` and then
- * mutated the returned `state`. The mutation is not written back; new
- * code should use `buildState()` + `persist()` instead. Kept for tests
- * and any external caller that doesn't decorate the state.
- *
+ * Compatibility shim: build and write a request in one call, with none of
+ * the ceilings of `persistNew()`. A mutation of the returned `state` is not
+ * written back. The route does not use it (it calls `buildState()` then
+ * `persistNew()`).
  */
 async function create (params: BuildStateParams): Promise<{ key: string; state: AccessState }> {
   const built = buildState(params);
@@ -329,8 +331,9 @@ async function markDelivered (key: string, state: AccessState, retentionMs: numb
  * the request its full lifetime, counted from its creation (it was created
  * with the shorter unopened lifetime). Both the auth page (when the user
  * lands on it) and the app (polling for the outcome) read the request right
- * away, so any first read counts. A state already opened, or not pending, is
- * left as is.
+ * away, so any first read counts, unless the route restricts it to the auth
+ * page's read (`access:openedOnlyByAuthPage`). A state already opened, or
+ * not pending, is left as is, and so is one that changed since it was read.
  */
 async function markOpened (key: string, state: AccessState): Promise<void> {
   if (state.status !== 'NEED_SIGNIN' || state.openedAt != null) return;
@@ -458,7 +461,8 @@ const UPDATABLE_FIELDS = Object.freeze([
  * posts the outcome is unauthenticated (it holds the key, nothing else), and
  * an unchecked field takes whatever JSON the body carried: an object, or a
  * string as large as the body limit, held under that key until the request
- * expires. `delegation` and `handoff` are shape-checked by the route. */
+ * expires. `delegation`, `handoff`, `cmcInviteOutcomes` and
+ * `externalIdDeclined` are checked by the route. */
 const STRING_UPDATABLE_FIELDS = Object.freeze([
   'username', 'token', 'apiEndpoint', 'reasonId', 'message'
 ]);
@@ -483,7 +487,10 @@ const UPDATE_TRIES = 5;
  * The first decision wins: the outcome is written only over the pending
  * request as read (compare-and-set), so a request that holds a decision
  * (already, or by a concurrent post) is never rewritten; `update` then
- * throws a 'decided' rejection carrying the stored state.
+ * throws a 'decided' rejection carrying the stored state. A free-text field
+ * that is not a string throws an 'invalid-field' rejection, a result over
+ * `maxBytes` a 'too-large' one; both leave the request as it was. Answers
+ * null for an unknown or expired key.
  */
 async function update (key: string, update: Partial<AccessState>, opts: { maxBytes?: number } = {}): Promise<AccessState | null> {
   for (const field of STRING_UPDATABLE_FIELDS) {
@@ -514,7 +521,7 @@ async function writeOutcome (key: string, stored: AccessState, update: Partial<A
     if (update[field] !== undefined) state[field] = update[field];
   }
   // Invariant: a hand-off state carries no token. The token moved into the
-  // one-time secret, so drop whatever the state held — a token the request
+  // one-time secret, so drop whatever the state held: a token the request
   // had echoed (the app-requested token), or one a shape-L conversion just
   // wrote before the route decided to hand off. Deleting here (rather than
   // relying on the caller to omit it) keeps the invariant in one place.

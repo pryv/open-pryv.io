@@ -16,8 +16,11 @@
  *     `retrieveExpandedAccess`, returns a session handle carrying the
  *     populated context. Returns null on validation failure (errors from the
  *     access lookup surface as APIError; we swallow into null so the OAuth
- *     endpoint can render a 401 cleanly), or `{ wrongCore, coreUrl }` for an
- *     account the platform places on another core (the endpoint answers 421).
+ *     endpoint can render a 401 cleanly), `{ refused, description }` for a
+ *     valid token that may not consent (not the owner's personal access, or
+ *     one obtained through account delegation: 403), or
+ *     `{ wrongCore, coreUrl }` for an account the platform places on another
+ *     core (the endpoint answers 421).
  *   - the consent records and the session minted at /accept
  *     (`oauth2/grants.ts`);
  *   - the storage-direct session paths used at /token (`oauth2/sessions.ts`);
@@ -28,10 +31,12 @@
  *     (`oauth2/sessions.ts`);
  *   - the operator's OAuth extension, loaded here at mount.
  *
- * If `service:api`, `oauth:consentUrl` or the state key `oauth:stateKey`
- * (required at boot once `oauth:consentUrl` is set) is missing, the oauth2 module
- * soft-degrades: see its routes.ts. A malformed `oauth:signingKeys` entry
- * fails the mount (and so the boot), like a broken extension.
+ * Without `service:api` the oauth2 module mounts no route (see its
+ * routes.ts); without `oauth:consentUrl` or the state key `oauth:stateKey`
+ * (required at boot once `oauth:consentUrl` is set) the routes are mounted
+ * but `/oauth2/authorize` answers 500 `server_error` (without the state key,
+ * so do `/accept` and `/refuse`). A malformed `oauth:signingKeys`
+ * entry fails the mount (and so the boot), like a broken extension.
  */
 
 import type { Application as ExpressApp } from 'express';

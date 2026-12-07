@@ -19,7 +19,7 @@ const { isOAuthSurface, corsMiddleware: oauthCorsMiddleware } = require('oauth2/
 const { isPortalCorsRequest } = require('middleware/src/adminAuth.ts');
 // ------------------------------------------------------------ express app init
 // Creates and returns an express application with a standard set of middleware.
-// `version` should be the version string you want to show to API clients.
+// `logging` is handed to the request trace middleware.
 //
 async function expressAppInit (logging: { getLogger: (name: string) => unknown }) {
   const config = await getConfig();
@@ -44,8 +44,8 @@ async function expressAppInit (logging: { getLogger: (name: string) => unknown }
   app.use(middleware.noSniff);
   // Install middleware to hoist the username into the request path.
   //
-  // NOTE Insert this bit in front of 'requestTraceMiddleware' to also see
-  //  username in logged paths.
+  // Installed in front of 'requestTraceMiddleware', so logged paths show the
+  // username.
   //
   // The OAuth 2 endpoints, the discovery documents, the third-party sign-in
   // routes and the account creation and deletion routes are root-only too
@@ -75,13 +75,12 @@ async function expressAppInit (logging: { getLogger: (name: string) => unknown }
     const isIgnoredSubdomain: (label: string) => boolean = platformRoutedLabels(config);
 
     // When Host matches a reserved service subdomain (reg/access/mfa), the
-    // client-facing URL is rootless — e.g. `reg.pryv.me/perki/server` or
+    // client-facing URL is rootless, e.g. `reg.pryv.me/perki/server` or
     // `access.pryv.me/access/`. Internally all the handlers live under
     // `/reg/*`, so prepend `/reg` before route matching. Idempotent for
     // clients that still send the `/reg/` prefix. Required for v1-style
-    // URL shapes; tests and experimentation in confirm
-    // that without this middleware the flows break (/service/info URLs
-    // strip /reg/ but no route exists at root to serve them).
+    // URL shapes: without this middleware the flows break (/service/info
+    // URLs strip /reg/ but no route exists at root to serve them).
     app.use(function regSubdomainPathMap (req: Request, res: Response, next: NextFunction) {
       if (!req.headers.host) return next();
       const firstChunk = req.headers.host.split('.')[0].toLowerCase();

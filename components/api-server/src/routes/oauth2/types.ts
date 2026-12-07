@@ -7,7 +7,8 @@
 
 /**
  * OAuth2 glue: shapes and small pure helpers shared by the glue modules
- * (`grants.ts`, `sessions.ts`, `revoke.ts`) and the mount (`../oauth2.ts`).
+ * (`grants.ts`, `sessions.ts`, `revoke.ts`, `introspect.ts`) and the mount
+ * (`../oauth2.ts`).
  */
 
 import type { Permission } from 'business/src/types/public.ts';
@@ -121,7 +122,8 @@ export type GlueEnv = {
 
 /**
  * Session-credential selfRevoke override, applied at every session-access
- * mint (accept-time pre-mint + refresh-rotation re-mint). The offer's
+ * mint (accept-time pre-mint, refresh-rotation re-mint, token-exchange
+ * derived session). The offer's
  * `selfRevoke` feature binds the DURABLE consent capability (the data-grant),
  * not the ephemeral session credential: a client may always revoke its own
  * token, and the server itself relies on that to delete a pre-minted access

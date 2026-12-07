@@ -53,6 +53,20 @@ describe('[APIV] APIVersion#version', () => {
     });
   });
 
+  describe('[AV04] when the ".api-version" file is empty', () => {
+    before(() => {
+      fs.writeFileSync(versionFilePath, ' \n', { encoding: 'utf-8' });
+    });
+    it('[AV4E] falls through as without the file (git tag, else "unset"), never an empty version', async () => {
+      const version = await getAPIVersion(true);
+      let expected = 'unset';
+      try {
+        expected = execSync('git describe --tags', { stdio: 'pipe' }).toString().trim() || 'unset';
+      } catch (err) { /* no git checkout or no tag: "unset" */ }
+      assert.strictEqual(version, expected);
+    });
+  });
+
   describe('[AV02] when a ".api-version" file exists in the project and is 1.2.3 (sentinel)', () => {
     before(() => {
       fs.writeFileSync(versionFilePath, '1.2.3', { encoding: 'utf-8' });
