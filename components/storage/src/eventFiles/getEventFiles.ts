@@ -16,10 +16,22 @@ const { validateEventFiles } = require('storages/interfaces/fileStorage/EventFil
 export { getEventFiles };
 
 let eventFiles: EventFilesT | null = null;
+// The creation in progress: concurrent callers wait for the same initialised
+// instance; a failed creation is forgotten so the next call tries again.
+let pending: Promise<EventFilesT> | null = null;
 
-async function getEventFiles () {
+async function getEventFiles (): Promise<EventFilesT> {
   if (eventFiles) return eventFiles;
+  if (pending == null) {
+    pending = createEventFiles().then(
+      (created) => { eventFiles = created; return created; },
+      (err) => { pending = null; throw err; }
+    );
+  }
+  return await pending;
+}
 
+async function createEventFiles (): Promise<EventFilesT> {
   const config = await getConfig();
   const settings = config.get('eventFiles');
   const fileEngine = config.get('storages:file:engine') || 'filesystem';
@@ -41,7 +53,6 @@ async function getEventFiles () {
   } else {
     newEventFiles = new EventLocalFiles();
   }
-  eventFiles = newEventFiles;
   await newEventFiles.init();
   validateEventFiles(newEventFiles);
   return newEventFiles;
