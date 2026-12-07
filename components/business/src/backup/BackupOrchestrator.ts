@@ -92,8 +92,8 @@ class BackupOrchestrator {
    * erased accounts).
    * @param [options]
    * @param [options.chain] - the backup chain this run is appended to (incremental run)
-   * @param [options.includeEphemeral=false] - not read: sessions and
-   *   password-reset requests are never backed up
+   *
+   * Sessions and password-reset requests are never backed up.
    */
   async backupAllUsers (writer: BackupWriter, options: BackupOptions = {}) {
     const config = await this._getBackupConfig();
@@ -600,7 +600,6 @@ type SeriesConnectionLike = {
 type BackupOptions = {
   /** The backup chain this run is appended to: an incremental run. */
   chain?: Chain | null;
-  includeEphemeral?: boolean;
   /** Write the account's SSO bindings with it (a single-account backup). */
   withSsoBindings?: boolean;
 };

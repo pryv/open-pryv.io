@@ -15,7 +15,6 @@
 //   node bin/backup.js --output /path/to/backup --no-compress
 //   node bin/backup.js --output /path/to/backup --incremental
 //   node bin/backup.js --output /path/to/backup --max-chunk-size 50
-//   node bin/backup.js --output /path/to/backup --include-ephemeral
 //   node bin/backup.js --output /path/to/backup --recipient-pubkey recipient.pub.pem
 //   node bin/backup.js --output /path/to/backup --passphrase-file /root/backup-passphrase
 //   node bin/backup.js --output /path/to/backup --recipient-pubkey recipient.pub.pem --signing-key backup-signing.key.pem
@@ -186,7 +185,6 @@ async function runBackup (args) {
   await orchestrator.init();
 
   const options = {
-    includeEphemeral: args.includeEphemeral,
     chain: plan.baseChain
   };
 
@@ -682,7 +680,6 @@ function parseArgs (argv) {
     user: null,
     compress: true,
     maxChunkSize: 50,
-    includeEphemeral: false,
     incremental: false,
     overwrite: false,
     skipConflicts: false,
@@ -732,7 +729,9 @@ function parseArgs (argv) {
         args.maxChunkSize = parseInt(argv[++i], 10);
         break;
       case '--include-ephemeral':
-        args.includeEphemeral = true;
+        // Accepted for one release, ignored: sessions and password-reset
+        // requests are never backed up.
+        console.warn('Warning: --include-ephemeral is ignored (sessions and password-reset requests are never backed up); it will be refused in a later release.');
         break;
       case '--incremental':
         args.incremental = true;
@@ -880,7 +879,6 @@ Backup:
   --user, -u <userId>       Backup a single user (default: all users)
   --no-compress             Disable gzip compression (for debugging)
   --max-chunk-size <MB>     Target chunk size in MB of raw (pre-gzip) data (default: 50)
-  --include-ephemeral       Include sessions and password-reset-requests
   --incremental             Into an existing backup directory: export only what
                             changed since the previous run (per user), as a new
                             run of the directory's chain: its own
