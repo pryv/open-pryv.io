@@ -302,8 +302,11 @@ const USER_EVENTS_IMPL = {
     if (originalEvent != null) {
       versionItem = structuredClone(originalEvent);
     } else {
-      // History generation is only requested for events known to exist.
-      versionItem = (await db.getOneEvent(eventId))!;
+      // An event gone meanwhile has nothing to keep (its update then answers
+      // null), as on PostgreSQL.
+      const current = await db.getOneEvent(eventId);
+      if (current == null) return;
+      versionItem = current;
     }
     versionItem.headId = eventId;
     versionItem.id = cuid();
