@@ -310,6 +310,11 @@
 - Auto-deletion transfer: the warning on failed claims is logged at 10, then again at 100, 1000 and every
   power of ten (`warnsAtFailedClaims`); it was logged once, at exactly 10. Test `[ADCW]`.
 
+### Portal default version 0.8.0
+
+- `business/src/admin/portalDefaults.ts` `PORTAL_VERSION` 0.8.0 (contract 1, unchanged); the three init-wizard
+  profile snapshots follow.
+
 ## 2.0.0-rc.100 - 2026-12-04
 
 ### Streams cache: no tree served while a write is in progress

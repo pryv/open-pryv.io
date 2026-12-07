@@ -423,6 +423,19 @@ With the account transfer (below), the administrator reset of 2.0.0-rc.90 also h
   `lapsed`, `completed`): `CLAIM_LINK` and `DECLINE_LINK` are now always empty there (they are the
   beneficiary's, and are given to the `claim` and `named` mails only). The shipped templates never printed them.
 
+### Portal: platform portal 0.8.0
+
+- The default portal entry serves the published platform portal 0.8.0
+  (https://pryv.github.io/app-web-platform-portal/0.8.0/): the platform configuration page edits the data policy
+  keys this release adds to the platform store, in the sections "Deletions and history", "Uploads", "Webhooks",
+  "Accounts", "Email verification", "Account auto-deletion" and "After an erasure" (the managed store's keys only
+  where the core offers it); owner-only keys are read-only without `config:security`, the keys that need a recent
+  second factor say so, and the keys read when the workers start feed the restart notice. The retention of the
+  erasure records can only be lengthened there: the core's refusal of a lower value or a removal names the command
+  that shortens it on a core's shell. "Data policy set in the files" shows, from this core's effective
+  configuration, the settings the platform store never holds and why. The platform trail shows the OS user of an act
+  run from a core's shell. Contract 1, unchanged.
+
 ## 2.0.0-rc.100 - 2026-12-04
 
 ### Operator notices for this release
