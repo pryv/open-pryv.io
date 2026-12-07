@@ -532,7 +532,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * `peerEndpointsEnc` (sealed; not kept on a deletion record), their
    * token-less form left in `clientData`, the integrity re-hashed when it
    * verifies (in the stored form of the row; any other value kept as
-   * stored). Null when there is nothing to move.
+   * stored; removed while integrity is off). Null when there is nothing to
+   * move.
    */
   _peerEndpointsMovedOutData (userId: string, row: DbRow, data: Record<string, unknown>): Record<string, unknown> | null {
     let item: AccessItem | null;
@@ -554,7 +555,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     const sealed = sealPeerEndpoints(this.tokenProtection, userId, row.id as string, peerEndpoints);
     if (sealed != null) out[PEER_ENDPOINTS_ENC] = sealed;
     const integrity = this._integrityAfterMove(userId, data, item, Object.assign({}, item, moved, { peerEndpoints }));
-    if (integrity !== undefined) out.integrity = integrity;
+    if (integrity === null) delete out.integrity;
+    else if (integrity !== undefined) out.integrity = integrity;
     return out;
   }
 
@@ -562,9 +564,12 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * The stored `integrity` for `next`, the new form of a row read as `item`:
    * while integrity is active, re-hashed when the stored value verifies on
    * `item` (sealed when the row's is); undefined: keep the stored value.
+   * While integrity is off, null (removed) when the row holds one: it covered
+   * the `clientData` the move changes.
    */
   _integrityAfterMove (userId: string, data: Record<string, unknown>, item: AccessItem, next: AccessItem): unknown {
-    if (!this.integrityAccesses.isActive || item.integrity == null) return undefined;
+    if (!this.integrityAccesses.isActive) return data.integrity != null ? null : undefined;
+    if (item.integrity == null) return undefined;
     const check = Object.assign({}, item);
     this.integrityAccesses.set(check, true);
     if (check.integrity !== item.integrity) return undefined;
@@ -629,10 +634,12 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
         const stored = JSON.parse(row.data as string);
         let data: Record<string, unknown> = stored;
         let peerLeft: unknown;
+        let integrityRemoved = false;
         if (stored[PEER_ENDPOINTS_ENC] != null) {
           const moved = this._peerEndpointsMovedBackData(userId, row, stored);
           if (moved != null) {
             data = moved;
+            integrityRemoved = stored.integrity != null && moved.integrity === undefined;
             if (report != null) report.peerEndpoints++;
           } else {
             // Unreadable: the value stays sealed (logged); the token and the
@@ -644,7 +651,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
         data = this.openData(userId, data, row.id);
         if (peerLeft !== undefined) { delete data.peerEndpoints; data[PEER_ENDPOINTS_ENC] = peerLeft; }
         // unreadable: left as stored (the previous image reports it), never dropped here
-        if (stored.integrity != null && data.integrity === undefined) data.integrity = stored.integrity;
+        // (removed by the move back while integrity is off: stays removed)
+        if (stored.integrity != null && data.integrity === undefined && !integrityRemoved) data.integrity = stored.integrity;
         count += upd.run(JSON.stringify(data), row.id, row.data).changes;
       }
     }).immediate());
@@ -681,7 +689,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     const next = Object.assign({}, item, { clientData }) as AccessItem;
     delete next.peerEndpoints;
     const integrity = this._integrityAfterMove(userId, stored, item, next);
-    if (integrity !== undefined) out.integrity = integrity;
+    if (integrity === null) delete out.integrity;
+    else if (integrity !== undefined) out.integrity = integrity;
     return out;
   }
 

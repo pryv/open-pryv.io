@@ -1140,9 +1140,12 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
    * `item`: while integrity is active, re-hashed when the stored value
    * verifies on `item` (in the stored form of the row: sealed or clear);
    * any other value kept as stored, for the integrity check to report.
+   * While integrity is off, null: a stored value covered the `clientData`
+   * the move changes.
    */
   _integrityAfterMove (row: AccessRow, item: AccessItem, next: AccessItem): unknown {
-    if (!this.integrityAccesses.isActive || item.integrity == null) return row.integrity;
+    if (!this.integrityAccesses.isActive) return null;
+    if (item.integrity == null) return row.integrity;
     const check = Object.assign({}, item);
     this.integrityAccesses.set(check, true);
     if (check.integrity !== item.integrity) return row.integrity;
