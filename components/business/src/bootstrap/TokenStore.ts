@@ -32,11 +32,12 @@ const require = createRequire(import.meta.url);
  *     }
  *   }
  *
- * Writes are atomic (write to tmp + rename). Each operation is a synchronous
- * read-modify-write, so it is not interleaved within one process; across
- * processes on the same file (the CLI, the API workers serving the ack)
- * there is no lock: in practice the CLI runs once and exits before the
- * new core acks.
+ * Writes are atomic (write to tmp + rename). Each operation that writes is a
+ * synchronous read-modify-write, so it is not interleaved within one
+ * process; across processes on the same file (the CLI, the API workers
+ * serving the ack) it runs under an exclusive lock file (`<path>.lock`), so
+ * two acks with one token in two workers consume it once. A lock older than
+ * `staleLockMs` (its holder died mid-write) is broken.
  */
 
 const fs = require('node:fs');
@@ -46,6 +47,8 @@ const crypto = require('node:crypto');
 const STORE_VERSION = 1;
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24 h
 const RAW_TOKEN_BYTES = 32;
+// A synchronous pause while another process holds the lock.
+const LOCK_WAIT = new Int32Array(new SharedArrayBuffer(4));
 
 interface TokenEntry {
   coreId: string;
@@ -63,13 +66,20 @@ interface StoreData {
 
 class TokenStore {
   path: string;
+  lockTimeoutMs: number;
+  staleLockMs: number;
 
   /**
    * @param opts.path - absolute path to the JSON file backing the store.
+   * @param [opts.lockTimeoutMs=5000] - how long a write waits for the lock
+   *   held by another process before it throws
+   * @param [opts.staleLockMs=30000] - age after which a lock is broken
    */
-  constructor ({ path: filePath }: { path: string }) {
+  constructor ({ path: filePath, lockTimeoutMs = 5000, staleLockMs = 30000 }: { path: string; lockTimeoutMs?: number; staleLockMs?: number }) {
     if (!filePath) throw new Error('TokenStore: path is required');
     this.path = filePath;
+    this.lockTimeoutMs = lockTimeoutMs;
+    this.staleLockMs = staleLockMs;
   }
 
   /**
@@ -98,9 +108,11 @@ class TokenStore {
       consumerIp: null
     };
     if (certFingerprint != null) entry.certFingerprint = certFingerprint;
-    const store = this._load();
-    store.tokens[hash] = entry;
-    this._save(store);
+    this._locked(() => {
+      const store = this._load();
+      store.tokens[hash] = entry;
+      this._save(store);
+    });
     return { token: raw, coreId, issuedAt: entry.issuedAt, expiresAt: entry.expiresAt };
   }
 
@@ -127,9 +139,10 @@ class TokenStore {
   }
 
   /**
-   * Consume a raw token (one synchronous read-modify-write, see the module
-   * comment). Returns ok:true only if the token was valid AND had not been
-   * consumed before. Any later call with the same token returns ok:false.
+   * Consume a raw token (one synchronous read-modify-write under the lock,
+   * see the module comment). Returns ok:true only if the token was valid AND
+   * had not been consumed before. Any later call with the same token, from
+   * any process, returns ok:false.
    *
    * @param [opts]
    * @param [opts.consumerIp=null] - recorded for audit
@@ -139,16 +152,18 @@ class TokenStore {
     if (typeof rawToken !== 'string' || rawToken.length === 0) {
       return { ok: false, reason: 'invalid-format' };
     }
-    const store = this._load();
-    const hash = sha256(rawToken);
-    const entry = store.tokens[hash];
-    if (entry == null) return { ok: false, reason: 'unknown' };
-    if (entry.consumedAt != null) return { ok: false, reason: 'already-consumed' };
-    if (entry.expiresAt <= now) return { ok: false, reason: 'expired' };
-    entry.consumedAt = now;
-    entry.consumerIp = consumerIp;
-    this._save(store);
-    return { ok: true, coreId: entry.coreId };
+    return this._locked(() => {
+      const store = this._load();
+      const hash = sha256(rawToken);
+      const entry = store.tokens[hash];
+      if (entry == null) return { ok: false, reason: 'unknown' };
+      if (entry.consumedAt != null) return { ok: false, reason: 'already-consumed' };
+      if (entry.expiresAt <= now) return { ok: false, reason: 'expired' };
+      entry.consumedAt = now;
+      entry.consumerIp = consumerIp;
+      this._save(store);
+      return { ok: true, coreId: entry.coreId };
+    });
   }
 
   /**
@@ -171,17 +186,19 @@ class TokenStore {
    */
   revokeByCoreId (coreId: string) {
     if (!coreId) throw new Error('TokenStore.revokeByCoreId: coreId is required');
-    const store = this._load();
-    let count = 0;
-    for (const hash of Object.keys(store.tokens)) {
-      const e = store.tokens[hash];
-      if (e.coreId === coreId && e.consumedAt == null) {
-        delete store.tokens[hash];
-        count++;
+    return this._locked(() => {
+      const store = this._load();
+      let count = 0;
+      for (const hash of Object.keys(store.tokens)) {
+        const e = store.tokens[hash];
+        if (e.coreId === coreId && e.consumedAt == null) {
+          delete store.tokens[hash];
+          count++;
+        }
       }
-    }
-    if (count > 0) this._save(store);
-    return count;
+      if (count > 0) this._save(store);
+      return count;
+    });
   }
 
   /**
@@ -190,13 +207,15 @@ class TokenStore {
    */
   revoke (rawToken: string): boolean {
     if (typeof rawToken !== 'string' || rawToken.length === 0) return false;
-    const store = this._load();
-    const hash = sha256(rawToken);
-    const entry = store.tokens[hash];
-    if (entry == null || entry.consumedAt != null) return false;
-    delete store.tokens[hash];
-    this._save(store);
-    return true;
+    return this._locked(() => {
+      const store = this._load();
+      const hash = sha256(rawToken);
+      const entry = store.tokens[hash];
+      if (entry == null || entry.consumedAt != null) return false;
+      delete store.tokens[hash];
+      this._save(store);
+      return true;
+    });
   }
 
   /**
@@ -209,21 +228,58 @@ class TokenStore {
    * @param [opts.now=Date.now()]
    */
   purge ({ retainMs = 7 * 24 * 60 * 60 * 1000, now = Date.now() }: { retainMs?: number; now?: number } = {}) {
-    const store = this._load();
-    let count = 0;
-    for (const hash of Object.keys(store.tokens)) {
-      const e = store.tokens[hash];
-      const cutoff = (e.consumedAt ?? e.expiresAt) + retainMs;
-      if (cutoff <= now) {
-        delete store.tokens[hash];
-        count++;
+    return this._locked(() => {
+      const store = this._load();
+      let count = 0;
+      for (const hash of Object.keys(store.tokens)) {
+        const e = store.tokens[hash];
+        const cutoff = (e.consumedAt ?? e.expiresAt) + retainMs;
+        if (cutoff <= now) {
+          delete store.tokens[hash];
+          count++;
+        }
       }
-    }
-    if (count > 0) this._save(store);
-    return count;
+      if (count > 0) this._save(store);
+      return count;
+    });
   }
 
   // --- private helpers ---
+
+  /**
+   * Runs `work` (synchronous) holding the lock file. Exclusive create: an
+   * entry already at the lock path is another holder's, never written
+   * through. Throws when the lock stays held past `lockTimeoutMs`.
+   */
+  _locked<T> (work: () => T): T {
+    const lockPath = this.path + '.lock';
+    fs.mkdirSync(path.dirname(this.path), { recursive: true });
+    const deadline = Date.now() + this.lockTimeoutMs;
+    let fd: number | null = null;
+    while (fd == null) {
+      try {
+        fd = fs.openSync(lockPath, 'wx', 0o600);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        let mtimeMs: number | null = null;
+        try { mtimeMs = fs.lstatSync(lockPath).mtimeMs; } catch { /* released meanwhile */ }
+        if (mtimeMs != null && Date.now() - mtimeMs > this.staleLockMs) {
+          try { fs.unlinkSync(lockPath); } catch { /* broken by another waiter */ }
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(`TokenStore: ${lockPath} is held by another process (waited ${this.lockTimeoutMs} ms)`);
+        }
+        Atomics.wait(LOCK_WAIT, 0, 0, 20);
+      }
+    }
+    try {
+      return work();
+    } finally {
+      fs.closeSync(fd);
+      try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
+    }
+  }
 
   _load (): StoreData {
     if (!fs.existsSync(this.path)) {
