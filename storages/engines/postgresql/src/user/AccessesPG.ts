@@ -78,6 +78,19 @@ function historyRowOf (head: AccessItem, baseId: string): AccessItem {
   return row;
 }
 
+/**
+ * An update written while access integrity is off: it removes the stored
+ * hash, which no longer matches the row (computed while integrity was on).
+ * Integrity turned on again then finds the row without a hash, as any access
+ * written while it was off, not a mismatch.
+ */
+function clearingIntegrity (update: Update): Update {
+  delete update.integrity;
+  if (update.$set != null) delete update.$set.integrity;
+  update.$unset = Object.assign({}, update.$unset, { integrity: 1 });
+  return update;
+}
+
 /** The stored peer endpoints are one sealed value: no query reads into it. */
 function refusePeerEndpointsCondition (query: Record<string, unknown>): void {
   const clauses = [query, ...(Array.isArray(query.$or) ? query.$or as Array<Record<string, unknown>> : [])];
@@ -562,9 +575,8 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   }
 
   updateOne (userOrUserId: UserOrId, query: Query, update: Update & { modified?: number; integrity?: string; $set?: Record<string, unknown>; $unset?: Record<string, unknown> }, callback: Callback<AccessItem | null>): void {
-    if (update.modified == null || !this.integrityAccesses.isActive) {
-      return this.findOneAndUpdate(userOrUserId, query, update, callback);
-    }
+    if (update.modified == null) return this.findOneAndUpdate(userOrUserId, query, update, callback);
+    if (!this.integrityAccesses.isActive) return this.findOneAndUpdate(userOrUserId, query, clearingIntegrity(update), callback);
 
     if (update.integrity == null && update.$set?.integrity == null) {
       if (!update.$unset) update.$unset = {};
@@ -624,7 +636,7 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
       const query: Query = { id: target.id, deleted: null };
       if (this.integrityAccesses.isActive) return await this._updateWithIntegrityOn(client, userOrUserId, query, update);
       return await new Promise<AccessItem | null>((resolve, reject) => {
-        this._findOneAndUpdateOn(client, userOrUserId, query, update, (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
+        this._findOneAndUpdateOn(client, userOrUserId, query, clearingIntegrity(update), (err: Error | null, r?: AccessItem | null) => err ? reject(err) : resolve(r ?? null));
       });
     }).then(
       (payload) => callback(null, payload),

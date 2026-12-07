@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fix: an access or event updated while its integrity is off keeps no stale `integrity`
+
+- With `integrity.isActive.accesses` (or `.events`) off, an update of an access (`accesses.update`, and the server's
+  own updates that set `modified`) or of an event kept the `integrity` stored while integrity was on, which no longer
+  matched the item: once integrity was turned on again, `bin/integrity-check.js` reported those items as an
+  `integrity mismatch`, the report of data changed behind the server's back. Such an update now removes the stored
+  value (the response carries no `integrity`); integrity turned on again reports the item as `missing integrity
+  property`, as any item written while integrity was off, and its next update hashes it again. Values already left
+  stale by an earlier release are not changed: they still read as a mismatch.
+
 ### Security (CMC): an accept retried from the queue could open a second relationship on a single-use link
 
 - An accept received through a single-use invite link that failed retryably before its relationship was made (the

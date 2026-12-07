@@ -959,9 +959,8 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
   }
 
   updateOne (userOrUserId: UserOrId, query: Record<string, unknown>, update: AccessUpdate, callback: Callback<AccessItem | null>): void {
-    if (update.modified == null || !this.integrityAccesses.isActive) {
-      return this.findOneAndUpdate(userOrUserId, query, update, callback);
-    }
+    if (update.modified == null) return this.findOneAndUpdate(userOrUserId, query, update, callback);
+    if (!this.integrityAccesses.isActive) return this.findOneAndUpdate(userOrUserId, query, clearingIntegrity(update), callback);
     if (update.integrity == null && update.$set?.integrity == null) {
       if (!update.$unset) update.$unset = {};
       update.$unset.integrity = 1;
@@ -1002,7 +1001,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
       this._insertOneSync(udb, historyRowOf(head, target.id));
       return this.integrityAccesses.isActive
         ? this._updateWithIntegritySync(udb, { id: target.id }, update)
-        : this._findOneAndUpdateSync(udb, { id: target.id }, update);
+        : this._findOneAndUpdateSync(udb, { id: target.id }, clearingIntegrity(update));
     }).immediate());
   }
 
@@ -1175,6 +1174,19 @@ function historyRowOf (head: AccessItem, baseId: string): AccessItem {
   delete row.integrity;
   delete row.apiEndpoint;
   return row;
+}
+
+/**
+ * An update written while access integrity is off: it removes the stored
+ * hash, which no longer matches the row (computed while integrity was on).
+ * Integrity turned on again then finds the row without a hash, as any access
+ * written while it was off, not a mismatch.
+ */
+function clearingIntegrity (update: AccessUpdate): AccessUpdate {
+  delete update.integrity;
+  if (update.$set != null) delete update.$set.integrity;
+  update.$unset = Object.assign({}, update.$unset, { integrity: 1 });
+  return update;
 }
 
 /**

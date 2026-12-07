@@ -83,9 +83,11 @@ function hashEvent (event: EventLike): string {
   return stableRepresentation.event.hash(event, algorithm);
 }
 
+// Reads the `isActive` of the exported object (the configured value), as the
+// callers that test it before calling do.
 function setOnEvent (event: EventLike): EventLike | undefined {
   delete event.integrity;
-  if (!eventsIsActive) return;
+  if (!events.isActive) return;
   event.integrity = hashEvent(event);
   return event;
 }
@@ -138,10 +140,11 @@ function rowFormHashAccess (access: AccessLike): string {
 }
 
 // As setOnEvent: integrity off leaves no hash on the object. The engines call
-// it only while integrity is on, so this changes no stored row.
+// it only while integrity is on; with integrity off, their updates remove the
+// stored hash instead.
 function setOnAccess (access: AccessLike): AccessLike | undefined {
   delete access.integrity;
-  if (!accessesIsActive) return;
+  if (!accesses.isActive) return;
   access.integrity = hashAccess(access);
   return access;
 }
