@@ -272,6 +272,45 @@ describe('[ACMEORCH] AcmeOrchestrator', function () {
       assert.equal(maxRunning, 1);
       assert.equal(renewer._calls.length, 3);
     });
+
+    it('[ACSF2] a tick whose stored-cert read overlaps a forceRenew does not order again on its stale reading', async () => {
+      const renewer = makeFakeRenewer();
+      const readGates = [];
+      const plainGet = renewer.getCertificate;
+      renewer.getCertificate = async (h) => {
+        const reading = await plainGet(h);
+        await new Promise((resolve) => readGates.push(resolve));
+        return reading;
+      };
+      const orch = new AcmeOrchestrator({
+        hostSpec,
+        certRenewer: renewer,
+        fileMaterializer: makeFakeFm(),
+        dnsWriter: dummyDnsWriter,
+        isRenewer: true,
+        log: () => {}
+      });
+      const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+      // The tick reads "no cert" and waits on its read; a forceRenew starts.
+      const ticked = orch.triggerRenewCheck();
+      await tick();
+      assert.equal(readGates.length, 1);
+      const forced = orch.forceRenew();
+      readGates.shift()();
+      assert.deepEqual(await ticked, { skipped: true, reason: 'in-flight' });
+      assert.equal((await forced).renewed, true);
+      assert.equal(renewer._calls.length, 1);
+
+      // The same when the forced issuance ran to its end during the read.
+      renewer._setStored(null);
+      const ticked2 = orch.triggerRenewCheck();
+      await tick();
+      assert.equal((await orch.forceRenew()).renewed, true);
+      readGates.shift()();
+      assert.deepEqual(await ticked2, { skipped: true, reason: 'in-flight' });
+      assert.equal(renewer._calls.length, 2);
+    });
   });
 
   describe('start() / stop()', () => {

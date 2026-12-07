@@ -90,6 +90,9 @@ class AcmeOrchestrator {
   #currentRenewIntervalMs = 0;
   #renewInFlight = false;
   #issuing: Promise<unknown> | null = null;
+  // Counts the issuances started, so a tick can tell that one started (or ran
+  // to its end) while it read the stored cert.
+  #issuesStarted = 0;
 
   /**
    * @param opts.hostSpec           - output of deriveHostnames()
@@ -312,7 +315,14 @@ class AcmeOrchestrator {
     // a no-op until the in-flight call settles is the right shape.
     if (this.#renewInFlight) return { skipped: true, reason: 'in-flight' };
     const hostname = this.#hostSpec.commonName;
+    const issuesBefore = this.#issuesStarted;
     const stored = await this.#certRenewer.getCertificate(hostname);
+    // A forced renew may have started during that read: the reading is then
+    // stale and issuing on it would order the same names twice in a row.
+    // Nothing interleaves between this test and the start in #withInFlight.
+    if (this.#renewInFlight || this.#issuesStarted !== issuesBefore) {
+      return { skipped: true, reason: 'in-flight' };
+    }
 
     if (stored == null) {
       this.#log(`no cert for ${hostname} — issuing initial`);
@@ -337,6 +347,7 @@ class AcmeOrchestrator {
     while (this.#issuing != null) {
       try { await this.#issuing; } catch { /* its caller reports it */ }
     }
+    this.#issuesStarted++;
     const run = work();
     this.#issuing = run;
     this.#renewInFlight = true;

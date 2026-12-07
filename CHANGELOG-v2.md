@@ -32,6 +32,10 @@
   was refused 403.
 - **`account.update` with `emails.setPrimary`**: the two account email records it changes (`:_emails:`) carry
   the calling access as `modifiedBy`, as the other email changes do; they carried `system`.
+- **`POST /system/admin/certs/force-renew` waits for a certificate issuance already running** (a renew of the
+  core, or another forced renew), then orders its own; it ran beside it. Behind a slow DNS-01 issuance the route
+  can answer `400` "timed out" (its wait for the master is 180 s) while the master still issues the certificate
+  afterwards: check the certificate before forcing again.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
