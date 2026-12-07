@@ -108,6 +108,31 @@ describe('[RSLT] Result', function () {
       res.addStream(arrayName1, p1);
       res.toObject(expectation);
     });
+
+    // A drained result answers what the response path answers for the same
+    // failure: a statement stopped by the database time limit is a 503, any
+    // other storage error an APIError `unexpected-error` keeping its cause.
+    it('[RS2T] maps a source failing while drained to an API error', async function () {
+      const { Readable } = require('stream');
+      const drain = (error) => new Promise((resolve) => {
+        const res = new Result();
+        res.addStream('events', new Readable({
+          objectMode: true,
+          read () { this.destroy(error); }
+        }));
+        res.toObject((err, content) => resolve({ err, content }));
+      });
+      const cancelled = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      const timedOut = await drain(cancelled);
+      assert.strictEqual(timedOut.content, undefined);
+      assert.strictEqual(timedOut.err.id, 'api-unavailable');
+      assert.strictEqual(timedOut.err.httpStatus, 503);
+      assert.strictEqual(timedOut.err.innerError, cancelled);
+      const broken = new Error('connection terminated');
+      const other = await drain(broken);
+      assert.strictEqual(other.err.id, 'unexpected-error');
+      assert.strictEqual(other.err.innerError, broken);
+    });
   });
 });
 

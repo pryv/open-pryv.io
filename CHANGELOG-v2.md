@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fix: a statement stopped by the database time limit answers 503 in a batch and over socket.io
+
+- A read whose PostgreSQL statement is stopped by `storages.engines.postgresql.statementTimeoutMs` answers
+  `503 api-unavailable` (no `Retry-After`), as described when the time limits were introduced. For a streamed read
+  (`events.get`, the audit and deletion reads) that was only the case over plain HTTP: inside a `callBatch` call, over
+  socket.io and in the core's own in-process calls the same call answered `unexpected-error`. The batch's other calls
+  are served as before. Any other storage failure met while such a read is drained still answers `unexpected-error`.
+
 ### Security (CMC): an accept retried from the queue could open a second relationship on a single-use link
 
 - An accept received through a single-use invite link that failed retryably before its relationship was made (the

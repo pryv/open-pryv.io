@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### API results: a source failing while drained is mapped to an API error
+
+- `Result.toObject` (the drain used by `callBatch`, socket.io and `callAudited`) now hands up a source's failure
+  mapped by `errors.factory.unexpectedError`, as `writeStreams` already did on the HTTP path: a cancelled statement
+  (SQLSTATE 57014) becomes `api-unavailable` (503), any other error an `unexpected-error` APIError keeping it as
+  `innerError`; an APIError (the `too-many-results` of the drain limit) is kept as it is.
+- PostgreSQL reads stay unnamed statements: PostgreSQL keeps a plan only for a named statement and may switch it to a
+  generic plan from its sixth execution, blind to the values: the paged events read with `types` and several
+  `streams` can then be many times slower on a large account. A streamed read is planned with its values when its
+  cursor is declared. A guard test keeps it so.
+- Tests: `[STMC3]` (a cancelled `events.get` cursor over HTTP and inside a batch), `[RS2T]`, `[PGQI9]` (repeated reads
+  leave no prepared statement on the connection).
+
 ### CMC: a received accept is recorded before it is handled; a re-run is judged
 
 - `dispatch` writes a pending trigger record for an accept received through an invite link before its `delivered`

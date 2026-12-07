@@ -374,7 +374,12 @@ class Result {
         // before handing the error up, or the failure of element one leaks
         // element two's client.
         destroyRegisteredSources(streamsArray.slice(i));
-        return callback(err as Error);
+        // Mapped as on the response path (`writeStreams`): a source failing
+        // while read hands up the storage's own error, and a caller that
+        // drains the result (a batch, socket.io, an in-process call) answers
+        // what it gets. A statement stopped by the database time limit must
+        // answer 503 there too, not `unexpected-error`.
+        return callback(err instanceof APIError ? err : errorsFactory.unexpectedError(err));
       }
       if (i >= streamsArray.length) return callback(null, resultObj);
       const elementDef = streamsArray[i++];

@@ -217,6 +217,32 @@ describe('[PGQI] DatabasePG.queryIterable', function () {
     const res = await db.query('SELECT count(*)::int AS c FROM audit_events WHERE user_id = $1', [userId]);
     assert.strictEqual(res.rows[0].c, 25);
   });
+
+  // PostgreSQL keeps a plan only for a NAMED statement, and from its sixth
+  // execution may run it with a generic plan, blind to the values: on a large
+  // account the paged events read then becomes ~100 times slower. The reads
+  // must stay unnamed (planned anew each time), and a cursor is planned with
+  // its values when it is declared. Checked on one connection, past the switch
+  // point: nothing is left prepared on the session.
+  it('[PGQI9] repeated reads leave no named statement on the connection', async function () {
+    const single = new DatabasePG({ ...helpers.state.config, max: 1 });
+    try {
+      await single.waitForConnection();
+      const sql = 'SELECT * FROM audit_events WHERE user_id = $1 AND type = $2 ORDER BY time DESC LIMIT $3';
+      for (let r = 0; r < 7; r++) {
+        const res = await single.query(sql, [userId, 'note/txt', 10]);
+        assert.strictEqual(res.rows.length, 10);
+        let n = 0;
+        for await (const row of single.queryIterable(sql, [userId, 'note/txt', 10], 4)) { if (row.eventid != null) n++; }
+        assert.strictEqual(n, 10);
+      }
+      assert.strictEqual(single.pool.totalCount, 1, 'every read ran on the one connection');
+      const prepared = await single.query('SELECT name FROM pg_prepared_statements');
+      assert.deepStrictEqual(prepared.rows, [], 'no statement is prepared on the session');
+    } finally {
+      await single.close();
+    }
+  });
 });
 
 // Client release happens in the generator's `finally`, which the runtime may
