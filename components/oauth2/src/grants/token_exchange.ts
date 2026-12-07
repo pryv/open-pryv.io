@@ -112,8 +112,8 @@ export type TokenExchangeDeps = {
   platform: PlatformDB;
   readSubjectSession: ReadSubjectSession;
   issueDerivedSession: IssueDerivedSession;
-  /** Public URL of a core, for the wrong-core answer. */
-  coreUrlFor?: (coreId: string) => string | Promise<string>;
+  /** Public URL of a core, for the wrong-core answer; null when it has no usable one (left out of the answer). */
+  coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /** The host labels the platform answers itself; absent: none is. */
   isPlatformRoutedLabel?: PlatformRoutedLabel;
   /**
@@ -224,7 +224,8 @@ export async function handleTokenExchange (deps: TokenExchangeDeps, params: Toke
     if (typeof deps.coreUrlFor !== 'function') {
       return await refuse('wrong-core', { ok: false, status: 400, error: 'invalid_grant', description: NOT_ACTIVE });
     }
-    return await refuse('wrong-core', { ok: false, status: 421, error: 'wrong_core', extra: { coreUrl: await deps.coreUrlFor(row.coreId) } });
+    const coreUrl = await deps.coreUrlFor(row.coreId);
+    return await refuse('wrong-core', { ok: false, status: 421, error: 'wrong_core', extra: coreUrl != null ? { coreUrl } : {} });
   }
 
   // 6. The subject session on its home core, and the client it was issued to.

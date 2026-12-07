@@ -53,8 +53,8 @@ export type RevocationDeps = {
   config: { get (key: string): unknown };
   platform: PlatformDB;
   revokeSession: RevokeSession;
-  /** Public URL of a core, for the wrong-core answer. */
-  coreUrlFor?: (coreId: string) => string | Promise<string>;
+  /** Public URL of a core, for the wrong-core answer; null when it has no usable one (left out of the answer). */
+  coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`): the client assertion's audiences. */
   perUserIssuerOf?: PerUserIssuerOf;
 };
@@ -106,7 +106,8 @@ export function handleRevoke (deps: RevocationDeps) {
       const outcome = await lookup(deps, clientId, token);
       if (outcome.kind === 'none') continue;
       if (outcome.kind === 'wrong-core' && typeof deps.coreUrlFor === 'function') {
-        return sendJson(res, 421, { error: 'wrong_core', coreUrl: await deps.coreUrlFor(outcome.coreId) });
+        const coreUrl = await deps.coreUrlFor(outcome.coreId);
+        return sendJson(res, 421, { error: 'wrong_core', ...(coreUrl != null ? { coreUrl } : {}) });
       }
       break;
     }

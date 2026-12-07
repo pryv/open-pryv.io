@@ -42,4 +42,17 @@ describe('[UCRS] resolveUserCore', function () {
     // This core's own url is usable for this core itself.
     assert.strictEqual(usableCoreUrlOf(platform, 'core-a'), OWN_URL);
   });
+
+  it('[UCRS2] this core\'s own url is recognised whatever its spelling (case, default port, final slash), and as its configured core.url', async function () {
+    for (const bad of ['HTTPS://CORE-A.example.com/', 'https://core-a.example.com:443/', 'https://core-a.example.com', 'https://core-a.example.com//', 'https://configured.example.org/']) {
+      const platform = Object.assign(platformWith({ 'core-a': OWN_URL, 'core-b': bad }), { coreUrl: 'https://Configured.example.org' });
+      assert.strictEqual(usableCoreUrlOf(platform, 'core-b'), null, bad);
+      assert.strictEqual((await resolveUserCore('remote-user', { platform })).kind, 'unavailable', bad);
+    }
+    // Another port, path or scheme is another address; the url is answered as the platform gives it.
+    for (const other of ['https://core-a.example.com:8443/', 'https://core-a.example.com/b/', 'http://core-a.example.com/', 'https://Core-B.example.com:443/']) {
+      const platform = Object.assign(platformWith({ 'core-a': OWN_URL, 'core-b': other }), { coreUrl: null });
+      assert.strictEqual(usableCoreUrlOf(platform, 'core-b'), other, other);
+    }
+  });
 });

@@ -11,14 +11,13 @@ import { RoutingMissBudget, readUnknownNamesPerMinute } from './routingMissBudge
 const require = createRequire(import.meta.url);
 const errors = require('errors').factory;
 const { getConfigUnsafe } = require('@pryv/boiler');
+const { coreUrls } = require('utils') as typeof import('utils');
 
-type PlatformLike = {
+type PlatformLike = import('utils').CoreUrlPlatform & {
   isSingleCore: boolean;
-  coreId: string;
   getUserCore: (username: string) => Promise<string | null>;
   getUserCoreForRouting?: (username: string) => Promise<string | null>;
   peekUserCoreForRouting?: (username: string) => string | null | undefined;
-  coreIdToUrl: (coreId: string) => string;
 };
 
 // Lookups that found no account, per client (see routingMissBudget.ts).
@@ -134,8 +133,19 @@ async function checkUserCore (req: Request, res: Response, next: NextFunction) {
       return next();
     }
 
-    // Wrong core: answer with 421 + the correct URL.
-    const coreUrl = platform.coreIdToUrl(userCoreId);
+    // Wrong core: answer with 421 + the correct URL. A core the platform has
+    // no usable url for (none, or one that is this core's own) is not named:
+    // the client would be sent back here.
+    const coreUrl = coreUrls.usableCoreUrlOf(platform, userCoreId);
+    if (coreUrl == null) {
+      res.status(421).json({
+        error: {
+          id: 'wrong-core',
+          message: 'User "' + username + '" is hosted on a different core whose address this platform does not publish. Retry later.'
+        }
+      });
+      return;
+    }
     res.status(421).json({
       error: {
         id: 'wrong-core',

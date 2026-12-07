@@ -7,8 +7,15 @@
 - `accessMatchesQuery` (utils `eventMatchQuery`) takes an optional `accessKey` mapping an access id
   to what identifies the access across its versions; the notification engine passes the base-id
   extractor of `accesses/refs.ts`, so both sides of an `accessIds` comparison are base ids.
-- `usableCoreUrlOf` (`routes/reg/userCore.ts`) is the one check of another core's url: usable, and
-  not this core's own url. `resolveUserCore` and the registry redirects use it.
+- `usableCoreUrlOf` (utils `coreUrls`, re-exported by `routes/reg/userCore.ts`) is the one check of
+  another core's url: usable, and not this core's own (its url row or its configured `core.url`),
+  urls compared normalised (scheme, lowercased host, explicit or default port, path without a final
+  slash). `resolveUserCore`, the registry redirects, the wrong-core middleware and the OAuth2
+  `coreUrlFor` use it; `coreUrlFor` answers null for a core with no usable url, and introspection,
+  revocation and token exchange then leave `coreUrl` out of their `421`.
+- Tests `[SNAC3]` and `[SNAC4]` wait for the deliveries they expect instead of fixed sleeps, and
+  `[SNAC3]` asserts its negative case only once the scopes were resolved again (an event in a new
+  child stream reaches a scope on its parent) and a later marker event was delivered.
 
 ### Small corrections: startup warning, custom auth step, registration and event update schemas
 

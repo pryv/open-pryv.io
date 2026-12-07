@@ -508,25 +508,37 @@ describe('[ADRI] adapter routes in-process dispatcher', function () {
     assert.ok(alive.body.endsWith('data: done\n\n'), 'the stream ran past the idle timeout to its end');
   });
 
-  it('[ADIT1] a route idle timeout longer than the server\'s: a silent upstream still answers, or gets its 504, and the client socket\'s timeout is set back after', async function () {
-    let serverSocket = null;
+  it('[ADIT1] a route idle timeout longer than the server\'s: a silent upstream still answers, or gets its 504', async function () {
     await setup((req, res) => {
       req.resume();
       if (req.url.endsWith('/silent')) return;
       // Silent for longer than the server's idle timeout, shorter than the route's.
       setTimeout(() => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end('late answer'); }, 700);
     }, { idleTimeoutMs: 1500 }, { serverIdleMs: 300 });
-    front.on('connection', (socket) => { serverSocket = socket; });
     const late = await request(frontPort, { path: '/adapter/calendar/late', headers: { connection: 'keep-alive' } });
     assert.equal(late.status, 200);
     assert.equal(late.body, 'late answer');
-    await sleep(20);
-    if (serverSocket != null && !serverSocket.destroyed) {
-      assert.notEqual(serverSocket.timeout, 1500 + 5000, 'the raised timeout does not outlive the request');
-    }
     const silent = await request(frontPort, { path: '/adapter/calendar/silent' });
     assert.equal(silent.status, 504);
     assert.deepEqual(JSON.parse(silent.body), { error: { id: 'unexpected-error', message: 'adapter calendar timed out' } });
+  });
+
+  it('[ADIT2] without a keep-alive timeout the client socket gets the server\'s idle timeout back once the response is over', async function () {
+    let serverSocket = null;
+    await setup((req, res) => {
+      req.resume();
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('answer');
+    }, { idleTimeoutMs: 1500 }, { serverIdleMs: 300 });
+    // Node sets no keep-alive timeout of its own: only the ingress can restore the server's.
+    front.keepAliveTimeout = 0;
+    front.on('connection', (socket) => { serverSocket = socket; });
+    const res = await request(frontPort, { path: '/adapter/calendar/quick', headers: { connection: 'keep-alive' } });
+    assert.equal(res.status, 200);
+    await sleep(20);
+    assert.ok(serverSocket != null, 'the server socket was seen');
+    assert.equal(serverSocket.destroyed, false, 'the connection is kept');
+    assert.equal(serverSocket.timeout, 300, 'the server\'s idle timeout is back on the client socket');
   });
 
   it('[ADRI09] traversal: encoded separators, NUL and bad encodings answer 400; dot segments resolve before the match', async function () {

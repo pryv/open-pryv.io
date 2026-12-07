@@ -11,11 +11,12 @@
  *   - `introspectAccess`: the session as the home core sees it, re-read from
  *     this core's storage: live, unexpired, and its consent grant (when it
  *     names one) still live; null otherwise.
- *   - `coreUrlFor`: the public URL of a core, for the wrong-core answer.
+ *   - `coreUrlFor`: the public URL of a core, for the wrong-core answers
+ *     (null when the platform has no usable url for it).
  */
 
 import type { DataGrant, GlueEnv } from './types.ts';
-import { ApiEndpoint } from 'utils';
+import { ApiEndpoint, coreUrls } from 'utils';
 import { getPlatform } from 'platform';
 
 /** The session glue introspection reads through (see sessions.ts). */
@@ -82,9 +83,9 @@ export function createIntrospect (_env: GlueEnv, sessions: SessionReads) {
     };
   }
 
-  async function coreUrlFor (coreId: string): Promise<string> {
-    const platform = await getPlatform();
-    return platform.coreIdToUrl(coreId);
+  /** Null when the platform has no usable url for that core (none, or this core's own). */
+  async function coreUrlFor (coreId: string): Promise<string | null> {
+    return coreUrls.usableCoreUrlOf(await getPlatform(), coreId);
   }
 
   return { introspectAccess, coreUrlFor };

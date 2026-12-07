@@ -85,4 +85,19 @@ describe('[OSGL] OAuth2 session glue', function () {
     assert.strictEqual(updates[0].id, 'session');
     assert.deepStrictEqual(updates[0].update.clientData, { oauth: { dataGrantId: 'g' }, dpop: { jkt: 'thumb' } });
   });
+
+  it('[OSGL3] the wrong-core url of introspection, revocation and token exchange: null for a core with no usable url, this core\'s own in any spelling included', async function () {
+    const { platform } = require('platform');
+    const urls = { 'core-a': 'https://core-a.example.com/', 'core-b': 'https://core-b.example.com/', 'core-c': 'HTTPS://Core-A.example.com:443', 'core-d': 'null/' };
+    const fake = { coreId: 'core-a', coreUrl: null, coreIdToUrl: (id) => urls[id] ?? '' };
+    // an own property, hiding the class method, removed below
+    platform.init = async () => fake;
+    try {
+      const { coreUrlFor } = createIntrospect(glueEnv({}), {});
+      assert.strictEqual(await coreUrlFor('core-b'), 'https://core-b.example.com/');
+      for (const id of ['core-c', 'core-d', 'core-e']) assert.strictEqual(await coreUrlFor(id), null, id);
+    } finally {
+      delete platform.init;
+    }
+  });
 });

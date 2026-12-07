@@ -78,8 +78,8 @@ export type TokenDeps = {
   readSubjectSession?: ReadSubjectSession;
   /** Token exchange: find or mint the derived session. */
   issueDerivedSession?: IssueDerivedSession;
-  /** Public URL of a core (token exchange's wrong-core answer). */
-  coreUrlFor?: (coreId: string) => string | Promise<string>;
+  /** Public URL of a core (token exchange's wrong-core answer); null when it has no usable one. */
+  coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /** Token exchange: the host labels the platform answers itself (never an account's address). */
   isPlatformRoutedLabel?: (label: string) => boolean;
   /** The per-user issuer of a request on an account's host (`oauth:perUserIssuer`). */

@@ -21,15 +21,15 @@
  */
 
 import { getPlatform } from 'platform';
+import { coreUrls } from 'utils';
+import type { CoreUrlPlatform } from 'utils';
 
 /** The slice of the platform this resolver needs. A test injects it to assert
  * WHICH url is used (from the mapping, never from a posted endpoint) without
  * standing up a second core. */
-export type UserCorePlatform = {
+export type UserCorePlatform = CoreUrlPlatform & {
   isSingleCore: boolean;
-  coreId: string;
   getUserCore: (username: string) => Promise<string | null>;
-  coreIdToUrl: (coreId: string) => string;
 };
 
 export type UserCoreResolution =
@@ -37,34 +37,9 @@ export type UserCoreResolution =
   | { kind: 'remote'; coreUrl: string }
   | { kind: 'unavailable'; reason: 'core-unresolvable' | 'storage-error'; detail: string; error?: unknown };
 
-/**
- * Is `url` something we can actually send a request to? `coreIdToUrl` answers
- * `"null/"` when it has neither a cached row, a dns domain, nor a configured
- * core url, and that string must not reach `fetch`.
- */
-export function isUsableCoreUrl (url: unknown): url is string {
-  if (typeof url !== 'string' || url.length === 0) return false;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The base URL of the core `coreId`, or null when the platform has no usable
- * address for it: `coreIdToUrl` answers '' for an invalid id, `"null/"`
- * without any url, and THIS core's own url for another core whose url it does
- * not know (no url row, no `dns.domain`), which would send the request back
- * here.
- */
-export function usableCoreUrlOf (platform: Pick<UserCorePlatform, 'coreId' | 'coreIdToUrl'>, coreId: string): string | null {
-  const url = platform.coreIdToUrl(coreId);
-  if (!isUsableCoreUrl(url)) return null;
-  if (coreId !== platform.coreId && url === platform.coreIdToUrl(platform.coreId)) return null;
-  return url;
-}
+/** See utils `coreUrls`: re-exported for the reg routes. */
+export const isUsableCoreUrl = coreUrls.isUsableCoreUrl;
+export const usableCoreUrlOf = coreUrls.usableCoreUrlOf;
 
 /**
  * Decide whether `username`'s account is local to this core or on another,

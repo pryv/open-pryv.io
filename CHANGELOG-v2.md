@@ -11,10 +11,15 @@
 - `GET /reg/admin/invitations` (admin key) is recorded in the platform trail as
   `system.reg.invitations.list`, like the creation of invitation tokens: the subject and how many
   were listed, never a token. Test `[SYAU25]`.
-- Multi-core: when the platform resolves another core's address to this core's own (no url known
-  for that core, no `dns.domain`), the accept checks, the credential hand-off, the OAuth2 wrong-core
-  answers and the adapter ingress treat that core as having no usable address (as for a missing
-  one) instead of calling this core back over HTTP. Test `[UCRS1]`.
+- Multi-core: when the platform has no usable address for another core (none, or one that resolves
+  to this core's own: no url known for that core, no `dns.domain`), the accept checks and the
+  credential hand-off treat it as missing instead of calling this core back over HTTP, and the
+  wrong-core answers no longer send the client back here, to `null/` or to an empty url: the
+  API's `421 wrong-core`, the adapter ingress's, and the OAuth2 `421 wrong_core` of introspection,
+  revocation, token exchange and an account's host are answered without `coreUrl`. This core's own
+  address is recognised whatever its spelling (letter case, an explicit default port, a final
+  slash), and also as its configured `core.url`. Tests `[UCRS1]`, `[UCRS2]`, `[CUCB6]`, `[OSGL3]`,
+  `[OXI04]`, `[ORVK4]`, `[OTX06]`.
 
 ### Fixes: socket.io accesses scopes, adapter routes timeouts and placement, empty API version
 
@@ -26,8 +31,8 @@
 - Adapter routes: a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs`
   (120 s by default) had its client connection cut at the server's idle timeout, with no answer,
   while the upstream was silent. The client connection's timeout is now raised above the route's
-  for the request, so the upstream's late answer, or the route's own `504`, reaches the client.
-  Test `[ADIT1]`.
+  for the request, so the upstream's late answer, or the route's own `504`, reaches the client, and
+  set back to the server's when the response is over. Tests `[ADIT1]`, `[ADIT2]`.
 - Adapter routes, per-user addresses: when the platform database did not answer the account
   placement lookup (a leader change), the answer was `500 unexpected-error`; it is now
   `503 api-unavailable` with `Retry-After`, as the API and the other ingresses answer it. Any other

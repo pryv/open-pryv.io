@@ -185,8 +185,8 @@ export type Deps = {
   revokeSession?: RevokeSession;
   /** Re-read a session for /oauth2/introspect; the route mounts only with it. */
   introspectAccess?: IntrospectAccess;
-  /** Public URL of a core (wrong-core answer of /introspect and /revoke). */
-  coreUrlFor?: (coreId: string) => string | Promise<string>;
+  /** Public URL of a core (wrong-core answer of /introspect and /revoke); null when it has no usable one. */
+  coreUrlFor?: (coreId: string) => string | null | Promise<string | null>;
   /**
    * Write the DPoP key-thumbprint binding onto the access pre-minted at
    * /accept (authorization_code + DPoP proof at /token). Storage-layer-
