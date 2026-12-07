@@ -26,9 +26,9 @@
   by side) left that relationship in place: an access holding the losing accepter's grant and a `live`
   `consent/relationship-cmc` record, while the accepter's grant was never paired and, when its delivery had been
   answered, kept for good. The requester's core now ends it at the refusal, when the relationship came through this
-  very link and another relationship is positively the link's consumer: the accepter is sent a `consent/revoke-cmc`
-  through its grant (queued for the retry loop when its core is down), the record turns `ended` with
-  `endedBy: 'self'`, and the relationship access is deleted. The invite, the link and the winning relationship are
+  very link and another relationship is positively the link's consumer: the record turns `ended` with
+  `endedBy: 'self'`, the relationship access is deleted, and then the accepter is sent a `consent/revoke-cmc`
+  through its grant (queued for the retry loop when its core is down). The invite, the link and the winning relationship are
   not touched. The refusal keeps its id; its `failure.detail` says `relationshipEnded` (and the `notice` outcome).
   A relationship the losing accept had re-pointed to its new grant (the same account accepting a second invite on
   the same scope) is ended as well, on both sides: the former grant is no longer held, and its invite already reads

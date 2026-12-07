@@ -26,12 +26,15 @@
  *      account whose reference is the link's, or the invite's
  *      `backChannelAccessId`, which a later revoke of the winner keeps);
  *   2. the member accesses made through its grant are swept (group accounts);
- *   3. the accepter is told by a `consent/revoke-cmc` through the grant (its
+ *   3. the relationship record turns `ended` (`endedBy: 'self'`);
+ *   4. the relationship access is deleted; one that survives fails the
+ *      accept retryably before anything is posted, so the accepter's grant
+ *      stays alive for the next run (which reads it before its refusal);
+ *   5. the accepter is told by a `consent/revoke-cmc` through the grant (its
  *      core deletes the grant, and any older grant of the same relationship,
  *      and marks the accept withdrawn), once, queued for the retry loop when
- *      its core is down;
- *   4. the relationship record turns `ended` (`endedBy: 'self'`);
- *   5. the relationship access is deleted.
+ *      its core is down. A run cut between the delete and the notice leaves
+ *      the accepter untold.
  *
  * A relationship healed in place by the losing accept (an older relationship
  * of the same account, re-pointed to the new grant, its former pairing
@@ -61,8 +64,8 @@ type LosingAcceptOutcome =
   | { ended: false; cause: 'gone' | 'not-this-link' | 'own-consume' | 'consumer-not-identified' | 'no-consumer-reference' }
   // What the guards are judged on could not be read: nothing ended, retried.
   | { ended: false; cause: 'unreadable' }
-  // The relationship access survived its delete: retried.
-  | { ended: false; cause: 'delete-failed'; notice: Notice };
+  // The relationship access survived its delete: retried, nothing posted.
+  | { ended: false; cause: 'delete-failed' };
 
 type LosingAcceptDeps = {
   mall: Pick<MallLike, 'accesses'> & { events?: Partial<MallLike['events']> };
@@ -137,17 +140,7 @@ async function endLosingRelationship (params: {
     }
   }
 
-  // 4. The accepter is told.
-  const notice = await tellAccepter({
-    userId,
-    loser,
-    endpoint: peerEndpoints.peerApiEndpointOf(loser) ?? params.grantedApiEndpoint,
-    selfIdentity: params.selfIdentity,
-    acceptEventId: params.acceptEvent.id ?? null,
-    deps,
-  });
-
-  // 5. The record, before the delete: a cut between the two is repaired by
+  // 4. The record, before the delete: a cut between the two is repaired by
   // the next run, which finds the access again (the reverse order would leave
   // a `live` record with nothing to find it by).
   await relationshipRecord.recordEnd({
@@ -157,18 +150,31 @@ async function endLosingRelationship (params: {
     deps: { mall: mall as Parameters<typeof relationshipRecord.recordEnd>[0]['deps']['mall'], logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
   });
 
-  // 6. The relationship access.
+  // 5. The relationship access. Before the notice: while the access survives,
+  // the accepter's grant must stay alive, since the next run reads it with its
+  // own token before it reaches the refusal that ends the relationship (a
+  // grant the notice already deleted would fail that check for good).
   try {
     await mall.accesses.delete(userId, { id: loser.id });
   } catch (err: unknown) {
     const gone = (err as { id?: unknown })?.id === 'unknown-resource' || !(await survives(mall, userId, loser.id));
     if (!gone) {
-      deps.logger?.warn?.('cmc/losingAccept: the refused accept\'s relationship access could not be deleted (retried)', {
+      deps.logger?.warn?.('cmc/losingAccept: the refused accept\'s relationship access could not be deleted (retried, the accepter not told yet)', {
         accessId: loser.id, error: String((err as Error)?.message || err),
       });
-      return { ended: false, cause: 'delete-failed', notice };
+      return { ended: false, cause: 'delete-failed' };
     }
   }
+
+  // 6. The accepter is told, from the access as read before the delete.
+  const notice = await tellAccepter({
+    userId,
+    loser,
+    endpoint: peerEndpoints.peerApiEndpointOf(loser) ?? params.grantedApiEndpoint,
+    selfIdentity: params.selfIdentity,
+    acceptEventId: params.acceptEvent.id ?? null,
+    deps,
+  });
   deps.logger?.info?.('cmc/losingAccept: the relationship of an accept refused on a single-use link another accept consumed was ended', {
     accessId: loser.id, capabilityId, acceptEventId: params.acceptEvent.id ?? null, notice,
   });

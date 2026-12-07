@@ -2166,7 +2166,7 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       }
     });
 
-    it('[IA51] the delete throws and the access survives: retried (`cmc-revoke-delete-failed`), the record already ended; the next run ends it, its notice answered 401 counted as told; a delete answered unknown-resource ends it', async () => {
+    it('[IA51] the delete throws and the access survives: retried (`cmc-revoke-delete-failed`) with nothing posted, the record already ended; the next run ends it and tells the accepter once; a delete answered unknown-resource ends it', async () => {
       const mall = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [ALICE_OWN(), BOB_REL()] });
       seedRecord(mall, 'alice');
       const del = mall.accesses.delete;
@@ -2176,17 +2176,18 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.equal(isRetryableReason(first.r.reason, first.r.detail), true);
       assert.deepEqual(first.r.detail.accessIds, ['acc-alice']);
       assert.equal(first.r.detail.cause, 'losing-accept');
-      assert.equal(first.r.detail.notice, 'delivered');
+      assert.equal('notice' in first.r.detail, false);
+      assert.deepEqual(first.posted, [], 'nothing posted: the grant stays alive for the next run');
       assert.equal(recordOf(mall, 'alice').state, 'ended', 'the record is ended before the delete');
       assert.equal(mall.accesses.list.some((a) => a.id === 'acc-alice'), true);
 
       mall.accesses.delete = del;
-      const { fetch, posted } = answering(401, { error: { id: 'invalid-access-token' } });
+      const { fetch, posted } = answering(201);
       const second = await run(mall, { retryContext: RETRY, fetch });
       assert.equal(second.r.reason, CmcErrorIds.CAPABILITY_CONSUMED, JSON.stringify(second.r));
       assert.equal(second.r.detail.relationshipEnded, true);
-      assert.equal(second.r.detail.notice, 'delivered', 'the grant gone on the accepter: told');
-      assert.equal(revokesIn(posted).length, 1);
+      assert.equal(second.r.detail.notice, 'delivered');
+      assert.equal(revokesIn(posted).length, 1, 'told once');
       assert.equal(mall.accesses.list.some((a) => a.id === 'acc-alice'), false);
       assert.equal(recordOf(mall, 'alice').state, 'ended');
 

@@ -42,6 +42,9 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
   let watchUpdateOf = null;
   const updateReturnedIds = [];
   let originalUpdate = null;
+  // The delete of this access id throws, once (a storage error).
+  let failDeleteOnceOf = null;
+  let originalDelete = null;
 
   before(async function () {
     await initTests();
@@ -79,6 +82,14 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
       if (watchUpdateOf != null && params?.id === watchUpdateOf) updateReturnedIds.push(updated?.id);
       return updated;
     };
+    originalDelete = mall.accesses.delete;
+    mall.accesses.delete = async function (userId, params) {
+      if (failDeleteOnceOf != null && params?.id === failDeleteOnceOf) {
+        failDeleteOnceOf = null;
+        throw new Error('storage down');
+      }
+      return await originalDelete.call(this, userId, params);
+    };
     fixtures = getNewFixture();
     alice = await makeActor('alice-' + cuid().slice(-8));
     bob = await makeActor('bob-' + cuid().slice(-8));
@@ -92,6 +103,8 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
     holdConsumeOf = null;
     watchUpdateOf = null;
     if (originalUpdate != null) mall.accesses.update = originalUpdate;
+    failDeleteOnceOf = null;
+    if (originalDelete != null) mall.accesses.delete = originalDelete;
     if (originalFetch != null) globalThis.fetch = originalFetch;
     if (fixtures != null) {
       try { await fixtures.clean(); } catch (_e) { /* best-effort */ }
@@ -180,6 +193,18 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
       await sleep(50);
     }
     return left;
+  }
+
+  /** The `withdrawal` of `actor`'s accept event, waited for (stamped after the grant is deleted). */
+  async function withdrawalOf (actor, eventId) {
+    const t0 = Date.now();
+    let w;
+    while (Date.now() - t0 < 20_000) {
+      w = (await eventOf(actor, eventId))?.content?.withdrawal;
+      if (w != null) return w;
+      await sleep(50);
+    }
+    return w ?? null;
   }
 
   /** Accept with `actor` while alice's consume of the link never answers: the handling stops after the relationship is made. */
@@ -438,7 +463,7 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
     assert.strictEqual(invited.content.acceptedBy?.username, carol.username);
     // The accepter: told through its unpaired grant, which is gone.
     assert.strictEqual(await grantsGone(bob, [bobGrant]), true, 'bob\'s grant deleted');
-    assert.strictEqual((await eventOf(bob, bobAcceptId)).content?.withdrawal?.by, 'peer-revoke');
+    assert.strictEqual((await withdrawalOf(bob, bobAcceptId))?.by, 'peer-revoke');
     assert.strictEqual((await inboxRevokesOf(bob)).filter((e) => e.content?.from?.username === alice.username).length, 1);
     // The winner untouched.
     const carolGrant = await grantOf(carol, carolTrigger.dataGrantAccessId);
@@ -483,9 +508,10 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
     assert.deepStrictEqual(withBob, [], 'alice holds no relationship with bob on the scope');
     assert.strictEqual((await aliceRecords('resumed-5'))[bob.username]?.state, 'ended');
     assert.strictEqual(await grantsGone(bob, [g0, g1]), true, 'both of bob\'s grants deleted');
-    assert.ok((await eventOf(bob, cut.acceptEventId)).content?.withdrawal != null, 'the second accept withdrawn');
+    assert.ok((await withdrawalOf(bob, cut.acceptEventId)) != null, 'the second accept withdrawn');
     const firstAccept = (await coreRequest.get(bob.eventsPath).query({ types: ['consent/accept-cmc'], limit: 100 }).set('Authorization', bob.token)).body?.events?.find((e) => e.content?.dataGrantAccessId === g0);
-    assert.ok(firstAccept?.content?.withdrawal != null, 'the first accept withdrawn: ' + JSON.stringify(firstAccept?.content));
+    assert.ok(firstAccept != null, 'the first accept found');
+    assert.ok((await withdrawalOf(bob, firstAccept.id)) != null, 'the first accept withdrawn');
     assert.strictEqual((await eventOf(alice, first.requestEventId)).content.status, 'revoked');
     const taken = await eventOf(alice, second.requestEventId);
     assert.strictEqual(taken.content.status, 'accepted');
@@ -519,5 +545,48 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
     await runLoopOf(alice, 10 * 60_000);
     assert.strictEqual((await aliceRetryRecords()).filter((r) => r.opened.status === 'pending' && r.opened.originalType === 'consent/revoke-cmc').length, 0, 'the notice delivered');
     assert.strictEqual(await grantsGone(bob, [bobGrant]), true, 'bob\'s grant deleted once the notice lands');
+  });
+
+  it('[CAR7] the delete of the losing relationship throws once: retried, the next pass ends it; the accepter told once', async function () {
+    const link = await invite('resumed-7');
+    const { trigger: bobTrigger, acceptEventId: bobAcceptId } = await acceptCutBeforeConsume(bob, link, 'resumed-7');
+    assert.strictEqual(bobTrigger.status, 'completed', JSON.stringify(bobTrigger));
+    const bobGrant = bobTrigger.dataGrantAccessId;
+    const [bobRel] = await aliceRelationships(link.capabilityId);
+    assert.strictEqual(bobRel?.clientData?.cmc?.counterparty?.username, bob.username);
+    await releaseClaim(link.capabilityId);
+    assert.strictEqual((await settledTrigger(carol, await accept(carol, link.capabilityUrl, 'resumed-7'))).status, 'completed');
+
+    failDeleteOnceOf = bobRel.id;
+    let first;
+    try {
+      first = await runAliceLoop();
+    } finally {
+      const reached = failDeleteOnceOf == null;
+      failDeleteOnceOf = null;
+      assert.ok(reached, 'the delete was attempted');
+    }
+    assert.strictEqual(first.rescheduled, 1, JSON.stringify(first));
+    const pendingRecord = (await aliceRetryRecords()).filter((r) => r.opened.status === 'pending' && r.opened.originalContent?.from?.username === bob.username && r.opened.originalContent?.capabilityId === link.capabilityId);
+    assert.strictEqual(pendingRecord.length, 1);
+    assert.strictEqual(pendingRecord[0].opened.lastFailureReason, 'cmc-revoke-delete-failed');
+    assert.ok((await aliceRelationships(link.capabilityId)).some((a) => a.id === bobRel.id), 'the access survived its delete');
+    // Nothing posted while the access survives: the grant stays alive for the next run's grant check.
+    assert.strictEqual((await aliceRetryRecords()).filter((r) => r.opened.originalType === 'consent/revoke-cmc' && r.opened.delivery?.body?.content?.scopeStreamId === ':_cmc:apps:my-app:resumed-7').length, 0, 'no notice queued');
+    assert.strictEqual((await inboxRevokesOf(bob)).filter((e) => e.content?.scopeStreamId === ':_cmc:apps:my-app:resumed-7').length, 0, 'bob not told yet');
+    assert.ok((await grantOf(bob, bobGrant)) != null, 'bob\'s grant alive');
+
+    const second = await runLoopOf(alice, 60 * 60_000);
+    assert.strictEqual(second.failedPermanent, 1, JSON.stringify(second));
+    const settled = (await aliceRetryRecords()).filter((r) => r.opened.originalContent?.from?.username === bob.username && r.opened.originalContent?.capabilityId === link.capabilityId);
+    assert.strictEqual(settled.length, 1);
+    assert.strictEqual(settled[0].opened.lastFailureReason, 'cmc-capability-consumed', JSON.stringify(settled[0].opened.lastFailureDetail));
+    assert.strictEqual(settled[0].opened.lastFailureDetail?.relationshipEnded, true);
+    assert.deepStrictEqual((await aliceRelationships(link.capabilityId)).map((a) => a.clientData.cmc.counterparty.username), [carol.username], 'bob\'s relationship gone');
+    assert.strictEqual((await aliceRecords('resumed-7'))[bob.username]?.state, 'ended');
+    assert.strictEqual(await grantsGone(bob, [bobGrant]), true, 'bob\'s grant deleted');
+    assert.strictEqual((await withdrawalOf(bob, bobAcceptId))?.by, 'peer-revoke');
+    const notices = (await inboxRevokesOf(bob)).filter((e) => e.content?.scopeStreamId === ':_cmc:apps:my-app:resumed-7');
+    assert.strictEqual(notices.length, 1, 'told once');
   });
 });

@@ -1199,7 +1199,8 @@ function requestEventIdOf (capabilityAccess: object | null | undefined): string 
  * whatever was ended (non-retryable: the accept is settled), with what was
  * done in the detail; retried when the relationship access survived its
  * delete (`cmc-revoke-delete-failed`) or what the guards read could not be
- * read: the next run meets the consumed link again and ends it then.
+ * read: nothing was posted to the accepter then, so the next run passes the
+ * grant check, meets the consumed link again and ends it.
  */
 async function endLoserAndRefuse (params: {
   userId: string;
@@ -1238,7 +1239,7 @@ async function endLoserAndRefuse (params: {
     },
   });
   if (outcome.ended === false && outcome.cause === 'delete-failed') {
-    return { ok: false, reason: CmcErrorIds.REVOKE_DELETE_FAILED, detail: { accessIds: [loser.id], cause: 'losing-accept', notice: outcome.notice } };
+    return { ok: false, reason: CmcErrorIds.REVOKE_DELETE_FAILED, detail: { accessIds: [loser.id], cause: 'losing-accept' } };
   }
   if (outcome.ended === false && outcome.cause === 'unreadable') {
     return capabilityUnreadable(params.capabilityId, 'losing-accept-unreadable');
