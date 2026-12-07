@@ -275,6 +275,7 @@ describe('[CMCRL] cmc relationship record', () => {
       const mall = requesterMall([
         { capabilityId: 'cap-1', inviteEventId: 'invite-1', mode: 'single-use' },
         { capabilityId: 'cap-2', inviteEventId: 'invite-2', mode: 'single-use' },
+        { capabilityId: 'cap-3', inviteEventId: 'invite-3', mode: 'single-use' },
       ]);
       await accept(mall, 'cap-1', ALICE, 'grant-a');
       const id = RR.recordIdOf(SCOPE, ALICE);
@@ -288,13 +289,14 @@ describe('[CMCRL] cmc relationship record', () => {
       assert.equal(end.written, 'updated', JSON.stringify(end));
       assert.equal(mall.store.rows.get(id).content.state, 'ended');
       await mall.accesses.delete('u1', { id: mall.accesses.list[0].id });
-      await accept(mall, 'cap-1', ALICE, 'grant-c');
+      // Through a new invite: a consumed single-use link takes no other accept.
+      await accept(mall, 'cap-3', ALICE, 'grant-c');
       const rec = mall.store.rows.get(id);
       assert.equal(mall.store.rows.size, 1);
       assert.equal(rec.content.state, 'live');
       assert.equal(rec.content.endedAt, undefined);
       assert.equal(rec.content.endedBy, undefined);
-      assert.equal(rec.content.inviteEventId, 'invite-1');
+      assert.equal(rec.content.inviteEventId, 'invite-3');
     });
 
     it('[RLRC8] an end older than the latest accept is not applied', async () => {
@@ -360,13 +362,16 @@ describe('[CMCRL] cmc relationship record', () => {
     });
 
     it('[RLRCB] a record the owner deleted keeps its id: the next accept writes at the next id, which the lookup then finds', async () => {
-      const mall = requesterMall([{ capabilityId: 'cap-one', inviteEventId: 'invite-one', mode: 'single-use' }]);
+      const mall = requesterMall([
+        { capabilityId: 'cap-one', inviteEventId: 'invite-one', mode: 'single-use' },
+        { capabilityId: 'cap-two', inviteEventId: 'invite-two', mode: 'single-use' },
+      ]);
       await accept(mall, 'cap-one', ALICE);
       const base = RR.recordIdOf(SCOPE, ALICE);
       mall.store.remove(base);
       await RR.recordEnd({ userId: 'u1', access: mall.accesses.list[0], endedBy: 'self', deps: { mall } });
       await mall.accesses.delete('u1', { id: mall.accesses.list[0].id });
-      await accept(mall, 'cap-one', ALICE, 'grant-z');
+      await accept(mall, 'cap-two', ALICE, 'grant-z');
       const next = RR.recordIdOf(SCOPE, ALICE, 1);
       assert.equal(next, base + '_1');
       assert.equal(mall.store.rows.get(next).content.state, 'live');

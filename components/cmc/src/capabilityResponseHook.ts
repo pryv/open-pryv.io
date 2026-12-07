@@ -172,12 +172,7 @@ function createCapabilityResponseHook (deps: {
     // the link. A refusal does not consume it, so it takes no claim.
     if (state === 'open' && capabilityCd.mode !== 'open-link' && event.type === C.ET_ACCEPT &&
         deps.claimAccept != null && typeof capabilityId === 'string' && typeof userId === 'string') {
-      const from = event.content?.from;
-      // An accept naming no accepter claims the link for nobody: any other
-      // accept is refused while it holds it, and so is a second one of these.
-      const accepter = typeof from?.username === 'string' && typeof from?.host === 'string'
-        ? from.username.toLowerCase() + '|' + from.host.toLowerCase()
-        : '';
+      const accepter = accepterClaimKey(event.content?.from);
       let claimed = true;
       try {
         claimed = await deps.claimAccept(userId, capabilityId, accepter);
@@ -198,4 +193,19 @@ function createCapabilityResponseHook (deps: {
   };
 }
 
-export { createCapabilityResponseHook };
+/**
+ * The name a single-use claim is held in: the accept's `content.from`, lower
+ * case (`username|host`). The write hook and an accept the retry loop runs
+ * again (handleIncomingAccept) use the same, so a holder's re-run passes its
+ * own claim. An accept naming no accepter claims the link for nobody (''):
+ * any other accept is refused while it holds it, and so is a second one of
+ * these.
+ */
+function accepterClaimKey (from: unknown): string {
+  const f = from as { username?: unknown; host?: unknown } | null | undefined;
+  return typeof f?.username === 'string' && typeof f?.host === 'string'
+    ? f.username.toLowerCase() + '|' + f.host.toLowerCase()
+    : '';
+}
+
+export { createCapabilityResponseHook, accepterClaimKey };

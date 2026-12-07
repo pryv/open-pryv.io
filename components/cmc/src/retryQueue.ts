@@ -162,8 +162,10 @@ type RetryContent = {
   nextAttemptAfter?: number;
   status: 'pending' | 'succeeded' | 'failed-permanent';
   // Set on a revoke delivery record marked succeeded without being taken:
-  // the peer had already deleted the access it is sent through.
-  settledReason?: 'peer-access-gone';
+  // the peer had already deleted the access it is sent through. Or on a
+  // trigger record written before its trigger's live handling, which reached
+  // a verdict (`handled-live`, see settleRecord).
+  settledReason?: 'peer-access-gone' | 'handled-live';
   // A delivery record: the one request to re-send. `apiEndpoint` carries
   // the peer token while the record is pending (stored sealed, and this
   // stream is unreadable by any API path); it is replaced by the
@@ -345,6 +347,10 @@ async function enqueueRetry (params: {
   trigger: EventLike;
   failureReason: string;
   failureDetail?: { peerReason?: string } | null;
+  // The first attempt no earlier than this long from now (a record written
+  // before its trigger is handled, see dispatch: the loop must not run the
+  // trigger beside its live handling).
+  notBeforeMs?: number;
   deps: RetryDeps;
 }): Promise<EventLike | null> {
   const { userId, trigger, failureReason, failureDetail, deps } = params;
@@ -355,6 +361,10 @@ async function enqueueRetry (params: {
   }
 
   const now = (deps.now ?? Date.now)();
+  const scheduled = honourRetryAfter({
+    scheduled: nextAttemptAt({ attempts: 1, now }), now, retryAfterMs: retryAfterHintOf(failureDetail), capMs: RETRY_AFTER_MAX_MS,
+  });
+  const notBeforeMs = typeof params.notBeforeMs === 'number' && Number.isFinite(params.notBeforeMs) && params.notBeforeMs > 0 ? params.notBeforeMs : 0;
   const content: RetryContent = {
     originalEventId: trigger.id ?? null,
     originalType: trigger.type,
@@ -364,9 +374,7 @@ async function enqueueRetry (params: {
     attempts: 1,
     lastFailureReason: failureReason,
     lastFailureDetail: failureDetail ?? null,
-    nextAttemptAfter: honourRetryAfter({
-      scheduled: nextAttemptAt({ attempts: 1, now }), now, retryAfterMs: retryAfterHintOf(failureDetail), capMs: RETRY_AFTER_MAX_MS,
-    }),
+    nextAttemptAfter: Math.max(scheduled, now + notBeforeMs),
     status: 'pending',
   };
 
@@ -378,6 +386,47 @@ async function enqueueRetry (params: {
     nextAttemptAfter: content.nextAttemptAfter,
   });
   return event;
+}
+
+/**
+ * Settle a trigger record whose trigger was handled live after all (the record
+ * written before its handling, see dispatch): `succeeded`, `settledReason`
+ * `handled-live`, its credentials scrubbed like any terminal record. The loop
+ * prunes it on its next pass. `record` is the record as enqueueRetry returned
+ * it.
+ */
+async function settleRecord (params: { userId: string; record: EventLike; deps: Pick<RetryDeps, 'mall' | 'now'> }): Promise<void> {
+  const { userId, record, deps } = params;
+  const c = record.content as RetryContent;
+  await writeRecord(userId, record as RetryEvent, { ...c, status: 'succeeded', settledReason: 'handled-live' }, deps as RetryDeps);
+}
+
+/**
+ * Re-arm a trigger record written before its trigger was handled, once the
+ * live handling failed retryably: one record per trigger, carrying the real
+ * reason and detail, first due on the normal schedule (attempt 1, the peer's
+ * Retry-After honoured), as enqueueRetry would have written it.
+ */
+async function rearmRecord (params: {
+  userId: string;
+  record: EventLike;
+  failureReason: string;
+  failureDetail?: unknown;
+  deps: Pick<RetryDeps, 'mall' | 'now'>;
+}): Promise<void> {
+  const { userId, record, failureReason, failureDetail, deps } = params;
+  const now = (deps.now ?? Date.now)();
+  const c = record.content as RetryContent;
+  await writeRecord(userId, record as RetryEvent, {
+    ...c,
+    status: 'pending',
+    attempts: 1,
+    lastFailureReason: failureReason,
+    lastFailureDetail: failureDetail ?? null,
+    nextAttemptAfter: honourRetryAfter({
+      scheduled: nextAttemptAt({ attempts: 1, now }), now, retryAfterMs: retryAfterHintOf(failureDetail), capMs: RETRY_AFTER_MAX_MS,
+    }),
+  }, deps as RetryDeps);
 }
 
 /**
@@ -1367,6 +1416,8 @@ export {
   honourRetryAfter,
   isRetryableReason,
   enqueueRetry,
+  settleRecord,
+  rearmRecord,
   enqueueDelivery,
   enqueueDeletionNotice,
   processRetryEvent,

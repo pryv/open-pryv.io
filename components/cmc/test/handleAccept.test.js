@@ -1804,6 +1804,29 @@ describe('[CMCHA] cmc/handleAccept', () => {
         assert.equal(mall.calls.accessesDeleted.length, 1, 'the unpaired grant is rolled back');
       }
     });
+
+    it('[CSA49] on an open link a redelivery after a lost answer that meets already-accepted-by-you keeps its unpaired grant and awaits the pairing; live, or after a refusal, the grant is rolled back', async () => {
+      // The requester's core made the relationship (the open link now answers
+      // "already accepted by you") but its answer, and its back-channel, were lost.
+      const already = { status: 400, body: { error: { id: 'invalid-operation', data: { id: CmcErrorIds.CAPABILITY_ALREADY_ACCEPTED_BY_YOU } } } };
+      const spec = () => [{ status: 200, body: { events: [OFFER] } }, already];
+      for (const lastFailureReason of [CmcErrorIds.HANDLER_DELIVERY_FAILED, CmcErrorIds.HANDLER_DELIVERY_THREW, CmcErrorIds.HANDLER_ACCEPT_AWAITING_PAIRING]) {
+        const mall = replayMall();
+        const { fetch } = fakeFetch(spec());
+        const r = await handleAccept({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: { username: 'alice', host: 'recipient.example.com' }, deps: { mall, fetch, retryContext: { attempts: 1, lastFailureReason, lastFailureDetail: null } } });
+        assert.equal(r.reason, CmcErrorIds.HANDLER_ACCEPT_AWAITING_PAIRING, lastFailureReason + ': ' + JSON.stringify(r));
+        assert.equal(isRetryableReason(r.reason, r.detail), true);
+        assert.deepEqual(mall.calls.accessesDeleted, [], lastFailureReason + ': the grant is kept');
+        assert.equal(mall.calls.accessesCreated.length, 1);
+      }
+      for (const retryContext of [undefined, { attempts: 1, lastFailureReason: CmcErrorIds.HANDLER_DELIVERY_REJECTED, lastFailureDetail: null }]) {
+        const mall = replayMall();
+        const { fetch } = fakeFetch(spec());
+        const r = await handleAccept({ userId: 'u1', triggerEvent: TRIGGER, selfIdentity: { username: 'alice', host: 'recipient.example.com' }, deps: { mall, fetch, retryContext } });
+        assert.equal(r.reason, CmcErrorIds.CAPABILITY_ALREADY_ACCEPTED_BY_YOU, JSON.stringify(r));
+        assert.equal(mall.calls.accessesDeleted.length, 1, 'the unpaired grant is rolled back');
+      }
+    });
   });
 
   describe('[CMCHA-KEEP] a grant the requester paired is never rolled back', () => {

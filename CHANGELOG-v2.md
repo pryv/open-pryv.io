@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Security (CMC): an accept retried from the queue could open a second relationship on a single-use link
+
+- An accept received through a single-use invite link that failed retryably before its relationship was made (the
+  accepter's core unreachable during the grant check, a storage error) was retried by the requester's retry loop
+  without the checks a delivered accept passes: the link's state was not judged `consumed`, and the single-use claim
+  was not taken. Retried after another account had taken and consumed the link, it made a second relationship on a
+  link meant for one. A consumed single-use link now records which relationship consumed it (an opaque reference in
+  the capability's `clientData`, which `access-info` returns to the link holder: no access id is put there), and an
+  accept, delivered or retried, passes on a consumed link only for that relationship; any other is refused with
+  `cmc-capability-consumed` before anything is written. An accept whose link another accept consumed while it was
+  being handled is refused the same way when it reaches the consume, before its accepter is told anything (no
+  inbox copy, no back-channel): it is never paired. A link consumed by an earlier release is refused the same way.
+  A retried accept takes the link's claim like a delivered one (`cmc-incoming-accept-link-claimed`, retryable, while
+  another accepter's accept is handled), and one that cannot read its link fails retryably
+  (`cmc-incoming-accept-capability-unreadable`) instead of going on.
+
+### Fix (CMC): an accept whose handling is cut on the requester's core is finished after a restart
+
+- The requester's core now records an accept received through an invite link before it handles it, and its retry
+  loop finishes one whose handling was cut (a worker stopped or crashed between two writes): relationship, link
+  consumed, invite stamped, inbox copy and back-channel are completed, each once. Before, an accept cut after the
+  link was consumed never paired, and the accepting side released its grant after its retries. New retryable reason
+  `cmc-incoming-accept-unfinished` (the record's, seen in the retry queue only).
+- Open links: an accepting core whose delivery was cut and whose next attempt is answered
+  `cmc-capability-already-accepted-by-you` keeps its grant and waits for the pairing, as it does for a consumed
+  single-use link, instead of deleting it (the subject then read "already accepted" on every new click while the
+  requester's relationship pointed at a deleted grant).
+- An accept whose handling was cut after its relationship was made, and whose link the requester withdrew before
+  it was finished, is finished all the same (the join was made before the withdrawal); any other accept on a
+  withdrawn link is still refused with `cmc-capability-invalidated`.
+- Needs the retry loop (`cmc.retryLoop.enabled`, on by default). No change on the wire. Not covered: a requester
+  core that stays down longer than the accepting side keeps its grant (about 22 minutes).
+
 ### Fix: command-line tools print only their output on stdout
 
 With console logs on (as `production-config.yml` has them), `bin/admin.js limits report --json`,

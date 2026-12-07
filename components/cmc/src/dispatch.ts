@@ -52,6 +52,7 @@ const retryQueueMod = require('./retryQueue.ts');
 const outbound = require('./outbound.ts');
 const credentialScrub = require('./credentialScrub.ts');
 const { isAccountGoneError } = require('./accountWriteGuard.ts');
+const { CmcErrorIds } = require('./errorIds.ts');
 
 /**
  * Log a write of this loop that failed. A write refused because the account
@@ -198,6 +199,10 @@ type DispatchDeps = {
   // invite link waits for its handling (INCOMING_ACCEPT_SYNC_BUDGET_MS when
   // absent).
   incomingAcceptSyncBudgetMs?: number;
+  // The single-use link claim the responses-stream write hook takes
+  // (capabilityResponseHook.ts): an accept the retry loop runs again takes it
+  // too (handleIncomingAccept). Wired for live and retry dispatch alike.
+  claimAccept?: (userId: string, capabilityId: string, accepter: string) => Promise<boolean>;
 };
 
 type DispatchResult = {
@@ -283,6 +288,30 @@ async function dispatch (params: {
     return { handled: false, eventType: event.type, status: 'skipped', reason: 'server-record' };
   }
 
+  // An accept received through an invite link is recorded in the retry queue
+  // BEFORE it is handled (a pending record, first due after
+  // INCOMING_ACCEPT_RESUME_AFTER_MS): a handling cut between two of its
+  // writes (a worker stopped or crashed) is then finished by the retry loop
+  // after a restart, each step once (handleIncomingAccept judges a re-run).
+  // Settled once the handling reached a verdict, re-armed with the real
+  // reason when it failed retryably (markFailed). A record that cannot be
+  // written (no seal, storage) leaves the accept handled unguarded, as before.
+  // Live only: a re-dispatch is the record's own run.
+  let guard: GuardRecord | null = null;
+  if (isIncomingAccept(event) && deps.retryContext == null && deps.enqueueRetries !== false && deps.mall.events.create != null) {
+    try {
+      guard = await retryQueueMod.enqueueRetry({
+        userId,
+        trigger: event,
+        failureReason: CmcErrorIds.INCOMING_ACCEPT_UNFINISHED,
+        notBeforeMs: INCOMING_ACCEPT_RESUME_AFTER_MS,
+        deps: { mall: deps.mall, dispatch, dispatchDeps: deps, logger: deps.logger },
+      });
+    } catch (err: unknown) {
+      logWriteFailure(deps, 'cmc/dispatch: the record that resumes a cut accept could not be written (handled without it)', err, { eventId: event.id });
+    }
+  }
+
   // Stamp 'delivered' before running the handler (the handler may overwrite
   // to 'completed' or 'failed'; 'delivered' is the explicit "we've taken the
   // event off the queue" indicator).
@@ -319,7 +348,7 @@ async function dispatch (params: {
   } catch (err: unknown) {
     return await markFailed(deps, userId, event, 'cmc-dispatch-self-identity-failed', {
       message: String((err as Error)?.message ?? err),
-    });
+    }, guard);
   }
 
   // Loop avoidance: events created by a counterparty access on this user's
@@ -513,7 +542,7 @@ async function dispatch (params: {
   } catch (err: unknown) {
     return await markFailed(deps, userId, event, 'cmc-dispatch-handler-threw', {
       message: String((err as Error)?.message ?? err),
-    });
+    }, guard);
   }
 
   if (result?.ok) {
@@ -566,6 +595,7 @@ async function dispatch (params: {
       outcome: result?.outcome,
       residuals: result?.residuals,
     });
+    if (guard != null) await settleGuard(deps, userId, guard);
     return {
       handled: true,
       eventType: event.type,
@@ -580,8 +610,21 @@ async function dispatch (params: {
     userId,
     event,
     result?.reason || 'cmc-dispatch-handler-failed',
-    result?.detail
+    result?.detail,
+    guard
   );
+}
+
+/** A retry record written before an incoming accept is handled (see dispatch). */
+type GuardRecord = { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[]; time?: number; createdBy?: string };
+
+/** Settle the record of an accept whose live handling reached a verdict; a failure is logged (the loop then runs the accept once more, harmlessly). */
+async function settleGuard (deps: DispatchDeps, userId: string, guard: GuardRecord): Promise<void> {
+  try {
+    await retryQueueMod.settleRecord({ userId, record: guard, deps: { mall: deps.mall } });
+  } catch (err: unknown) {
+    logWriteFailure(deps, 'cmc/dispatch: the record of a handled accept could not be settled (it is run once more)', err, { retryEventId: guard.id });
+  }
 }
 
 async function markCompleted (deps: DispatchDeps, userId: string, event: CmcEvent, extra: Partial<HandlerResult> & Record<string, unknown>): Promise<DispatchResult> {
@@ -615,17 +658,28 @@ async function markFailed (
   userId: string,
   event: CmcEvent,
   reason: string,
-  detail?: unknown
+  detail?: unknown,
+  // The record written before an incoming accept was handled: re-armed with
+  // this failure when it is retryable (one record per accept, never two),
+  // settled once the failure is stamped when it is not.
+  guard?: GuardRecord | null
 ): Promise<DispatchResult> {
   // Auto-enqueue a retry for retryable failures (default on; tests opt out
   // by setting enqueueRetries=false). Some types are never queued, whatever
   // the reason: checked before the reason classifier, which treats an
   // unknown reason as retryable.
+  const retryable = !NEVER_ENQUEUE_TYPES.has(event.type) && retryQueueMod.isRetryableReason(reason, detail);
   const shouldQueue = deps.enqueueRetries !== false &&
-    !NEVER_ENQUEUE_TYPES.has(event.type) &&
-    retryQueueMod.isRetryableReason(reason, detail) &&
+    retryable &&
     deps.mall.events.create != null;
-  if (shouldQueue) {
+  if (guard != null && retryable) {
+    try {
+      await retryQueueMod.rearmRecord({ userId, record: guard, failureReason: reason, failureDetail: detail, deps: { mall: deps.mall } });
+    } catch (err: unknown) {
+      // Still pending under its first schedule: the loop runs the accept then.
+      logWriteFailure(deps, 'cmc/dispatch: the record of an accept that failed could not be re-armed (it runs on its first schedule)', err, { eventId: event.id, retryEventId: guard.id });
+    }
+  } else if (guard == null && shouldQueue) {
     try {
       await retryQueueMod.enqueueRetry({
         userId,
@@ -663,6 +717,7 @@ async function markFailed (
       logWriteFailure(deps, 'cmc/dispatch: failed to mark trigger as failed', err, { eventId: event.id, reason });
     }
   }
+  if (guard != null && !retryable) await settleGuard(deps, userId, guard);
   return { handled: true, eventType: event.type, status: 'failed', reason, detail };
 }
 
@@ -710,6 +765,16 @@ function isIncomingAccept (event: CmcEvent): boolean {
  * back.
  */
 const INCOMING_ACCEPT_SYNC_BUDGET_MS = 5000;
+
+/**
+ * How long after an accept delivered through an invite link was received the
+ * retry loop may first run it again, should its handling have been cut (the
+ * record written before it is handled, see dispatch). Well above the longest
+ * live handling (the identity check, the grant read, the back-channel post:
+ * each bounded by its own timeout, under a minute together), so the loop does
+ * not run an accept beside its live handling.
+ */
+const INCOMING_ACCEPT_RESUME_AFTER_MS = 120_000;
 
 /**
  * At most this many accept deliveries of one account wait for their handling
@@ -1011,5 +1076,6 @@ export {
   SYNC_DISPATCH_TYPES,
   NEVER_ENQUEUE_TYPES,
   INCOMING_ACCEPT_SYNC_BUDGET_MS,
+  INCOMING_ACCEPT_RESUME_AFTER_MS,
   MAX_WAITING_ACCEPTS_PER_ACCOUNT,
 };

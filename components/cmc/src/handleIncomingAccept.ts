@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
-import type { CmcLogger, CmcAccessLike as AccessLike, MallLike, VerifyCounterparty } from './_types.ts';
+import type { CmcLogger, CmcAccessLike as AccessLike, MallLike, RetryContext, VerifyCounterparty } from './_types.ts';
 import type { Features } from './features.ts';
 import type { MemberSweep } from './memberSweep.ts';
 import type { ConfirmGrant } from './counterpartyIdentity.ts';
@@ -72,6 +72,7 @@ const relationshipRecord: typeof import('./relationshipRecord.ts') = require('./
 const counterpartyIdentity: typeof import('./counterpartyIdentity.ts') = require('./counterpartyIdentity.ts');
 const counterpartyConflict: typeof import('./counterpartyConflict.ts') = require('./counterpartyConflict.ts');
 const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
+const { accepterClaimKey }: typeof import('./capabilityResponseHook.ts') = require('./capabilityResponseHook.ts');
 const crypto = require('node:crypto');
 
 type Counterparty = { username: string; host: string };
@@ -128,6 +129,11 @@ async function handleIncomingAccept (params: {
     confirmGrant?: ConfirmGrant;
     // Which platforms this one exchanges with (peerHostGate.ts).
     peerPolicy?: PeerHostPolicy;
+    // Set by the retry loop on a re-dispatch (absent live).
+    retryContext?: RetryContext;
+    // The single-use claim (the write hook's, capabilityResponseHook.ts),
+    // taken by a re-dispatched accept. Absent, a re-run takes none.
+    claimAccept?: (userId: string, capabilityId: string, accepter: string) => Promise<boolean>;
   };
 }): Promise<IncomingAcceptResult> {
   const { userId, acceptEvent, selfIdentity, deps } = params;
@@ -314,6 +320,9 @@ async function handleIncomingAccept (params: {
   // duplicated under the new name. Looked up here: its features cap the
   // resolution that follows.
   let existingForScope: AccessLike | null = null;
+  // The lookup threw: which relationship this accept has is unknown, which is
+  // not the same as none (judgeConsumed).
+  let relationshipLookupFailed = false;
   if (Array.isArray(accessList) && typeof mall.accesses.update === 'function') {
     try {
       existingForScope = relationshipKey.selectRelationshipAccess({
@@ -327,6 +336,7 @@ async function handleIncomingAccept (params: {
         logger: deps.logger,
       });
     } catch (err: unknown) {
+      relationshipLookupFailed = true;
       // Non-fatal: fall through to create, which has its own duplicate path.
       deps.logger?.warn?.('cmc/handleIncomingAccept: back-channel reuse lookup failed', {
         error: String((err as Error)?.message || err),
@@ -397,6 +407,91 @@ async function handleIncomingAccept (params: {
   const collectorStream = C.collectorStreamUnder(scopeStreamId, peerSlug);
   const remoteChatStreamId: string | null = negotiatedFeatures.chat ? C.chatStreamUnder(scopeStreamId, selfSlug) : null;
   const remoteCollectorStreamId = C.collectorStreamUnder(scopeStreamId, selfSlug);
+
+  // An accept re-dispatched by the retry loop (`retryContext`): a re-run of an
+  // accept whose handling failed or was cut. The write hook's checks (link
+  // state, single-use claim) were made when the accept was written, possibly
+  // long ago, so a re-run makes them again here, failing closed.
+  const isRetry = deps.retryContext != null;
+
+  // The capability this accept came through. Stamped on the back-channel
+  // access: for an open-link invite, the relationship accesses carrying it ARE
+  // the list of who joined. Also used below to consume the link and enrich the
+  // mirror. `capabilityIdToConsume` is resolved at the top, from the stream.
+  // An accept on a responses stream is written with the capability token, so
+  // its `createdBy` names the capability access: read it by id rather than
+  // scanning every access. `<accessId> <callerId>` when a callerId was given.
+  const createdBy = typeof acceptEvent.createdBy === 'string' ? acceptEvent.createdBy : '';
+  const capabilityAccessIdHint = createdBy.split(' ')[0] || null;
+
+  // Look up the local capability access once, before anything is written.
+  // Three consumers below: the back-channel access's `inviteEventId` stamp,
+  // the inbox-mirror enrichment, and the state-flip block. The accepter's
+  // plugin only knows `capabilityId` from the URL/cap-id; only the requester
+  // (here) can read `clientData.cmc.requestEventId`, which is the original
+  // invite trigger event id from `consent/request-cmc`, the one the doctor's
+  // app uses with `cmc.revokeRelationship({inviteEventId})`.
+  let capabilityAccess: { id?: string; token?: string; [k: string]: unknown } | null = null;
+  if (typeof capabilityIdToConsume === 'string' && capabilityIdToConsume.length > 0) {
+    try {
+      capabilityAccess = await capabilityMod.findCapabilityAccess({
+        userId, capabilityId: capabilityIdToConsume, accessId: capabilityAccessIdHint, deps: { mall },
+      });
+    } catch (err: unknown) {
+      if (isRetry) return capabilityUnreadable(capabilityIdToConsume, 'capability-read-failed');
+      deps.logger?.warn?.('cmc/handleIncomingAccept: capability access lookup failed (non-fatal)', {
+        capabilityId: capabilityIdToConsume,
+        error: String((err as Error)?.message || err),
+      });
+    }
+    // A re-run through a link whose capability access is gone (deleted, which
+    // is how a link is torn down for good): no write hook vouches for it.
+    if (isRetry && capabilityAccess == null) return { ok: false, reason: CmcErrorIds.CAPABILITY_INVALIDATED };
+  }
+  // The responses-stream write-hook checked the capability state when the
+  // accept was written; the requester may have withdrawn the link
+  // (handleInvalidateLink) in the window since. Re-read it here, before minting
+  // the relationship, and refuse if it flipped, so an accept racing a
+  // withdrawal does not open a relationship the requester believes closed.
+  // A re-run whose relationship through this link already exists (its earlier
+  // run was cut after the mint) finishes a join made before the link was
+  // withdrawn, which the accepter treats as valid: a withdrawal since does not
+  // stop it. The relationship is this accepter's (`mayHealRelationship`
+  // passed above: same endpoint).
+  const resumesOwnJoin = isRetry && existingForScope != null && typeof capabilityIdToConsume === 'string' &&
+    (existingForScope.clientData?.cmc as { capabilityId?: unknown } | undefined)?.capabilityId === capabilityIdToConsume;
+  const capabilityStateNow =
+    (capabilityAccess?.clientData as { cmc?: { capability?: { state?: string } } } | undefined)?.cmc?.capability?.state;
+  if (capabilityStateNow === 'invalidated' && !resumesOwnJoin) {
+    return { ok: false, reason: CmcErrorIds.CAPABILITY_INVALIDATED };
+  }
+  // A consumed single-use link admits only the accept that consumed it.
+  // Whether the relationships this accept is judged against were read: the
+  // account's accesses listed, and this accept's looked up among them.
+  const relationshipsRead = accessList !== undefined && !relationshipLookupFailed;
+  const consumedVerdict = judgeConsumed(capabilityAccess, existingForScope, relationshipsRead, capabilityIdToConsume, acceptEvent, deps.logger);
+  if (consumedVerdict != null) return consumedVerdict;
+  // A re-run on a single-use link takes the link's claim, as the write hook
+  // does for a delivered accept, in the same name (its accepter): while
+  // another accepter's accept is handled, this one does not run beside it.
+  // Refused, or a claim store that cannot answer: retried, nothing written
+  // (the next attempt meets an open link, or a consumed one, judged above).
+  if (isRetry && capabilityAccess != null && typeof capabilityIdToConsume === 'string' && typeof deps.claimAccept === 'function') {
+    const mode = (capabilityAccess.clientData as { cmc?: { capability?: { mode?: string } } } | undefined)?.cmc?.capability?.mode;
+    if (mode !== 'open-link') {
+      let claimed = false;
+      try {
+        claimed = await deps.claimAccept(userId, capabilityIdToConsume, accepterClaimKey(acceptEvent.content?.from));
+      } catch (err: unknown) {
+        deps.logger?.warn?.('cmc/handleIncomingAccept: the link claim of a retried accept failed (retried)', {
+          capabilityId: capabilityIdToConsume, error: String((err as Error)?.message || err),
+        });
+      }
+      if (!claimed) {
+        return { ok: false, reason: CmcErrorIds.INCOMING_ACCEPT_LINK_CLAIMED, detail: { capabilityId: capabilityIdToConsume } };
+      }
+    }
+  }
 
   // Provision the anchor streams (no chat leaf without chat). Idempotent.
   const provisioned = await anchors.provisionAnchorStreams({
@@ -469,46 +564,6 @@ async function handleIncomingAccept (params: {
     ? '--' + crypto.createHash('sha1').update(scopeStreamId).digest('hex').slice(0, 12)
     : '';
   const accessName = 'cmc-back-channel-' + appCode + '--' + peerSlug + scopeSuffix;
-  // The capability this accept came through. Stamped on the back-channel
-  // access: for an open-link invite, the relationship accesses carrying it ARE
-  // the list of who joined. Also used below to consume the link and enrich the
-  // mirror. `capabilityIdToConsume` is resolved at the top, from the stream.
-  // An accept on a responses stream is written with the capability token, so
-  // its `createdBy` names the capability access: read it by id rather than
-  // scanning every access. `<accessId> <callerId>` when a callerId was given.
-  const createdBy = typeof acceptEvent.createdBy === 'string' ? acceptEvent.createdBy : '';
-  const capabilityAccessIdHint = createdBy.split(' ')[0] || null;
-
-  // Look up the local capability access once. Three consumers below: the
-  // back-channel access's `inviteEventId` stamp, the inbox-mirror enrichment,
-  // and the state-flip block. The accepter's plugin only knows `capabilityId`
-  // from the URL/cap-id; only the requester (here) can read
-  // `clientData.cmc.requestEventId`, which is the original invite trigger event
-  // id from `consent/request-cmc` — the one the doctor's app uses with
-  // `cmc.revokeRelationship({inviteEventId})`.
-  let capabilityAccess: { id?: string; token?: string; [k: string]: unknown } | null = null;
-  if (typeof capabilityIdToConsume === 'string' && capabilityIdToConsume.length > 0) {
-    try {
-      capabilityAccess = await capabilityMod.findCapabilityAccess({
-        userId, capabilityId: capabilityIdToConsume, accessId: capabilityAccessIdHint, deps: { mall },
-      });
-    } catch (err: unknown) {
-      deps.logger?.warn?.('cmc/handleIncomingAccept: capability access lookup failed (non-fatal)', {
-        capabilityId: capabilityIdToConsume,
-        error: String((err as Error)?.message || err),
-      });
-    }
-  }
-  // The responses-stream write-hook checked the capability state when the
-  // accept was written; the requester may have withdrawn the link
-  // (handleInvalidateLink) in the window since. Re-read it here, before minting
-  // the relationship, and refuse if it flipped, so an accept racing a
-  // withdrawal does not open a relationship the requester believes closed.
-  const capabilityStateNow =
-    (capabilityAccess?.clientData as { cmc?: { capability?: { state?: string } } } | undefined)?.cmc?.capability?.state;
-  if (capabilityStateNow === 'invalidated') {
-    return { ok: false, reason: CmcErrorIds.CAPABILITY_INVALIDATED };
-  }
   const inviteEventId: string | null =
     ((capabilityAccess?.clientData as { cmc?: { requestEventId?: string } } | undefined)?.cmc?.requestEventId ?? null) as string | null;
   // The offer copy this accept answers, already on the wire from the accepter
@@ -585,6 +640,8 @@ async function handleIncomingAccept (params: {
         userId, capabilityId: capabilityIdToConsume, accessId: capabilityAccess?.id ?? capabilityAccessIdHint, deps: { mall },
       });
     } catch (err: unknown) {
+      // A re-run has no recent write-hook check to stand on: retried.
+      if (isRetry) return capabilityUnreadable(capabilityIdToConsume, 'capability-read-failed');
       // A storage error is not a verdict: the responses-stream write hook
       // already checked this capability once when the accept was written, so
       // the mint goes on with that check, and the failure is logged.
@@ -594,7 +651,7 @@ async function handleIncomingAccept (params: {
     }
     if (fresh !== undefined) {
       const freshState = (fresh?.clientData as { cmc?: { capability?: { state?: string } } } | undefined)?.cmc?.capability?.state;
-      if (freshState === 'invalidated') {
+      if (freshState === 'invalidated' && !resumesOwnJoin) {
         return { ok: false, reason: CmcErrorIds.CAPABILITY_INVALIDATED };
       }
       // The access found a moment ago is gone (deleted since, which is how a
@@ -605,6 +662,10 @@ async function handleIncomingAccept (params: {
       if (fresh == null && capabilityAccess != null) {
         return { ok: false, reason: CmcErrorIds.CAPABILITY_INVALIDATED };
       }
+      // Consumed since the first read: by this very accept (its own earlier
+      // run, or a delivery of it racing this one), or refused.
+      const consumedNow = judgeConsumed(fresh, existingForScope, relationshipsRead, capabilityIdToConsume, acceptEvent, deps.logger);
+      if (consumedNow != null) return consumedNow;
     }
   }
   // A relationship we already hold for this scope is healed in place.
@@ -764,14 +825,19 @@ async function handleIncomingAccept (params: {
   // `capabilityIdToConsume` and `capabilityAccess` were resolved above
   // (for the inbox-mirror enrichment). Reuse to avoid a second lookup.
   if (typeof capabilityIdToConsume === 'string' && capabilityIdToConsume.length > 0) {
+    let consumed: Awaited<ReturnType<typeof capabilityMod.markCapabilityConsumed>> | null = null;
     try {
       if (capabilityMode === 'single-use' || capabilityMode == null) {
         // Default 'single-use' for legacy capabilities minted before
         // this field existed.
-        await capabilityMod.markCapabilityConsumed({
+        // The relationship this accept made is recorded as the link's
+        // consumer: an accept run again on the consumed link passes only for
+        // it (judgeConsumed).
+        consumed = await capabilityMod.markCapabilityConsumed({
           userId,
           capabilityId: capabilityIdToConsume,
           accessId: capabilityAccess?.id ?? capabilityAccessIdHint,
+          consumedBy: access.id ?? null,
           deps: { mall, logger: deps.logger },
         });
       }
@@ -780,6 +846,19 @@ async function handleIncomingAccept (params: {
         capabilityId: capabilityIdToConsume,
         error: String((err as Error)?.message || err),
       });
+    }
+    // The link was consumed since the re-read above, and not by this
+    // relationship: another accept took it while this handling ran (one that
+    // outlived its claim, or two let through when the claim could not be
+    // taken). This one stops here: the invite is not stamped for it, no inbox
+    // copy, no back-channel, so its accepter is never paired through a link
+    // another accept consumed.
+    if (consumed?.alreadyConsumed === true &&
+        (typeof access.id !== 'string' || consumed.consumedBy !== capabilityMod.consumedByRef(access.id))) {
+      deps.logger?.info?.('cmc/handleIncomingAccept: the single-use link was consumed by another accept during this handling; not paired', {
+        acceptEventId: acceptEvent.id ?? null, capabilityId: capabilityIdToConsume,
+      });
+      return { ok: false, reason: CmcErrorIds.CAPABILITY_CONSUMED, detail: { cause: 'consumed-by-another', backChannelAccessId: access.id ?? null } };
     }
   }
 
@@ -812,7 +891,12 @@ async function handleIncomingAccept (params: {
   // back-channel access is already created so the app can be notified
   // separately even if this mirror fails (e.g. inbox stream not yet
   // provisioned and lazy-provision didn't run on this code path).
-  if (acceptEvent.streamIds?.includes(C.NS_INBOX) !== true && deps.mall.events != null) {
+  // A re-run writes the mirror once: an earlier run of this accept (cut after
+  // its mirror) left one, which is kept as it is.
+  const mirrorWritten = isRetry && access.id != null
+    ? await hasInboxMirror({ userId, mall, backChannelAccessId: access.id, acceptEvent, inviteEventId, logger: deps.logger })
+    : false;
+  if (acceptEvent.streamIds?.includes(C.NS_INBOX) !== true && deps.mall.events != null && !mirrorWritten) {
     try {
       // Augment the mirror's content with handles the doctor's app can
       // only discover via the requester side:
@@ -1027,6 +1111,84 @@ function refuseForeignHeal (existing: AccessLike, logger?: CmcLogger): IncomingA
     accessId: existing.id ?? null,
   });
   return { ok: false, reason: 'cmc-incoming-accept-counterparty-endpoint-mismatch' };
+}
+
+/**
+ * A consumed single-use link admits only the accept that consumed it: the one
+ * whose relationship (`existing`, resolved by counterparty and scope) is the
+ * access the link names as its consumer (`capability.consumedBy`,
+ * capability.consumedByRef). Any other accept is refused as consumed, before
+ * anything is written. The write hook refuses an accept on a consumed link
+ * when it is written; an accept reaches here on a consumed link only when it
+ * races its own earlier delivery, or when the retry loop runs it again after a
+ * failure or a cut, possibly once another accepter took the link. A link
+ * consumed by an earlier release (no reference) is refused: nothing tells
+ * whose consume it was. Null when the link is not consumed, or consumed by
+ * this accept.
+ */
+function judgeConsumed (
+  capabilityAccess: object | null | undefined,
+  existing: AccessLike | null,
+  relationshipsRead: boolean,
+  capabilityId: string | null,
+  acceptEvent: { id?: string },
+  logger?: CmcLogger
+): IncomingAcceptResult | null {
+  const capability = ((capabilityAccess as { clientData?: unknown } | null | undefined)?.clientData as { cmc?: { capability?: { state?: unknown; consumedBy?: unknown } } } | undefined)?.cmc?.capability;
+  if (capability?.state !== 'consumed') return null;
+  const consumedBy = capability.consumedBy;
+  if (existing != null && typeof existing.id === 'string' && typeof consumedBy === 'string' &&
+      consumedBy === capabilityMod.consumedByRef(existing.id)) {
+    return null;
+  }
+  // Which relationships this account holds could not be read, or this
+  // accept's could not be looked up among them: whether the consume is this
+  // accept's is unknown. Retried.
+  if (existing == null && !relationshipsRead) return capabilityUnreadable(capabilityId, 'relationships-unreadable');
+  logger?.info?.('cmc/handleIncomingAccept: an accept on a single-use link another accept consumed was refused', {
+    acceptEventId: acceptEvent.id ?? null, capabilityId,
+  });
+  return { ok: false, reason: CmcErrorIds.CAPABILITY_CONSUMED };
+}
+
+/**
+ * Whether the inbox already holds this accept's mirror: an inbox accept on
+ * the same relationship (`backChannelAccessId`) answering the same accept
+ * (`acceptEventId`, when the delivered accept carries one; else the same
+ * invite). A read that fails answers false: a second mirror is the lesser
+ * fault than none.
+ */
+async function hasInboxMirror (params: {
+  userId: string;
+  mall: MallLike;
+  backChannelAccessId: string;
+  acceptEvent: { content?: Record<string, unknown> };
+  inviteEventId: string | null;
+  logger?: CmcLogger;
+}): Promise<boolean> {
+  const { userId, mall, backChannelAccessId, acceptEvent, inviteEventId } = params;
+  if (mall.events?.get == null) return false;
+  const acceptEventId = typeof acceptEvent.content?.acceptEventId === 'string' && acceptEvent.content.acceptEventId.length > 0
+    ? acceptEvent.content.acceptEventId
+    : null;
+  try {
+    const inbox = await mall.events.get(userId, { streams: [{ any: [C.NS_INBOX] }], types: [C.ET_ACCEPT], limit: 100 }) as Array<{ type?: string; content?: Record<string, unknown> }>;
+    return (Array.isArray(inbox) ? inbox : []).some((e) => {
+      const c = e?.content;
+      if (e?.type !== C.ET_ACCEPT || c?.backChannelAccessId !== backChannelAccessId) return false;
+      return acceptEventId != null ? c.acceptEventId === acceptEventId : (c.inviteEventId ?? null) === inviteEventId;
+    });
+  } catch (err: unknown) {
+    params.logger?.warn?.('cmc/handleIncomingAccept: the inbox could not be read for an earlier mirror (writing one)', {
+      error: String((err as Error)?.message || err),
+    });
+    return false;
+  }
+}
+
+/** The retryable failure of a re-run that could not read what it is judged against. */
+function capabilityUnreadable (capabilityId: string | null, cause: string): IncomingAcceptResult {
+  return { ok: false, reason: CmcErrorIds.INCOMING_ACCEPT_CAPABILITY_UNREADABLE, detail: { capabilityId, cause } };
 }
 
 /** The capability id of the first responses stream among `streamIds`, or null. */
