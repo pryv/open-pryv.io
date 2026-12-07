@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Operator tools: `cmc-scrub-credentials --legacy-collector` reaches every field of a record (security)
+
+- **Only if your platform hosted a legacy collector app.** The rewrite of 2.0.0-rc.100 removed the token from
+  `apiEndpoint`, `accessInfo` and `deactivatedDetail` only; a token stored anywhere else in the same record stayed
+  (reported as `NOT CLEANED`). Now, in each record (head, version row, trashed or kept deleted record), the user part
+  of every URL in any field goes, at any depth, and then every occurrence of each token so found (8 characters or
+  more) is cut out of every string of that record: a token in a query (`?auth=`), under another key of `accessInfo`,
+  in `type`, in `requesterEventId` or in a field of no known shape. A property whose whole value is such a token is
+  removed, as `accessInfo.token` is. Each place is a `record` entry of the report, its `field` being the field of the
+  content (`other` for a field of no known shape).
+- Not reached: a token that a record holds only as plain text (in no URL and not as `accessInfo.token` of that same
+  record), which cannot be told from other text, and a token used as a property name. A token that an earlier run
+  already removed from a record's URL can no longer be found, so the plain copies of it elsewhere in that record stay.
+- **Platforms that ran the 2.0.0-rc.100 rewrite already: run it again.** On every core
+  `node bin/cmc-scrub-credentials.js --legacy-collector --dry-run --report <new file>`, then without `--dry-run`
+  (with `--report <another new file>`), then the dry run again until it finds 0 to rewrite, then start a NEW FULL
+  backup (an incremental one does not carry the rewritten rows).
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

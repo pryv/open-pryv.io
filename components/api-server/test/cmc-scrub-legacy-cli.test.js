@@ -196,13 +196,14 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     line(RESPONSE + ' [inbox]', 1, 1, 1, 1, 1, 0);
     line(RESPONSE + ' [archive]', 2, 1, 0, 0, 1, 0);
     line(INVITE + ' [pending]', 1, 0, 0, 0, 0, 0);
-    line(INVITE + ' [active]', 3, 3, 1, 1, 1, 0);
+    // [active]: the token of `customData` names nothing on this core (elsewhere).
+    line(INVITE + ' [active]', 3, 3, 1, 1, 1, 1);
     line(INVITE + ' [error]', 3, 2, 0, 0, 1, 1);
     const live = out.split('\n').filter((l) => l.includes('LIVE access'));
     assert.strictEqual(live.length, 1, out);
     assert.ok(live[0].includes(patient + '/' + accessIds.live + ' (shared), named by event(s) '), live[0]);
     for (const key of ['inbox', 'active', 'deleted', 'other']) assert.ok(live[0].includes(ids[key]), key + ': ' + live[0]);
-    assert.match(out, /NOT CLEANED: 1 row\(s\) hold a credential in field: customData/);
+    assert.ok(!out.includes('NOT CLEANED'), 'any field is rewritten: ' + out);
     assert.ok(out.includes('NOT UNDERSTOOD: apiEndpoint of event ' + ids.odd + ' '), out);
     assert.ok(!out.includes('clientData holds'), 'no access of the doctor holds a copy');
     assert.deepStrictEqual(await allRows(doctor), before, 'nothing written');
@@ -242,7 +243,7 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     const out = runCli(doctor, ['--legacy-collector', '--report', file]) + runCli(patient, ['--legacy-collector']);
     const report = readReport(file);
     assert.deepStrictEqual([report[0].kind, report[0].mode], ['run', 'rewrite']);
-    assert.strictEqual(report.filter((e) => e.kind === 'record').length, 9);
+    assert.strictEqual(report.filter((e) => e.kind === 'record').length, 10);
     assert.deepStrictEqual([report.at(-1).kind, report.at(-1).complete, report.at(-1).totals.rewritten, report.at(-1).totals.versions], ['end', true, 7, 2]);
     assert.match(out, /Run the dry run again, until it finds 0 to rewrite/);
     assert.match(out, /--legacy-collector: rewrite\n/);
@@ -256,6 +257,7 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
       const row = rows.get(ids[key]);
       const was = before.get(ids[key]);
       const content = { ...was.content, apiEndpoint: ApiEndpoint.build(owner) };
+      if (key === 'active') content.customData = { u: 'https://c.example.com/' };
       if (content.accessInfo != null) {
         content.accessInfo = { ...content.accessInfo };
         delete content.accessInfo.token;
@@ -277,6 +279,44 @@ describe('[LGCC] bin/cmc-scrub-credentials.js --legacy-collector', function () {
     }
     // The copies in clientData are still reported: not rewritten.
     assert.ok(dry(patient).includes('(not rewritten): 2\n'));
+  });
+
+  it('[LGCG] a token found in a row is removed from every field of it, each place reported, and a second run finds nothing', async function () {
+    const withQuery = ApiEndpoint.build(doctor) + '?auth=' + tokens.doctor;
+    await event(patient, 'reach', {
+      type: REQUEST,
+      streamIds: ['app-client-dr-form'],
+      content: {
+        type: ApiEndpoint.build(doctor, tokens.doctor),
+        apiEndpoint: withQuery,
+        requesterEventId: 'r-' + tokens.doctor,
+        accessInfo: { id: accessIds.doctor, accessToken: tokens.doctor, user: { username: doctor } },
+        unknownField: { note: 'token ' + tokens.doctor },
+        status: 'Active'
+      }
+    });
+    const before = await rowOf(patient, ids.reach);
+    const dryRun = dry(patient);
+    assert.match(dryRun, /records rewritten\s+1 \(would be\)/);
+    assert.ok(dryRun.includes('LIVE access ' + doctor + '/' + accessIds.doctor + ' (shared), named by event(s) ' + ids.reach + '\n'), dryRun);
+    assert.ok(!dryRun.includes('NOT CLEANED') && !dryRun.includes('REFUSED'), dryRun);
+    const file = path.join(tmpDir, 'reach.jsonl');
+    runCli(patient, ['--legacy-collector', '--report', file]);
+    const places = readReport(file).filter((e) => e.kind === 'record').map((e) => [e.field, e.namedAccess.state, e.namedAccess.accessId]).sort();
+    assert.deepStrictEqual(places, ['accessInfo', 'apiEndpoint', 'other', 'requesterEventId', 'type'].map((f) => [f, 'alive', accessIds.doctor]));
+    const row = await rowOf(patient, ids.reach);
+    assert.deepStrictEqual(row.content, {
+      type: ApiEndpoint.build(doctor),
+      apiEndpoint: ApiEndpoint.build(doctor) + '?auth=',
+      requesterEventId: 'r-',
+      accessInfo: { id: accessIds.doctor, user: { username: doctor } },
+      unknownField: { note: 'token ' },
+      status: 'Active'
+    });
+    assert.deepStrictEqual({ ...row, content: null, integrity: null }, { ...before, content: null, integrity: null }, 'only the content and the integrity change');
+    assertIntegrity(row, 'reach');
+    assert.match(dry(patient), /records rewritten\s+0 \(would be\)/);
+    await mall.events.delete(patient, await mall.events.getOne(patient, ids.reach));
   });
 
   it('[LGC7] --report: a new file of mode 0600, refused when it exists or without --legacy-collector', async function () {

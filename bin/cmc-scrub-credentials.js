@@ -81,11 +81,21 @@
 // in the other party's. With this option the tool rewrites those, and only
 // those, the same way: the token goes, the rest of the URL stays (scheme, host,
 // port, path). See `components/cmc/src/legacyCollectorScrub.ts` for the shapes.
-//   - Removed: the user part of the URL(s) in `content.apiEndpoint`; in
-//     `request/collector-client-v1` also `content.accessInfo.token` (a whole
-//     `access-info` answer, which holds the token) and the user part of any
-//     URL in `accessInfo` and `deactivatedDetail`. Any other field stays; the
-//     ones that still hold a credential are counted by name.
+//   - Removed: the user part of every URL in any field of the content, at any
+//     depth (32 levels); in `request/collector-client-v1` also
+//     `content.accessInfo.token` (a whole `access-info` answer, which holds
+//     the token); then, in every string of the same row, every occurrence of
+//     each token so found (8 characters or more): cut out of a text, and a
+//     property whose whole value is that token is removed, as
+//     `accessInfo.token` is. A token in a query (`?auth=`), under another key
+//     or quoted in a message goes too.
+//   - NOT removed: a token that appears in a row only as plain text (never in a
+//     URL user part nor as `accessInfo.token` of that row), which cannot be
+//     told from any other text; a token shorter than 8 characters outside the
+//     URL user part that holds it; a token used as a property name. A token an
+//     earlier run already removed from a row's URL can no longer be found, so
+//     its plain copies elsewhere in that row stay. Fields still holding a
+//     credential are counted by name (NOT CLEANED).
 //   - Records are found by type, whatever their streams and their state
 //     (trashed, and deleted ones whose content the deletion mode kept).
 //   - Version rows are rewritten (those of a record deleted or changed to
@@ -129,8 +139,10 @@
 //   - first line `{ kind: 'run', mode: 'dry-run' | 'rewrite', started }`
 //   - `{ kind: 'record', account: { userId, username }, type, eventId,
 //     row: 'current' | 'version', eventState, recordState, field, namedAccess,
-//     clientDataCopy }`, one per token and place; `field` is `apiEndpoint`,
-//     `accessInfo.token`, `accessInfo` or `deactivatedDetail`; `namedAccess` is
+//     clientDataCopy }`, one per token and place; `field` is the field of the
+//     content holding it (a field of the three shapes: `apiEndpoint`,
+//     `accessInfo`, `deactivatedDetail`, `type`, `requesterEventId`, ...; any
+//     other is `other`) or `accessInfo.token`; `namedAccess` is
 //     `{ state: 'alive' | 'expired' | 'deleted', accessId, type, ownerUserId,
 //     ownerUsername }` (a deleted access keeps no token, so `deleted` also
 //     stands for a token no access of the account holds; `accessId` is null

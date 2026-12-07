@@ -316,20 +316,43 @@ describe('[LGCR] cmc/legacyCollectorRun', () => {
   });
 
   it('[LGR8] what is left and what cannot be checked is counted apart from what is clean', async () => {
+    const { takeLegacyCollector } = require('../src/legacyCollectorScrub.ts');
     const world = {
       doc: {
         rows: [
           invite('e1', own('pat')), invite('e2', 'tok@host.example.com/pat/'), invite('e3', 'https://to ken@host.example.com/pat/'),
-          { ...invite('e4', own('pat')), content: { name: 'n', customData: { u: own('pat', 'custom') } } }
+          { ...invite('e4', own('pat')), content: { name: 'n', customData: { u: own('pat', 'custom') } } },
+          { ...invite('e5', own('pat')), content: { name: 'kept', customData: { u: own('pat', 'custom') } } }
         ]
       },
       pat: { rows: [], accesses: [], unreadable: 2 }
     };
-    const { log, run } = setup(world);
+    // A finder that leaves e5 as it is: its field is reported, not cleaned.
+    const take = (type, content) => content?.name === 'kept' ? { cleaned: null, found: [], changed: 0, explained: 0 } : takeLegacyCollector(type, content);
+    const { log, run } = setup(world, { overrides: { take } });
     const { totals } = await run();
-    assert.deepEqual([totals.seen, totals.rewritten, totals.clean, totals.left, totals.notUnderstood, totals.unreadable], [4, 0, 1, 3, 2, 2]);
+    assert.deepEqual([totals.seen, totals.rewritten, totals.clean, totals.left, totals.notUnderstood, totals.unreadable], [5, 1, 1, 3, 2, 2]);
+    assert.deepEqual(world.doc.rows[3].content, { name: 'n', customData: { u: own('pat') } }, 'any field is rewritten');
     assert.match(out(log), /account pat\n {6}2 access row\(s\) not checked/, 'reported for an account with nothing else');
     assert.deepEqual(entries(log).filter((e) => e.kind !== 'end').map((e) => [e.kind, e.eventId, e.field]).sort(),
-      [['notCleaned', 'e4', 'customData'], ['notUnderstood', 'e2', 'apiEndpoint'], ['notUnderstood', 'e3', 'apiEndpoint']]);
+      [['notCleaned', 'e5', 'customData'], ['notUnderstood', 'e2', 'apiEndpoint'], ['notUnderstood', 'e3', 'apiEndpoint'], ['record', 'e4', 'customData']]);
+  });
+
+  it('[LGRE] a token found in a record is removed from every field of that row, the places reported, never the token', async () => {
+    const tok = 'tok-pat-0001';
+    const content = { name: 'n', apiEndpoint: own('pat', tok), customData: { note: 'shared ' + tok }, extra: tok };
+    const rows = [invite('e1', own('pat')), { ...invite('e1'), id: 'e2', content }];
+    rows[1].integrity = 'hash:e2:' + JSON.stringify(content);
+    const { log, run } = setup({ doc: { rows }, pat: patient(tok) });
+    const { totals } = await run();
+    assert.deepEqual(rows[1].content, { name: 'n', apiEndpoint: own('pat'), customData: { note: 'shared ' } });
+    assert.equal(rows[1].integrity, 'hash:e2:' + JSON.stringify(rows[1].content), 'integrity recomputed');
+    assert.deepEqual([totals.rewritten, totals.refused, totals.left], [1, 0, 0]);
+    const places = entries(log).filter((e) => e.kind === 'record').map((e) => [e.field, e.namedAccess.state]).sort();
+    assert.deepEqual(places, [['apiEndpoint', 'alive'], ['customData', 'alive'], ['other', 'alive']]);
+    assert.ok(!JSON.stringify(log).includes(tok));
+    // Nothing left: a second run rewrites nothing.
+    const again = setup({ doc: { rows }, pat: patient(tok) }, { dryRun: true });
+    assert.equal((await again.run()).totals.rewritten, 0);
   });
 });

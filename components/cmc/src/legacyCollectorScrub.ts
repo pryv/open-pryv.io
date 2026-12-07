@@ -5,7 +5,7 @@
  * Refer to LICENSE file
  */
 import {
-  hasClearCredential, sealStrings, takeUrlUserinfo, MAX_DEPTH
+  hasClearCredential, takeUrlUserinfo, MAX_DEPTH
 } from 'storages/interfaces/_shared/credentialStrings.ts';
 
 /**
@@ -23,16 +23,23 @@ import {
  *     `{ apiEndpoint, requesterEventId, requesterEventData, accessInfo, status, deactivatedDetail? }`
  *
  * What is removed, and nothing else:
- *   - the user part of the URL(s) in `apiEndpoint` (all three types);
- *   - in `request/collector-client-v1`, from `accessInfo` (a whole
- *     `access-info` answer): its `token`, which that method has always
- *     answered, and the user part of any URL in it (its `clientData` used to
- *     come with the endpoints stored there, tokens included);
- *   - in `request/collector-client-v1`, the user part of any URL in
- *     `deactivatedDetail`.
+ *   - the user part of every URL in any string of the content, whatever its
+ *     field and its depth (to MAX_DEPTH): `apiEndpoint`, but also `accessInfo`
+ *     (a whole `access-info` answer whose `clientData` used to come with
+ *     endpoints, tokens included), `deactivatedDetail` and any other field;
+ *   - in `request/collector-client-v1`, `accessInfo.token`, which that method
+ *     has always answered;
+ *   - then every occurrence, in any string of the content, of each token so
+ *     found that is at least MIN_TOKEN_LENGTH characters long (a shorter one
+ *     could match ordinary text): it is cut out of the string, and a property
+ *     whose whole value is such a token is removed, as `accessInfo.token` is.
+ *     A token in a query (`?auth=<token>`), a copy under another key, a token
+ *     quoted in a message: all go.
  *
- * Any other field is left as it is; `leftoverFields` names those that still
- * hold a credential, for the operator.
+ * A token that appears only bare (never in a URL user part nor as
+ * `accessInfo.token` of the same row) cannot be told from any other text: it
+ * stays. A token used as a property NAME stays too. `leftoverFields` names the
+ * fields that still hold a credential, for the operator.
  *
  * Used by `bin/cmc-scrub-credentials.js --legacy-collector` only: the running
  * core knows nothing of these records.
@@ -63,33 +70,44 @@ const KNOWN_FIELDS = new Set([
 const STATUS_WORD = /^[A-Za-z][A-Za-z-]{0,19}$/;
 
 /**
- * A token found in a record (never printed), the field holding it, the URL
- * that says where it belongs (without the token; null when it cannot be told)
- * and, when the URL is the record's endpoint (`isEndpoint`), the username and
- * the access id the record gives for it.
+ * Shorter than this, a token found is not looked for elsewhere in the content
+ * (it could be part of ordinary text), nor reported as left over.
  */
-type FoundCredential = { token: string; endpoint: string | null; field: string; isEndpoint: boolean; username?: string; accessId?: string };
+const MIN_TOKEN_LENGTH = 8;
+
+/**
+ * A token found in a record (never printed), the field holding it (a field
+ * of the three shapes, else `other`; `accessInfo.token`), the URL that says
+ * where it belongs (without the token; null when it cannot be told) and, when
+ * the URL is the record's endpoint (`isEndpoint`), the username and the access
+ * id the record gives for it. `bare`: a token already found elsewhere in the
+ * same content, removed here where it appeared as plain text.
+ */
+type FoundCredential = { token: string; endpoint: string | null; field: string; isEndpoint: boolean; username?: string; accessId?: string; bare?: boolean };
 
 /**
  * `cleaned`: the content without its tokens, null when there is nothing to
- * remove. `found`: the tokens removed. `changed`: the strings that differ or
- * are gone, counted on the result, independently of `found`: when some of them
- * has no token found (`accountedFor` is false), the row must be left.
+ * remove. `found`: the tokens removed, one per place. `changed`: the strings
+ * that differ or are gone, counted on the result, independently of the
+ * removal. `explained`: the strings the removal changed because of a URL user
+ * part or a token it found. When some changed string is not explained
+ * (`accountedFor` is false), the row must be left.
  */
-type Taken = { cleaned: Bag | null; found: FoundCredential[]; changed: number };
+type Taken = { cleaned: Bag | null; found: FoundCredential[]; changed: number; explained?: number };
 
 /** Whether the tokens found account for every string the removal changes. */
 function accountedFor (taken: Taken): boolean {
-  return taken.changed === 0 ? taken.found.length === 0 : taken.found.length >= taken.changed;
+  if (taken.changed === 0) return taken.found.length === 0;
+  return taken.found.length > 0 && (taken.explained ?? taken.found.length) >= taken.changed;
 }
 
 function isBag (value: unknown): value is Bag {
   return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** The fields of a record of `type` whose URLs are rewritten. */
-function urlFields (type: string): string[] {
-  return type === REQUEST ? ['apiEndpoint', 'accessInfo', 'deactivatedDetail'] : ['apiEndpoint'];
+/** The name a report gives to a top-level field. */
+function fieldName (key: string): string {
+  return KNOWN_FIELDS.has(key) ? key : 'other';
 }
 
 /**
@@ -98,37 +116,113 @@ function urlFields (type: string): string[] {
  * input is not mutated.
  */
 function takeLegacyCollector (type: unknown, content: Content): Taken {
-  const none: Taken = { cleaned: null, found: [], changed: 0 };
+  const none: Taken = { cleaned: null, found: [], changed: 0, explained: 0 };
   if (typeof type !== 'string' || !LEGACY_COLLECTOR_TYPES.includes(type) || !isBag(content)) return none;
-  const found: FoundCredential[] = [];
   const said = saidOfEndpoint(type, content);
-  const next: Bag = { ...content };
-  for (const key of urlFields(type)) {
-    if (!Object.hasOwn(content, key)) continue;
-    // Called on the strings with a URL user part, at any depth it reaches; nothing else changes.
-    next[key] = sealStrings(content[key], (text) => {
-      const { value, taken } = takeUrlUserinfo(text);
-      for (const { userinfo, url, whole } of taken) {
-        const isEndpoint = whole && key === 'apiEndpoint' && text === content.apiEndpoint;
-        found.push({ token: tokenOf(userinfo), endpoint: url, field: key, isEndpoint, ...(isEndpoint ? said : {}) });
+  const infoToken = type === REQUEST && holdsToken(content.accessInfo) ? content.accessInfo.token : null;
+  let endpoint = typeof content.apiEndpoint === 'string' ? takeUrlUserinfo(content.apiEndpoint).value : null;
+  if (endpoint != null && infoToken != null && infoToken.length >= MIN_TOKEN_LENGTH) endpoint = endpoint.split(infoToken).join('');
+  const extra: FoundCredential[] = infoToken == null
+    ? []
+    : [{ token: infoToken, endpoint, field: 'accessInfo.token', isEndpoint: true, ...said }];
+  const taken = takeEverywhere(content, [], (key, text, whole) => {
+    const isEndpoint = whole && key === 'apiEndpoint' && text === content.apiEndpoint;
+    return { isEndpoint, ...(isEndpoint ? said : {}) };
+  }, extra);
+  if (infoToken != null) {
+    // A short token (not removed as a value above) goes all the same: that is what the field holds.
+    const accessInfo = taken.value.accessInfo;
+    if (isBag(accessInfo) && Object.hasOwn(accessInfo, 'token')) {
+      const without = { ...accessInfo };
+      delete without.token;
+      taken.value.accessInfo = without;
+      taken.explained++;
+    }
+  }
+  const changed = changedStrings(content, taken.value);
+  return { cleaned: changed === 0 ? null : taken.value, found: taken.found, changed, explained: taken.explained };
+}
+
+/** Marks a property to remove (its whole value was a token). */
+const DROP = Symbol('drop');
+
+/**
+ * `value` (an object) without the URL user parts of any string in it and
+ * without any occurrence of the tokens: those found in its URL user parts,
+ * those of `extra` (found by the caller) and `known` (found elsewhere, not
+ * reported again here), the ones at least MIN_TOKEN_LENGTH long. Every place a
+ * token is removed is in `found`, attributed to the top-level key holding it.
+ * `explained`: the strings changed (or removed) for one of these reasons.
+ * @param describe what a URL user part found in top-level `key` says of its endpoint
+ */
+function takeEverywhere (
+  value: Bag,
+  known: readonly string[],
+  describe: (key: string, text: string, whole: boolean) => { isEndpoint: boolean; username?: string; accessId?: string },
+  extra: FoundCredential[] = []
+): { value: Bag; found: FoundCredential[]; explained: number } {
+  const found: FoundCredential[] = [];
+  // 1. The tokens: every URL user part, at any depth.
+  for (const [key, item] of Object.entries(value)) {
+    eachString(item, (text) => {
+      for (const { userinfo, url, whole } of takeUrlUserinfo(text).taken) {
+        found.push({ token: tokenOf(userinfo), endpoint: url, field: fieldName(key), ...describe(key, text, whole) });
       }
-      return value;
     });
   }
-  if (type === REQUEST && holdsToken(content.accessInfo)) {
-    const accessInfo = { ...next.accessInfo as Bag };
-    delete accessInfo.token;
-    next.accessInfo = accessInfo;
-    found.push({
-      token: content.accessInfo.token,
-      endpoint: typeof next.apiEndpoint === 'string' ? next.apiEndpoint : null,
-      field: 'accessInfo.token',
-      isEndpoint: true,
-      ...said,
+  found.push(...extra);
+  const own = new Set(found.map((c) => c.token));
+  const tokens = [...new Set([...own, ...known])].filter((t) => t.length >= MIN_TOKEN_LENGTH)
+    .sort((a, b) => b.length - a.length); // a token inside another one goes with it
+  // 2. The removal, on each string.
+  let explained = 0;
+  const out: Bag = {};
+  for (const [key, item] of Object.entries(value)) {
+    const clean = (text: string): string | typeof DROP => {
+      if (tokens.includes(text)) {
+        explained++;
+        bare(key, text);
+        return DROP;
+      }
+      let next = takeUrlUserinfo(text).value;
+      const userinfo = next !== text;
+      let removed = false;
+      for (const token of tokens) {
+        if (!next.includes(token)) continue;
+        next = next.split(token).join('');
+        removed = true;
+        bare(key, token);
+      }
+      if (userinfo || removed) explained++;
+      return next;
+    };
+    const cleaned = cleanStrings(item, clean, 0);
+    if (cleaned !== DROP) out[key] = cleaned;
+  }
+  /** A place where a token of this value was removed as text: one entry per token and field. */
+  function bare (key: string, token: string): void {
+    if (!own.has(token)) return; // found by the caller elsewhere: reported there
+    const field = fieldName(key);
+    if (found.some((c) => c.token === token && (c.field === field || (c.field === 'accessInfo.token' && field === 'accessInfo')))) return;
+    found.push({ token, endpoint: null, field, isEndpoint: false, bare: true });
+  }
+  return { value: out, found, explained };
+}
+
+/** A deep copy of `value` with each string replaced by `clean(string)`; DROP removes a property (an array keeps the place, empty). */
+function cleanStrings (value: unknown, clean: (s: string) => string | typeof DROP, depth: number): unknown {
+  if (typeof value === 'string') return clean(value);
+  if (value == null || typeof value !== 'object' || depth >= MAX_DEPTH) return value;
+  if (Array.isArray(value)) {
+    return value.map((v) => {
+      const c = cleanStrings(v, clean, depth + 1);
+      return c === DROP ? '' : c;
     });
   }
-  const changed = changedStrings(content, next);
-  return { cleaned: changed === 0 ? null : next, found, changed };
+  // `Object.fromEntries` keeps an own key named `__proto__` as data.
+  return Object.fromEntries(Object.entries(value as Bag)
+    .map(([k, v]) => [k, cleanStrings(v, clean, depth + 1)] as const)
+    .filter(([, v]) => v !== DROP));
 }
 
 /** What a request record says of the access its endpoint names. */
@@ -188,14 +282,16 @@ function eachString (value: unknown, visit: (s: string) => void, depth: number =
  * Whether `apiEndpoint` (with any token removed) is something this module
  * does not understand, so that a token may remain in it: not a string, not an
  * http(s) URL, a URL that kept its user part (one with white space in it), or
- * a URL with an `auth` query parameter. Absent: false.
+ * a URL with a non-empty `auth` query parameter (one the rewrite emptied
+ * held a token it found). Absent: false.
  */
 function endpointNotUnderstood (content: Content): boolean {
   if (!isBag(content) || content.apiEndpoint == null || content.apiEndpoint === '') return false;
   if (typeof content.apiEndpoint !== 'string') return true;
   try {
     const url = new URL(content.apiEndpoint);
-    return (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '' || url.searchParams.has('auth');
+    return (url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '' ||
+      (url.searchParams.get('auth') ?? '') !== '';
   } catch {
     return true;
   }
@@ -208,7 +304,7 @@ function endpointNotUnderstood (content: Content): boolean {
  */
 function leftoverFields (cleaned: Content, tokens: string[] = []): string[] {
   if (!isBag(cleaned)) return [];
-  const known = tokens.filter((t) => t.length >= 8);
+  const known = tokens.filter((t) => t.length >= MIN_TOKEN_LENGTH);
   const out = new Set<string>();
   for (const [key, value] of Object.entries(cleaned)) {
     let dirty = hasClearCredential(value);
@@ -238,20 +334,50 @@ function legacyCollectorState (type: string, streamIds: unknown, content: Conten
 /**
  * Copies of a `request/collector-client-v1` event inside an access's
  * `clientData`: an object with `eventData.type` of that type, under any key.
- * Reports only whether there is one, and whether one holds a token.
+ * Whether there is one, and whether one holds a token that
+ * `takeClientDataCopies` removes.
  */
 function collectorRecordInClientData (clientData: unknown): { present: boolean; holdsCredential: boolean } {
-  const out = { present: false, holdsCredential: false };
-  const walk = (value: unknown, depth: number): void => {
-    if (value == null || typeof value !== 'object' || depth >= MAX_DEPTH) return;
-    if (isBag(value) && isBag(value.eventData) && value.eventData.type === REQUEST) {
-      out.present = true;
-      if (scrubLegacyCollector(REQUEST, value.eventData.content) != null) out.holdsCredential = true;
+  const { present, cleaned } = takeClientDataCopies(clientData);
+  return { present, holdsCredential: cleaned != null };
+}
+
+/**
+ * The `clientData` of an access without the tokens of the copies of a
+ * `request/collector-client-v1` event it holds (see
+ * `collectorRecordInClientData`): the `eventData.content` of each copy as a
+ * record is (`takeLegacyCollector`), then the copy as a whole as any record
+ * content is (every URL user part, every occurrence of a token found in the
+ * copy or in `known`: the tokens found in the account's records). Nothing
+ * outside the copies changes. `cleaned` is null when there is nothing to
+ * remove; `found`: the tokens found in the copies (those of `known` that only
+ * appear bare are removed, not listed); `changed` / `explained` as for a record.
+ */
+function takeClientDataCopies (clientData: unknown, known: readonly string[] = []): { present: boolean; cleaned: unknown; found: FoundCredential[]; changed: number; explained: number } {
+  const found: FoundCredential[] = [];
+  let present = false;
+  let explained = 0;
+  const walk = (value: unknown, depth: number): unknown => {
+    if (value == null || typeof value !== 'object' || depth >= MAX_DEPTH) return value;
+    if (Array.isArray(value)) return value.map((v) => walk(v, depth + 1));
+    const bag = value as Bag;
+    if (isBag(bag.eventData) && bag.eventData.type === REQUEST) {
+      present = true;
+      const content = takeLegacyCollector(REQUEST, bag.eventData.content);
+      found.push(...content.found);
+      explained += content.explained ?? 0;
+      const copy: Bag = content.cleaned == null ? bag : { ...bag, eventData: { ...bag.eventData, content: content.cleaned } };
+      const whole = takeEverywhere(copy, known, () => ({ isEndpoint: false }), content.found);
+      // The content's own entries were given as `extra`: only the new places are added.
+      found.push(...whole.found.filter((c) => !content.found.includes(c)));
+      explained += whole.explained;
+      return whole.value;
     }
-    for (const item of Object.values(value)) walk(item, depth + 1);
+    return Object.fromEntries(Object.entries(bag).map(([k, v]) => [k, walk(v, depth + 1)]));
   };
-  walk(clientData, 0);
-  return out;
+  const next = walk(clientData, 0);
+  const changed = changedStrings(clientData, next);
+  return { present, cleaned: changed === 0 ? null : next, found, changed, explained };
 }
 
 /**
@@ -318,6 +444,8 @@ export {
   leftoverFields,
   legacyCollectorState,
   collectorRecordInClientData,
+  takeClientDataCopies,
+  MIN_TOKEN_LENGTH,
   endpointUsernames,
   isOwnEndpoint,
   endpointAccount,
