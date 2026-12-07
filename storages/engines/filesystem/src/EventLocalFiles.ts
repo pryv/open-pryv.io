@@ -114,7 +114,14 @@ EventFiles.prototype.getAttachmentStream = async function (userId: string, event
 
 EventFiles.prototype.removeAttachment = async function (userId: string, eventId: string, fileId: string): Promise<void> {
   const filePath = getAttachmentPath(userId, eventId, fileId);
-  await fs.promises.unlink(filePath);
+  try {
+    await fs.promises.unlink(filePath);
+  } catch (err) {
+    // Already gone (lost, partly restored, an earlier delete interrupted):
+    // the attachment can still be removed from its event, as on the other
+    // file engines.
+    if ((err as { code?: unknown } | null)?.code !== 'ENOENT') throw err;
+  }
   await cleanupIfEmpty(path.dirname(filePath));
 };
 
