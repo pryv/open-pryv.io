@@ -528,6 +528,25 @@ describe('[BENC] backup encryption', () => {
       await inc.writeManifest({ coreVersion: 'test', config: {}, backupType: 'incremental', snapshotBefore: 200, backupTimestamp: 2, userManifests: [await iu.close()] });
     }
 
+    it('[BKCS3] a run directory copied anywhere out of its chain is decrypted alone, and still refuses a file of another run', async () => {
+      const { execFileSync, spawnSync } = require('node:child_process');
+      const incId = '20261013T142501Z-9a8b7c6d';
+      const root = path.join(tmp, 'chain');
+      await writeTwoRunChain(root, '12'.repeat(16), incId);
+      const copy = path.join(tmp, 'loose-run');
+      fs.cpSync(path.join(root, 'incrementals', incId), copy, { recursive: true });
+      const out = execFileSync(process.execPath, ['decrypt-backup.mjs', '--passphrase', 'pw'], { cwd: copy, stdio: 'pipe', encoding: 'utf8' });
+      assert.match(out, new RegExp('Decrypting run ' + incId + ' alone'));
+      const got = fs.readFileSync(path.join(copy + '-decrypted', 'users', userId, 'streams.jsonl'), 'utf8');
+      assert.deepStrictEqual(got.trim().split('\n').map((l) => JSON.parse(l)), [{ id: 's1', name: 'Diary renamed' }]);
+      // The same file of the full run put in its place: another run's identity.
+      fs.copyFileSync(path.join(root, 'users', userId, 'streams.jsonl'), path.join(copy, 'users', userId, 'streams.jsonl'));
+      const swapped = spawnSync(process.execPath, ['decrypt-backup.mjs', '--passphrase', 'pw', '--ignore-damaged', '--out', path.join(tmp, 'm-swapped')], { cwd: copy, encoding: 'utf8' });
+      assert.strictEqual(swapped.status, 1, swapped.stdout + swapped.stderr);
+      assert.match(swapped.stderr, /users\/u-0001\/streams\.jsonl: /);
+      assert.ok(!fs.existsSync(path.join(tmp, 'm-swapped', 'users', userId, 'streams.jsonl')), 'the swapped file is not written');
+    });
+
     it('[BKCS4] an incremental run without its encryption.json stops the script, naming the run', async () => {
       const { spawnSync } = require('node:child_process');
       const incId = '20261013T142501Z-1b2c3d4e';

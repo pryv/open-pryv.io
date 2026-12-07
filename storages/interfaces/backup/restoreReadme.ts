@@ -200,6 +200,20 @@ function decryptFile (dataKey, full, expect) {
   return Buffer.concat(out);
 }
 
+// The cleartext header of an encrypted file, or null (absent, not encrypted,
+// unreadable). Not authenticated by itself: decryptFile binds the file to it.
+function headerOfFile (p) {
+  try {
+    const full = fs.readFileSync(p);
+    if (full.length < MAGIC.length + 4 || !full.subarray(0, MAGIC.length).equals(MAGIC)) return null;
+    const headerLen = full.readUInt32BE(MAGIC.length);
+    if (headerLen > 64 * 1024 || full.length < MAGIC.length + 4 + headerLen) return null;
+    return JSON.parse(full.subarray(MAGIC.length + 4, MAGIC.length + 4 + headerLen).toString('utf8'));
+  } catch (e) {
+    return null;
+  }
+}
+
 // Names operating systems and storage appliances create by themselves: not
 // files of the backup, skipped with a notice where no file table lists them.
 const LITTER_FILES = new Set(${JSON.stringify(LITTER_FILE_NAMES)});
@@ -282,10 +296,25 @@ function main () {
   // written outside a chain, unknown for a run decrypted alone).
   const chainPath = path.join(args.dir, 'chain.json');
   const chainInfo = fs.existsSync(chainPath) ? JSON.parse(fs.readFileSync(chainPath, 'utf8')) : null;
-  const alone = chainInfo == null && path.basename(path.dirname(path.resolve(args.dir))) === 'incrementals';
+  // A run decrypted alone: under an incrementals/ directory without its
+  // chain (the directory name is the run id), or copied anywhere else (the
+  // run and chain ids are those of its manifest header: an incremental run
+  // names its own run there, a full backup names "full").
+  let alone = null;
+  if (chainInfo == null) {
+    const abs = path.resolve(args.dir);
+    if (path.basename(path.dirname(abs)) === 'incrementals') alone = { runId: path.basename(abs), chainId: undefined };
+    else {
+      const h = headerOfFile(path.join(args.dir, 'manifest.json'));
+      if (h != null && h.v === 2 && typeof h.run === 'string' && h.run !== 'full') {
+        alone = { runId: h.run, chainId: typeof h.chain === 'string' ? h.chain : null };
+        console.log('Decrypting run ' + h.run + ' alone (a run directory without its chain)');
+      }
+    }
+  }
   function expectOf (runRoot, rel) {
     const relInRun = path.relative(runRoot, rel).split(path.sep).join('/');
-    if (alone) return { path: relInRun, runId: path.basename(path.resolve(args.dir)), chainId: undefined };
+    if (alone) return { path: relInRun, runId: alone.runId, chainId: alone.chainId };
     const runId = runRoot === '.' ? 'full' : path.basename(runRoot);
     let chainId = null;
     if (chainInfo != null) chainId = runRoot === '.' && chainInfo.runs[0] && chainInfo.runs[0].bootstrapped === true ? null : chainInfo.chainId;
@@ -353,7 +382,7 @@ function main () {
   for (const runDir of noEnvelope) damage(runDir, 'no encryption.json: the run is not decrypted');
   let n = 0;
   for (const [runRoot, rels] of byRun) {
-    const runLabel = alone ? path.basename(path.resolve(args.dir)) : (runRoot === '.' ? 'full' : path.basename(runRoot));
+    const runLabel = alone ? alone.runId : (runRoot === '.' ? 'full' : path.basename(runRoot));
     const inRun = (rel) => path.relative(runRoot, rel).split(path.sep).join('/');
     // Not files of the run: its manifest and signature (read apart), and at
     // the root the chain's own files and the incrementals/ tree.
