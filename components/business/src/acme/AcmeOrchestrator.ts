@@ -270,18 +270,21 @@ class AcmeOrchestrator {
    * Use cases: admin-triggered rotation (key compromise, brand-new cert
    * testing, debugging). Throws when called on a non-renewer core.
    *
-   * @param [hostname] - defaults to the core's primary hostname; another
-   *   hostname is issued without altNames and with the default challenge.
+   * @param [hostname] - the core's primary hostname, the default. Another
+   *   hostname is refused: its certificate would be read by nothing.
    */
   async forceRenew (hostname?: string) {
     if (!this.#isRenewer) {
       throw new Error('AcmeOrchestrator.forceRenew: not the certRenewer core');
     }
-    const target = hostname ?? this.#hostSpec.commonName;
+    const target = this.#hostSpec.commonName;
+    if (hostname != null && hostname !== target) {
+      throw new Error(`AcmeOrchestrator.forceRenew: "${hostname}" is not this platform's certificate name ("${target}"); omit the hostname`);
+    }
     this.#log(`forceRenew: ${target} (skipping expiry check)`);
     // Through the same single-flight as the renew ticks: it waits for an
     // issuance in progress, and the ticks skip while it runs.
-    return this.#withInFlight(() => this.#issue(target));
+    return this.#withInFlight(() => this.#issue());
   }
 
   /**
@@ -359,18 +362,13 @@ class AcmeOrchestrator {
     }
   }
 
-  async #issue (hostname?: string) {
-    const target = hostname ?? this.#hostSpec.commonName;
-    const isPrimary = target === this.#hostSpec.commonName;
+  async #issue () {
     const result = await this.#certRenewer.renew({
-      hostname: target,
-      // altNames + challengePriority only apply when issuing for the
-      // primary hostname this orchestrator was built for. A force-renew
-      // pointing at a different hostname falls back to defaults.
-      altNames: isPrimary ? this.#hostSpec.altNames : [],
+      hostname: this.#hostSpec.commonName,
+      altNames: this.#hostSpec.altNames,
       dnsWriter: this.#dnsWriter,
       http01Store: this.#http01Store,
-      challengePriority: isPrimary ? [this.#hostSpec.challenge] : undefined
+      challengePriority: [this.#hostSpec.challenge]
     });
     this.#log(`issued ${result.hostname} (expires ${new Date(result.expiresAt).toISOString()})`);
     // Trigger an immediate materialize so the new cert lands on disk on

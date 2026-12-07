@@ -209,7 +209,7 @@ describe('[ACMEORCH] AcmeOrchestrator', function () {
       assert.deepEqual(renewer._calls[0].challengePriority, ['dns-01']);
     });
 
-    it('passes through an explicit non-primary hostname (no altNames carry-over)', async () => {
+    it('[ACFRH] refuses a hostname other than the primary one, accepts the primary one named', async () => {
       const renewer = makeFakeRenewer();
       const orch = new AcmeOrchestrator({
         hostSpec,
@@ -219,10 +219,11 @@ describe('[ACMEORCH] AcmeOrchestrator', function () {
         isRenewer: true,
         log: () => {}
       });
-      await orch.forceRenew('other.example.com');
-      assert.equal(renewer._calls[0].hostname, 'other.example.com');
-      assert.deepEqual(renewer._calls[0].altNames, []);
-      assert.equal(renewer._calls[0].challengePriority, undefined);
+      await assert.rejects(orch.forceRenew('other.example.com'), /"other\.example\.com" is not this platform's certificate name/);
+      assert.equal(renewer._calls.length, 0);
+      await orch.forceRenew('*.ex.com');
+      assert.equal(renewer._calls[0].hostname, '*.ex.com');
+      assert.deepEqual(renewer._calls[0].altNames, ['ex.com']);
     });
 
     it('[ACSF1] one issuance at a time: a tick skips while forceRenew runs, forceRenew waits for a running issuance', async () => {
