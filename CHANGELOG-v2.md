@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixes: forced streams handed down to child accesses
+
+- An access holding forced streams (the `forcedStreams` feature permission that accesses migrated
+  from v1 tag permissions carry: its event reads are limited to events also in those streams) did
+  not hand them down: a shared access it created, or updated, read events outside them. The child
+  now gets the same `{ feature: 'forcedStreams', streams }` entry (the union of the creator's), on
+  `accesses.create` and `accesses.update`, and its answers show it. A request still cannot ask for
+  forced streams itself. Tests `[PFI1]` to `[PFI3]`, `[FSIH1]` to `[FSIH4]`.
+
 ### Fixes: access updates in `accessIds` scopes, invitations listing audit, another core's address
 
 - Socket.io and webhooks: an `accesses`-kind scope listing `accessIds` was notified when a listed

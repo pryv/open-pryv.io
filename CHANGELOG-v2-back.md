@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixes: forced streams handed down to child accesses
+
+- `AccessLogic.inheritForcedStreams` appends the creator's forced streams to a candidate child once
+  `canManageAsChild` has accepted it (so on `accesses.create`, `accesses.update` of a managed
+  shared access, and the CMC re-grant check, which write the candidate array), in the shape the
+  loader reads. Unit tests `[FSIH1]` to `[FSIH4]`.
+
 ### Fixes: access-scope matching by base id, one usable-core-url check
 
 - `accessMatchesQuery` (utils `eventMatchQuery`) takes an optional `accessKey` mapping an access id
