@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 require('test-helpers/src/api-server-tests-config.ts');
 const { getMall } = require('mall');
 const { integrity } = require('business');
+const storages = require('storages');
 
 /** The event with its integrity recomputed, as the mall writes it. */
 function sealed (event) {
@@ -21,9 +22,10 @@ function sealed (event) {
 
 /**
  * [LEVH] The local events store, on the engine under test: the history
- * versions its updates write (history kept).
+ * versions its updates write (history kept), and the junction rows its
+ * bulk removal leaves.
  */
-describe('[LEVH] local events store: history of updates', function () {
+describe('[LEVH] local events store: history of updates, bulk removal', function () {
   let mall, store, fixtures, userId, streamId, keepHistoryBefore;
 
   before(async function () {
@@ -90,5 +92,35 @@ describe('[LEVH] local events store: history of updates', function () {
     assert.ok(await store.update(userId, sealed({ ...stored, content: 'third' }), null));
     // both versions carry the same `modified`: compare as a set
     assert.deepStrictEqual((await store.getHistory(userId, stored.id)).map((e) => e.content).sort(), ['first', 'second']);
+  });
+
+  it('[LEVH4] removing the non-account events leaves no junction row of a removed event, even with a link written meanwhile', async function () {
+    if (storages.pluginLoader.getEngineFor('baseStorage') !== 'postgresql') this.skip(); // the junction table is PostgreSQL's
+    const stored = await newEvent();
+    const realDb = store.db;
+    let linked = false;
+    // A concurrent write of the event's streams, landing right after the
+    // first statement of the removal.
+    store.db = {
+      query: async (sql, params) => {
+        const res = await realDb.query(sql, params);
+        if (!linked) {
+          linked = true;
+          await store._syncEventStreams(userId, stored.id, [streamId], realDb.query.bind(realDb));
+        }
+        return res;
+      }
+    };
+    try {
+      await store.removeAllNonAccountEventsForUser(userId);
+    } finally {
+      store.db = realDb;
+    }
+    assert.ok(linked);
+    assert.strictEqual(await store.getOne(userId, stored.id), null);
+    const orphans = await realDb.query(
+      `SELECT COUNT(*)::int AS n FROM ${store.t.eventStreams} es WHERE es.user_id = $1 ` +
+      `AND NOT EXISTS (SELECT 1 FROM ${store.t.events} e WHERE e.user_id = $1 AND e.id = es.event_id)`, [userId]);
+    assert.strictEqual(orphans.rows[0].n, 0);
   });
 });

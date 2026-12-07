@@ -694,21 +694,16 @@ const USER_EVENTS_IMPL = {
 
   async removeAllNonAccountEventsForUser (this: Store, userId: string): Promise<void> {
     const allAccountStreamIds = this.accountStreamIds;
+    // Events first, then the junction rows left without their event: a
+    // junction insert in flight holds its event row (see _syncEventStreams),
+    // so the event delete waits for it and the junction delete removes it.
     if (allAccountStreamIds.length === 0) {
-      await this.db.query(`DELETE FROM ${this.t.eventStreams} WHERE user_id = $1`, [userId]);
       await this.db.query(`DELETE FROM ${this.t.events} WHERE user_id = $1`, [userId]);
+      await this.db.query(`DELETE FROM ${this.t.eventStreams} WHERE user_id = $1`, [userId]);
     } else {
-      // Delete events that do NOT have any account stream in their streamIds
+      // Delete events that do NOT have any account stream in their streamIds,
+      // found through the junction table.
       const placeholders = allAccountStreamIds.map((_, i) => `$${i + 2}`).join(', ');
-      // Use the junction table to find events with account streams, then delete the rest
-      await this.db.query(
-        `DELETE FROM ${this.t.eventStreams} WHERE user_id = $1
-         AND event_id NOT IN (
-           SELECT DISTINCT event_id FROM ${this.t.eventStreams}
-           WHERE user_id = $1 AND stream_id IN (${placeholders})
-         )`,
-        [userId, ...allAccountStreamIds]
-      );
       await this.db.query(
         `DELETE FROM ${this.t.events} WHERE user_id = $1
          AND id NOT IN (
@@ -716,6 +711,11 @@ const USER_EVENTS_IMPL = {
            WHERE user_id = $1 AND stream_id IN (${placeholders})
          )`,
         [userId, ...allAccountStreamIds]
+      );
+      await this.db.query(
+        `DELETE FROM ${this.t.eventStreams} es WHERE es.user_id = $1
+         AND NOT EXISTS (SELECT 1 FROM ${this.t.events} e WHERE e.user_id = $1 AND e.id = es.event_id)`,
+        [userId]
       );
     }
     await this.eventsFileStorage.removeAllForUser(userId);
