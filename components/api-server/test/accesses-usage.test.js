@@ -267,6 +267,8 @@ describe('[AUG] accesses usage for the owner', function () {
       'admin.platformTrail.pruned', 'admin.cli.trail.exported',
       // the consent relationships checked by the shell tool
       'admin.cli.cmc.peersAudited',
+      // the erasure ledger's retention shortened by the shell tool
+      'admin.cli.platformConfig.ledgerRetentionShortened',
       // app review acts over /system/admin/oauth
       'system.oauthClients.approve', 'system.oauthClients.unvalidate', 'system.oauthClients.suspend', 'system.oauthClients.resume',
       'system.oauthClients.approveSubmission', 'system.oauthClients.rejectSubmission'];
