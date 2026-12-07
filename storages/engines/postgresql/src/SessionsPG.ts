@@ -70,6 +70,8 @@ class SessionsPG {
   }
 
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
+    // No criteria match no session (`@> '{}'` would match every account's).
+    if (data == null || Object.keys(data).length === 0) return callback(null, null);
     this.db.query('SELECT id, id_enc, expires FROM sessions WHERE data @> $1 ORDER BY expires DESC, id LIMIT 1', [JSON.stringify(data)])
       .then((res: PgQueryResult) => {
         if (res.rows.length === 0) return callback(null, null);

@@ -90,6 +90,17 @@ export default function conformanceTests (getSessions, cleanupFn) {
       });
     });
 
+    it('[SEGM1] getMatching() with no criteria must return null, not some session', (done) => {
+      sessions.generate({ username: 'match-none' }, null, (err, ownId) => {
+        if (err) return done(err);
+        sessions.getMatching({}, (err2, id) => {
+          if (err2) return done(err2);
+          assert.strictEqual(id, null);
+          sessions.destroy(ownId, done);
+        });
+      });
+    });
+
     it('[SE08] destroy() must remove the session', (done) => {
       sessions.destroy(sessionId, (err) => {
         if (err) return done(err);
