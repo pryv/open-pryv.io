@@ -36,8 +36,6 @@ class MethodContext {
    * that failure; the audit trail and the `Pryv-Access-Id` header still name it.
    */
   failedAccessId: string | null;
-  // Legacy field: never set nor read; kept for compatibility.
-  streams: unknown;
   accessToken: string | null;
   callerId: string | null;
   /**
@@ -247,23 +245,6 @@ class MethodContext {
       id: resolved.userId,
       username: resolved.username
     };
-  }
-
-  /**
-   * Loads the mall and returns the account's user record (by username).
-   * Throws unknownResource when it cannot be read.
-   */
-  async retrieveUser () {
-    this.mall = await getMall();
-    try {
-      // get user details
-      const usersRepository = await getUsersRepository();
-      const user = await usersRepository.getUserByUsername(this.user.username);
-      if (!user) { throw errors.unknownResource('user', this.user.username); }
-      return user;
-    } catch (err) {
-      throw errors.unknownResource('user', this.user.username);
-    }
   }
 
   /**

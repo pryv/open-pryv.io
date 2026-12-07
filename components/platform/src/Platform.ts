@@ -1606,20 +1606,6 @@ class Platform {
   }
 
   /**
-   * Update this core's availability in PlatformDB.
-   */
-  async setAvailable (available: boolean) {
-    if (!this.#db) {
-      throw new Error('Platform.setAvailable: PlatformDB is not initialised (init() was not awaited).');
-    }
-    const info = await this.#db.getCoreInfo(this.coreId);
-    if (info != null) {
-      info.available = available;
-      await this.#db.setCoreInfo(this.coreId, info);
-    }
-  }
-
-  /**
    * Select a core for a new registration.
    * Single-core: returns self. Multi-core: least-users among available cores in the given hosting.
    * A hosting asked for that no available core serves refuses the registration

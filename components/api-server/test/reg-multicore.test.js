@@ -1072,9 +1072,9 @@ describe('[RGMC] register: multi-core', function () {
   });
 
   // ----------------------------------------------------------------
-  // 6. setAvailable: core availability toggling
+  // 6. Core availability
   // ----------------------------------------------------------------
-  describe('[MC06] setAvailable', function () {
+  describe('[MC06] core availability', function () {
     const MC06_CORE = 'mc06-peer';
     const MC06_HOSTING = 'mc06-hosting';
 
@@ -1097,17 +1097,6 @@ describe('[RGMC] register: multi-core', function () {
       await assert.rejects(platform.selectCoreForRegistration(MC06_HOSTING),
         { id: 'invalid-parameters-format', data: { param: 'hosting', reason: 'hosting-unavailable' } },
         'should not select unavailable core');
-    });
-
-    it('[MC06B] setAvailable(false) must update own core info', async function () {
-      await platform.setAvailable(false);
-      const info = await platform.getCoreInfo(CORE_A);
-      assert.strictEqual(info.available, false);
-
-      // Restore
-      await platform.setAvailable(true);
-      const restored = await platform.getCoreInfo(CORE_A);
-      assert.strictEqual(restored.available, true);
     });
   });
 

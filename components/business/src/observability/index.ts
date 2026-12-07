@@ -92,18 +92,6 @@ function recordApiCall (methodId: string, durationMs: number, err?: unknown): vo
 }
 
 /**
- * Report a server-side failure that did not arise from an API call
- * (background work). No caller uses it at present.
- */
-function recordError (err: unknown, methodId?: string | null): void {
-  if (!emitter.isActive()) return;
-  try {
-    const { code } = classify(err);
-    emitter.reportError(err, code, methodId ?? null);
-  } catch { /* idem */ }
-}
-
-/**
  * Count one audit record that could not be written (see the audit component:
  * it is the only caller). Kind and reason only, never the action or account.
  */
@@ -128,5 +116,5 @@ function _reset (): void {
   schema._resetVocabularies();
 }
 
-export { init, isActive, recordApiCall, recordAuditLoss, recordError, flush, shutdown, _reset };
+export { init, isActive, recordApiCall, recordAuditLoss, flush, shutdown, _reset };
 export type { ObservabilityInit };
