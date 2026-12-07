@@ -735,7 +735,7 @@ async function handleIncomingAccept (params: {
     if (!isDuplicate) {
       return {
         ok: false,
-        reason: 'cmc-incoming-accept-back-channel-create-failed',
+        reason: CmcErrorIds.BACK_CHANNEL_CREATE_FAILED,
         detail: { message: msg },
       };
     }
@@ -772,14 +772,20 @@ async function handleIncomingAccept (params: {
         access = updated ?? existing;
         healedFrom = existing;
       } catch (uerr: unknown) {
-        // Partial healing: carry on with the existing access as stored
-        // (its permissions and clientData possibly stale), so the handshake
-        // still completes on it.
+        // Not healed: the access as stored may still point at a former grant
+        // (its permissions, clientData and peer endpoints unchanged), so
+        // completing on it would consume the link and answer success for a
+        // relationship that delivers to a dead grant. A retryable failure:
+        // nothing is consumed, stamped or posted, and a re-run heals it.
         deps.logger?.warn?.('cmc/handleIncomingAccept: existing back-channel access update failed', {
           accessId: existing.id,
           error: String((uerr as Error)?.message || uerr),
         });
-        access = existing;
+        return {
+          ok: false,
+          reason: 'cmc-incoming-accept-back-channel-update-failed',
+          detail: { accessId: existing.id ?? null },
+        };
       }
     } else {
       access = existing;

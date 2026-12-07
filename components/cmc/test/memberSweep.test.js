@@ -310,10 +310,26 @@ describe('[CMCMR] cmc group accounts: offboarding', () => {
       assert.equal(cores.calls.length, 0);
       const states = Object.fromEntries((await ledger.listRecords({ mall }, 'group')).map((x) => [x.childAccessId, x.state]));
       assert.deepEqual(states, { 'c-replaced': 'residual', 'c-unknown': 'residual', 'c-old': 'absent', 'c-plain': 'absent' });
-      // Through the membership sweep: it fails residual, never completes.
+      // Through the membership sweep: residuals no call can settle complete
+      // the trigger (a retry would reach the same verdict), listed on it.
       mall.eventsMap.set('sweep-u', { id: 'sweep-u', type: C.ET_MEMBER_REVOKE, streamIds: [TEAM], content: { member: MEMBER, membershipAccessId: 'acc-membership', reason: 'revoke', status: 'pending', records: [] } });
       const h = await handleMemberRevoke({ userId: 'group', triggerEvent: mall.eventsMap.get('sweep-u'), deps: revokeDeps(mall, cores) });
+      assert.deepEqual([h.ok, h.reason], [true, undefined], JSON.stringify(h));
+      assert.deepEqual(h.residuals.map((x) => x.childAccessId + ':' + x.reason).sort(), ['c-replaced:grant-replaced', 'c-unknown:grant-unknown']);
+      assert.deepEqual(mall.eventsMap.get('sweep-u').content.residuals.map((x) => x.reason).sort(), ['grant-replaced', 'grant-unknown'], 'listed on the trigger');
+    });
+
+    it('[MRVU1] a residual a retry may settle still fails the trigger retryable, beside one no call can settle', async () => {
+      const { isRetryableReason } = require('../src/retryQueue.ts');
+      const mall = fakeMall();
+      await seed(mall, { childAccessId: 'c-replaced', grantKey: FORMER_KEY, state: 'residual', residualReason: 'grant-replaced' });
+      await seed(mall, { childAccessId: 'c-down', grantKey: KEY });
+      const cores = fakeCores({ deletes: { 'c-down': { status: 503, body: {} } }, remaining: { 'grant-tok': ['c-down'] } });
+      mall.eventsMap.set('sweep-m', { id: 'sweep-m', type: C.ET_MEMBER_REVOKE, streamIds: [TEAM], content: { member: MEMBER, membershipAccessId: 'acc-membership', reason: 'revoke', status: 'pending', records: [] } });
+      const h = await handleMemberRevoke({ userId: 'group', triggerEvent: mall.eventsMap.get('sweep-m'), deps: revokeDeps(mall, cores) });
       assert.deepEqual([h.ok, h.reason], [false, CmcErrorIds.MEMBER_REVOKE_RESIDUAL]);
+      assert.equal(isRetryableReason(h.reason, h.detail), true);
+      assert.deepEqual(h.residuals.map((x) => x.childAccessId + ':' + x.reason).sort(), ['c-down:http-5xx', 'c-replaced:grant-replaced']);
     });
 
     it('[CSA39] the periodic pass leaves unreachable residuals out of its bounded batch: the residuals a call can settle are swept whatever their number', async () => {

@@ -26,10 +26,13 @@
  *   - the ledger is re-read at the end and records added meanwhile (a mint
  *     that raced the revoke) are swept in the same run;
  *   - the outcome per child and the residuals are stamped on the trigger;
- *     with a residual the trigger fails with `cmc-member-revoke-residual`
- *     (retryable: the queue re-dispatches the snapshot, and records already
- *     settled in the ledger are skipped), and the child's own expiry bounds
- *     the residual's life when a patient core stays down.
+ *     with a residual a call may still settle, the trigger fails with
+ *     `cmc-member-revoke-residual` (retryable: the queue re-dispatches the
+ *     snapshot, and records already settled in the ledger are skipped), and
+ *     the child's own expiry bounds the residual's life when a patient core
+ *     stays down. When every residual is one no call can settle
+ *     (`grant-replaced`, `grant-unknown`), the trigger completes with them
+ *     listed: their expiry bounds them.
  *
  * No peer body is ever persisted: a failure detail is at most
  * `{ childAccessId, peerErrorId, httpStatus, retryAfterMs }`.
@@ -395,6 +398,11 @@ async function handleMemberRevoke (params: {
     deps.logger?.warn?.('cmc/handleMemberRevoke: a sweep left residual member accesses on patient cores', {
       membershipAccessId, residuals: residuals.map((r) => r.childAccessId),
     });
+    // Residuals no call can settle (a child of a former grant, or of an
+    // unknown grant of an ended relationship) are left to their expiry: a
+    // retry would reach the same verdict without a call. The trigger
+    // completes, with them listed.
+    if (residuals.every((r) => UNREACHABLE_REASONS.has(r.reason))) return { ok: true, outcome, residuals };
     return {
       ok: false,
       reason: CmcErrorIds.MEMBER_REVOKE_RESIDUAL,

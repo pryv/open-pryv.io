@@ -228,6 +228,11 @@ async function mintCapability (params: {
   // it, the requester falls back to the request the accept names, else to
   // bare :_cmc:apps:<app-code>, and chat/system handlers that target a
   // per-request scope can't find the back-channel access.
+  // Server-derived only: whatever the trigger carried is removed first, so a
+  // request written on no `:_cmc:apps:*` stream leaves the copy without one
+  // (this copy is trusted as the invite's scope by the requester's own
+  // handlers, so a client must not choose it).
+  delete offerContent.originStreamId;
   const triggerStreamIds: string[] = Array.isArray(triggerEvent.streamIds) ? triggerEvent.streamIds : [];
   for (const sid of triggerStreamIds) {
     if (typeof sid === 'string' && sid.startsWith(C.NS_APPS + ':')) {

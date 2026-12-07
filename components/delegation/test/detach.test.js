@@ -494,6 +494,29 @@ describe('delegation detach — active teardown', function () {
       }
     });
 
+    it('[DDKG1] a kept grant deleted while the detach runs (its marker update answers unknown-resource) is skipped: the teardown completes, nothing is confirmed for it', async function () {
+      const mall = makeFakeMall();
+      await seedActiveRelationship(mall);
+      const { grant, accept } = await seedConsentGrant(mall, 'consent-kept');
+      const update = mall.accesses.update;
+      mall.accesses.update = async (userId, params) => {
+        if (params.id !== grant.id) return await update.call(mall.accesses, userId, params);
+        throw Object.assign(new Error('no access ' + grant.id + ' to update'), { id: 'unknown-resource' });
+      };
+      const spies = {};
+      const outcome = await detachWith(mall, [grant.id], spies);
+      assert.equal(outcome.keptConsentGrants, 0);
+      assert.equal((await mall.events.getOne(USER_B, accept.id)).content.ownerConfirmedAt, undefined);
+      assert.deepEqual(spies.revoked || [], [], 'not one of the grants deleted here');
+      assert.equal(await store.findAnchorByRelId(mall, USER_B, 'rel-1'), null, 'the relationship itself is gone');
+      // Any other failure still stops the detach.
+      const mall2 = makeFakeMall();
+      await seedActiveRelationship(mall2);
+      const { grant: g2 } = await seedConsentGrant(mall2, 'consent-kept');
+      mall2.accesses.update = async () => { throw new Error('storage down'); };
+      await assert.rejects(detachWith(mall2, [g2.id]), /storage down/);
+    });
+
     it('[DDK10] a grant minted while the delegate token is being removed is still swept', async function () {
       const mall = makeFakeMall();
       await seedActiveRelationship(mall);

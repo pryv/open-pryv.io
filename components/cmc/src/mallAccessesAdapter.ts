@@ -286,8 +286,9 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
      * row, serial raised, `update.modifiedBy` / `modifiedBySerial` stamped);
      * anything else (the plugin's own marks) is written in place. With
      * `expectedSerial`, refused (`StaleAccessError`, id `stale-resource`)
-     * when the access is at another one; a change of permissions on an access
-     * that is gone is refused (`AccessGoneError`, id `unknown-resource`).
+     * when the access is at another one. An update of an access that is gone
+     * (deleted before or during the call) is refused (`AccessGoneError`, id
+     * `unknown-resource`).
      */
     async update (userId: string, params: { id: string; update: AccessUpdate; expectedSerial?: number | null; modifiedBySerial?: number | null }): Promise<AccessRow> {
       if (storageAccesses.updateOne == null) {
@@ -339,6 +340,9 @@ function createMallAccessesAdapter (deps: AdapterDeps) {
       }
       if (reReadError != null) throw reReadError;
       if (after != null) return after;
+      // Read back as nothing: the access was deleted meanwhile and the write
+      // matched no row. Refused as the permissions path refuses it.
+      if (storageAccesses.findOne != null) throw new AccessGoneError(params.id);
       return { id: params.id, ...update } as AccessRow;
     },
 

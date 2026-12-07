@@ -158,7 +158,10 @@ function selectRelationshipAccess (params: SelectParams): AccessLike | null {
     if (typeof cmc?.role !== 'string' || !roles.includes(cmc.role)) continue;
     const cp = cmc?.counterparty;
     if (cp == null) continue;
-    if (cp.username !== counterparty.username) continue;
+    // User names compare lower-cased, as every other identity comparison of
+    // the plugin (a counterparty parsed from a stream slug is lower case).
+    if (typeof cp.username !== 'string' || typeof counterparty.username !== 'string' ||
+        cp.username.toLowerCase() !== counterparty.username.toLowerCase()) continue;
     if (typeof cp.host !== 'string' || cp.host.length === 0) continue;
     if (slugifyHost(cp.host) !== counterparty.hostSlug) continue;
     candidates.push(acc);

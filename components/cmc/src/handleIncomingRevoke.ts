@@ -27,7 +27,10 @@
  *
  * Enforcement runs FIRST because the failure modes are not symmetric: a crash
  * between the two leaves a stale invite status (cosmetic) whereas the opposite
- * order would leave a live token.
+ * order would leave a live token. A delete that fails for another reason than
+ * the access being gone (or an account read that fails) fails the arrival
+ * with `cmc-revoke-delete-failed`; dispatch queues it, and the retry loop's
+ * re-run deletes what is left, the arrival access being gone or not.
  *
  * Identity is taken from the creating access's SERVER-stamped counterparty,
  * never from the peer-supplied `content.from` / `content.accessId` /
@@ -59,7 +62,7 @@ import * as relationshipRecord from './relationshipRecord.ts';
 import { CmcErrorIds } from './errorIds.ts';
 
 import type { LogFn } from '@pryv/boiler';
-import type { MallLike, CmcAccessLike } from './_types.ts';
+import type { MallLike, CmcAccessLike, RetryContext } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
 
 type LoggerLike = { debug?: LogFn; warn?: LogFn; info?: LogFn; error?: LogFn };
@@ -78,6 +81,9 @@ type Deps = {
   // Group accounts (memberSweep.ts): a member leaving is offboarded; a
   // patient ending the relationship took the member children with the grant.
   memberSweep?: Pick<MemberSweep, 'sweepMembership' | 'relationshipEnded'>;
+  // Set by the retry loop on a re-run: what the previous attempt reported
+  // (its `failedAccessIds` when a delete failed).
+  retryContext?: RetryContext;
 };
 
 async function handleIncomingRevoke (params: {
@@ -119,9 +125,24 @@ async function handleIncomingRevoke (params: {
     logger?.warn?.('cmc/handleIncomingRevoke: access lookup failed', {
       error: String((err as Error)?.message || err),
     });
-    return { ok: true, inviteRevoked: false, deletedAccessIds: [], reason: 'access-lookup-failed' };
+    // Nothing was torn down and the peer's access is presumably still live:
+    // a failure the retry loop runs again.
+    return {
+      ok: false,
+      inviteRevoked: false,
+      deletedAccessIds: [],
+      reason: CmcErrorIds.REVOKE_DELETE_FAILED,
+      detail: { cause: 'access-lookup-failed', failedAccessIds: [], deletedAccessIds: [] },
+    };
   }
   if (createdByAccess == null) {
+    // A re-run after a teardown that deleted the access the revoke arrived
+    // through but left a sibling in place: delete what the previous attempt
+    // reported left over.
+    const leftOver = leftOverAccessIds(deps.retryContext);
+    if (leftOver.length > 0) {
+      return await finishLeftOver({ userId, event, accessList, leftOver, deps });
+    }
     // Already deleted, or the receiving user raw-deleted it between the inbox
     // write and dispatch. Nothing to enforce and nothing reliable to correlate.
     return { ok: true, inviteRevoked: false, deletedAccessIds: [], reason: 'created-by-access-gone' };
@@ -199,46 +220,11 @@ async function handleIncomingRevoke (params: {
     logger,
   });
   const deletedAccessIds = teardown.deleted;
-  // When the teardown deleted them (the relationship records' `endedAt`).
-  const tornDownAt = Date.now() / 1000;
+  const deletedAccesses = accessesOf(deletedAccessIds, accessList);
 
-  // Step 1b (group accounts). A member leaving: everything minted for them is
-  // swept now that the membership is gone. A patient revoking: the grant on
-  // their core went with the children; the records are settled as absent.
-  if (deps.memberSweep != null) {
-    for (const accessId of deletedAccessIds) {
-      const deleted = accessId === createdByAccess.id ? createdByAccess : accessList.find((a) => a?.id === accessId);
-      if (deleted == null) continue;
-      try {
-        if (deleted.clientData?.cmc?.role === C.ROLE_MEMBER) {
-          await deps.memberSweep.sweepMembership(userId, deleted, 'revoke');
-        } else {
-          await deps.memberSweep.relationshipEnded(userId, accessId, deleted);
-        }
-      } catch (err: unknown) {
-        // A membership: the periodic pass sweeps it as vanished. A
-        // relationship: its records stay live until they expire (the grant
-        // went with the children on the patient core).
-        logger?.warn?.('cmc/handleIncomingRevoke: the member sweep failed', {
-          accessId, error: String((err as Error)?.message || err),
-        });
-      }
-    }
-  }
-
-  // Step 1c: on the requester side, the record of each relationship the
-  // teardown ended turns `ended` (relationshipRecord.ts). Best-effort.
-  for (const accessId of deletedAccessIds) {
-    const deleted = accessId === createdByAccess.id ? createdByAccess : accessList.find((a) => a?.id === accessId);
-    if (deleted == null) continue;
-    await relationshipRecord.recordEnd({
-      userId,
-      access: deleted,
-      endedBy: 'counterparty',
-      endedAt: tornDownAt,
-      deps: { mall, logger, notifyEventChanged: deps.notifyEventChanged },
-    });
-  }
+  // Steps 1b and 1c: what ends with each deleted access (member sweep, the
+  // relationship record).
+  await settleEnded({ userId, deleted: deletedAccesses, endedAt: Date.now() / 1000, deps });
 
   // Step 2: BOOKKEEP. On the requester side, mark the single-use invite this
   // relationship descends from as `revoked`. For an open-link invite the
@@ -256,21 +242,7 @@ async function handleIncomingRevoke (params: {
   // withdrawal on the person's own `consent/accept-cmc` event, for every grant
   // the teardown destroyed: each re-accept minted its own grant from its own
   // accept event. The helper skips the requester side. Best-effort.
-  for (const accessId of deletedAccessIds) {
-    const deleted = accessId === createdByAccess.id
-      ? createdByAccess
-      : accessList.find((a) => a?.id === accessId);
-    if (deleted == null) continue;
-    await acceptWithdrawal.stampWithdrawalOnAccept({
-      userId,
-      relationshipCmc: deleted.clientData?.cmc,
-      by: 'peer-revoke',
-      accessId,
-      access: deleted,
-      revokeEventId: typeof event.id === 'string' ? event.id : null,
-      deps: { mall, logger, notifyEventChanged: deps.notifyEventChanged },
-    });
-  }
+  await stampWithdrawals({ userId, deleted: deletedAccesses, event, deps });
 
   // Step 3: ENRICH. The arrival names the SENDER's access id, which this
   // account has never seen. Add the ids this side already holds for the
@@ -291,8 +263,9 @@ async function handleIncomingRevoke (params: {
   if (teardown.failed.length > 0) {
     // An access this side holds for the withdrawn relationship is still live:
     // reported as a failure (the bookkeeping above covers what was deleted).
-    // Dispatch does not act on it: the arrival is neither stamped failed nor
-    // queued for a retry.
+    // Dispatch stamps the arrival failed and queues a retry, whose re-run
+    // deletes the `failedAccessIds` even once the access the revoke arrived
+    // through is gone (finishLeftOver).
     return {
       ok: false,
       reason: CmcErrorIds.REVOKE_DELETE_FAILED,
@@ -482,15 +455,13 @@ async function tearDownRelationship (params: {
   logger?: LoggerLike;
 }): Promise<{ deleted: string[]; failed: string[] }> {
   const { userId, createdByAccess, accessList, scopeStreamId, counterparty, revokedAt, mall, logger } = params;
-  const deleted: string[] = [];
-  const failed: string[] = [];
   if (mall.accesses?.delete == null) {
     // `_types.ts` declares `delete` required, so this is a unit fake, not
     // production. Say so rather than silently reporting a teardown that did
     // not happen.
     logger?.warn?.('cmc/handleIncomingRevoke: mall has no accesses.delete; ' +
       'the peer-held access was NOT torn down', { accessId: createdByAccess.id });
-    return { deleted, failed };
+    return { deleted: [], failed: [] };
   }
 
   const targets: CmcAccessLike[] = [createdByAccess];
@@ -519,6 +490,30 @@ async function tearDownRelationship (params: {
     }
   }
 
+  const outcome = await deleteEach({ userId, targets, mall, logger });
+  if (outcome.deleted.length > 0) {
+    logger?.info?.('cmc/handleIncomingRevoke: tore down the peer-held relationship access(es)', {
+      deletedAccessIds: outcome.deleted,
+      scopeStreamId,
+    });
+  }
+  return outcome;
+}
+
+/**
+ * Delete each target, independently: an "unknown resource" / "not found"
+ * (raced with a local delete, already gone) is the end state wanted; any other
+ * failure leaves that access in place and is returned in `failed`.
+ */
+async function deleteEach (params: {
+  userId: string;
+  targets: CmcAccessLike[];
+  mall: MallLike;
+  logger?: LoggerLike;
+}): Promise<{ deleted: string[]; failed: string[] }> {
+  const { userId, targets, mall, logger } = params;
+  const deleted: string[] = [];
+  const failed: string[] = [];
   for (const target of targets) {
     if (typeof target.id !== 'string' || target.id.length === 0) continue;
     try {
@@ -527,8 +522,6 @@ async function tearDownRelationship (params: {
     } catch (err: unknown) {
       const message = String((err as Error)?.message || err);
       if (/unknown resource|not found/i.test(message)) {
-        // Raced with a local delete, or the row is already gone: the end state
-        // we wanted is the end state we have.
         logger?.debug?.('cmc/handleIncomingRevoke: access delete failed (tolerated)', {
           accessId: target.id, error: message,
         });
@@ -542,13 +535,125 @@ async function tearDownRelationship (params: {
       });
     }
   }
-  if (deleted.length > 0) {
-    logger?.info?.('cmc/handleIncomingRevoke: tore down the peer-held relationship access(es)', {
-      deletedAccessIds: deleted,
-      scopeStreamId,
+  return { deleted, failed };
+}
+
+/** The accesses of `accessList` with these ids, in that order. */
+function accessesOf (ids: string[], accessList: CmcAccessLike[]): CmcAccessLike[] {
+  const found: CmcAccessLike[] = [];
+  for (const id of ids) {
+    const access = accessList.find((a) => a?.id === id);
+    if (access != null) found.push(access);
+  }
+  return found;
+}
+
+/**
+ * What ends with each deleted relationship access, best-effort:
+ *   - group accounts: a member leaving has everything minted for them swept
+ *     now that the membership is gone; a patient revoking took the member
+ *     children with the grant on their core, and the records are settled as
+ *     absent;
+ *   - requester side: the relationship's record turns `ended`
+ *     (relationshipRecord.ts).
+ */
+async function settleEnded (params: { userId: string; deleted: CmcAccessLike[]; endedAt: number; deps: Deps }): Promise<void> {
+  const { userId, deleted, endedAt, deps } = params;
+  const { mall, logger } = deps;
+  if (deps.memberSweep != null) {
+    for (const access of deleted) {
+      try {
+        if (access.clientData?.cmc?.role === C.ROLE_MEMBER) {
+          await deps.memberSweep.sweepMembership(userId, access, 'revoke');
+        } else {
+          await deps.memberSweep.relationshipEnded(userId, access.id as string, access);
+        }
+      } catch (err: unknown) {
+        // A membership: the periodic pass sweeps it as vanished. A
+        // relationship: its records stay live until they expire (the grant
+        // went with the children on the patient core).
+        logger?.warn?.('cmc/handleIncomingRevoke: the member sweep failed', {
+          accessId: access.id, error: String((err as Error)?.message || err),
+        });
+      }
+    }
+  }
+  for (const access of deleted) {
+    await relationshipRecord.recordEnd({
+      userId,
+      access,
+      endedBy: 'counterparty',
+      endedAt,
+      deps: { mall, logger, notifyEventChanged: deps.notifyEventChanged },
     });
   }
-  return { deleted, failed };
+}
+
+/** Accepter side: record the withdrawal on the accept event of each deleted grant (acceptWithdrawal.ts). */
+async function stampWithdrawals (params: { userId: string; deleted: CmcAccessLike[]; event: EventLike; deps: Deps }): Promise<void> {
+  const { userId, deleted, event, deps } = params;
+  for (const access of deleted) {
+    await acceptWithdrawal.stampWithdrawalOnAccept({
+      userId,
+      relationshipCmc: access.clientData?.cmc,
+      by: 'peer-revoke',
+      accessId: access.id as string,
+      access,
+      revokeEventId: typeof event.id === 'string' ? event.id : null,
+      deps: { mall: deps.mall, logger: deps.logger, notifyEventChanged: deps.notifyEventChanged },
+    });
+  }
+}
+
+/**
+ * The ids a previous attempt of this revoke could not delete, from the retry
+ * loop's record of its failure (written by this server, never by the peer).
+ */
+function leftOverAccessIds (retryContext: RetryContext | undefined): string[] {
+  if (retryContext?.lastFailureReason !== CmcErrorIds.REVOKE_DELETE_FAILED) return [];
+  const ids = (retryContext.lastFailureDetail as { failedAccessIds?: unknown } | null | undefined)?.failedAccessIds;
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string' && id.length > 0) : [];
+}
+
+/**
+ * A re-run whose arrival access is gone: delete the relationship accesses the
+ * previous attempt left in place (those still carrying a relationship role),
+ * then settle what ends with them as the first attempt did. The invite was
+ * already stamped by the first attempt. Still failing: reported again, so the
+ * retry loop runs it again.
+ */
+async function finishLeftOver (params: {
+  userId: string;
+  event: EventLike;
+  accessList: CmcAccessLike[];
+  leftOver: string[];
+  deps: Deps;
+}): Promise<{ ok: boolean; inviteRevoked: boolean; deletedAccessIds: string[]; reason?: string; detail?: Record<string, unknown> }> {
+  const { userId, event, accessList, leftOver, deps } = params;
+  const targets = accessList.filter((a) => a != null && typeof a.id === 'string' && leftOver.includes(a.id) &&
+    C.RELATIONSHIP_ROLES.includes(a.clientData?.cmc?.role as string));
+  if (targets.length === 0 || deps.mall.accesses?.delete == null) {
+    return { ok: true, inviteRevoked: false, deletedAccessIds: [], reason: 'created-by-access-gone' };
+  }
+  const { deleted, failed } = await deleteEach({ userId, targets, mall: deps.mall, logger: deps.logger });
+  const deletedAccesses = accessesOf(deleted, accessList);
+  if (deleted.length > 0) {
+    deps.logger?.info?.('cmc/handleIncomingRevoke: tore down the relationship access(es) a previous attempt left in place', {
+      deletedAccessIds: deleted,
+    });
+  }
+  await settleEnded({ userId, deleted: deletedAccesses, endedAt: Date.now() / 1000, deps });
+  await stampWithdrawals({ userId, deleted: deletedAccesses, event, deps });
+  if (failed.length > 0) {
+    return {
+      ok: false,
+      inviteRevoked: false,
+      deletedAccessIds: deleted,
+      reason: CmcErrorIds.REVOKE_DELETE_FAILED,
+      detail: { failedAccessIds: failed, deletedAccessIds: deleted },
+    };
+  }
+  return { ok: true, inviteRevoked: false, deletedAccessIds: deleted, reason: 'left-over-deleted' };
 }
 
 export { handleIncomingRevoke };

@@ -98,7 +98,7 @@ async function handleInvalidateLink (params: {
     userId, capabilityId, deps: { mall },
   });
   if (acc == null) {
-    return { ok: false, reason: 'capability-access-not-found', detail: { capabilityId } };
+    return { ok: false, reason: CmcErrorIds.CAPABILITY_ACCESS_NOT_FOUND, detail: { capabilityId } };
   }
 
   // The scope check: the trigger's stream must hold the invite this
@@ -147,10 +147,13 @@ async function handleInvalidateLink (params: {
     userId, capabilityId, accessId: acc.id, deps: { mall },
   });
   if (!flip.ok) {
+    // Deleted since the read above; anything else is reported under this
+    // handler's own id (the helper's reasons are not catalogued ids).
+    const gone = flip.reason === 'capability-access-not-found';
     return {
       ok: false,
-      reason: flip.reason || 'cmc-invalidate-link-failed',
-      detail: { capabilityId },
+      reason: gone ? CmcErrorIds.CAPABILITY_ACCESS_NOT_FOUND : CmcErrorIds.INVALIDATE_LINK_FAILED,
+      detail: { capabilityId, ...(!gone && flip.reason != null ? { cause: flip.reason } : {}) },
     };
   }
   // A consume landed between the read above and the flip (an accept racing this

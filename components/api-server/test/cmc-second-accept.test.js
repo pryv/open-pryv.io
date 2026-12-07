@@ -510,8 +510,9 @@ describe('[CMCSA] cmc second accept on the same scope stream', function () {
     await revokeMembership(m);
     const sweep = await sweepRecordFor(m.membershipAccess.id);
     await pollTokenDead(patient, fresh.token, 'CSA10 new member access');
-    assert.strictEqual(sweep.content.status, 'failed', JSON.stringify(sweep.content));
-    assert.strictEqual(sweep.content.failure?.reason, 'cmc-member-revoke-residual');
+    // The one residual is out of reach of every call: no retry, the record completes with it listed.
+    assert.strictEqual(sweep.content.status, 'completed', JSON.stringify(sweep.content));
+    assert.strictEqual(sweep.content.failure, undefined);
     const outcome = Object.fromEntries((sweep.content.outcome ?? []).map((o) => [o.childAccessId, o]));
     assert.strictEqual(outcome[child.accessId]?.result, 'residual', JSON.stringify(sweep.content.outcome));
     assert.ok((sweep.content.residuals ?? []).some((r) => r.childAccessId === child.accessId), 'named with its expiry');
@@ -546,8 +547,9 @@ describe('[CMCSA] cmc second accept on the same scope stream', function () {
     assert.deepStrictEqual([afterPass.state, afterPass.residualReason], ['residual', 'grant-replaced'], 'after the ledger pass: ' + JSON.stringify(afterPass));
     await revokeMembership(m);
     const sweep = await sweepRecordFor(m.membershipAccess.id);
-    assert.strictEqual(sweep.content.status, 'failed', JSON.stringify(sweep.content));
-    assert.strictEqual(sweep.content.failure?.reason, 'cmc-member-revoke-residual');
+    assert.strictEqual(sweep.content.status, 'completed', JSON.stringify(sweep.content));
+    assert.strictEqual(sweep.content.failure, undefined);
+    assert.ok((sweep.content.residuals ?? []).some((r) => r.childAccessId === child.accessId && r.reason === 'grant-replaced'), JSON.stringify(sweep.content));
     const outcome = Object.fromEntries((sweep.content.outcome ?? []).map((o) => [o.childAccessId, o]));
     assert.deepStrictEqual(outcome[child.accessId], { childAccessId: child.accessId, result: 'residual', reason: 'grant-replaced' });
     const afterSweep = (await ledgerRecords(m.membershipAccess.id)).find((x) => x.childAccessId === child.accessId);
@@ -559,7 +561,7 @@ describe('[CMCSA] cmc second accept on the same scope stream', function () {
     assert.ok((await tokenLivesOn(patient, child.token)) != null, 'premise: the member access of grant 1 lives');
     await revokeMembership(m);
     const sweep = await sweepRecordFor(m.membershipAccess.id);
-    assert.strictEqual(sweep.content.status, 'failed', JSON.stringify(sweep.content));
+    assert.strictEqual(sweep.content.status, 'completed', JSON.stringify(sweep.content));
     const outcome = Object.fromEntries((sweep.content.outcome ?? []).map((o) => [o.childAccessId, o]));
     assert.deepStrictEqual(outcome[child.accessId], { childAccessId: child.accessId, result: 'residual', reason: 'grant-replaced' });
     assert.ok((await tokenLivesOn(patient, child.token)) != null, 'out of reach of grant 2: it lives to its expiry');

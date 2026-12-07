@@ -346,7 +346,7 @@ async function dispatch (params: {
     const resolved = await deps.selfIdentityFor(userId);
     selfIdentity = resolved;
   } catch (err: unknown) {
-    return await markFailed(deps, userId, event, 'cmc-dispatch-self-identity-failed', {
+    return await markFailed(deps, userId, event, CmcErrorIds.DISPATCH_SELF_IDENTITY_FAILED, {
       message: String((err as Error)?.message ?? err),
     }, guard);
   }
@@ -389,12 +389,15 @@ async function dispatch (params: {
       // marks a single-use invite it descends from as revoked. It POSTs
       // nothing (its deletes go through the mall, not the api-server route, so
       // they do not fire the accesses-delete hook), so the loop-safety above is
-      // unaffected; a failure only logs and never blocks the skip result below.
-      // Its result is not read: a teardown that left an access in place
-      // (`cmc-revoke-delete-failed`) is neither stamped failed nor queued.
+      // unaffected. A teardown that left an access in place
+      // (`cmc-revoke-delete-failed`) fails the arrival and is queued for a
+      // retry, which deletes what is left: the withdrawing peer must not keep
+      // a working token here. A throw is logged and does not change the
+      // result.
       if (event.type === C.ET_REVOKE) {
+        let incoming: { ok: boolean; reason?: string; detail?: unknown } | null = null;
         try {
-          await handleIncomingRevokeMod.handleIncomingRevoke({
+          incoming = await handleIncomingRevokeMod.handleIncomingRevoke({
             userId,
             event,
             deps: {
@@ -402,6 +405,7 @@ async function dispatch (params: {
               logger: deps.logger,
               notifyEventChanged: deps.notifyEventChanged,
               memberSweep: deps.memberSweep,
+              retryContext: deps.retryContext,
             },
           });
         } catch (err: unknown) {
@@ -409,13 +413,18 @@ async function dispatch (params: {
             error: String((err as Error)?.message ?? err),
           });
         }
+        if (incoming != null && !incoming.ok) {
+          return await markFailed(deps, userId, event, incoming.reason ?? CmcErrorIds.REVOKE_DELETE_FAILED, incoming.detail);
+        }
       }
       // Reported 'skipped' (handled, no outbound needed) and not stamped
-      // 'completed': the arrival keeps the 'delivered' stamp written above.
+      // 'completed': the arrival keeps the 'delivered' stamp written above. A
+      // re-dispatch by the retry loop reports that stamp, 'delivered', which
+      // the loop reads as done ('skipped' would be retried).
       return {
         handled: true,
         eventType: event.type,
-        status: 'skipped',
+        status: deps.retryContext != null && event.type === C.ET_REVOKE ? 'delivered' : 'skipped',
         reason: 'cmc-incoming-from-peer',
       };
     }
@@ -541,7 +550,7 @@ async function dispatch (params: {
         return { handled: false, eventType: event.type, status: 'skipped', reason: 'unknown-cmc-event' };
     }
   } catch (err: unknown) {
-    return await markFailed(deps, userId, event, 'cmc-dispatch-handler-threw', {
+    return await markFailed(deps, userId, event, CmcErrorIds.DISPATCH_HANDLER_THREW, {
       message: String((err as Error)?.message ?? err),
     }, guard);
   }
@@ -610,7 +619,7 @@ async function dispatch (params: {
     deps,
     userId,
     event,
-    result?.reason || 'cmc-dispatch-handler-failed',
+    result?.reason || CmcErrorIds.DISPATCH_HANDLER_FAILED,
     result?.detail,
     guard
   );

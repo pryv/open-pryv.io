@@ -103,21 +103,22 @@ function createCmcAcceptAccessGateHook (deps: Deps): Middleware {
     if (event == null || typeof event.type !== 'string') return next();
     if (!GATED_EVENT_TYPES.has(event.type)) return next();
 
-    // Plugin-managed access exemption: pass through writes from
-    // accesses the CMC plugin itself created and uses internally:
-    //   - clientData.cmc.kind === 'capability': the invite link's capability
-    //     access (set at mint in capability.ts) used by the recipient's
-    //     plugin to POST the accept event into the requester's
-    //     :_cmc:_internal:responses:<capId> stream. The accept reaches
-    //     the requester's mall as a write through this access; without
-    //     the exemption the gate would block the cross-platform
-    //     handshake (the capability access is `shared`, never
-    //     personal).
-    //   - clientData.cmc.role === 'counterparty': the bidirectional
-    //     shared access pair created at acceptance, used by each side's
-    //     plugin to deliver subsequent protocol events into the peer's
-    //     mall, among them the `consent/scope-update-cmc` notice an access
-    //     update posts to the peer's collectors stream (accessesUpdateHook).
+    // Plugin-managed access exemption: pass through the one gated type each
+    // access the CMC plugin itself created writes in a protocol flow:
+    //   - clientData.cmc.kind === 'capability' writes `consent/accept-cmc`:
+    //     the invite link's capability access (set at mint in capability.ts)
+    //     used by the recipient's plugin to POST the accept event into the
+    //     requester's :_cmc:_internal:responses:<capId> stream. The accept
+    //     reaches the requester's mall as a write through this access;
+    //     without the exemption the gate would block the cross-platform
+    //     handshake (the capability access is `shared`, never personal).
+    //   - clientData.cmc.role === 'counterparty' writes
+    //     `consent/scope-update-cmc`: the notice an access update posts to
+    //     the peer's collectors stream (accessesUpdateHook), through the
+    //     relationship access the peer holds. No flow has a counterparty
+    //     write an accept: one written on a channel stream would reach the
+    //     local accept handler (an accept by this account), so it is refused
+    //     here like any other non-personal writer's.
     // The user-initiated lifecycle triggers (the threat surface the
     // gate exists to close) come from a user's own personal/app/shared
     // access on their own account, NEVER from an access carrying
@@ -126,7 +127,8 @@ function createCmcAcceptAccessGateHook (deps: Deps): Middleware {
     // exempt: a member may not accept consents on the group's behalf.
     const access = context?.access;
     const cmcMeta = access?.clientData?.cmc;
-    if (cmcMeta?.kind === 'capability' || cmcMeta?.role === 'counterparty') {
+    if ((cmcMeta?.kind === 'capability' && event.type === C.ET_ACCEPT) ||
+        (cmcMeta?.role === C.ROLE_COUNTERPARTY && event.type === C.ET_SYSTEM_SCOPE_UPDATE)) {
       return next();
     }
 
@@ -142,7 +144,7 @@ function createCmcAcceptAccessGateHook (deps: Deps): Middleware {
     return next(deps.errors.invalidOperation(
       'Writing "' + event.type + '" requires a personal access token. ' +
       'Apps without a personal token should hand off to app-web-user-account ' +
-      'via @pryv/cmc helpers (requestAccept / requestRevoke / requestScopeUpdate).',
+      'via @pryv/cmc helpers (requestAccept / requestScopeUpdate).',
       { id: CmcErrorIds.ACCEPT_REQUIRES_PERSONAL_TOKEN, eventType: event.type }
     ));
   };

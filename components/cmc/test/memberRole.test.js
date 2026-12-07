@@ -416,6 +416,18 @@ describe('[CMCMB] cmc group accounts: the member role and the membership offer',
       assert.deepEqual(registry.taken, [], 'no token taken for a refused write');
     });
 
+    it('[MCHC1] the member\'s own chat stream is refused whatever the case of its stamped user name (no mall wired)', async () => {
+      const { factory } = errorsWith429();
+      const registry = chatBudget();
+      const gate = hooks.createCounterpartyFeatureGateHook({ errors: factory, registry });
+      const cmc = MEMBERSHIP_ACCESS.clientData.cmc;
+      const mixedCase = membershipWith(true, { clientData: { ...MEMBERSHIP_ACCESS.clientData, cmc: { ...cmc, counterparty: { ...cmc.counterparty, username: 'Dr-Amy' } } } });
+      const err = await run(gate, { user: { id: 'group' }, newEvent: { type: C.ET_CHAT, streamIds: [TEAM_A + ':chats:' + MEMBER_SLUG], content: { content: 'x' } }, access: mixedCase }, {}, {});
+      assert.equal(err?.details?.id, CmcErrorIds.MEMBER_CHANNEL_NOT_SUPPORTED);
+      assert.equal(err?.details?.reason, 'own-chat-stream');
+      assert.deepEqual(registry.taken, []);
+    });
+
     it('[MBCH3] stamp: sentBy set from the membership; the client\'s from and sentBy removed', async () => {
       const { factory } = fakeErrors();
       const early = hooks.createChatServerOwnedFieldsHook();

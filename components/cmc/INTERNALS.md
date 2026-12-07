@@ -584,6 +584,17 @@ they are the route's deletion (flow 16: soft delete, deletion record, webhooks,
 alias, tombstone, managed accesses) without the route's post-hooks, so they do
 not fire the accesses-delete hook and cannot loop.
 
+**A delete that fails.** A delete that throws for another reason than the
+access being gone (a storage error), or an account read that fails, leaves the
+peer's token live: the arrival is stamped `failed` with
+`cmc-revoke-delete-failed` (`failure.detail.failedAccessIds`) and dispatch
+queues a retry. The re-run tears down again; once the access the revoke arrived
+through is gone, it deletes the `failedAccessIds` of the retry record (written
+by this server, never taken from the peer's content) that still carry a
+relationship role, and settles them as a first run does (member sweep,
+relationship record, withdrawal on the accept). A re-run that succeeds stamps
+the arrival back to `delivered`.
+
 **Correlation ids on the arrival.** `content.accessId` is the SENDER's access id
 and means nothing on the receiving account, so the receiver adds the ids its own
 app already holds: `backChannelAccessId` + `inviteEventId` on the requester
@@ -767,12 +778,12 @@ Wire shapes: [IMPLEMENTERS-GUIDE.md](IMPLEMENTERS-GUIDE.md#reference-group-accou
 
 After `applyPrerequisitesForCreation` and `delegationDelegatedGrantGuardHook` (with the exemption above), `cmcEnsureReservedParentsHook` and `verifyCanCreateEventsOnStream`:
 
-1. `cmcInternalWriteGuard` (no client write under `:_cmc:_internal:*`, the ledger included);
+1. `cmcInternalWriteGuard` (no client write under `:_cmc:_internal:*`, the ledger included; the update and delete guards refuse an update or a delete there too, whatever the token);
 2. `cmcMemberRevokeWriteGuard`: any client write of `consent/member-revoke-cmc` or `consent/relationship-cmc` refused, 403 `cmc-protected-event-write` (both are server-written; an update or delete by an app or shared access is refused by the update and delete guards, an owner's update keeps the stored content);
 3. `cmcContentValidationHook` (`validateMemberAccess`, `validateMemberRevoke`, the `request.membership` type);
 4. `cmcMembershipOfferHook`: the offer rule, then `allowUserChoice: true` and `features.chat: false` rewritten;
 5. `cmcMemberAccessServerOwnedFieldsHook`: `status`, `failure`, `memberAccess`, `member`, `relationshipAccessId` dropped from a client create (on `events.update`, `preserveServerOwnedContent` keeps them from storage, and keeps a sweep record whole);
-6. `cmcMemberAccessGateHook`: membership access only (`cmc-member-access-not-member`), then the per-membership rate limit (`memberMintRegistry.hit`), then `resolveMintTarget` (scope, relationship with a completed handshake, permissions within the group's invite to the patient found by the relationship's `inviteEventId` / `offerEventId`, lifetime), then the in-flight lock per (membership, relationship) (`acquire`); the lock key is left on `context.cmc.memberMintLock`. Every refusal is `invalid-operation` with the id in `error.data.id`;
+6. `cmcMemberAccessGateHook`: membership access only (`cmc-member-access-not-member`), then the per-membership rate limit (`memberMintRegistry.hit`), then `resolveMintTarget` (scope, relationship with a completed handshake, permissions within the group's invite to the patient found by the relationship's `inviteEventId` / `offerEventId`, lifetime), then the in-flight lock per (membership, relationship) (`acquire`); the lock's token is left on `context.cmc.memberMintLock` (a release frees that lock only, never a newer request's on the same pair). Every refusal is `invalid-operation` with the id in `error.data.id`;
 7. `cmcAcceptAccessGateHook`, then the existing chain, then the store, then the dispatch middleware.
 
 ## Answer to a delivered accept
@@ -932,10 +943,11 @@ This matches what the `accesses.delete` route enforces, same primitive, no paral
 
 - **Mint/widen gate**: `src/cmcAcceptAccessGate.ts` exports `createCmcAcceptAccessGateHook({errors})`. Wired into the `events.create` middleware chain right after `cmcContentValidationHook`. Uses `AccessLogic.isPersonal()`.
 - **Per-handler chain checks** (defense in depth, the gate is the primary guard for mint/widen, but the handlers also run the check so any future bypass doesn't re-open the surface):
-  - `handleAccept` → `triggerAccess.canCreateAccess(payload)` before `mall.accesses.create`. Failure: `cmc-insufficient-permissions`.
-  - `handleSystemScopeUpdate` → `triggerAccess.canUpdateAccess(target)` + `triggerAccess.canCreateAccess({permissions: mergedPerms, type: 'shared'})` before `mall.accesses.update`. Failure: `cmc-insufficient-permissions`.
+  - `handleAccept` → `triggerAccess.canCreateAccess(payload)` before `mall.accesses.create`. Failure: `cmc-insufficient-permissions`. On a retry replay (no `triggerAccess`) the writer is an `AccessLogic` of the account's live access named by the trigger's `createdBy`, as for `handleRevoke` below, so the replay also carries the writer's inherited entries (forced streams, carve-outs) into the grant; a writer that cannot be resolved (deleted or expired since, server-written, no `createdBy`) is refused with the same id, and a list that cannot be read is retried (`cmc-handler-writer-unreadable`).
+  - `handleAccept` → the tree-aware consent guard (`assertGrantedWithinOffer`) on an explicit `grantedPermissions`, on every dispatch, a retry replay included (it reads the account's stream tree, not the writer). Failure: `cmc-granted-permissions-not-subset`.
+  - `handleSystemScopeUpdate` → `triggerAccess.canUpdateAccess(target)` + `triggerAccess.canCreateAccess({permissions: mergedPerms, type: 'shared'})` before `mall.accesses.update`. Failure: `cmc-insufficient-permissions`. On a retry replay (no `triggerAccess`) the writer is an `AccessLogic` of the account's live access named by the trigger's `createdBy` (`handleRevoke`'s `replayWriterOf`): one deleted or expired since, or narrowed below the set, is refused with the same id. (A replay that only delivers an update already applied is not judged again.) The grant's `forcedStreams` entries are server-owned: the set written keeps them whoever wrote the trigger, and a `forcedStreams` entry in the supplied set is ignored, as `accesses.update` does.
   - `handleAccept` and `handleSystemScopeUpdate` also apply the account-stream rules of `accesses.create` (`validators.accountStreamPermissionsError`) to the set they store, on every dispatch, a retry replay included. Failure: `cmc-offer-invalid-permissions`.
-  - These refusals (`cmc-insufficient-permissions`, `cmc-offer-invalid-permissions`, `cmc-granted-permissions-not-subset`) are non-retryable: a retry replays the trigger without `triggerAccess`, so it could only skip the checks that depend on it.
+  - These refusals (`cmc-insufficient-permissions`, `cmc-offer-invalid-permissions`, `cmc-granted-permissions-not-subset`) are non-retryable: a retry replays the same trigger against the same checks (the accept's writer rebuilt from storage), so it cannot change the verdict.
   - **Revoke gate**: `createCmcRevokeAccessGateHook({errors, mall})` (same file, wired right after the mint/widen gate) refuses a `consent/revoke-cmc` whose `content.accessId` names a relationship access the writer may not delete, before anything is stored. Not gated: a revoke on `:_cmc:inbox` or written by a relationship (counterparty, membership) or capability access (peer deliveries, see `handleIncomingRevoke`), and an id naming no relationship access (the handler reports not-found). The target selection and the judgement are handleRevoke's own (`relationshipAccessById`, `writerCanDeleteAccess`).
   - `handleRevoke` → `canDeleteAccess(target)` before each `mall.accesses.delete`, again. Failure: `cmc-revoke-forbidden`, non-retryable. The writer is `triggerAccess` live; on a retry replay (no `triggerAccess`) it is an `AccessLogic` of the account's live access named by the trigger's `createdBy`. It fails closed: a writer that cannot be resolved (deleted since, server-written, no `createdBy`) is refused, so a replay never skips the check.
 - The trigger-writer's `AccessLogic` is plumbed through `dispatch.ts`'s per-request deps (`triggerAccess: context?.access`) so the handlers can reach it.
@@ -953,10 +965,10 @@ All ids match the existing CMC error convention (top-level `invalid-operation`, 
 
 ## Exemption for the mint/widen gate: plugin-managed accesses pass through
 
-The hand-off + delivery paths the CMC plugin orchestrates itself use accesses that aren't personal but legitimately carry lifecycle event types:
+The hand-off + delivery paths the CMC plugin orchestrates itself use accesses that aren't personal but legitimately write one gated type each; the exemption covers that type only:
 
-- **`clientData.cmc.kind === 'capability'`**: the one-shot capability access POSTs `consent/accept-cmc` into the requester's `:_cmc:_internal:responses:<capId>` stream as part of step 3 of the accept flow. Without the exemption this cross-platform protocol message would be rejected.
-- **`clientData.cmc.role === 'counterparty'`**: bidirectional shared accesses created at acceptance deliver follow-up protocol events (`consent/back-channel-cmc`, inbox mirrors of subsequent triggers) into the peer's mall.
+- **`clientData.cmc.kind === 'capability'`, `consent/accept-cmc`**: the invite link's capability access POSTs the accept into the requester's `:_cmc:_internal:responses:<capId>` stream as part of step 3 of the accept flow. Without the exemption this cross-platform protocol message would be rejected.
+- **`clientData.cmc.role === 'counterparty'`, `consent/scope-update-cmc`**: an access update on one side posts a scope-update notice to the peer's collectors stream through the relationship access it holds there (`accessesUpdateHook`). No flow has a counterparty write an accept: one written on a channel stream would reach `handleAccept` (an accept by this account), so it is refused like any non-personal writer's.
 
 Both markers are plugin-stamped at mint time (`capability.ts` / `acceptOrchestration.ts`). User-initiated triggers never carry them; an app trying to spoof the marker is blocked by the existing `cmc-clientdata-cmc-forbidden` forge-prevention hook on `accesses.create` / `accesses.update`.
 

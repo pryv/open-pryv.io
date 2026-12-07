@@ -104,6 +104,32 @@ type MemberIdDeps = {
   memberAccountOf?: (username: string) => Promise<MemberAccount> | MemberAccount;
 };
 
+/**
+ * The access that wrote an accept, as far as the chain check needs it: its
+ * AccessLogic (`canCreateAccess` may append its inherited entries to the
+ * payload).
+ */
+type AcceptWriter = { canCreateAccess?: (payload: unknown) => boolean | Promise<boolean> };
+type AccessLogicFactory = (userId: string, row: CmcAccessLike) => AcceptWriter | Promise<AcceptWriter>;
+type GrantedWithinOfferResult = { ok: true } | { ok: false; violations: unknown[] };
+type GrantedWithinOffer = (params: { userId: string; granted: unknown[]; offered: unknown[] }) => Promise<GrantedWithinOfferResult>;
+
+/**
+ * Writer deps for the accept path:
+ *   - triggerAccess: the live request's access (its AccessLogic). Absent on
+ *     a retry replay.
+ *   - accessLogicFor: builds the judge of a stored writer row on a replay;
+ *     defaults to AccessLogic. Injected by unit tests.
+ *   - assertGrantedWithinOffer: the tree-aware consent guard; defaults to
+ *     business/src/accesses/consentEffectiveGuard.ts. Injected by unit tests
+ *     (it resolves levels through the account's live stream tree).
+ */
+type WriterDeps = {
+  triggerAccess?: AcceptWriter;
+  accessLogicFor?: AccessLogicFactory;
+  assertGrantedWithinOffer?: GrantedWithinOffer;
+};
+
 type AcceptHandlerResult =
   | {
     ok: true;
@@ -144,7 +170,7 @@ async function handleAccept (params: {
   userId: string;
   triggerEvent: { id?: string; type: string; content: Record<string, unknown>; streamIds?: string[]; createdBy?: string };
   selfIdentity: { username: string; host: string };
-  deps: { mall: MallLike; retryContext?: RetryContext } & OutboundDeps & DelegationDeps & VerifiedEmailDeps & MemberIdDeps;
+  deps: { mall: MallLike; retryContext?: RetryContext } & OutboundDeps & DelegationDeps & VerifiedEmailDeps & MemberIdDeps & WriterDeps;
 }): Promise<AcceptHandlerResult> {
   const { userId, triggerEvent, selfIdentity, deps } = params;
   const { mall } = deps;
@@ -427,17 +453,34 @@ async function handleAccept (params: {
   // cmcAcceptAccessGateHook (events.create middleware) which rejects
   // non-personal tokens before dispatch runs; this re-check closes the
   // mall bypass for any path that reaches here without the gate. Reuses
-  // AccessLogic.canCreateAccess, no parallel implementation. If
-  // triggerAccess isn't provided (a replay from the retry queue, which runs
-  // without the writing access, or unit dispatch with mocked deps), the
-  // check is skipped; the gate is the primary guard.
-  const triggerAccess = (deps as { triggerAccess?: { canCreateAccess?: (payload: unknown) => boolean | Promise<boolean> } })?.triggerAccess;
-  if (triggerAccess?.canCreateAccess != null) {
+  // AccessLogic.canCreateAccess, no parallel implementation. A replay from
+  // the retry queue runs without the writing access: the writer is then
+  // rebuilt from the stored trigger's `createdBy` (still on the account) and
+  // judged by the same rule, so the replay also carries the writer's
+  // inherited entries (forced streams, carve-outs) into the grant. A writer
+  // that cannot be resolved (deleted or expired since, server-written, no
+  // `createdBy`) is refused: on a replay the check fails closed, it is never
+  // skipped. Only a live dispatch without triggerAccess (unit dispatch with
+  // mocked deps) skips it; the gate is the primary guard there.
+  let writer: AcceptWriter | null | undefined = deps.triggerAccess;
+  if (writer == null && deps.retryContext != null) {
+    const replayed = await replayWriterOf(mall, userId, triggerEvent.createdBy, deps.accessLogicFor);
+    if (!replayed.ok) return replayed.failure;
+    writer = replayed.writer;
+    if (writer == null || typeof writer.canCreateAccess !== 'function') {
+      return {
+        ok: false,
+        reason: CmcErrorIds.INSUFFICIENT_PERMISSIONS,
+        detail: { message: 'the access that wrote this accept cannot be resolved for a replay (deleted or expired since, server-written, or unknown)' },
+      };
+    }
+  }
+  if (writer?.canCreateAccess != null) {
     let canCreate = true;
     try {
       // May append the granting access's narrower entries to the payload's
       // permissions, which is what gets created below.
-      canCreate = await triggerAccess.canCreateAccess(dataGrantPayload!);
+      canCreate = await writer.canCreateAccess(dataGrantPayload!);
     } catch (err: unknown) {
       return {
         ok: false,
@@ -472,17 +515,18 @@ async function handleAccept (params: {
   // 3b. Effective-permission guard (hierarchical-masking class). The pure
   // entry-subset check in buildDataGrantPayload cannot see that dropping a
   // restrictive descendant re-inherits a broader ancestor and WIDENS the
-  // grant. Runs only when an explicit downgrade was sent (else granted ==
-  // whole offer, no mask) AND triggerAccess is present: skipped, like the
-  // chain-check above, on a replay from the retry queue and in unit
-  // dispatch. extraPermissions (anchor streams) are the accepter's own
-  // messaging channels, outside the offer, so not compared.
+  // grant. Runs whenever an explicit downgrade was sent (else granted ==
+  // whole offer, no mask), on every dispatch, a replay from the retry queue
+  // included: it needs the account's stream tree, not the writing access.
+  // extraPermissions (anchor streams) are the accepter's own messaging
+  // channels, outside the offer, so not compared.
   const grantedForGuard = (triggerEvent.content as { grantedPermissions?: Array<Record<string, unknown>> })?.grantedPermissions;
-  if (triggerAccess != null && grantedForGuard != null) {
+  if (grantedForGuard != null) {
     let eff;
     try {
       const offeredPerms = ao.permissionsFromOffer(offer);
-      eff = await assertGrantedWithinOffer({ userId, granted: grantedForGuard, offered: offeredPerms });
+      const guard = deps.assertGrantedWithinOffer ?? assertGrantedWithinOffer;
+      eff = await guard({ userId, granted: grantedForGuard, offered: offeredPerms });
     } catch (err: unknown) {
       return {
         ok: false,
@@ -1101,6 +1145,53 @@ async function isPrimaryEmailProved (userId: string, deps: VerifiedEmailDeps & P
 function accessIdOf (createdBy: string): string {
   const separatorIndex = createdBy.indexOf(' ');
   return separatorIndex === -1 ? createdBy : createdBy.slice(0, separatorIndex);
+}
+
+/**
+ * The judge of an accept replayed without its live request: the access named
+ * by the stored trigger's `createdBy` (`<accessId>` or `<accessId>
+ * <callerId>`), looked up among the account's live accesses (the storage
+ * lists no deleted row). `writer` is null when it is not there, when it has
+ * expired since (the token could no longer write the accept, so its replay is
+ * not carried out either), or when its judge cannot be built. A list that
+ * cannot be read is a retryable failure, never a verdict.
+ */
+async function replayWriterOf (
+  mall: MallLike,
+  userId: string,
+  createdBy: unknown,
+  factory: AccessLogicFactory | undefined,
+  now: number = Date.now() / 1000
+): Promise<{ ok: true; writer: AcceptWriter | null } | { ok: false; failure: AcceptFailure }> {
+  if (typeof createdBy !== 'string' || createdBy.length === 0) return { ok: true, writer: null };
+  if (typeof mall.accesses?.get !== 'function') return { ok: true, writer: null };
+  let accesses: CmcAccessLike[];
+  try {
+    accesses = await mall.accesses.get(userId, {});
+  } catch (err: unknown) {
+    return { ok: false, failure: { ok: false, reason: 'cmc-handler-writer-unreadable', detail: { message: String((err as Error)?.message || err) } } };
+  }
+  const accessId = accessIdOf(createdBy);
+  const row = (Array.isArray(accesses) ? accesses : []).find((a) => a?.id === accessId);
+  if (row == null) return { ok: true, writer: null };
+  const expires = (row as { expires?: unknown }).expires;
+  if (typeof expires === 'number' && expires <= now) return { ok: true, writer: null };
+  try {
+    return { ok: true, writer: await (factory ?? defaultAccessLogicFor)(userId, structuredClone(row)) };
+  } catch (_e) {
+    return { ok: true, writer: null };
+  }
+}
+
+/**
+ * An AccessLogic for a stored row, its permissions loaded as for a live
+ * request. A load that fails throws: the caller refuses.
+ */
+async function defaultAccessLogicFor (userId: string, row: CmcAccessLike): Promise<AcceptWriter> {
+  const { AccessLogic } = require('business/src/accesses/AccessLogic.ts');
+  const logic = new AccessLogic(userId, row);
+  await logic.loadPermissions();
+  return logic;
 }
 
 async function findAccessById (mall: MallLike, userId: string, accessId: string): Promise<CmcAccessLike | null> {

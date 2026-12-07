@@ -1059,7 +1059,8 @@ async function memberChatRefusal (context: MethodContext, deps: FeatureGateDeps,
   if (typeof member?.username !== 'string' || typeof member?.host !== 'string') return 'membership-identity-missing';
   let memberHostSlug: string | null = null;
   try { memberHostSlug = slugMod.slugifyHost(member.host); } catch (_e) { /* compared below as null */ }
-  if (parsed.counterparty.username === member.username && parsed.counterparty.hostSlug === memberHostSlug) return 'own-chat-stream';
+  // The slug is lower case; the stamped user name is compared lower-cased.
+  if (parsed.counterparty.username === member.username.toLowerCase() && parsed.counterparty.hostSlug === memberHostSlug) return 'own-chat-stream';
   if (deps.mall != null && typeof context.user?.id === 'string') {
     const accesses = await deps.mall.accesses.get(context.user.id, {});
     const toMembership = relationshipKey.selectRelationshipAccess({
@@ -1183,12 +1184,13 @@ function isPersonalAccess (access: MethodContext['access']): boolean {
 const MEMBER_RECORD_TYPES = new Set<string>([C.ET_MEMBER_ACCESS, C.ET_MEMBER_REVOKE, C.ET_RELATIONSHIP]);
 
 /**
- * events.delete hook: an app or shared access may not delete a member record
- * (above), nor an event on `:_cmc:inbox` or under `:_cmc:_internal` (403,
- * `cmc-protected-event-write`); a membership may not delete a chat message
- * (same id), and a counterparty may not delete a channel message it did not
- * write (403, `cmc-counterparty-not-author`). Runs after the stored event is
- * loaded (`context.oldEvent`). Personal accesses pass through unchanged.
+ * events.delete hook: no token, a personal one included, deletes an event
+ * under `:_cmc:_internal` (403, `cmc-protected-event-write`). An app or shared
+ * access may not delete a member record (above) nor an event on `:_cmc:inbox`
+ * (same id); a membership may not delete a chat message (same id), and a
+ * counterparty may not delete a channel message it did not write (403,
+ * `cmc-counterparty-not-author`). Runs after the stored event is loaded
+ * (`context.oldEvent`). Personal accesses are not restricted otherwise.
  */
 // The message types of a CMC channel (chat, system messages, scope requests
 // and updates): the ones a peer delivers.
@@ -1237,12 +1239,26 @@ function counterpartyNotAuthorRefusal (deps: Deps, context: MethodContext): ApiE
 
 function createEventDeleteGuardHook (deps: Deps): Middleware {
   return function cmcEventDeleteGuard (context, _params, _result, next) {
-    if (isPersonalAccess(context?.access)) return next();
     const oldEvent = context?.oldEvent;
     if (oldEvent == null) return next();
+    const streamIds: string[] = Array.isArray(oldEvent.streamIds) ? oldEvent.streamIds : [];
+    // The plugin-internal subtree, whatever the token (a personal one
+    // included), as on create and update: the retry queue and the member
+    // ledger hold what the server acts on later (a ledger record deleted
+    // would end the sweep of its member access). The server deletes its own
+    // records through the mall, not this API.
+    if (streamIds.some((s: unknown) => {
+      const id = C.canonicalLocalStreamId(s);
+      return typeof id === 'string' && C.isCmcInternalStreamId(id);
+    })) {
+      return next(deps.errors.forbidden(
+        'Events under ' + C.NS_INTERNAL + ' cannot be deleted',
+        { id: CmcErrorIds.PROTECTED_EVENT_WRITE }
+      ));
+    }
+    if (isPersonalAccess(context?.access)) return next();
     const notAuthor = counterpartyNotAuthorRefusal(deps, context);
     if (notAuthor != null) return next(notAuthor);
-    const streamIds: string[] = Array.isArray(oldEvent.streamIds) ? oldEvent.streamIds : [];
     if (streamIds.some(isProtectedStreamId)) {
       return next(deps.errors.forbidden(
         'Events on ' + C.NS_INBOX + ' or ' + C.NS_INTERNAL + ' cannot be deleted with this access',

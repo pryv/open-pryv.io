@@ -3379,7 +3379,9 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
       });
       assert.strictEqual(forged.status, 400, JSON.stringify(forged.body));
       assert.strictEqual(forged.body.error.id, 'invalid-operation');
-      assert.strictEqual(forged.body.error.data.id, 'cmc-event-type-not-allowed');
+      // A relationship access writes no accept in any flow: refused by the
+      // mint gate, before the inbox's own type rule.
+      assert.strictEqual(forged.body.error.data.id, 'cmc-accept-requires-personal-token');
       assert.deepStrictEqual(await inboxAcceptsFrom(alice, bob.username, since), []);
       const after = await relationshipAccess(alice, h.triggerStreamId);
       assert.strictEqual(after.id, backChannel.id);
@@ -3404,7 +3406,7 @@ describe('[CMCHI] cmc two-user handshake (in-process integration)', function () 
         },
       });
       assert.strictEqual(forged.status, 400, JSON.stringify(forged.body));
-      assert.strictEqual(forged.body.error.data.id, 'cmc-event-type-not-allowed');
+      assert.strictEqual(forged.body.error.data.id, 'cmc-accept-requires-personal-token');
       await sleep(300); // nothing is dispatched; give a wrong path the time to show
       assert.deepStrictEqual(await streamIdsUnder(alice, forgedScope), []);
       const accesses = await coreRequest.get(alice.accessesPath).set('Authorization', alice.token);

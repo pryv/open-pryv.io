@@ -808,7 +808,8 @@ async function mayRevokeRelationship (writer: AccessDeleteJudge | null | undefin
 }
 
 /**
- * The judge of a revoke replayed without its live request: the access named
+ * The judge of a revoke (or a scope update, handleSystem.ts) replayed
+ * without its live request: the access named
  * by the stored trigger's `createdBy` (`<accessId>` or `<accessId> <callerId>`),
  * looked up among the account's live accesses (the storage lists no deleted
  * row). Null when it is not there, when it has expired since (the token could
@@ -852,4 +853,5 @@ export {
   parseChatsOrCollectorsStreamId,
   findCounterpartyAccess,
   findPairedDataGrant,
+  replayWriterOf,
 };

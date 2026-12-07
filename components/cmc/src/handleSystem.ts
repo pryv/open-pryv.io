@@ -5,6 +5,7 @@
  * Refer to LICENSE file
  */
 import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 import type { CmcLogger, OutboundDeps, CmcAccessLike as AccessLike, MallAccessesLike, RetryContext, MallEventsLike } from './_types.ts';
 import type { DeliverResult } from './outbound.ts';
 import { parseAccessRef, serializeAccessRef } from 'business/src/accesses/refs.ts';
@@ -45,6 +46,8 @@ const peerEndpoints: typeof import('./peerEndpoints.ts') = require('./peerEndpoi
 const validators = require('./validators.ts');
 const peerHostGate: typeof import('./peerHostGate.ts') = require('./peerHostGate.ts');
 const { CmcErrorIds } = require('./errorIds.ts');
+// Loaded on use: handleRevoke's own requires reach the retry queue.
+const handleRevokeMod = (): typeof import('./handleRevoke.ts') => require('./handleRevoke.ts');
 
 // Matches the trailing :collectors:<counterparty-slug> portion of a
 // system-channel stream-id. Captures (1) the prefix (app scope), (2) the
@@ -173,7 +176,7 @@ async function handleSystemEvent (params: {
     if (parsed != null) break;
   }
   if (parsed == null) {
-    return { ok: false, reason: 'cmc-system-stream-not-collector', detail: { streamIds } };
+    return { ok: false, reason: CmcErrorIds.SYSTEM_STREAM_NOT_COLLECTOR, detail: { streamIds } };
   }
 
   // Resolve the counterparty-access for this (appCode, counterparty).
@@ -201,7 +204,7 @@ async function handleSystemEvent (params: {
   if (chosen == null) {
     return {
       ok: false,
-      reason: 'cmc-system-counterparty-access-not-found',
+      reason: CmcErrorIds.SYSTEM_COUNTERPARTY_ACCESS_NOT_FOUND,
       detail: {
         appCode: parsed.appCode,
         counterpartySlug: parsed.counterpartySlug,
@@ -231,10 +234,10 @@ async function handleSystemEvent (params: {
   const remoteApiEndpoint = peerEndpoints.peerEndpointOf(chosen, 'counterparty');
   const remoteCollectorStreamId = (cmc as { counterparty?: { remoteCollectorStreamId?: string } } | undefined)?.counterparty?.remoteCollectorStreamId;
   if (typeof remoteApiEndpoint !== 'string' || remoteApiEndpoint.length === 0) {
-    return { ok: false, reason: 'cmc-system-no-remote-apiendpoint', detail: { accessId: chosen.id } };
+    return { ok: false, reason: CmcErrorIds.SYSTEM_NO_REMOTE_APIENDPOINT, detail: { accessId: chosen.id } };
   }
   if (typeof remoteCollectorStreamId !== 'string' || remoteCollectorStreamId.length === 0) {
-    return { ok: false, reason: 'cmc-system-no-remote-collector-stream', detail: { accessId: chosen.id } };
+    return { ok: false, reason: CmcErrorIds.SYSTEM_NO_REMOTE_COLLECTOR_STREAM, detail: { accessId: chosen.id } };
   }
 
   let delivery: { ok?: boolean; response?: { status?: number; body?: unknown; reason?: string }; remoteEventId?: string; currentCount?: number; [k: string]: unknown } | undefined;
@@ -336,6 +339,11 @@ function relationshipHostFailure (deps: { peerPolicy?: PeerHostPolicy; logger?: 
   return peerHostGate.peerHostFailure(deps, host, { userId, stage: 'relationship', direction: 'outbound' });
 }
 
+type ScopeUpdateJudge = {
+  canUpdateAccess?: (target: Record<string, unknown>) => boolean | Promise<boolean>;
+  canCreateAccess?: (payload: Record<string, unknown>) => boolean | Promise<boolean>;
+};
+
 type ScopeUpdateDeps = {
   mall: { accesses: MallAccessesLike; events?: Partial<MallEventsLike> };
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -343,10 +351,10 @@ type ScopeUpdateDeps = {
   logger?: CmcLogger;
   peerPolicy?: PeerHostPolicy;
   // The trigger-writer's AccessLogic, for the permission-chain re-check.
-  triggerAccess?: {
-    canUpdateAccess?: (target: Record<string, unknown>) => boolean | Promise<boolean>;
-    canCreateAccess?: (payload: Record<string, unknown>) => boolean | Promise<boolean>;
-  };
+  triggerAccess?: ScopeUpdateJudge;
+  // Builds the judge of a replay's writer from its stored row (tests); an
+  // AccessLogic with its permissions loaded when absent.
+  accessLogicFor?: (userId: string, row: AccessLike) => unknown;
   // Set by the retry loop: what the previous attempt reported.
   retryContext?: RetryContext;
 };
@@ -377,9 +385,19 @@ type ScopeUpdateTarget =
 const isCmcMachinery = (p: Record<string, unknown>): boolean =>
   typeof p?.streamId === 'string' && C.isCmcStreamId(p.streamId);
 
-/** Whether the grant's permissions, the plugin's own aside, are the ones asked. */
+/**
+ * A `forcedStreams` feature entry: set by the server only (an access migrated
+ * from v1, or one inheriting its creator's), never by a request, as on
+ * accesses.update.
+ */
+const isForcedStreamsEntry = (p: Record<string, unknown>): boolean => p?.feature === 'forcedStreams';
+
+/** Permissions no supplied set may write or drop: the plugin's channels and the forced streams. */
+const isServerOwned = (p: Record<string, unknown>): boolean => isCmcMachinery(p) || isForcedStreamsEntry(p);
+
+/** Whether the grant's permissions, the server-owned ones aside, are the ones asked. */
 function holdsUserFacing (grant: AccessLike, asked: PermissionList): boolean {
-  const userFacing = (list: PermissionList): PermissionList => list.filter((p) => !isCmcMachinery(p));
+  const userFacing = (list: PermissionList): PermissionList => list.filter((p) => !isServerOwned(p));
   return sameEntries(userFacing((grant.permissions ?? []) as PermissionList), userFacing(asked));
 }
 
@@ -566,7 +584,7 @@ async function resolveScopeUpdateTarget (params: {
     if (chosen == null) {
       return {
         ok: false,
-        reason: 'cmc-system-counterparty-access-not-found',
+        reason: CmcErrorIds.SYSTEM_COUNTERPARTY_ACCESS_NOT_FOUND,
         detail: { appCode: parsed.appCode, counterpartySlug: parsed.counterpartySlug },
       };
     }
@@ -675,7 +693,7 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
 
   const triggerStream = firstCollectorStream(triggerEvent.streamIds);
   if (triggerStream == null) {
-    return { ok: false, reason: 'cmc-system-stream-not-collector', detail: { streamIds: triggerEvent.streamIds } };
+    return { ok: false, reason: CmcErrorIds.SYSTEM_STREAM_NOT_COLLECTOR, detail: { streamIds: triggerEvent.streamIds } };
   }
   // Applied by an earlier attempt, whose delivery failed: only the delivery is
   // made again. Applying it again would undo a change made to the grant since.
@@ -719,8 +737,9 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // the USER-FACING part; writing it verbatim would drop the machinery perms
   // and the back-channel would go silent. We keep every `:_cmc:*` permission
   // the access currently has and overlay the non-machinery perms. `:_cmc:*`
-  // entries in the supplied set are ignored (the plugin owns these).
-  const userFacing = newPermissions.filter((p) => !isCmcMachinery(p));
+  // entries in the supplied set are ignored (the plugin owns these), and so
+  // are `forcedStreams` entries (the server's, kept from the grant below).
+  const userFacing = newPermissions.filter((p) => !isServerOwned(p));
   const acc = accessList.find((a) => a?.id === accessId);
   // The counterparty could not be told: the grant is not changed either (the
   // owner may still change or delete the access itself).
@@ -736,10 +755,30 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
   // short-circuit both to true; non-personal tokens are blocked by
   // cmcAcceptAccessGateHook at events.create already, so this re-check
   // closes the bypass for any path that reaches the handler without
-  // the gate. Skipped when triggerAccess isn't plumbed (unit-test dispatch
-  // with mocked deps, and a retry-loop re-dispatch, which replays a trigger
-  // the live attempt already checked): the gate is the primary guard.
-  const triggerAccess = deps.triggerAccess;
+  // the gate. A retry-loop re-dispatch has no live request: the writer is
+  // the account's access named by the trigger's `createdBy`, judged as it
+  // is now, and a writer gone or expired since is refused (as handleRevoke
+  // does). Skipped only when neither is there (unit-test dispatch with
+  // mocked deps): the gate is the primary guard.
+  let triggerAccess: ScopeUpdateJudge | undefined = deps.triggerAccess;
+  if (triggerAccess == null && deps.retryContext != null) {
+    const revokeMod = handleRevokeMod();
+    const factory = deps.accessLogicFor as Parameters<typeof revokeMod.replayWriterOf>[3];
+    const replayed = await revokeMod.replayWriterOf(userId, accessList, triggerEvent.createdBy, factory) as unknown as ScopeUpdateJudge | null;
+    if (replayed?.canUpdateAccess == null || replayed?.canCreateAccess == null) {
+      return {
+        ok: false,
+        reason: CmcErrorIds.INSUFFICIENT_PERMISSIONS,
+        detail: {
+          accessId,
+          canUpdate: false,
+          canGrant: false,
+          message: 'the access that wrote the trigger is gone or expired: its replay is not applied',
+        },
+      };
+    }
+    triggerAccess = replayed;
+  }
   if (triggerAccess?.canUpdateAccess != null && triggerAccess?.canCreateAccess != null) {
     let canUpdate = true;
     let canGrant = true;
@@ -779,6 +818,14 @@ async function handleSystemScopeUpdate (params: ScopeUpdateParams): Promise<Syst
       reason: CmcErrorIds.OFFER_INVALID_PERMISSIONS,
       detail: { accessId, message: accountStreamsRefusal.message, data: accountStreamsRefusal.data ?? null },
     };
+  }
+
+  // The grant's forced streams are server-owned: the new set keeps them (next
+  // to the writer's, which the chain check may have added), whoever wrote the
+  // trigger, as accesses.update keeps them. Dropping one would widen the
+  // grant's event reads.
+  for (const entry of (Array.isArray(acc?.permissions) ? acc.permissions : []) as PermissionList) {
+    if (isForcedStreamsEntry(entry) && !mergedPerms.some((p) => isDeepStrictEqual(p, entry))) mergedPerms.push(entry);
   }
 
   // The update is wrapped in runWithSuppression so the accesses.update

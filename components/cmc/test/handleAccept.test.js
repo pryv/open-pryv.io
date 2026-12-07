@@ -1633,7 +1633,10 @@ describe('[CMCHA] cmc/handleAccept', () => {
     const SCOPE = ':_cmc:apps:example-app:s1';
     const OFFER = { ...VALID_OFFER, content: { ...VALID_OFFER.content, originStreamId: SCOPE } };
     const RETRY = { attempts: 1, lastFailureReason: 'cmc-handler-delivery-failed', lastFailureDetail: null };
-    const TRIGGER = { ...ACCEPT_TRIGGER, id: 'evt-accept-1', streamIds: [':_cmc:apps:example-app'] };
+    // A replay re-judges the access that wrote the accept (the person's own):
+    // it must still be on the account.
+    const WRITER = { id: 'acc-personal', type: 'personal', name: 'pryv-app' };
+    const TRIGGER = { ...ACCEPT_TRIGGER, id: 'evt-accept-1', streamIds: [':_cmc:apps:example-app'], createdBy: WRITER.id };
     function grant (id, created, cmc = {}) {
       return {
         id,
@@ -1648,7 +1651,7 @@ describe('[CMCHA] cmc/handleAccept', () => {
       const events = new Map([[TRIGGER.id, { id: TRIGGER.id, type: 'consent/accept-cmc', created: 500, content: { status: 'failed', ...(stored ?? {}) } }]]);
       for (const a of accesses) events.set(a.clientData.cmc.acceptEventId, { id: a.clientData.cmc.acceptEventId, type: 'consent/accept-cmc', created: a.created, content: { status: 'completed' } });
       mall.store = events;
-      mall.accesses.get = async () => accesses.filter((a) => !mall.calls.accessesDeleted.some((d) => d.id === a.id));
+      mall.accesses.get = async () => [WRITER, ...accesses.filter((a) => !mall.calls.accessesDeleted.some((d) => d.id === a.id))];
       mall.events.getOne = async (_u, id) => { if (getOneThrows) throw new Error('storage down'); return events.get(id) ?? null; };
       mall.events.update = async (_u, e) => { mall.calls.eventsUpdated.push(e); events.set(e.id, e); return e; };
       return mall;
@@ -1724,9 +1727,10 @@ describe('[CMCHA] cmc/handleAccept', () => {
       const unpaired = grant('g-1', 1000, { acceptEventId: TRIGGER.id });
       const paired = grant('g-1', 1000, { acceptEventId: TRIGGER.id, backChannelApiEndpoint: 'https://bc@example.com/' });
       const mall = replayMall({ accesses: [unpaired, grant('g-2', 2000)] });
-      // The own grant is first found unpaired; the requester's back-channel lands before the list of 3d is read.
+      // The own grant is first found unpaired; the requester's back-channel lands before the list of 3d is read
+      // (reads before it: the own-capability check, the counterparty conflict check, the replay's writer).
       let gets = 0;
-      mall.accesses.get = async () => (++gets <= 2 ? [unpaired, grant('g-2', 2000)] : [paired, grant('g-2', 2000)]);
+      mall.accesses.get = async () => (++gets <= 3 ? [WRITER, unpaired, grant('g-2', 2000)] : [WRITER, paired, grant('g-2', 2000)]);
       const { r, calls } = await replay(mall);
       assert.equal(r.ok, true, JSON.stringify(r));
       assert.deepEqual(mall.calls.accessesDeleted, [], 'a paired grant is never deleted');
@@ -1826,6 +1830,86 @@ describe('[CMCHA] cmc/handleAccept', () => {
         assert.equal(r.reason, CmcErrorIds.CAPABILITY_ALREADY_ACCEPTED_BY_YOU, JSON.stringify(r));
         assert.equal(mall.calls.accessesDeleted.length, 1, 'the unpaired grant is rolled back');
       }
+    });
+
+    it('[HARP1] a replay after a failure before the mint refuses granted permissions that widen the offer under the stream tree, as the live accept does', async () => {
+      const { assertGrantedWithinOffer } = require('business/src/accesses/consentEffectiveGuard.ts');
+      // Offered: read on diary, create-only on its child diary-inbox. Granted:
+      // read on diary only, which passes the entry-subset rule but re-inherits
+      // read on diary-inbox (a fake tree stands for the account's).
+      const masked = { ...OFFER, content: { ...OFFER.content, request: { ...OFFER.content.request, allowUserChoice: true, permissions: [{ streamId: 'diary', level: 'read' }, { streamId: 'diary-inbox', level: 'create-only' }] } } };
+      const trigger = { ...TRIGGER, content: { ...TRIGGER.content, grantedPermissions: [{ streamId: 'diary', level: 'read' }] } };
+      const guard = (p) => assertGrantedWithinOffer({ ...p, resolvers: { granted: async () => 'read', offered: async (s) => (s === 'diary-inbox' ? 'create-only' : 'read') } });
+      // The first attempt timed out reading the offer: nothing minted yet.
+      const afterTimeout = { attempts: 1, lastFailureReason: 'cmc-capability-timeout', lastFailureDetail: null };
+      for (const deps of [{ retryContext: afterTimeout }, { triggerAccess: { canCreateAccess: async () => true } }]) {
+        const mall = replayMall();
+        const { fetch, calls } = fakeFetch([{ status: 200, body: { events: [masked] } }, { status: 201, body: { event: { id: 'r1' } } }]);
+        const r = await handleAccept({ userId: 'u1', triggerEvent: trigger, selfIdentity: { username: 'alice', host: 'recipient.example.com' }, deps: { mall, fetch, assertGrantedWithinOffer: guard, ...deps } });
+        assert.equal(r.reason, CmcErrorIds.GRANTED_PERMISSIONS_NOT_SUBSET, Object.keys(deps)[0] + ': ' + JSON.stringify(r));
+        assert.deepEqual(r.detail.violations.map((v) => v.streamId), ['diary-inbox']);
+        assert.equal(isRetryableReason(r.reason, r.detail), false);
+        assert.equal(mall.calls.accessesCreated.length, 0, 'nothing minted');
+        assert.equal(calls.filter((c) => c.init.method === 'POST').length, 0, 'nothing delivered');
+      }
+    });
+
+    it('[HARP2] a replay re-judges the access that wrote the accept, failing closed: gone, expired, server-written, refused or unknown is refused for good; an unreadable list is retried', async () => {
+      const run = async ({ createdBy = WRITER.id, accessLogicFor, get } = {}) => {
+        const mall = replayMall();
+        if (get != null) mall.accesses.get = get;
+        const { fetch } = fakeFetch([{ status: 200, body: { events: [OFFER] } }, { status: 201, body: { event: { id: 'r1' } } }]);
+        const triggerEvent = { ...TRIGGER, createdBy: createdBy ?? undefined };
+        const r = await handleAccept({ userId: 'u1', triggerEvent, selfIdentity: { username: 'alice', host: 'recipient.example.com' }, deps: { mall, fetch, retryContext: RETRY, ...(accessLogicFor != null ? { accessLogicFor } : {}) } });
+        return { r, mall };
+      };
+      const expired = { ...WRITER, id: 'acc-expired', expires: Date.now() / 1000 - 60 };
+      const cases = [
+        ['no createdBy', { createdBy: null }],
+        ['server-written', { createdBy: 'system' }],
+        ['writer gone', { createdBy: 'acc-deleted' }],
+        ['writer expired', { createdBy: 'acc-expired', get: async () => [WRITER, expired] }],
+        ['writer may not create it', { accessLogicFor: async () => ({ canCreateAccess: async () => false }) }],
+        ['judge cannot be built', { accessLogicFor: async () => { throw new Error('load failed'); } }],
+      ];
+      for (const [label, opts] of cases) {
+        const { r, mall } = await run(opts);
+        assert.equal(r.reason, CmcErrorIds.INSUFFICIENT_PERMISSIONS, label + ': ' + JSON.stringify(r));
+        assert.equal(isRetryableReason(r.reason, r.detail), false, label);
+        assert.equal(mall.calls.accessesCreated.length, 0, label + ': nothing minted');
+      }
+      let gets = 0;
+      // Reads before the writer lookup: the own-capability check, the counterparty conflict check.
+      const { r, mall } = await run({ get: async () => { if (++gets === 3) throw new Error('storage down'); return [WRITER]; } });
+      assert.equal(r.reason, 'cmc-handler-writer-unreadable', JSON.stringify(r));
+      assert.equal(isRetryableReason(r.reason, r.detail), true);
+      assert.equal(mall.calls.accessesCreated.length, 0);
+      // The writer as stored, `<accessId> <callerId>` included: judged by AccessLogic, passes.
+      const ok = await run({ createdBy: WRITER.id + ' caller-x' });
+      assert.equal(ok.r.ok, true, JSON.stringify(ok.r));
+    });
+
+    it('[HARP3] a replay mints the grant with the forced streams the writing access hands on, as the live accept does', async () => {
+      // An app access holding the feature (an access migrated from v1). Real
+      // AccessLogic, rebuilt from the row the stored trigger names.
+      const appRow = {
+        id: 'acc-app-forced',
+        type: 'app',
+        name: 'migrated',
+        permissions: [{ streamId: 'fertility', level: 'manage' }, { streamId: ':_cmc:inbox', level: 'manage' }, { feature: 'forcedStreams', streams: ['fertility'] }],
+      };
+      const mall = fakeMall();
+      mall.events.getOne = async (_u, id) => ({ id, type: 'consent/accept-cmc', created: 500, content: { status: 'failed' } });
+      mall.accesses.get = async () => [appRow];
+      const { fetch } = fakeFetch([{ status: 200, body: { events: [VALID_OFFER] } }, { status: 201, body: { event: { id: 'r1' } } }]);
+      const r = await handleAccept({
+        userId: 'u1',
+        triggerEvent: { ...ACCEPT_TRIGGER, createdBy: appRow.id },
+        selfIdentity: { username: 'alice', host: 'recipient.example.com' },
+        deps: { mall, fetch, retryContext: { attempts: 1, lastFailureReason: 'cmc-capability-timeout', lastFailureDetail: null } },
+      });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      assert.deepEqual(mall.calls.accessesCreated[0].permissions.filter((p) => p.feature === 'forcedStreams'), [{ feature: 'forcedStreams', streams: ['fertility'] }]);
     });
   });
 

@@ -152,6 +152,39 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
       assert.strictEqual(res.body?.error?.data?.id, 'cmc-accept-requires-personal-token');
     });
 
+    it('[CMCAUTH-ACC-CP] rejects a relationship (counterparty) access writing an accept with cmc-accept-requires-personal-token (400), nothing stored', async function () {
+      // The peer's token on this account (a relationship's back-channel),
+      // holding contribute where it may write: no protocol flow has it write
+      // an accept, which would reach the local accept handler.
+      const token = cuid();
+      const accessId = 'c' + cuid().slice(-24);
+      await alice.fixture.access({
+        id: accessId,
+        token,
+        type: 'shared',
+        name: 'cmcauth-acc-cp-' + cuid().slice(-6),
+        createdBy: 'system',
+        modifiedBy: 'system',
+        permissions: [{ streamId: ':_cmc:apps:my-app', level: 'contribute' }],
+        clientData: { cmc: { role: 'counterparty', appCode: 'my-app', scopeStreamId: ':_cmc:apps:my-app', counterparty: { username: 'peer-x', host: 'core.example.org' } } },
+      });
+      const res = await coreRequest.post(alice.eventsPath)
+        .set('Authorization', token)
+        .send({
+          streamIds: [':_cmc:apps:my-app'],
+          type: 'consent/accept-cmc',
+          content: { capabilityUrl: 'https://placeholder@example.com/' },
+        });
+      assert.strictEqual(res.status, 400, JSON.stringify(res.body));
+      assert.strictEqual(res.body?.error?.id, 'invalid-operation');
+      assert.strictEqual(res.body?.error?.data?.id, 'cmc-accept-requires-personal-token');
+      const events = await coreRequest.get(alice.eventsPath)
+        .set('Authorization', alice.personalToken)
+        .query({ streams: [':_cmc:apps:my-app'], types: ['consent/accept-cmc'], limit: 100 });
+      assert.strictEqual(events.status, 200, JSON.stringify(events.body));
+      assert.strictEqual(events.body.events.filter((e) => String(e.createdBy).split(' ')[0] === accessId).length, 0);
+    });
+
     it('[CMCAUTH-ACC-PT] passes a personal token through the gate (downstream orchestration may fail, but gate returns 201)', async function () {
       const res = await coreRequest.post(alice.eventsPath)
         .set('Authorization', alice.personalToken)
@@ -304,6 +337,38 @@ describe('[CMCAUTH] cmc accept access gate (events.create integration)', functio
         });
       // 201 = gate passed (orchestration outcome is downstream + irrelevant here).
       assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+    });
+
+    it('[COSI2] a capability request written on an ordinary stream is taken, and its offer carries no client-chosen originStreamId', async function () {
+      await ensureStream(alice.streamsPath, alice.personalToken, { id: 'cosi2-diary', name: 'cosi2 diary' });
+      const app = await createAccess(alice.accessesPath, alice.personalToken, {
+        name: 'cosi2-app-' + cuid().slice(-6),
+        type: 'app',
+        permissions: [{ defaultName: 'diary', level: 'contribute', streamId: 'cosi2-diary' }],
+      });
+      const res = await coreRequest.post(alice.eventsPath)
+        .set('Authorization', app.token)
+        .send({
+          streamIds: ['cosi2-diary'],
+          type: 'consent/request-cmc',
+          content: {
+            to: null,
+            capabilityRequested: true,
+            originStreamId: ':_cmc:apps:other-app:study',
+            request: { title: { en: 't' }, description: { en: 'd' }, consent: { en: 'c' }, permissions: [{ streamId: 'fertility', level: 'read' }] },
+            requesterMeta: { displayName: 'x', appId: 'my-app' },
+          },
+        });
+      assert.strictEqual(res.status, 201, JSON.stringify(res.body));
+      const capabilityUrl = res.body.event?.content?.capabilityUrl;
+      assert.ok(typeof capabilityUrl === 'string' && capabilityUrl.length > 0, JSON.stringify(res.body.event?.content));
+      const capabilityToken = new URL(capabilityUrl).username;
+      const offers = await coreRequest.get(alice.eventsPath)
+        .set('Authorization', capabilityToken)
+        .query({ types: ['consent/request-cmc'] });
+      assert.strictEqual(offers.status, 200, JSON.stringify(offers.body));
+      assert.strictEqual(offers.body.events.length, 1, JSON.stringify(offers.body));
+      assert.strictEqual('originStreamId' in offers.body.events[0].content, false, JSON.stringify(offers.body.events[0].content));
     });
 
     it('[VIL2] an invalidate-link of another shape, and an offer whose requesterMeta is too large, are refused when written', async function () {

@@ -451,6 +451,45 @@ describe('[CMCIR] cmc/handleIncomingRevoke', () => {
     assert.equal(warns.some((w) => String(w.msg).includes('access delete failed')), true, JSON.stringify(warns));
   });
 
+  it('[ZKIR2] a re-run whose arrival access is gone deletes the relationship accesses the previous attempt left, and only those; one still failing is reported again', async () => {
+    const SCOPE = ':_cmc:apps:my-app:study-a';
+    const retryContext = (failedAccessIds) => ({ attempts: 1, lastFailureReason: 'cmc-revoke-delete-failed', lastFailureDetail: { failedAccessIds, deletedAccessIds: ['grant-gone'] } });
+    const mall = fakeMall();
+    seedBackChannel(mall, 'grant-left', { counterparty: SUBJECT, scopeStreamId: SCOPE, acceptEventId: 'acc-ev-left' });
+    mall.accessesById.set('app-1', { id: 'app-1', type: 'app', clientData: {} });
+    mall.eventsById.set('acc-ev-left', { id: 'acc-ev-left', type: 'consent/accept-cmc', content: { status: 'completed' } });
+    const event = { id: 'arrival-1', type: 'consent/revoke-cmc', createdBy: 'grant-gone', content: {} };
+    const res = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall, retryContext: retryContext(['grant-left', 'app-1']) } });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.deepEqual(res.deletedAccessIds, ['grant-left']);
+    assert.equal(mall.accessesById.has('app-1'), true, 'an id that is no relationship access is never deleted');
+    assert.equal(mall.eventsById.get('acc-ev-left').content.withdrawal?.by, 'peer-revoke', 'the withdrawal is recorded as on a first run');
+
+    const failing = fakeMall();
+    seedBackChannel(failing, 'grant-stuck', { counterparty: SUBJECT, scopeStreamId: SCOPE });
+    failing.accesses.delete = async () => { throw new Error('storage down'); };
+    const again = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall: failing, retryContext: retryContext(['grant-stuck']) } });
+    assert.equal(again.ok, false);
+    assert.equal(again.reason, 'cmc-revoke-delete-failed');
+    assert.deepEqual(again.detail.failedAccessIds, ['grant-stuck']);
+
+    // Without the record of a failed delete, a gone arrival access is still a no-op.
+    const plain = await handleIncomingRevoke({ userId: 'u1', event, deps: { mall: failing, retryContext: { attempts: 1, lastFailureReason: 'other', lastFailureDetail: { failedAccessIds: ['grant-stuck'] } } } });
+    assert.equal(plain.ok, true);
+    assert.equal(plain.reason, 'created-by-access-gone');
+  });
+
+  it('[ZKIR3] an account read that fails is a retryable failure, not a success', async () => {
+    const { isRetryableReason } = require('../src/retryQueue.ts');
+    const mall = fakeMall();
+    mall.accesses.get = async () => { throw new Error('storage down'); };
+    const res = await handleIncomingRevoke({ userId: 'u1', event: { type: 'consent/revoke-cmc', createdBy: 'grant-x', content: {} }, deps: { mall } });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'cmc-revoke-delete-failed');
+    assert.equal(res.detail.cause, 'access-lookup-failed');
+    assert.equal(isRetryableReason(res.reason, res.detail), true);
+  });
+
   it('[CIR14] a mall without accesses.delete cannot enforce, and says so', async () => {
     // Guards against a wiring site handing the handler a mall that silently
     // skips the teardown while the result still looks successful.

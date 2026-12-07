@@ -257,7 +257,13 @@ async function teardownAnchor (deps: DetachDeps, params: {
       // Only the marker: the object form merges one level and `null` removes
       // the key, so `clientData.cmc` is left as stored (a back-channel write
       // since the read above is not overwritten).
-      await store.updateAccessFields(mall, params.bUserId, child.id, { clientData: { delegation: null } });
+      try {
+        await store.updateAccessFields(mall, params.bUserId, child.id, { clientData: { delegation: null } });
+      } catch (err) {
+        // Deleted since the read above: nothing left to keep.
+        if ((err as { id?: unknown })?.id === 'unknown-resource') continue;
+        throw err;
+      }
       kept++;
       await markAcceptEvent(deps, params.bUserId, child, { [OWNER_CONFIRMED_AT]: now() });
       continue;

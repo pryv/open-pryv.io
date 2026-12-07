@@ -141,7 +141,7 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
     assert.equal(acc.clientData.cmc.capability.state, 'invalidated');
   });
 
-  it('[CMCIL-B] capability not found → returns capability-access-not-found', async () => {
+  it('[CMCIL-B] capability not found → returns cmc-capability-access-not-found', async () => {
     const mall = fakeMall();
     const result = await handleInvalidateLink({
       userId: 'u1',
@@ -154,7 +154,36 @@ describe('[CMCIL] cmc/handleInvalidateLink', () => {
       deps: { mall },
     });
     assert.equal(result.ok, false);
-    assert.equal(result.reason, 'capability-access-not-found');
+    assert.equal(result.reason, 'cmc-capability-access-not-found');
+  });
+
+  it('[ZKIL1] a capability access deleted between the read and the flip: cmc-capability-access-not-found; another flip failure: cmc-invalidate-link-failed', async () => {
+    const { CmcErrorIds } = require('../src/errorIds.ts');
+    for (const [failure, expected] of [['gone', CmcErrorIds.CAPABILITY_ACCESS_NOT_FOUND], ['no-update', CmcErrorIds.INVALIDATE_LINK_FAILED]]) {
+      const mall = fakeMall();
+      await mintCapability({
+        requesterIdentity: { username: 'requester1', host: 'example.com' },
+        userId: 'u1',
+        triggerEvent: OPEN_LINK_TRIGGER,
+        deps: { mall, idGen: () => 'cap-zk', now: () => 1000 },
+      });
+      if (failure === 'gone') {
+        // The first read finds it, the flip's own read does not.
+        const get = mall.accesses.get;
+        let reads = 0;
+        mall.accesses.get = async (...a) => (++reads === 1 ? get(...a) : []);
+      } else {
+        delete mall.accesses.update;
+      }
+      const result = await handleInvalidateLink({
+        userId: 'u1',
+        triggerEvent: { id: 'evt-zk', type: 'consent/invalidate-link-cmc', streamIds: [APP_STREAM], content: { capabilityId: 'cap-zk' } },
+        deps: { mall },
+      });
+      assert.equal(result.ok, false, failure);
+      assert.equal(result.reason, expected, failure + ': ' + JSON.stringify(result));
+      assert.ok(result.reason.startsWith('cmc-'), failure);
+    }
   });
 
   it('[CMCIL-C] an open single-use capability is withdrawn: state=invalidated, the invite marked invalidated, the access kept', async () => {

@@ -89,6 +89,26 @@ describe('[MAAD] cmc mall-accesses adapter cache invalidation', () => {
     assert.deepEqual(invalidations, [{ userId: 'user-1', accessId: 'acc-1', accessToken: undefined }]);
   });
 
+  it('[MAAG1] an update of an access deleted meanwhile (not a change of permissions) is refused as gone, after the invalidation; never a made-up row', async () => {
+    const storage = fakeStorageAccesses(rows);
+    // The deletion lands between the caller's read and its write: the write
+    // matches no live row.
+    storage.updateOne = (userOrId, query, update, cb) => { delete rows[query.id]; cb(null); };
+    adapter = createMallAccessesAdapter({
+      storageAccesses: storage,
+      apiEndpointBuild: (username, token) => `https://${token}@${username}.test/`,
+      resolveUsername: async () => 'u1',
+      invalidateAccessCache: (userId, accessId, accessToken) => {
+        invalidations.push({ userId, accessId, accessToken });
+      }
+    });
+    for (const update of [{ clientData: { cmc: { x: 1 } } }, { peerEndpoints: { counterparty: 'https://t@h/' } }]) {
+      rows['acc-1'] = { id: 'acc-1', token: 'tok-1', permissions: [] };
+      await assert.rejects(adapter.update('user-1', { id: 'acc-1', update }), (e) => e.id === 'unknown-resource' && e.name === 'AccessGoneError');
+    }
+    assert.deepEqual(invalidations.map((i) => i.accessId), ['acc-1', 'acc-1'], 'the cache is still cleared');
+  });
+
   it('[MAA04] getOne reads one access by id with its apiEndpoint, null when absent', async () => {
     const one = await adapter.getOne('user-1', { id: 'acc-1' });
     assert.equal(one.id, 'acc-1');

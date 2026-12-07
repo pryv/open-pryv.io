@@ -165,32 +165,35 @@ describe('[CMCAG] cmc/cmcAcceptAccessGate', () => {
     assert.equal(err.details.id, 'cmc-accept-requires-personal-token');
   });
 
-  it('[CMCAUTH-CAP] passes through writes from a capability-role access (cross-platform accept delivery)', async () => {
+  it('[CMCAUTH-CAP] passes through the accept a capability-role access delivers (cross-platform accept delivery), nothing else', async () => {
     const errors = fakeErrors();
     const mw = createCmcAcceptAccessGateHook({ errors: errors.factory });
     // Capability access POSTs the accept event into requester's
     // :_cmc:_internal:responses:<capId> via the capability connection.
     // Without this exemption the gate would block the handshake.
-    for (const type of GATED_EVENT_TYPES) {
-      const ctx = {
-        newEvent: { streamIds: [':_cmc:_internal:responses:capid'], type, content: {} },
-        access: CAPABILITY,
-      };
-      const err = await runMiddleware(mw, ctx, {}, {});
-      assert.equal(err, undefined, 'expected pass for capability access + ' + type);
-    }
+    const run = async (type) => await runMiddleware(mw, {
+      newEvent: { streamIds: [':_cmc:_internal:responses:capid'], type, content: {} },
+      access: CAPABILITY,
+    }, {}, {});
+    assert.equal(await run('consent/accept-cmc'), undefined);
+    const err = await run('consent/scope-update-cmc');
+    assert.ok(err instanceof Error);
+    assert.equal(err.details.id, 'cmc-accept-requires-personal-token');
   });
 
-  it('[CMCAUTH-CP] passes through writes from a counterparty-role access (peer-delivered protocol events)', async () => {
+  it('[CMCAUTH-CP] passes through the scope-update notice a counterparty-role access delivers; an accept it writes is refused', async () => {
     const errors = fakeErrors();
     const mw = createCmcAcceptAccessGateHook({ errors: errors.factory });
-    for (const type of GATED_EVENT_TYPES) {
-      const ctx = {
-        newEvent: { streamIds: [':_cmc:inbox'], type, content: {} },
-        access: COUNTERPARTY,
-      };
-      const err = await runMiddleware(mw, ctx, {}, {});
-      assert.equal(err, undefined, 'expected pass for counterparty access + ' + type);
+    const run = async (type, streamIds) => await runMiddleware(mw, {
+      newEvent: { streamIds, type, content: {} },
+      access: COUNTERPARTY,
+    }, {}, {});
+    assert.equal(await run('consent/scope-update-cmc', [':_cmc:apps:my-app:collectors:peer']), undefined);
+    for (const streamIds of [[':_cmc:apps:my-app:collectors:peer'], [':_cmc:apps:my-app:chats:peer'], [':_cmc:inbox']]) {
+      const err = await run('consent/accept-cmc', streamIds);
+      assert.ok(err instanceof Error, streamIds[0]);
+      assert.equal(err.details.id, 'cmc-accept-requires-personal-token');
+      assert.doesNotMatch(err.message, /requestRevoke/);
     }
   });
 

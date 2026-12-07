@@ -45,7 +45,8 @@
  *     by the dispatch middleware once the mint settled. A lock whose holder
  *     never released it (the write failed between the gate and the
  *     dispatch) expires after `staleMs`, so a stuck key never refuses a
- *     member for good.
+ *     member for good. A release frees the lock its own acquire took (its
+ *     token), never a newer request's lock on the same pair.
  */
 
 import * as C from './constants.ts';
@@ -86,6 +87,9 @@ const CAS_TRIES = 20;
 // The half-burst notice is given at most once per membership in this time.
 const NOTICE_EVERY_MS = 60_000;
 const KEY_PREFIX: Record<BudgetKind, string> = { mint: 'cmc-member-mint/', ask: 'cmc-member-ask/', chat: 'cmc-member-chat/' };
+// Between a lock's key and its sequence number in a lock token (the last one
+// of the token: the sequence number is digits only).
+const LOCK_TOKEN_SEPARATOR = '#';
 
 function isBucket (v: unknown): v is Bucket {
   return v != null && typeof v === 'object' &&
@@ -166,7 +170,9 @@ class MemberMintRegistry {
   private readonly store: BudgetStore;
   // Counts a call when the shared store fails.
   private readonly local: MemoryStore;
-  private readonly locks = new Map<string, number[]>();
+  // Per key, the locks held: each its token (from `acquire`) and when taken.
+  private readonly locks = new Map<string, Array<{ token: string; at: number }>>();
+  private lockSeq = 0;
   private readonly noticed = new Map<string, number>();
 
   constructor (options: RegistryOptions) {
@@ -279,36 +285,45 @@ class MemberMintRegistry {
   }
 
   /**
-   * Take a lock on `key` (a pair, `keyOf`); false when
-   * `maxInFlightPerMembership` locks are already held on that key.
+   * Take a lock on `key` (a pair, `keyOf`): the lock's token, to hand to
+   * `release`, or null when `maxInFlightPerMembership` locks are already held
+   * on that key.
    */
-  acquire (key: string): boolean {
+  acquire (key: string): string | null {
     const now = this.now();
     const staleMs = this.options.staleMs ?? DEFAULT_STALE_MS;
-    const held = (this.locks.get(key) ?? []).filter((t) => now - t < staleMs);
+    const held = (this.locks.get(key) ?? []).filter((l) => now - l.at < staleMs);
     if (held.length >= this.options.maxInFlightPerMembership) {
       this.locks.set(key, held);
-      return false;
+      return null;
     }
-    held.push(now);
+    const token = key + LOCK_TOKEN_SEPARATOR + (++this.lockSeq);
+    held.push({ token, at: now });
     this.locks.set(key, held);
-    return true;
+    return token;
   }
 
-  /** Release one lock on `key` (the oldest). No-op when none is held. */
-  release (key: string): void {
+  /**
+   * Release the lock `token` (from `acquire`), that one only: a lock dropped
+   * as stale since, and the locks of other requests on the same key, are
+   * left as they are. No-op when it is not held.
+   */
+  release (token: string): void {
+    const at = typeof token === 'string' ? token.lastIndexOf(LOCK_TOKEN_SEPARATOR) : -1;
+    if (at < 0) return;
+    const key = token.slice(0, at);
     const held = this.locks.get(key);
     if (held == null) return;
-    held.shift();
-    if (held.length === 0) this.locks.delete(key);
-    else this.locks.set(key, held);
+    const rest = held.filter((l) => l.token !== token);
+    if (rest.length === 0) this.locks.delete(key);
+    else this.locks.set(key, rest);
   }
 
   /** Locks currently held on `key` (test seam). */
   inFlight (key: string): number {
     const now = this.now();
     const staleMs = this.options.staleMs ?? DEFAULT_STALE_MS;
-    return (this.locks.get(key) ?? []).filter((t) => now - t < staleMs).length;
+    return (this.locks.get(key) ?? []).filter((l) => now - l.at < staleMs).length;
   }
 }
 
@@ -322,6 +337,7 @@ type MintReservation = { membershipAccessId: string; held: boolean; via?: TokenS
 
 /** What the gate leaves on `context.cmc` for the end of the request. */
 type MemberMintGateState = {
+  // The token of the pair's lock (`acquire`).
   memberMintLock?: string;
   memberMintReservation?: MintReservation;
   memberMintSettled?: boolean;
