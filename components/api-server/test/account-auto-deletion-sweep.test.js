@@ -619,7 +619,7 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(record.username, u.username);
     assert.equal(record.startedAt, 1000, 'started when the first erasure started');
     assert.equal(record.attempts, 3);
-    assert.equal(record.trigger, 'admin');
+    assert.equal(record.trigger, 'date', 'what decided the first erasure');
     assert.deepEqual(record.doneSteps, ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments'], 'run again under the new name');
 
     await ageRecord(u);

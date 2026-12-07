@@ -671,13 +671,14 @@ class Deletion {
           // A record of the same id under another name (the account was
           // renamed during or after an erasure that did not finish): taken
           // over as the same-name one is, only once it stopped moving. Its
-          // history is carried over (data may already be gone), but every
-          // step runs again under the new name: a step done under the old
-          // one (the series of a name) does not cover the new one.
+          // history is carried over (data may already be gone), the trigger
+          // that decided it included, but every step runs again under the new
+          // name: a step done under the old one (the series of a name) does
+          // not cover the new one.
           if (now - existing.updatedAt < STALE_ERASURE_MS || !(await store.claim(context.user.id, existing.updatedAt, now))) {
             return next(inProgress());
           }
-          record = { ...record, startedAt: existing.startedAt, attempts: existing.attempts + 1, seriesNamespaces: existing.seriesNamespaces };
+          record = { ...record, trigger: existing.trigger, startedAt: existing.startedAt, attempts: existing.attempts + 1, seriesNamespaces: existing.seriesNamespaces };
           await store.put(record);
           if (existing.seriesNamespaces != null) context.seriesNamespaces = existing.seriesNamespaces;
           // The old name may be another account's by now: its series are left alone.

@@ -19,9 +19,10 @@
 - **Account erasure: a record of the account under another name** (the account renamed during or after an
   erasure that did not finish) was overwritten: a running erasure was taken over (it stopped at its next
   update) and its history lost. It is now refused while that erasure moves, then taken over as the same-name
-  one is, with its start time, attempts and series namespaces; every step runs again under the new name, and
-  the series of the recorded namespaces are dropped with the account's own (unless another account holds that
-  name now). Test `[ADSW14E]`.
+  one is, with its trigger, start time, attempts and series namespaces; every step runs again under the new
+  name, and the series of the recorded namespaces are dropped with the account's own (unless another account
+  holds that name now). Keeping the trigger keeps the ledger record: a takeover by a run with the trigger
+  `system` (a registration rollback) would have written none. Tests `[ADSW14E]`, `[ADSW14F]`.
 - **Join tokens (`TokenStore`): the writes run under an exclusive lock file** (`<tokens file>.lock`, broken after
   30 s): two acks with one token in two API workers could both consume it. Tests `[TKLK1]`-`[TKLK3]`.
 - **Registration email challenge: verifying twice puts the proof back only where no new challenge was created
