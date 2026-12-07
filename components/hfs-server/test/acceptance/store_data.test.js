@@ -174,6 +174,21 @@ describe('[SDHF] Storing data in a HF series', function () {
           }));
       }
     });
+    it('[KC16] a zero toDeltaTime matches no point (the bound is exclusive), a zero fromDeltaTime every point', async () => {
+      await storeData({ deltaTime: 2, value: 4321 }, accessToken);
+      const query = (q) => server.request()
+        .get(`/${userId}/events/${eventId}/series`)
+        .set('authorization', accessToken)
+        .query(q);
+      const none = await query({ fromDeltaTime: 0, toDeltaTime: 0 });
+      assert.strictEqual(none.status, 200, JSON.stringify(none.body));
+      assert.deepEqual(none.body.points || [], []);
+      const onlyTo = await query({ toDeltaTime: 0 });
+      assert.strictEqual(onlyTo.status, 200, JSON.stringify(onlyTo.body));
+      assert.deepEqual(onlyTo.body.points || [], []);
+      const all = await query({ fromDeltaTime: 0, toDeltaTime: 3 });
+      assert.ok((all.body.points || []).some((p) => p[0] === 2 && p[1] === 4321), JSON.stringify(all.body));
+    });
     it("[YALY] should accept a request when the authorized permission is on the event's 2nd streamId", async () => {
       await storeData({ deltaTime: 10, value: 54 }, secondStreamToken);
     });

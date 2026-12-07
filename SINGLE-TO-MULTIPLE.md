@@ -324,7 +324,7 @@ If `--ip` is omitted, only the token is revoked; the DNS / PlatformDB pre-regist
 
 **Revoking does not undo a delivered bundle.** It stops the ack, so the issuing core never marks that core `available`, but the admin key, the other platform secrets and the node certificate inside the bundle stay valid. If the bundle was only ever on hosts you trust and was deleted, revoking is enough. If the bundle and its passphrase may have been read by someone else, or were delivered to a host you no longer trust, follow [If a bundle may have been exposed](#if-a-bundle-may-have-been-exposed).
 
-`new-core` refuses a core id that is already registered (a live core, or an earlier bundle not yet acked): run `revoke-token <id> --ip <ip>` first when the earlier bundle was never used, or pass `--replace` to re-issue for that id (its earlier join tokens are revoked). If issuing fails, `new-core` restores the rows it changed and revokes only the token it minted.
+`new-core` refuses a core id that is already registered (a live core, or an earlier bundle not yet acked): run `revoke-token <id> --ip <ip>` first when the earlier bundle was never used, or pass `--replace` to re-issue for that id (its earlier join tokens are revoked). With `--replace` and another `--ip`, the previous IP is removed from `lsc.<domain>` unless another core has it. If issuing fails, `new-core` restores the rows it changed and revokes only the token it minted: the earlier join tokens `--replace` revoked are not given back (issue again).
 
 ## If a bundle may have been exposed
 

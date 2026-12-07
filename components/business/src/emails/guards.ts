@@ -99,8 +99,9 @@ function createEventDeleteGuard (deps: { errors: ErrorsFactory }) {
  * reach it. Deleting it would drop every email event WITHOUT releasing the
  * PlatformDB uniqueness rows (leaking those addresses platform-wide and breaking
  * container/row lockstep); re-parenting or renaming it would break resolution.
- * So the streams API cannot create under, edit, move, or delete the namespace —
- * the same posture the shared-secrets namespace takes.
+ * So the streams API cannot create under, edit, move, or delete the namespace
+ * (this guard and the two below), the same posture the shared-secrets
+ * namespace takes.
  */
 function createStreamCreateGuard (deps: { errors: ErrorsFactory }) {
   return function emailsStreamCreateGuard (

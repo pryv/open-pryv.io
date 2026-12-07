@@ -295,6 +295,24 @@ describe('[EMLS] account emails (multiple)', function () {
       const claim = await updateAccount(other, { emails: { add: [oldPrimary] } });
       assert.strictEqual(claim.status, 409, JSON.stringify(claim.body));
     });
+
+    it('[EML43] the swap records the calling access as the modifier of both entries', async function () {
+      const oldPrimary = cuid() + '@by-old.example.com';
+      const u = await makeUser(oldPrimary);
+      const next = cuid() + '@by-new.example.com';
+      await updateAccount(u, { emails: { add: [next] } });
+      assert.strictEqual(await container.markVerified(u.userId, next, 'operator'), true);
+      const records = async () => (await coreRequest.get(eventsPath(u.username)).set('Authorization', u.token)
+        .query({ streams: JSON.stringify([CONTAINER]) })).body.events;
+      const accessId = (await records()).find((e) => e.content?.value === next).createdBy;
+      assert.ok(accessId != null && accessId !== 'system', 'the add was made by the calling access: ' + accessId);
+
+      const res = await updateAccount(u, { emails: { setPrimary: next } });
+      assert.strictEqual(res.status, 200, JSON.stringify(res.body));
+      const after = await records();
+      assert.strictEqual(after.find((e) => e.content?.value === next).modifiedBy, accessId);
+      assert.strictEqual(after.find((e) => e.content?.value === oldPrimary).modifiedBy, accessId);
+    });
   });
 
   describe('[EML5] legacy account.update {email} compatibility', function () {

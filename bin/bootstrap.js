@@ -384,7 +384,9 @@ Flags:
   --out             bundle output path (default: ./bootstrap-<id>.json.age)
   --token-ttl       join-token lifetime in ms (default: 24h)
   --replace         new-core: re-issue for an id that is already registered
-                     (revokes its earlier join tokens)
+                     (revokes its earlier join tokens, not given back if
+                     issuing fails; a previous IP leaves lsc unless another
+                     core has it)
   --ca-dir          CA directory (default: /etc/pryv/ca or cluster.ca.path)
   --tls-dir         TLS material dir for init-ca-holder (default: /etc/pryv/tls
                      or http.ssl.tlsDir)

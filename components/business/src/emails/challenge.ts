@@ -204,8 +204,9 @@ export async function verifyChallenge (email: string, code: string): Promise<Ver
 
   const value = row.value as ChallengeRow | ProofRow;
   if (value.kind !== 'challenge') {
-    // A proof row: the client is verifying twice. Put it back untouched.
-    await store.setAccessState(key, value, row.expiresAt);
+    // A proof row: the client is verifying twice. Put it back untouched,
+    // unless a new challenge was created while it was out.
+    await store.setAccessStateIfAbsent(key, value, row.expiresAt);
     return { ok: false, reason: 'no-challenge', attemptsRemaining: 0 };
   }
 

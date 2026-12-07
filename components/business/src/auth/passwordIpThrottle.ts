@@ -13,9 +13,10 @@
  * The per-account delay bounds guesses against one account; this bounds a
  * caller spraying passwords across many accounts. Every failed password check
  * from an address (an IPv4 address, or the /64 of an IPv6 one) counts in a
- * fixed window of `windowSeconds`; once `maxFailures` have counted, every
- * password check from that address is refused, unchecked, until the window
- * ends: 429 too-many-attempts with Retry-After. Successes do not count, and do
+ * fixed window of `windowSeconds`, and so does a wrong transfer link
+ * (`account.transferClaim`, `account.transferDecline`); once `maxFailures`
+ * have counted, every such check from that address is refused, unchecked,
+ * until the window ends: 429 too-many-attempts with Retry-After. Successes do not count, and do
  * not clear the budget (a caller signing in to an account of their own must
  * not buy a fresh budget).
  *

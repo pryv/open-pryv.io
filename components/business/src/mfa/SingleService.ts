@@ -18,18 +18,6 @@ const DEFAULT_CODE_LENGTH = 6;
 const DEFAULT_CODE_TTL_SECONDS = 300;
 const CODE = 'code';
 
-/**
- * Single-endpoint SMS MFA: service-core generates the code itself, sends it
- * via one HTTP call (the SMS provider just delivers it), and validates the
- * verify request locally against the expected code.
- *
- * The expected code belongs to ONE pending MFA session: its hash is kept in
- * that session's record (cluster_kv, shared by the API workers), with its own
- * expiry, shorter than the session's. So two sessions never share a code, a
- * code is refused once it has expired even while its session lives, and a new
- * challenge on the session replaces the code (and restarts its lifetime). The
- * challenge and verify requests name the session (`sessionId`, the mfaToken).
- */
 type MFAConfig = {
   sms: { endpoints: { single: { url: string; method: string; headers: Record<string, unknown>; body: unknown } } };
   sessions?: { ttlSeconds?: number };
@@ -43,6 +31,19 @@ interface CodeSessions {
 }
 type Opts = { sessionStore?: CodeSessions; codeLength?: number; codeTtlSeconds?: number };
 
+/**
+ * Single-endpoint SMS MFA: the core generates the code itself, sends it
+ * via one HTTP call (the SMS provider just delivers it), and validates the
+ * verify request locally against the expected code.
+ *
+ * The expected code belongs to ONE pending MFA session: its hash is kept in
+ * that session's record (cluster_kv, shared by the API workers), with its own
+ * expiry (`codeTtlSeconds`, default 300 s; capped in effect by the session's
+ * lifetime). So two sessions never share a code, a code is refused once it
+ * has expired even while its session lives, and a new challenge on the
+ * session replaces the code (and restarts its lifetime). The challenge and
+ * verify requests name the session (`sessionId`, the mfaToken).
+ */
 class SingleService extends Service {
   static CODE = CODE;
   url: string;

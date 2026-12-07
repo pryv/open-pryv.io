@@ -6,13 +6,13 @@
  */
 import type {} from 'node:fs';
 
-// A store operation that stores data for multiple series in one call to the
-// backend.
+// A store operation that stores data for multiple series of one namespace in
+// one call to the series storage.
 //
 // Example:
 //
-//    const batch = await repository.makeBatch(...);
-//    await batch.store();
+//    const batch = await repository.makeBatch(namespace);
+//    await batch.store(batchRequest, measurementNameResolver);
 //
 
 type IPoint = {
@@ -49,8 +49,9 @@ class NamespaceBatch {
     this.namespace = namespace;
   }
 
-  // Stores a batch request into InfluxDB and returns a promise that will
-  // resolve once the request completes successfully.
+  // Stores a batch request into the series storage, each element under the
+  // measurement name `resolver` gives for its event, and returns a promise
+  // that resolves once the write completes.
   async store (data: BatchRequest, resolver: MeasurementNameResolver): Promise<unknown> {
     // These options will apply to all the points:
     const appendOptions = {

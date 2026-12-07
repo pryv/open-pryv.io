@@ -8,11 +8,10 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const assert = require('assert');
 const valueTypes = require('./value_types.ts').default;
-// A complex type like 'position/wgs84' that has several subfields.
-//
 
 type ValidatorLike = { validateWithSchema: (value: unknown, schema: JSONSchema) => Promise<unknown> | unknown };
 
+// A complex type like 'position/wgs84' that has several subfields.
 class ComplexType {
   _schema: JSONSchema;
 
@@ -95,7 +94,7 @@ type JSONSchema = {
   properties?: {};
   required?: Array<string>;
 };
-// JSON-schema node as found under `properties` — leaf nodes carry a value
+// JSON-schema node as found under `properties`: leaf nodes carry a value
 // type name, object nodes nest their own `properties`.
 type SchemaNode = {
   type: string;

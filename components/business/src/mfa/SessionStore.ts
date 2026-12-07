@@ -11,20 +11,6 @@ const Profile = require('./Profile.ts').default;
 const errors = require('errors').factory;
 const { APIError, ErrorIds } = require('errors');
 
-/**
- * MFA session store, backed by `cluster_kv` (master-held in-memory map +
- * worker IPC).
- *
- * Sessions are short-lived (default 30 min) and exist only between a login
- * (or activate) call and the matching verify/confirm call. They are keyed
- * by `mfaToken` — a UUID v4 returned to the client in lieu of an access
- * token while MFA is pending.
- *
- * Cluster-aware: with `cluster.apiWorkers > 1`, login may land on worker A
- * and verify on worker B. Backing on cluster_kv makes the store
- * worker-symmetric within a single core. For cross-core MFA flows (a future
- * need; not today) swap the backing for PlatformDB.
- */
 interface KvClientLike {
   get: (key: string) => Promise<unknown>;
   /** Resolves whether it wrote: an unguarded write always does; the
@@ -84,16 +70,21 @@ interface StoredSession {
   expiresAt?: number;
 }
 
+/**
+ * MFA session store, backed by `cluster_kv` (master-held in-memory map +
+ * worker IPC).
+ *
+ * Sessions are short-lived (default 30 min) and exist only between a login
+ * (or activate) call and the matching verify/confirm call. They are keyed
+ * by `mfaToken`, a UUID v4 returned to the client in lieu of an access
+ * token while MFA is pending.
+ *
+ * Cluster-aware: with `cluster.apiWorkers > 1`, login may land on worker A
+ * and verify on worker B. Backing on cluster_kv makes the store
+ * worker-symmetric within a single core. For cross-core MFA flows (a future
+ * need; not today) swap the backing for PlatformDB.
+ */
 class SessionStore {
-  /**
-   * @param ttlSeconds - session lifetime in seconds (default 1800), counted
-   *   from creation: no later write extends it.
-   * @param [opts]
-   * @param [opts.kvClient] - injectable; defaults to a fresh
-   *   `cluster_kv.clientFor()` over the live process IPC channel.
-   * @param [opts.namespace='mfa-session/'] - key prefix in cluster_kv.
-   * @param [opts.maxPending=10000] - most live sessions at once; 0: no cap.
-   */
   ttlMilliseconds: number;
   kv: KvClientLike;
   namespace: string;
@@ -104,6 +95,16 @@ class SessionStore {
   maxPending: number;
   maxPendingPerUser: number;
 
+  /**
+   * @param ttlSeconds - session lifetime in seconds (default 1800), counted
+   *   from creation: no later write extends it.
+   * @param [opts]
+   * @param [opts.kvClient] - injectable; defaults to a fresh
+   *   `cluster_kv.clientFor()` over the live process IPC channel.
+   * @param [opts.namespace='mfa-session/'] - key prefix in cluster_kv.
+   * @param [opts.maxPending=10000] - most live sessions at once; 0: no cap.
+   * @param [opts.maxPendingPerUser=5] - most live login sessions per user; 0: no cap.
+   */
   constructor (ttlSeconds = 1800, opts: SessionStoreOpts = {}) {
     this.ttlMilliseconds = ttlSeconds * 1000;
     const clusterKv = require('messages/src/cluster_kv.ts');
@@ -460,7 +461,8 @@ class SessionStore {
   }
 
   /**
-   * Clear a session immediately. Idempotent — safe to call on an unknown id.
+   * Clear a session immediately. Idempotent: safe to call on an unknown id.
+   * Answers whether a live session was there.
    */
   async clear (id: string): Promise<boolean> {
     const existed = (await this._read(id)) != null;
@@ -469,7 +471,7 @@ class SessionStore {
   }
 
   /**
-   * Drop everything (for tests / shutdown).
+   * Drop every key of cluster_kv, not only this store's namespace (tests only).
    */
   async clearAll () {
     await this.kv.clear();

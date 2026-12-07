@@ -561,7 +561,6 @@ describe('[OBSU] observability choke point', function () {
       observability.recordApiCall('events.get', 12);
       observability.recordApiCall('events.create', 40, err);
       observability.recordApiCall('alice@example.com', 5);
-      observability.recordError(err, 'events.get');
       // A lost audit record, and the same smuggling through its two labels.
       observability.recordAuditLoss('error', 'storage-write-failed');
       observability.recordAuditLoss('alice@example.com', 'storage-write-failed');
@@ -622,6 +621,22 @@ describe('[OBSU] observability choke point', function () {
       // The predicate is decided on the address, not on a name that merely
       // looks local.
       assert.strictEqual(isHostLocal('localhost.example.test'), false);
+    });
+
+    it('[OBSR2] an IPv4-mapped IPv6 address is judged on its IPv4 address, in the form the URL parser gives it', function () {
+      for (const url of ['http://[::ffff:127.0.0.1]:4318', 'http://[::ffff:10.1.2.3]:4318', 'http://[::ffff:172.17.0.1]:4318']) {
+        assert.strictEqual(endpointRefusal(url), null, 'must accept ' + url);
+      }
+      for (const url of ['http://[::ffff:8.8.8.8]:4318', 'http://[::ffff:172.32.0.1]:4318']) {
+        assert.match(endpointRefusal(url) || '', /not host-local/, 'must refuse ' + url);
+      }
+      assert.strictEqual(isHostLocal('::ffff:127.0.0.1'), true);
+      assert.strictEqual(isHostLocal('[::ffff:7f00:1]'), true);
+      assert.strictEqual(isHostLocal('::ffff:808:808'), false);
+      // A tail of three groups is not IPv4-mapped (it is not a local address
+      // either, whatever its first group looks like).
+      assert.strictEqual(isHostLocal('::ffff:fe80:0:1'), false);
+      assert.strictEqual(isHostLocal('::ffff:fd00:0:1'), false);
     });
 
     it('[OBSS] the emitter refuses a cleartext remote endpoint at startup', function () {

@@ -15,9 +15,8 @@
  *
  * Shared by the senders to the stored email (the password reset, the MFA
  * change notice, the auto-deletion notices, the external-id release notice,
- * the OAuth review decision mail),
- * the restore report and the email
- * row reconcile.
+ * the OAuth review decision mail), the restore report and the email row
+ * reconcile.
  */
 
 import { getPlatform } from 'platform';

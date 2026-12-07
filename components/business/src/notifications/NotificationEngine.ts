@@ -25,14 +25,14 @@ function accessKey (id: string): string {
  * Worker-local notification engine.
  *
  * Owns a single per-username subscription to `pubsub.scopedNotifications` and a
- * registry of subscribers (socket connections, webhooks, …). On each structured
+ * registry of subscribers (socket connections, webhooks). On each structured
  * change signal it evaluates every subscriber's standing scopes and delivers the
- * set of matched scope keys — never ids or content — to the subscriber's
+ * set of matched scope keys (never ids or content) to the subscriber's
  * transport adapter.
  *
- * The matching predicate is the shared `eventMatchesQuery` (the same semantics
- * `events.get` uses), so a scope is a standing `events.get` query. Stream and
- * access kinds are dispatched here too; their matchers land with their signals.
+ * The events predicate is the shared `eventMatchesQuery` (the same semantics
+ * `events.get` uses), so an events scope is a standing `events.get` query.
+ * Stream and access scopes use `matchesStreamQuery` and `accessMatchesQuery`.
  */
 
 type ScopeKind = 'events' | 'streams' | 'accesses';
@@ -175,7 +175,7 @@ class NotificationEngine {
       case 'events':
         return payload.event != null && eventMatchesQuery(payload.event, scope.query);
       case 'streams': {
-        // A changed stream matches if it — or its parent — falls within the
+        // A changed stream matches if it (or its parent) falls within the
         // scope's (already access-bound, recursively-expanded) stream set. Using
         // the parent too lets a newly-created child match a watched parent scope.
         if (payload.stream == null) return false;

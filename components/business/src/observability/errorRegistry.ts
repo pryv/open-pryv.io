@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 /**
  * Classify a failure into the closed vocabulary the emitter accepts.
  *
- * The registry is `ErrorIds` — the API's own identifier constants — plus
+ * The registry is `ErrorIds` (the API's own identifier constants) plus
  * `unknown` for anything unrecognised. Reusing it means the emitted codes
  * are exactly the codes the API already documents, and that no new list
  * has to be kept in sync.
@@ -30,18 +30,19 @@ const { ErrorMessages } = require('errors/src/ErrorMessages.ts');
 const UNKNOWN_CODE = 'unknown';
 
 /**
- * The hard-coded message list. A report's human-readable text is looked
- * up here by code and is therefore a compile-time constant of this
- * repository, identical on every deployment. The thrown error's own
- * message is never consulted.
+ * Messages for the codes `ErrorMessages` has no entry for. A report's
+ * human-readable text is looked up by code (`ErrorMessages`, then here) and
+ * is therefore a compile-time constant of this repository, identical on
+ * every deployment. The thrown error's own message is never consulted.
  */
 const FALLBACK_MESSAGES: Record<string, string> = {
   [UNKNOWN_CODE]: 'Unclassified server error'
 };
 
 /**
- * @param code — a registry code (see `allErrorCodes`).
- * @returns the hard-coded message for that code.
+ * @param code a registry code (see `allErrorCodes`).
+ * @returns the hard-coded message for that code (the code itself when there
+ *   is none, or it is empty or longer than 200 characters).
  */
 function messageFor (code: string): string {
   const message = ErrorMessages[code] ?? FALLBACK_MESSAGES[code];
@@ -77,7 +78,9 @@ interface ErrorClassification {
 }
 
 /**
- * @param err — the error an API call failed with.
+ * The code (an `ErrorIds` value, else `unknown`), the status class, and
+ * whether it deserves a report with a stack (5xx, ALWAYS_REPORTED, unknown).
+ * @param err the error an API call failed with.
  */
 function classify (err: unknown): ErrorClassification {
   const httpStatus = readNumber(err, 'httpStatus');

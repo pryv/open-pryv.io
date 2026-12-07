@@ -57,12 +57,6 @@ const ERROR_ATTRIBUTES: readonly string[] = [
   'method.id', 'error.code', 'error.class', 'error.stack', 'error.count'
 ];
 
-/**
- * The only frame shapes that may be emitted: a repository-relative source
- * location, a Node internal, or the placeholder that replaces everything
- * else. Anything outside this set means the sanitizer changed and the
- * report is dropped rather than sent.
- */
 // Frame grammar, assembled from named parts so it can be read.
 //
 // Two traps are encoded here, both found the hard way:
@@ -71,12 +65,18 @@ const ERROR_ATTRIBUTES: readonly string[] = [
 //     i.e. an absolute path (caught by [OBSL]);
 //   - the function-name alternative is a SHAPE, not a character class: a
 //     class permitting spaces accepts runtime data such as a person's name
-//     (raised by cross-model review).
+//     (found in review).
 // `..` segments are rejected separately in validateFrames.
 const FRAME_NAME =
   '(?:(?:new|async) )?(?:<anonymous>|[A-Za-z_$][A-Za-z0-9_$]*)(?:\\.(?:<anonymous>|[A-Za-z0-9_$]+))*';
 const FRAME_LOCATION =
   '(?:node:[A-Za-z0-9_/.]{1,100}|[A-Za-z0-9_.\\-][A-Za-z0-9_.\\-/]{0,199}):\\d{1,7}:\\d{1,7}';
+/**
+ * The only frame shapes that may be emitted: a repository-relative source
+ * location, a Node internal, or the placeholder that replaces everything
+ * else. Anything outside this set means the sanitizer changed and the
+ * report is dropped rather than sent.
+ */
 const SAFE_FRAME = new RegExp(
   '^at (?:<external>|' + FRAME_NAME + ' \\(' + FRAME_LOCATION + '\\)|' + FRAME_LOCATION + ')$'
 );
@@ -198,10 +198,10 @@ function validateErrorAttributes (attributes: Record<string, string>): Validatio
 }
 
 /**
- * Per-key value check. Every allowed key is either a closed enum or a
- * registered vocabulary; `error.class` is the one constructor-name field
- * and is pattern-bounded (a JS identifier cannot carry a path or a
- * sentence).
+ * Per-key value check. Every allowed key is a closed enum, a registered
+ * vocabulary or a bounded pattern: `error.class` (a JS identifier cannot
+ * carry a path or a sentence), `error.count` (digits) and `error.stack`
+ * (the frame grammar, see validateFrames).
  */
 function validateAttribute (key: string, value: string): ValidationResult {
   if (typeof value !== 'string') return { ok: false, reason: DROP_REASONS.INVALID_VALUE };

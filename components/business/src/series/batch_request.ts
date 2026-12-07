@@ -26,15 +26,17 @@ interface SeriesBatchElement {
 }
 
 // A `BatchRequest` is a collection of batch elements. Each of those in turn
-// will contain a series meta data descriptor and a data matrix to input into
-// that series.
+// contains the id of a series event and a data matrix to input into that
+// series.
 //
 
 class BatchRequest {
   list: BatchRequestElement[];
   // Parses an object and verifies that its structure corresponds to a series
-  // batch, as described in the documentation ('seriesBatch'). If the input
-  // object contains an error, it is thrown as a `ParseFailure`.
+  // batch, as described in the documentation ('seriesBatch'). `resolver`
+  // gives the row type of each element's event. A structure error is thrown
+  // as a `ParseFailure` (a non-object input synchronously, the rest as a
+  // rejection); errors of `resolver` propagate as they are.
   //
   static parse (jsonObj: unknown, resolver: TypeResolveFunction): Promise<BatchRequest> {
     const parser = new Parser(resolver);
@@ -58,14 +60,13 @@ class BatchRequest {
   }
 
   * elements (): IterableIterator<BatchRequestElement> {
-    // No arr.values() in node yet...
     for (const el of this.list) {
       yield el;
     }
   }
 }
-// A batch request for a single series event. Contains the `eventId`, the
-// meta data for the series and the actual data points.
+// A batch request for a single series event. Contains the `eventId` and the
+// data points (a parsed data matrix).
 //
 
 class BatchRequestElement {

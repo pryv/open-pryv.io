@@ -65,6 +65,49 @@
   (`[CAR1]` to `[CAR3]`, both engines; `[CAR3]`: an open link, the accepter's answer lost, kept and paired). Two relationship-record tests re-accepted through
   a consumed link; they use a new invite.
 
+### Business component: doc comments checked against the code, and the fixes it found
+
+- The doc blocks and prose comments of `components/business/src` (accesses, ACME, admin, auth, auto-deletion,
+  backup, bootstrap, emails, MFA, observability, outbound, platform configuration, series, types, users,
+  webhooks, `MethodContext`) were read against the code: wrong or stale statements fixed, blocks on the wrong
+  declaration moved, dead references removed (MongoDB, removed files and helpers, review labels). Comments only:
+  every changed file prints identically with TypeScript `removeComments`. `AGENTS.md` names `deriveHostnames.ts`.
+  The API-facing fixes found are in `CHANGELOG-v2.md`.
+- **ACME: one issuance at a time.** `AcmeOrchestrator.forceRenew` (the admin force-renew) ran its ACME order
+  beside the renew ticks' single-flight: a tick could start a second order while it ran (every 60 s before the
+  first certificate), and it could start while a tick's order ran. It now goes through the same single-flight,
+  which waits for an issuance in progress; the ticks skip while it runs, and a tick that read the stored
+  certificate while a forced renew started skips too, instead of ordering the same names again on its stale
+  reading. Tests `[ACSF1]`, `[ACSF2]`.
+- **Account erasure: a record of the account under another name** (the account renamed during or after an
+  erasure that did not finish) was overwritten: a running erasure was taken over (it stopped at its next
+  update) and its history lost. It is now refused while that erasure moves, then taken over as the same-name
+  one is, with its trigger, start time, attempts and series namespaces; every step runs again under the new
+  name, and the series of the recorded namespaces and of the old name are dropped with the account's own
+  (unless another account holds that name now). Keeping the trigger keeps the ledger record: a takeover by a run with the trigger
+  `system` (a registration rollback) would have written none. Tests `[ADSW14E]`, `[ADSW14F]`.
+- **Account erasure: the last drop of the series looks up again which names another account holds.** It used
+  the lookup made when the erasure started: an account registering a name the erasure had just freed, and
+  writing series before the erasure's last step, lost those points. Test `[ADSW14G]`.
+- External ids: a forced registration whose account write fails removes the id's local row by owner (the
+  failed account's row in that namespace), not by the id's tokens after a read: an administrator release and a
+  claim by another account in between could have removed that other account's row.
+- **Join tokens (`TokenStore`): the writes run under an exclusive lock file** (`<tokens file>.lock`, broken after
+  30 s): two acks with one token in two API workers could both consume it. Tests `[TKLK1]`-`[TKLK4]`.
+- **Registration email challenge: verifying twice puts the proof back only where no new challenge was created
+  meanwhile** (`setAccessStateIfAbsent`); it could overwrite that new challenge. Test `[EMCH14]`.
+- `integrity.accesses.set` removes an `integrity` already on the object before anything else, as
+  `integrity.events.set` does. No stored row changes: the engines call it only while integrity is on.
+- Attachment checksums are always sha256, whatever `integrity.algorithm`: the comments, the configuration
+  comment and the `integrity.algorithm` refusal message no longer say the setting covers attachments.
+- Removed, no caller: `observability.recordError`, `mfa` `createMFAService` / `getMFAService` (and the factory's
+  unit test), `MethodContext.retrieveUser()` and `MethodContext.streams`, `Platform.setAvailable` (and its test
+  `[MC06B]`; nothing may mark a joined core unavailable, since `available: false` is what lets
+  `revoke-token --ip` delete a core's pre-registration).
+- Comments: cleartext telemetry to a DNS name is refused even when it resolves to private space (kept: a name
+  can resolve differently when the data is sent); the managed-storage orphan pass drops an id whose checks fail
+  from its candidates (kept: it only delays an adoption).
+
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
 
 - `pg-protocol` before 1.15.0 serialises every message of the process through shared buffers: a statement parameter

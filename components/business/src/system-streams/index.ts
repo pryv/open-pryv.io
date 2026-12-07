@@ -8,8 +8,8 @@ import { createRequire } from 'node:module';
 import type { ConfigLike as Config } from '@pryv/boiler';
 const require = createRequire(import.meta.url);
 /**
- * Account streams — config-derived queries for account streams.
- * All values pre-computed at init (dataset is ~15 streams — no lazy caching needed).
+ * Account streams: config-derived queries for account streams.
+ * All values pre-computed at init (dataset is ~15 streams, no lazy caching needed).
  */
 
 const treeUtils = require('utils').treeUtils;
@@ -36,7 +36,7 @@ type SystemStream = {
 };
 type StreamsMap = Record<string, SystemStream>;
 
-// Module-level state — all set by initializeState()
+// Module-level state, all set by initializeState()
 let initialized = false;
 let streamIdWithPrefixToWithout: Record<string, string> | null = null;
 let accountStreamIdWithoutPrefixToWith: Record<string, string> | null = null;
@@ -66,8 +66,9 @@ async function init () {
 }
 
 /**
- * Test-only — reloads from a custom config.
- * See "config.default-streams.test.js" (V9QB, 5T5S, ARD9).
+ * Test-only: reloads from a custom config (the current one when none is
+ * given). Exits the process when NODE_ENV is not 'test'.
+ * Used by "config.default-streams.test.js" and other unit tests.
  */
 async function reloadForTests (config?: Config) {
   config = config || (await getConfig()) as Config;
@@ -160,7 +161,7 @@ export {
   // Lifecycle
   init,
   reloadForTests,
-  // Data properties (live `let` bindings — null before init, populated by initializeState)
+  // Data properties (live `let` bindings: null before init, populated by initializeState)
   allAsTree,
   accountChildren,
   accountMap,
@@ -172,13 +173,3 @@ export {
   toFieldName,
   toStreamId
 };
-
-/**
- * @typedef {Stream & {
- *   isIndexed: boolean;
- *   isUnique: boolean;
- *   isShown: boolean;
- *   isEditable: boolean;
- *   isRequiredInValidation: boolean;
- * }} SystemStream
- */

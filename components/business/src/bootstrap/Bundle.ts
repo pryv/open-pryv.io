@@ -13,7 +13,7 @@ import type {} from 'node:fs';
  * it carries the platform-wide secrets, the new core's identity, the mTLS
  * material and a one-time join token. It is produced by the CLI on the
  * existing core, encrypted with a per-invocation passphrase
- * (see BundleEncryption.js) and consumed on the new core by
+ * (see BundleEncryption.ts) and consumed on the new core by
  * `bin/master.js --bootstrap`.
  *
  * The schema is versioned. Consumers accept any bundle whose version is in
@@ -21,19 +21,19 @@ import type {} from 'node:fs';
  * silently strip a field). Producers always emit the latest version.
  *
  * v1: original shape.
- * v2: optional `platformSecrets.letsEncrypt.atRestKey` — base64 32-byte
+ * v2: optional `platformSecrets.letsEncrypt.atRestKey`: base64 32-byte
  *     symmetric key used by AtRestEncryption to encrypt cert + ACME account
  *     private keys at rest in rqlite. Issuing core embeds it when its own
- *     config has `letsEncrypt.atRestKey` set; joiner copies it into
- *     override-config.yml so cluster-wide AtRestEncryption keys agree.
- *     Bundle stays v2-shaped even when the field is absent — the field is
+ *     config has `letsEncrypt.atRestKey` set; joiner copies it into its
+ *     bootstrap config so cluster-wide AtRestEncryption keys agree.
+ *     Bundle stays v2-shaped even when the field is absent: the field is
  *     optional, the version is not.
- * v3: optional `platformSecrets.platform.piiHmacKey` — base64 32-byte
+ * v3: optional `platformSecrets.platform.piiHmacKey`: base64 32-byte
  *     pepper used by PiiHasher to HMAC every value stored in PlatformDB
  *     when `platform.piiMode: hashed` is active. Same distribution shape
  *     as `letsEncrypt.atRestKey`: issuing core embeds it when its own
- *     config has `platform.piiHmacKey` set, joiner copies it into
- *     override-config.yml so every core in the cluster derives the same
+ *     config has `platform.piiHmacKey` set, joiner copies it into its
+ *     bootstrap config so every core in the cluster derives the same
  *     HMAC tokens. Bundle stays v3-shaped even when the field is absent.
  * v4: optional `platformSecrets.cluster` (`peerKey`, `peerAuth`: the
  *     core-to-core signing key and mode) and `platformSecrets.rqlite.auth`
@@ -64,33 +64,6 @@ const REQUIRED_PLATFORM_SECRETS = ['auth'];
 const REQUIRED_AUTH_SECRETS = ['adminAccessKey', 'filesReadTokenSecret'];
 const REQUIRED_RQLITE = ['raftPort', 'httpPort'];
 
-/**
- * Assemble a bundle object from its inputs. Pure — no side effects, no I/O.
- *
- * @param input.cluster
- * @param input.cluster.domain - e.g. 'mc.example.com'
- * @param input.cluster.ackUrl - URL of the existing core to ack back to
- * @param input.cluster.joinToken - opaque one-time token (base64 / hex)
- * @param input.cluster.caCertPem - cluster CA cert in PEM form
- * @param input.node
- * @param input.node.id - core id, e.g. 'core-b'
- * @param [input.node.ip=null]
- * @param [input.node.hosting=null]
- * @param [input.node.url=null] - explicit core.url for DNSless multi-core
- * @param input.node.certPem
- * @param input.node.keyPem
- * @param input.platformSecrets
- * @param input.platformSecrets.auth
- * @param input.platformSecrets.auth.adminAccessKey
- * @param input.platformSecrets.auth.filesReadTokenSecret
- * @param [input.platformSecrets.letsEncrypt]
- * @param [input.platformSecrets.letsEncrypt.atRestKey] - base64 32-byte key; omitted when issuing core has no LE atRestKey set
- * @param [input.platformSecrets.cluster] - core-to-core signing key and mode; omitted when the issuing core has no peerKey
- * @param [input.platformSecrets.rqlite] - `{ auth: { username, password, enforce } }`; omitted when the issuing core sends no rqlite credentials
- * @param [input.rqlite]
- * @param [input.rqlite.raftPort=4002]
- * @param [input.rqlite.httpPort=4001]
- */
 type PeerSecrets = { peerKey: string; peerAuth: string };
 type RqliteAuthSecrets = { username: string; password: string; enforce: boolean };
 
@@ -126,6 +99,36 @@ type BundleShape = {
   rqlite: { raftPort: number; httpPort: number };
 };
 
+/**
+ * Assemble a bundle object (latest version, `issuedAt` now) from its
+ * inputs. No I/O. Throws when a required input is missing.
+ *
+ * @param input.cluster
+ * @param input.cluster.domain - e.g. 'mc.example.com' ('' for DNSless multi-core)
+ * @param input.cluster.ackUrl - URL of the existing core to ack back to
+ * @param input.cluster.joinToken - opaque one-time token (base64url)
+ * @param input.cluster.caCertPem - cluster CA cert in PEM form
+ * @param input.node
+ * @param input.node.id - core id, e.g. 'core-b'
+ * @param [input.node.ip=null]
+ * @param [input.node.hosting=null]
+ * @param [input.node.url=null] - explicit core.url for DNSless multi-core
+ * @param input.node.certPem
+ * @param input.node.keyPem
+ * @param input.platformSecrets
+ * @param input.platformSecrets.auth
+ * @param input.platformSecrets.auth.adminAccessKey
+ * @param input.platformSecrets.auth.filesReadTokenSecret
+ * @param [input.platformSecrets.letsEncrypt]
+ * @param [input.platformSecrets.letsEncrypt.atRestKey] - base64 32-byte key; omitted when issuing core has no LE atRestKey set
+ * @param [input.platformSecrets.platform] - `{ piiHmacKey }`; omitted when the issuing core has none
+ * @param [input.platformSecrets.cluster] - core-to-core signing key and mode (mode `adminKey` when unset); omitted when the issuing core has no peerKey
+ * @param [input.platformSecrets.rqlite] - `{ auth: { username, password, enforce } }` (`enforce` true unless false); omitted when the issuing core sends no rqlite credentials
+ * @param [input.platformSecrets.accountErasure] - `{ ledger: { hmacKey } }`; omitted when the issuing core has no explicit ledger key
+ * @param [input.rqlite]
+ * @param [input.rqlite.raftPort=4002]
+ * @param [input.rqlite.httpPort=4001]
+ */
 function assemble (input: AssembleInput): BundleShape {
   if (!input || typeof input !== 'object') {
     throw new Error('Bundle.assemble: input is required');
@@ -192,9 +195,9 @@ function assemble (input: AssembleInput): BundleShape {
 
 /**
  * Validate a decoded bundle. Called on the new core before any secret is
- * consumed — protects against malformed, tampered or downgraded payloads.
- * Throws descriptive Errors on failure.
- *
+ * consumed: refuses malformed payloads and versions this binary does not
+ * know (newer than BUNDLE_VERSION). Throws descriptive Errors on failure;
+ * returns the bundle as given.
  */
 function validate (bundleIn: unknown): BundleShape {
   if (!bundleIn || typeof bundleIn !== 'object') {

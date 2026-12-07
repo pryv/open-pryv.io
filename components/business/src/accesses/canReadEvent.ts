@@ -11,23 +11,6 @@ import { isDelegationInternalStreamId } from 'delegation/src/constants.ts';
 import { storeDataUtils } from 'mall';
 import { isManagedStream } from './managedStorePolicy.ts';
 
-/**
- * Whether an access may read one event fetched by id.
- *
- * Single-event reads (events.getOne, attachments, previews, HF series) must
- * not reach an event that events.get would hide from the same access. For a
- * non-personal access the event is refused when any of its streams:
- *   - is a hidden account stream,
- *   - is in the emails container,
- *   - is in a plugin-internal subtree,
- *   - is governed by a `none` / `create-only` grant (own or inherited);
- * and, when the access carries forced streams, unless the event sits in each
- * of them. Otherwise at least one stream must be readable.
- * A personal access reads everything but hidden account streams, except in
- * the managed store, where it is judged like any other access (its level
- * there is the one the user policy gives).
- */
-
 export type CanReadEventAccess = {
   isPersonal: () => boolean;
   canGetEventsOnStream: (streamId: string, storeId: string) => Promise<boolean>;
@@ -45,6 +28,23 @@ function isPluginInternalStream (streamId: string): boolean {
   return isCmcInternalStreamId(streamId) || isDelegationInternalStreamId(streamId);
 }
 
+/**
+ * Whether an access may read one event fetched by id.
+ *
+ * Single-event reads (events.getOne and its history, deletion records,
+ * attachments, previews, HF series) must not reach an event that events.get
+ * would hide from the same access. For a non-personal access the event is
+ * refused when any of its streams:
+ *   - is a hidden account stream,
+ *   - is in the emails container,
+ *   - is in a plugin-internal subtree,
+ *   - is governed by a `none` / `create-only` grant (own or inherited);
+ * and, when the access carries forced streams, unless the event sits in each
+ * of them. Otherwise at least one stream must be readable.
+ * A personal access reads everything but hidden account streams, except in
+ * the managed store, where it is judged like any other access (its level
+ * there is the one the user policy gives).
+ */
 async function canReadEvent (access: CanReadEventAccess, event: EventLike): Promise<boolean> {
   const streamIds = event?.streamIds;
   if (!Array.isArray(streamIds) || streamIds.length === 0) return false;

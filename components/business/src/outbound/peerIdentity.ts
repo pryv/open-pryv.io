@@ -29,9 +29,10 @@
  *     `{username}.D` template), so a host cannot vouch for another domain's
  *     users.
  *
- * Templates read from service info are cached per process (10 min; an
- * unreachable host 60 s; 500 hosts). A mismatch against a cached template
- * older than 60 s reads it again once before deciding.
+ * Templates read from service info are cached per process, by scheme and
+ * host (10 min; an unreachable host 60 s; 500 entries). An endpoint mismatch
+ * or an unanchored host against a cached template older than 60 s reads it
+ * again once before deciding.
  *
  * The trust anchor is the DNS and TLS of the claimed host, the same a browser
  * has. A core is still trusted about its own users; it can no longer speak

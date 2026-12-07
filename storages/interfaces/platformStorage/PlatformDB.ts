@@ -244,6 +244,13 @@ export interface PlatformDB {
   setCoreInfo (coreId: string, info: CoreInfo): Promise<void>;
   getCoreInfo (coreId: string): Promise<CoreInfo | null>;
   getAllCoreInfos (): Promise<CoreInfo[]>;
+  /**
+   * Optional (feature-detected): remove the core-info row of `coreId`, a
+   * no-op when there is none. Used to undo the pre-registration of a core
+   * that never joined (`bin/bootstrap.js revoke-token --ip`, the `new-core`
+   * rollback).
+   */
+  deleteCoreInfo? (coreId: string): Promise<void>;
 
   // --- DNS records ------------------------------------------------
   setDnsRecord (subdomain: string, records: DnsRecord): Promise<void>;

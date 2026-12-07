@@ -16,8 +16,8 @@ import { isValidCoreId } from 'platform/src/coreIdentity.ts';
  *
  *   Authorization: CorePeer v1;from=<coreId>;to=<host>;ts=<ms>;bh=<hex>;sig=<hex>
  *
- * where `sig` is an HMAC-SHA256, keyed by `cluster.peerKey`, over the
- * destination host, the method, the path, the time and the SHA-256 of the
+ * where `sig` is an HMAC-SHA256, keyed by `cluster.peerKey`, over the calling
+ * core id, the destination host, the method, the path, the time and the SHA-256 of the
  * exact JSON body (the query string is not signed: a signed call carrying one
  * is refused). The key itself never travels: a wrong or planted core URL
  * receives one signature, bound to that host, route and body. There is no

@@ -11,30 +11,30 @@ const { getLogger } = require('@pryv/boiler');
 const errors = require('errors').factory;
 const { declaredContentType } = require('./smsRequest.ts');
 
-/**
- * Base class for MFA services. Subclasses (`ChallengeVerifyService`,
- * `SingleService`) implement the actual challenge / verify flows against
- * external SMS provider endpoints.
- *
- * Configuration is injected at construction time as a plain object — easier
- * to test and decouples from the boiler config singleton. The `mfaConfig`
- * shape mirrors `services.mfa` from `default-config.yml`.
- *
- * Session storage is intentionally NOT in this class — see `SessionStore` for
- * the in-memory mfaToken → session map shared across MFA service instances.
- */
 type MFAConfig = Record<string, unknown>;
 type Profile = { content: Record<string, unknown>; [k: string]: unknown };
 type ClientRequest = { headers: Record<string, unknown>; body: Record<string, unknown>; sessionId?: string };
 type Headers = Record<string, unknown>;
 type FetchInit = { method: string; headers: Headers; body?: string | Record<string, unknown> };
 
+/**
+ * Base class for the SMS MFA services. Subclasses (`ChallengeVerifyService`,
+ * `SingleService`) implement the actual challenge / verify flows against
+ * external SMS provider endpoints.
+ *
+ * Configuration is injected at construction time as a plain object (easier
+ * to test, and decoupled from the boiler config singleton), in the legacy
+ * `services.mfa` shape: `sms.endpoints` and `sessions`.
+ *
+ * Session storage is intentionally NOT in this class: see `SessionStore`
+ * for the MFA sessions (in cluster_kv, shared by the API workers).
+ */
 class Service {
   config: MFAConfig;
   logger: Logger;
 
   /**
-   * @param mfaConfig - the `services.mfa` config block
+   * @param mfaConfig - the SMS settings in the legacy `services.mfa` shape
    */
   constructor (mfaConfig: MFAConfig) {
     this.config = mfaConfig;
@@ -42,7 +42,7 @@ class Service {
   }
 
   /**
-   * @param clientRequest - { headers, body, ... } — the MFA HTTP request context
+   * @param clientRequest - { headers, body, sessionId? }: what the method passes of the MFA request
    */
   async challenge (_username: string, _profile: Profile, _clientRequest: ClientRequest) {
     throw new Error('override challenge() in a Service subclass');

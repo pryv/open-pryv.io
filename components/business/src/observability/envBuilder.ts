@@ -6,16 +6,6 @@
  */
 import type {} from 'node:fs';
 
-/**
- * Build the `env` object master injects into every `cluster.fork({...})`
- * call, so workers start their emitter from the posture master resolved.
- *
- * Returns an empty object when observability is disabled or has no
- * endpoint — workers then see no observability env and stay silent.
- *
- * @param obs — output of `Platform.getObservabilityConfig()`.
- */
-
 interface ObservabilityConfig {
   enabled: boolean;
   appName: string;
@@ -23,6 +13,15 @@ interface ObservabilityConfig {
   otlp?: { endpoint?: string; headers?: Record<string, string>; flushIntervalSeconds?: number | null };
 }
 
+/**
+ * Build the `env` object master injects into every `cluster.fork({...})`
+ * call, so workers start their emitter from the posture master resolved.
+ *
+ * Returns an empty object when observability is disabled or has no
+ * endpoint: workers then see no observability env and stay silent.
+ *
+ * @param obs output of `Platform.getObservabilityConfig()`.
+ */
 function buildObservabilityEnv (obs: ObservabilityConfig | null | undefined): Record<string, string> {
   if (!obs || !obs.enabled) return {};
   const endpoint = obs.otlp?.endpoint;

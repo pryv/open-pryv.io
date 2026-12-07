@@ -6,11 +6,10 @@
  */
 
 /**
- * Public TypeScript types for Pryv.io API consumers.
- *
- * SDK consumers (lib-js, app-web-user-account, external integrators) can
- * `import type { Event, Stream, Access } from 'pryv-io'` instead of
- * duplicating shapes.
+ * TypeScript shapes of the API's public objects (events, streams, accesses,
+ * webhooks) and of the method call envelope, shared by the components
+ * (`import type { Permission } from 'business/src/types/public.ts'`) instead
+ * of each one duplicating them.
  */
 
 // ───────────────────────────── Events ─────────────────────────────

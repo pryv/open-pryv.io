@@ -256,16 +256,21 @@ function walk (node: unknown, segments: string[], ancestors: Set<unknown>, depth
   out.push({ segments, value: node, rule, kind: rule == null ? 'unclassified' : rule.class });
 }
 
-/** True when a public leaf is redacted for its secret-looking name. */
+/**
+ * True when a `public`, `url-origin` or `unclassified` leaf has a
+ * secret-looking name not listed in NAME_EXCEPTIONS: its value is redacted
+ * and searched for as a live secret.
+ */
 function hiddenByName (leaf: Leaf): boolean {
   return (leaf.kind === 'public' || leaf.kind === 'url-origin' || leaf.kind === 'unclassified') &&
     pathLooksSecret(leaf.segments) && !isNameException(leaf.segments);
 }
 
 /**
- * Every entry that hides all or part of its value carries the keyed
- * fingerprint of the full value, so a change of what is hidden still changes
- * the digests. Never for the admin key (its reader knows it: a known value
+ * When a fingerprint key is available, every entry that hides all or part of
+ * a set value carries the keyed fingerprint of the full value, so a change of
+ * what is hidden still changes the digests (`unsupported-type` entries
+ * excepted: they have none). Never for the admin key (its reader knows it: a known value
  * would let them test candidates for the fingerprint key offline) nor for the
  * fingerprint key itself.
  */
