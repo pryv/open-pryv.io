@@ -943,9 +943,10 @@ accountErasure:
     # core applies to all, so set the same value everywhere. A value written
     # to the platform store (owner only) applies on a core only when it keeps
     # the records at least as long as this value (0: forever; a core at 0
-    # applies only 0). It is compared with this value, not with the value in
-    # force: lowering or deleting the row returns toward this value, and the
-    # next pass then purges by it the records the row was keeping.
+    # applies only 0). A row in the store only lengthens: lowering it (0 to a
+    # number of days included) or deleting it is refused. To shorten the
+    # retention, set it here on each core and, while a longer row is in the
+    # store, pin the key (platform.configStore.localOnly).
     retentionDays: 1825
     # Key of the hashes (base64 of 32 bytes, YAML only like other secrets),
     # the same on every core. Empty: derived from auth.adminAccessKey. Set it
@@ -1209,8 +1210,8 @@ integrity:
   algorithm: sha256
 
 # === PLATFORM-WIDE policy ===
-# A value written to the platform store replaces this one on every core:
-# fully once its workers restart (the per-method usage counters); the sign-in
+# A value written to the platform store (owner only) replaces this one on
+# every core: fully once its workers restart (the per-method usage counters); the sign-in
 # recording and the auto-deletion triggers follow it at once. Refused while an
 # auto-deletion preset needs it.
 accessTracking:

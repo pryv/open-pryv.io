@@ -10,9 +10,12 @@
   each after a check of its readers (read per call, or captured when the workers start). Cross-checks
   with the areas' boot checks: `describeWebhooksConfig`, `describeAutoDeletionConfig` (with access
   tracking, mail and the account app), the mail capability for the registration gate,
-  `describeErasureLedgerConfig`. A `localCheck` on the ledger's retention: a row applies on a core only
-  when it is at least that core's own value (files, or the default); compared with the files, not with
-  the value in force. The limits of the unauthenticated mail paths (`registrationCodesPerIpPerHour`,
+  `describeErasureLedgerConfig`. The ledger's retention: a `localCheck` (a row applies on a core only
+  when it is at least that core's own value, files or the default) and a new `KeyDef.lengthenOnly`
+  check on the row in force, run inside the compare-and-set of `setEntry` and `unsetEntry`
+  (`LengthenOnlyError`, API 409 `platform-config-lengthen-only`, also on the dry run;
+  `bin/platform-config.js` `set` / `unset` print it). `accessTracking.isActive` is owner-only with a
+  step-up. The limits of the unauthenticated mail paths (`registrationCodesPerIpPerHour`,
   `addressesPerAccountPerDay`, the two resend cool-downs) are `stepUp` with a schema floor (1, and
   10000 ms), so a row can neither turn them off nor be loaded at 0.
 - `NOT_IN_STORE`: `audit.active`, `audit.onUserDelete` and `accountErasure.ledger.enabled` YAML-only by
@@ -34,7 +37,7 @@
   loaded the platform store's values), as the attachment parser already was.
 - `config/lockdown-profiles/gitops.yml`: the new keys.
 - Tests: `[PCD]` (business unit; `[PCD6]` the private hosts stay in the files, `[PCD7]` the mail limits'
-  floor), `[PDX]` (api-server; `[PDX1]` checks what a worker's start reads for each restart key,
+  floor, `[PCD8]` the ledger retention only lengthens through a write), `[PDX13]` (the same over HTTP), `[PDX]` (api-server; `[PDX1]` checks what a worker's start reads for each restart key,
   `[PDX5B]` a webhook call times out at the row's `requestTimeoutMs`, `[PDX9B]` a private-hosts row put in
   the store is not loaded, `[PDX11]` an update and a deletion follow the `versioning` rows in stores built
   before them, `[PDX12]` the JSON body parser bounded by the row). `[PLCS7]` lists

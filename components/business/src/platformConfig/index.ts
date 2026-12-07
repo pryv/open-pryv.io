@@ -124,6 +124,34 @@ export class RevisionMovedError extends Error {
   }
 }
 
+/** A write that would replace or delete the row in force of a key that only lengthens (`KeyDef.lengthenOnly`). */
+export class LengthenOnlyError extends Error {
+  key: string;
+  current: unknown;
+  constructor (key: string, current: unknown, reason: string) {
+    super(`"${key}": ${reason}`);
+    this.name = 'LengthenOnlyError';
+    this.key = key;
+    this.current = current;
+  }
+}
+
+/**
+ * Why replacing the row of `key` holding `current` (undefined: no row) by
+ * `next` (undefined: deleting it) is refused, or null (`KeyDef.lengthenOnly`).
+ */
+export function lengthenOnlyRefusal (key: string, current: unknown, next: unknown): string | null {
+  const check = keyDef(key)?.lengthenOnly;
+  return check == null ? null : check(current, next);
+}
+
+function assertLengthens (key: string, currentRaw: string | null, next: unknown): void {
+  const row = parseRow(key, currentRaw);
+  if (row == null) return;
+  const why = lengthenOnlyRefusal(key, row.value, next);
+  if (why != null) throw new LengthenOnlyError(key, row.value, why);
+}
+
 export class ConcurrentChangeError extends Error {
   constructor (key: string) {
     super(`the platform store row ${key} kept changing under this update: retry`);
@@ -335,7 +363,10 @@ export async function setEntry (db: KvStore, key: string, value: unknown, by: Up
   // history entry, no restart asked (the row keeps its writer and time).
   const done = await updateRow(db, ROW_PREFIX + key, (current) => {
     const row = parseRow(key, current);
-    return row != null && isDeepStrictEqual(row.value, value) ? current : raw;
+    if (row != null && isDeepStrictEqual(row.value, value)) return current;
+    // Checked on the row as this compare-and-set finds it.
+    assertLengthens(key, current, value);
+    return raw;
   }, opts.ifRev);
   const before = parseRow(key, done.before);
   if (done.after === done.before && before != null) return { before, after: before, rev: await currentRev(db), revBumped: false };
@@ -597,7 +628,10 @@ export async function unsetEntry (db: KvStore, key: string, by: UpdatedBy, opts:
   if (!isValidKeyName(key)) throw new UnknownKeyError(key);
   const rowKey = ROW_PREFIX + key;
   if (keyDef(key) == null && await db.getPlatformKv(rowKey) == null) throw new UnknownKeyError(key);
-  const done = await updateRow(db, rowKey, () => null, opts.ifRev);
+  const done = await updateRow(db, rowKey, (current) => {
+    assertLengthens(key, current, undefined);
+    return null;
+  }, opts.ifRev);
   if (done.before == null) return { before: null, rev: await currentRev(db), revBumped: false };
   const before = parseRow(key, done.before);
   const bumped = await bumpRevAfterWrite(db, `deletion of row "${key}"`);

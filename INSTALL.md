@@ -383,8 +383,8 @@ node bin/platform-config.js seed
   where users sign in, grant or follow a mailed link (`service.account`, `auth.*`, `access.defaultAuthUrl`,
   `oauth.consentUrl`), the allow-lists (`access.trustedAuthUrls`, `returnOrigins`, `logoHosts`, `oauth.logoHosts`) and
   the portal's address and origins (`portal.site`, `portal.url`, `portal.cors.allowedOrigins`), what a deletion keeps
-  (`versioning.*`), who may delete an account (`user-account.delete`), the auto-deletion settings
-  (`account.autoDeletion.*`), what becomes of the managed data of an erased account (`managedStorage.onUserDelete`,
+  (`versioning.*`), who may delete an account (`user-account.delete`), whether account use is recorded
+  (`accessTracking.isActive`), the auto-deletion settings (`account.autoDeletion.*`), what becomes of the managed data of an erased account (`managedStorage.onUserDelete`,
   `retentionDays`), the erasure ledger's retention and `auth.usernameChangeLimit`. A core that keeps its own value pins
   the key (`localOnly`).
 - The limits of the unauthenticated mail paths (`account.emailVerification.registrationCodesPerIpPerHour`,
@@ -396,11 +396,12 @@ node bin/platform-config.js seed
   `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`. The others apply at once (`versioning.*`
   to the next update or deletion, `webhooks.minIntervalMs` and `maxRetries` to the webhooks created after the change).
   A webhooks service run on its own (`webhooks.inProcess: false`) reads its files only.
-- `accountErasure.ledger.retentionDays` from the store applies on a core only when it keeps the records at least as
-  long as that core's own value (its files, or the default of 1825 days); otherwise the core keeps its value
-  (`notApplied`). The comparison is with each core's files, not with the value in force: lowering the row shortens the
-  retention in force (never below a core's files' value), deleting it returns each core to its files' value, and the
-  next pass of the sweep then purges by that value the records the earlier row was keeping. `inactivity.defaultDays`
+- `accountErasure.ledger.retentionDays` in the store only lengthens the retention: a write that lowers the row in
+  force, or deletes it, is refused (409 `platform-config-lengthen-only`; `bin/platform-config.js` refuses it too,
+  `--force` or not). 0 is forever, so from 0 to a number of days is a lowering. To shorten the retention, set it in
+  each core's files, and while a longer row is in the store pin the key there (`platform.configStore.localOnly`): the
+  row outranks the files. A row applies on a core only when it keeps the records at least as long as that core's own
+  value (its files, or the default of 1825 days); otherwise the core keeps its value (`notApplied`). `inactivity.defaultDays`
   and `managedStorage.retentionDays` take a number of days in the store: "none" is the removal of the row (the files'
   value).
 - Never in the store, whatever the API: `audit.*` (the platform trail's retention and `pruneOnlyExported` included,

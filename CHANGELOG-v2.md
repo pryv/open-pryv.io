@@ -24,9 +24,9 @@ Operators: these settings can be changed once for the whole platform, from the p
     `maxDeletionsPerPass`, `transfer.claimWindowDays`); `managedStorage.onUserDelete` and
     `managedStorage.retentionDays` (capability `managedStorage`); `accountErasure.ledger.retentionDays`.
 - **Owner only (`config:security`) with a recent second factor:** `versioning.*`, `user-account.delete`,
-  `auth.usernameChangeLimit`, every `account.autoDeletion.*` key, `managedStorage.*`,
-  `accountErasure.ledger.retentionDays`. A recent second factor only: `accessTracking.isActive`,
-  `account.emailVerification.requireAtRegistration`, and the limits of the unauthenticated mail paths
+  `auth.usernameChangeLimit`, `accessTracking.isActive` (it decides whether account use is recorded),
+  every `account.autoDeletion.*` key, `managedStorage.*`, `accountErasure.ledger.retentionDays`. A recent
+  second factor only: `account.emailVerification.requireAtRegistration`, and the limits of the unauthenticated mail paths
   (`registrationCodesPerIpPerHour`, `addressesPerAccountPerDay`, `resendCooldownMs`,
   `registrationCodeResendCooldownMs`). The others: `config:write`.
 - **Bounded values:** each key takes a whole number in a range, a boolean or one of a list (for example
@@ -42,12 +42,18 @@ Operators: these settings can be changed once for the whole platform, from the p
   the periods a user may choose, an inactivity preset with access tracking off (either key),
   `requireAtRegistration: true` on a core that cannot send mail: refused at write (400
   `platform-config-cross-check`), and a row written elsewhere is not loaded on such a core (`notApplied`).
-- **`accountErasure.ledger.retentionDays` from the store:** a row applies on a core only when it keeps the
-  records at least as long as that core's own value (its files, or the default 1825 days); 0 (forever)
-  applies everywhere, and a core whose files say 0 applies only 0. The comparison is with each core's
-  files, not with the value in force: lowering the row shortens the retention in force (never below a
-  core's files' value), deleting it returns each core to its files' value, and the next pass of the sweep
-  then purges by that value the records the earlier row was keeping.
+- **`accountErasure.ledger.retentionDays` from the store only lengthens the retention:**
+  - a write that lowers the row in force, or deletes it, is refused: 409 `platform-config-lengthen-only`
+    (`data.key`, `data.current`: the row's value), also for a `validateOnly` dry run and from
+    `bin/platform-config.js` (`set`, `unset`, `import`, `revert`, `--force` or not). 0 is forever: from 0 to
+    a number of days is a lowering. Raising it, or 0, is accepted. A seed (take-over) only writes where no
+    row is, so it never replaces the row in force.
+  - to shorten the retention, set it in each core's files; while a longer row is in the store, also pin the
+    key on each core (`platform.configStore.localOnly`), since the row outranks the files.
+  - at load, a row applies on a core only when it keeps the records at least as long as that core's own
+    value (its files, or the default 1825 days); 0 applies everywhere, and a core whose files say 0
+    applies only 0. So a row written while none was in force, or put straight into the store, never
+    shortens a core's own retention.
 - **Never in the store:** `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
   `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration
   session cannot weaken the record of its own acts nor the proof of its erasures;

@@ -71,7 +71,7 @@ const KEYS = {
   'webhooks.maxPerUser': [L, []],
   'webhooks.maxScopes': [L, []],
   'webhooks.requestTimeoutMs': [L, []],
-  'accessTracking.isActive': [R, ['stepUp']],
+  'accessTracking.isActive': [R, OWNER],
   'user-account.delete': [L, OWNER],
   'updates.ignoreProtectedFields': [L, []],
   'auth.usernameChangeLimit': [L, OWNER],
@@ -168,8 +168,9 @@ describe('[PCD] data policy in the platform store', function () {
     assert.deepEqual(forever.keys, [], 'a core that keeps them forever');
     const short = await load({ accountErasure: { ledger: { retentionDays: 30 } } }, { 'accountErasure.ledger.retentionDays': 365 });
     assert.deepEqual(short.keys, ['accountErasure.ledger.retentionDays'], 'a core with a shorter value of its own takes the longer one');
-    // Relative to the files, not to the value in force: a lower row (still at
-    // least the files') applies, and without the row the files' value is back.
+    // The load compares with the files (a row put straight into the store, at
+    // least the files', applies; without a row the files' value is back); the
+    // write side refuses lowering or deleting the row in force ([PCD8]).
     const lowered = await load({ accountErasure: { ledger: { retentionDays: 1825 } } }, { 'accountErasure.ledger.retentionDays': 2000 });
     assert.equal(lowered.config.get('accountErasure:ledger:retentionDays'), 2000, 'lowered from a longer row');
     const removed = await load({ accountErasure: { ledger: { retentionDays: 1825 } } }, {});
@@ -245,5 +246,38 @@ describe('[PCD] data policy in the platform store', function () {
     // The files can still set 0.
     const off = await load({ account: { emailVerification: { registrationCodesPerIpPerHour: 0 } } }, {});
     assert.equal(off.config.get('account:emailVerification:registrationCodesPerIpPerHour'), 0);
+  });
+
+  it('[PCD8] the erasure ledger\'s retention only lengthens through a store write: a lower value, 0 to days, or the deletion of the row in force is refused', async () => {
+    const key = 'accountErasure.ledger.retentionDays';
+    const refused = (err) => err instanceof pc.LengthenOnlyError && err.key === key;
+    const db = memoryKv();
+    const stored = async () => JSON.parse(await db.getPlatformKv(pc.ROW_PREFIX + key)).value;
+    // Without a row any value is written (applied per core by [PCD3]).
+    await pc.setEntry(db, key, 3650, BY);
+    await assert.rejects(pc.setEntry(db, key, 2000, BY), refused, 'lower');
+    await assert.rejects(pc.unsetEntry(db, key, BY), refused, 'delete');
+    assert.equal(await stored(), 3650, 'the row in force stays');
+    await pc.setEntry(db, key, 3650, BY); // the same value: nothing written
+    await pc.setEntry(db, key, 4000, BY);
+    assert.equal(await stored(), 4000, 'raised');
+    await pc.setEntry(db, key, 0, BY);
+    assert.equal(await stored(), 0, 'forever');
+    await assert.rejects(pc.setEntry(db, key, 36500, BY), refused, '0 to a number of days');
+    await assert.rejects(pc.unsetEntry(db, key, BY), refused, 'delete of forever');
+    assert.equal(await stored(), 0);
+    assert.match(pc.lengthenOnlyRefusal(key, 0, 36500), /forever .* only lengthen/);
+    // A seed only inserts where no row is: the row in force is kept.
+    const seeded = await pc.seed(fakeConfig({ accountErasure: { ledger: { retentionDays: 30 } } }), db, BY, [key]);
+    assert.deepEqual(seeded.written, []);
+    assert.equal(await stored(), 0);
+    // A malformed row (not loaded, not in force) may be replaced or deleted.
+    await db.setPlatformKv(pc.ROW_PREFIX + key, JSON.stringify({ value: -5, updatedAt: 1, updatedBy: BY }));
+    await pc.setEntry(db, key, 30, BY);
+    await db.setPlatformKv(pc.ROW_PREFIX + key, JSON.stringify({ value: 'x', updatedAt: 1, updatedBy: BY }));
+    await pc.unsetEntry(db, key, BY);
+    assert.equal(await db.getPlatformKv(pc.ROW_PREFIX + key), null);
+    // No other key only lengthens.
+    for (const [k, def] of Object.entries(SCHEMA)) if (k !== key) assert.equal(def.lengthenOnly, undefined, k);
   });
 });

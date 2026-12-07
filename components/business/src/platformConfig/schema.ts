@@ -62,6 +62,14 @@ export type KeyDef = {
    */
   localCheck?: (config: LocalReader, value: unknown) => string | null;
   /**
+   * Why a write of the store may not replace the row in force (`current`,
+   * undefined: no row) with `next` (undefined: the row deleted), or null.
+   * Checked against the row as the write finds it (setEntry, unsetEntry; a
+   * seed only inserts where no row is): the API answers 409
+   * `platform-config-lengthen-only`.
+   */
+  lengthenOnly?: (current: unknown, next: unknown) => string | null;
+  /**
    * The problems the boot checks of the key's area find in a configuration
    * (`config.get` of the candidate: this core's values with the value written
    * applied). A write is refused when the candidate has a problem the current
@@ -422,9 +430,10 @@ async function erasureLedgerProblems (config: { get: (key: string) => unknown })
  * The erasure ledger's retention: every core purges the shared records with
  * its own value, so a row applies on a core only when it keeps the records at
  * least as long as that core's own value (files, else the default); 0 keeps
- * them forever. This is relative to the files, not to the value in force:
- * lowering or removing a row brings a core back to its own value, and its
- * next pass then purges what the row kept. Reads this core's own value.
+ * them forever. This is the load side, relative to each core's files (a row
+ * put straight into the store, or written while no row was in force); the
+ * write side refuses lowering or deleting the row in force
+ * (`ledgerRetentionLengthenOnly`). Reads this core's own value.
  */
 function ledgerRetentionCheck (config: LocalReader, value: unknown): string | null {
   const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
@@ -433,6 +442,25 @@ function ledgerRetentionCheck (config: LocalReader, value: unknown): string | nu
   if (value === 0 || typeof value !== 'number') return null;
   if (local === 0) return 'this core keeps the erasure records forever (its own files): a row applies here only when it keeps them forever (0)';
   return value < local ? `this core keeps the erasure records ${local} days (its own files): a row applies here only when it keeps them at least as long` : null;
+}
+
+/**
+ * The erasure ledger's retention in the store only lengthens: a write that
+ * lowers the row in force, or deletes it, is refused (it would make every
+ * core purge proof of erasures the row was keeping); 0 is forever, so 0 to a
+ * number of days is a lowering. To shorten the retention, set it in each
+ * core's files (with the key pinned there, platform.configStore.localOnly,
+ * while a longer row is in the store). A malformed row (not loaded, so not in
+ * force) may be replaced or deleted. Without a row, a value applies on a core
+ * only when it is at least that core's own (`ledgerRetentionCheck`).
+ */
+function ledgerRetentionLengthenOnly (current: unknown, next: unknown): string | null {
+  if (current === undefined || !Number.isInteger(current) || (current as number) < 0) return null;
+  const now = current as number;
+  const inForce = now === 0 ? 'forever (0)' : now + ' days';
+  if (next === undefined) return `the platform store keeps the erasure records ${inForce}: deleting the row would shorten the retention; a store write may only lengthen it (shorten it in each core's files)`;
+  if (next === 0 || (now !== 0 && (next as number) >= now)) return null;
+  return `the platform store keeps the erasure records ${inForce}: ${String(next)} days would shorten the retention; a store write may only lengthen it (shorten it in each core's files)`;
 }
 
 /**
@@ -469,13 +497,13 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   'webhooks.requestTimeoutMs': DATA(INT(1000, 120000), { crossCheck: webhooksProblems }),
   // `webhooks.allowedPrivateHosts` stays in each core's files (NOT_IN_STORE).
   // The access-usage recorder is registered when the API methods are.
-  'accessTracking.isActive': DATA(BOOL, { appliesAt: 'restart', stepUp: true, crossCheck: autoDeletionProblems }),
+  'accessTracking.isActive': DATA(BOOL, { appliesAt: 'restart', ...GUARDED, crossCheck: autoDeletionProblems }),
   'user-account.delete': DATA({ type: 'array', maxItems: 2, uniqueItems: true, items: { enum: ['adminToken', 'personalToken'] } }, GUARDED),
   'updates.ignoreProtectedFields': DATA(BOOL),
   'auth.usernameChangeLimit': DATA(INT(0, 100), GUARDED),
   'managedStorage.onUserDelete': DATA({ enum: ['keep', 'erase'] }, { ...GUARDED, capability: 'managedStorage' }),
   'managedStorage.retentionDays': DATA(INT(1, MAX_DAYS), { ...GUARDED, capability: 'managedStorage' }),
-  'accountErasure.ledger.retentionDays': DATA(INT(0, MAX_DAYS), { ...GUARDED, localCheck: ledgerRetentionCheck, crossCheck: erasureLedgerProblems }),
+  'accountErasure.ledger.retentionDays': DATA(INT(0, MAX_DAYS), { ...GUARDED, localCheck: ledgerRetentionCheck, lengthenOnly: ledgerRetentionLengthenOnly, crossCheck: erasureLedgerProblems }),
   'account.maxEmails': DATA(INT(1, 20)),
   'account.emailVerification.tokenMaxAgeMs': DATA(INT(60000, 30 * DAY_MS)),
   'account.emailVerification.resendCooldownMs': ABUSE_LIMIT(INT(MIN_COOLDOWN_MS, DAY_MS)),

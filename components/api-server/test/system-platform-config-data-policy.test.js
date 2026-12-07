@@ -16,7 +16,8 @@ const require = createRequire(import.meta.url);
  * second factor; the keys that stay in the files (the record of the
  * administrators' own acts, the proof of erasures, the private hosts webhook
  * calls may reach) cannot be written; the erasure ledger's retention applies
- * on a core only when it keeps the records at least as long as its files.
+ * on a core only when it keeps the records at least as long as its files, and
+ * a store write only lengthens it.
  */
 
 const http = require('node:http');
@@ -323,6 +324,7 @@ describe('[PDX] data policy in the platform store', function () {
       'user-account.delete': ['adminToken'],
       'auth.usernameChangeLimit': 1,
       'accountErasure.ledger.retentionDays': 0,
+      'accessTracking.isActive': true,
       'account.autoDeletion.dryRun': true,
       'managedStorage.retentionDays': 30
     };
@@ -331,13 +333,11 @@ describe('[PDX] data policy in the platform store', function () {
       const refused = await put(key, value, operator);
       assert.equal(refused.status, 403, key + ': ' + JSON.stringify(refused.body));
     }
+    const tracking = await put('accessTracking.isActive', true, operator);
+    assert.equal(tracking.body.error.data?.permission, 'config:security', 'access tracking is owner only: ' + JSON.stringify(tracking.body));
     // Not owner-only: the operator, with a recent second factor where asked.
     assert.equal((await put('webhooks.maxRetries', 4, operator)).status, 200);
     const stale = await session('operator', Date.now() - 60 * MIN);
-    const stepUp = await put('accessTracking.isActive', true, stale);
-    assert.equal(stepUp.status, 403, JSON.stringify(stepUp.body));
-    assert.equal(stepUp.body.error.data.stepUp, true);
-    assert.equal((await put('accessTracking.isActive', true, operator)).status, 200);
     // The limits of the unauthenticated mail paths: a recent second factor.
     const LIMITS = {
       'account.emailVerification.registrationCodesPerIpPerHour': 5,
@@ -353,6 +353,13 @@ describe('[PDX] data policy in the platform store', function () {
       // A row cannot turn them off.
       const off = await put(key, 0, operator);
       assert.equal(off.status, 400, key + ': ' + JSON.stringify(off.body));
+    }
+    // The owner without a recent second factor is refused too.
+    const staleOwner = await session('owner', Date.now() - 60 * MIN);
+    for (const key of ['accessTracking.isActive', 'versioning.deletionMode']) {
+      const refused = await put(key, OWNER[key], staleOwner);
+      assert.equal(refused.status, 403, key + ': ' + JSON.stringify(refused.body));
+      assert.equal(refused.body.error.data?.stepUp, true, key);
     }
     const owner = await session('owner');
     for (const [key, value] of Object.entries(OWNER).filter(([k]) => !k.startsWith('managedStorage.'))) {
@@ -427,5 +434,33 @@ describe('[PDX] data policy in the platform store', function () {
     const small = await request.post('/pdx12').set('content-type', 'application/json').send(body(512 * 1024));
     assert.equal(small.status, 200, JSON.stringify(small.body).slice(0, 200));
     assert.ok(small.body.length > 512 * 1024);
+  });
+
+  it('[PDX13] the erasure ledger\'s retention only lengthens through the store: lower, 0 to days and delete refused (409), raise accepted', async () => {
+    const key = 'accountErasure.ledger.retentionDays';
+    const owner = await session('owner');
+    const lengthenOnly = (res, label) => {
+      assert.equal(res.status, 409, label + ': ' + JSON.stringify(res.body));
+      assert.equal(res.body.error.id, 'platform-config-lengthen-only', label);
+      assert.match(res.body.error.message, /only be lengthened/, label);
+      assert.equal(res.body.error.data.key, key, label);
+    };
+    assert.equal((await put(key, 3650, owner)).status, 200, 'no row: written');
+    const lower = await put(key, 2000, owner);
+    lengthenOnly(lower, 'lower');
+    assert.equal(lower.body.error.data.current, 3650);
+    lengthenOnly(await coreRequest.put(BASE + '/' + key).set('authorization', owner).send({ value: 2000, validateOnly: true }), 'dry run of a lower value');
+    lengthenOnly(await del(key, owner), 'delete');
+    assert.equal((await put(key, 4000, owner)).status, 200, 'raise');
+    assert.equal((await put(key, 0, owner)).status, 200, 'forever');
+    lengthenOnly(await put(key, 36500, owner), '0 to a number of days');
+    lengthenOnly(await del(key, adminKey), 'delete, admin key too');
+    const rows = await platformConfig.listEntries(db);
+    assert.deepEqual(rows.map((e) => [e.key, e.value]), [[key, 0]], 'the row in force stays');
+    // A seed (take-over) never replaces the row in force.
+    const seeded = await coreRequest.post(BASE + '/seed').set('authorization', owner).send({ keys: [key] });
+    assert.equal(seeded.status, 200, JSON.stringify(seeded.body));
+    assert.deepEqual(seeded.body.written, []);
+    assert.deepEqual((await platformConfig.getEntry(db, key)).value, 0);
   });
 });

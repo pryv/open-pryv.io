@@ -26,7 +26,9 @@
 // A key with no row reads the configuration files and the environment, as
 // before; a row replaces that value on every core. `set`, `import` and
 // `revert` refuse a value the boot checks of its area refuse on this core
-// (as the API does), unless `--force`.
+// (as the API does), unless `--force`. A key that only lengthens (the erasure
+// ledger's retention) refuses a lower value or the removal of its row,
+// `--force` or not: shorten it in each core's files.
 
 const path = require('path');
 const { exitOnceWritten } = require('../components/utils/src/exitOnceWritten.ts');
@@ -229,12 +231,26 @@ async function setCommand ({ config, db, pc }, key, raw, force) {
       console.error('platform-config: ' + err.message + ': ' + err.errors.map((e) => (e.path || '#') + ' ' + (e.message || e.code)).join('; '));
       return 1;
     }
+    if (err instanceof pc.LengthenOnlyError) {
+      console.error('platform-config: refused, ' + err.message);
+      return 1;
+    }
     throw err;
   }
 }
 
 async function unsetCommand ({ config, db, pc }, key) {
-  const { before, rev } = await pc.unsetEntry(db, key, by(config), writeOptions(config));
+  let removed;
+  try {
+    removed = await pc.unsetEntry(db, key, by(config), writeOptions(config));
+  } catch (err) {
+    if (err instanceof pc.LengthenOnlyError) {
+      console.error('platform-config: refused, ' + err.message);
+      return 1;
+    }
+    throw err;
+  }
+  const { before, rev } = removed;
   if (before == null) {
     console.log(key + ' has no row in the platform store: nothing to do.');
     return 0;
