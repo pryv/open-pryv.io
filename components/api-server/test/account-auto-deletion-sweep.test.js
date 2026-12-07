@@ -661,6 +661,35 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(await hasSeries(oldName), false, 'the series of the name the record was taken under are dropped');
   });
 
+  // Mutation caught: the names another account holds looked up once, when the
+  // erasure starts (the newcomer's series dropped by the last step).
+  it('[ADSW14G] a name the erasure freed, registered by another account before the last step: that account\'s series survive', async function () {
+    if (seriesConnection() == null) this.skip();
+    const u = await freshUser();
+    await writeSeries(u.username);
+    let newcomer = null;
+    const original = Deletion.prototype.retainManagedData;
+    // between the removal of the account (the name is free) and the last drop of its series
+    const stub = sinon.stub(Deletion.prototype, 'retainManagedData').callsFake(async function (context, params, result, next) {
+      if (context.user.id === u.id) {
+        const newcomerId = 'acswnew' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+        newcomer = await getNewFixture().user(u.username, { id: newcomerId, password: PASSWORD, email: 'new-' + u.username + '@acsw.example.com' });
+        await writeSeries(u.username);
+      }
+      return await original.call(this, context, params, result, next);
+    });
+    try {
+      await new Deletion(null, storageLayer, config).eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' });
+    } finally {
+      stub.restore();
+    }
+    assert.ok(newcomer != null, 'the name was registered again during the erasure');
+    assert.equal(await usersRepository.getUserIdForUsername(u.username), newcomer.attrs.id);
+    assert.equal(await hasSeries(u.username), true, 'the newcomer\'s series survive');
+    assert.equal(await (await getErasuresLocal()).get(u.id), null, 'the erasure completed');
+    assert.equal(await usersRepository.usersIndex.getUsername(u.id), null);
+  });
+
   it('[ADSW19] auth.delete records its erasure too: one that fails after the removal of the account is completed by the sweep, feature off included', async function () {
     // auth.delete binds its steps when registered: registered with the fault
     // in place, on the application coreRequest serves (initCore's)

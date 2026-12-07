@@ -23,6 +23,9 @@
   name, and the series of the recorded namespaces and of the old name are dropped with the account's own
   (unless another account holds that name now). Keeping the trigger keeps the ledger record: a takeover by a run with the trigger
   `system` (a registration rollback) would have written none. Tests `[ADSW14E]`, `[ADSW14F]`.
+- **Account erasure: the last drop of the series looks up again which names another account holds.** It used
+  the lookup made when the erasure started: an account registering a name the erasure had just freed, and
+  writing series before the erasure's last step, lost those points. Test `[ADSW14G]`.
 - **Join tokens (`TokenStore`): the writes run under an exclusive lock file** (`<tokens file>.lock`, broken after
   30 s): two acks with one token in two API workers could both consume it. Tests `[TKLK1]`-`[TKLK3]`.
 - **Registration email challenge: verifying twice puts the proof back only where no new challenge was created

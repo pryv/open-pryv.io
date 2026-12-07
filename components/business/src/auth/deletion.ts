@@ -300,10 +300,14 @@ class Deletion {
   // The high-frequency workers cache series credentials for a while and take
   // no deletion signal: a point written between deleteHFData and the removal
   // of the account recreates its namespace. Drops the same namespaces again,
-  // as the last step, once the account no longer resolves.
+  // as the last step, once the account no longer resolves. The names deleteUser
+  // freed can be registered again meanwhile: the names another account holds
+  // are looked up again, and their series left alone.
   async dropHFDataAgain (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
     const conn = require('storages').seriesConnection;
     if (conn != null && context.seriesNamespaces != null) {
+      const heldNow = await this.#foreignNames(context.user.id, [context.user.username, ...context.seriesNamespaces.map(nameOfNamespace)]);
+      context.foreignNames = new Set([...(context.foreignNames ?? []), ...heldNow]);
       for (const namespace of ownNamespaces(context, context.seriesNamespaces)) {
         try {
           await conn.dropDatabase(namespace);
