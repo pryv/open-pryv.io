@@ -775,7 +775,7 @@ describe('[SYPC] platform configuration in the platform store over /system', fun
       await db.setPlatformKv(platformConfig.ROW_PREFIX + 'old.key', JSON.stringify({ value: 'kept', updatedAt: 1, updatedBy: { kind: 'cli', coreId } }));
       const exported = run(['export']);
       assert.equal(exported.status, 0, exported.stderr);
-      const doc = JSON.parse(exported.stdout.slice(exported.stdout.indexOf('{')));
+      const doc = JSON.parse(exported.stdout);
       assert.deepEqual({ entries: doc.entries, otherKeys: doc.otherKeys }, { entries: {}, otherKeys: { 'old.key': 'kept' } });
       const listed = run(['list']);
       assert.equal(listed.status, 0, listed.stderr);
