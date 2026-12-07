@@ -2237,5 +2237,41 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         assert.deepEqual(mall.calls.deleted, ['acc-alice']);
       }
     });
+
+    it('[IA54] what the guards are judged on cannot be read (the fresh accesses read, the invite read): retried, nothing ended or posted; the next run ends it', async () => {
+      for (const row of ['accesses read', 'invite read']) {
+        const mall = row === 'accesses read'
+          ? resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [ALICE_OWN(), BOB_REL()] })
+          // The winner's access gone: only the invite names it.
+          : resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [ALICE_OWN()] });
+        seedRecord(mall, 'alice');
+        Object.assign(mall.events.rows.get('invite-1').content, { status: 'accepted', backChannelAccessId: 'acc-bob' });
+        let failing = true;
+        if (row === 'accesses read') {
+          const get = mall.accesses.get;
+          let calls = 0;
+          // The handler's own list is the first read; the helper's fresh read the second.
+          mall.accesses.get = async (u, p) => { if (failing && ++calls === 2) throw new Error('storage down'); return get(u, p); };
+        } else {
+          const getOne = mall.events.getOne;
+          mall.events.getOne = async (u, id) => { if (failing && id === 'invite-1') throw new Error('storage down'); return getOne(u, id); };
+        }
+        const first = await run(mall, { retryContext: RETRY });
+        assert.equal(first.r.reason, CmcErrorIds.INCOMING_ACCEPT_CAPABILITY_UNREADABLE, row + ' ' + JSON.stringify(first.r));
+        assert.equal(first.r.detail.cause, 'losing-accept-unreadable', row);
+        assert.equal(isRetryableReason(first.r.reason, first.r.detail), true, row);
+        assert.deepEqual(mall.calls.deleted, [], row);
+        assert.deepEqual(first.posted, [], row);
+        assert.equal(recordOf(mall, 'alice').state, 'live', row);
+
+        failing = false;
+        const second = await run(mall, { retryContext: RETRY });
+        assert.equal(second.r.reason, CmcErrorIds.CAPABILITY_CONSUMED, row + ' ' + JSON.stringify(second.r));
+        assert.equal(second.r.detail.relationshipEnded, true, row);
+        assert.deepEqual(mall.calls.deleted, ['acc-alice'], row);
+        assert.equal(revokesIn(second.posted).length, 1, row);
+        assert.equal(recordOf(mall, 'alice').state, 'ended', row);
+      }
+    });
   });
 });
