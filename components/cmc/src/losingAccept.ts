@@ -50,6 +50,7 @@ import * as relationshipRecord from './relationshipRecord.ts';
 import * as retryQueue from './retryQueue.ts';
 import * as outbound from './outbound.ts';
 import { consumedByRef } from './capability.ts';
+import { accessBaseId } from 'business/src/accesses/refs.ts';
 import { revokeNoticeContent, deliverRevokeWithRetry } from './handleRevoke.ts';
 import type { CmcAccessLike, CmcLogger, FetchLike, MallLike, RetryContext } from './_types.ts';
 import type { MemberSweep } from './memberSweep.ts';
@@ -118,7 +119,9 @@ async function endLosingRelationship (params: {
   const cmc = loser.clientData?.cmc;
   if (cmc?.role !== C.ROLE_COUNTERPARTY || cmc?.capabilityId !== capabilityId) return { ended: false, cause: 'not-this-link' };
   if (typeof consumedBy !== 'string' || consumedBy.length === 0) return { ended: false, cause: 'no-consumer-reference' };
-  if (consumedBy === consumedByRef(loser.id)) return { ended: false, cause: 'own-consume' };
+  // By the base id as well: a versioned reference (`<id>:<serial>`) names the
+  // same access.
+  if (consumedBy === consumedByRef(loser.id) || consumedBy === consumedByRef(accessBaseId(loser.id) ?? loser.id)) return { ended: false, cause: 'own-consume' };
   const consumer = await identifiedConsumer({ userId, accesses, loserId: loser.id, consumedBy, inviteEventId: params.inviteEventId, mall });
   if (consumer === 'unreadable') return { ended: false, cause: 'unreadable' };
   if (consumer == null) {
@@ -208,8 +211,11 @@ async function identifiedConsumer (params: {
   }
   if (invite?.type !== C.ET_REQUEST) return null;
   const stamped = (invite.content as { backChannelAccessId?: unknown } | null | undefined)?.backChannelAccessId;
-  if (typeof stamped === 'string' && stamped.length > 0 && stamped !== loserId && consumedByRef(stamped) === consumedBy) return stamped;
-  return null;
+  if (typeof stamped !== 'string' || stamped.length === 0) return null;
+  // Another access, by base id: a versioned form of the loser's own id is the
+  // loser, never a proof that someone else consumed the link.
+  if ((accessBaseId(stamped) ?? stamped) === (accessBaseId(loserId) ?? loserId)) return null;
+  return consumedByRef(stamped) === consumedBy ? stamped : null;
 }
 
 /**

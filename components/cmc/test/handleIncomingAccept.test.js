@@ -2101,6 +2101,29 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       const again = await run(self, { retryContext: RETRY });
       assert.equal(again.r.detail.notEnded, 'consumer-not-identified');
       assert.deepEqual(self.calls.deleted, []);
+      // Nor one naming a versioned form of the loser's id, whose reference the link holds.
+      const versioned = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice:2'), relationships: [ALICE_OWN()] });
+      Object.assign(versioned.events.rows.get('invite-1').content, { status: 'accepted', backChannelAccessId: 'acc-alice:2' });
+      const v = await run(versioned, { retryContext: RETRY });
+      assert.equal(v.r.detail.notEnded, 'consumer-not-identified', JSON.stringify(v.r));
+      assert.deepEqual(versioned.calls.deleted, []);
+      assert.deepEqual(v.posted, []);
+      // The link's own consumer named by its base id while the access is read in a versioned form: never ended.
+      const { endLosingRelationship } = require('../src/losingAccept.ts');
+      const own = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-alice'), relationships: [{ ...ALICE_OWN(), id: 'acc-alice:2' }] });
+      const out = await endLosingRelationship({
+        userId: 'u1',
+        loserAccessId: 'acc-alice:2',
+        capabilityId: 'cap-xyz',
+        consumedBy: consumedByRef('acc-alice'),
+        grantedApiEndpoint: GRANTED,
+        inviteEventId: 'invite-1',
+        acceptEvent: { id: 'accept-1' },
+        selfIdentity: SELF,
+        deps: { mall: own },
+      });
+      assert.deepEqual(out, { ended: false, cause: 'own-consume' });
+      assert.deepEqual(own.calls.deleted, []);
     });
 
     it('[IA49] healed in place: the relationship existed through another link with an older grant; the cut accept re-pointed it, then lost the link: ended, the notice through the new grant only, the invites as they were', async () => {
