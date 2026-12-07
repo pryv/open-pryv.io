@@ -356,7 +356,10 @@ export default async function (api: { register: (...args: unknown[]) => void }) 
       // (the shared `user-core/` map). Without the cross-core arm a rename to a
       // name held on a different core would slip past this gate; changeUsername
       // then atomically claims the name as the backstop, but this returns the
-      // friendly error first. Single-core reduces to the local check.
+      // friendly error first. Single-core reduces to the local check. A
+      // former username of this account is an alias of it, so renaming back
+      // to it is refused as taken, on purpose: the name keeps addressing the
+      // accesses issued under it.
       if (await usersRepository.usernameExistsOnPlatform(newUsername)) {
         return next(errors.itemAlreadyExists('user', { username: newUsername }));
       }
