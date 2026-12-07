@@ -811,6 +811,7 @@ async function handleIncomingAccept (params: {
   // `capabilityIdToConsume` and `capabilityAccess` were resolved above
   // (for the inbox-mirror enrichment). Reuse to avoid a second lookup.
   if (typeof capabilityIdToConsume === 'string' && capabilityIdToConsume.length > 0) {
+    let consumed: Awaited<ReturnType<typeof capabilityMod.markCapabilityConsumed>> | null = null;
     try {
       if (capabilityMode === 'single-use' || capabilityMode == null) {
         // Default 'single-use' for legacy capabilities minted before
@@ -818,7 +819,7 @@ async function handleIncomingAccept (params: {
         // The relationship this accept made is recorded as the link's
         // consumer: an accept run again on the consumed link passes only for
         // it (judgeConsumed).
-        await capabilityMod.markCapabilityConsumed({
+        consumed = await capabilityMod.markCapabilityConsumed({
           userId,
           capabilityId: capabilityIdToConsume,
           accessId: capabilityAccess?.id ?? capabilityAccessIdHint,
@@ -831,6 +832,19 @@ async function handleIncomingAccept (params: {
         capabilityId: capabilityIdToConsume,
         error: String((err as Error)?.message || err),
       });
+    }
+    // The link was consumed since the re-read above, and not by this
+    // relationship: another accept took it while this handling ran (one that
+    // outlived its claim, or two let through when the claim could not be
+    // taken). This one stops here: the invite is not stamped for it, no inbox
+    // copy, no back-channel, so its accepter is never paired through a link
+    // another accept consumed.
+    if (consumed?.alreadyConsumed === true &&
+        (typeof access.id !== 'string' || consumed.consumedBy !== capabilityMod.consumedByRef(access.id))) {
+      deps.logger?.info?.('cmc/handleIncomingAccept: the single-use link was consumed by another accept during this handling; not paired', {
+        acceptEventId: acceptEvent.id ?? null, capabilityId: capabilityIdToConsume,
+      });
+      return { ok: false, reason: CmcErrorIds.CAPABILITY_CONSUMED, detail: { cause: 'consumed-by-another', backChannelAccessId: access.id ?? null } };
     }
   }
 

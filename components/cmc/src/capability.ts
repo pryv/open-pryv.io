@@ -455,6 +455,11 @@ function consumedByRef (relationshipAccessId: string): string {
  * `consumedBy` is the relationship access the accept made (its id): stored as
  * `consumedByRef(id)`. An accept re-run on the consumed link passes only for
  * that relationship (handleIncomingAccept).
+ *
+ * On a link found already consumed, the result says so (`alreadyConsumed`)
+ * with the reference stored by the consume that made it (`consumedBy`, null
+ * when that consume recorded none): the caller tells whether the link is its
+ * own relationship's or another accept's.
  */
 async function markCapabilityConsumed (params: {
   userId: string;
@@ -462,13 +467,15 @@ async function markCapabilityConsumed (params: {
   accessId?: string | null;
   consumedBy?: string | null;
   deps: { mall: MallLike; now?: () => number; logger?: { warn?: (msg: string, ctx?: unknown) => void } };
-}): Promise<{ ok: boolean; reason?: string; skipped?: string }> {
+}): Promise<{ ok: boolean; reason?: string; skipped?: string; alreadyConsumed?: boolean; consumedBy?: string | null }> {
   const { userId, capabilityId, accessId, deps } = params;
   const acc = await findCapabilityAccess({ userId, capabilityId, accessId, deps });
   if (acc == null) return { ok: false, reason: 'capability-access-not-found' };
   const cmcCd = acc.clientData?.cmc;
   if (cmcCd?.capability?.state === 'consumed') {
-    return { ok: true }; // idempotent
+    // Idempotent: nothing written.
+    const stored = (cmcCd.capability as { consumedBy?: unknown }).consumedBy;
+    return { ok: true, alreadyConsumed: true, consumedBy: typeof stored === 'string' && stored.length > 0 ? stored : null };
   }
   // A withdrawal won the race (handleInvalidateLink flipped the link to
   // `invalidated` between the accept's write-hook check and this consume): do

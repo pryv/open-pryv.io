@@ -519,8 +519,13 @@ describe('[CMCCAP] cmc/capability', () => {
       assert.notEqual(consumedByRef('rel-acc-a'), consumedByRef('rel-acc-b'));
       // A second consume, naming another relationship, rewrites nothing.
       const updatesBefore = mall.calls.accessesUpdated.length;
-      await markCapabilityConsumed({ userId: 'u1', capabilityId: 'cap-lf-9', consumedBy: 'rel-acc-b', deps: { mall, now: () => 9999 } });
+      const again = await markCapabilityConsumed({ userId: 'u1', capabilityId: 'cap-lf-9', consumedBy: 'rel-acc-b', deps: { mall, now: () => 9999 } });
       assert.equal(mall.calls.accessesUpdated.length, updatesBefore);
+      // It says the link was found consumed, and by whom: the caller tells
+      // its own consume from another's.
+      assert.equal(again.ok, true);
+      assert.equal(again.alreadyConsumed, true);
+      assert.equal(again.consumedBy, consumedByRef('rel-acc-a'));
       assert.equal(mall.accessesById.get(r.accessId).clientData.cmc.capability.consumedBy, consumedByRef('rel-acc-a'));
       assert.equal(mall.accessesById.get(r.accessId).clientData.cmc.capability.stateChangedAt, 9000);
     });

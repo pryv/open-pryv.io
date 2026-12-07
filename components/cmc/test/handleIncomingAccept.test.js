@@ -1730,6 +1730,31 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
       assert.deepEqual(again.posted, []);
     });
 
+    for (const [label, extra] of [['live', {}], ['retry', { retryContext: RETRY }]]) {
+      it('[IA43] the link consumed by another accept between the re-read and this accept\'s consume: not paired, no invite stamp, no inbox copy, no back-channel (' + label + ')', async () => {
+        // A's handling has its relationship (healed in place); while it runs,
+        // B's accept consumes the link (A's handling outlived its claim).
+        const mall = resumeStore({ relationships: [ALICE_OWN(), BOB_REL()] });
+        const update = mall.accesses.update;
+        mall.accesses.update = async (u, params) => {
+          const r = await update(u, params);
+          if (params.id === 'acc-alice') {
+            Object.assign(mall.capability.clientData.cmc.capability, { state: 'consumed', consumedBy: consumedByRef('acc-bob'), stateChangedAt: 2 });
+          }
+          return r;
+        };
+        const { r, posted } = await run(mall, extra);
+        assert.equal(r.ok, false, JSON.stringify(r));
+        assert.equal(r.reason, CmcErrorIds.CAPABILITY_CONSUMED);
+        assert.equal(isRetryableReason(r.reason), false);
+        assert.deepEqual(posted, [], 'nothing posted to A');
+        assert.equal(mirrorsOf(mall).length, 0, 'no inbox copy');
+        assert.equal(mall.events.rows.get('invite-1').content.status, 'delivered', 'the invite is not stamped for A');
+        assert.equal(mall.capability.clientData.cmc.capability.consumedBy, consumedByRef('acc-bob'), 'B stays the consumer');
+        assert.equal(mall.capability.clientData.cmc.capability.stateChangedAt, 2);
+      });
+    }
+
     it('[IA39] a retry takes the single-use link\'s claim with the write hook\'s key; refused or throwing, nothing is written and it is retried; live and open links ask nothing', async () => {
       const { accepterClaimKey } = require('../src/capabilityResponseHook.ts');
       // Taken: the re-run goes on in the claim's name.
