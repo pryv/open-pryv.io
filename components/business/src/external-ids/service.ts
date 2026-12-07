@@ -361,9 +361,10 @@ export class ExternalIdsService {
   }
 
   /**
-   * The account is written: link the id to it. False when it could not be
-   * linked (held by another account of this core meanwhile); the account
-   * stays, unlinked.
+   * Link the id to the account: after the account write in hint mode (the
+   * account then stays, unlinked, when this answers false), before it in
+   * forced mode (false refuses the registration). False when it could not be
+   * linked (held by another account of this core meanwhile).
    */
   async linkAtRegistration (userId: string, claim: RegistrationClaim): Promise<boolean> {
     if (!claim.platformClaimed) return false;
@@ -375,6 +376,19 @@ export class ExternalIdsService {
       if (err instanceof ExternalIdConflict) return false;
       throw err;
     }
+  }
+
+  /**
+   * Forced mode: the id was linked before the account write, which failed.
+   * Remove the local row of that account, then give the platform row back
+   * unless another account of this core holds the id.
+   */
+  async unlinkRegistrationClaim (userId: string, claim: RegistrationClaim): Promise<void> {
+    const row = await this.db.getByTokens(claim.field.tokens.nsToken, claim.field.tokens.valueToken);
+    if (row != null && row.userId === userId) {
+      await this.db.deleteByTokens(claim.field.tokens.nsToken, claim.field.tokens.valueToken);
+    }
+    await this.releaseRegistrationClaim(claim);
   }
 
   /** Account deletion: release every id of the account (platform first, then local). */

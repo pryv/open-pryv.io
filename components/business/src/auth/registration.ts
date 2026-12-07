@@ -305,6 +305,7 @@ class Registration {
     // Multi-core: a redirect to another core, or a transparent forward that
     // already returned the target's response: nothing to do locally.
     if (result.redirect || result.forwarded) return next();
+    let accountWritten = false;
     try {
       const { getUsersRepository } = require('business/src/users/index.ts');
       const usersRepository = await getUsersRepository();
@@ -313,11 +314,20 @@ class Registration {
       // gives back what validateRegistration reserved, as a failed insert does.
       if (context.externalIdField != null) {
         try {
-          context.externalIdClaim = await (await externalIdsService()).reserveAtRegistration(context.externalIdField);
-          // Forced mode: taken between the pre-check and the claim. Refused
-          // with the full give-back, never an unlinked account.
-          if (context.externalIdField.mode === 'forced' && !context.externalIdClaim.platformClaimed) {
-            throw errors.externalIdAlreadyClaimed(context.externalIdField.namespace, 'value-taken');
+          const service = await externalIdsService();
+          context.externalIdClaim = await service.reserveAtRegistration(context.externalIdField);
+          if (context.externalIdField.mode === 'forced') {
+            // Forced mode: taken between the pre-check and the claim (by
+            // another core, or by another account of this core, whose platform
+            // row is this core's too). The local row is written before the
+            // account, so the local index decides between the accounts of
+            // this core: refused with the full give-back, never an unlinked
+            // account.
+            if (!context.externalIdClaim.platformClaimed ||
+                !await service.linkAtRegistration(context.newUser.id as string, context.externalIdClaim)) {
+              throw errors.externalIdAlreadyClaimed(context.externalIdField.namespace, 'value-taken');
+            }
+            context.externalIdLinked = true;
           }
         } catch (reserveErr) {
           await usersRepository.compensateFailedInsert(context.newUser);
@@ -326,10 +336,11 @@ class Registration {
       }
       // insertOne handles PlatformDB storage (unique + indexed fields) internally
       await usersRepository.insertOne(context.newUser, true);
-      if (context.externalIdClaim != null) {
-        // Best-effort, like the seeds below: the account is written; an id
-        // that could not be linked leaves it unlinked (and the reconcile
-        // finishes a half-done claim).
+      accountWritten = true;
+      if (context.externalIdClaim != null && context.externalIdLinked == null) {
+        // Hint mode. Best-effort, like the seeds below: the account is
+        // written; an id that could not be linked leaves it unlinked (and the
+        // reconcile finishes a half-done claim).
         try {
           context.externalIdLinked = await (await externalIdsService()).linkAtRegistration(context.newUser.id as string, context.externalIdClaim);
         } catch (linkErr) {
@@ -391,6 +402,11 @@ class Registration {
       if (context.externalIdClaim != null && context.externalIdLinked == null) {
         const claim = context.externalIdClaim;
         await release('external id claim', async () => (await externalIdsService()).releaseRegistrationClaim(claim));
+      } else if (context.externalIdClaim != null && context.externalIdLinked === true && !accountWritten) {
+        // Forced mode, linked before the account write that failed.
+        const claim = context.externalIdClaim;
+        const userId = context.newUser.id as string;
+        await release('external id link', async () => (await externalIdsService()).unlinkRegistrationClaim(userId, claim));
       }
       return next(err);
     }

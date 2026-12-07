@@ -483,6 +483,59 @@ describe('[XIDF] external ids in the sign-in and registration flows (hint and fo
       assert.strictEqual(await platform.getUsersUniqueField('email', race.username + '@xidf.example.com'), null, 'the email is given back');
     });
 
+    // Mutation check (must make XIDFR10 fail): link after the account write in
+    // forced mode, as hint mode does (the account is then written unlinked).
+    it('[XIDFR10] forced: an id taken by another account of this core between the check and the claim is a 409 with everything given back', async function () {
+      const { getExternalIdsService } = require('business/src/external-ids/service.ts');
+      const service = await getExternalIdsService();
+      const v = blinded();
+      const holder = await register({ externalId: { namespace: ns, blindedValue: v } });
+      assert.strictEqual(holder.res.body.externalIdLinked, true);
+      const original = service.isClaimed;
+      service.isClaimed = async () => false; // the race: the pre-check saw nothing
+      let race;
+      try {
+        race = await register({ externalId: { namespace: ns, blindedValue: v, mode: 'forced' } });
+      } finally {
+        service.isClaimed = original;
+      }
+      assert.strictEqual(race.res.status, 409, JSON.stringify(race.res.body));
+      assert.strictEqual(race.res.body.error.id, 'external-id-already-claimed');
+      assert.deepStrictEqual(race.res.body.error.data, { namespace: ns, reason: 'value-taken' });
+      const check = await coreRequest.get('/reg/' + race.username + '/check_username');
+      assert.strictEqual(check.body.reserved, false, 'the username is given back');
+      const platform = await require('platform').getPlatform();
+      assert.strictEqual(await platform.getUsersUniqueField('email', race.username + '@xidf.example.com'), null, 'the email is given back');
+      // The holder keeps its id, on this core.
+      const list = await coreRequest.get('/' + holder.username + '/account/external-ids').set('Authorization', tokenOf(holder.res.body.apiEndpoint));
+      assert.deepStrictEqual(list.body.externalIds.map((x) => x.namespace), [ns]);
+      assert.strictEqual((await coreRequest.post('/reg/ext-id/cores').send({ namespace: ns, blindedValue: v })).status, 200);
+    });
+
+    // Mutation check (must make XIDFR11 fail): remove the unlinkRegistrationClaim
+    // call in Registration.createUser's catch.
+    it('[XIDFR11] forced: an account write that fails after the link gives the id back', async function () {
+      const { getUsersRepository } = require('business/src/users/index.ts');
+      const repo = await getUsersRepository();
+      const original = repo.insertOne;
+      repo.insertOne = async (user) => {
+        await repo.compensateFailedInsert(user);
+        throw new Error('xidfr11 simulated write failure');
+      };
+      const v = blinded();
+      let failed;
+      try {
+        failed = await register({ externalId: { namespace: ns, blindedValue: v, mode: 'forced' } });
+      } finally {
+        repo.insertOne = original;
+      }
+      assert.strictEqual(failed.res.status, 500);
+      assert.strictEqual((await coreRequest.post('/reg/ext-id/cores').send({ namespace: ns, blindedValue: v })).status, 404, 'the id is given back');
+      const again = await register({ externalId: { namespace: ns, blindedValue: v, mode: 'forced' } });
+      assert.strictEqual(again.res.status, 201, JSON.stringify(again.res.body));
+      assert.strictEqual(again.res.body.externalIdLinked, true);
+    });
+
     it('[XIDFR4] a registration without an external id answers no externalIdLinked', async function () {
       const { res } = await register();
       assert.strictEqual(res.status, 201);
