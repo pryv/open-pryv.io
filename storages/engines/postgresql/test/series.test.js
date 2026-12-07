@@ -71,6 +71,20 @@ describe('[PGSR] PostgreSQL series', function () {
     assert.strictEqual(fields.value, 999); // updated, not duplicated
   });
 
+  it('[SRDUP] writePoints with a repeated measurement and time keeps the last point', async function () {
+    const points = [
+      { measurement: eventId, fields: { value: 1 }, timestamp: 1000005 },
+      { measurement: eventId, fields: { value: 2 }, timestamp: 1000006 },
+      { measurement: eventId, fields: { value: 3 }, timestamp: 1000005 }
+    ];
+    await conn.writePoints(points, { database: userId });
+
+    const result = await conn.db.query(
+      `SELECT point_time, fields FROM series_data WHERE user_id = '${userId}' AND event_id = '${eventId}' AND point_time IN (1000005, 1000006) ORDER BY point_time`
+    );
+    assert.deepStrictEqual(result.rows.map((r) => [Number(r.point_time), r.fields.value]), [[1000005, 3], [1000006, 2]]);
+  });
+
   it('[SR04] should read back via InfluxQL-like query', async function () {
     const result = await conn.db.query(
       `SELECT * FROM series_data WHERE user_id = '${userId}' AND event_id = '${eventId}' ORDER BY point_time LIMIT 5`

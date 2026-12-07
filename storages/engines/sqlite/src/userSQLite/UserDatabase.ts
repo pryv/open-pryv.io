@@ -56,8 +56,9 @@ type EventQueries = {
 
 type LoggerFactory = { getLogger: (name: string) => Logger };
 
-/** One mongo-style query clause as pushed by the mall layer. `content` shape
- *  depends on `type` (see `converters`), so it is opaque at this level. */
+/** One query clause as built by the callers (the events store, the audit
+ *  storage). `content` shape depends on `type` (see `converters`), so it is
+ *  opaque at this level. */
 type QueryItem = { type: string, content: unknown };
 type GetParams = {
   query: QueryItem[],
@@ -152,7 +153,8 @@ UserDatabase.prototype.init = async function (this: UserDatabaseInstance): Promi
   this.eventQueries.addTerm = this.db.prepare(`INSERT OR IGNORE INTO ${TERMS_TABLE} (term) VALUES (?)`);
 
   // Head events only: a history version is a row of its own (headId set), never
-  // addressed by its own id (same as the PostgreSQL engine's `head_id IS NULL`).
+  // addressed by its own id (same as the PostgreSQL events store's
+  // `head_id IS NULL`; its audit engine does not filter).
   this.eventQueries.getById = this.db.prepare('SELECT * FROM events WHERE eventid = ? AND headId IS NULL');
   this.eventQueries.getDeletedSince = this.db.prepare('SELECT * from events WHERE headId IS NULL AND deleted > ? ORDER BY deleted DESC, rowid DESC');
   this.eventQueries.getHistory = this.db.prepare('SELECT * from events WHERE headId = ? ORDER BY modified ASC');
@@ -400,7 +402,8 @@ function newestBound (db: SqliteDb, params: GetParams, budget: number): number |
  * rows between them. Rows are inserted in time order in an audit log, so the
  * walk would read about `reach` rows; it is taken over `budget` (twice that)
  * rows of the `time` index when that is not above half the candidates the
- * rowid set would read (`page / reach` is the density the probe saw), with
+ * rowid set would read (`page / reach` is the density the probe saw) or not
+ * above the probe cap, with
  * the rowid set as fallback when it does not fill the page. A file whose
  * rowids do not follow time (a restore, an import) only makes the estimate
  * wrong: the walk falls short and the rowid set answers. Ascending, a row
@@ -496,7 +499,7 @@ UserDatabase.prototype.getEventDeletionsStreamed = function (this: UserDatabaseI
   if (options?.sortAscending !== true && options?.limit == null && options?.skip == null) {
     return readableEventsStreamForIterator(this.eventQueries.getDeletedSince.iterate(deletedSince));
   }
-  // Same bound (strict), order, limit and skip as the PostgreSQL engine; head
+  // Same bound (strict), order, limit and skip as the PostgreSQL events store; head
   // events only (history versions are never deletion records). Equal deletion
   // times are ordered by rowid (the PostgreSQL engine: by id), which the index
   // on `deleted` holds after the key: stable pages, no sort.
@@ -661,8 +664,8 @@ function insertRowIfAbsent (udb: UserDatabaseInstance, row: EventRow, streamIds:
 }
 
 /**
- * Use only in tests or migration
- * Not safe within a multi-process environement
+ * Use only in tests or migration: not safe within a multi-process
+ * environment (no retry on SQLITE_BUSY).
  */
 UserDatabase.prototype.createEventSync = function (this: UserDatabaseInstance, event: DomainEvent): void {
   const dbEvent = eventsSchema.toDB(event);
@@ -692,9 +695,9 @@ UserDatabase.prototype.updateEvent = async function (this: UserDatabaseInstance,
     updated = res.changes === 1;
   });
 
-  // PG's localUserEventsPG.update returns `res.rowCount === 1` (boolean,
-  // never throws on 0 rows). Match that semantics so cleanup paths that
-  // chain update-after-delete don't get spurious "Event not found" 500s.
+  // No row changed gives null, never a throw: the PostgreSQL events store's
+  // `update` likewise answers false on 0 rows, so cleanup paths that chain
+  // update-after-delete don't get spurious "Event not found" 500s.
   if (!updated) return null;
   return eventsSchema.fromDB(dbEvent);
 };
@@ -1133,7 +1136,8 @@ function escapeLike (text: string): string {
 /**
  * Translate a normalized content/clientData condition to SQL.
  * Matching is strict on JSON types (semantics defined by the reference
- * matcher in storages/shared/contentQueryConditions.ts): `json_type()`
+ * matcher `matchesConditions`, in utils `eventMatchQuery`, re-exported by
+ * storages/shared/contentQueryConditions.ts): `json_type()`
  * guards keep JSON `true` from matching `1` (json_extract maps both to 1)
  * and keep array/object values out of scalar comparisons. The JSON path and
  * every value are bound parameters.

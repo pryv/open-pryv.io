@@ -38,7 +38,7 @@ type IntegrityAccesses = {
 /** Rows read per round trip by the upgrade pass (keyset on the primary key). */
 const RECOMPUTE_BATCH_SIZE = 1000;
 type RecomputeResult = { scanned: number; rewritten: number; unverified: number };
-/** Storage item for this collection — the canonical stored shape. */
+/** Storage item for this collection: the canonical stored shape. */
 type AccessItem = StoredAccess;
 type AccessRow = Record<string, unknown>;
 type Update = UpdateData;
@@ -54,8 +54,8 @@ type PgDbWithTx = PgDbLike & { withTransaction: <R>(fn: (client: PgDbLike) => Pr
  * Fail loudly, at the write site, if integrity is active but the access
  * about to be persisted carries no `integrity` value. Without this the
  * gap only surfaces one operation later, when a full-store integrity scan
- * reports "access has no integrity property" — far from the write that
- * produced it. With the integrity ref now a required constructor arg, the
+ * reports "access has no integrity property", far from the write that
+ * produced it. The integrity ref being a required constructor arg, the
  * remaining root cause this guards is a business-side `set()` that failed
  * to stamp.
  */
@@ -183,8 +183,10 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   }
 
   // ---- Token at rest: `token` (item) <-> `token_hash` + `token_enc` (row) ----
-  // The item above this class always carries the clear token; the row never
-  // does (the `token` column stays NULL, see `protectClearRows`).
+  // The item above this class always carries the clear token; a row this
+  // class writes never does (its `token` column is written NULL; a row still
+  // holding a clear token, of an earlier version, is converted by
+  // `protectClearRows`).
 
   /** The `token_hash` / `token_enc` pair for a token, `token` nulled. */
   protectedColumns (userId: string, token: string): Record<string, unknown> {
@@ -332,9 +334,10 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   }
 
   /**
-   * The item as stored: `token` replaced by its pair, `integrity` and
-   * `peerEndpoints` sealed (in place, key order kept; the peer endpoints bound
-   * to the item's id, set by `applyDefaults`).
+   * The item as stored (a new object, key order kept; the item itself when
+   * there is nothing to protect): `token` replaced by its pair, `integrity`
+   * and `peerEndpoints` sealed (the peer endpoints bound to the item's id,
+   * set by `applyDefaults`).
    */
   toStorageItem (userId: string, item: AccessItem): AccessItem {
     const hasPeer = Object.prototype.hasOwnProperty.call(item, 'peerEndpoints');
@@ -565,7 +568,7 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
       }
       await this.dropTokensOfDeletedRowsOn(client, userId, now);
       // Deliver the contract payload (delete count under `modifiedCount`,
-      // like the non-integrity path and the SQLite twin) — not the raw
+      // like the non-integrity path and the SQLite twin), not the raw
       // recompute result.
       return { modifiedCount: initialModifiedCount, integrityRecomputed: res2.count };
     }).then(
@@ -1060,9 +1063,10 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
 
   /**
    * Rollback aid: write the public `integrity` value back in clear (what the
-   * image before sealing reads). A value under another key stops the run
-   * (rekey first, the guard refuses it before); one that does not open under
-   * the configured key is left as stored and logged.
+   * image before sealing reads). Values under another key are refused before
+   * the run by the caller's guard (rekey first); here a value that does not
+   * open under the configured key is left as stored, logged and counted as
+   * skipped.
    */
   async unsealIntegrityRows (): Promise<TokenPassResult> {
     return await this._eachIntegrityRow(SEALED_INTEGRITY_WHERE, async (row) => {

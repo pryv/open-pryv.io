@@ -8,7 +8,7 @@
 /**
  * On-demand encryption for backup output.
  *
- * Goal: the bytes written to the backup destination are ciphertext only —
+ * Goal: the data files written to the backup destination are ciphertext only:
  * plaintext PHI/PII is never materialised on the recipient disk. Encryption
  * is the OUTERMOST layer in the write pipeline:
  *
@@ -19,11 +19,11 @@
  *   - hybrid (recommended): a fresh random 32-byte data key encrypts every
  *     file; that data key is wrapped with the recipient's RSA public key
  *     (RSA-OAEP, SHA-256). The backup-producing host holds NO secret that can
- *     decrypt its own output — only the holder of the private key can restore.
+ *     decrypt its own output: only the holder of the private key can restore.
  *   - symmetric: a single passphrase is scrypt-derived into the data key. The
  *     simple option; the operator can decrypt its own backups.
  *
- * Wire format — per file (identical filenames; only the content changes):
+ * Wire format, per file (identical filenames; only the content changes):
  *   MAGIC      8 bytes   "PRYVBKE1"
  *   headerLen  4 bytes   big-endian uint32
  *   header     N bytes   JSON { v: 2, salt(base64), chunk, path, run, chain }
@@ -43,9 +43,10 @@
  * plaintext is one empty final frame). Version 1 files (no authenticated data,
  * no final frame) are still read.
  *
- * The data-key envelope (mode + wrapped key / kdf params) lives in a single
- * cleartext `encryption.json` at the backup root — it carries crypto headers
- * only, never user-identifying data.
+ * The data-key envelope (mode + wrapped key / kdf params) lives in a
+ * cleartext `encryption.json` in each run's directory (the backup root for the
+ * full run, `incrementals/<runId>/` for an incremental run, each with its own
+ * data key): it carries crypto headers only, never user-identifying data.
  */
 
 import { createRequire } from 'node:module';
@@ -77,7 +78,7 @@ interface EncryptorOptions {
   passphrase?: string;
   recipientPubKeyPem?: string | Buffer;
   chunkSize?: number;
-  /** The run this encryptor writes (default: the root run of no chain). */
+  /** The run this encryptor writes (default: not bound; its files then name run `full` of no chain). */
   run?: RunIdentity | null;
 }
 
@@ -119,7 +120,7 @@ function deriveFileKey (dataKey: Buffer, salt: Buffer): Buffer {
   return Buffer.from(crypto.hkdfSync('sha256', dataKey, salt, HKDF_INFO, KEY_BYTES));
 }
 
-/** 12-byte big-endian counter nonce — safe because the file subkey is unique. */
+/** 12-byte big-endian counter nonce: safe because the file subkey is unique. */
 function counterNonce (index: number): Buffer {
   const b = Buffer.alloc(NONCE_BYTES);
   b.writeUInt32BE(Math.floor(index / 0x100000000), NONCE_BYTES - 8);
@@ -269,7 +270,7 @@ function checkHeader (header: FileHeader, expect: DecryptExpectation): void {
 }
 
 // ---------------------------------------------------------------------------
-// Buffer-level encrypt / decrypt (used by the in-memory JSONL path)
+// Buffer-level encrypt / decrypt (whole files in memory: JSONL files, manifests)
 // ---------------------------------------------------------------------------
 
 function encryptBuffer (dataKey: Buffer, chunk: number, plaintext: Buffer, filePath: string | null, run: RunIdentity | null): Buffer {
@@ -316,7 +317,7 @@ function decryptBuffer (dataKey: Buffer, full: Buffer, expect: DecryptExpectatio
 }
 
 // ---------------------------------------------------------------------------
-// Streaming encrypt / decrypt (used by the attachment path — bounded memory)
+// Streaming encrypt / decrypt (used by the attachment path: bounded memory)
 // ---------------------------------------------------------------------------
 
 function createEncryptStream (dataKey: Buffer, chunk: number, filePath: string | null, run: RunIdentity | null): NodeJS.ReadWriteStream {
@@ -459,9 +460,9 @@ function bindEncryptor (envelope: Envelope, chunk: number, dataKey: Buffer, fing
 
 /**
  * Build an encryptor. Provide `recipientPubKeyPem` for the hybrid model
- * (recommended — the host holds no decrypt secret) or `passphrase` for the
- * symmetric model. The returned `envelope` MUST be written cleartext to the
- * backup root as `encryption.json`.
+ * (recommended: the host holds no decrypt secret) or `passphrase` for the
+ * symmetric model. The returned `envelope` MUST be written cleartext as
+ * `encryption.json` in the directory of the run it encrypts.
  */
 function createBackupEncryptor (opts: EncryptorOptions): BackupEncryptor {
   const chunk = opts.chunkSize || DEFAULT_CHUNK;

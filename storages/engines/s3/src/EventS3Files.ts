@@ -34,7 +34,7 @@ interface EventStoreLike {
   deleteAttachment?: (userId: string, eventId: string, fileId: string, transaction: unknown) => Promise<EventWithAttachments>;
   getOne: (userId: string, eventId: string) => Promise<EventWithAttachments>;
   update: (userId: string, event: EventWithAttachments, transaction: unknown) => Promise<unknown>;
-  // Read-merge-write of one event (the local stores): the merged event, or false when it does not exist.
+  // Read-merge-write of one event (the local stores): the written event, null when `merge` returned null, false when it does not exist.
   updateWithMerge: (userId: string, eventId: string, merge: (stored: EventWithAttachments) => EventWithAttachments | null, transaction: unknown) => Promise<EventWithAttachments | null | false>;
   [k: string]: unknown;
 }
@@ -51,7 +51,7 @@ type S3ObjectSummary = { Key?: string, Size?: number };
 /**
  * Manages event attachment storage on an S3-compatible object store
  * (AWS S3, MinIO, Ceph RGW, …). Object layout:
- * `<keyPrefix><userId>/<eventId>/<fileId>` — one object per attachment,
+ * `<keyPrefix><userId>/<eventId>/<fileId>`, one object per attachment,
  * mirroring the filesystem engine's directory layout.
  */
 class EventS3Files {

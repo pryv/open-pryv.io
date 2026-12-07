@@ -123,6 +123,30 @@ export default function conformanceTests (getStore, cleanupFn) {
         });
       });
 
+      it('[PRIM1] importAll() accepts `expires` in milliseconds and as an ISO string', (done) => {
+        const expires = Date.now() + 3600000;
+        const items = [
+          { _id: hashResetToken('import-reset-ms'), username: 'imported-ms', expires },
+          { _id: hashResetToken('import-reset-iso'), username: 'imported-iso', expires: new Date(expires).toISOString() }
+        ];
+        store.importAll(items, (err) => {
+          if (err) return done(err);
+          store.exportAll((err2, docs) => {
+            if (err2) return done(err2);
+            for (const item of items) {
+              const doc = docs.find((d) => d._id === item._id);
+              assert.ok(doc, item.username);
+              assert.strictEqual(new Date(doc.expires).getTime(), expires, item.username);
+            }
+            store.get('import-reset-iso', 'imported-iso', (err3, request) => {
+              if (err3) return done(err3);
+              assert.ok(request, 'the ISO-dated request is live');
+              store.clearAll(done);
+            });
+          });
+        });
+      });
+
       it('[PR10] importAll() with empty array must be a no-op', (done) => {
         store.importAll([], (err) => {
           if (err) return done(err);

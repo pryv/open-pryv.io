@@ -766,6 +766,21 @@ describe('[PGAS] PostgreSQL audit records indexed by access', function () {
     assert.match(sqlOf([several(['access-x', 'access-y'], { unknown: true })]).sql, /^SELECT \* FROM audit_events WHERE user_id = \$1 AND FALSE ORDER BY/);
   });
 
+  it('[PGASX] an item holding both `any` and `not` denies, never reads one of the two', async function () {
+    const u = newUser();
+    await put(u, 'both', ['access-x', 'access-y', 'action-z'], 10);
+    await put(u, 'x-only', ['access-x', 'action-z'], 11);
+    for (const any of [['access-x'], ['*']]) {
+      const query = [...BASE(), { type: 'streamsQuery', content: [[{ any, not: ['access-y'] }]] }];
+      const { sql, values } = buildSelectQuery(u, { query, options: { sort: { time: -1 } } }, true);
+      assert.match(sql, /^SELECT \* FROM audit_events WHERE user_id = \$1 AND trashed = \$2 AND FALSE ORDER BY/, any.join());
+      assert.deepStrictEqual(values, [u, false], any.join());
+      for (const complete of [true, false]) {
+        assert.deepStrictEqual(await read(u, query, { sort: { time: -1 } }, complete), [], any.join() + ' ' + complete);
+      }
+    }
+  });
+
   it('[PGASO] the merged read returns the same rows in the same order as the plain one', async function () {
     const u = newUser();
     await seedEquivalence(u);

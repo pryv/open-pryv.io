@@ -60,6 +60,21 @@ export default function conformanceTests (getEventFiles, cleanupFn) {
           assert.ok(e);
         }
       });
+
+      // The event can list an attachment whose file is gone (lost, partly
+      // restored, an earlier delete interrupted): deleting it must still work.
+      it('[EFRM1] must resolve for an attachment that is already gone, the others kept', async () => {
+        const evId = cuid();
+        const keptId = await ef.saveAttachmentFromStream(Readable.from([Buffer.from('kept')]), userId, evId);
+        const goneId = await ef.saveAttachmentFromStream(Readable.from([Buffer.from('gone')]), userId, evId);
+        await ef.removeAttachment(userId, evId, goneId);
+        await ef.removeAttachment(userId, evId, goneId);
+        await ef.removeAttachment(userId, evId, cuid());
+        await ef.removeAttachment(userId, cuid(), cuid());
+        const chunks = [];
+        for await (const chunk of await ef.getAttachmentStream(userId, evId, keptId)) chunks.push(chunk);
+        assert.strictEqual(Buffer.concat(chunks).toString(), 'kept');
+      });
     });
 
     describe('removeAllForEvent()', () => {

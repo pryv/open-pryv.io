@@ -13,8 +13,8 @@ import type { StoredEvent } from '../../../../interfaces/_shared/domain.ts';
 const require = createRequire(import.meta.url);
 
 /**
- * Options for a single event update — see the PostgreSQL engine for the
- * rationale; both engines accept the same shape.
+ * Options for a single event update (see the PostgreSQL engine for the
+ * rationale); both engines accept the same shape.
  */
 type UpdateOpts = { onlyIfNotTrashed?: boolean; skipVersioning?: boolean };
 
@@ -45,7 +45,7 @@ type Settings = { versioning?: { deletionMode?: string; forceKeepHistory?: boole
 type SystemStreams = { accountStreamIds?: string[] };
 type StoreQuery = unknown;
 type StoreOptions = unknown;
-// Per-user SQLite DB handle (userSQLite/UserDatabase) — the methods used here.
+// Per-user SQLite DB handle (userSQLite/UserDatabase): the methods used here.
 // getEvents is modelled as EventLike[]: better-sqlite3 `.all()` always yields an
 // array, so UserDatabase's `| null` branch is unreachable.
 type UserDbLike = {
@@ -207,14 +207,29 @@ const USER_EVENTS_IMPL = {
     }
   },
 
-  // `null` when no row matched — mirrors the PG peer's update semantics.
   /**
-   * @param onlyIfNotTrashed compare-and-set — see UserDatabase.updateEvent.
+   * @param opts.onlyIfNotTrashed compare-and-set, see UserDatabase.updateEvent.
+   * @returns the updated event, or null when no row matched (a compare-and-set
+   *   miss, or the event is gone); the PostgreSQL engine answers true / false.
    */
   async update (this: Store, userId: string, eventData: EventLike, transaction: unknown, opts?: UpdateOpts): Promise<EventLike | null> {
     const db = await this.storage.forUser(userId);
-    if (!opts?.skipVersioning) await this._generateVersionIfNeeded(db, eventData.id, null, transaction);
+    const casWithHistory = opts?.onlyIfNotTrashed && keepsHistory(this.settings?.versioning) && !opts?.skipVersioning;
+    if (!opts?.skipVersioning && !casWithHistory) await this._generateVersionIfNeeded(db, eventData.id, null, transaction);
     try {
+      if (casWithHistory) {
+        // Compare-and-set with history: a version row only for an update that
+        // applies, so the check, the version and the update run in one
+        // immediate transaction.
+        const written = await db.updateEventAtomic(eventData.id, (stored) => {
+          if (stored.trashed) return null;
+          const versionItem = structuredClone(stored);
+          versionItem.headId = eventData.id;
+          versionItem.id = cuid();
+          return { next: eventData, versionItem };
+        });
+        return written || null;
+      }
       // await so a rejected update (e.g. a duplicate-id violation) is caught
       // below rather than escaping this try/catch.
       return await db.updateEvent(eventData.id, eventData, opts?.onlyIfNotTrashed);
@@ -287,8 +302,11 @@ const USER_EVENTS_IMPL = {
     if (originalEvent != null) {
       versionItem = structuredClone(originalEvent);
     } else {
-      // History generation is only requested for events known to exist.
-      versionItem = (await db.getOneEvent(eventId))!;
+      // An event gone meanwhile has nothing to keep (its update then answers
+      // null), as on PostgreSQL.
+      const current = await db.getOneEvent(eventId);
+      if (current == null) return;
+      versionItem = current;
     }
     versionItem.headId = eventId;
     versionItem.id = cuid();

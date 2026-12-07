@@ -9,15 +9,15 @@
  * Self-recovery artifacts written alongside an encrypted backup.
  *
  * The goal of encrypted backups is that the holder of the key can always get
- * the data back — even on a machine that does not have Pryv.io installed. So
+ * the data back, even on a machine that does not have Pryv.io installed. So
  * every encrypted backup ships two extra cleartext files at its root (and each
  * incremental run of a chain, in its own directory):
  *
- *   - `decrypt-backup.mjs` — a zero-dependency Node script (stdlib `crypto`
+ *   - `decrypt-backup.mjs`: a zero-dependency Node script (stdlib `crypto`
  *     only) that decrypts the whole tree into a plaintext mirror. It is a
  *     faithful, standalone re-implementation of the wire format so it does not
  *     need this codebase.
- *   - `RESTORE-README.md` — human instructions for both restore paths (the full
+ *   - `RESTORE-README.md`: human instructions for both restore paths (the full
  *     `bin/backup.js --restore` tool and the standalone decrypter).
  *
  * `decrypt-backup.mjs` is verified end-to-end by the test suite (it is executed
@@ -200,6 +200,20 @@ function decryptFile (dataKey, full, expect) {
   return Buffer.concat(out);
 }
 
+// The cleartext header of an encrypted file, or null (absent, not encrypted,
+// unreadable). Not authenticated by itself: decryptFile binds the file to it.
+function headerOfFile (p) {
+  try {
+    const full = fs.readFileSync(p);
+    if (full.length < MAGIC.length + 4 || !full.subarray(0, MAGIC.length).equals(MAGIC)) return null;
+    const headerLen = full.readUInt32BE(MAGIC.length);
+    if (headerLen > 64 * 1024 || full.length < MAGIC.length + 4 + headerLen) return null;
+    return JSON.parse(full.subarray(MAGIC.length + 4, MAGIC.length + 4 + headerLen).toString('utf8'));
+  } catch (e) {
+    return null;
+  }
+}
+
 // Names operating systems and storage appliances create by themselves: not
 // files of the backup, skipped with a notice where no file table lists them.
 const LITTER_FILES = new Set(${JSON.stringify(LITTER_FILE_NAMES)});
@@ -282,10 +296,25 @@ function main () {
   // written outside a chain, unknown for a run decrypted alone).
   const chainPath = path.join(args.dir, 'chain.json');
   const chainInfo = fs.existsSync(chainPath) ? JSON.parse(fs.readFileSync(chainPath, 'utf8')) : null;
-  const alone = chainInfo == null && path.basename(path.dirname(path.resolve(args.dir))) === 'incrementals';
+  // A run decrypted alone: under an incrementals/ directory without its
+  // chain (the directory name is the run id), or copied anywhere else (the
+  // run and chain ids are those of its manifest header: an incremental run
+  // names its own run there, a full backup names "full").
+  let alone = null;
+  if (chainInfo == null) {
+    const abs = path.resolve(args.dir);
+    if (path.basename(path.dirname(abs)) === 'incrementals') alone = { runId: path.basename(abs), chainId: undefined };
+    else {
+      const h = headerOfFile(path.join(args.dir, 'manifest.json'));
+      if (h != null && h.v === 2 && typeof h.run === 'string' && h.run !== 'full') {
+        alone = { runId: h.run, chainId: typeof h.chain === 'string' ? h.chain : null };
+        console.log('Decrypting run ' + h.run + ' alone (a run directory without its chain)');
+      }
+    }
+  }
   function expectOf (runRoot, rel) {
     const relInRun = path.relative(runRoot, rel).split(path.sep).join('/');
-    if (alone) return { path: relInRun, runId: path.basename(path.resolve(args.dir)), chainId: undefined };
+    if (alone) return { path: relInRun, runId: alone.runId, chainId: alone.chainId };
     const runId = runRoot === '.' ? 'full' : path.basename(runRoot);
     let chainId = null;
     if (chainInfo != null) chainId = runRoot === '.' && chainInfo.runs[0] && chainInfo.runs[0].bootstrapped === true ? null : chainInfo.chainId;
@@ -333,14 +362,27 @@ function main () {
   for (const rel of tree.special) damage(rel, 'not a regular file (symbolic link or special file): not read');
   for (const rel of tree.ignored) console.log('Ignored ' + rel + ' (not a file of the backup)');
   const byRun = new Map();
+  // Run directories without their encryption.json: their files fall to the
+  // root, which does not read incrementals/; reported, never skipped silently.
+  const noEnvelope = new Set();
   for (const rel of tree.files) {
     const runRoot = runRootOf(args.dir, rel);
+    const parts = rel.split(path.sep);
+    if (!alone && runRoot === '.' && parts[0] === 'incrementals' && parts.length > 2 && !isLitterFile(parts[parts.length - 1])) {
+      noEnvelope.add(path.join(parts[0], parts[1]));
+    }
     if (!byRun.has(runRoot)) byRun.set(runRoot, []);
     byRun.get(runRoot).push(rel);
   }
+  for (const run of (chainInfo != null && Array.isArray(chainInfo.runs) ? chainInfo.runs : [])) {
+    if (run == null || typeof run.path !== 'string' || run.path === '.') continue;
+    const runDir = path.join(...run.path.split('/'));
+    if (!fs.existsSync(path.join(args.dir, runDir, 'encryption.json'))) noEnvelope.add(runDir);
+  }
+  for (const runDir of noEnvelope) damage(runDir, 'no encryption.json: the run is not decrypted');
   let n = 0;
   for (const [runRoot, rels] of byRun) {
-    const runLabel = alone ? path.basename(path.resolve(args.dir)) : (runRoot === '.' ? 'full' : path.basename(runRoot));
+    const runLabel = alone ? alone.runId : (runRoot === '.' ? 'full' : path.basename(runRoot));
     const inRun = (rel) => path.relative(runRoot, rel).split(path.sep).join('/');
     // Not files of the run: its manifest and signature (read apart), and at
     // the root the chain's own files and the incrementals/ tree.

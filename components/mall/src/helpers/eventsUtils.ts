@@ -34,8 +34,7 @@ function durationToStoreEndTime (eventData: EventLike): EventLike {
     // exactly null
     eventData.endTime = null;
   } else if (eventData.duration === undefined) {
-    // (no undefined)
-    // event.time is not defined for deleted events
+    // no duration: an instantaneous event
     eventData.endTime = eventData.time;
   } else {
     // defined
@@ -163,7 +162,7 @@ function removeStoreIds (storeId: string, eventData: EventLike) {
         storeId = testStoreId;
       } else if (testStoreId !== storeId) {
         // Account stream IDs (e.g. :_system:language) are passthrough and valid
-        // in local store events — they keep their full prefix in MongoDB.
+        // in local store events: they keep their full prefix in the local store.
         if (storeId === storeDataUtils.LocalStoreId &&
             testStoreId === storeDataUtils.AccountStoreId) {
           eventData.streamIds[i] = storeStreamId;
@@ -236,12 +235,7 @@ class ConvertEventFromStoreStream extends Transform {
     this.storeId = storeId;
   }
 
-  /**
-   * @default function (event, encoding, callback) {
-   *     this.push(convertEventFromStore(this.storeId, event));
-   *     callback();
-   *   }
-   */
+  /** Converts each event read from the store to its API form. */
   _transform = function (this: ConvertEventFromStoreStream, event: EventLike, _encoding: string, callback: () => void) {
     this.push(convertEventFromStore(this.storeId, event));
     callback();

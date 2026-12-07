@@ -111,6 +111,15 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn) {
       });
     });
 
+    it('[USIN1] find() with an empty $in list matches nothing', async () => {
+      const promised = (fn) => new Promise((resolve, reject) => fn((err, res) => (err ? reject(err) : resolve(res))));
+      const other = await getUserId();
+      await promised((cb) => storage.insertOne(other, { id: 'in-1', data: 'x' }, cb));
+      assert.deepStrictEqual(await promised((cb) => storage.find(other, { id: { $in: [] } }, null, cb)), []);
+      assert.strictEqual((await promised((cb) => storage.find(other, { id: { $in: ['in-1'] } }, null, cb))).length, 1);
+      await promised((cb) => storage.removeAll(other, cb));
+    });
+
     it('[US15] fieldSizes() gives how many fields are above a size, and the largest', async () => {
       const promised = (fn) => new Promise((resolve, reject) => fn((err, res) => (err ? reject(err) : resolve(res))));
       const other = await getUserId();

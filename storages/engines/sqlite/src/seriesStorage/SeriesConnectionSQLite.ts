@@ -10,7 +10,8 @@
  * (see `storages/interfaces/seriesStorage/SeriesConnection.ts`).
  *
  * Architecture: one SQLite file per series namespace, at
- * `<userLocalDirectory>/<namespace>/series-<version>.sqlite`. The
+ * `<userLocalDirectory base>/<c1>/<c2>/<c3>/<namespace>/series-<version>.sqlite`
+ * (the shard levels being the last three characters of the namespace). The
  * "database name" parameter on the interface is the namespace (`user.<username>`);
  * "measurement" is the eventId. Connection handles are cached in an
  * LRU so repeated writes to the same user don't re-open the file.
@@ -210,7 +211,7 @@ class SeriesConnectionSQLite {
   }
 
   /**
-   * List user IDs that have a series file on disk.
+   * List the namespaces (`user.<username>`) that have a series file on disk.
    * Implemented via filesystem scan of `<userLocalDirectory>` so the
    * answer reflects committed state, not just currently-cached handles.
    */
@@ -282,7 +283,8 @@ class SeriesConnectionSQLite {
   // ----- per-user-file dispatch -------------------------------------------
 
   /**
-   * Open (or return cached) SeriesDatabase for the given userId.
+   * Open (or return cached) SeriesDatabase for the given namespace (the
+   * `userId` parameter), creating its file when absent.
    *
    * A cached handle is only reused while it still points at the file on
    * disk. Several processes share these files (API and HFS workers, the
@@ -339,10 +341,10 @@ class SeriesConnectionSQLite {
 /**
  * Build the `series_data` row shape from a SeriesConnection point.
  *
- * `timestamp` is in nanoseconds (callers from `series.ts` multiply
- * `deltaTime * 1e6` before calling). We store both `point_time` and
- * `delta_time` set to that nanosecond value, matching the PG schema's
- * "point_time = delta_time" convention for the SQLite-as-Influx case.
+ * `timestamp` is in nanoseconds (`series.ts` passes the data matrix's
+ * `deltaTime` column, integer nanoseconds after `DataMatrix.parse`). We
+ * store both `point_time` and `delta_time` set to that nanosecond value, as
+ * the PG engine does ("point_time = delta_time").
  */
 function toRow (eventId: string, point: { fields: FieldsObj, timestamp: number }): InsertRow {
   const tsNs = typeof point.timestamp === 'number' ? point.timestamp : Number(point.timestamp);
@@ -355,7 +357,7 @@ function toRow (eventId: string, point: { fields: FieldsObj, timestamp: number }
 }
 
 /**
- * Parse a simple InfluxQL SELECT (matches PGSeriesConnection.parseInfluxSelect).
+ * Parse a simple InfluxQL SELECT (matches `parseInfluxSelect` of the PG engine's `pg_connection.ts`).
  */
 function parseInfluxSelect (query: string): { measurement: string, conditions: Array<{ op: string, value: number }> } | null {
   const fromMatch = query.match(/FROM\s+"?([^"\s]+)"?/i);
@@ -383,14 +385,13 @@ function parseInfluxSelect (query: string): { measurement: string, conditions: A
 }
 
 async function getUsersBaseDir (): Promise<string> {
-  // userLocalDirectory exposes `getBase()` returning the configured root,
-  // or computes it from `<sqlite.path>/users` if absent. We use the
-  // path manager's basePath getter when available; otherwise fall back
-  // to scanning under the configured sqlite path.
+  // userLocalDirectory exposes `getBasePath()`, the configured root of the
+  // user directories; a `basePath` string is accepted too, and the
+  // `<sqlite.path>/users` directory is the fallback.
   const uld = _internals.userLocalDirectory;
   if (typeof uld.getBasePath === 'function') return uld.getBasePath();
   if (typeof uld.basePath === 'string') return uld.basePath;
-  // Last resort — config path.
+  // Last resort: the engine's config path.
   return path.join(_internals.config.path, 'users');
 }
 

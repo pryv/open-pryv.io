@@ -6,7 +6,7 @@
  */
 
 /**
- * UserAuditDatabase interface — contract for a single per-user audit database.
+ * UserAuditDatabase interface: contract for a single per-user audit database.
  * Covers event CRUD, history, streaming, and audit queries.
  *
  * Use {@link validateUserAuditDatabase} to verify prototype-based instances.
@@ -22,7 +22,7 @@ type StreamFilter = unknown;
  *  create (engines key audit rows by `eventid`). */
 export type AuditEvent = Omit<StoredEvent, 'id'> & { id?: string };
 
-/** Migration payload: raw engine rows — converters are bypassed, so the
+/** Migration payload: raw engine rows; converters are bypassed, so the
  *  shape is engine-specific (snake_case columns on PG). */
 export type AuditExportRow = Record<string, unknown>;
 
@@ -128,7 +128,7 @@ export function summaryAccessFilter (accessStreamIds: unknown): string[] | null 
   return accessStreamIds as string[];
 }
 
-// Several methods are sync in the SQLite engine and async in the PG engine —
+// Several methods are sync in the SQLite engine and async in the PG engine:
 // the unions below model both; consumers must await.
 export interface UserAuditDatabase {
   init (): Promise<void>;
@@ -164,7 +164,7 @@ export interface UserAuditDatabase {
    */
   summarize (params: SummarizeParams): Promise<SummaryGroup[]>;
 
-  // Migration methods — raw rows, converters bypassed
+  // Migration methods: raw rows, converters bypassed
   exportAllEvents (): AuditExportRow[] | Promise<AuditExportRow[]>;
   /**
    * Optional streaming counterpart of exportAllEvents (bounded memory for

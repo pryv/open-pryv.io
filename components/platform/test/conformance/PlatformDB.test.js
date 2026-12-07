@@ -929,6 +929,51 @@ export default function conformanceTests (getDB) {
       });
     });
 
+    // A prefix scan matches its prefix exactly: `_` and `%` are characters, not
+    // LIKE wildcards, and letters keep their case (SQLite's LIKE ignores the
+    // case of ASCII letters, PostgreSQL's does not).
+    describe('[KPFX] prefix scans match the exact, case-sensitive prefix', () => {
+      it('[KPFX1] getAllWithPrefix reads `_` as a character and keeps the case', async () => {
+        await db.setUserUniqueField('kpfx-u1', 'a_b', 'v1');
+        await db.setUserUniqueField('kpfx-u2', 'aXb', 'v2');
+        await db.setUserUniqueField('kpfx-u3', 'A_B', 'v3');
+        const found = (await db.getAllWithPrefix('user-unique/a_b/')).map((e) => [e.field, e.username, e.value]);
+        assert.deepStrictEqual(found, [['a_b', 'kpfx-u1', 'v1']]);
+      });
+
+      it('[KPFX2] deleteMailTemplate without a part deletes the exact type and lang only', async () => {
+        for (const type of ['a_b', 'aXb', 'A_B', 'ab']) await db.setMailTemplate(type, 'en', 'html', 'p ' + type);
+        await db.setMailTemplate('a_b', 'EN', 'html', 'p upper lang');
+        await db.deleteMailTemplate('a_b', 'en');
+        await db.deleteMailTemplate('a%', 'en');
+        const left = (await db.getAllMailTemplates()).map((t) => t.type + '/' + t.lang).sort();
+        assert.deepStrictEqual(left, ['A_B/en', 'aXb/en', 'a_b/EN', 'ab/en']);
+      });
+
+      it('[KPFX3] the key-value and core-row prefix scans keep the case', async () => {
+        await db.setPlatformKv('kpfx/1', 'lower');
+        await db.setPlatformKv('KPFX/2', 'upper');
+        assert.deepStrictEqual(await db.listPlatformKvKeys('kpfx/'), ['kpfx/1']);
+        assert.deepStrictEqual(await db.listPlatformKvEntries('kpfx/'), [{ key: 'kpfx/1', value: 'lower' }]);
+
+        await db.claimCoreRow('kpfx-rows/', 'a', 'core-a');
+        await db.claimCoreRow('KPFX-ROWS/', 'b', 'core-a');
+        assert.deepStrictEqual(await db.getAllCoreRows('kpfx-rows/'), [{ key: 'a', coreId: 'core-a' }]);
+        assert.strictEqual(await db.moveCoreRows('kpfx-rows/', 'core-a', 'core-b'), 1);
+        assert.strictEqual(await db.getCoreRow('KPFX-ROWS/', 'b'), 'core-a', 'the row of the other case is not moved');
+
+        const past = Date.now() - 1000;
+        await db.setAccessState('kpfx-st/1', 'lower', past);
+        await db.setAccessState('KPFX-ST/2', 'upper', past);
+        assert.deepStrictEqual(await db.listExpiredAccessStates('kpfx-st/'), [{ key: 'kpfx-st/1', value: 'lower' }]);
+      });
+
+      it('[KPFX4] a prefix ending in a character outside ASCII keeps every key that starts with it', async () => {
+        for (const key of ['kpfx/é', 'kpfx/é1', 'kpfx/é\u{1F600}', 'kpfx/ê', 'kpfx/e']) await db.setPlatformKv(key, 'x');
+        assert.deepStrictEqual((await db.listPlatformKvKeys('kpfx/é')).sort(), ['kpfx/é', 'kpfx/é1', 'kpfx/é\u{1F600}']);
+      });
+    });
+
     describe('[ACCESSSTATE] setAccessState / setAccessStateIfAbsent / getAccessState / deleteAccessState / sweepExpiredAccessStates', () => {
       const future = () => Date.now() + 60_000;
       const past = () => Date.now() - 1_000;

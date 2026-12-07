@@ -46,8 +46,9 @@ interface InfluxDbClient {
 }
 
 /**
- * Connection to the influx database. Adds error handling and logging on top
- * of our database driver.
+ * Connection to the influx database: debug logging on top of the node-influx
+ * driver, plus the database move, export and import the other series engines
+ * also provide.
  */
 class InfluxConnection {
   conn: InfluxDbClient;

@@ -128,7 +128,7 @@ async function probeTokensAtRest (db?: PgDbLike): Promise<ProbeResult> {
 /**
  * The conversion pass: refuse rows under another key, then convert what is
  * still in clear (tokens, session ids, access `integrity`, pending deletion
- * notices). The tokens of deleted accesses are dropped when `deletedTokens`
+ * notices, webhook signing secrets). The tokens of deleted accesses are dropped when `deletedTokens`
  * is set (the migration) or when access rows were converted (rows a previous
  * image wrote after a rollback, its deletions included): this image drops
  * them at deletion. `tokensOnly` (the migration `20261127_120100`, which runs
@@ -221,9 +221,10 @@ async function tokensAtRestStatus (db?: PgDbLike): Promise<Record<string, unknow
 }
 
 /**
- * Rollback aid (core stopped): clear tokens, ids, integrity values and notice
- * endpoints written back, the peer endpoints of consent relationships written
- * back into `clientData`, the clear-token index recreated.
+ * Rollback aid (core stopped): clear tokens, ids, integrity values, notice
+ * endpoints and webhook signing secrets written back, the peer endpoints of
+ * consent relationships written back into `clientData`, the clear-token index
+ * recreated.
  */
 async function unprotectTokensAtRest (db?: PgDbLike): Promise<{
   accesses: number;

@@ -20,9 +20,6 @@ const require = createRequire(import.meta.url);
 const { _internals } = require('./_internals.ts');
 const { checkedColumn } = require('./columnNames.ts');
 
-/**
- * Receive host internals from the barrel.
- */
 type PgConnection = {
   query (sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
   queryIterable (sql: string, params?: unknown[], batchSize?: number): AsyncGenerator<Record<string, unknown>>;
@@ -71,6 +68,9 @@ type InitOptions = {
 };
 type EventRow = { id: string; streamIds?: string[]; [k: string]: unknown };
 
+/**
+ * Receive host internals from the barrel.
+ */
 function init (config: Record<string, unknown>, getLogger: (name: string) => Logger, internals: Record<string, unknown>): void {
   _internals.set('config', config);
   _internals.set('getLogger', getLogger);
@@ -102,9 +102,9 @@ function initStorageLayer (storageLayer: StorageLayer, connection: PgConnection,
   storageLayer.webhooks = new WebhooksPG(connection, options.tokenProtection);
 
   // Events export/import/clear for backup + restore (not used in normal
-  // operation — normal event CRUD goes through the DataStore/Mall layer).
-  // exportAll returns canonical (camelCase) event objects — the exact shape
-  // importAll consumes — so backup archives round-trip across engines.
+  // operation: normal event CRUD goes through the DataStore/Mall layer).
+  // exportAll returns canonical (camelCase) event objects, the exact shape
+  // importAll consumes, so backup archives round-trip across engines.
   storageLayer.events = {
     exportAll (userOrUserId: UserOrId, callback: (err: Error | null, items?: EventRow[]) => void) {
       const userId = typeof userOrUserId === 'string' ? userOrUserId : userOrUserId.id;
@@ -374,7 +374,8 @@ function createAuditStorage (): unknown {
     idleInTransactionTimeoutMs: pgConfig.idleInTransactionTimeoutMs
   };
   const auditDb = new DatabasePG({ ...connection, max: pgConfig.auditPoolSize || 5 });
-  // ⚑ A SECOND pool, for streamed audit reads only.
+  // ⚑ A SECOND pool, for the long audit reads only (streamed reads, and the
+  // summary's grouped counts).
   //
   // A streamed read holds its connection for as long as the HTTP client takes
   // to drain the response, and there is no server-side response timeout, so a
@@ -400,7 +401,7 @@ async function createFileStorage (): Promise<unknown> {
 
 /**
  * Reconcile content-query acceleration indexes against the platform-wide
- * `storages.contentIndexes` declaration. Optional engine capability —
+ * `storages.contentIndexes` declaration. Optional engine capability:
  * engines without it (e.g. SQLite, scan-only) are simply skipped.
  */
 async function reconcileContentIndexes (declarations: unknown): Promise<unknown> {

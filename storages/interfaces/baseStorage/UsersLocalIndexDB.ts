@@ -10,7 +10,7 @@ export interface UsersLocalIndexDB {
   // Result is engine-specific (e.g. a SQLite RunResult) and ignored by consumers.
   addUser (username: string, userId: string): Promise<unknown>;
   // Rename the canonical (primary) username for a user. Leaves the alias
-  // index untouched — used by the change-username flow. Resolves true when a
+  // index untouched (used by the change-username flow). Resolves true when a
   // row was renamed, false when no user holds `oldUsername`; rejects when
   // another user holds `newUsername`.
   renameUser (oldUsername: string, newUsername: string): Promise<boolean>;
@@ -35,7 +35,7 @@ export interface UsersLocalIndexDB {
 
 /**
  * UsersLocalIndexDB prototype object.
- * Backend implementations (MongoDB, SQLite) must provide all these methods.
+ * Backend implementations (PostgreSQL, SQLite) must provide all these methods.
  * Use {@link validateUsersLocalIndexDB} to verify class-based instances.
  */
 const UsersLocalIndexDB: UsersLocalIndexDB = {

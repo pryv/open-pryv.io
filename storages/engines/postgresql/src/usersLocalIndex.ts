@@ -7,7 +7,7 @@
 
 /**
  * PostgreSQL implementation of UsersLocalIndexDB.
- * Uses the shared `users_index` table.
+ * Uses the shared `users_index` and `alias_index` tables.
  */
 
 import { createRequire } from 'node:module';

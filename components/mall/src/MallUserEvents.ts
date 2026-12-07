@@ -78,8 +78,8 @@ class MallUserEvents implements MallEvents {
   // ----------------- GET ----------------- //
 
   /**
-   * Get one event without filtering
-   * Should also return eventual deleted events
+   * Get one event without filtering: trashed and deleted events included.
+   * Null when no store holds it.
    */
   async getOne (userId: string, fullEventId: string): Promise<EventLike | null> {
     const [storeId, storeEventId] = storeDataUtils.parseStoreIdAndStoreItemId(fullEventId);
@@ -113,7 +113,7 @@ class MallUserEvents implements MallEvents {
             return converted;
           }
         } catch (e) {
-          // Ignore — account store doesn't have it either
+          // Ignored: the account store does not have it either
         }
       }
     }
@@ -170,7 +170,8 @@ class MallUserEvents implements MallEvents {
   }
 
   /**
-   * Specific to Mall, allow query with a prepared query by store
+   * Specific to Mall, allow query with a prepared query by store.
+   * One store only: for several, an Error is returned (not thrown).
    */
   async getStreamedWithParamsByStore (userId: string, paramsByStore: ParamsByStore): Promise<ReadableType | Error> {
     if (Object.keys(paramsByStore).length !== 1) {
@@ -194,8 +195,8 @@ class MallUserEvents implements MallEvents {
   }
 
   /**
-   * To create a streamed result from multiple stores. 'events.get' pass a callback in order to add the streams
-   * To the result;
+   * To create a streamed result from multiple stores: `events.get` passes a callback
+   * that adds each store's stream to the result.
    */
   async generateStreamsWithParamsByStore (userId: string, paramsByStore: ParamsByStore, addEventsStreamCallback: (settings: StoreSettings | undefined, stream: ReadableType | Error) => void): Promise<void> {
     for (const storeId of Object.keys(paramsByStore)) {
@@ -210,7 +211,8 @@ class MallUserEvents implements MallEvents {
   }
 
   /**
-   * @param [options]
+   * The deletion records of one store matching `query`, as a stream (left as
+   * the store returns them, store ids not added).
    */
   async getDeletionsStreamed (storeId: string, userId: string, query: EventQuery, options?: EventOptions): Promise<AsyncIterable<EventLike>> {
     const eventsStore = this.eventsStores.get(storeId);
@@ -221,7 +223,7 @@ class MallUserEvents implements MallEvents {
   }
 
   /**
-   * @param [options]
+   * Same as `getDeletionsStreamed`, collected in an array.
    */
   async getDeletions (storeId: string, userId: string, query: EventQuery, options?: EventOptions): Promise<EventLike[]> {
     const resultStream = await this.getDeletionsStreamed(storeId, userId, query, options);
@@ -235,7 +237,7 @@ class MallUserEvents implements MallEvents {
   // ----------------- CREATE ----------------- //
 
   /**
-   *
+   * Create an event without attachments (see `createWithAttachments`).
    * @param [doNotOverrideIntegrity] - Used by tests to create event with preset integrity such as historical data
    */
   async create (userId: string, eventData: Partial<EventLike>, mallTransaction?: Transaction, doNotOverrideIntegrity = false): Promise<EventLike> {
@@ -305,7 +307,7 @@ class MallUserEvents implements MallEvents {
    */
   async update (userId: string, newEventData: Partial<EventLike>, mallTransaction?: Transaction, opts?: { onlyIfNotTrashed?: boolean; skipVersioning?: boolean }): Promise<EventLike | null> {
     // update integrity field and recalculate if needed
-    // integrity caclulation is done on event.id and streamIds that includes the store prefix;
+    // integrity calculation is done on event.id and streamIds that includes the store prefix;
     // integrity off: the stored hash (computed while it was on) goes, it no longer matches
     eventsUtils.normaliseDurationToStored(newEventData);
     integrity.events.set(newEventData);
@@ -319,7 +321,7 @@ class MallUserEvents implements MallEvents {
     try {
       const success = await eventsStore.update(userId, storeEvent, storeTransaction, opts);
       if (!success) {
-        if (opts?.onlyIfNotTrashed) return null; // lost the race — expected
+        if (opts?.onlyIfNotTrashed) return null; // lost the race: expected
         throw errorFactory.invalidItemId('Could not update event with id ' + newEventData.id);
       }
       return eventsUtils.convertEventFromStore(storeId, storeEvent);
@@ -337,8 +339,9 @@ class MallUserEvents implements MallEvents {
    *
    * Stores that implement `updateWithMerge` run it atomically (local
    * PostgreSQL and SQLite stores); for the others it is a best-effort
-   * read then update, as before.
+   * read then update.
    * @returns the written event, or null when `merge` returned null
+   * @throws invalid-item-id when the event is not found
    */
   async updateWithMerge (userId: string, fullEventId: string, merge: (stored: EventLike) => EventLike | null, mallTransaction?: Transaction, opts?: { skipVersioning?: boolean }): Promise<EventLike | null> {
     const [storeId, storeEventId] = storeDataUtils.parseStoreIdAndStoreItemId(fullEventId);
@@ -386,16 +389,17 @@ class MallUserEvents implements MallEvents {
   }
 
   /**
-   * Utility to change streams for multiple matching events
+   * Update every event matching `query` (one store only), see `updateStreamedMany`.
    * @param userId - userId
-   * @param query - query to find events @see events.get parms
+   * @param query - query to find events @see events.get params
    * @param update - perform update as per the following
-   * @param update.fieldsToSet - provided object fields with matching events
-   * @param update.fieldsToDelete - remove fields from matching events
+   * @param update.fieldsToSet - fields deep-merged into each matching event
+   * @param update.fieldsToDelete - remove fields from matching events (`attachments` also deletes the files)
    * @param update.addStreams - array of streams ids to add to the events streamIds
-   * @param update.removeStreams - array of streams ids to be remove from the events streamIds
-   * @param update.filter - function to filter events to update (return true to update)
-   * @param [forEachEvent] - each updated event is passed as parameter, null is passed after last event.
+   * @param update.removeStreams - array of streams ids to be removed from the events streamIds
+   * @param update.filter - function to filter events to update (return true to update), given the modified event
+   * @param [forEachEvent] - each updated event is passed as parameter, null is passed after last event;
+   *   the result is then null instead of the array of updated events.
    */
   async updateMany (userId: string, query: EventQuery, update: UpdateManySpec, forEachEvent: ((e: EventLike | null) => unknown) | null, mallTransaction?: Transaction): Promise<EventLike[] | null> {
     const result: EventLike[] = [];
@@ -415,22 +419,18 @@ class MallUserEvents implements MallEvents {
   }
 
   /**
-   * Utility to change streams for multiple matching events
+   * Update every event matching `query`, as a stream of the updated events.
+   * The query must target one store: a multi-store query throws.
    * @param userId - userId
-   * @param query - query to find events @see events.get parms
-   * @param update - perform update as per the following
-   * @param update.fieldsToSet - provided object fields with matching events
-   * @param update.fieldsToDelete - remove fields from matching events
-   * @param update.addStreams - array of streams ids to add to the events streamIds
-   * @param update.removeStreams - array of streams ids to be remove from the events streamIds
-   * @param update.filter - function to filter events to update (return true to update)
+   * @param query - query to find events @see events.get params
+   * @param update - perform update as per the following (see `updateMany`)
    */
   async updateStreamedMany (userId: string, query: EventQuery, update: UpdateManySpec = {}, mallTransaction?: Transaction): Promise<ReadableType> {
     const paramsByStore = eventsQueryUtils.getParamsByStore(query);
     // fetch events to be updated
     const streamedMatchingEvents = await this.getStreamedWithParamsByStore(userId, paramsByStore);
-    // getStreamed returns an Error for multi-store queries; previously this
-    // fell through to a TypeError when iterating — throw it explicitly.
+    // getStreamed returns an Error for multi-store queries: thrown here, rather
+    // than failing with a TypeError when iterating.
     if (streamedMatchingEvents instanceof Error) throw streamedMatchingEvents;
     // post-guard capture: keeps the narrowing inside the generator closure
     const matchingEvents: ReadableType = streamedMatchingEvents;
@@ -482,11 +482,10 @@ class MallUserEvents implements MallEvents {
   // ----------------- UTILS -----------------
 
   /**
-   * Common utils for events.create and events.createWithAttachmentss:
+   * Prepares an event for `create` (which `createWithAttachments` goes through):
    * assigns the id, fills the missing tracking properties (`created` /
    * `modified` = now, `createdBy` / `modifiedBy` = `SystemAccessId`) and
    * computes the integrity.
-   * @param [mallTransaction]
    * @param [doNotOverrideIntegrity] - Used during tests to store raw events (ex: history or deleted event);
    *   the tracking properties are then left as given too
    * @private
@@ -550,10 +549,6 @@ function refuseManagedAttachments (storeId: string): void {
   }
 }
 
-/**
- * Account events live in the local MongoDB store (account store only provides
- * stream definitions). Remap any account-store params into local-store params.
- */
 /**
  * The event as the store sees it: store-less ids and streamIds. Account stream
  * ids are accepted in local store events; any other stream of another store is

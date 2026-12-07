@@ -138,8 +138,9 @@ const userAccountStorage = (_internals.createUserAccountStorage as (impl: unknow
 
   async setAccountField (userId: string, field: string, value: unknown, createdBy: string, time?: number): Promise<{ field: string; value: unknown; time: number; createdBy: string }> {
     let t = time || timestamp.now();
-    // Versions are keyed by their time (milliseconds): a write landing on the
-    // same instant as another version of the field goes just after it.
+    // Versions are keyed by their time (seconds, to the millisecond): a write
+    // landing on the same instant as another version of the field goes one
+    // millisecond after it.
     for (let attempt = 0; ; attempt++) {
       try {
         await db.query(

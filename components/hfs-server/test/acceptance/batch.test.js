@@ -112,6 +112,21 @@ describe('[HFBT] Storing BATCH data in a HF series', function () {
         assert.strictEqual(row.value, expValue);
       }
     });
+    it('[HBDUP] two elements for one event sharing a deltaTime store the last point', async () => {
+      const element = (points) => ({
+        eventId,
+        data: { format: 'flatJSON', fields: ['deltaTime', 'value'], points }
+      });
+      await storeData({
+        format: 'seriesBatch',
+        data: [element([[10, 1], [11, 2]]), element([[11, 3], [12, 4]])]
+      });
+      const result = await seriesConn.query(`SELECT * FROM "event.${eventId}"`, { database: `user.${userId}` });
+      const stored = result
+        .map((row) => [getTimeDelta(row.time), row.value])
+        .filter(([deltaTime]) => deltaTime >= 10);
+      assert.deepStrictEqual(stored, [[10, 1], [11, 3], [12, 4]]);
+    });
   });
   describe('[HB02] POST /:user_name/series/batch', () => {
     let server;

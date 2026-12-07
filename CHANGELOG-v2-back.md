@@ -124,6 +124,46 @@
   `[CFC1]` fixture (`integrity.algorithm` and `webhooks.allowedPrivateHosts` have their own rule).
   `[EGVI]` and `[CSV6]` turn versioning on through the configuration instead of a store property.
 
+### Storage engines, storage, mall and cache: doc comments read against the code, engine parity fixes
+
+- Doc comments and prose comments of `storages/` (interfaces, engines, backup, shared helpers,
+  account datastore, plugin loader) and of `components/{storage,mall,cache}/src` corrected against
+  the code: wrong or stale statements, blocks on the wrong declaration, dead references (MongoDB,
+  removed files and helpers). Comments only (each changed file prints identically with comments
+  removed); `storages/README.md` and the migrations README corrected the same way.
+- `storage`: the attachments store is handed out only once initialised; a caller arriving during its
+  initialisation waits for it, and a failed initialisation is retried at the next call instead of
+  staying cached. Test `[GEFI]`.
+- `cache`: `cache.isActive` follows the loaded configuration (it was a copy taken at module load,
+  always false). Test `[CISA]`.
+- SQLite engine: only the audit storage migrates legacy v0 `audit.sqlite` files; the storage of the
+  users' own events no longer takes them over when it starts first (SQLite base storage with a
+  PostgreSQL audit, or a process opening the events storage first). Test `[SQAM1]`.
+- SQLite engine (test helpers): `clearCollection` empties the shared `sessions` and
+  `password_resets` tables, as on PostgreSQL. Test `[SCLC]`.
+- PostgreSQL user storage: a query with an empty `$in` list matches nothing (was a SQL syntax
+  error), as on SQLite. Test `[USIN1]`.
+- PostgreSQL sessions: `getMatching` with no criteria returns no session (it returned the latest
+  live session of any account), as on SQLite. Test `[SEGM1]`.
+- Sessions and password reset requests: `importAll` accepts every `expires` form of the contract
+  (milliseconds, ISO string) and JSON-text session data on both engines; the PostgreSQL imports run
+  in one transaction. The `Sessions` and `PasswordResetRequests` conformance suites now run in the
+  storage component. Tests `[SEIM1]`, `[PRIM1]`, `[SECF]`, `[PRCF]`.
+- SQLite events: with history kept, updating an event removed meanwhile answers "no update" instead
+  of an unexpected error, as on PostgreSQL. Test `[LEVH1]`.
+- Events: with history kept, a compare-and-set update (`onlyIfNotTrashed`) that loses writes no
+  history version; the check, the version and the update run in one transaction on both engines
+  (no caller combines the two today). Tests `[LEVH2]`, `[LEVH3]`.
+- PostgreSQL events: removing a user's non-account events deletes the events before their stream
+  links, so a link written concurrently cannot be left orphaned. Test `[LEVH4]`.
+- PostgreSQL audit engine: a stream query item holding both `any` and `not` denies (reads nothing)
+  instead of ignoring `not`; the SQLite engine already refused it. Test `[PGASX]`.
+- SQLite engine: two concurrent creations of the same webhook (same access and url) could both be
+  written; the uniqueness check and the insert run in one transaction, as PostgreSQL's unique index
+  enforces. Test `[WHUQ1]`.
+- Backup writer: a user id or attachment id that is not one path segment is refused instead of being
+  joined to its directory (hardening; ids come from the core's own storage). Test `[BKWP1]`.
+
 ### Fixes: access-scope matching by base id, one usable-core-url check
 
 - `accessMatchesQuery` (utils `eventMatchQuery`) takes an optional `accessKey` mapping an access id

@@ -13,7 +13,7 @@ const { BaseStoragePG } = require('./BaseStoragePG.ts') as typeof import('./Base
 
 /**
  * PostgreSQL persistence for profile sets. Profile documents are free-form
- * key/value sets — the base's default `StoredItem` binding is the honest type.
+ * key/value sets: the base's default `StoredItem` binding is the honest type.
  */
 class ProfilePG extends BaseStoragePG {
   constructor (db: PgDbLike) {

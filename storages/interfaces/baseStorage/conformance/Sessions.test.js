@@ -90,6 +90,17 @@ export default function conformanceTests (getSessions, cleanupFn) {
       });
     });
 
+    it('[SEGM1] getMatching() with no criteria must return null, not some session', (done) => {
+      sessions.generate({ username: 'match-none' }, null, (err, ownId) => {
+        if (err) return done(err);
+        sessions.getMatching({}, (err2, id) => {
+          if (err2) return done(err2);
+          assert.strictEqual(id, null);
+          sessions.destroy(ownId, done);
+        });
+      });
+    });
+
     it('[SE08] destroy() must remove the session', (done) => {
       sessions.destroy(sessionId, (err) => {
         if (err) return done(err);
@@ -138,6 +149,25 @@ export default function conformanceTests (getSessions, cleanupFn) {
             assert.ok(data);
             assert.strictEqual(data.username, 'imported');
             sessions.clearAll(done);
+          });
+        });
+      });
+
+      it('[SEIM1] importAll() accepts `expires` in milliseconds and `data` as JSON text', (done) => {
+        const expires = Date.now() + 86400000;
+        const items = [{ _id: 'import-sess-ms', data: JSON.stringify({ username: 'imported-ms' }), expires }];
+        sessions.importAll(items, (err) => {
+          if (err) return done(err);
+          sessions.get('import-sess-ms', (err2, data) => {
+            if (err2) return done(err2);
+            assert.deepStrictEqual(data, { username: 'imported-ms' });
+            sessions.exportAll((err3, docs) => {
+              if (err3) return done(err3);
+              const doc = docs.find((d) => d._id === 'import-sess-ms');
+              assert.ok(doc);
+              assert.strictEqual(new Date(doc.expires).getTime(), expires);
+              sessions.destroy('import-sess-ms', done);
+            });
           });
         });
       });

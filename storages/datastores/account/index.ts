@@ -16,9 +16,10 @@
  * Events map to account fields in userAccountStorage.
  *
  * Usage:
- *   const accountStore = require('storages/datastores/account/index.ts');
- *   mall.addStore(accountStore, { id: 'account', name: 'Account', settings: { streamTree } });
- *   // streamTree is the system streams array from config
+ *   const { accountStore } = require('storages/datastores/account/index.ts');
+ *   mall.addStore(accountStore, { id: 'account', name: 'Account', settings: {} });
+ *   // at init the mall sets settings.streamTree: the account system streams
+ *   // subtree from config
  */
 
 import { createRequire } from 'node:module';
@@ -79,7 +80,7 @@ const accountStore = (ds.createDataStore as (impl: unknown) => unknown)({
       throw new Error('accountStore requires settings.streamTree (system streams config)');
     }
 
-    // Clone the stream tree — AccountUserStreams.cleanStreamTree() mutates in place
+    // Clone the stream tree: AccountUserStreams.cleanStreamTree() mutates in place
     const streamTree = structuredClone(settings.streamTree);
 
     // Build the field → stream config map from the original (pre-clean) tree
@@ -112,12 +113,11 @@ export { accountStore, registerDerivedField };
 export default accountStore;
 
 /**
- * Build a map of fieldName → stream config for all leaf streams
- * (streams that represent actual account fields, not parent containers).
+ * Build a map of fieldName → stream config for the streams that represent
+ * actual account fields, not parent containers.
  *
- * A leaf stream is one that has a type other than 'none/none' and no children
- * (or empty children array).
- *
+ * A field stream is one whose type is not 'none/none', whether or not it has
+ * children (its children are walked too).
  */
 function buildFieldStreamMap (streamTree: SystemStream[]): Map<string, SystemStream> {
   const map = new Map<string, SystemStream>();

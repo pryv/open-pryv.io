@@ -222,14 +222,18 @@ class SessionsSQLite {
 
   // -- Token at rest: conversion, rollback, re-key --
 
-  /** Run by every process at storage init: `sessions_clear` is empty in steady state. */
+  /**
+   * Whether any session is still keyed by its clear id. Run by every process
+   * at storage init: `sessions_clear` is empty in steady state.
+   */
   hasClearRows (): boolean {
     return this.db.prepare('SELECT 1 FROM sessions WHERE id_enc IS NULL LIMIT 1').get() != null;
   }
 
   /**
-   * The smallest and the largest key-id prefix of the protected sessions, read
-   * from `sessions_kid` (same expression for an 8-character key id).
+   * Whether any protected session is under another key than the configured
+   * one: the smallest and the largest key-id prefix of the protected sessions,
+   * read from `sessions_kid` (same expression for an 8-character key id).
    */
   hasForeignKeyRows (): boolean {
     const n = keyIdPrefixLength(this.tokenProtection.kid);

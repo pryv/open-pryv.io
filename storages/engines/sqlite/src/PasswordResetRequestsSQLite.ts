@@ -8,18 +8,12 @@
 import { createRequire } from 'node:module';
 
 import type { SqliteDb } from './types.ts';
-
-/**
- * SQLite implementation of PasswordResetRequests storage.
- * Backed by the shared `password_resets` table; `expires` is INTEGER (ms).
- * Rows are keyed by the sha256 of the token; the token itself is not stored.
- */
 import type { PasswordResetDoc as ResetDoc, PasswordResetImportDoc as ImportDoc } from '../../../interfaces/baseStorage/PasswordResetRequests.ts';
 const require = createRequire(import.meta.url);
 
 // A bearer secret: from node:crypto, not an id library.
 const { secureToken } = require('../../../interfaces/_shared/secureToken.ts');
-const { hashResetToken } = require('../../../interfaces/baseStorage/PasswordResetRequests.ts');
+const { hashResetToken, importedExpiry } = require('../../../interfaces/baseStorage/PasswordResetRequests.ts');
 
 const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 
@@ -27,6 +21,11 @@ const DEFAULT_MAX_AGE = 60 * 60 * 1000; // 1 hour
 type Cb<T = unknown> = (err: Error | null, res?: T) => void;
 type ResetRow = { id: string; username: string; expires: number };
 
+/**
+ * SQLite implementation of PasswordResetRequests storage.
+ * Backed by the shared `password_resets` table; `expires` is INTEGER (ms).
+ * Rows are keyed by the sha256 of the token; the token itself is not stored.
+ */
 class PasswordResetRequestsSQLite {
   db: SqliteDb;
   options: { maxAge: number };
@@ -123,7 +122,7 @@ class PasswordResetRequestsSQLite {
       const tx = this.db.transaction((items: ImportDoc[]) => {
         for (const d of items) {
           const id = d._id || d.id;
-          const expires = d.expires instanceof Date ? d.expires.getTime() : Number(d.expires);
+          const expires = importedExpiry(d.expires).getTime();
           stmt.run(id, d.username, expires);
         }
       });

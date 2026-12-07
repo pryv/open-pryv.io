@@ -51,7 +51,7 @@ interface EventStoreLike {
   deleteAttachment?: (userId: string, eventId: string, fileId: string, transaction: unknown) => Promise<EventWithAttachments>;
   getOne: (userId: string, eventId: string) => Promise<EventWithAttachments>;
   update: (userId: string, event: EventWithAttachments, transaction: unknown) => Promise<unknown>;
-  // Read-merge-write of one event (the local stores): the merged event, or false when it does not exist.
+  // Read-merge-write of one event (the local stores): the written event, null when `merge` returned null, false when it does not exist.
   updateWithMerge: (userId: string, eventId: string, merge: (stored: EventWithAttachments) => EventWithAttachments | null, transaction: unknown) => Promise<EventWithAttachments | null | false>;
   [k: string]: unknown;
 }
@@ -64,7 +64,9 @@ async function updateStoredEvent (es: EventStoreLike, userId: string, eventId: s
 }
 
 /**
- * Manages files storage for events (attachments & previews).
+ * Manages event attachment storage on the local filesystem, under each user's
+ * local directory: `attachments/<eventId>/<fileId>`. Previews are not stored
+ * here (the previews server writes them under `previewsDirPath`).
  */
 function EventFiles (this: EventFilesInstance): void { }
 
@@ -112,7 +114,14 @@ EventFiles.prototype.getAttachmentStream = async function (userId: string, event
 
 EventFiles.prototype.removeAttachment = async function (userId: string, eventId: string, fileId: string): Promise<void> {
   const filePath = getAttachmentPath(userId, eventId, fileId);
-  await fs.promises.unlink(filePath);
+  try {
+    await fs.promises.unlink(filePath);
+  } catch (err) {
+    // Already gone (lost, partly restored, an earlier delete interrupted):
+    // the attachment can still be removed from its event, as on the other
+    // file engines.
+    if ((err as { code?: unknown } | null)?.code !== 'ENOENT') throw err;
+  }
   await cleanupIfEmpty(path.dirname(filePath));
 };
 

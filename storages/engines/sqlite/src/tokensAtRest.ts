@@ -11,8 +11,9 @@
  * another key, and the operator passes of `bin/access-tokens.js` (status,
  * unprotect, rekey). Sessions live in the shared database. The same passes
  * seal the stored access `integrity`, the endpoint of pending deletion
- * notices and the peer endpoints of consent relationships, and the walk drops
- * the token of deleted accesses. Every pass is idempotent.
+ * notices, the peer endpoints of consent relationships and the webhook
+ * signing secrets, and the walk drops the token of deleted accesses. Every
+ * pass is idempotent.
  */
 
 import fs from 'node:fs';
@@ -161,15 +162,15 @@ async function tokensAtRestStatus (): Promise<Record<string, unknown>> {
   };
 }
 
+/** Rows listed by the tool (as on PostgreSQL). */
+const MAX_LISTED = 100;
+type Listed = Array<{ userId: string; id: string }>;
+
 /**
  * Rollback aid (core stopped). The marker is written first: from then on no
  * process converts rows again (tools, first uses), until a start of this
  * image (`protectTokensAtRest`) removes it.
  */
-/** Rows listed by the tool (as on PostgreSQL). */
-const MAX_LISTED = 100;
-type Listed = Array<{ userId: string; id: string }>;
-
 async function unprotectTokensAtRest (): Promise<Record<string, number | Listed>> {
   await usersDirectory();
   const { accesses, sessions, webhooks } = layer();

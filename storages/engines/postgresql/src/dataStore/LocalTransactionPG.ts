@@ -5,15 +5,17 @@
  * Refer to LICENSE file
  */
 
-/**
- * PostgreSQL transaction wrapper for the DataStore.
- */
 type PgClient = {
   query: (text: string, params?: unknown[]) => Promise<unknown>;
   release: (err?: unknown) => void;
 };
 type DbLike = { getClient: () => Promise<PgClient> };
 
+/**
+ * PostgreSQL transaction wrapper for the DataStore: `init()` takes a pooled
+ * client and opens the transaction, `exec()` runs the function on it, then
+ * commits (rolls back on error) and gives the client back.
+ */
 class LocalTransactionPG {
   db: DbLike;
   client: PgClient | null;

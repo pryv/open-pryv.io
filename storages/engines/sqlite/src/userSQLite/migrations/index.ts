@@ -51,7 +51,7 @@ async function migrateUserDBsIfNeeded (storage: StorageLike): Promise<{ migrated
     if (!fs.existsSync(v0dbPath)) {
       logger.info('OK for ' + userId);
       result.skipped++;
-      return; // skip as file exists
+      return; // no v0 file: nothing to migrate
     }
 
     const v1dbPath = await storage.dbgetPathForUser(userId);

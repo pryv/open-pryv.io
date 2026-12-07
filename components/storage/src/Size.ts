@@ -13,8 +13,9 @@ const { getMall } = require('mall');
 
 class Size {
   /**
-   * Computes and updates storage size for the given user.
-   *
+   * Computes and updates storage size for the given user (`dbDocuments`,
+   * `attachedFiles` account fields); returns the per-store information it was
+   * computed from.
    */
   async computeForUser (user: { id: string; [k: string]: unknown }) {
     const mall = await getMall();
@@ -28,7 +29,6 @@ class Size {
       if (entry.events?.count) dbDocuments += entry.events?.count;
       if (entry.files?.sizeKb) attachedFiles += entry.files?.sizeKb;
     }
-    // reconstruct previous system
     const storageUsed = {
       dbDocuments,
       attachedFiles

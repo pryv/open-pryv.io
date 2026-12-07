@@ -11,7 +11,7 @@
  * Single `platform_kv` table mirroring the rqlite engine's `keyValue`
  * shape (same key namespaces), so platform data migrates between the two
  * engines without transformation. Uniqueness-critical operations rely on
- * the PRIMARY KEY constraint — PostgreSQL is the serialization point.
+ * the PRIMARY KEY constraint: PostgreSQL is the serialization point.
  *
  * Single-core deployments only: PostgreSQL is not replicated across
  * cores, so multi-core platforms keep the rqlite engine (enforced at
@@ -31,6 +31,11 @@ import type {
 const require = createRequire(import.meta.url);
 const { anyCaseLikePattern, TRIMMED_CHARS } = require('../../../interfaces/platformStorage/anyCase.ts') as typeof import('../../../interfaces/platformStorage/anyCase.ts');
 const { parseUserRowEntry } = require('../../../interfaces/platformStorage/userRowKey.ts') as typeof import('../../../interfaces/platformStorage/userRowKey.ts');
+const { keyPrefixUpperBound } = require('../../../interfaces/platformStorage/keyPrefix.ts') as typeof import('../../../interfaces/platformStorage/keyPrefix.ts');
+
+// The keys starting with the prefix bound as $1, given the bound
+// `keyPrefixUpperBound` returns for it as $2.
+const KEY_PREFIX_RANGE = 'key COLLATE "C" >= $1 AND key COLLATE "C" < $2';
 
 interface PgQueryResult { rows: Array<Record<string, unknown>>; rowCount?: number | null }
 interface DbLike {
@@ -53,7 +58,8 @@ class DBpostgresql {
       'CREATE TABLE IF NOT EXISTS platform_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
     );
     // Keys in byte order, for the key ranges of `getUsersUniqueFieldAnyCase`
-    // (the primary key follows the database collation, which does not).
+    // and of the prefix scans (the primary key follows the database
+    // collation, which does not).
     // `IF NOT EXISTS` is not atomic across sessions: of two processes booting
     // at once, one may get `duplicate_table` (42P07) once the other created it.
     try {
@@ -85,10 +91,13 @@ class DBpostgresql {
     await this.db.query('DELETE FROM platform_kv WHERE key = $1', [key]);
   }
 
+  // The rows whose key starts with `prefix`, exactly: a key range in byte
+  // order (index `platform_kv_key_c`), not a LIKE, where `_` and `%` in the
+  // prefix would be wildcards.
   async #getWithPrefix (prefix: string): Promise<Row[]> {
     const res = await this.db.query(
-      "SELECT key, value FROM platform_kv WHERE key LIKE $1 || '%'",
-      [prefix]
+      `SELECT key, value FROM platform_kv WHERE ${KEY_PREFIX_RANGE}`,
+      [prefix, keyPrefixUpperBound(prefix)]
     );
     return res.rows as Row[];
   }
@@ -174,7 +183,7 @@ class DBpostgresql {
   // --- Migration methods --- //
 
   async exportAll (): Promise<PlatformEntry[]> {
-    // Only the two user-field namespaces — a bare 'user' prefix would also
+    // Only the two user-field namespaces: a bare 'user' prefix would also
     // match 'user-core/' rows, which parseEntry misreads (no username) and
     // importAll would then corrupt into bogus 'user-indexed/' keys.
     return [
@@ -268,8 +277,8 @@ class DBpostgresql {
   async moveCoreRows (prefix: string, fromCoreId: string, toCoreId: string): Promise<number> {
     checkKvPrefix('moveCoreRows', prefix);
     const res = await this.db.query(
-      "UPDATE platform_kv SET value = $1 WHERE key LIKE $2 || '%' AND value = $3",
-      [toCoreId, prefix, fromCoreId]
+      `UPDATE platform_kv SET value = $3 WHERE ${KEY_PREFIX_RANGE} AND value = $4`,
+      [prefix, keyPrefixUpperBound(prefix), toCoreId, fromCoreId]
     );
     return res.rowCount ?? 0;
   }
@@ -467,7 +476,7 @@ class DBpostgresql {
   async getAllMailTemplates (): Promise<Array<{ type: string, lang: string, part: string, pug: string }>> {
     const rows = await this.#getWithPrefix('mail-template/');
     return rows.map((row) => {
-      // key shape: `mail-template/<type>/<lang>/<part>` — segments never
+      // key shape: `mail-template/<type>/<lang>/<part>`; segments never
       // contain '/' (guarded by setMailTemplate callers).
       const parts = row.key.split('/');
       return {
@@ -488,8 +497,8 @@ class DBpostgresql {
     // accidentally wipe other langs.
     const prefix = 'mail-template/' + type + '/' + lang + '/';
     await this.db.query(
-      "DELETE FROM platform_kv WHERE key LIKE $1 || '%'",
-      [prefix]
+      `DELETE FROM platform_kv WHERE ${KEY_PREFIX_RANGE}`,
+      [prefix, keyPrefixUpperBound(prefix)]
     );
   }
 
@@ -503,7 +512,7 @@ class DBpostgresql {
    * Atomic set-if-absent. A single upsert whose DO-UPDATE clause only
    * fires on rows already past their expiresAt: the INSERT wins on a
    * missing key, the conditional UPDATE reclaims an expired row, and a
-   * live row leaves rowCount at 0 — so of N concurrent callers exactly
+   * live row leaves rowCount at 0, so of N concurrent callers exactly
    * ONE reports true. Access-state payloads are always JSON written by
    * this class, so the ::jsonb cast on the conflicting row is safe.
    */
@@ -554,7 +563,7 @@ class DBpostgresql {
   /**
    * Atomic get-and-delete. A single `DELETE … RETURNING value` locks and
    * removes the row, so of N concurrent consumers of the same key exactly
-   * ONE gets the value and the rest get an empty result — the single-use
+   * ONE gets the value and the rest get an empty result: the single-use
    * guarantee. Honours the same lazy-expiry as getAccessState.
    */
   async consumeAccessState (key: string): Promise<{ value: unknown, expiresAt: number } | null> {
@@ -611,7 +620,7 @@ class DBpostgresql {
           if (await this.replacePlatformKvIfValue(row.key, row.value, null)) removed++;
         }
       } catch (_) {
-        // malformed payload — drop it; safer than leaving rot.
+        // malformed payload: drop it; safer than leaving rot.
         await this.#delete(row.key);
         removed++;
       }
@@ -633,7 +642,7 @@ class DBpostgresql {
       try {
         parsed = JSON.parse(row.value);
       } catch (_) {
-        continue; // malformed — the sweep drops it; nothing actionable here.
+        continue; // malformed: the sweep drops it; nothing actionable here.
       }
       if (typeof parsed.expiresAt === 'number' && now > parsed.expiresAt) {
         // Strip the internal 'access-state/' namespace so callers see the same
@@ -692,7 +701,8 @@ class DBpostgresql {
 }
 
 // `_` and `%` are SQL LIKE wildcards: rejected in the caller's prefix (same
-// rule as the rqlite engine).
+// rule as the rqlite engine; the prefix scans no longer use LIKE, the rule
+// stays the methods' contract).
 function checkKvPrefix (method: string, prefix: string): void {
   if (typeof prefix !== 'string' || prefix.length === 0) {
     throw new Error(`${method}: prefix must be a non-empty string`);

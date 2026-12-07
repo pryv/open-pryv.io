@@ -47,12 +47,12 @@ export { getParamsByStore, getStoreOptionsFromParams, getStoreQueryFromParams, n
  * @typedef {Object} EventsGetQuery
  * @property {string} [id] - an event id
  * @property {Array<StreamQuery>} [streams] - an array of stream queries (see StreamQuery)
- * @property {('trashed'|'all'|null)} [state=null] - get only trashed, all document or non-trashed events (default is non-trashed)
+ * @property {('default'|'trashed'|'all')} [state='default'] - get only trashed, all or non-trashed events (default is non-trashed)
  * @property {Array<EventType>} [types] - reduce scope of events to a set of types
- * @property {timestamp} [fromTime] - events with a time of endTime after this timestamp
- * @property {timestamp} [toTime] - events with a time of endTime before this timestamp
+ * @property {timestamp} [fromTime] - events ending at or after this timestamp (running ones included when the range covers now)
+ * @property {timestamp} [toTime] - events with a time at or before this timestamp
  * @property {timestamp} [modifiedSince] - events modified after this timestamp
- * @property {boolean} [running] - events with an EndTime "null"
+ * @property {boolean} [running] - events with an endTime "null"
  */
 
 /**
@@ -101,7 +101,7 @@ function getParamsByStore (params: EventsParams): ParamsByStore {
   if (Object.keys(paramsByStore).length === 0) { // default is local + account
     paramsByStore.local = structuredClone(params);
     delete paramsByStore.local.streams;
-    // Also query account store — account events live in a separate store
+    // Also query account store: account events live in a separate store
     paramsByStore[storeDataUtils.AccountStoreId] = structuredClone(params);
     delete paramsByStore[storeDataUtils.AccountStoreId].streams;
   }

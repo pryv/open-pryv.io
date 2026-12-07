@@ -12,6 +12,7 @@ Storage engines are self-contained plugins that provide implementations for one 
 | `seriesStorage` | Time-series data (HF events) |
 | `fileStorage` | Event file attachments |
 | `auditStorage` | Per-user audit records |
+| `managedStorage` | Per-account streams and events the platform owner controls (the `_managed` store, when `managedStorage.active`) |
 
 ## Directory Structure
 
@@ -29,12 +30,13 @@ storages/
     seriesStorage/
     fileStorage/
     auditStorage/
+    managedStorage/
     migrations/           # Schema migration runner shared by the engines
     backup/               # Backup reader / writer contracts
 
   engines/                # One folder per engine
     postgresql/           # every storage type
-    sqlite/               # baseStorage, dataStore, seriesStorage, auditStorage
+    sqlite/               # baseStorage, dataStore, seriesStorage, auditStorage, managedStorage
     rqlite/               # platformStorage
     filesystem/           # fileStorage
     s3/                   # fileStorage
@@ -45,7 +47,7 @@ Each engine folder holds a `manifest.json` and the entrypoint it names (`src/ind
 
 ## Engine manifest.json
 
-Only storage / service-core integration fields. Standard package metadata (name, version) belongs in `package.json`.
+Only the fields integrating the engine with this server. Standard package metadata (name, version) belongs in `package.json`.
 
 ```json
 {
@@ -71,14 +73,16 @@ requires:
 
 | Storage type | Required exports |
 |---|---|
-| `baseStorage` | `initStorageLayer`, `getUserAccountStorage`, `getUsersLocalIndex` |
+| `baseStorage` | `initStorageLayer`, `getUserAccountStorage`, `getUsersLocalIndex`, `getTokensAtRest` |
 | `dataStore` | `getDataStoreModule` |
 | `platformStorage` | `createPlatformDB` |
 | `seriesStorage` | `createSeriesConnection` |
 | `fileStorage` | `createFileStorage` |
 | `auditStorage` | `createAuditStorage` |
+| `managedStorage` | `createManagedDataStore` |
 
-plus `init(config, getLogger, internals)`, called by `storages/index.ts` before any of them.
+plus an optional `init(config, getLogger, internals)`, called by `storages/index.ts` before any of them, only when
+every internal the engine requires is registered.
 
 ## Configuration
 
@@ -94,6 +98,8 @@ storages:
     engine: filesystem     # fileStorage
   audit:
     engine: sqlite         # auditStorage
+  managed:
+    engine: null           # managedStorage (null or absent: the base engine)
   engines:
     postgresql:
       host: 127.0.0.1
@@ -109,7 +115,7 @@ storage type it is chosen for stops the boot.
 
 Engines request host capabilities via `requiredInternals` in their manifest. Registered by `storages/index.ts`:
 
-- `databasePG`: the PostgreSQL connection, when PostgreSQL is in use
+- `databasePG`: the PostgreSQL connection, when PostgreSQL is the base engine
 - `storageLayer`: the storage layer instance
 - `userLocalDirectory`: resolves per-user local filesystem paths
 - `getEventFiles`: the event attachments store

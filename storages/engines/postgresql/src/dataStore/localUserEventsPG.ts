@@ -15,7 +15,7 @@ const require = createRequire(import.meta.url);
 
 /**
  * Options for a single event update.
- * - onlyIfNotTrashed: compare-and-set — apply only while the event is still
+ * - onlyIfNotTrashed: compare-and-set; apply only while the event is still
  *   untrashed, so exactly one of N concurrent callers can flip it.
  * - skipVersioning: do not snapshot the pre-update row into history. For an
  *   update whose purpose is to REMOVE something from the row, a version row
@@ -151,9 +151,9 @@ function rowToEvent (row: Record<string, unknown> | null | undefined): EventLike
       event[prop] = val;
     }
   }
-  // Remove trashed=false (matches MongoDB behaviour)
+  // Remove trashed=false: an untrashed event carries no `trashed`
   if (event.trashed === false) delete event.trashed;
-  // Remove deleted if null (matches MongoDB behaviour)
+  // Remove deleted if null: only a deletion record carries `deleted`
   if (event.deleted == null) delete event.deleted;
   // Remove headId if null
   if (event.headId == null) delete event.headId;
@@ -182,7 +182,7 @@ const USER_EVENTS_IMPL = {
   },
 
   async getOne (this: Store, userId: string, eventId: string): Promise<EventLike | null> {
-    // Return the event regardless of deletion status (matching MongoDB behavior).
+    // Return the event regardless of deletion status (a deletion record too).
     // Only exclude versioned copies (head_id IS NULL = current head).
     const res = await this.db.query(
       `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2 AND head_id IS NULL`,
@@ -356,35 +356,57 @@ const USER_EVENTS_IMPL = {
   },
 
   /**
-   * @param onlyIfNotTrashed compare-and-set: apply only while the event is
-   *   still untrashed, so exactly one of N concurrent callers can flip it.
-   *   Returns false for the losers instead of overwriting each other.
+   * Replace the event's columns with `eventData` (every property but `id`).
+   * @param opts see `UpdateOpts`; with `onlyIfNotTrashed` the losers of a
+   *   race get false instead of overwriting each other.
+   * @returns true when the event was updated; false when no row matched (a
+   *   lost compare-and-set, or the event is gone) or there was nothing to set
    */
   async update (this: Store, userId: string, eventData: EventLike, transaction: Transaction, opts?: UpdateOpts): Promise<boolean> {
     const onlyIfNotTrashed = opts?.onlyIfNotTrashed;
     const queryFn: QueryFn = transaction ? transaction.query.bind(transaction) : this.db.query.bind(this.db);
-    if (!opts?.skipVersioning) await this._generateVersionIfNeeded(userId, eventData.id, null, queryFn);
+    const apply = async (q: QueryFn, casClause: string): Promise<boolean> => {
+      try {
+        const { setClauses, params } = buildSetClauses(userId, eventData);
+        if (setClauses.length === 0) return false;
 
-    try {
-      const { setClauses, params } = buildSetClauses(userId, eventData);
-      if (setClauses.length === 0) return false;
+        const sql = `UPDATE ${this.t.events} SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2${casClause}`;
+        const res = await q(sql, params);
+        // No event updated (a CAS miss, or the event or its account is gone):
+        // nothing to link in event_streams.
+        if (res.rowCount !== 1) return false;
 
-      const casClause = onlyIfNotTrashed ? ' AND (trashed IS NULL OR trashed = FALSE)' : '';
-      const sql = `UPDATE ${this.t.events} SET ${setClauses.join(', ')} WHERE user_id = $1 AND id = $2${casClause}`;
-      const res = await queryFn(sql, params);
-      // No event updated (a CAS miss, or the event or its account is gone):
-      // nothing to link in event_streams.
-      if (res.rowCount !== 1) return false;
+        // Sync event_streams if streamIds changed
+        if (eventData.streamIds) {
+          await this._syncEventStreams(userId, eventData.id, eventData.streamIds, q);
+        }
 
-      // Sync event_streams if streamIds changed
-      if (eventData.streamIds) {
-        await this._syncEventStreams(userId, eventData.id, eventData.streamIds, queryFn);
+        return true;
+      } catch (err: unknown) {
+        throw errors.unexpectedError(err);
       }
+    };
 
-      return true;
-    } catch (err: unknown) {
-      throw errors.unexpectedError(err);
+    if (onlyIfNotTrashed && keepsHistory(this.settings?.versioning) && !opts?.skipVersioning) {
+      // Compare-and-set with history: a version row only for an update that
+      // applies, so the check, the version and the update run under the row
+      // lock, in one transaction (the caller's, or one of its own).
+      const run = async (q: QueryFn): Promise<boolean> => {
+        if (Object.keys(eventData).every((k) => k === 'id')) return false; // nothing to set
+        const res = await q(
+          `SELECT * FROM ${this.t.events} WHERE user_id = $1 AND id = $2 AND (trashed IS NULL OR trashed = FALSE) FOR UPDATE`,
+          [userId, eventData.id]
+        );
+        if (res.rows.length === 0) return false;
+        await this._generateVersionIfNeeded(userId, eventData.id, rowToEvent(res.rows[0]), q);
+        return await apply(q, '');
+      };
+      if (transaction) return await run(queryFn);
+      return await this.db.withTransaction((client) => run(client.query.bind(client)));
     }
+
+    if (!opts?.skipVersioning) await this._generateVersionIfNeeded(userId, eventData.id, null, queryFn);
+    return await apply(queryFn, onlyIfNotTrashed ? ' AND (trashed IS NULL OR trashed = FALSE)' : '');
   },
 
   /**
@@ -658,21 +680,16 @@ const USER_EVENTS_IMPL = {
 
   async removeAllNonAccountEventsForUser (this: Store, userId: string): Promise<void> {
     const allAccountStreamIds = this.accountStreamIds;
+    // Events first, then the junction rows left without their event: a
+    // junction insert in flight holds its event row (see _syncEventStreams),
+    // so the event delete waits for it and the junction delete removes it.
     if (allAccountStreamIds.length === 0) {
-      await this.db.query(`DELETE FROM ${this.t.eventStreams} WHERE user_id = $1`, [userId]);
       await this.db.query(`DELETE FROM ${this.t.events} WHERE user_id = $1`, [userId]);
+      await this.db.query(`DELETE FROM ${this.t.eventStreams} WHERE user_id = $1`, [userId]);
     } else {
-      // Delete events that do NOT have any account stream in their streamIds
+      // Delete events that do NOT have any account stream in their streamIds,
+      // found through the junction table.
       const placeholders = allAccountStreamIds.map((_, i) => `$${i + 2}`).join(', ');
-      // Use the junction table to find events with account streams, then delete the rest
-      await this.db.query(
-        `DELETE FROM ${this.t.eventStreams} WHERE user_id = $1
-         AND event_id NOT IN (
-           SELECT DISTINCT event_id FROM ${this.t.eventStreams}
-           WHERE user_id = $1 AND stream_id IN (${placeholders})
-         )`,
-        [userId, ...allAccountStreamIds]
-      );
       await this.db.query(
         `DELETE FROM ${this.t.events} WHERE user_id = $1
          AND id NOT IN (
@@ -680,6 +697,11 @@ const USER_EVENTS_IMPL = {
            WHERE user_id = $1 AND stream_id IN (${placeholders})
          )`,
         [userId, ...allAccountStreamIds]
+      );
+      await this.db.query(
+        `DELETE FROM ${this.t.eventStreams} es WHERE es.user_id = $1
+         AND NOT EXISTS (SELECT 1 FROM ${this.t.events} e WHERE e.user_id = $1 AND e.id = es.event_id)`,
+        [userId]
       );
     }
     await this.eventsFileStorage.removeAllForUser(userId);
@@ -697,8 +719,8 @@ function createUserEventsPG (tables: EventTables) {
   return ds.createUserEvents(Object.assign({}, USER_EVENTS_IMPL, { t: Object.freeze(Object.assign({}, tables)) }));
 }
 
-// Expose rowToEvent for use by StorageLayer.iterateAllEvents
-// (also exported below as a named binding, but consumers reach for it via the userEvents namespace).
+// rowToEvent is also attached to userEvents; StorageLayer.iterateAllEvents
+// (the engine's index.ts) and the managed store import the named export.
 const userEventsWithRow = Object.assign(userEvents, { rowToEvent });
 
 export { userEventsWithRow as userEvents, rowToEvent, convertJsonCondition, createUserEventsPG, LOCAL_EVENT_TABLES };
