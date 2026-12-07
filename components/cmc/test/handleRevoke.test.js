@@ -1245,4 +1245,42 @@ describe('[CMCHR] cmc/handleRevoke', () => {
       assert.equal('inviteEventId' in content, false);
     });
   });
+
+  describe('[CMCHR-NC] the notice content, shared with the end of a losing accept', () => {
+    const { revokeNoticeContent } = require('../src/handleRevoke.ts');
+    const FULL = {
+      ...COUNTERPARTY_ACCESS,
+      clientData: {
+        cmc: {
+          ...COUNTERPARTY_ACCESS.clientData.cmc,
+          scopeStreamId: ':_cmc:apps:my-app:study-1',
+          offerEventId: 'offer-evt-1',
+          acceptEventId: 'accept-evt-1',
+          inviteEventId: 'invite-evt-1',
+        },
+      },
+    };
+
+    it('[RVN1] revokeNoticeContent gives the body handleRevoke sends; without a reason none is sent', async () => {
+      const mall = fakeMall([FULL]);
+      const { fetch, calls } = fakeFetch({ status: 201, body: {} });
+      const r = await handleRevoke({
+        userId: 'u1',
+        triggerEvent: { type: 'consent/revoke-cmc', streamIds: [':_cmc:apps:my-app:study-1'], content: { accessId: 'acc-counterparty', reason: { en: 'done' } } },
+        selfIdentity: SELF,
+        deps: { triggerAccess: CAN_DELETE, mall, fetch },
+      });
+      assert.equal(r.ok, true, JSON.stringify(r));
+      const sent = JSON.parse(calls[0].init.body).content;
+      const built = JSON.parse(JSON.stringify(revokeNoticeContent(FULL, SELF, { en: 'done' })));
+      assert.equal(typeof sent.revokedAt, 'number');
+      assert.ok(Math.abs(built.revokedAt - sent.revokedAt) < 5);
+      assert.deepEqual({ ...built, revokedAt: 0 }, { ...sent, revokedAt: 0 });
+      assert.deepEqual(Object.keys(sent).sort(), ['acceptEventId', 'accessId', 'appCode', 'from', 'inviteEventId', 'offerEventId', 'reason', 'revokedAt', 'scopeStreamId']);
+      const bare = JSON.parse(JSON.stringify(revokeNoticeContent(FULL, SELF)));
+      assert.equal('reason' in bare, false);
+      const v = require('../src/validators.ts').validateRevoke(bare);
+      assert.equal(v.valid, true, JSON.stringify(v.errors));
+    });
+  });
 });

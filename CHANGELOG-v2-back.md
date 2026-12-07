@@ -65,6 +65,23 @@
   leave no prepared statement on the connection).
 
 
+### CMC: the relationship of a losing accept is ended at its refusal
+
+- New `components/cmc/src/losingAccept.ts`, `endLosingRelationship`: on a fresh read of the accesses, with three
+  guards (the relationship carries the link's `capabilityId` and the `counterparty` role; the link names a consumer
+  other than it; another access, or the invite's `backChannelAccessId`, is that consumer), it sweeps the member
+  accesses of the grant, ends the record (`recordEnd`, `endedBy: 'self'`), deletes the access and only then posts
+  the revoke notice once (`deliverRevokeWithRetry({ attempts: 1 })`, queued with `retryQueue.enqueueDelivery` when
+  the loop runs). A surviving access returns before anything is posted, so the accepter's grant stays alive for the
+  retry's grant check. Never `stampRevokedFromRelationship`, never a write on the invite or the link.
+- `handleIncomingAccept`: the three `cmc-capability-consumed` refusals (first read, re-read before the mint, the
+  consume) call it through `endLoserAndRefuse` when the accept's relationship exists; a surviving access fails
+  `cmc-revoke-delete-failed` (retryable), an unreadable guard read `cmc-incoming-accept-capability-unreadable`.
+  Its deps take `enqueueRetries` (dispatch already passes its own).
+- `handleRevoke`: the notice content is built by the exported `revokeNoticeContent` (no behaviour change);
+  `deliverRevokeWithRetry` is exported.
+
+
 ### CMC: a received accept is recorded before it is handled; a re-run is judged
 
 - `dispatch` writes a pending trigger record for an accept received through an invite link before its `delivered`
