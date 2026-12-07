@@ -2296,5 +2296,53 @@ describe('[CMCIA] cmc/handleIncomingAccept', () => {
         assert.equal(recordOf(mall, 'alice').state, 'ended', row);
       }
     });
+
+    it('[IA55] small branches: a delete that throws once the access is gone ends it; a notice that cannot be queued is failed, the relationship still ended; an invite of another type is no proof; a malformed endpoint is never queued', async () => {
+      // The delete throws something else, but the access is no longer listed.
+      const thrown = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [ALICE_OWN(), BOB_REL()] });
+      const del = thrown.accesses.delete;
+      thrown.accesses.delete = async (u, p) => { await del(u, p); throw new Error('timeout after the write'); };
+      const t = await run(thrown, { retryContext: RETRY });
+      assert.equal(t.r.reason, CmcErrorIds.CAPABILITY_CONSUMED, JSON.stringify(t.r));
+      assert.equal(t.r.detail.relationshipEnded, true);
+      assert.equal(revokesIn(t.posted).length, 1);
+
+      // The accepter's core is down and the queue write fails.
+      const noQueue = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [ALICE_OWN(), BOB_REL()] });
+      const create = noQueue.events.create;
+      noQueue.events.create = async (u, p) => { if (p.type === C.ET_RETRY) throw new Error('storage down'); return create(u, p); };
+      const { fetch } = answering(503);
+      const q = await run(noQueue, { retryContext: RETRY, fetch });
+      assert.equal(q.r.detail.relationshipEnded, true, JSON.stringify(q.r));
+      assert.equal(q.r.detail.notice, 'failed');
+      assert.deepEqual(noQueue.calls.deleted, ['acc-alice']);
+
+      // The invite id names an event that is not an invite.
+      const other = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [ALICE_OWN()] });
+      Object.assign(other.events.rows.get('invite-1'), { type: C.ET_ACCEPT, content: { backChannelAccessId: 'acc-bob' } });
+      const o = await run(other, { retryContext: RETRY });
+      assert.equal(o.r.detail.notEnded, 'consumer-not-identified', JSON.stringify(o.r));
+      assert.deepEqual(other.calls.deleted, []);
+
+      // An endpoint the post cannot parse (no token): failed, never queued, the relationship still ended.
+      const { endLosingRelationship } = require('../src/losingAccept.ts');
+      const malformed = resumeStore({ state: 'consumed', consumedBy: consumedByRef('acc-bob'), relationships: [{ ...ALICE_OWN(), peerEndpoints: null }, BOB_REL()] });
+      const sent = answering(201);
+      const out = await endLosingRelationship({
+        userId: 'u1',
+        loserAccessId: 'acc-alice',
+        capabilityId: 'cap-xyz',
+        consumedBy: consumedByRef('acc-bob'),
+        grantedApiEndpoint: 'https://accepter.pryv.me/',
+        inviteEventId: 'invite-1',
+        acceptEvent: { id: 'accept-1' },
+        selfIdentity: SELF,
+        deps: { mall: malformed, fetch: sent.fetch, retryContext: RETRY },
+      });
+      assert.deepEqual(out, { ended: true, notice: 'failed' });
+      assert.deepEqual(sent.posted, []);
+      assert.equal(retryRecordsIn(malformed).length, 0, 'not queued');
+      assert.deepEqual(malformed.calls.deleted, ['acc-alice']);
+    });
   });
 });

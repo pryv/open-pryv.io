@@ -59,6 +59,10 @@ import type { PeerHostPolicy } from 'business/src/outbound/peerAllowList.ts';
 
 type Notice = 'delivered' | 'queued' | 'failed' | 'none';
 
+// deliverRevokeWithRetry's reason when the post threw: only the endpoint
+// parser throws (postToPeer reports every other failure as its result).
+const REVOKE_DELIVERY_THREW = 'cmc-revoke-delivery-threw';
+
 type LosingAcceptOutcome =
   | { ended: true; notice: Notice }
   // Nothing ended: the relationship is gone already, is not this link's, is
@@ -235,29 +239,24 @@ async function tellAccepter (params: {
   const { userId, loser, endpoint, deps } = params;
   if (typeof endpoint !== 'string' || endpoint.length === 0 || typeof deps.fetch !== 'function') return 'none';
   const content = revokeNoticeContent(loser, params.selfIdentity);
-  let delivery: Awaited<ReturnType<typeof deliverRevokeWithRetry>>;
-  try {
-    delivery = await deliverRevokeWithRetry({
-      apiEndpoint: endpoint,
-      content,
-      deps: { fetch: deps.fetch as FetchLike, timeoutMs: deps.timeoutMs, logger: deps.logger, peerPolicy: deps.peerPolicy },
-      // Bounded by the outbound timeout: a live handling is already late.
-      attempts: 1,
-    });
-  } catch (err: unknown) {
-    // Only the endpoint parser throws: a malformed endpoint is never retried.
-    deps.logger?.warn?.('cmc/losingAccept: the revoke notice could not be sent', {
-      accessId: loser.id, error: String((err as Error)?.message || err),
-    });
-    return 'failed';
-  }
+  // Never throws: a failure of any kind is its result.
+  const delivery = await deliverRevokeWithRetry({
+    apiEndpoint: endpoint,
+    content,
+    deps: { fetch: deps.fetch as FetchLike, timeoutMs: deps.timeoutMs, logger: deps.logger, peerPolicy: deps.peerPolicy },
+    // Bounded by the outbound timeout: a live handling is already late.
+    attempts: 1,
+  });
   if (delivery.ok) return 'delivered';
   const peerHost = outbound.stripCredentials(endpoint);
   // Queued as `handleRevoke` queues its notice: when the loop runs (the
   // wiring says so, or this is its own re-dispatch), never for a 4xx (the
-  // peer's answer) nor a refused destination.
+  // peer's answer) nor a refused destination; nor for a post that threw,
+  // which only a malformed endpoint makes (it would fail the same way for
+  // hours).
   const loopWillSend = deps.enqueueRetries === true || deps.retryContext != null;
-  if (loopWillSend && delivery.reason !== 'http-4xx' && delivery.reason !== 'refused' && typeof deps.mall.events?.create === 'function') {
+  const retryable = delivery.reason !== 'http-4xx' && delivery.reason !== 'refused' && delivery.reason !== REVOKE_DELIVERY_THREW;
+  if (loopWillSend && retryable && typeof deps.mall.events?.create === 'function') {
     try {
       await retryQueue.enqueueDelivery({
         userId,
