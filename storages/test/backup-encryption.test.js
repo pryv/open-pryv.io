@@ -515,6 +515,36 @@ describe('[BENC] backup encryption', () => {
       }
     });
 
+    /** An encrypted chain at `root`: the full run and one incremental run `incId`. */
+    async function writeTwoRunChain (root, chainId, incId) {
+      const full = createFilesystemBackupWriter(root, { compress: false, encryptor: createBackupEncryptor({ passphrase: 'pw' }), run: { runId: 'full', path: '.', parentRunId: null, chainId } });
+      const fu = await full.openUser(userId, username);
+      await fu.writeStreams(streams);
+      await fu.writeEvents(events);
+      await full.writeManifest({ coreVersion: 'test', config: {}, backupType: 'full', snapshotBefore: 100, backupTimestamp: 1, userManifests: [await fu.close()] });
+      const inc = createFilesystemBackupWriter(root, { compress: false, encryptor: createBackupEncryptor({ passphrase: 'pw' }), run: { runId: incId, path: 'incrementals/' + incId, parentRunId: 'full', chainId } });
+      const iu = await inc.openUser(userId, username);
+      await iu.writeStreams([{ id: 's1', name: 'Diary renamed' }]);
+      await inc.writeManifest({ coreVersion: 'test', config: {}, backupType: 'incremental', snapshotBefore: 200, backupTimestamp: 2, userManifests: [await iu.close()] });
+    }
+
+    it('[BKCS4] an incremental run without its encryption.json stops the script, naming the run', async () => {
+      const { spawnSync } = require('node:child_process');
+      const incId = '20261013T142501Z-1b2c3d4e';
+      const root = path.join(tmp, 'chain');
+      await writeTwoRunChain(root, '34'.repeat(16), incId);
+      fs.rmSync(path.join(root, 'incrementals', incId, 'encryption.json'));
+      const r = spawnSync(process.execPath, [path.join(root, 'decrypt-backup.mjs'), root, '--passphrase', 'pw', '--out', path.join(tmp, 'm1')], { encoding: 'utf8' });
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, new RegExp('incrementals/' + incId + ': no encryption.json'));
+      // The run directory gone whole, while chain.json lists it: reported too.
+      fs.rmSync(path.join(root, 'incrementals', incId), { recursive: true });
+      const gone = spawnSync(process.execPath, [path.join(root, 'decrypt-backup.mjs'), root, '--passphrase', 'pw', '--ignore-damaged', '--out', path.join(tmp, 'm2')], { encoding: 'utf8' });
+      assert.strictEqual(gone.status, 1, gone.stdout + gone.stderr);
+      assert.match(gone.stderr, new RegExp('incrementals/' + incId + ': no encryption.json'));
+      assert.ok(fs.existsSync(path.join(tmp, 'm2', 'users', userId, 'streams.jsonl')), 'the full run is still written with --ignore-damaged');
+    });
+
     /** Run the bundled script; resolves { status, stdout, stderr } (no throw on exit 1). */
     function runScript (script, args, opts = {}) {
       const { spawnSync } = require('node:child_process');

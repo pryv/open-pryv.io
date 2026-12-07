@@ -333,11 +333,24 @@ function main () {
   for (const rel of tree.special) damage(rel, 'not a regular file (symbolic link or special file): not read');
   for (const rel of tree.ignored) console.log('Ignored ' + rel + ' (not a file of the backup)');
   const byRun = new Map();
+  // Run directories without their encryption.json: their files fall to the
+  // root, which does not read incrementals/; reported, never skipped silently.
+  const noEnvelope = new Set();
   for (const rel of tree.files) {
     const runRoot = runRootOf(args.dir, rel);
+    const parts = rel.split(path.sep);
+    if (!alone && runRoot === '.' && parts[0] === 'incrementals' && parts.length > 2 && !isLitterFile(parts[parts.length - 1])) {
+      noEnvelope.add(path.join(parts[0], parts[1]));
+    }
     if (!byRun.has(runRoot)) byRun.set(runRoot, []);
     byRun.get(runRoot).push(rel);
   }
+  for (const run of (chainInfo != null && Array.isArray(chainInfo.runs) ? chainInfo.runs : [])) {
+    if (run == null || typeof run.path !== 'string' || run.path === '.') continue;
+    const runDir = path.join(...run.path.split('/'));
+    if (!fs.existsSync(path.join(args.dir, runDir, 'encryption.json'))) noEnvelope.add(runDir);
+  }
+  for (const runDir of noEnvelope) damage(runDir, 'no encryption.json: the run is not decrypted');
   let n = 0;
   for (const [runRoot, rels] of byRun) {
     const runLabel = alone ? path.basename(path.resolve(args.dir)) : (runRoot === '.' ? 'full' : path.basename(runRoot));
