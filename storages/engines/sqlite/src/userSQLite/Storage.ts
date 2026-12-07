@@ -45,7 +45,9 @@ class SqliteStorage {
     }
     this.initialized = true;
     await _internals.userLocalDirectory.init();
-    await migrations.migrateUserDBsIfNeeded(this);
+    // The v0 files are audit trails: only an audit storage takes them over
+    // (it writes the marker that stops the migration for good).
+    if (this.options.userEvents !== true) await migrations.migrateUserDBsIfNeeded(this);
     this.logger.debug('DB initialized');
     return this;
   }

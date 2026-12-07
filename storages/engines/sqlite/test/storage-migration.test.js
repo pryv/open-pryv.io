@@ -62,6 +62,37 @@ describe('[SQLM] SQLite user-centric storage migration', () => {
     storage.close();
   });
 
+  it('[SQAM1] a storage of the users\' own events leaves the v0 audit files to the audit storage', async function () {
+    // without the guard the events storage would migrate the 32 MB fixture
+    this.timeout(90000);
+    const fs = require('node:fs');
+    const srcDir = path.join(__dirname, './support/migration-userDirV0');
+    const tempUserDir = path.join(os.tmpdir(), 'pryv.io-test-userdir-' + Math.random().toString(36).substring(2, 8));
+    await copy(srcDir, tempUserDir);
+    try {
+      setUserBasePathTestOnly(tempUserDir);
+      const v0Before = filesNamed(tempUserDir, 'audit.sqlite');
+      assert.ok(v0Before.length > 0, 'the fixture holds v0 audit files');
+      const events = new Storage('local', { userEvents: true });
+      await events.init();
+      events.close();
+      assert.deepStrictEqual(filesNamed(tempUserDir, 'local-1.0.0.sqlite'), [], 'no audit record moved into an events file');
+      assert.deepStrictEqual(filesNamed(tempUserDir, 'audit.sqlite'), v0Before, 'v0 audit files left in place');
+      assert.strictEqual(await pathExists(path.join(tempUserDir, 'audit-db-version-1.0.0.txt')), false, 'the audit migration is still to run');
+    } finally {
+      setUserBasePathTestOnly();
+      fs.rmSync(tempUserDir, { recursive: true, force: true });
+    }
+
+    function filesNamed (dir, name) {
+      const found = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true, recursive: true })) {
+        if (entry.isFile() && entry.name === name) found.push(path.join(entry.parentPath, entry.name));
+      }
+      return found.sort();
+    }
+  });
+
   it('[SMNW1] the shared files of the users base directory raise no warning; an odd entry inside the user tree still does', async function () {
     const fs = require('node:fs');
     const { foreachUserDirectory } = require('storages/engines/sqlite/src/userSQLite/migrations/index.ts');
