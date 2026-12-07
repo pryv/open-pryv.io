@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### PostgreSQL: one cursor name for every streamed read
+
+- `DatabasePG.queryIterable` declares its cursor as `pryv_cursor` for every read (was `pryv_cursor_<n>`, a new name
+  per read): each read's `DECLARE` and `FETCH` were a distinct statement text, so with `pg_stat_statements` (and
+  `track_utility`, its default) every streamed read added its own entries. One name is enough: the cursor lives in
+  the read's own transaction, on a client checked out for that read alone, and is closed by its commit or rollback
+  before the client goes back to the pool (else the client is discarded). Test `[PGQIA]`: one `DECLARE` and one
+  `FETCH` text over repeated reads, reads nested in another's loop and interleaved reads each complete, no cursor left.
+
 ### API results: a source failing while drained is mapped to an API error
 
 - `Result.toObject` (the drain used by `callBatch`, socket.io and `callAudited`) now hands up a source's failure
