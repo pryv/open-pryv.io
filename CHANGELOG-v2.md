@@ -49,6 +49,17 @@ Operators: these settings can be changed once for the whole platform, from the p
 - **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that use
   it (on a rollback to an earlier release, remove them). A core of an earlier release ignores the new rows.
 
+### Fix: command-line tools print only their output on stdout
+
+With console logs on (as `production-config.yml` has them), `bin/admin.js limits report --json`,
+`bin/admin.js cmc audit-peers --json`, `bin/platform-config.js export` and the other `bin/` tools
+printed log lines on stdout before their output, so `... --json | jq` failed. Every tool except
+`bin/master.js` now sends its console logs to stderr (`logs.console.stderr`, already the case for
+`bin/mail.js`, `bin/breach-scope.js`, `bin/integrity-check.js`, `bin/dns-records.js`,
+`bin/oauth-client.js` and `bin/observability.js`). The logs stay visible in the terminal and in
+`docker exec` output; a script that read them from stdout reads them from stderr now.
+
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

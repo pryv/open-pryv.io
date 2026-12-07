@@ -58,6 +58,10 @@ require('@pryv/boiler').init({
   baseFilesDir: path.resolve(__dirname, '../'),
   baseConfigDir: path.resolve(__dirname, '../config/'),
   extraConfigs: [{
+    // stdout carries the command's output: logs go to stderr.
+    scope: 'cli-logs-stderr',
+    data: { logs: { console: { stderr: true } } }
+  }, {
     scope: 'serviceInfo',
     key: 'service',
     urlFromKey: 'serviceInfoUrl'
