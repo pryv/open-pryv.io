@@ -8,7 +8,8 @@
 /**
  * Keyed hash for the store keys built from a client address or an email: the
  * failed-password and password-reset budgets, the /reg/access creation budget,
- * the email challenges and verification-mail slots (platform database), and the
+ * the email challenges, verification codes and verification-mail slots
+ * (platform database), and the
  * per-address budgets and markers of the unauthenticated routes (cluster store).
  * A listing of those keys under a plain sha256 is reversed by enumerating
  * addresses or running a mailing list through it. An HMAC under a platform-wide

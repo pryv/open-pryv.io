@@ -35,6 +35,7 @@ function makeFakeDB () {
     async setDnsRecord (sub, records) { dns.set(sub, records); },
     async getDnsRecord (sub) { return dns.get(sub) ?? null; },
     async deleteDnsRecord (sub) { dns.delete(sub); },
+    async getAllCoreInfos () { return [...coreInfos.values()]; },
     _coreInfos: coreInfos,
     _dns: dns
   };
@@ -283,6 +284,21 @@ describe('[BOOTSTRAPCLI] cliOps', function () {
       new TokenStore({ path: tokensPath }).mint({ coreId: 'core-c' });
       await assert.rejects(cliOps.newCore(optsIn(tmp, makeFakeDB(), { coreId: 'core-c', tokensPath, outPath: badOut })), /EISDIR|illegal operation/);
       assert.equal(cliOps.listTokens({ tokensPath }).length, 1);
+    });
+
+    it('[BNCX5] --replace with another IP removes the previous IP from lsc unless another core has it', async () => {
+      const db = makeFakeDB();
+      db._coreInfos.set('core-a', { id: 'core-a', ip: '198.51.100.1', url: null, hosting: 'eu', available: true });
+      db._dns.set('lsc', { a: ['198.51.100.1'] });
+      await cliOps.newCore(optsIn(tmp, db, { ip: '203.0.113.7' }));
+      assert.deepEqual(db._dns.get('lsc'), { a: ['198.51.100.1', '203.0.113.7'] });
+      await cliOps.newCore(optsIn(tmp, db, { replace: true, ip: '203.0.113.8', outPath: path.join(tmp, 'bundle2.age') }));
+      assert.deepEqual(db._dns.get('lsc'), { a: ['198.51.100.1', '203.0.113.8'] });
+      assert.deepEqual(db._dns.get('core-b'), { a: ['203.0.113.8'] });
+      // An IP another core also has stays listed.
+      db._coreInfos.set('core-c', { id: 'core-c', ip: '203.0.113.8', url: null, hosting: 'eu', available: true });
+      await cliOps.newCore(optsIn(tmp, db, { replace: true, ip: '203.0.113.9', outPath: path.join(tmp, 'bundle3.age') }));
+      assert.deepEqual(db._dns.get('lsc'), { a: ['198.51.100.1', '203.0.113.8', '203.0.113.9'] });
     });
 
     it('[BFPR3] records the node certificate fingerprint with the token', async () => {

@@ -7,14 +7,6 @@
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 
-/**
- * Account/system-stream permission validation for any access other than the
- * personal one, applied wherever such an access is minted or changed:
- * accesses.create, accesses.update and the consent accept that mints a
- * data-grant. Returns the first violating permission as an APIError, or null
- * when the whole set is acceptable.
- */
-
 const errors = require('errors').factory;
 const ErrorIds = require('errors').ErrorIds;
 const ErrorMessages = require('errors').ErrorMessages;
@@ -25,6 +17,14 @@ const ACCOUNT_ROOT_LEVEL_MESSAGE = "The account root stream can only be granted 
 
 type PermissionLike = { streamId?: unknown; level?: unknown };
 
+/**
+ * Account/system-stream permission validation for any access other than the
+ * personal one, applied wherever such an access is minted or changed:
+ * accesses.create, accesses.update and the consent accept that mints a
+ * data-grant. Rewrites each stream id to its canonical spelling in place.
+ * Returns an APIError for the first violating permission, or null when the
+ * whole set is acceptable.
+ */
 function validateAccountStreamPermissions (permissions: PermissionLike[]) {
   const notVisibleAccountStreamsIds: string[] = accountStreams.hiddenStreamIds;
   const visibleAccountStreamsIds = Object.keys(accountStreams.accountMap).filter(id => accountStreams.accountMap[id].isShown);

@@ -112,7 +112,7 @@ function buildAccountFields (user: User) {
 function loadAccountData (user: User, params: UserParams) {
   user.accountFields.forEach((field: string) => {
     if (field === 'dbDocuments' || field === 'attachedFiles') {
-      // These are computed by Size.js, not stored as account fields
+      // Storage usage figures (storage's Size.ts), not loaded from params
     } else {
       if (params[field] != null) { user[field] = params[field]; }
     }
@@ -135,11 +135,12 @@ function buildAccountDataFromListOfEvents (user: User, events: EventLike[]) {
   return events;
 }
 /**
- * Takes the list of the streams, events list
- * and object where events will be saved in a tree structure
- * @param object streams
- * @param array events
- * @param object user
+ * Fills `user` with the content of the first event of each account stream,
+ * keyed by field name (without prefix); a stream with children becomes a
+ * nested object.
+ * @param streams the account streams (tree)
+ * @param events the account events
+ * @param user the object to fill, returned
  */
 function buildAccountRecursive (streams: SystemStream[], events: EventLike[], user: Record<string, unknown>): Record<string, unknown> {
   let streamIndex;

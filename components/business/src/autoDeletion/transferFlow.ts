@@ -10,8 +10,8 @@
  * completed (the claimant controls the account), lapsed (window ended, the
  * owner chose to keep the account), cancelled (owner change, account use
  * before a claim, a decline). Each closes the record, erases the beneficiary's
- * identity and mails who needs to know. Storage and mail come in as
- * dependencies.
+ * identity (unless a cancellation leaves the transfer armed) and mails who
+ * needs to know. Storage and mail come in as dependencies.
  *
  * A closed record is kept: it is the record of what happened (who claimed the
  * account, when). A new transfer replaces it.
@@ -115,7 +115,7 @@ export async function keepAccount<F> (deps: TransferFlowDeps<F>, account: Transf
   if (prev != null) await deps.state.saveBookkeeping(account.id, prev, null);
 }
 
-/** Window ended without a claim, fallback `keep`: the account stays, the owner is told. */
+/** Window ended without a completed claim (or the beneficiary declined), fallback `keep`: the account stays, the owner is told. */
 export async function lapseTransfer<F> (deps: TransferFlowDeps<F>, account: TransferAccount, facts: F, record: TransferRecord, reason?: string): Promise<TransferRecord> {
   const now = deps.now();
   const setting = await deps.state.getSetting(account.id);
@@ -128,8 +128,8 @@ export async function lapseTransfer<F> (deps: TransferFlowDeps<F>, account: Tran
 
 /**
  * Closes an open transfer as cancelled (or declined). The beneficiary is
- * mailed only when they had been told about it (at setup, or a claim mail);
- * the owner when `mailOwner` (they did not cause it themselves in the app).
+ * mailed only when they had been told about it (at setup, or a claim mail),
+ * never for a decline; the owner when `mailOwner` (they did not cause it themselves in the app).
  * The identity is erased unless the holder's transfer setting stays
  * (`keepIdentity`: account use cancels this window, the transfer is armed
  * again).

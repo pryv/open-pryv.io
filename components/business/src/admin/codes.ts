@@ -18,8 +18,9 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
  * - A **token** (setup session, admin session) is handled by software: 256
  *   random bits, base64url (43 characters).
  *
- * Neither is ever stored: only its SHA-256 (hex) is, as the key of the row
- * that holds its state. The values carry enough entropy that a plain hash is
+ * Neither is ever stored in the platform store: only its SHA-256 (hex) is,
+ * as the key of the row that holds its state (a minted setup code is also
+ * saved, mode 0600, in the local `setup-code.txt`: see setupBoot.ts). The values carry enough entropy that a plain hash is
  * the right tool (a slow hash protects guessable secrets, not these).
  */
 

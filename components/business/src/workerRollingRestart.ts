@@ -29,9 +29,9 @@
  * at fork (`WorkerRoles`, the master's `fork`), and both run the webhooks
  * service for at most the drain period plus the time the old one takes to
  * end; the replacement starts the CMC retry loop once the old one ended
- * (cmc/src/bootRetryLoop.ts `predecessorGone`). A replacement that fails hands them back to the old worker
- * (or frees them when it is gone), whichever of its exit and the run's
- * abort comes first.
+ * (cmc/src/bootRetryLoop.ts `predecessorGone`). A replacement that fails
+ * hands them back to the old worker (or frees them when it is gone),
+ * whichever of its exit and the run's abort comes first.
  *
  * A worker the run disconnected is no longer in `cluster.workers` but runs
  * until it ends: `retiring()` lists them for the master's shutdown, and

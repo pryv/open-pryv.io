@@ -297,7 +297,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * Once a row landed: bumps the revision, retried with back-off. A failure is
  * logged and never thrown (the change is made; every process picks it up at
- * its next full reload, see startPolling). Answers the revision read back.
+ * its next full reload, see startPolling). Answers the new revision, or the
+ * current one read back (0 if unreadable) when the bump failed.
  */
 async function bumpRevAfterWrite (db: KvStore, what: string): Promise<{ rev: number; revBumped: boolean }> {
   for (let attempt = 0; ; attempt++) {
@@ -613,8 +614,10 @@ const SHIPPED_SCOPES: ReadonlySet<string> = new Set(['defaults', 'default-file',
  * a local value (the empty text included: not set), whose local value is the
  * default the release ships (nothing to take over: as a row it would replace
  * what another core's files set), or whose local value the schema refuses, is
- * skipped. The cross-checks are not run (this core runs the value). A store that fails once a row was written stops
- * the seed: the keys left are skipped and what was written is recorded.
+ * skipped. The cross-checks are not run (this core runs the value). A store
+ * that fails once a row was written stops the seed: the keys left are skipped
+ * and what was written is recorded. A key outside the schema throws
+ * UnknownKeyError before anything is written.
  */
 export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, keys?: string[], opts: WriteOptions = {}): Promise<{ written: string[]; entries: Entry[]; skipped: Array<{ key: string; reason: string }>; rev: number }> {
   const checkedBy = checkUpdatedBy(by);
@@ -625,6 +628,8 @@ export async function seed (config: ScopedConfig, db: KvStore, by: UpdatedBy, ke
   let failure: string | null = null;
   for (const key of names) {
     if (!isValidKeyName(key) || keyDef(key) == null) throw new UnknownKeyError(key);
+  }
+  for (const key of names) {
     if (failure != null) { skipped.push({ key, reason: failure }); continue; }
     const value = config.getLocal(configPath(key));
     if (value == null || value === '') { skipped.push({ key, reason: 'no local value' }); continue; }
@@ -904,9 +909,11 @@ export type EventTypesSource = { url: string; guarded: boolean };
 
 /**
  * Where a process loads the event types catalogue from, in order: the value
- * of the platform store when there is one (guarded: https, public hosts, no
- * redirect), then this core's local value when it differs, so a wrong row
- * cannot leave every core without its catalogue at the next restart.
+ * of the platform store when there is one (guarded, https, public hosts, no
+ * redirect, unless it equals the local value), then this core's local value
+ * when it differs, so a wrong row cannot leave every core without its
+ * catalogue at the next restart. Without a store value: the value in force,
+ * unguarded.
  */
 export function eventTypesSources (config: Pick<ScopedConfig, 'get' | 'getLocal'> & {
   getScopeAndValue?: (key: string) => { scope: string; value: unknown } | null;

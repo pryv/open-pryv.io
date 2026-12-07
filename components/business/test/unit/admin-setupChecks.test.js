@@ -56,6 +56,12 @@ describe('[ADSC] setup checks', function () {
     assert.equal(run({ ...DNS, 'dns:active': true, 'dns:publicIp': '203.0.113.7', 'dns:port': 53 })['dns-port'], undefined);
   });
 
+  it('[ADSIP] DNS topology with the embedded DNS: core.ip alone does not replace dns.publicIp (the boot needs it)', () => {
+    const coreIpOnly = run({ ...DNS, 'dns:active': true, 'dns:publicIp': null, 'core:ip': '203.0.113.8' });
+    assert.equal(coreIpOnly.dns.status, 'blocking');
+    assert.match(coreIpOnly.dns.detail, /dns\.publicIp/);
+  });
+
   it('[ADSC3] certificates: the challenge named, a missing storage key blocking, none issued yet a warning', () => {
     const le = { ...DNS, 'dns:active': true, 'dns:publicIp': '203.0.113.7', 'letsEncrypt:enabled': true, 'letsEncrypt:atRestKey': 'a-key' };
     const none = run(le);

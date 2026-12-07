@@ -794,11 +794,17 @@ async function handleAccept (params: {
     // A redelivery after an attempt whose answer was lost (a connection cut
     // while the requester handled it) may meet the link this very accept
     // consumed, before the requester's back-channel reached the grant: the
-    // grant is kept and the next retry looks for the pairing again.
-    const mayBeOwnConsume = !paired && rejection === CmcErrorIds.CAPABILITY_CONSUMED && earlierDeliveryMayHaveLanded(deps.retryContext);
+    // grant is kept and the next retry looks for the pairing again. On an open
+    // link the same accept having landed reads "already accepted by you" (the
+    // requester holds the relationship it made): kept and awaited alike. The
+    // requester's core finishes a handling that was cut, back-channel
+    // included, which must then find the grant.
+    const mayBeOwnConsume = !paired &&
+      (rejection === CmcErrorIds.CAPABILITY_CONSUMED || rejection === CmcErrorIds.CAPABILITY_ALREADY_ACCEPTED_BY_YOU) &&
+      earlierDeliveryMayHaveLanded(deps.retryContext);
     if (mayBeOwnConsume) {
-      deps.logger?.info?.('cmc/handleAccept: a redelivered accept met a consumed link and its grant is not paired yet: kept, pairing awaited', {
-        acceptEventId: triggerEvent?.id, dataGrantAccessId: dataGrantAccess.id,
+      deps.logger?.info?.('cmc/handleAccept: a redelivered accept met a link it may have taken itself and its grant is not paired yet: kept, pairing awaited', {
+        acceptEventId: triggerEvent?.id, dataGrantAccessId: dataGrantAccess.id, rejection,
       });
       return {
         ok: false,

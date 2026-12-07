@@ -28,15 +28,16 @@ import type {} from 'node:fs';
  *
  * The same short-circuit hazard exists for materialize-only cluster
  * members: a core that explicitly declares `letsEncrypt.certRenewer:
- * false` never runs ACME itself — it polls PlatformDB for the cert the
+ * false` never runs ACME itself: it polls PlatformDB for the cert the
  * renewer core stores, which in a `dns.domain` cluster is the wildcard
  * `*.Z`. Without this rule the auto-populated `core.url` would point
  * the materializer at a per-core hostname no renewer ever issues, so
  * the follower would never pick up rotations. Only an EXPLICIT `false`
  * triggers this (unset keeps the historical core.url behavior).
  *
- * When none of the four apply, throws — the operator must fix their
- * topology config, not invent a hostname list.
+ * When none of the rules apply, throws: the operator must fix their
+ * topology config, not invent a hostname list. Also throws on an invalid
+ * `dnsLess.publicUrl` / `core.url`.
  *
  * @param config - thing with `.get(key)` (e.g. @pryv/boiler)
  */
@@ -61,7 +62,7 @@ function deriveHostnames (config: { get: (key: string) => unknown }) {
 
   // Materialize-only cluster member: explicitly declared non-renewer in a
   // domain-based cluster follows the shared wildcard cert stored by the
-  // renewer core — before the auto-populated core.url can short-circuit
+  // renewer core, before the auto-populated core.url can short-circuit
   // it to a per-core hostname that never gets issued.
   if (hasDomain && config.get('letsEncrypt:certRenewer') === false) {
     return { commonName: '*.' + domain, altNames: [domain], challenge: 'dns-01' };
@@ -74,7 +75,7 @@ function deriveHostnames (config: { get: (key: string) => unknown }) {
 
   // Fallback: dns.domain set without dns.active still implies wildcard
   // (DNS-01 via some external mechanism). Currently only realistic when
-  // operator has another ACME-capable DNS provider — future-proof slot.
+  // operator has another ACME-capable DNS provider (future-proof slot).
   if (hasDomain) {
     return { commonName: '*.' + domain, altNames: [domain], challenge: 'dns-01' };
   }

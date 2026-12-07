@@ -28,9 +28,6 @@ const { registrationForwardSigningKey } = require('business/src/auth/peerSignatu
 const { peerUrlProblem, peerFetchOptions, insecurePeerUrlAllowed } = require('platform/src/coreIdentity.ts');
 const { ApiEndpoint } = require('utils');
 
-/**
- * Create (register) a new user
- */
 type Platform = {
   isSingleCore: boolean;
   coreId: string;
@@ -83,11 +80,14 @@ async function externalIdsService () {
   return await getExternalIdsService();
 }
 
+/**
+ * The steps that create (register) a new user, for `auth.register` and
+ * `system.createUser`.
+ */
 class Registration {
   logger: Logger;
 
   storageLayer: unknown;
-  /** @default accountStreams.accountMap */
   accountStreamsSettings: Record<string, SystemStreamSettings> = accountStreams.accountMap;
 
   // 0-arg getter returning the current `services` config slice. Stored
@@ -101,7 +101,7 @@ class Registration {
     this.storageLayer = storageLayer;
     // Accept either a literal settings object (legacy) or a 0-arg getter
     // function. When a getter is passed, services config is resolved per-use
-    // from the live config singleton — config.set() and injectTestConfig()
+    // from the live config singleton: config.set() and injectTestConfig()
     // reach the welcome-mail send path without a restart, and a plugin or
     // override that adds keys later becomes visible.
     this.getServicesSettings = typeof servicesSettings === 'function' ? servicesSettings : () => servicesSettings;
@@ -115,7 +115,8 @@ class Registration {
   }
 
   /**
-   * Do minimal manipulation with data like username conversion to lowercase
+   * Builds the new user from the params (the User model) and sets
+   * `context.user` to its id and username.
    */
   async prepareUserData (context: MethodContext, params: RegisterParams, result: ResultBag, next: Next) {
     context.newUser = new User(params);
@@ -234,7 +235,7 @@ class Registration {
         return next(forwardFailed('The core selected for this registration did not accept it.',
           selectedCoreId + ' answered ' + response.status + ' ' + (body?.error?.id ?? '(not an API error)')));
       }
-      // Strip the target's `meta` block — the local api-server will add
+      // Strip the target's `meta` block: the local api-server will add
       // its own meta on the way out. Copy every other field into result.
       const { meta, ...fields } = body;
       Object.assign(result, fields);
@@ -249,6 +250,7 @@ class Registration {
 
   /**
    * Validate registration on PlatformDB:
+   * - Check the external id, if any (refused here in forced mode when held)
    * - Check invitation token
    * - Check reserved usernames
    * - Check username + unique field availability (atomically reserved)
@@ -296,25 +298,36 @@ class Registration {
   }
 
   /**
-   * Save user to the database, then store indexed fields in PlatformDB
+   * Claim the external id, if any, then save the user to the database and
+   * its indexed fields in PlatformDB
    */
   async createUser (context: MethodContext, params: RegisterParams, result: ResultBag, next: Next) {
-    // Multi-core: either legacy redirect flow OR new transparent forward
-    // already returned the target's response — nothing to do locally.
+    // Multi-core: a redirect to another core, or a transparent forward that
+    // already returned the target's response: nothing to do locally.
     if (result.redirect || result.forwarded) return next();
+    let accountWritten = false;
     try {
       const { getUsersRepository } = require('business/src/users/index.ts');
       const usersRepository = await getUsersRepository();
-      // Hint mode: the external id is claimed for this core when nobody holds
+      // Either mode: the external id is claimed for this core when nobody holds
       // it, in the same failure domain as the account write: a failing claim
       // gives back what validateRegistration reserved, as a failed insert does.
       if (context.externalIdField != null) {
         try {
-          context.externalIdClaim = await (await externalIdsService()).reserveAtRegistration(context.externalIdField);
-          // Forced mode: taken between the pre-check and the claim. Refused
-          // with the full give-back, never an unlinked account.
-          if (context.externalIdField.mode === 'forced' && !context.externalIdClaim.platformClaimed) {
-            throw errors.externalIdAlreadyClaimed(context.externalIdField.namespace, 'value-taken');
+          const service = await externalIdsService();
+          context.externalIdClaim = await service.reserveAtRegistration(context.externalIdField);
+          if (context.externalIdField.mode === 'forced') {
+            // Forced mode: taken between the pre-check and the claim (by
+            // another core, or by another account of this core, whose platform
+            // row is this core's too). The local row is written before the
+            // account, so the local index decides between the accounts of
+            // this core: refused with the full give-back, never an unlinked
+            // account.
+            if (!context.externalIdClaim.platformClaimed ||
+                !await service.linkAtRegistration(context.newUser.id as string, context.externalIdClaim)) {
+              throw errors.externalIdAlreadyClaimed(context.externalIdField.namespace, 'value-taken');
+            }
+            context.externalIdLinked = true;
           }
         } catch (reserveErr) {
           await usersRepository.compensateFailedInsert(context.newUser);
@@ -323,10 +336,11 @@ class Registration {
       }
       // insertOne handles PlatformDB storage (unique + indexed fields) internally
       await usersRepository.insertOne(context.newUser, true);
-      if (context.externalIdClaim != null) {
-        // Best-effort, like the seeds below: the account is written; an id
-        // that could not be linked leaves it unlinked (and the reconcile
-        // finishes a half-done claim).
+      accountWritten = true;
+      if (context.externalIdClaim != null && context.externalIdLinked == null) {
+        // Hint mode. Best-effort, like the seeds below: the account is
+        // written; an id that could not be linked leaves it unlinked (and the
+        // reconcile finishes a half-done claim).
         try {
           context.externalIdLinked = await (await externalIdsService()).linkAtRegistration(context.newUser.id as string, context.externalIdClaim);
         } catch (linkErr) {
@@ -388,6 +402,11 @@ class Registration {
       if (context.externalIdClaim != null && context.externalIdLinked == null) {
         const claim = context.externalIdClaim;
         await release('external id claim', async () => (await externalIdsService()).releaseRegistrationClaim(claim));
+      } else if (context.externalIdClaim != null && context.externalIdLinked === true && !accountWritten) {
+        // Forced mode, linked before the account write that failed.
+        const claim = context.externalIdClaim;
+        const userId = context.newUser.id as string;
+        await release('external id link', async () => (await externalIdsService()).unlinkRegistrationClaim(userId, claim));
       }
       return next(err);
     }
@@ -399,11 +418,8 @@ class Registration {
    */
   async buildResponse (context: MethodContext, params: RegisterParams, result: ResultBag, next: Next) {
     // Transparent cross-core forward: target's response already in result.
-    // Keep `result.forwarded` set so sendWelcomeMail skips (target core
-    // already triggered the welcome email); strip it in the final
-    // response-shaping step instead (or let it be — the HTTP response
-    // schema's additionalProperties=false would reject it, so we strip
-    // just before returning).
+    // `result.forwarded` stays set for sendWelcomeMail, which skips the mail
+    // (the target core sent it) and removes the flag from the answer.
     if (result.forwarded) {
       return next();
     }
@@ -436,12 +452,8 @@ class Registration {
       return next();
     }
     const emailSettings = this.getServicesSettings()?.email;
-    // No email service configured → skip welcome mail silently.
-    // On a fresh bundle-bootstrapped core, `services.email` may
-    // be absent entirely; the previous code threw
-    // "Cannot read properties of undefined (reading 'enabled')" and
-    // failed the whole registration response even though createUser had
-    // already succeeded.
+    // No email service configured (`services.email` may be absent entirely
+    // on a fresh bundle-bootstrapped core): no welcome mail.
     if (!emailSettings) return next();
     // Skip this step if welcome mail is deactivated
     if (!isMailKindSwitchedOn(emailSettings, 'welcome')) return next();

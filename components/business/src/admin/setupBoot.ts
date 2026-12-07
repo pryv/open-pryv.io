@@ -17,8 +17,9 @@ import type { MintedCode } from './setupState.ts';
 /**
  * The setup step of the master process boot (never the workers).
  *
- * - No `setup/state` yet, and the platform already in use (an account, or
- *   another core registered) or this boot joining a cluster: written `ready`
+ * - No `setup/state` yet, and the platform already in use (an account, a
+ *   name-to-core row, or another core registered) or this boot joining a
+ *   cluster: written `ready`
  *   (legacy), no code. A platform upgraded with unchanged config sees no
  *   change.
  * - No `setup/state` on a platform not in use: this core claims `pending`

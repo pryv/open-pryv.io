@@ -35,7 +35,7 @@ import { classifyMethod } from '../accesses/methodClasses.ts';
 export const MAX_BUCKETS = 750;
 
 export type SummaryBucketUnit = 'hour' | 'day' | 'week';
-/** A positive integer: 3600, 900, or a divisor of 900 (see `buildBoundaries`). */
+/** A positive integer: 3600, 900, or a divisor of 900 (see `Boundaries.slotSeconds`). */
 export type SlotSeconds = number;
 
 export type BoundariesParams = {

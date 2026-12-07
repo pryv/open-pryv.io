@@ -1197,7 +1197,8 @@ trace:
 # Integrity algorithm drift would break cross-core validation.
 # The `integrity` values are unkeyed checksums of events, accesses and
 # attachments: they detect corruption, not a change made by someone who can
-# write the storage. `algorithm`: sha256 or sha512 (md5 and sha1 refuse the boot).
+# write the storage. `algorithm`: sha256 or sha512 (md5 and sha1 refuse the
+# boot), for events and accesses; attachment checksums are always sha256.
 # In the configuration files only: read when the storages start, before the
 # platform store answers.
 integrity:

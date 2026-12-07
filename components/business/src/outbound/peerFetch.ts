@@ -22,8 +22,9 @@ import { trustedPeersProblems } from './peerIdentity.ts';
 import { allowedPeerHostsProblems, allowedPeerHostsWarnings } from './peerAllowList.ts';
 
 /**
- * A `fetch` for calls to a counterparty: consent (CMC) deliveries, delegation
- * notices, OAuth revocation notices. Their URL comes from the other side, so
+ * A `fetch` for calls to a counterparty: consent (CMC) deliveries and their
+ * identity checks, delegation notices, OAuth revocation notices, OAuth client
+ * metadata documents and JWKS. Their URL comes from the other side, so
  * the call is refused, before any socket connects, when it points to a
  * loopback, private, link-local or otherwise reserved address (the address
  * rules of webhooks), uses `http:` (unless `cluster.allowInsecurePeerUrl`) or

@@ -11,9 +11,10 @@ const require = createRequire(import.meta.url);
 /**
  * MFA business module.
  *
- * Exposes the MFA service implementations (`ChallengeVerifyService`,
- * `SingleService`) plus shared types (`Profile`) and a factory that picks the
- * right service based on `mfaConfig.mode`.
+ * Exposes the `services.mfa` normalization (`normalizeMfaConfig`), the
+ * per-method registry (`getMFAMethod`, `getMFAMethodForProfile`), the SMS
+ * provider services (`ChallengeVerifyService`, `SingleService`) and the
+ * shared types (`Profile`).
  *
  * Session storage lives in `./SessionStore`.
  */
@@ -36,22 +37,7 @@ type MFAConfig = {
   sessions?: SessionsCfg;
   [k: string]: unknown;
 };
-type MFAServiceLike = unknown; // Service implementation — opaque from the façade's POV
 type MFASessionStoreLike = { clearAll: () => Promise<void> };
-
-/**
- * Build the MFA service implementation matching `mfaConfig.mode`.
- * Returns null when MFA is disabled — callers should treat that as
- * "MFA not configured" (login flow stays unchanged).
- *
- * @param mfaConfig - the `services.mfa` config block
- */
-function createMFAService (mfaConfig: MFAConfig | null | undefined): MFAServiceLike | null {
-  if (!mfaConfig || mfaConfig.mode == null || mfaConfig.mode === 'disabled') return null;
-  if (mfaConfig.mode === 'challenge-verify') return new ChallengeVerifyService(mfaConfig);
-  if (mfaConfig.mode === 'single') return new SingleService(mfaConfig);
-  throw new Error(`Unknown MFA mode "${mfaConfig.mode}". Expected one of: disabled, challenge-verify, single`);
-}
 
 // ----------------------------------------------------------------------
 // Multi-method model: config normalization + a per-method registry.
@@ -60,8 +46,7 @@ function createMFAService (mfaConfig: MFAConfig | null | undefined): MFAServiceL
 // `defaultMethod` + `methods.{totp,sms}` shape. `normalizeMfaConfig` maps both
 // the new shape and the legacy `mode` onto one normalized object so the API
 // layer only ever sees the modern form. Legacy SMS deployments keep working
-// unchanged through the shim (N2), which is why `createMFAService` above is
-// left untouched (still used by its own unit test).
+// unchanged through the shim (N2).
 // ----------------------------------------------------------------------
 
 type MethodCfg = { active?: boolean; mode?: string; endpoints?: Record<string, unknown>; contentKeys?: string[]; [k: string]: unknown };
@@ -265,12 +250,12 @@ function normalizeMfaConfig (raw: RawMfaConfig | null | undefined): NormalizedMf
   // Only an explicit boolean `true` opts in; anything else keeps the refusal.
   const allowLoginWhenMethodInactive = cfg.allowLoginWhenMethodInactive === true;
 
-  // N0 — explicit `active: false` wins. The shipped default is now `true`, so a
+  // N0: explicit `active: false` wins. The shipped default is now `true`, so a
   // `false` value can only be deliberate operator intent to disable MFA, even
   // over a leftover legacy `mode`.
   if (cfg.active === false) return { active: false, allowLoginWhenMethodInactive };
 
-  // N2 — a legacy non-disabled `mode` takes PRECEDENCE over the new-model
+  // N2: a legacy non-disabled `mode` takes PRECEDENCE over the new-model
   // default (checked before N1). This is the critical upgrade-safety rule: a
   // pre-multi-method deployment (`mode: single|challenge-verify`, no `active`
   // key) merges over the now-`active:true` default; honouring the mode keeps
@@ -295,7 +280,7 @@ function normalizeMfaConfig (raw: RawMfaConfig | null | undefined): NormalizedMf
     };
   }
 
-  // N1 — new multi-method model (active:true, no legacy mode).
+  // N1: new multi-method model (active:true, no legacy mode).
   if (cfg.active === true) {
     const methods = cfg.methods || {};
     const totpIn = methods.totp || {};
@@ -314,20 +299,20 @@ function normalizeMfaConfig (raw: RawMfaConfig | null | undefined): NormalizedMf
     return { active: true, defaultMethod, methods: { totp, sms }, sessions, attempts, allowLoginWhenMethodInactive };
   }
 
-  // N3 — disabled / absent.
+  // N3: disabled / absent.
   if (cfg.mode == null || cfg.mode === 'disabled') return { active: false, allowLoginWhenMethodInactive };
 
   // Unknown mode keeps today's throw.
   throw new Error(`Unknown MFA mode "${cfg.mode}". Expected one of: disabled, challenge-verify, single`);
 }
 
+type SendLimiterLike = { reserve: (send: { sessionId: string; userId: string; destination: string }) => Promise<void> };
+
 /**
  * SMS adapter: exposes the HTTP-provider `ChallengeVerifyService` /
  * `SingleService` through the `MfaMethod` contract, and checks the SMS send
  * limits (`smsSendLimits.ts`) before every send.
  */
-type SendLimiterLike = { reserve: (send: { sessionId: string; userId: string; destination: string }) => Promise<void> };
-
 class SmsMethod implements MfaMethod {
   readonly name = 'sms';
   service: { challenge: Function; verify: Function };
@@ -383,8 +368,8 @@ class SmsMethod implements MfaMethod {
   }
 }
 
-// Per-method cache: one method instance per process (same rationale as the
-// old `_mfaService`; the SMS `SingleService` keeps its pending codes in the
+// Per-method cache: one method instance per process (the SMS
+// `SingleService` keeps its pending codes in the
 // MFA session records and the send limits their counters, both in cluster_kv,
 // shared by the workers). Reset in tests.
 let _methodCache: Map<string, MfaMethod> | null = null;
@@ -444,30 +429,16 @@ function getMFAMethodForProfile (profile: { method?: string } | null | undefined
   return getMFAMethod(name, normalizedCfg);
 }
 
-// Per-worker MFA service singleton (stateless once built).
-//
 // The `_sessionStore` reference itself is per-worker but the underlying
 // storage is `cluster_kv` (master-held), so every worker in the cluster
 // sees the same MFA sessions. The earlier per-worker `Map` broke the
 // login → verify flow when polls round-robined across workers.
-let _mfaService: MFAServiceLike | null = null;
 let _sessionStore: MFASessionStoreLike | null = null;
-
-/**
- * Get (or lazily build) the process-wide MFA service singleton from `services.mfa` config.
- * Returns null when MFA is disabled.
- *
- * @param mfaConfig - `services.mfa` config block
- */
-function getMFAService (mfaConfig: MFAConfig | null | undefined): MFAServiceLike | null {
-  if (_mfaService === null) _mfaService = createMFAService(mfaConfig);
-  return _mfaService;
-}
 
 /**
  * Get (or lazily build) the process-wide MFA session store singleton.
  *
- * @param mfaConfig - `services.mfa` config block (read sessions.ttlSeconds and sessions.maxPending)
+ * @param mfaConfig - `services.mfa` config block (reads sessions.ttlSeconds, sessions.maxPending and sessions.maxPendingPerUser)
  */
 function getMFASessionStore (mfaConfig: MFAConfig | null | undefined): MFASessionStoreLike {
   if (_sessionStore === null) {
@@ -478,20 +449,20 @@ function getMFASessionStore (mfaConfig: MFAConfig | null | undefined): MFASessio
 }
 
 /**
- * Reset singletons — for tests only. Async because `clearAll()` now goes
- * through cluster_kv (master IPC).
+ * Reset singletons, for tests only. Async because `clearAll()` goes through
+ * cluster_kv (master IPC).
  */
 async function _resetMFASingletons (): Promise<void> {
-  // Clears the whole MFA state in cluster_kv (sessions, enrolment slots, SMS
-  // send counters), even when no session store was built in this process.
+  // Clears the whole cluster_kv store (every namespace, so the MFA sessions,
+  // enrolment slots and SMS send counters too), even when no session store
+  // was built in this process.
   try { await (_sessionStore ?? new SessionStore()).clearAll(); } catch (_) { /* may fail outside cluster: ignore */ }
   // The per-destination SMS counters are in the platform store.
   try { await require('storages').platformDB?.sweepExpiredWindowedCounters(Number.MAX_SAFE_INTEGER); } catch (_) { /* no platform store: ignore */ }
-  _mfaService = null;
   _sessionStore = null;
   _methodCache = null;
 }
 
-export { Profile, Service, ChallengeVerifyService, SingleService, SessionStore, generateCode, createMFAService, getMFAService, getMFASessionStore, _resetMFASingletons, normalizeMfaConfig, normalizeAttempts, normalizeSessions, delayForFailures, getMFAMethod, getMFAMethodForProfile, SmsMethod, SmsSendLimiter, normalizeSmsTuning, enrolmentFingerprint };
+export { Profile, Service, ChallengeVerifyService, SingleService, SessionStore, generateCode, getMFASessionStore, _resetMFASingletons, normalizeMfaConfig, normalizeAttempts, normalizeSessions, delayForFailures, getMFAMethod, getMFAMethodForProfile, SmsMethod, SmsSendLimiter, normalizeSmsTuning, enrolmentFingerprint };
 export type { AttemptsCfg, BackoffCfg, NormalizedMfaConfig, SendLimitsCfg, SmsTuningCfg };
 export type { MfaMethod, MfaClientRequest } from './MfaMethod.ts';

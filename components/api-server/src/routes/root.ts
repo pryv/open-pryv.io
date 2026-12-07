@@ -47,8 +47,14 @@ function root (expressApp: ExpressApp, app: AppLike): void {
         methodCallback(res, next, 200));
     });
 
-  // Batch request of multiple API method calls.
+  // Batch request of multiple API method calls. `/<username>` has no segment
+  // after the name, so the `/*` middlewares above do not run for it: the
+  // wrong-core check and the credential read (Bearer, Basic, `?auth=`) run
+  // here. With a trailing slash they run twice, which changes nothing for a
+  // real credential.
   expressApp.post(Paths.UserRoot,
+    middleware.checkUserCore,
+    getAuth,
     initContextMiddleware,
     setMethodId('callBatch'),
     loadAccessMiddleware,

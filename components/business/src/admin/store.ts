@@ -9,13 +9,17 @@ import type { PlatformDB } from '../../../../storages/interfaces/platformStorage
 
 /**
  * Where the administration features keep their state: the platform store
- * only (replicated to every core), in families that already exist. No row
+ * (replicated to every core), in families that already exist. No row
  * holds a plain code or token: codes and tokens are keys by their SHA-256.
+ * Two families live in each core's local key-value store instead
+ * (sessions.ts): `admin-session-refusals/<userId>` and
+ * `admin-mfa-sign-in/<userId>`.
  *
  * | Key                                 | Kind               | TTL                  |
  * |-------------------------------------|--------------------|----------------------|
  * | `setup/state`                       | platform KV        | none                 |
  * | `admin-role/<userId>`               | platform KV        | none                 |
+ * | `admin-lockdown-hash/<coreId>`      | platform KV        | none (lockdownBoot.ts) |
  * | `setup-code/<sha256(code)>`         | access state       | setup.codeTtlHours   |
  * | `setup-session/<sha256(token)>`     | access state       | 2 h                  |
  * | `admin-claim/<sha256(code)>`        | access state       | 15 min (max 24 h)    |

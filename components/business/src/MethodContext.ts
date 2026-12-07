@@ -36,12 +36,11 @@ class MethodContext {
    * that failure; the audit trail and the `Pryv-Access-Id` header still name it.
    */
   failedAccessId: string | null;
-  // Legacy field, not actively used today; kept for compatibility.
-  streams: unknown;
   accessToken: string | null;
   callerId: string | null;
   /**
-   * Used in custom auth function
+   * Request headers, read by the custom auth function and by the DPoP proof
+   * check (`dpop` header).
    */
   headers: HttpHeaders;
   /**
@@ -55,20 +54,22 @@ class MethodContext {
   customAuthStepFn: CustomAuthFunction | null;
   mall: Mall | null;
   /** Audit payload landed by api-server steps (events and accesses created,
-   *  accesses updated or deleted) and consumed by the audit component when
-   *  recording the call. `accessId` / `related`: the access an update or a
-   *  deletion was about, and what was deleted with it. */
+   *  accesses updated or deleted; the system admin methods put their admin
+   *  attribution here too, through their own context type) and recorded by
+   *  the audit component as `content.record`. `accessId` / `related`: the
+   *  access an update or a deletion was about, and what was deleted with it. */
   auditIntegrityPayload?: { key?: string; integrity?: string; accessId?: string; related?: string[] };
   /** Breach-scope audit enrichment (read methods): count of records returned,
    *  a flag when the streamed drain aborted mid-count, and the streams the read
-   *  was SCOPED to (post-expansion resolved set). Landed by the events.get path
-   *  and consumed by the audit component (content.recordCount / scopedStreamIds).
-   *  `recordCount` is initialised to 0 on any read so its absence means
-   *  "pre-fix / non-read", not "read that returned nothing". */
+   *  was SCOPED to (post-expansion resolved set). Landed by events.get (and
+   *  events.getOne) and consumed by the audit component (content.recordCount /
+   *  scopedStreamIds); reset before each call of a reused context (batch,
+   *  socket.io). events.get sets `recordCount` to 0 when its read starts, so
+   *  its absence means "not a read", not "read that returned nothing". */
   auditRecordCount?: number;
   auditRecordCountIncomplete?: boolean;
   auditScopedStreamIds?: string[];
-  /** Total resolved scope size, always present when scopedStreamIds is set —
+  /** Total resolved scope size, always present when scopedStreamIds is set:
    *  survives id-list capping and the `['*']` all-streams sentinel. */
   auditScopedStreamCount?: number;
   /** Raw Authorization header value, landed by the auth.delete route and
@@ -80,7 +81,9 @@ class MethodContext {
   uploadedFiles?: UploadedFile[];
   _tracing: unknown;
   /**
-   * Used in events.get
+   * When true, events.get takes its `streams` parameter as an array or object,
+   * not only as a JSON string. Set by callBatch, socket.io and the stream
+   * query helpers that call events.get internally.
    */
   acceptStreamsQueryNonStringified: boolean | undefined;
 
@@ -92,7 +95,7 @@ class MethodContext {
    */
   authScheme: 'dpop' | null;
   /**
-   * The client-facing request line a DPoP proof must cover — set by the
+   * The client-facing request line a DPoP proof must cover, set by the
    * http transports (initContext). Transports that cannot carry a
    * per-request proof (socket.io, hfs) leave it null, so a DPoP-bound
    * access FAILS CLOSED there by construction.
@@ -102,16 +105,18 @@ class MethodContext {
    * Set true once the request authenticated via a valid file
    * `readToken` (HMAC over fileId + access.token). That HMAC is itself a
    * server-issued possession proof for a single-file attachment read, so
-   * it substitutes for a DPoP proof on the attachment-download path —
+   * it substitutes for a DPoP proof on the attachment-download path:
    * a `<img src>` / drag-drop / download GET cannot carry a DPoP header.
    * Scoped to that capability only; never set for a general API call.
    */
   readTokenAuthenticated: boolean;
 
   /**
-   * Set on a revalidation copy: the access (and its managing access) is read
-   * from storage, never from the access cache, which this worker may hold
-   * stale after a missed invalidation.
+   * Set on a revalidation copy, and by the server-side loaders that need the
+   * stored row (a webhook's access, the OAuth 2 and `/reg` access loaders):
+   * the access (and its managing access) is read from storage, never from
+   * the access cache, which this worker may hold stale after a missed
+   * invalidation.
    */
   bypassAccessCache?: boolean;
 
@@ -199,8 +204,8 @@ class MethodContext {
    */
   parseAuth (auth: string) {
     // RFC 9449 scheme: `DPoP <token>`. Recognized here (not in getAuth)
-    // so every transport that hands the raw header to a MethodContext —
-    // including the batch route, which skips getAuth — sees the scheme.
+    // so every transport that hands a header getAuth left as is (it strips
+    // Bearer and decodes Basic only) to a MethodContext sees the scheme.
     // Auth-scheme names compare case-insensitively (RFC 9110 §11.1).
     if (/^dpop /i.test(auth)) {
       this.authScheme = 'dpop';
@@ -219,13 +224,15 @@ class MethodContext {
   }
 
   /**
-   * Load the userId and mall
+   * Loads the mall, resolves the addressed name to the account (user id and
+   * canonical username) and records it in `addressedName`. Throws
+   * unknownResource when no account has that name.
    */
   async init () {
     this.mall = await getMall();
     const usersRepository = await getUsersRepository();
     // Resolve the addressed name (primary username OR a routable alias) to the
-    // userId, then pin `username` to the CANONICAL primary username — never the
+    // userId, then pin `username` to the CANONICAL primary username, never the
     // alias. Keeps username-keyed concerns (pubsub, cache, apiEndpoint for
     // non-aliased accesses) correct when a request is addressed by alias.
     // The canonical name is read from storage only for a name that is not it
@@ -238,22 +245,6 @@ class MethodContext {
       id: resolved.userId,
       username: resolved.username
     };
-  }
-
-  /**
-   * Retrieve the userBusiness
-   */
-  async retrieveUser () {
-    this.mall = await getMall();
-    try {
-      // get user details
-      const usersRepository = await getUsersRepository();
-      const user = await usersRepository.getUserByUsername(this.user.username);
-      if (!user) { throw errors.unknownResource('user', this.user.username); }
-      return user;
-    } catch (err) {
-      throw errors.unknownResource('user', this.user.username);
-    }
   }
 
   /**
@@ -280,7 +271,7 @@ class MethodContext {
       await this.checkDpopKeyNotRevoked();
       // Sender-constrained (DPoP) accesses: enforce proof-of-possession
       // for EVERY expansion, whatever the transport. Must run at this
-      // shared choke point — moving it to an http-only path would let a
+      // shared choke point: moving it to an http-only path would let a
       // bound token be replayed over socket.io/hfs.
       await this.checkDpopBinding();
       // Operator-revoked OAuth clients: reject a live oauth-session access
@@ -299,7 +290,6 @@ class MethodContext {
       // custom auth step refuses does not extend it. A re-validation is not
       // activity and passes `touchSession: false`.
       if (touchSession) this.touchSession(storage);
-      // those 2 last are executed in callbatch for each call.
       // Load the streams we can access (once per access object: a cached
       // access shares its first load with every later request).
       if (!access.isPersonal()) { await access.loadPermissions(); }
@@ -336,7 +326,8 @@ class MethodContext {
   }
 
   /**
-   * Generic retrieve access
+   * Reads the access matching `query` from storage into `this.access` and
+   * the access cache. Throws invalidAccessToken (403) when there is none.
    */
   async _retrieveAccess (storage: StorageLike, query: Record<string, unknown>) {
     // Capture the cache-invalidation epoch BEFORE the storage read (this also
@@ -352,7 +343,9 @@ class MethodContext {
   }
 
   /**
-   * Internal: Loads `this.access`.
+   * Loads `this.access` from `this.accessToken` (access cache first, unless
+   * `bypassAccessCache`), then checks the addressed name, the expiry and the
+   * managing access's expiry.
    */
   async retrieveAccessFromToken (storage: StorageLike) { // storage layer
     const token = this.accessToken;
@@ -362,7 +355,7 @@ class MethodContext {
     }
     this.access = this.bypassAccessCache ? null : cache.getAccessLogicForToken(this.user.id, token);
     if (this.access == null) {
-      // retreiveing from Db
+      // not cached: read from storage
       await this._retrieveAccess(storage, { token });
     }
     // Before any other check: a token presented at a name it may not be used
@@ -373,12 +366,8 @@ class MethodContext {
   }
 
   /**
-   * Performs validity checks on the given access. You must call this after
-   * every access load that needs to return a valid access. Internal function,
-   * since all the 'retrieveAccessFromToken*' methods call it.
-   *
-   * Returns nothing but throws if an error is detected.
-   *
+   * Throws forbidden when the given access has expired. Called by
+   * `retrieveAccessFromToken` and `retrieveAccessFromId` after every load.
    */
   checkAccessValid (access: { type?: string; expires?: number | null; deleted?: unknown } | null) {
     if (access == null) return;
@@ -449,13 +438,13 @@ class MethodContext {
    * `clientData.dpop.jkt` binding is only usable with a valid DPoP
    * proof signed by the bound key, covering THIS request (htm/htu) and
    * THIS token (ath), with a single-use jti. An unbound access
-   * presented under the `DPoP` scheme is refused too — the token kind
+   * presented under the `DPoP` scheme is refused too: the token kind
    * is fixed at issuance. Every refusal is the same uniform 403 (no
    * oracle); reasons never leave the server.
    */
   async checkDpopBinding () {
     // A validated file readToken is itself the possession proof for the
-    // attachment-download capability (see readTokenAuthenticated) — that
+    // attachment-download capability (see readTokenAuthenticated): that
     // GET cannot carry a DPoP header, so the HMAC substitutes.
     if (this.readTokenAuthenticated) return;
     const boundJkt = (this.access as { clientData?: { dpop?: { jkt?: unknown } } } | null)?.clientData?.dpop?.jkt;
@@ -482,7 +471,7 @@ class MethodContext {
     try {
       const configured = require('@pryv/boiler').getConfigSync().get('oauth:dpop:clockSkewSeconds');
       if (configured != null) clockSkewSeconds = Number(configured);
-    } catch { /* config not booted (unit contexts) — keep the default */ }
+    } catch { /* config not booted (unit contexts): keep the default */ }
     let verified;
     try {
       verified = await verifyDPoPProof(Array.isArray(proofHeader) ? null : proofHeader, {
@@ -501,15 +490,16 @@ class MethodContext {
   }
 
   /**
-   * Reject an access bound to an operator-revoked DPoP key thumbprint — so a
+   * Reject an access bound to an operator-revoked DPoP key thumbprint, so a
    * `revoke-key <jkt>` reaches live tokens within the cache TTL, instead of
    * waiting out their ~1 h TTL. Presence (blocklist) semantics: any token bound
    * to a tombstoned jkt is dead regardless of when it was minted (a jkt is the
-   * key itself, not a re-assignable name — see storage.ts revokeDpopKey).
+   * key itself, not a re-assignable name: see oauth2/src/storage.ts
+   * revokeDpopKey).
    *
    * Unlike checkDpopBinding, this does NOT skip `readTokenAuthenticated`: the
    * revoke needs no proof, so an attachment-download GET minted under a
-   * revoked-key session is refused too (only the key's OWN downloads — a
+   * revoked-key session is refused too (only the key's OWN downloads: a
    * non-revoked key's readToken still short-circuits in checkDpopBinding).
    *
    * Fail-open when the platform store is unavailable (e.g. unit contexts): the
@@ -527,10 +517,10 @@ class MethodContext {
     try {
       const configured = Number(require('@pryv/boiler').getConfigSync().get('oauth:dpop:keyRevokeCheckSeconds'));
       if (Number.isFinite(configured) && configured > 0) ttlSeconds = configured;
-    } catch { /* config not booted (unit contexts) — keep the default */ }
+    } catch { /* config not booted (unit contexts): keep the default */ }
     const { isKeyRevoked } = require('oauth2/src/revokedKeysCache.ts');
     if (await isKeyRevoked(platform, boundJkt, ttlSeconds)) {
-      // Uniform 403 IDENTICAL to checkDpopBinding's refusal — a mere token-bearer
+      // Uniform 403 IDENTICAL to checkDpopBinding's refusal: a mere token-bearer
       // (no private key) must not be able to distinguish "operator-revoked key"
       // from "bad proof". A distinct message here would leak revoke status and
       // break the DPoP layer's no-oracle posture.
@@ -542,21 +532,20 @@ class MethodContext {
 
   /**
    * Reject an OAuth-session access (`name = 'oauth:<clientId>'`) whose client
-   * an operator has revoked — so a `revoke` reaches live tokens within the
+   * an operator has revoked, so a `revoke` reaches live tokens within the
    * cache TTL, instead of waiting out the ~1 h access-token TTL.
    * Non-oauth accesses and non-revoked clients pass untouched, unless the
    * client is suspended or under review (`checkClientActive`).
    *
-   * ⚠️ TRANSPORT COVERAGE: this runs on every REQUEST-authenticated call
-   * (HTTP, batch, readToken-attachment). It does NOT cover a socket.io
-   * connection opened BEFORE the revoke — socket.io authenticates once at
-   * handshake and dispatches later messages without re-running this — nor an
-   * HFS series metadata-cache hit (≤5 min). Those transports lag the revoke by
-   * their connection / cache lifetime; closing that gap needs a per-core sweep
-   * that disconnects revoked sockets + invalidates the hfs cache (follow-up).
+   * TRANSPORT COVERAGE: this runs on every REQUEST-authenticated call
+   * (HTTP, batch, readToken-attachment). A socket.io connection authenticates
+   * once at handshake; the per-worker re-validation sweep (socket-io/index.ts,
+   * every `oauth:clientRevokeCheckSeconds`, at most 300 s) re-runs this and
+   * disconnects the socket on failure. An HFS series metadata-cache hit skips
+   * it; the cache entry lifetime is capped to the same setting.
    *
    * Fail-open when the platform store is unavailable (e.g. unit contexts): the
-   * revoke is a bounded-SLA control, not an availability gate — blocking every
+   * revoke is a bounded-SLA control, not an availability gate. Blocking every
    * oauth session during a platform hiccup would be worse than the ≤TTL window.
    */
   async checkClientNotRevoked () {
@@ -590,7 +579,7 @@ class MethodContext {
     try {
       const configured = Number(require('@pryv/boiler').getConfigSync().get('oauth:clientRevokeCheckSeconds'));
       if (Number.isFinite(configured) && configured > 0) ttlSeconds = Math.min(configured, REVOCATION_LAG_MAX_SECONDS);
-    } catch { /* config not booted (unit contexts) — keep the default */ }
+    } catch { /* config not booted (unit contexts): keep the default */ }
     const { getRevokedAt } = require('oauth2/src/revokedClientsCache.ts');
     const { issuedBeforeClientRevoke } = require('oauth2/src/storage.ts');
     const revokedAt = await getRevokedAt(platform, clientId, ttlSeconds);
@@ -659,8 +648,9 @@ class MethodContext {
   }
 
   /**
-   * Loads an access by id or throw an error. On success, assigns to
-   * `this.access` and `this.accessToken`.
+   * Loads an access by id (access cache first) or throws. On success, assigns
+   * `this.access` and `this.accessToken`, after the addressed-name, expiry
+   * and managing-access expiry checks.
    */
   async retrieveAccessFromId (storage: StorageLike, accessId: string) {
     this.access = cache.getAccessLogicForId(this.user.id, accessId);
@@ -723,7 +713,9 @@ class MethodContext {
   }
 
   /**
-   * Perform custom auth step `customAuthStep`. Errors are caught and rethrown.
+   * Runs the custom auth step. An error it passes to its callback rejects
+   * with invalidAccessToken; a synchronous throw rejects with
+   * unexpectedError (a server failure, not an auth failure).
    */
   performCustomAuthStep (customAuthStep: CustomAuthFunction) {
     return new Promise<void>((resolve, reject) => {
@@ -742,9 +734,9 @@ class MethodContext {
   }
 
   /**
-   * Get a Stream for StreamId
-   * @param streamId  undefined
-   * @param storeId  - If storeId is null streamId should be fully scoped
+   * The stream `streamId` of this account, without its children.
+   * @param streamId in-store id, or a fully scoped id when `storeId` is null
+   * @param storeId the store, or null when `streamId` is fully scoped
    */
   async streamForStreamId (streamId: string, storeId: string | null) {
     return await this.mall!.streams.getOneWithNoChildren(this.user.id as string, streamId, storeId);

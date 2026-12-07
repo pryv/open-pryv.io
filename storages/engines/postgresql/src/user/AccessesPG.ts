@@ -1446,6 +1446,48 @@ class AccessesPG extends BaseStoragePG<AccessItem> {
   }
 
   /**
+   * Maintenance tools only: replace the `clientData` of one access row (a
+   * live, expired or deleted head, or a history row: `rowId` is the row's own
+   * id) and, when given, its integrity. `rewrite` receives the row as stored
+   * now, read as an item under a row lock, and returns the new `clientData`
+   * and the integrity to store (a string; `undefined` keeps the stored value),
+   * or null to write nothing; it must be synchronous. `integrityUnreadable`:
+   * the stored integrity does not open, it is kept whatever is returned; a
+   * stored null stays null. Only `client_data` and `integrity` change (the
+   * integrity in the stored form of the row: sealed when it was); the token,
+   * the peer endpoints, `modified` and every other column are untouched, and
+   * no history row is added. A row whose token does not open is not written.
+   * @returns whether the row was written
+   */
+  async _rewriteClientData (userOrUserId: UserOrId, rowId: string,
+    rewrite: (item: AccessItem, info: { integrityUnreadable: boolean }) => { clientData: unknown; integrity?: string } | null): Promise<boolean> {
+    const userId = this.getUserIdFromUserOrUserId(userOrUserId);
+    return await (this.db as PgDbWithTx).withTransaction(async (client: PgDbLike) => {
+      const res = await client.query('SELECT * FROM accesses WHERE user_id = $1 AND id = $2 FOR UPDATE', [userId, rowId]);
+      const row: AccessRow | undefined = res.rows[0];
+      if (row == null) return false;
+      let item: AccessItem | null;
+      try {
+        item = this.rowToItem(row);
+      } catch (err) {
+        if ((err as Error).name === 'TokenUnreadableError') return false;
+        throw err;
+      }
+      if (item == null) return false;
+      const integrityUnreadable = row.integrity != null && item.integrity == null;
+      const next = rewrite(item, { integrityUnreadable });
+      if (next == null) return false;
+      let integrity: unknown = row.integrity ?? null;
+      if (row.integrity != null && !integrityUnreadable && typeof next.integrity === 'string') {
+        integrity = isSealedValue(row.integrity) ? this.sealedIntegrity(userId, next.integrity) : next.integrity;
+      }
+      const upd = await client.query('UPDATE accesses SET client_data = $3::jsonb, integrity = $4 WHERE user_id = $1 AND id = $2',
+        [userId, rowId, next.clientData == null ? null : JSON.stringify(next.clientData), integrity]);
+      return upd.rowCount === 1;
+    });
+  }
+
+  /**
    * With `options.onUnreadableRow` (a whole-store read made for a report, the
    * integrity check), a row whose token does not open is reported there and
    * left out instead of failing the read. Without it the read throws, as every

@@ -70,6 +70,9 @@ function fakeMall () {
         calls.eventsUpdated.push({ userId, ...params, _opts: opts });
         if (eventsById.has(params.id)) eventsById.set(params.id, structuredClone(params));
       },
+      // Keeps nothing: the record of a received accept (written before its
+      // handling) cannot be read back, so these tests run the "record could not
+      // be written" branch; the guarded path is covered by acceptResume.test.js.
       async create () { return { event: { id: 'ne' } }; },
     },
     streams: {

@@ -13,15 +13,17 @@ const require = createRequire(import.meta.url);
  * No new npm dep, no system binary to install.
  *
  * Why not `age`? The bundle is only ever consumed by `bin/master.js
- * --bootstrap`, never manually inspected — there is no gain from matching
- * a specific format spec, and every dep adds supply-chain surface.
+ * --bootstrap`, never manually inspected: there is no gain from matching
+ * a specific format spec, and every dep adds supply-chain surface. (The
+ * default `.json.age` file name of `bin/bootstrap.js` does not mean the age
+ * format.)
  *
  * Wire format (base64-decoded struct):
- *   version: 1 byte  — schema version of this envelope (2; version 1 is still read)
- *   salt:    16 bytes — scrypt salt
- *   iv:      12 bytes — AES-GCM nonce
- *   tag:     16 bytes — AES-GCM auth tag
- *   ct:      N bytes  — ciphertext of the JSON-encoded bundle
+ *   version: 1 byte:   schema version of this envelope (2; version 1 is still read)
+ *   salt:    16 bytes: scrypt salt
+ *   iv:      12 bytes: AES-GCM nonce
+ *   tag:     16 bytes: AES-GCM auth tag
+ *   ct:      N bytes:  ciphertext of the JSON-encoded bundle
  *
  * Version 2 authenticates the header with the ciphertext (AAD =
  * 'pryv-bootstrap-bundle' | version | salt | iv) and pins the tag length to
@@ -36,7 +38,7 @@ const crypto = require('node:crypto');
 const ENVELOPE_VERSION = 2;
 const LEGACY_ENVELOPE_VERSION = 1;
 const AAD_LABEL = Buffer.from('pryv-bootstrap-bundle', 'utf8');
-const SCRYPT_N = 2 ** 15; // 32768 — ~100ms on a modern laptop
+const SCRYPT_N = 2 ** 15; // 32768: ~100ms on a modern laptop
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const KEY_BYTES = 32; // AES-256
@@ -49,9 +51,9 @@ const ARMOR_END = '-----END PRYV BOOTSTRAP BUNDLE-----';
 
 /**
  * Encrypt a bundle with a passphrase. Returns an ASCII-armored string
- * suitable for writing to a .bootstrap file and transporting out-of-band.
+ * suitable for writing to a file and transporting out-of-band.
  *
- * @param bundle - the plain bundle (see Bundle.js)
+ * @param bundle - the plain bundle (see Bundle.ts)
  */
 function encrypt (bundle: Record<string, unknown>, passphrase: string): string {
   if (bundle == null || typeof bundle !== 'object') {
@@ -79,8 +81,9 @@ function encrypt (bundle: Record<string, unknown>, passphrase: string): string {
 }
 
 /**
- * Decrypt an armored bundle with a passphrase. Throws on tampering, wrong
- * passphrase or unknown envelope version.
+ * Decrypt an armored bundle with a passphrase and parse its JSON. Throws on
+ * tampering, wrong passphrase, unknown envelope version or a payload that
+ * is not JSON.
  *
  * @param armored - ASCII-armored ciphertext (as produced by encrypt)
  */

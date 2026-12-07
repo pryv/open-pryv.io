@@ -549,6 +549,17 @@ export default function conformanceTests (getDB) {
         assert.ok(all.find(c => c.id === 'core-1'));
         assert.ok(all.find(c => c.id === 'core-2'));
       });
+
+      it('[PDCI1] deleteCoreInfo() removes that core\'s row only, and is a no-op for an unknown core', async () => {
+        assert.strictEqual(typeof db.deleteCoreInfo, 'function', 'the in-tree engines implement deleteCoreInfo');
+        await db.setCoreInfo('core-del', { id: 'core-del', ip: '10.0.0.9', available: false });
+        await db.setCoreInfo('core-kept', { id: 'core-kept', available: true });
+        await db.deleteCoreInfo('core-del');
+        assert.strictEqual(await db.getCoreInfo('core-del'), null);
+        assert.deepStrictEqual(await db.getCoreInfo('core-kept'), { id: 'core-kept', available: true });
+        assert.ok(!(await db.getAllCoreInfos()).some(c => c.id === 'core-del'));
+        await db.deleteCoreInfo('nonexist-' + cuid());
+      });
     });
 
     describe('migration methods', () => {

@@ -233,4 +233,15 @@ describe('[BKP-SHAPE-RESTORE] RestoreOrchestrator audit shape guard', function (
     await o._restoreAudit('u', [{ id: 'a1' }]); // must not throw
     assert.strictEqual(o.auditStorage, null);
   });
+
+  // Mutation caught: an engine without events.importAll restored no event and said nothing.
+  it('[BKP-SHAPE-RESTORE-EVT-01] events of the backup and an engine that cannot import them: the restore stops', async function () {
+    const o = Object.create(RestoreOrchestrator.prototype);
+    o.storageLayer = { events: { exportAll () {} } }; // store without importAll
+    await assert.rejects(o._importEvents({ id: 'evt-user' }, [{ id: 'e1' }]), /1 event\(s\) of user evt-user.*cannot import events/);
+    let imported = null;
+    o.storageLayer = { events: { importAll (user, events, cb) { imported = { user, events }; cb(null); } } };
+    await o._importEvents({ id: 'evt-user' }, [{ id: 'e1' }]);
+    assert.deepStrictEqual(imported, { user: { id: 'evt-user' }, events: [{ id: 'e1' }] });
+  });
 });

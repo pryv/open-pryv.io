@@ -220,10 +220,11 @@ const CmcErrorIds = {
   // Peer returned 5xx, a timeout, or a network error — retryable.
   HANDLER_DELIVERY_FAILED: 'cmc-handler-delivery-failed',
   // A redelivery of an accept, after an attempt whose answer was lost, found
-  // the link consumed while the grant has no back-channel yet: the first
-  // delivery may be the one that consumed it, so the grant is kept and the
-  // pairing awaited by the next retry. Retryable: a grant still unpaired
-  // when the retries run out is released as for any final failure.
+  // the link consumed (an open link: "already accepted by you") while the
+  // grant has no back-channel yet: the first delivery may be the one that
+  // took it, so the grant is kept and the pairing awaited by the next retry.
+  // Retryable: a grant still unpaired when the retries run out is released
+  // as for any final failure.
   HANDLER_ACCEPT_AWAITING_PAIRING: 'cmc-handler-accept-awaiting-pairing',
   // The peer's apiEndpoint may not be called (private or reserved address,
   // http, redirect, oversized answer) — permanent.
@@ -473,6 +474,19 @@ const CmcErrorIds = {
   // Requester side: an accept received before the one the relationship is
   // paired with (a later accept replaced it), refused; permanent.
   INCOMING_ACCEPT_SUPERSEDED: 'cmc-incoming-accept-superseded',
+  // Requester side: the record kept for an accept received through an invite
+  // link while it is handled. Read as the previous attempt's reason when the
+  // retry loop finishes an accept whose handling was cut (a worker stopped or
+  // crashed); retryable.
+  INCOMING_ACCEPT_UNFINISHED: 'cmc-incoming-accept-unfinished',
+  // Requester side: an accept retried from the queue found its single-use
+  // link claimed by another accepter's accept being handled. Nothing written;
+  // retried (the next attempt meets an open link, or a consumed one).
+  INCOMING_ACCEPT_LINK_CLAIMED: 'cmc-incoming-accept-link-claimed',
+  // Requester side: an accept retried from the queue could not read its
+  // link's capability access (a storage error, or the relationships it is
+  // judged against). Nothing written; retried.
+  INCOMING_ACCEPT_CAPABILITY_UNREADABLE: 'cmc-incoming-accept-capability-unreadable',
 } as const;
 
 type CmcErrorId = (typeof CmcErrorIds)[keyof typeof CmcErrorIds];

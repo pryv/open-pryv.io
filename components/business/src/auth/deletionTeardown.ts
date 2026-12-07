@@ -12,8 +12,9 @@
  * controls lives on the controlled account, a consent grant it was given
  * lives on the granting account. Wiping the deleted account's own rows leaves
  * those behind, still usable. A plugin that owns such a relationship registers
- * a step here; `auth.delete` runs every step before it erases anything, while
- * the account's records still name its counterparties.
+ * a step here; an account erasure (`auth.delete`, `system.users.erase`,
+ * `Deletion.eraseAccount` unless it skips the teardown) runs every step before
+ * it erases anything, while the account's records still name its counterparties.
  *
  * Best-effort by contract: a step that fails is logged and the deletion goes
  * on. A delivery to another account (often on another core) is not awaited
@@ -99,7 +100,7 @@ function setDeletionGuard (name: string, guard: DeletionGuard): void {
  * again later. The error itself is logged, never put in the objection.
  * `strict`: passed to the guards, which then object when they cannot decide
  * (see DeletionGuardOptions); asked by account erasure from an administrator
- * session. Without it, as before: an undecided guard does not hold the deletion.
+ * session. Without it, an undecided guard does not hold the deletion.
  */
 async function runDeletionGuards (account: DeletedAccount, logger: WarnLogger, options: { failClosed?: boolean; strict?: boolean } = {}): Promise<DeletionObjection[]> {
   const objections: DeletionObjection[] = [];

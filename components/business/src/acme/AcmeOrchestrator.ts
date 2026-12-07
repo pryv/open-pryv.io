@@ -9,23 +9,25 @@ import { isPlatformNoAnswer } from 'storages/interfaces/platformStorage/noAnswer
 const require = createRequire(import.meta.url);
 /**
  * Runtime orchestrator for the Let's Encrypt integration. One of these is
- * instantiated by `bin/master.js` when `letsEncrypt.enabled: true` and
- * lives for the life of the master process.
+ * built by `bin/master.js` (through `build()`) when `letsEncrypt.enabled: true`
+ * and lives for the life of the master process.
  *
  * Responsibilities:
- *   1. File materialization — every core (renewer or not) polls
+ *   1. File materialization: every core (renewer or not) polls
  *      PlatformDB and writes the current cert to local disk when it
- *      rotates. Drives the operator's `onRotateScript` + the caller's
- *      `onRotate(certPath, keyPath, hostname)` hook (so master.js can
- *      call https.Server.setSecureContext).
- *   2. Renewal — only the core with `letsEncrypt.certRenewer: true`
- *      runs the daily check. For each host in scope, if the stored
- *      cert expires within `renewBeforeDays`, issue a new one via
- *      CertRenewer.renew(). On first run with no stored cert, issue
- *      one straight away.
+ *      rotates, then runs the caller's `onRotate(certPath, keyPath, hostname)`
+ *      hook (master.js mirrors the files to `http.ssl.*` and tells its
+ *      workers to hot-swap their TLS context) and the operator's
+ *      `onRotateScript`.
+ *   2. Renewal: only the core with `letsEncrypt.certRenewer: true`
+ *      runs the renew check, for the primary host (`hostSpec.commonName`).
+ *      With no stored cert it issues one straight away and retries at the
+ *      fast initial cadence; once a cert is stored it checks at the renew
+ *      cadence (daily) and renews when the cert expires within
+ *      `renewBeforeDays`.
  *
- * This class owns the setInterval/clearInterval plumbing and nothing
- * else. CertRenewer + FileMaterializer + deriveHostnames do the work.
+ * This class owns the timers and their cadence. CertRenewer +
+ * FileMaterializer + deriveHostnames do the work.
  */
 
 const { CertRenewer, PlatformDBDnsWriter } = require('./CertRenewer.ts');
@@ -87,17 +89,23 @@ class AcmeOrchestrator {
   #materializeTimer: NodeJS.Timeout | null = null;
   #currentRenewIntervalMs = 0;
   #renewInFlight = false;
+  #issuing: Promise<unknown> | null = null;
+  // Counts the issuances started, so a tick can tell that one started (or ran
+  // to its end) while it read the stored cert.
+  #issuesStarted = 0;
 
   /**
    * @param opts.hostSpec           - output of deriveHostnames()
    * @param opts.certRenewer        - a CertRenewer instance
    * @param opts.fileMaterializer   - a FileMaterializer instance for hostSpec.commonName
    * @param opts.dnsWriter          - dnsWriter passed into certRenewer.renew()
+   * @param [opts.http01Store]      - Http01ChallengeStore passed into certRenewer.renew(); required to renew with http-01
    * @param [opts.isRenewer=false] - if true, this core runs ACME; otherwise poll-only
    * @param [opts.renewBeforeDays=30]
-   * @param [opts.renewIntervalMs=DAY_MS]
+   * @param [opts.renewIntervalMs=DAY_MS] - renew cadence once a cert is stored
+   * @param [opts.initialRetryIntervalMs=60_000] - renew cadence while no cert is stored
    * @param [opts.materializeIntervalMs=60_000]
-   * @param [opts.log]
+   * @param [opts.log]              - default: console.log with an `[acme] ` prefix
    */
   constructor ({
     hostSpec, certRenewer, fileMaterializer, dnsWriter, http01Store,
@@ -126,7 +134,8 @@ class AcmeOrchestrator {
   }
 
   /**
-   * Kick off the intervals. Safe to call once per process.
+   * Start the materialize timer and, on the renewer core, the renew timer;
+   * runs one tick of each right away. Throws if already started.
    */
   start () {
     if (this.#renewTimer || this.#materializeTimer) {
@@ -152,7 +161,7 @@ class AcmeOrchestrator {
       // Do not start the renew loop; placeholder stays on :443.
     }
 
-    // Always materialize — every core publishes the current cert to disk.
+    // Always materialize: every core writes the current cert to disk.
     this.#materializeTimer = setInterval(() => {
       this.triggerMaterialize().catch(err => this.#logMaterializeError('materialize tick', err));
     }, this.#materializeIntervalMs);
@@ -175,8 +184,8 @@ class AcmeOrchestrator {
   }
 
   /**
-   * (Re)arm the renew timer at the given cadence. Idempotent — clears the
-   * current timer first; no-op if intervalMs matches the active cadence.
+   * (Re)arm the renew timer at the given cadence: no-op if intervalMs
+   * matches the active cadence, otherwise clears the current timer first.
    */
   #armRenewTimer (intervalMs: number) {
     if (this.#currentRenewIntervalMs === intervalMs && this.#renewTimer) return;
@@ -245,9 +254,9 @@ class AcmeOrchestrator {
   }
 
   /**
-   * True when this core runs the daily ACME loop. Surfaced for the admin
-   * `force-renew` route's pre-flight check so non-renewer cores can fail
-   * fast with a 400 instead of attempting the IPC round-trip.
+   * True when this core runs the ACME renew loop. Read by the master's
+   * `acme:force-renew` IPC handler, which replies `ok: false` on a
+   * non-renewer core (the admin route then answers 400).
    */
   get isRenewer () {
     return this.#isRenewer;
@@ -255,27 +264,32 @@ class AcmeOrchestrator {
 
   /**
    * Issue a new cert immediately, ignoring the stored cert's expiresAt.
-   * Materializes the result on this core right away (other cores pick it
-   * up via their next materialize tick + the master's existing
-   * `acme:rotate` IPC broadcast).
+   * Materializes the result on this core right away; other cores pick it
+   * up on their next materialize tick.
    *
    * Use cases: admin-triggered rotation (key compromise, brand-new cert
    * testing, debugging). Throws when called on a non-renewer core.
    *
-   * @param [hostname] - defaults to the core's primary hostname.
+   * @param [hostname] - the core's primary hostname, the default. Another
+   *   hostname is refused: its certificate would be read by nothing.
    */
   async forceRenew (hostname?: string) {
     if (!this.#isRenewer) {
       throw new Error('AcmeOrchestrator.forceRenew: not the certRenewer core');
     }
-    const target = hostname ?? this.#hostSpec.commonName;
+    const target = this.#hostSpec.commonName;
+    if (hostname != null && hostname !== target) {
+      throw new Error(`AcmeOrchestrator.forceRenew: "${hostname}" is not this platform's certificate name ("${target}"); omit the hostname`);
+    }
     this.#log(`forceRenew: ${target} (skipping expiry check)`);
-    return this.#issue(target);
+    // Through the same single-flight as the renew ticks: it waits for an
+    // issuance in progress, and the ticks skip while it runs.
+    return this.#withInFlight(() => this.#issue());
   }
 
   /**
-   * One materialize tick — poll PlatformDB, write to disk if changed.
-   * Exposed for tests and for an admin "force-reload" endpoint (future).
+   * One materialize tick: poll PlatformDB, write to disk if changed. Run by
+   * the materialize timer, at start and after each issuance; public for tests.
    */
   async triggerMaterialize () {
     const result = await this.#fileMaterializer.checkOnce();
@@ -290,7 +304,7 @@ class AcmeOrchestrator {
   }
 
   /**
-   * One renewer tick — check the stored cert's expiresAt and renew if
+   * One renewer tick: check the stored cert's expiresAt and renew if
    * it's within `renewBeforeDays`. Also issues the initial cert when
    * none is stored yet. No-op when this core is not the renewer.
    */
@@ -298,19 +312,26 @@ class AcmeOrchestrator {
     if (!this.#isRenewer) return { skipped: true, reason: 'not-renewer' };
     // Single-flight: the initial-retry cadence (60s) can fire a tick
     // while the immediate start()-side issuance is still walking the
-    // LE order — without this guard two issuances run concurrently,
+    // LE order; without this guard two issuances run concurrently,
     // burning quota + producing confusing logs (success of one + a
     // stale error of the other on the same boot). The tick is cheap;
     // a no-op until the in-flight call settles is the right shape.
     if (this.#renewInFlight) return { skipped: true, reason: 'in-flight' };
     const hostname = this.#hostSpec.commonName;
+    const issuesBefore = this.#issuesStarted;
     const stored = await this.#certRenewer.getCertificate(hostname);
+    // A forced renew may have started during that read: the reading is then
+    // stale and issuing on it would order the same names twice in a row.
+    // Nothing interleaves between this test and the start in #withInFlight.
+    if (this.#renewInFlight || this.#issuesStarted !== issuesBefore) {
+      return { skipped: true, reason: 'in-flight' };
+    }
 
     if (stored == null) {
       this.#log(`no cert for ${hostname} — issuing initial`);
       return this.#withInFlight(() => this.#issue());
     }
-    // A stored cert exists — the initial-retry cadence is no longer
+    // A stored cert exists: the initial-retry cadence is no longer
     // helpful; downshift to the steady-state renew cadence.
     this.#armRenewTimer(this.#renewIntervalMs);
     const daysLeft = Math.round((stored.expiresAt - now) / DAY_MS);
@@ -321,27 +342,33 @@ class AcmeOrchestrator {
     return this.#withInFlight(() => this.#issue());
   }
 
+  /**
+   * Runs one issuance at a time: waits for the one in progress (whatever its
+   * outcome), then runs `work` with `#renewInFlight` set.
+   */
   async #withInFlight<T> (work: () => Promise<T>): Promise<T> {
+    while (this.#issuing != null) {
+      try { await this.#issuing; } catch { /* its caller reports it */ }
+    }
+    this.#issuesStarted++;
+    const run = work();
+    this.#issuing = run;
     this.#renewInFlight = true;
     try {
-      return await work();
+      return await run;
     } finally {
+      this.#issuing = null;
       this.#renewInFlight = false;
     }
   }
 
-  async #issue (hostname?: string) {
-    const target = hostname ?? this.#hostSpec.commonName;
-    const isPrimary = target === this.#hostSpec.commonName;
+  async #issue () {
     const result = await this.#certRenewer.renew({
-      hostname: target,
-      // altNames + challengePriority only apply when issuing for the
-      // primary hostname this orchestrator was built for. A force-renew
-      // pointing at a different hostname falls back to defaults.
-      altNames: isPrimary ? this.#hostSpec.altNames : [],
+      hostname: this.#hostSpec.commonName,
+      altNames: this.#hostSpec.altNames,
       dnsWriter: this.#dnsWriter,
       http01Store: this.#http01Store,
-      challengePriority: isPrimary ? [this.#hostSpec.challenge] : undefined
+      challengePriority: [this.#hostSpec.challenge]
     });
     this.#log(`issued ${result.hostname} (expires ${new Date(result.expiresAt).toISOString()})`);
     // Trigger an immediate materialize so the new cert lands on disk on
@@ -351,19 +378,6 @@ class AcmeOrchestrator {
   }
 }
 
-/**
- * Build an AcmeOrchestrator from runtime wiring that `bin/master.js`
- * typically has access to. Saves the master process from knowing the
- * construction order of CertRenewer / FileMaterializer / PlatformDBDnsWriter.
- *
- * @param opts.config             - @pryv/boiler config
- * @param opts.platformDB
- * @param opts.atRestKey
- * @param [opts.dnsServer]        - optional; when provided, the DNS-01 TXT writer forces an immediate refreshFromPlatform() after each PlatformDB write so LE validators see the challenge record without waiting for the DnsServer's periodic refresh tick. Without it, LE often times out on "No TXT records found".
- * @param [opts.onRotate]       - called after each successful on-disk write (see FileMaterializer)
- * @param [opts.acmeLib]
- * @param [opts.log]
- */
 interface BuildOpts {
   config: { get: (key: string) => unknown };
   platformDB: unknown;
@@ -375,6 +389,23 @@ interface BuildOpts {
   log?: LogLine;
 }
 
+/**
+ * Build an AcmeOrchestrator from the runtime wiring `bin/master.js` has.
+ * Saves the master process from knowing the construction order of
+ * CertRenewer / FileMaterializer / PlatformDBDnsWriter. Reads the
+ * `letsEncrypt.*` settings (email, staging, directoryUrl, renewBeforeDays,
+ * tlsDir, certRenewer, onRotateScript) and `cluster.clockSkewSeconds`.
+ * Throws when `config` is missing or the hostnames cannot be derived.
+ *
+ * @param opts.config             - @pryv/boiler config
+ * @param opts.platformDB
+ * @param opts.atRestKey          - 32-byte key (decoded `letsEncrypt.atRestKey`)
+ * @param [opts.dnsServer]        - when provided, the DNS-01 TXT writer forces an immediate refreshFromPlatform() after each PlatformDB write so LE validators see the challenge record without waiting for the DnsServer's periodic refresh tick. Without it, LE often times out on "No TXT records found".
+ * @param [opts.http01Store]      - Http01ChallengeStore served by the master's port-80 challenge server
+ * @param [opts.onRotate]         - called after each successful on-disk write (see FileMaterializer), before `onRotateScript`; its errors are logged
+ * @param [opts.acmeLib]          - default: require('acme-client'); injectable for tests
+ * @param [opts.log]
+ */
 function build (opts: BuildOpts = {} as BuildOpts) {
   const { config, platformDB, atRestKey, dnsServer, http01Store, onRotate, acmeLib, log } = opts;
   if (config == null) throw new Error('AcmeOrchestrator.build: config is required');

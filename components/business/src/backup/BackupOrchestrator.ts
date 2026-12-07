@@ -22,17 +22,17 @@ const { seriesNamespace, formerUsernames } = require('business/src/series/namesp
 const { ssoBindingsOf } = require('./ssoBindings.ts') as typeof import('./ssoBindings.ts');
 
 /**
- * Orchestrates full backup using existing storage layer methods.
- * Reads from StorageLayer, UserAccountStorage, AuditStorage, EventFiles, PlatformDB
+ * Orchestrates a backup using existing storage layer methods.
+ * Reads from StorageLayer, UserAccountStorage, AuditStorage, EventFiles,
+ * the series engine, the managed store, the external ids and PlatformDB,
  * and writes to a BackupWriter implementation.
  *
  * ## Consistency model
  *
  * A snapshot timestamp (`snapshotBefore`) is recorded at backup start.
- * Only items with `modified <= snapshotBefore` (or `created <= snapshotBefore`
- * for entities without `modified`) are exported. Any concurrent writes that
- * happen during backup are excluded — they'll be captured by the next
- * incremental backup.
+ * Only items whose change time (see `_passesTimestampFilter`) is
+ * `<= snapshotBefore` are exported. Writes made during the backup are
+ * excluded: the next incremental backup captures them.
  *
  * This allows backing up without freezing user accounts or interrupting
  * the running system.
@@ -43,8 +43,9 @@ const { ssoBindingsOf } = require('./ssoBindings.ts') as typeof import('./ssoBin
  * the run is incremental: for each user an earlier run exported, only the
  * items changed (modified or deleted) after that run's `snapshotBefore`
  * minus a one-minute overlap are exported (see `chain.ts`); a user no run
- * exported is exported in full. Profile, account data and series are always
- * fully exported (no timestamps). The writer puts the run in a directory of
+ * exported is exported in full. Profile, account data, external ids, SSO
+ * bindings, aliases and series are always exported whole (no timestamps).
+ * The writer puts the run in a directory of
  * its own; restore applies the runs in order.
  */
 class BackupOrchestrator {
@@ -87,10 +88,12 @@ class BackupOrchestrator {
   }
 
   /**
-   * Backup all users and platform data.
+   * Backup all users and platform data (and the managed data retained for
+   * erased accounts).
    * @param [options]
    * @param [options.chain] - the backup chain this run is appended to (incremental run)
-   * @param [options.includeEphemeral=false] - include sessions and password-reset-requests
+   *
+   * Sessions and password-reset requests are never backed up.
    */
   async backupAllUsers (writer: BackupWriter, options: BackupOptions = {}) {
     const config = await this._getBackupConfig();
@@ -139,8 +142,9 @@ class BackupOrchestrator {
   }
 
   /**
-   * Backup a single user.
-   * @param [options]
+   * Backup a single user, with its SSO bindings and no platform rows.
+   * Throws when the user id is not in the local index.
+   * @param [options] - as for `backupAllUsers`
    */
   async backupUser (userId: string, writer: BackupWriter, options: BackupOptions = {}) {
     const username = await this.usersLocalIndex.getUsername(userId);
@@ -198,8 +202,11 @@ class BackupOrchestrator {
   }
 
   /**
-   * @param snapshotBefore - unix timestamp: only export items modified <= this
-   * @param since - for incremental: only export items modified > this
+   * Write one account's collections, attachments, managed data, account
+   * data, external ids, SSO bindings (`options.withSsoBindings`), audit and
+   * series, then close its writer.
+   * @param snapshotBefore - unix timestamp: only export items changed <= this
+   * @param since - for incremental: only export items changed > this
    */
   async _backupSingleUser (writer: BackupWriter, userId: string, username: string, snapshotBefore: number, since: number | null, options: BackupOptions) {
     const userWriter = await writer.openUser(userId, username);
@@ -219,7 +226,7 @@ class BackupOrchestrator {
     const accesses = this._filterByTimestamp(rawAccesses, snapshotBefore, since, 'accesses');
     await userWriter.writeAccesses(accesses.map(sanitize));
 
-    // Profile (no timestamps — always full export)
+    // Profile (no timestamps: always full export)
     const profile = await fromCallback(
       (cb: NodeCallback) => this.storageLayer.profile.exportAll(user, cb)
     );
@@ -233,13 +240,12 @@ class BackupOrchestrator {
     const webhooks = this._filterByTimestamp(rawWebhooks, snapshotBefore, since, 'webhooks');
     await userWriter.writeWebhooks(webhooks.map(sanitize));
 
-    // Events — streamed end-to-end when the engine supports it. The export
+    // Events: streamed end-to-end when the engine supports it. The export
     // source (async iterable, or an array on engines without a streamed
     // producer), the timestamp filter and sanitize run as a lazy pipeline, so
     // at most one event is materialized at a time on the way to the writer.
     // Attachment refs are collected during that single pass (from the filtered,
-    // pre-sanitize event) and backed up afterwards — replacing the previous
-    // second full-array iteration.
+    // pre-sanitize event) and backed up afterwards.
     const eventsSource = await this._exportEvents(userId);
     const attachmentRefs: Array<{ eventId: string; fileIds: string[] }> = [];
     const eventsPipeline = this._exportPipeline(
@@ -248,13 +254,13 @@ class BackupOrchestrator {
     );
     await userWriter.writeEvents(eventsPipeline);
 
-    // Attachments — only for events in this backup (refs collected above)
+    // Attachments: only for events in this backup (refs collected above)
     await this._backupAttachments(userWriter, userId, attachmentRefs);
 
     // Managed store: the account's streams and events there, same filter.
     await this._backupManagedUser(userWriter, userId, snapshotBefore, since);
 
-    // Account data (no timestamps — always full export)
+    // Account data (no timestamps: always full export)
     const accountData = await this.userAccountStorage._exportAll(userId);
     await userWriter.writeAccountData(accountData);
 
@@ -272,21 +278,16 @@ class BackupOrchestrator {
       await userWriter.writeSsoBindings(ssoBindingsOf(rows));
     }
 
-    // Audit (optional — quiet skip when no engine declares auditStorage;
-    // hard fail when configured-but-export-throws, per the strict-mode
-    // default. A silent warn here is how the missing-await regression
-    // hid from 464ce266 onward.)
+    // Audit (optional): skipped when no engine declares auditStorage; an
+    // export that throws fails the backup (a silent warning would hide a
+    // trail that is not backed up).
     //
     // The audit export returns raw engine rows: converters are bypassed for
-    // round-trip parity with importAllEvents.
-    //
-    // ⚑ Those raw rows ARE timestamp-filtered, contrary to what this comment
-    // claimed until 2026-09-17. The columns are named `time`, `created` and
-    // `modified` on both engines (see the audit INSERT), which are exactly the
-    // fields the filter reads, so audit is bounded by `snapshotBefore` and, on
-    // an incremental run, by `since` like everything else. It is NOT the
-    // full snapshot per backup that was documented here. The behaviour has
-    // always been this; only the description was wrong.
+    // round-trip parity with importAllEvents. Those rows are timestamp
+    // filtered like every other collection: their columns are named `time`,
+    // `created` and `modified` on both engines, the fields the filter reads,
+    // so audit is bounded by `snapshotBefore` and, on an incremental run, by
+    // `since`.
     if (this.auditStorage) {
       const userAudit = await this.auditStorage.forUser(userId);
       // Prefer the streamed producer (bounded memory) when the audit engine
@@ -308,7 +309,7 @@ class BackupOrchestrator {
       ? await this.usersLocalIndex.getAliasesForId(userId)
       : [];
 
-    // Series (optional — skip if no series engine configured). Written whenever
+    // Series (optional: skipped when no series engine is configured). Written whenever
     // the export returns, an empty list included: series are a
     // whole-collection file, and restore takes the newest run that has it, so
     // a run without the file would bring back the series of an earlier run.
@@ -338,13 +339,9 @@ class BackupOrchestrator {
   }
 
   /**
-   * Filter items by snapshot and incremental timestamps.
-   *
-   * - `snapshotBefore`: exclude items modified after backup start (consistency)
-   * - `since`: for incremental, only include items modified after the previous backup
-   *
-   * Items without `modified` or `created` fields are always included
-   * (e.g. profile data, or items from engines that don't track timestamps).
+   * Filter an array by snapshot and incremental timestamps, with the
+   * predicate of `_passesTimestampFilter`. Throws when `items` is not an
+   * array.
    *
    * @param snapshotBefore - unix timestamp (seconds)
    * @param since - unix timestamp (seconds), null for full backup
@@ -369,7 +366,7 @@ class BackupOrchestrator {
     const it = item as { modified?: unknown; deleted?: unknown; created?: number; time?: number };
     const changes = [it.modified, it.deleted].filter((t): t is number => typeof t === 'number' && t > 0);
     const ts = changes.length > 0 ? Math.max(...changes) : (it.created || it.time);
-    if (ts == null) return true; // no timestamp — always include
+    if (ts == null) return true; // no timestamp: always include
     if (ts > snapshotBefore) return false;
     if (since != null && ts <= since) return false;
     return true;
@@ -378,7 +375,7 @@ class BackupOrchestrator {
   // Defensive check. Storage-layer export methods are typed to return arrays,
   // but a shape drift in any of the underlying `exportAll`/`exportAllEvents`
   // (e.g. a wrapper change returning `{rows}` or `{data}` instead of a bare
-  // array) used to surface as a cryptic "items.filter is not a function" with
+  // array) would surface as a cryptic "items.filter is not a function" with
   // no hint about which collection. Throw a clear, localized message instead.
   _assertArray (items: unknown, source: string, userId?: string): asserts items is unknown[] {
     if (!Array.isArray(items)) {
@@ -392,7 +389,7 @@ class BackupOrchestrator {
   }
 
   // Streaming counterpart of _assertArray: the pipeline accepts an array or any
-  // (sync/async) iterable. Same intent — a clear, collection-named error when a
+  // (sync/async) iterable. Same intent: a clear, collection-named error when a
   // producer's return shape drifts (e.g. a `{rows}` result object) instead of a
   // cryptic failure deep in `for await`.
   _assertIterable (items: unknown, source: string, userId?: string): void {
@@ -410,7 +407,7 @@ class BackupOrchestrator {
   // Lazy export pipeline: filter by timestamp (shared predicate) then sanitize,
   // yielding one item at a time so no full copy is materialized. Accepts an
   // array or an (async) iterable as source. `onItem` (optional) observes each
-  // item that PASSES the filter, BEFORE sanitize — used to collect attachment
+  // item that PASSES the filter, BEFORE sanitize: used to collect attachment
   // refs from the pre-sanitize event shape.
   async * _exportPipeline (source: unknown, snapshotBefore: number, since: number | null, sourceName: string, onItem?: (item: unknown) => void): AsyncGenerator<unknown> {
     this._assertIterable(source, sourceName);
@@ -421,7 +418,7 @@ class BackupOrchestrator {
     }
   }
 
-  // Collect attachment refs from a filtered, PRE-sanitize event — exactly the
+  // Collect attachment refs from a filtered, PRE-sanitize event: exactly the
   // population the events pipeline writes. Kept to ids only, so memory is
   // O(#attachments) rather than O(#events).
   _collectAttachmentRefs (event: unknown, refs: Array<{ eventId: string; fileIds: string[] }>): void {
@@ -434,7 +431,7 @@ class BackupOrchestrator {
   async _exportEvents (userId: string) {
     // Events are engine-private (shared table on PG, per-user file on
     // SQLite), so the engine's storageLayer.events store owns the export.
-    // exportAll returns canonical (camelCase) event objects — the exact
+    // exportAll returns canonical (camelCase) event objects, the exact
     // shape events.importAll consumes on restore. Querying the engine's
     // database directly here is wrong twice over: pg's query() resolves to
     // a {command,rowCount,oid,rows,fields} result object (not an array),
@@ -565,12 +562,12 @@ class BackupOrchestrator {
 export default BackupOrchestrator;
 export { BackupOrchestrator };
 
-// Local type aliases mirroring RestoreOrchestrator's shapes. The BackupWriter
-// is a structural interface — concrete writers (BackupWriterTar / Dir / ...)
-// live alongside and don't formally implement an interface yet.
+// Local type aliases mirroring RestoreOrchestrator's shapes. BackupWriter is
+// a structural type: the methods this orchestrator calls on a writer (such as
+// storages/interfaces/backup/FilesystemBackupWriter.ts).
 type UserRef = { id: string };
 
-// Structural slices of the storage handles — the methods this orchestrator
+// Structural slices of the storage handles: the methods this orchestrator
 // calls. Tighten further if/when these stores expose formal interfaces.
 type ExportStore = {
   exportAll (user: UserRef, cb: NodeCallback): void;
@@ -603,7 +600,6 @@ type SeriesConnectionLike = {
 type BackupOptions = {
   /** The backup chain this run is appended to: an incremental run. */
   chain?: Chain | null;
-  includeEphemeral?: boolean;
   /** Write the account's SSO bindings with it (a single-account backup). */
   withSsoBindings?: boolean;
 };

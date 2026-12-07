@@ -109,10 +109,11 @@ export function describeManagedRetentionConfig (config: ConfigReader): { problem
 /**
  * The erasure of an account's managed data, by the mode in force. Idempotent
  * (a resumed erasure runs it again): in `keep` mode the record is written
- * again with the same `deletedAt` (the erasure's start). An account without
- * managed data leaves nothing behind (its empty storage removed), unless a
- * retention record of its id is already there (an account restored over data
- * retained under its id): that record and its data stay.
+ * again with the same `deletedAt` (the erasure's start). In `erase` mode the
+ * data and any retention record of the id are purged. In `keep` mode an
+ * account without managed data leaves nothing behind (its empty storage
+ * removed), unless a retention record of its id is already there (an account
+ * restored over data retained under its id): that record and its data stay.
  */
 export async function settleManagedData (store: ManagedRetentionStore, account: { id: string }, facts: {
   mode: ManagedOnUserDelete;
@@ -223,7 +224,11 @@ export type OrphanPassResult = {
  * - The record's `deletedAt` (seconds) comes from the erasure ledger when it
  *   has a record of the id (`ledgerFacts`), else it is the adoption time
  *   (`now`): the retention period then starts at the adoption, never earlier.
- * - A check that throws (erasure records, ledger) skips the id for this pass.
+ * - A check that throws skips the id for this pass. A failed retention or
+ *   erasure-record check, or an unreadable liveness, also drops it from the
+ *   candidates: it needs two more passes to be adopted. A failed ledger read
+ *   keeps it a candidate. Kept so on purpose: the cautious side, an
+ *   adoption is only delayed.
  */
 export async function adoptOrphans (store: ManagedOrphanStore, deps: {
   state: OrphanPassState;

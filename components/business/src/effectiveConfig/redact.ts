@@ -79,7 +79,8 @@ export function redactedEntry (cls: RedactionClass, value: unknown, options: { s
 
 /**
  * Canonical JSON: object keys sorted (default string order), arrays in order,
- * no whitespace, `undefined` members dropped. The digests hash this form.
+ * no whitespace, `undefined` object members dropped (`null` in an array or at
+ * the top level). The digests hash this form.
  */
 export function stableStringify (value: unknown): string {
   if (value === undefined) return 'null';
