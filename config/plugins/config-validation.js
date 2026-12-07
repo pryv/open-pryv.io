@@ -651,7 +651,7 @@ function checkCmcOutbound (config, problems) {
   }
 }
 
-// integrity.algorithm: the checksums of events, accesses and attachments.
+// integrity.algorithm: the checksums of events and accesses (attachments: always sha256).
 // md5 and sha1 are refused, like any value outside the accepted list.
 function checkIntegrityAlgorithm (config, problems) {
   const { integrityAlgorithmProblem } = require('../../components/business/src/integrity/algorithms.ts');
