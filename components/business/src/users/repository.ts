@@ -46,12 +46,13 @@ const crypto = require('crypto');
 
 export { getUsersRepository };
 
-// Alias = 'r-' + 8 chars from an unambiguous lowercase-alnum alphabet
-// (no 0/o/1/l/i). Length 10 satisfies the username regexp + min length, so
-// aliases route through the subdomain/username path unchanged.
 // Per-user account field tracking how many times the username has been changed.
 const USERNAME_CHANGE_COUNT_FIELD = 'usernameChangeCount';
 
+// Minted alias = 'r-' (or 'a-', see aliasShape.ts) + 8 chars from an
+// unambiguous lowercase-alnum alphabet (no 0/o/1/l/i). Length 10 satisfies
+// the username regexp + min length, so aliases route through the
+// subdomain/username path unchanged.
 const ALIAS_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 function generateRandomAlias (prefix: string): string {
   let suffix = '';
@@ -174,9 +175,6 @@ export type CmcRetryOrphansSummary = {
   refusedEmptyLocal?: boolean;
 };
 
-/**
- * Repository of the users
- */
 type UserData = { id: string; username: string; password?: string; [k: string]: unknown };
 /** A step of a username change that did not complete; the change itself stands. */
 export type UsernameChangeWarning = { step: string; message: string };
@@ -239,6 +237,9 @@ type FieldRowsPlanOk = {
 };
 type FieldRowsPlan = FieldRowsPlanOk | { unreadable: string };
 
+/**
+ * Repository of the users
+ */
 class UsersRepository {
   // Storage-layer plumbing, typed with the storage contracts. All set by
   // init() before any use (definite assignment).
@@ -262,7 +263,8 @@ class UsersRepository {
   }
 
   /**
-   * only for testing and built-in register
+   * Every account of the users index, read in full (heavy: tests and
+   * maintenance tools). Throws when an indexed account cannot be read.
    */
   async getAll () {
     const usersMap = await this.usersIndex.getAllByUsername();
@@ -278,10 +280,7 @@ class UsersRepository {
   }
 
   /**
-   * only for test data to reset all users Dbs.
-   */
-  /**
-   * Reset everything – used by tests only. `keepUserCollections` leaves the
+   * Reset everything, used by tests only. `keepUserCollections` leaves the
    * accounts' accesses, profile and webhooks for a caller that resets them
    * itself (and recreates the same accounts).
    */
@@ -296,7 +295,8 @@ class UsersRepository {
   }
 
   /**
-   * Used only by webhooks could be refactored
+   * `{ id, username }` of every account of the users index (index read only,
+   * no account data).
    */
   async getAllUsersIdAndName () {
     const usersMap = await this.usersIndex.getAllByUsername();
@@ -324,7 +324,7 @@ class UsersRepository {
     return { userId: resolved.userId, username: username ?? name, isCanonical: false };
   }
 
-  /** Canonical (primary) username for a userId — never an alias. */
+  /** Canonical (primary) username for a userId, never an alias. */
   async getUsernameForUserId (userId: string) {
     return await this.usersIndex.getUsername(userId);
   }
@@ -341,8 +341,8 @@ class UsersRepository {
 
   /**
    * Reserve a routable alias for a user. Three coordinated writes:
-   *  1. platform unique-field `alias` — atomic cross-core uniqueness claim;
-   *  2. local alias index — on-core alias→userId resolution (`getUserId`);
+   *  1. platform unique-field `alias`: atomic cross-core uniqueness claim;
+   *  2. local alias index: on-core alias→userId resolution (`getUserId`);
    *  3. name→core mapping, so `alias.domain` routes to the owning core
    *     exactly like the username does (and the embedded DNS of a single
    *     core answers it); claimed, never overwritten (see `#bindAlias`).
@@ -359,8 +359,8 @@ class UsersRepository {
       const alias = generateRandomAlias(prefix);
       if (typeof this.platform.isUsernameRoutingReserved === 'function' && this.platform.isUsernameRoutingReserved(alias)) { continue; }
       const reserved = await this.platform.setUserUniqueFieldIfNotExists(ownerUsername, 'alias', alias);
-      if (!reserved) { continue; } // collision — try another
-      if (!await this.#bindAlias(alias, ownerUserId, coreId)) { continue; } // the name routes elsewhere — try another
+      if (!reserved) { continue; } // collision: try another
+      if (!await this.#bindAlias(alias, ownerUserId, coreId)) { continue; } // the name routes elsewhere: try another
       return alias;
     }
     throw errors.unexpectedError(new Error('Could not allocate a unique alias after ' + MAX_TRIES + ' attempts.'));
@@ -448,7 +448,7 @@ class UsersRepository {
   }
 
   /**
-   * Release an alias previously reserved with {@link mintAlias} — reverses all
+   * Release an alias previously reserved with {@link mintAlias}: reverses all
    * three writes. No-op-safe for missing rows. Releases nothing unless the name
    * resolves, on this core, to `ownerUserId` as one of its aliases: never
    * another user's username or alias, never a name nobody reserved.
@@ -479,7 +479,8 @@ class UsersRepository {
    *  4. local users index rename: the atomic gate against another account of
    *     this core holding the new name (primary key), and against a
    *     concurrent change to the same name (only one finds the old row);
-   *  5. the new name must not be another account's alias on this core;
+   *  5. the new name must not be an alias on this core (another account's,
+   *     or a former username of this one);
    *  6. change counter, then the writes that cannot refuse: platform rows
    *     re-keyed (`username` self-row, email and alias rows re-owned, indexed
    *     fields moved), breach-scope index rows moved, the former name's
@@ -552,8 +553,8 @@ class UsersRepository {
     }
     undo.push(async () => await this.usersIndex.renameUser(newUsername, oldUsername));
 
-    // 5. Another account of this core holding the new name as an alias (a
-    //    former username) keeps it.
+    // 5. An account of this core holding the new name as an alias (a former
+    //    username, of this account too) keeps it.
     const aliasHolder = await this.usersIndex.getUserIdForAlias(newUsername);
     if (aliasHolder != null) { throw await refuse(taken()); }
 
@@ -651,7 +652,7 @@ class UsersRepository {
     }
     if (username == null) {
       // Transient state: index entry already deleted (deleteOne removes it
-      // first) but mall data not yet removed.  Return null — the deletion
+      // first) but mall data not yet removed.  Return null: the deletion
       // will finish momentarily.
       // Note: a truly stalled partial deletion would leave orphan events
       // with no index entry.  These can be detected by scanning mall user
@@ -808,7 +809,7 @@ class UsersRepository {
       await this.createLocalUserData(user, withSession);
     } catch (err) {
       // Compensation: the platform reservation (unique/indexed fields) was
-      // written first — cross-core uniqueness requires it — so a failure on
+      // written first (cross-core uniqueness requires it), so a failure on
       // the local side must take it back, along with any partially-created
       // local data. Orphaned platform rows block re-registration of the
       // same unique values and desync platform vs repository.
@@ -832,7 +833,7 @@ class UsersRepository {
     return user;
   }
 
-  /** @private — local (single-core) part of insertOne */
+  /** @private Local part of insertOne: users index, session and personal access, account fields, password. */
   async createLocalUserData (user: UserData, withSession: boolean) {
     // Hashed before any database work: waiting for a password-check slot
     // must not hold a database connection. Provided directly by
@@ -883,7 +884,7 @@ class UsersRepository {
   }
 
   /**
-   * @private — release the unique values a failed registration attempt
+   * @private Release the unique values a failed registration attempt
    * reserved under its name, while another account (`winnerId`) holds that
    * name: rows under the name's token are then partly the winner's, so a
    * value the winner holds itself (a double-submitted registration, or one of
@@ -899,7 +900,7 @@ class UsersRepository {
     }
   }
 
-  /** @private — true when the account holds `value` for unique `field` itself. */
+  /** @private True when the account holds `value` for unique `field` itself. */
   async holdsUniqueValue (userId: string, field: string, value: string): Promise<boolean> {
     const own = await this.getOnePropertyValue(userId, field);
     if (own != null && String(own) === value) return true;
@@ -910,7 +911,7 @@ class UsersRepository {
   }
 
   /**
-   * @private — best-effort removal of everything insertOne may have
+   * @private Best-effort removal of everything insertOne may have
    * persisted before failing (mirrors deleteOne's order). Cleanup errors
    * are logged, not thrown: the original failure must surface.
    */
@@ -943,7 +944,7 @@ class UsersRepository {
         await this.platform.deleteUserRowsByPreHashedUsername(this.platform.hashFor('username', user.username));
       }],
       // Free the name→core claim validateRegistration made for this name, but
-      // ONLY if no local user now owns it (B3): a concurrent same-name winner
+      // ONLY if no local user now owns it: a concurrent same-name winner
       // reached the local index, so its routing row must survive. Runs after
       // the usersIndex cleanup above, so this failed registration's own index
       // row (if any) is already gone and the guard reflects the winner alone.
@@ -1019,7 +1020,7 @@ class UsersRepository {
    * same account and resets those collections itself).
    */
   async deleteOne (userId: string, username: string | null, options: { keepUserCollections?: boolean } = {}) {
-    // Fetch user object BEFORE any deletions — platform.deleteUser needs it
+    // Fetch user object BEFORE any deletions: platform.deleteUser needs it
     // for unique field cleanup (e.g. email).
     const user = await this.getUserById(userId);
     // The account's current username wins over the one given: a caller may
@@ -1029,7 +1030,7 @@ class UsersRepository {
     // being deleted.  The reverse race (index gone but events still exist)
     // is handled by getUserById() returning null when username is null.
     await this.usersIndex.init();
-    // Enumerate aliases BEFORE deleteById wipes the alias index — needed to
+    // Enumerate aliases BEFORE deleteById wipes the alias index: needed to
     // release each alias's name→core routing row + evict its cache entry.
     const aliases = await this.usersIndex.getAliasesForId(userId);
     await this.usersIndex.deleteById(userId);
@@ -1049,8 +1050,8 @@ class UsersRepository {
         // reports available again on EVERY core. platform.deleteUser leaves these
         // behind: it matches rows by username, but `user-core/` rows carry no
         // username. Ungated on single-core (registration writes the canonical
-        // row there too); no B3 guard needed since the index entry is already
-        // gone above.
+        // row there too); no "no local owner" guard needed since the index
+        // entry is already gone above.
         await this.#releaseNameRow(username);
       }
       for (const alias of aliases) {
@@ -1178,7 +1179,7 @@ class UsersRepository {
    *  - MISSING self-row (a local user/alias has no routing row) → recreate it
    *    (claim-or-confirm), so the live name cannot be hijacked by another core
    *    and stays routable.
-   * Rows pointing at OTHER cores are NEVER touched — each core owns only its own
+   * Rows pointing at OTHER cores are NEVER touched: each core owns only its own
    * slice. It applies on a single core too: the embedded DNS answers every
    * name through these rows, and the aliases and changed usernames of a
    * single core got none before a release that wrote them (one-time repair).
@@ -1196,14 +1197,13 @@ class UsersRepository {
    * nothing written, dry run included) unless `forceEmptyLocal`: it is more
    * likely a lost or wrong index (a partial restore, a wrong --config) than
    * a core whose every account is gone, and deleting would unroute them all.
-   *
-   * @param dryRun when true, computes the summary without writing (it settles
-   *   too, so the two agree).
    * Before a stale row is deleted, the unique and indexed platform rows its
    * name owns are deleted (`platformRowsReleased` counts them, dry run
    * included): what a registration that died before indexing its user left.
    *
-   * @returns { deleted, healed, inFlight, conflicts, scanned, skippedOtherCore, platformRowsReleased, refusedEmptyLocal? } —
+   * @param dryRun when true, computes the summary without writing (it settles
+   *   too, so the two agree).
+   * @returns { deleted, healed, inFlight, conflicts, scanned, skippedOtherCore, platformRowsReleased, refusedEmptyLocal? }:
    *   `deleted`/`healed`/`inFlight` are the affected name TOKENS (storage form;
    *   opaque HMAC in hashed mode). `conflicts` names each local user/alias whose routing row
    *   points at ANOTHER core (owned locally but claimed elsewhere): the tool will
@@ -1264,7 +1264,7 @@ class UsersRepository {
     }
 
     // (ii) recreate missing self-rows for every owned name (claim-or-confirm, so
-    //      a name a DIFFERENT core legitimately holds is left alone — a name
+    //      a name a DIFFERENT core legitimately holds is left alone: a name
     //      genuinely owned locally but claimed elsewhere is a conflict the
     //      operator must resolve, not something to silently overwrite).
     for (const username of Object.keys(byUsername)) {
@@ -1272,7 +1272,7 @@ class UsersRepository {
       if (presentSelfTokens.has(token)) continue;
       const mappedCore = tokenToCore.get(token);
       if (mappedCore != null && mappedCore !== selfCoreId) {
-        // Owned locally but the map routes it elsewhere — a genuine conflict the
+        // Owned locally but the map routes it elsewhere: a genuine conflict the
         // operator must resolve. Never clobber another core's claim.
         summary.conflicts.push({ username, coreId: mappedCore });
         continue;
@@ -1976,8 +1976,8 @@ class UsersRepository {
   }
 
   /**
-   * @param userId  undefined
-   * @param password  undefined
+   * Hashes `password` and adds it as the account's current password
+   * (`accessId` as its author, `modifiedTime` as its time when given).
    */
   async setUserPassword (userId: string, password: string, accessId = 'system', modifiedTime?: number) {
     const passwordHash = await encryption.hash(password);

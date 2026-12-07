@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
  *
  * Unlike the agent this replaces, nothing here has to run before other
  * requires: no library is being patched, so startup happens where the
- * information lives — after the API method registry is complete, since
+ * information lives: after the API method registry is complete, since
  * those ids are the emitter's method vocabulary.
  */
 
@@ -103,17 +103,18 @@ function startFromEnv (options: StartupOptions): StartupResult {
   return { activated: true };
 }
 
-/**
- * Which process this is, so concurrent workers do not publish colliding
- * series. `cluster.worker.id` in a fork, 'master' otherwise. Infrastructure
- * identity only.
- */
+/** `PRYV_OBS_FLUSH_SECONDS` in ms; undefined when absent or not a number. */
 function flushIntervalMs (seconds: string | undefined): number | undefined {
   if (!seconds) return undefined;
   const parsed = Number(seconds);
   return Number.isFinite(parsed) ? parsed * 1000 : undefined;
 }
 
+/**
+ * Which process this is, so concurrent workers do not publish colliding
+ * series. `cluster.worker.id` in a fork, 'master' otherwise. Infrastructure
+ * identity only.
+ */
 function workerId (): string {
   const cluster = require('cluster');
   return (cluster.worker != null && cluster.worker.id != null) ? String(cluster.worker.id) : 'master';

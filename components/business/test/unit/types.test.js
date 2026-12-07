@@ -190,6 +190,15 @@ describe('[TYPR] business.types.TypeRepository', function () {
       assert.strictEqual(fieldType.coerce('1234'), 1234);
       assert.strictEqual(fieldType.coerce(1234), 1234);
     });
+    it('[TYNG] coerces a negative number given as text, refuses other text', function () {
+      const fieldType = repository.lookup('temperature/c').forField('value');
+      assert.strictEqual(fieldType.coerce('-3.5'), -3.5);
+      assert.strictEqual(fieldType.coerce('-12'), -12);
+      assert.strictEqual(fieldType.coerce('-0'), -0);
+      for (const text of ['--3', '-', '3-', '- 3', '-.5', 'abc']) {
+        assert.throws(() => fieldType.coerce(text), Error, text);
+      }
+    });
     it('[8WI1] should throw when conversion fails', function () {
       const eventType = repository.lookup('mass/kg');
       const fieldType = eventType.forField('value');

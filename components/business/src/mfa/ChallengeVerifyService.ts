@@ -9,20 +9,20 @@ const require = createRequire(import.meta.url);
 const Service = require('./Service.ts').default;
 const { isValidCode, invalidCodeError, toValues, renderRequest, verifyAnswerAccepted } = require('./smsRequest.ts');
 
-/**
- * Two-step SMS MFA: separate `challenge` and `verify` HTTP endpoints on the
- * external SMS provider. The provider generates and validates the code itself
- * — service-core never sees it.
- *
- * A verify succeeds only when the provider answers 2xx AND its answer passes
- * the verify endpoint's `success` predicate (see `verifyAnswerAccepted`):
- * without a predicate, only an empty answer is a success.
- */
 type MfaSmsEndpoint = { url: string; method: string; headers: Record<string, unknown>; body: Record<string, unknown> | string; success?: unknown };
 type MfaConfig = { sms: { endpoints: { challenge: MfaSmsEndpoint; verify: MfaSmsEndpoint }; [k: string]: unknown }; [k: string]: unknown };
 type ProfileLike = { content: Record<string, unknown> };
 type ClientRequestLike = { body?: Record<string, unknown>; [k: string]: unknown };
 
+/**
+ * Two-step SMS MFA: separate `challenge` and `verify` HTTP endpoints on the
+ * external SMS provider. The provider generates and validates the code
+ * itself: the core only relays the code the user submits.
+ *
+ * A verify succeeds only when the provider answers 2xx AND its answer passes
+ * the verify endpoint's `success` predicate (see `verifyAnswerAccepted`):
+ * without a predicate, only an empty answer is a success.
+ */
 class ChallengeVerifyService extends Service {
   challengeEndpoint: MfaSmsEndpoint;
   verifyEndpoint: MfaSmsEndpoint;

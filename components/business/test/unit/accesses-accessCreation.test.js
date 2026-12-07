@@ -58,6 +58,17 @@ describe('[ACRU] AccessLogic: the accessCreation feature permission', () => {
     assert.equal(open._canCreateAccessWithFeaturePermission({ feature: 'accessCreation', setting: 'forbidden' }), true);
   });
 
+  it('[ACRU4] selfAudit: a child may always forbid it, never allow it against a parent that forbids it', async () => {
+    const allowed = await app([{ feature: 'selfAudit', setting: 'allowed' }]);
+    const narrowing = { type: 'shared', permissions: [{ streamId: 'diary', level: 'read' }, { feature: 'selfAudit', setting: 'forbidden' }] };
+    assert.equal(await allowed.canCreateAccess(narrowing), true);
+    const unset = await app([]);
+    assert.equal(unset._canCreateAccessWithFeaturePermission({ feature: 'selfAudit', setting: 'forbidden' }), true);
+    const forbidden = await app([{ feature: 'selfAudit', setting: 'forbidden' }]);
+    assert.equal(forbidden._canCreateAccessWithFeaturePermission({ feature: 'selfAudit', setting: 'forbidden' }), true);
+    assert.equal(forbidden._canCreateAccessWithFeaturePermission({ feature: 'selfAudit', setting: 'allowed' }), false);
+  });
+
   it('[ACRU3] the personal access is never restricted', async () => {
     const personal = new AccessLogic('acru-user', { id: 'acru-personal', type: 'personal', token: 'acru-p' });
     assert.equal(personal.canCreateAccesses(), true);

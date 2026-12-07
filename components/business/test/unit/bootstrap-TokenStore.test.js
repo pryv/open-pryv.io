@@ -31,6 +31,91 @@ describe('[TOKENSTORE] TokenStore', () => {
     if (tmpDir && fs.existsSync(tmpDir)) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  describe('[TKLK] cross-process lock', () => {
+    it('[TKLK1] a write waits for the lock another process holds, and throws past lockTimeoutMs', () => {
+      const s = new TokenStore({ path: storePath, lockTimeoutMs: 200 });
+      const { token } = s.mint({ coreId: 'core-b' });
+      // another process holds the lock (a fresh lock file)
+      fs.writeFileSync(storePath + '.lock', '');
+      const t0 = Date.now();
+      assert.throws(() => s.consume(token), /held by another process/);
+      assert.ok(Date.now() - t0 >= 150, 'it waited for the lock');
+      assert.equal(s.verify(token).ok, true, 'not consumed');
+      fs.unlinkSync(storePath + '.lock');
+      assert.equal(s.consume(token).ok, true);
+      assert.equal(fs.existsSync(storePath + '.lock'), false, 'the lock is released');
+    });
+
+    it('[TKLK2] a lock left by a holder that died is broken after staleLockMs', () => {
+      const s = new TokenStore({ path: storePath, lockTimeoutMs: 200, staleLockMs: 1000 });
+      const { token } = s.mint({ coreId: 'core-b' });
+      fs.writeFileSync(storePath + '.lock', '');
+      const past = (Date.now() - 5000) / 1000;
+      fs.utimesSync(storePath + '.lock', past, past);
+      assert.equal(s.consume(token).ok, true);
+    });
+
+    it('[TKLK3] one token acked by several processes at once is consumed once', async () => {
+      const { spawn } = require('node:child_process');
+      const s = new TokenStore({ path: storePath });
+      const { token } = s.mint({ coreId: 'core-b' });
+      const modulePath = require.resolve('../../src/bootstrap/TokenStore.ts');
+      const startAt = Date.now() + 700;
+      const script = `const TokenStore = require(${JSON.stringify(modulePath)}).default;
+const s = new TokenStore({ path: ${JSON.stringify(storePath)} });
+while (Date.now() < ${startAt}) {}
+process.stdout.write(JSON.stringify(s.consume(${JSON.stringify(token)})));`;
+      const results = await Promise.all(Array.from({ length: 6 }, () => new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        let err = '';
+        child.stdout.on('data', (d) => { out += d; });
+        child.stderr.on('data', (d) => { err += d; });
+        child.on('error', reject);
+        child.on('close', (code) => code === 0 ? resolve(JSON.parse(out)) : reject(new Error(err)));
+      })));
+      assert.equal(results.filter((r) => r.ok).length, 1, JSON.stringify(results));
+    }).timeout(20000);
+
+    // Mutations caught: consume without the lock, or its read outside the lock
+    // (the child answers before the release, on the store it read before the
+    // holder's write). [TKLK3] passes on both.
+    it('[TKLK4] a consume in another process waits for the holder of the lock and reads what it wrote', async () => {
+      const { spawn } = require('node:child_process');
+      const s = new TokenStore({ path: storePath });
+      const { token } = s.mint({ coreId: 'core-b' });
+      const modulePath = require.resolve('../../src/bootstrap/TokenStore.ts');
+      const script = `const TokenStore = require(${JSON.stringify(modulePath)}).default;
+const s = new TokenStore({ path: ${JSON.stringify(storePath)} });
+process.stdout.write('ready\\n');
+const result = s.consume(${JSON.stringify(token)});
+process.stdout.write(JSON.stringify({ result, at: Date.now() }) + '\\n');`;
+      // this process holds the lock, by hand
+      fs.writeFileSync(storePath + '.lock', '');
+      const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      const ready = new Promise((resolve) => child.stdout.on('data', (d) => { out += d; if (out.includes('ready\n')) resolve(); }));
+      child.stderr.on('data', (d) => { err += d; });
+      const closed = new Promise((resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', (code) => code === 0 ? resolve() : reject(new Error(err)));
+      });
+      await ready;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      // the holder consumes the token, then releases the lock
+      const stored = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+      for (const entry of Object.values(stored.tokens)) entry.consumedAt = Date.now();
+      fs.writeFileSync(storePath, JSON.stringify(stored));
+      const releasedAt = Date.now();
+      fs.unlinkSync(storePath + '.lock');
+      await closed;
+      const answer = JSON.parse(out.split('\n')[1]);
+      assert.ok(answer.at >= releasedAt, 'answered after the release');
+      assert.deepEqual(answer.result, { ok: false, reason: 'already-consumed' });
+    }).timeout(20000);
+  });
+
   describe('mint()', () => {
     it('returns a token and persists hashed entry', () => {
       const s = new TokenStore({ path: storePath });

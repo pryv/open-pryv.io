@@ -874,7 +874,7 @@ try {
   if (raftProblem != null) problems.push(raftProblem);
 }
 
-// integrity.algorithm: the checksums of events, accesses and attachments;
+// integrity.algorithm: the checksums of events and accesses (attachments: always sha256);
 // md5 and sha1 are refused (mirrors checkIntegrityAlgorithm in
 // config/plugins/config-validation.js).
 {

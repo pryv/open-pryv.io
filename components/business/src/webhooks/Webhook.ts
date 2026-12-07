@@ -152,7 +152,7 @@ class Webhook {
       };
       return;
     }
-    // Unfiltered webhook: legacy coarse behaviour — fire on every change.
+    // Unfiltered webhook: legacy coarse behaviour, fire on every change.
     this.pubsubTurnOffListener = pubsub.notifications.onAndGetRemovable(username, (payload: { eventName: string; [k: string]: unknown }) => {
       this.send(payload.eventName);
     });
@@ -254,10 +254,12 @@ class Webhook {
   }
 
   /**
-   * Only make the HTTP call - used for webhook.test API method.
-   * The destination is checked at call time (see ./destination.ts); any
-   * failure rejects with a WebhookCallError, with `response.status` set when
-   * the receiver answered.
+   * Only make the HTTP call, without throttling, retry or run record (used by
+   * `send` and by the webhooks.test API method).
+   * The destination is checked at call time (see ./destination.ts); a failed
+   * call rejects with a WebhookCallError, with `response.status` set when the
+   * receiver answered. A webhook whose stored secret does not open rejects
+   * with a plain Error, without calling.
    */
   async makeCall (messages: WebhookMessage[]): Promise<{ status: number }> {
     if (this.secretUnreadable) {
@@ -338,7 +340,7 @@ class Webhook {
   }
 
   forStorage () {
-    // Only persist `scopes` when the webhook is actually scoped — an unfiltered
+    // Only persist `scopes` when the webhook is actually scoped: an unfiltered
     // webhook must not carry a `scopes: null` field (SQLite serializes the whole
     // object into its JSON `data` column, which would then differ from a
     // pre-feature record).
@@ -382,7 +384,7 @@ class Webhook {
       'modified',
       'modifiedBy'
     ]) as Record<string, unknown>;
-    // Expose only the user-facing { kind, query } per scope — never the
+    // Expose only the user-facing { kind, query } per scope, never the
     // internal `prepared` (access-bound, expanded) form.
     if (this.scopes != null) {
       const publicScopes: Record<string, { kind: string; query: unknown }> = {};

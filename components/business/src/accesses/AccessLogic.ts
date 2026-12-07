@@ -31,8 +31,8 @@ function addAuditStreams () {
   return auditIsActive;
 }
 
-// Permission levels ordered by ascending level (for permission
-// assessment) — from the permission-lexicon single point.
+// From the permission lexicon (permissionSet.ts): the level ranks, the
+// features a child inherits as restrictions, and the capability comparison.
 const { PermissionLevels, INHERITED_RESTRICTION_FEATURES, levelCapabilityExcess } = require('./permissionSet.ts');
 
 /**
@@ -94,7 +94,7 @@ function sharedSecretsAllows (streamId: unknown, accessId: string): boolean {
 }
 
 class AccessLogic {
-  _access: Record<string, unknown>; // Access right from the DB — wider than public Access shape (internal fields)
+  _access: Record<string, unknown>; // Access row from the DB: wider than the public Access shape (internal fields)
   _userId: string;
   _streamPermissionLevelCache: Record<string, StorePermissionEntry | null | undefined>;
   // Levels on managed streams, keyed by canonical id, valid for one revision
@@ -110,7 +110,7 @@ class AccessLogic {
   featurePermissionsMap!: Record<string, FeaturePermission>;
   // The one load of the maps above; shared by every caller of loadPermissions().
   _permissionsLoad: Promise<void> | null;
-  // mirrored from `access` via deepMerge() in constructor — definite-assign:
+  // mirrored from `access` via deepMerge() in constructor (definite-assign):
   id!: string;
   type!: AccessType;
   permissions!: Permission[];
@@ -141,7 +141,8 @@ class AccessLogic {
     // storage.
     this.permissions = this.permissions ? this.permissions.slice() : [];
 
-    // Lock account streams by default — explicit permissions can override.
+    // Lock account streams by default; a later explicit entry for the same
+    // stream overrides it (last entry wins).
     // This also makes the 'none' level visible in access-info API responses.
     this.permissions.unshift({ streamId: accountStreams.STREAM_ID_ACCOUNT, level: 'none' });
 
@@ -260,7 +261,9 @@ class AccessLogic {
   }
 
   /**
-   * returns the permissions for this store if it exists
+   * The stream permission entries (in-store ids) this access holds on a store,
+   * empty when none. For the managed store and a non-platform access: the
+   * candidate entries of `_managedCandidateEntries`.
    */
   getStoresPermissions (storeId: string) {
     if (storeId === MANAGED_STORE_ID && !this.isPlatformAccess()) return this._managedCandidateEntries();
@@ -304,7 +307,8 @@ class AccessLogic {
   }
 
   /**
-   * returns the permission for this stream if it exists
+   * The entry this access holds on exactly this in-store stream id (no parent
+   * walk), or null / undefined when none.
    */
   getStreamPermission (storeId: string, streamId: string) {
     const storeStreamPermissionMap = this._streamByStorePermissionsMap[storeId];
@@ -313,7 +317,8 @@ class AccessLogic {
   }
 
   /**
-   * get a List of readable (root) streams that can be read / listed
+   * The explicit stream entries, in every store, at `read` rank or above
+   * (`create-only` included): the roots streams.get lists for this access.
    */
   getListableStreamIds () {
     const res: Array<{ streamId: string; storeId: string }> = [];
@@ -331,7 +336,9 @@ class AccessLogic {
   }
 
   /**
-   * get StreamIds with explicit "no-list" permissions ("none", ...)
+   * In-store ids excluded from stream listing in a store: entries at `none`
+   * or without a level, plus the hidden account streams for the local store.
+   * Managed store: see the rule below.
    */
   getCannotListStreamsStreamIds (storeId: string) {
     if (storeId === MANAGED_STORE_ID && !this.isPlatformAccess()) {
@@ -381,7 +388,9 @@ class AccessLogic {
   }
 
   /**
-   * get StreamIds with explicit which are forced for GetEvent by forceStreamIds
+   * In-store ids the `forcedStreams` feature permission forces into
+   * events.get queries on a store: null before `loadPermissions`, undefined
+   * when the access has none there.
    */
   getForcedStreamsGetEventsStreamIds (storeId: string) {
     if (this._streamByStoreForced == null) return null;
@@ -389,7 +398,7 @@ class AccessLogic {
   }
 
   _loadFeaturePermission (perm: FeaturePermission, featurePermissionsMap: Record<string, FeaturePermission>, streamByStoreForced: Record<string, string[]>) {
-    // here we might want to check if permission is higher
+    // One entry per feature: a later one replaces an earlier one.
     featurePermissionsMap[perm.feature] = perm;
     // `forcedStreams` cannot be written through the API (the access schema
     // refuses it), but accesses migrated from v1 hold it: the v1 1.7.0
@@ -400,8 +409,7 @@ class AccessLogic {
       const forced = perm as FeaturePermission & { streams?: string[] };
       // Mirror getForbiddenGetEventsStreamIds(): group each stream by its
       // parsed store id and keep the in-store id (the consumer pushes these
-      // into per-store stream queries). The previous code passed the whole
-      // array where a stream id string was expected and would have thrown.
+      // into per-store stream queries).
       for (const streamId of forced.streams ?? []) {
         const [storeId, storeStreamId] = storeDataUtils.parseStoreIdAndStoreItemId(streamId);
         if (streamByStoreForced[storeId] == null) streamByStoreForced[storeId] = [];
@@ -475,7 +483,7 @@ class AccessLogic {
     return this.isPersonal();
   }
 
-  // Whether the current access delete manage the given access
+  // Whether this access may delete the given access.
   async canDeleteAccess (access: { type: string; id?: string; createdBy?: string; clientData?: unknown }) {
     // A platform access is out of reach of every other access of the
     // account, the owner's included (the API answers as if it did not exist).
@@ -500,13 +508,13 @@ class AccessLogic {
   // Whether the current access can update the given target access.
   // Encodes the update matrix (no self-update, personal-immutable, app can
   // only update shared accesses it manages). Does NOT check whether the
-  // proposed changes are valid — that's the chain-rules check at apply
+  // proposed changes are valid: that is the chain-rules check at apply
   // time. Chain match is by `base`
-  // (`parseAccessRef(target.createdBy).base === this.id`), not by composite
-  // id.
+  // (`managingAccessBase(target.createdBy) === this.id`, caller id and
+  // serial ignored), not by composite id.
   async canUpdateAccess (target: Record<string, unknown>): Promise<boolean> {
     if (target == null) return false;
-    // No self-update — mutation always flows top-down from a parent.
+    // No self-update: mutation always flows top-down from a parent.
     // Parse the target id so a future composite-form ref still matches the
     // caller's bare-base `this.id`.
     if (typeof target.id !== 'string') return false;
@@ -515,7 +523,7 @@ class AccessLogic {
     if (target.type === 'personal') return false;
     // A platform access is out of reach of every other access of the account.
     if (!this.isPlatformAccess() && managedStorePolicy.isPlatformAccess(target)) return false;
-    // Owner identity — personal accesses can update any non-personal access
+    // Owner identity: personal accesses can update any non-personal access
     // they own (subject to chain rules applied at write time).
     if (this.isPersonal()) return true;
     // Shared accesses cannot update anything.
@@ -527,12 +535,10 @@ class AccessLogic {
     return parentBase === this.id;
   }
 
-  // Whether the current access can create the given access.
-  //
   /**
    * Push restrictions this access carries onto a candidate child.
    *
-   * Applied wherever a child's permission set is decided — creation AND update —
+   * Applied wherever a child's permission set is decided (creation AND update),
    * because a restriction a child can shed by simply not asking for it is not a
    * restriction: the parent would just mint an unrestricted child and use that.
    */
@@ -551,6 +557,11 @@ class AccessLogic {
     return candidate;
   }
 
+  /**
+   * Whether this access may create the given access. For an app access the
+   * candidate gets this access's restrictions and carve-outs added (see
+   * `canManageAsChild`).
+   */
   async canCreateAccess (candidate: { permissions?: Permission[]; [k: string]: unknown }) {
     // The account owner can do everything, but on the managed store, where
     // it hands on at most what the user policy gives it.
@@ -607,9 +618,11 @@ class AccessLogic {
   /**
    * Whether every managed-store stream permission of `permissions` is within
    * this access's own level there (for the personal access: the user
-   * policy), by the rule `canManageAsChild` applies to an app: no level, a
-   * lower one, or `create-only` refuses. A `none` entry only narrows and is
-   * always accepted. Other permissions are not judged here.
+   * policy): refused when this access holds no level there, a lower rank, or
+   * `create-only` (stricter than the capability rule of `canManageAsChild`,
+   * which lets a `create-only` access hand on `create-only`). A `none` entry
+   * only narrows and is always accepted. Other permissions are not judged
+   * here.
    */
   async _managedPermissionsWithinReach (permissions: Permission[] | undefined): Promise<boolean> {
     for (const perm of permissions ?? []) {
@@ -720,7 +733,7 @@ class AccessLogic {
     return await this._canManageStream(streamId);
   }
 
-  /** @private internal  */
+  /** @private Whether the access holds `manage` on the stream (`create-only` never does). */
   async _canManageStream (streamId: string) {
     if (this.isPersonal() && !isManagedStream(streamId)) return true;
     const level = await this._getStreamPermissionLevel(streamId || undefined);
@@ -843,11 +856,14 @@ class AccessLogic {
   }
 
   /**
-   * new fashion to retrieve stream permissions
-   * @param fullStreamId :{storeId}:{streamId}
+   * The level this access holds on a stream: on the managed store, see
+   * `_managedStoreLevel`; elsewhere `manage` for the personal access, else the
+   * nearest own entry up the parent chain, else the store's `*` entry.
+   * @param fullStreamId the stream id in any spelling (`:{storeId}:{streamId}`
+   *   or a local id); undefined is judged as `*`
    */
   async _getStreamPermissionLevel (fullStreamId: string | undefined) {
-    if (fullStreamId == null) fullStreamId = '*'; // to be investgated why this happens
+    if (fullStreamId == null) fullStreamId = '*'; // e.g. `_canManageStream` with no stream id (a root-level parent)
 
     // Judge the store the id routes to, whatever spelling the caller used:
     // `:local::system:email` is the account field `:system:email`, not a
@@ -888,7 +904,7 @@ class AccessLogic {
       currentStream = await this._parentIdOf(storeId, currentStream);
     }
 
-    // Here -- Stream Has not been found in permissions.. look for a '*' permission
+    // No entry on the stream nor its ancestors: the store's '*' entry, if any.
     // Account streams are safe: account store is not in includedInStarPermissions,
     // so star permissions never expand to it.
     const permissions = this.getStreamPermission(storeId, '*');
@@ -982,11 +998,15 @@ class AccessLogic {
   }
 
   /**
-   * return true is this access can create an access with this feature
+   * Whether this access may give a child this feature permission: when it is
+   * not restricted on the feature itself (for `selfAudit`: carries no setting
+   * for it), or the child asks the setting it carries (for `selfAudit`, also
+   * `forbidden`, which only narrows the child). Undefined (read as a
+   * refusal) for a feature not handled here.
    */
   _canCreateAccessWithFeaturePermission (featurePermission: FeaturePermission) {
     if (featurePermission.feature === 'selfRevoke') {
-      // true if this acces canSelfRevoke or if requested setting is identical to this access
+      // true if this access canSelfRevoke or if requested setting is identical to this access
       return this._canSelfRevoke() || featurePermission.setting === this.featurePermissionsMap.selfRevoke.setting;
     }
     if (featurePermission.feature === 'secretSharing') {
@@ -1008,13 +1028,18 @@ class AccessLogic {
         featurePermission.setting === this.featurePermissionsMap.accessCreation?.setting;
     }
     if (featurePermission.feature === 'selfAudit') {
-      // true if this acces has no setting for selfAudit or if requested setting is identical to this access
-      return this.featurePermissionsMap.selfAudit == null || featurePermission.setting === this.featurePermissionsMap.selfAudit.setting;
+      // true if this access has no setting for selfAudit, if the requested
+      // setting is identical to this access's, or if it only narrows the
+      // child (`forbidden`)
+      return this.featurePermissionsMap.selfAudit == null ||
+        featurePermission.setting === 'forbidden' ||
+        featurePermission.setting === this.featurePermissionsMap.selfAudit.setting;
     }
   }
 
   /**
-   * return true is does not have "feature selfRevoke" permission with level "forbidden"
+   * Whether this access may delete itself: true unless it carries
+   * `selfRevoke: forbidden`.
    */
   _canSelfRevoke () {
     if (this.featurePermissionsMap.selfRevoke == null) return true; // default allow
@@ -1025,18 +1050,20 @@ class AccessLogic {
    * Whether this access may hand secrets over through a one-time shared secret.
    *
    * Default allow, like selfRevoke: a token is only barred when it carries an
-   * explicit `secretSharing: forbidden`. Publicly exposed tokens are the case
-   * this exists for — they should not be able to mint redeemable credentials.
+   * explicit `secretSharing: forbidden` (always so for a platform access).
+   * Publicly exposed tokens are the case this exists for: they should not be
+   * able to mint redeemable credentials.
    */
   canCreateSharedSecrets () {
     return this._featureAllowed('secretSharing');
   }
 
   /**
-   * Whether this access may create, update or test webhooks.
+   * Whether this access may create, update, test webhooks or rotate their
+   * secret.
    *
    * Default allow, like secretSharing: only an explicit `webhooks: forbidden`
-   * bars it. Meant for tokens handed out publicly, which should not be able to
+   * bars it (always so for a platform access). Meant for tokens handed out publicly, which should not be able to
    * make the server call URLs of their choosing.
    */
   canUseWebhooks () {
@@ -1066,8 +1093,8 @@ class AccessLogic {
    */
   _featureSetting (name: string): string | undefined {
     if (this.isPlatformAccess() && PLATFORM_FORBIDDEN_FEATURES.has(name)) return 'forbidden';
-    // The map is absent on accesses built without a permission set (personal
-    // tokens in some paths), which means nothing was forbidden.
+    // The map is absent until `loadPermissions` ran (it never runs for a
+    // personal access), which reads as nothing forbidden.
     return this.featurePermissionsMap?.[name]?.setting;
   }
 }
@@ -1085,7 +1112,8 @@ function isAccountStream (streamId: string) {
 }
 
 /**
- * return true is A >= B
+ * Whether level A ranks at or above level B (a rank, not a capability set:
+ * `create-only` ranks with `contribute`).
  * @param permissionLevelA - level to challenge
  * @param permissionLevelB  - level
  */

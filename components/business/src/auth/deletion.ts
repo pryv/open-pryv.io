@@ -76,9 +76,14 @@ function managedStore (): ManagedRetentionStore | null {
 function ownNamespaces (context: MethodContext, namespaces: string[]): string[] {
   const foreign = context.foreignNames;
   if (foreign == null || foreign.size === 0) return namespaces;
-  return namespaces.filter((ns) => !foreign.has(ns.startsWith(NAMESPACE_PREFIX) ? ns.slice(NAMESPACE_PREFIX.length) : ns));
+  return namespaces.filter((ns) => !foreign.has(nameOfNamespace(ns)));
 }
 const NAMESPACE_PREFIX = seriesNamespace('');
+
+// The account name a series namespace is keyed by.
+function nameOfNamespace (ns: string): string {
+  return ns.startsWith(NAMESPACE_PREFIX) ? ns.slice(NAMESPACE_PREFIX.length) : ns;
+}
 
 // Loaded on first use, like the other storages handles here.
 function erasuresStore (): ReturnType<typeof import('./erasures.ts').getErasuresLocal> {
@@ -127,9 +132,9 @@ class Deletion {
   }
 
   /**
-   * Authorization check order:
-   * 1- is a valid admin token
-   * 2- is a valid personalToken
+   * Who may delete, as `user-account:delete` allows: first the admin key in
+   * full scope (subject to this core's `admin.lockdown`), then a personal token,
+   * for its own account only.
    */
   async checkIfAuthorized (context: MethodContext, params: Record<string, unknown>, result: ResultBag, next: Next) {
     const canDelete = this.config.get('user-account:delete') as string[];
@@ -170,7 +175,7 @@ class Deletion {
         }
         return next();
       }
-      // If personal Token is available, then error code is different
+      // Personal tokens may delete but the caller has none: 403.
       return next(errors.invalidAccessToken('Cannot find access from token.', 403));
     }
     return next(errors.unknownResource());
@@ -193,7 +198,7 @@ class Deletion {
   }
 
   async validateUserFilepaths (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
-    // The user's paths (the directory deleteUserFiles removes), built once.
+    // The user's paths (the directory deleteUserFiles removes).
     const dirPaths = [
       path.join(this.config.get('storages:engines:filesystem:previewsDirPath') as string, context.user.id)
     ];
@@ -278,7 +283,12 @@ class Deletion {
     const conn = require('storages').seriesConnection;
     if (conn) {
       const usersRepository = await getUsersRepository();
-      const namespaces = ownNamespaces(context, await accountSeriesNamespaces(usersRepository.usersIndex, context.user.id, context.user.username));
+      // With those an erasure taken over from another name recorded (no
+      // longer listed when that name was freed since).
+      const namespaces = ownNamespaces(context, [...new Set([
+        ...await accountSeriesNamespaces(usersRepository.usersIndex, context.user.id, context.user.username),
+        ...(context.seriesNamespaces ?? [])
+      ])]);
       context.seriesNamespaces = namespaces;
       for (const namespace of namespaces) {
         await conn.dropDatabase(namespace);
@@ -290,10 +300,14 @@ class Deletion {
   // The high-frequency workers cache series credentials for a while and take
   // no deletion signal: a point written between deleteHFData and the removal
   // of the account recreates its namespace. Drops the same namespaces again,
-  // as the last step, once the account no longer resolves.
+  // as the last step, once the account no longer resolves. The names deleteUser
+  // freed can be registered again meanwhile: the names another account holds
+  // are looked up again, and their series left alone.
   async dropHFDataAgain (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
     const conn = require('storages').seriesConnection;
     if (conn != null && context.seriesNamespaces != null) {
+      const heldNow = await this.#foreignNames(context.user.id, [context.user.username, ...context.seriesNamespaces.map(nameOfNamespace)]);
+      context.foreignNames = new Set([...(context.foreignNames ?? []), ...heldNow]);
       for (const namespace of ownNamespaces(context, context.seriesNamespaces)) {
         try {
           await conn.dropDatabase(namespace);
@@ -476,12 +490,12 @@ class Deletion {
   // file cleanly before the directory wipe.
   //
   // Behaviour gated by `audit:onUserDelete` operator setting.
-  //   erase (default) — wipe via auditStorage.deleteUser.
-  //   keep            — skip the wipe (HIPAA / MDR long-retention regimes);
-  //                     deleteAuditData then keeps the SQLite audit files.
-  //   pseudonymise    — not implemented: refused at boot by config-validation.
-  //                     If somehow seen here (override during runtime), fall
-  //                     back to 'erase' + warn-log.
+  //   erase (default): wipe via auditStorage.deleteUser.
+  //   keep: skip the wipe (HIPAA / MDR long-retention regimes);
+  //     deleteAuditData then keeps the SQLite audit files.
+  //   pseudonymise: not implemented, refused at boot by config-validation.
+  //     If somehow seen here (override during runtime), fall back to
+  //     'erase' and log a warning.
   async deleteAuditDataStorage (context: MethodContext, _params: unknown, _result: ResultBag, next: Next) {
     try {
       const mode = this.onUserDeleteMode();
@@ -517,9 +531,9 @@ class Deletion {
   }
 
   /**
-   * The erasure steps, in their (load-bearing) order: auth.delete registers
-   * them after its checks, eraseAccount runs them for the other paths that
-   * remove a whole account. `teardown: false` skips the relationship teardown
+   * The erasure steps, in their (load-bearing) order: auth.delete and
+   * system.users.erase register them after their checks, eraseAccount runs
+   * them for the other paths that remove a whole account. `teardown: false` skips the relationship teardown
    * (an account that never had relationships).
    */
   erasureSteps ({ teardown = true } = {}): Array<(context: MethodContext, params: unknown, result: ResultBag, next: Next) => unknown> {
@@ -534,7 +548,7 @@ class Deletion {
       'deleteAttachments',
       'deleteAuditDataStorage',
       // deleteUser opens the user's per-user SQLite files to remove its rows:
-      // after the directory wipe it would create them again, empty. Wipe last.
+      // after the directory wipe it would create them again, empty. Wipe after it.
       'deleteUser',
       'deleteAuditDataStorageAgain',
       'deleteAuditData',
@@ -656,15 +670,34 @@ class Deletion {
         record = { ...existing, attempts: existing.attempts + 1, updatedAt: now };
         await store.put(record);
         if (existing.seriesNamespaces != null) context.seriesNamespaces = existing.seriesNamespaces;
-        context.foreignNames = await this.#foreignNames(context.user.id, [context.user.username, ...(existing.seriesNamespaces ?? []).map((ns) => ns.startsWith(NAMESPACE_PREFIX) ? ns.slice(NAMESPACE_PREFIX.length) : ns)]);
+        context.foreignNames = await this.#foreignNames(context.user.id, [context.user.username, ...(existing.seriesNamespaces ?? []).map(nameOfNamespace)]);
         this.logger.warn(`completing the erasure of account "${context.user.username}" (${context.user.id}) started at ${new Date(existing.startedAt).toISOString()}, attempt ${record.attempts}; steps done: ${existing.doneSteps.join(', ') || 'none'}` +
           (context.foreignNames.size > 0 ? `; now held by another account, left alone: ${[...context.foreignNames].join(', ')}` : ''));
       } else {
         const trigger = context.erasureTrigger ?? (context.deletionByAdmin === true ? 'admin' : 'holder');
         record = { userId: context.user.id, username: context.user.username, trigger, startedAt: now, updatedAt: now, doneSteps: [], seriesNamespaces: null, attempts: 1, lastError: null };
         if (existing != null) {
-          // A record of the same id under another name: not this erasure.
+          // A record of the same id under another name (the account was
+          // renamed during or after an erasure that did not finish): taken
+          // over as the same-name one is, only once it stopped moving. Its
+          // history is carried over (data may already be gone), the trigger
+          // that decided it included, but every step runs again under the new
+          // name: a step done under the old one (the series of a name) does
+          // not cover the new one.
+          if (now - existing.updatedAt < STALE_ERASURE_MS || !(await store.claim(context.user.id, existing.updatedAt, now))) {
+            return next(inProgress());
+          }
+          // The old name's namespace with the recorded ones: points left under
+          // it when it is no longer an alias of the account are dropped too.
+          const carried = [...new Set([...(existing.seriesNamespaces ?? []), seriesNamespace(existing.username)])];
+          record = { ...record, trigger: existing.trigger, startedAt: existing.startedAt, attempts: existing.attempts + 1, seriesNamespaces: carried };
           await store.put(record);
+          context.seriesNamespaces = carried;
+          // The old name may be another account's by now: its series are left alone.
+          context.foreignNames = await this.#foreignNames(context.user.id, [context.user.username, ...carried.map(nameOfNamespace)]);
+          this.logger.warn(`erasure of account "${context.user.username}" (${context.user.id}): taking over the unfinished erasure recorded under "${existing.username}" ` +
+            `(started at ${new Date(existing.startedAt).toISOString()}, attempt ${record.attempts}); every step runs again under the new name` +
+            (context.foreignNames.size > 0 ? `; now held by another account, left alone: ${[...context.foreignNames].join(', ')}` : ''));
         } else if (!(await store.insertIfAbsent(record))) {
           return next(inProgress());
         }

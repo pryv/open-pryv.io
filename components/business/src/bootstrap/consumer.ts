@@ -14,8 +14,10 @@ const require = createRequire(import.meta.url);
  *   1. Read the armored bundle file from `bundlePath`.
  *   2. Resolve the passphrase from `--bootstrap-passphrase-file` (preferred)
  *      or interactively from a TTY. Tests inject `passphrase` directly.
- *   3. stageBundle(...) — decrypt, validate, write bootstrap-config.yml and
- *      the TLS files to a private staging directory (see ./applyBundle.js).
+ *   3. stageBundle(...): decrypt, validate, write bootstrap-config.yml and
+ *      the TLS files to a private staging directory (see ./applyBundle.ts).
+ *      Before the ack, this core's clock is checked against the issuing
+ *      core's (`clockSkewSeconds`).
  *   4. POST {coreId, token, tlsFingerprint} to the bundle's ackUrl, with the
  *      bundled CA cert pinned (`ca:` option on the https request) so we
  *      refuse to ack any TLS endpoint that isn't issued by the cluster CA.
@@ -25,8 +27,9 @@ const require = createRequire(import.meta.url);
  *   5. On a 200, move the staged files into place; on any failure before
  *      that (clock skew, network, refused ack), remove them, so a refused
  *      join leaves no platform secret and no node key on disk.
- *   6. Delete the original bundle file on success — once acked, the bundle
- *      is spent (the join token has been burned on the issuing core).
+ *   6. Delete the original bundle file on success: once acked, the bundle
+ *      is spent (the join token has been burned on the issuing core). A
+ *      passphrase file is never removed; the operator is told to delete it.
  *
  * Pure-ish: no boiler, no PlatformDB, no rqlited. The httpClient dep is
  * injectable so unit tests can stand in a fake POST that returns canned
@@ -73,25 +76,29 @@ interface ConsumeResult {
 }
 
 /**
- * @param opts.bundlePath - path to the armored .json.age (or any name) file
+ * Join the cluster with a bundle; see the module comment for the steps.
+ *
+ * @param opts.bundlePath - path to the armored bundle file (`bin/bootstrap.js`
+ *                          names it bootstrap-<id>.json.age by default)
  * @param [opts.passphrase] - if given, used directly (test path)
- * @param [opts.passphraseFile] - read from this file; trim trailing newlines
- * @param opts.configDir
- * @param opts.tlsDir
+ * @param [opts.passphraseFile] - read from this file; one trailing newline removed
+ * @param opts.configDir - where bootstrap-config.yml goes
+ * @param opts.tlsDir - where ca.crt / node.crt / node.key go
  * @param [opts.httpClient] - (url, body, caCertPem) => Promise<{ statusCode, body }>;
  *                                       defaults to a CA-pinned node https POST
+ * @param [opts.trustSystemCa=false] - verify the ack and the clock probe
+ *                                     against the system CA store, not the cluster CA
+ * @param [opts.asNonVoter=true] - join as a Raft non-voter
+ * @param [opts.force=false] - stage although override-config.yml sets keys the bundle provides
  * @param [opts.clockSkewSeconds] - refuse the join (before the ack) when this
  *                                  core's clock differs from the issuing core's
  *                                  by more; default 30, 0 disables
  * @param [opts.clockProbe] - (originUrl, caCertPem) => Promise<{ serverTimeMs, rttMs, localMs } | null>;
  *                            defaults to a GET of the issuing core's root
- * @param [opts.log] - logger; default = console.log
- *   coreId: string,
- *   ackResponse: Object,
- *   configPath: string,
- *   tlsPaths: Object,
- *   bundleDeleted: boolean
- * }>}
+ * @param [opts.log] - logger; default: console.log with a `[bootstrap] ` prefix
+ * @returns the core id, the ack body, the written config and TLS paths, the
+ *          backup of an earlier generated override (or null) and whether the
+ *          bundle file was deleted
  */
 async function consume (opts: ConsumeOpts): Promise<ConsumeResult> {
   const {
@@ -194,7 +201,7 @@ async function checkClockAndAck ({ applied, trustSystemCa, clockSkewSeconds, clo
   // By default we pin the cluster CA on the ack POST, refusing any TLS
   // endpoint not issued by the cluster CA. But the ack URL is the existing
   // core's normal API origin, which on any internet-facing deploy terminates
-  // TLS with a PUBLIC CA (ACME) cert — so the pin would fail with
+  // TLS with a PUBLIC CA (ACME) cert, so the pin would fail with
   // `unable to get local issuer certificate`. `trustSystemCa` relaxes only
   // TRANSPORT trust to "DNS + public CA" (still rejectUnauthorized); the
   // one-shot join token remains the real authenticator of the ack.
@@ -321,8 +328,10 @@ function resolvePassphrase ({ passphrase, passphraseFile }: { passphrase?: strin
 }
 
 /**
- * Default httpClient — POSTs JSON over HTTPS (or HTTP for dev) with the
- * bundled CA cert pinned. Resolves with `{ statusCode, body }`.
+ * Default httpClient: POSTs JSON over HTTPS (or HTTP for dev) with the
+ * bundled CA cert pinned, or against the system CA store when `caCertPem`
+ * is empty. Resolves with `{ statusCode, body }` (body parsed as JSON,
+ * `{ raw }` when not JSON, null when empty).
  */
 function defaultHttpClient (url: string, payload: Record<string, unknown>, caCertPem: string): Promise<HttpResponse> {
   return new Promise((resolve, reject) => {
@@ -365,5 +374,5 @@ function defaultHttpClient (url: string, payload: Record<string, unknown>, caCer
   });
 }
 
-// defaultHttpClient is exported so master.js can use it directly
+// The defaults are exported for the tests.
 export { consume, defaultHttpClient, defaultClockProbe };

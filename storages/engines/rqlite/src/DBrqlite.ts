@@ -694,6 +694,10 @@ class DBrqlite {
     return rows.map((row: Row) => JSON.parse(row.value));
   }
 
+  async deleteCoreInfo (coreId: string) {
+    await this.execute('DELETE FROM keyValue WHERE key = ?', ['core-info/' + coreId]);
+  }
+
   // --- Invitation tokens --- //
 
   async createInvitationToken (token: string, info: InvitationTokenInfo) {

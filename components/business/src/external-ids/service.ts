@@ -361,9 +361,10 @@ export class ExternalIdsService {
   }
 
   /**
-   * The account is written: link the id to it. False when it could not be
-   * linked (held by another account of this core meanwhile); the account
-   * stays, unlinked.
+   * Link the id to the account: after the account write in hint mode (the
+   * account then stays, unlinked, when this answers false), before it in
+   * forced mode (false refuses the registration). False when it could not be
+   * linked (held by another account of this core meanwhile).
    */
   async linkAtRegistration (userId: string, claim: RegistrationClaim): Promise<boolean> {
     if (!claim.platformClaimed) return false;
@@ -375,6 +376,18 @@ export class ExternalIdsService {
       if (err instanceof ExternalIdConflict) return false;
       throw err;
     }
+  }
+
+  /**
+   * Forced mode: the id was linked before the account write, which failed.
+   * Remove the local row of that account (by owner: the id may have been
+   * released and claimed by another account meanwhile; the account rolled
+   * back holds nothing else in that namespace), then give the platform row
+   * back unless another account of this core holds the id.
+   */
+  async unlinkRegistrationClaim (userId: string, claim: RegistrationClaim): Promise<void> {
+    await this.db.deleteByUserAndNamespace(userId, claim.field.tokens.nsToken);
+    await this.releaseRegistrationClaim(claim);
   }
 
   /** Account deletion: release every id of the account (platform first, then local). */
@@ -393,7 +406,9 @@ export class ExternalIdsService {
    *     another core holds the id by now, the local row is deleted (lost);
    *   - a local row of a namespace that no longer exists: reported, never deleted
    *     (a lost namespace row is noticed, not silently erased).
-   * Rows pointing at other cores are never touched. Idempotent.
+   * Rows pointing at other cores are never touched. Idempotent. An empty local
+   * table facing self-rows deletes nothing unless `forceEmptyLocal`
+   * (`refusedEmptyLocal` in the summary).
    */
   async reconcile (options: {
     dryRun: boolean,

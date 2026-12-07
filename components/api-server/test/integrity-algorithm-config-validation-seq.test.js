@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 /**
  * [CVIA] the boot validator refuses md5 and sha1 (and any value outside the
  * accepted list) for integrity.algorithm, the hash of the checksums of
- * events, accesses and attachments.
+ * events and accesses.
  *
  * `-seq` because the api-server mocha hooks run a Platform DB integrity
  * check; the tests themselves do not touch storage.

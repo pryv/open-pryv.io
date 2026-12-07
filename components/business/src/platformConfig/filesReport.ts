@@ -21,10 +21,12 @@ import type { ConfigScope } from '../effectiveConfig/snapshot.ts';
  *   row this core applies;
  * - `movable`: a key the platform store can hold, set here with its own
  *   value: move it (`bin/platform-config.js seed`, the portal), then remove
- *   the line;
+ *   the line (the reason says when a boot check of this release still
+ *   requires it locally);
  * - `floor`: it stays in this core's files: not a key the store holds in
- *   this release (with the reason), required before the store answers, or
- *   pinned / ignored by this core's `platform.configStore`.
+ *   this release (with the reason), pinned / ignored by this core's
+ *   `platform.configStore`, its row not applied on this core, or equal to
+ *   the row but required locally by a boot check (`BOOT_REQUIRED_KEYS`).
  *
  * No value is reported (secrets live in these layers). Only the sections the
  * configuration knows are read (the environment holds every variable of the

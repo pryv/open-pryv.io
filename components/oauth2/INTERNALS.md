@@ -193,8 +193,8 @@ is untouched; tokens stay opaque CUID2.
   (`grants/refresh_token.ts`, rotation keeps the same key). `/oauth2/token` returns
   `token_type: "DPoP"` for bound chains.
 - **Scheme capture:** the `DPoP` scheme is read in `MethodContext`/`initContext`
-  (NOT `getAuth`, which runs before `req.context` exists and is skipped by the
-  batch route).
+  (NOT `getAuth`, which runs before `req.context` exists, leaves a `DPoP` header
+  as it is, and does not run for socket.io or hfs).
 - **Enforcement:** `MethodContext.checkDpopBinding` runs in `retrieveExpandedAccess`
   — the shared choke point across HTTP, batch, socket.io and hfs — so a bound token
   is unusable without a matching proof on every transport (bound tokens fail closed

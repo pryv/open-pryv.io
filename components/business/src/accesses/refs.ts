@@ -13,7 +13,7 @@
  * contract version). Separator is `:`, URL-safe, never appearing inside
  * a cuid/cuid2 id so parsing is unambiguous.
  *
- * The composite form is only built/parsed at the wire seam — storage code
+ * The composite form is only built/parsed at the wire seam; storage code
  * keeps `base` and `serial` in their own typed columns.
  */
 
@@ -24,11 +24,10 @@ export type AccessRef = { base: string, serial: number | null };
  * bare cuid (`"abc123"` → `{ base: 'abc123', serial: null }`) and
  * composite (`"abc123:3"` → `{ base: 'abc123', serial: 3 }`).
  *
- * Throws `Error` if the input is non-string or empty. Throws if the
- * serial part is present but not a positive integer in plain decimal digits.
- * Bare-string IDs that happen to contain unrelated colons would be
- * detected here — but every Pryv access id is a cuid/cuid2 which is
- * `[a-z0-9]+`, no colons. The colon split is unambiguous in practice.
+ * Throws `Error` if the input is non-string or empty, if the base is empty,
+ * or if the serial part is present but not a positive integer in plain
+ * decimal digits. The split is at the first colon: every Pryv access id is
+ * a cuid/cuid2 (`[a-z0-9]+`, no colons), so it is unambiguous in practice.
  */
 export function parseAccessRef (ref: string): AccessRef {
   if (typeof ref !== 'string' || ref.length === 0) {
@@ -132,7 +131,7 @@ export function serializeAccessRef (ref: AccessRef): string {
 /**
  * `createdBy` / `modifiedBy` are stored either as the bare access id
  * (`<base>`) or as access-id-plus-caller (`<base> <callerId>`). The
- * space-separator survives the composite rewrite — splice the
+ * space-separator survives the composite rewrite: splice the
  * `:<serial>` into the access-id part and keep the callerId tail.
  */
 function composeStoredRef (storedRef: string | undefined | null, serial: number | null | undefined): string | undefined | null {
@@ -143,16 +142,6 @@ function composeStoredRef (storedRef: string | undefined | null, serial: number 
   return storedRef.slice(0, spaceIdx) + ':' + serial + storedRef.slice(spaceIdx);
 }
 
-/**
- * Rewrite an access storage row into the wire-format access object.
- * Composes the composite `id` / `createdBy` / `modifiedBy` when a
- * corresponding serial is set, and strips the internal `serial` +
- * `*BySerial` fields so the response stays inside the API schema's
- * `additionalProperties: false` whitelist. Pass `historyOfBase` when
- * surfacing a history row — the wire `id` then encodes the FROZEN
- * serial of that row (e.g. `<base>:2`) rather than the storage's
- * fresh history-row id.
- */
 type AccessRow = {
   id: string;
   serial?: number | null;
@@ -163,6 +152,16 @@ type AccessRow = {
   headId?: string;
   [k: string]: unknown;
 };
+/**
+ * Rewrite an access storage row into the wire-format access object.
+ * Composes the composite `id` / `createdBy` / `modifiedBy` when a
+ * corresponding serial is set, and strips the internal `serial`,
+ * `*BySerial` and `headId` fields (and the server-only `peerEndpoints`) so
+ * the response stays inside the API schema's `additionalProperties: false`
+ * whitelist. Pass `historyOfBase` when surfacing a history row: the wire
+ * `id` then encodes the FROZEN serial of that row (e.g. `<base>:2`) rather
+ * than the storage's fresh history-row id.
+ */
 export function composeWireAccess (row: AccessRow, historyOfBase?: string): Record<string, unknown> {
   if (row == null) return row;
   const out = Object.assign({}, row);

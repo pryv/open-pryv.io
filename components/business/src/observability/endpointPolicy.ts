@@ -20,8 +20,9 @@
  * refused to anything routable on the public internet. `https:` is always
  * fine, wherever it points.
  *
- * This module is the single definition, shared by the configuration path
- * (`bin/observability.js`) and the emitter (`startup.ts`). Keeping it in one
+ * This module is the single definition, shared by the configuration paths
+ * (`bin/observability.js`, the administration API) and the emitter
+ * (`startup.ts`). Keeping it in one
  * place is the point: when the check lived only in the CLI, writing the value
  * straight into PlatformDB, or exporting the environment variable, bypassed
  * it entirely, so the constraint described the tool rather than the traffic.
@@ -60,14 +61,26 @@ function isHostLocal (hostname: string): boolean {
   if (host === '::1' || host === '::') return true;      // IPv6 loopback / unspecified
   if (/^fe[89ab][0-9a-f]:/.test(host)) return true;      // fe80::/10 link-local
   if (/^f[cd][0-9a-f]{2}:/.test(host)) return true;      // fc00::/7 unique-local
-  // IPv4-mapped IPv6, e.g. ::ffff:127.0.0.1
-  const mapped = /^::ffff:(.+)$/.exec(host);
+  // IPv4-mapped IPv6: ::ffff:127.0.0.1, or the hex form the URL parser
+  // writes it in (::ffff:7f00:1).
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host);
+  if (mappedHex != null) {
+    const hi = parseInt(mappedHex[1], 16);
+    const lo = parseInt(mappedHex[2], 16);
+    return isHostLocal([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff].join('.'));
+  }
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
   if (mapped != null) return isHostLocal(mapped[1]);
 
   return false;
 }
 
 /**
+ * Cleartext (http:) is accepted to a host-local address or `localhost` only.
+ * A DNS name (a compose service name included) is refused even when it
+ * resolves to private space: a name can resolve differently when the data is
+ * sent, an address cannot. Use the address, or https:.
+ *
  * @returns a reason to refuse the endpoint, or null when it is acceptable.
  *          The caller decides what refusal means: the CLI throws, the
  *          emitter declines to activate.

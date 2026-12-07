@@ -17,8 +17,8 @@ const require = createRequire(import.meta.url);
  *   - PlatformDB.{setAcmeAccount, getAcmeAccount, setCertificate,
  *     getCertificate}
  *
- * Scheduling (daily check loop, renew-before-N-days logic) is intentionally
- * NOT in this class — that's wired in bin/master.js. This class exposes the
+ * Scheduling (renew check loop, renew-before-N-days logic) is intentionally
+ * NOT in this class: AcmeOrchestrator does it. This class exposes the
  * primitive operations; the caller decides when to run them.
  */
 
@@ -60,8 +60,8 @@ class CertRenewer {
   #log: (msg: string) => void;
 
   /**
-   * @param opts.platformDB   - needs setAcmeAccount/getAcmeAccount/setCertificate/getCertificate/listCertificates
-   * @param opts.atRestKey    - 32-byte symmetric key for encrypting private-key material
+   * @param opts.platformDB   - needs setAcmeAccount/getAcmeAccount/setCertificate/getCertificate
+   * @param opts.atRestKey    - 32-byte symmetric key for encrypting private-key material (throws otherwise)
    * @param [opts.email]      - ACME account contact; optional (none when absent)
    * @param [opts.directoryUrl] - default: LE production
    * @param [opts.acmeLib]    - default: require('acme-client'); injectable for tests
@@ -88,9 +88,8 @@ class CertRenewer {
   }
 
   /**
-   * Retrieve the stored ACME account (decrypted) or null. Used mostly by
-   * admin surfaces and by ensureAccount() itself.
-   *
+   * Retrieve the stored ACME account (decrypted) or null. Not on the
+   * issuance path: ensureAccount() reads PlatformDB itself.
    */
   async getAccount () {
     const stored = await this.#platformDB.getAcmeAccount();
@@ -125,7 +124,6 @@ class CertRenewer {
    * being handed to PlatformDB. When version-2 envelopes are written, an
    * account stored in a version-1 envelope is written back once (best
    * effort: a failed rewrite is logged and the account still returned).
-   *
    */
   async ensureAccount () {
     const stored = await this.#platformDB.getAcmeAccount();
@@ -164,22 +162,23 @@ class CertRenewer {
   }
 
   /**
-   * Issue (or renew — ACME makes no distinction) a cert and persist it.
+   * Issue (or renew: ACME makes no distinction) a cert and persist it.
    * The keyPem is encrypted at rest before being handed to PlatformDB;
-   * the public certPem + chainPem are stored as-is.
+   * the public certPem + chainPem are stored as-is. Creates the ACME
+   * account first if none is stored. Returns { hostname, issuedAt, expiresAt }.
    *
    * @param opts.hostname                - e.g. '*.mc.example.com'
    * @param [opts.altNames=[]]           - e.g. ['mc.example.com']
-   * @param [opts.dnsWriter]             - { create(name, value), remove(name) }; see PlatformDBDnsWriter. Required for DNS-01.
+   * @param [opts.dnsWriter]             - { create(name, value), remove(name, value) }; see PlatformDBDnsWriter. Required for DNS-01.
    * @param [opts.http01Store]           - Http01ChallengeStore (set/delete). Required for HTTP-01.
-   * @param [opts.challengePriority]     - default ['dns-01']
+   * @param [opts.challengePriority]     - default (AcmeClient.issueCert): ['dns-01']
    */
   async renew ({ hostname, altNames = [], dnsWriter, http01Store, challengePriority }: { hostname?: string; altNames?: string[]; dnsWriter?: DnsWriter; http01Store?: { set: (token: string, ka: string) => void; delete: (token: string) => void }; challengePriority?: string[] } = {}) {
     if (!hostname) throw new Error('CertRenewer.renew: hostname is required');
-    // We need ONE of dnsWriter or http01Store, depending on what
-    // challengePriority asks for. We can't tell which the ACME server
-    // will actually offer up front, so require both consumers to be
-    // structurally sane if they're passed in.
+    // We need ONE of dnsWriter or http01Store, depending on the challenge
+    // the ACME server picks from challengePriority. Only a structurally
+    // valid consumer counts; a challenge of a type with no valid consumer
+    // fails in challengeCreateFn.
     const hasDns = dnsWriter != null && typeof dnsWriter.create === 'function' && typeof dnsWriter.remove === 'function';
     const hasHttp = http01Store != null && typeof http01Store.set === 'function' && typeof http01Store.delete === 'function';
     if (!hasDns && !hasHttp) {
@@ -235,9 +234,8 @@ class CertRenewer {
   }
 
   /**
-   * Retrieve a stored cert with its keyPem decrypted. Other fields
-   * (certPem, chainPem) pass through unchanged.
-   *
+   * Retrieve a stored cert with its keyPem decrypted, or null. Other fields
+   * (certPem, chainPem, issuedAt, expiresAt) pass through unchanged.
    */
   async getCertificate (hostname: string) {
     const stored = await this.#platformDB.getCertificate(hostname);
@@ -254,9 +252,9 @@ class CertRenewer {
 
 /**
  * Minimal DNS writer backed by PlatformDB's setDnsRecord / deleteDnsRecord
- * (multi-core with embedded DNS). After setDnsRecord, waits `waitMs` for
- * the record to propagate to LE's geo-distributed resolvers; measured
- * need during an early spike measured ~15s.
+ * (multi-core with embedded DNS). After setDnsRecord, waits `waitMs`
+ * (default 30 s) for the record to propagate before LE's geo-distributed
+ * resolvers query it; an early test measured about 15 s needed.
  */
 class PlatformDBDnsWriter {
   #platformDB: PlatformDB;
@@ -276,9 +274,9 @@ class PlatformDBDnsWriter {
    *
    * If a `dnsServer` was provided, force a refresh from PlatformDB right
    * after the write so the record is visible in the in-memory zone before
-   * we notify LE to validate — without it, the record is only visible
+   * we notify LE to validate. Without it, the record is only visible
    * after the next periodic refresh (default 30s), often causing LE to
-   * time out on "No TXT records found". Surfaced on
+   * time out on "No TXT records found".
    */
   async create (name: string, value: string) {
     const existing = await this.#platformDB.getDnsRecord(name);
@@ -291,6 +289,10 @@ class PlatformDBDnsWriter {
     if (this.#waitMs > 0) await new Promise(resolve => setTimeout(resolve, this.#waitMs));
   }
 
+  /**
+   * Drop `value` from the TXT record; delete the record when no value is
+   * left. Refreshes the DNS server like create(), without the wait.
+   */
   async remove (name: string, value: string) {
     const existing = await this.#platformDB.getDnsRecord(name);
     if (!existing) return;
@@ -309,25 +311,21 @@ class PlatformDBDnsWriter {
 /**
  * Short-form subdomain key for the _acme-challenge TXT record.
  *
- * The full record's FQDN is `_acme-challenge.{zone}` — but our
- * embedded DNS server (components/dns-server/src/DnsServer.js) matches
+ * The full record's FQDN is `_acme-challenge.{zone}`, but our
+ * embedded DNS server (components/dns-server/src/DnsServer.ts) matches
  * on the short form relative to `dns.domain`: it extracts
- * `prefix = qname.slice(0, -(dns.domain.length + 1))` and looks up
- * `this.#staticEntries[prefix]`. So for a cert covering
+ * `prefix = qname.slice(0, -(domain.length + 1))` and looks it up in its
+ * static entries. So for a cert covering
  * `*.example.com + example.com` with `dns.domain: example.com`, the
- * PlatformDB key is just `_acme-challenge` — any other shape silently
+ * PlatformDB key is just `_acme-challenge`; the FQDN shape silently
  * fails to resolve during LE validation.
  *
- * This function used to return the FQDN shape; a pre-prod rollout
- * surfaced the mismatch with DnsServer.
+ * The identifier is ignored: the DNS-01 challenges of `*.Z` and `Z` both
+ * land at the same `_acme-challenge.Z` TXT record, with multiple values.
+ * The argument is kept for API stability and future multi-zone support.
  *
- * @param identifierValue - LE authz identifier (e.g. `*.example.com`)
+ * @param _identifierValue - LE authz identifier (e.g. `*.example.com`)
  */
-// identifierValue is ignored today — LE's DNS-01 spec says all challenges
-// for a multi-SAN cert land at the same `_acme-challenge.{zone}` TXT
-// record, with multiple values. Argument kept for API stability + future
-// multi-zone extensions.
-
 function acmeChallengeName (_identifierValue: string): string {
   return '_acme-challenge';
 }

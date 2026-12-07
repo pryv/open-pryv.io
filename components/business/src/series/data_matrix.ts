@@ -10,8 +10,6 @@ const assert = require('assert');
 const { error } = require('./errors.ts');
 // 'series' layer depends on the 'types' layer.
 const Row = require('./row.ts').default;
-/** Data in matrix form. Columns have names, rows have numbers, starting at 0.
- */
 type Element = string | number | null;
 type RawRow = Element[];
 type EpochTime = number;
@@ -32,6 +30,8 @@ type FlatJSON = {
   [k: string]: unknown;
 };
 
+/** Data in matrix form. Columns have names, rows have numbers, starting at 0.
+ */
 class DataMatrix {
   columns: string[];
 
@@ -40,8 +40,10 @@ class DataMatrix {
 
   length: number;
   // Parses a data matrix given a javascript object of the right form
-  // ('flatJSON'). This method will throw a ParseFailure if the internal
-  // structure of the object is not correct.
+  // ('flatJSON'), validating and coercing every cell with `type` (the
+  // deltaTime column ends up in integer nanoseconds) and keeping one point
+  // per deltaTime. Throws a ParseFailure if the object is not a valid
+  // flatJSON structure for that type.
   //
   static parse (obj: unknown, type: SeriesRowType): DataMatrix {
     const out = this.empty();
@@ -69,7 +71,7 @@ class DataMatrix {
    *
    * @param columns {Array<string>} column names to use for
    *  this matrix.
-   * @param data {Array<Array<Element>} data
+   * @param data {Array<Array<Element>>} the rows
    */
   constructor (columns: string[], data: RawRow[]) {
     this.columns = columns;
@@ -118,10 +120,11 @@ class DataMatrix {
     }
   }
 
-  // Returns a tuple of [from, to] for the dataset in this matrix, indicating
-  // the earliest (`from`) and the latest (`to`) deltaTime in the data set.
-  // No assumptions are made about the order of the data. If the matrix is
-  // empty, this method throws an error.
+  // Returns `{ from, to }` for the dataset in this matrix: the earliest
+  // (`from`) and the latest (`to`) deltaTime, in the unit the matrix holds
+  // (nanoseconds after `parse`). No assumptions are made about the order of
+  // the data. Throws if the matrix is empty, or if a deltaTime is not a
+  // non-negative number.
   //
   minmax () {
     if (this.length <= 0) { throw new Error('Precondition error: matrix is empty.'); }

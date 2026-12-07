@@ -6,7 +6,7 @@
  */
 
 /**
- * Permission-set lexicon + pure set operations — the single source of
+ * Permission-set lexicon + pure set operations: the single source of
  * truth for the `accesses.create` permission grammar:
  *
  *   Permission = StreamPermission  { streamId, level, defaultName?, name? }
@@ -17,13 +17,14 @@
  * the consent layer: `stripConsentAnnotations` removes them before an
  * access is minted, so no stored permission ever carries one.
  *
- * Consumers:
- *   - AccessLogic (level ordering via `PermissionLevels`)
+ * Consumers include:
+ *   - AccessLogic (level ranks, inherited restrictions, capability
+ *     comparison) and the other modules of this folder
  *   - api-server schema/access.ts (JSON-schema enums derive from the
- *     value lists exported here)
- *   - cmc acceptOrchestration (offer permissions normalization)
- *   - oauth2 route mount (granted ⊆ offered consent-downgrade check,
- *     injected as a dep)
+ *     value lists exported here), the accesses methods and the OAuth 2
+ *     grant routes (merges)
+ *   - cmc (offer normalization and the consent-grant check at accept)
+ *   - oauth2 (`/accept` consent-grant check, consent composition)
  *   - api-server routes/reg/consentCheck (the same check on the auth
  *     request's ACCEPTED post, against the form resolved from its
  *     `consent` sidecar)
@@ -35,8 +36,9 @@ import type { Permission, StreamPermission, FeaturePermission, PermissionLevel }
 import { canonicalStreamId } from 'mall/src/helpers/storeDataUtils.ts';
 
 /**
- * Permission levels ordered by ascending capability, for level
- * assessment (`isHigherOrEqualLevel`-style comparisons in AccessLogic).
+ * Rank of each level, ascending, for rank comparisons in AccessLogic
+ * (`isHigherOrEqualLevel`). A rank, not a capability set: `create-only`
+ * ranks with `contribute` but cannot read (see `capabilitiesForLevel`).
  */
 const PermissionLevels: Record<PermissionLevel, number> = {
   none: -1,
@@ -55,7 +57,7 @@ const PERMISSION_LEVEL_VALUES: readonly PermissionLevel[] =
  * Valid `setting` values for a feature permission (e.g. `selfRevoke`).
  * `allowed` is the explicit form of the default (absence ⇒ allow at every
  * enforcement site, which tests `setting !== 'forbidden'`): it exists so a
- * minted access can OVERRIDE an inherited restriction — e.g. an OAuth session
+ * minted access can OVERRIDE an inherited restriction: e.g. an OAuth session
  * credential stays self-revocable (a client may always revoke its own token)
  * even when the consent offer forbids selfRevoke on the durable data-grant.
  */
@@ -221,7 +223,7 @@ function normalizePermissions (perms: unknown, opts?: { consent?: boolean; known
       // That rule is only sound for POSITIVE grants. `none` is an
       // EXCLUSION MASK (AccessLogic adds streamIds with level 'none' to the
       // cannot-list / forbidden-get sets), so an offered `none` entry that
-      // masks a broader grant INVERTS the rule — dropping it WIDENS access.
+      // masks a broader grant INVERTS the rule: dropping it WIDENS access.
       // Consent offers therefore must not carry masks.
       if (keepAnnotations && p.level === 'none') {
         throw new Error(
@@ -276,12 +278,13 @@ function normalizePermissions (perms: unknown, opts?: { consent?: boolean; known
  *   - create ← canCreateEventsOnStream (create-only IS creatable)
  *   - update ← canUpdateEventsOnStream (create-only cannot update)
  *   - manage ← _canManageStream        (only `manage`; create-only excluded)
- *   - list   ← canListStream           (create-only IS listable — rank ≥ read)
+ *   - list   ← canListStream           (create-only IS listable: rank ≥ read)
  *
  * `null`/`undefined` (no matching permission) and `none` (exclusion
  * mask) confer nothing. Note the create-only asymmetry: it can create +
- * list but not read — a plain numeric level comparison misses it, which
- * is exactly why the consent-mask class needs this table, not a rank test.
+ * list but not read. A plain numeric level comparison misses it, which
+ * is why the consent guard and the child-access check use this table, not
+ * a rank test.
  */
 export type StreamCapabilities = {
   read: boolean; create: boolean; update: boolean; manage: boolean; list: boolean;
@@ -302,12 +305,12 @@ function capabilitiesForLevel (level: PermissionLevel | null | undefined): Strea
 
 /**
  * The capabilities present under `grantedLevel` that are ABSENT under
- * `offeredLevel` — i.e. where a granted access would exceed the offer at
+ * `offeredLevel`, i.e. where a granted access would exceed the offer at
  * a given stream. Empty ⇒ granted ⊆ offered at that stream. This is the
  * per-stream primitive the tree-aware consent guard applies to every
  * offered streamId (resolving each level through the stream hierarchy so
  * a dropped restrictive descendant that re-inherits a broader ancestor is
- * caught).
+ * caught); `AccessLogic.canManageAsChild` applies it to a child's levels.
  */
 function levelCapabilityExcess (
   grantedLevel: PermissionLevel | null | undefined,
@@ -508,7 +511,7 @@ function stripConsentAnnotations (perms: ConsentPermission[]): Permission[] {
 }
 
 /**
- * Canonical identity of a permission entry — display names are NOT
+ * Canonical identity of a permission entry: display names are NOT
  * part of the identity (a granted entry matches its offered twin even
  * if the UI stripped `defaultName`).
  */
@@ -547,19 +550,20 @@ type ConsentGrantCheck =
   | { ok: false; reason: 'not-subset' | 'choice-not-allowed' | 'mandatory-refused'; offending: Permission[] };
 
 /**
- * THE consent-grant rule (single point — enforced identically by the
- * cmc accept path and the OAuth2 accept endpoint):
+ * THE consent-grant rule (single point, enforced identically by the
+ * cmc accept path, the OAuth2 accept endpoint and the `/reg/access`
+ * accept check):
  *
  *   - `granted ⊆ offered` always (exact-entry identity);
  *   - `allowUserChoice` false/absent (the DEFAULT) → ALL OR NOTHING:
- *     `granted` must cover the WHOLE offered set — the user's only
+ *     `granted` must cover the WHOLE offered set: the user's only
  *     choice is accept or deny (`reason: 'choice-not-allowed'` names
  *     the missing entries otherwise);
  *   - `allowUserChoice` true → cherry-picking allowed, EXCEPT offered
  *     entries annotated `mandatory: true`, which must all be granted
  *     (`reason: 'mandatory-refused'` otherwise).
  *
- * `offered` is expected in consent form (annotations preserved —
+ * `offered` is expected in consent form (annotations preserved:
  * `normalizePermissions(perms, {consent: true})`); `granted` in plain
  * form. Identity ignores annotations.
  *

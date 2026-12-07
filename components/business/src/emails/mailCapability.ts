@@ -223,7 +223,7 @@ export function isMailKindLive (config: ConfigReader, kind: MailKind): boolean {
   return isMailKindSwitchedOnInConfig(config, kind) && describeMailCapability(config).ok;
 }
 
-/** `services.email` of one configuration scope, highest scope first. */
+/** `services.email` of one configuration scope (callers pass the layers highest priority first). */
 export type EmailSwitchLayer = { scope: string; info: string; email: unknown };
 
 export type EmailSwitchProblem = {

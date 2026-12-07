@@ -21,16 +21,16 @@ const algorithm = config.get('integrity:algorithm');
 
 // --------------- ATTACHMENTS ---------------- //
 
+type EventLike = { integrity?: string; [k: string]: unknown };
+type AccessLike = { integrity?: string; [k: string]: unknown };
+type IntegrityResult = { integrity: string; key: string };
+
 /**
  * @private
  * mapping algo codes to https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Digest supported codes
  * (sha1 and md5 kept to serve checksums stored with them; see ./algorithms.ts
  * for the algorithms accepted for new ones)
  */
-type EventLike = { integrity?: string; [k: string]: unknown };
-type AccessLike = { integrity?: string; [k: string]: unknown };
-type IntegrityResult = { integrity: string; key: string };
-
 const subResourceCodeToDigestMap: Record<string, string> = {
   sha256: 'SHA-256',
   sha512: 'SHA-512',
@@ -39,6 +39,8 @@ const subResourceCodeToDigestMap: Record<string, string> = {
 };
 
 /**
+ * The HTTP `Digest` header value (`SHA-256=<hash>`) of an attachment checksum,
+ * or null when its algorithm has no `Digest` code.
  * @param subResourceIntegrity in the form of `<algo>-<hash>` example `sha256-uZKmWZ+CQ7UY3GUqFWD4sNPPEUKm8OPcAWr4780Acnk=`
  */
 function getHTTPDigestHeaderForAttachment (subResourceIntegrity: string): string | null {
@@ -51,8 +53,6 @@ function getHTTPDigestHeaderForAttachment (subResourceIntegrity: string): string
 }
 
 // Integrity access and computation for attachments
-// IntegrityMulterDiskStorage, IntegrityCompute, IntegritySet,
-// IntegrityHash were JSDoc-only references that have no real TS declaration.
 const attachments = {
   isActive: attachmentsIsActive,
   getHTTPDigestHeaderForAttachment,
@@ -61,33 +61,16 @@ const attachments = {
 
 // ----------------- standard db Items -------------- //
 
-/**
- * @property {string} integrity - and integrity code for an item. Exemple 'EVENT:0:sha256-uZKmWZ+CQ7UY3GUqFWD4sNPPEUKm8OPcAWr4780Acnk='
- * @property {string} key - and unique key for this object. Exemple 'EVENT:0:<id>:<modified>'
- */
-
-/**
- * Returns integrity and key of an object
- * @param item - Object to compute on
- * @param save - This computation should be saved for audit
- */
-
-/**
- * Compute and set integrity property to an item
- * @param item - Object to compute on
- * @param save - This computation should be saved for audit
- */
-
-/**
- * Get the hash (only .integrity) of an item item
- * @param item - Object to compute on
- * @param save - This computation should be saved for audit
- */
+// For events and accesses: `compute` returns `{ key, integrity }` (e.g.
+// key 'EVENT:0:<id>:<modified>', integrity 'EVENT:0:sha256-<base64 hash>'),
+// `key` and `hash` each half of it; `set` writes `integrity` on the item and
+// returns it when integrity is active for that type, else returns undefined
+// (any `integrity` already there is removed first).
 
 // ------------- events ------------------ //
 
-// The library's compute() hashes with its default algorithm whatever it is
-// given: build the pair here so it always uses the configured one.
+// The pair is built from this module's `key` and `hash`, so the hash always
+// uses the configured algorithm.
 function computeEvent (event: EventLike): IntegrityResult {
   return { key: keyEvent(event), integrity: hashEvent(event) };
 }
@@ -154,7 +137,10 @@ function rowFormHashAccess (access: AccessLike): string {
   return stableRepresentation.access.hash(access, algorithm);
 }
 
+// As setOnEvent: integrity off leaves no hash on the object. The engines call
+// it only while integrity is on, so this changes no stored row.
 function setOnAccess (access: AccessLike): AccessLike | undefined {
+  delete access.integrity;
   if (!accessesIsActive) return;
   access.integrity = hashAccess(access);
   return access;
@@ -173,9 +159,10 @@ const accesses = {
 
 /**
  * Integrity tools
- * @property {IntegrityItem} events - computation and settings for events integrity
- * @property {IntegrityAttachments} attachments - computation and settings for events integrity
- * @property {string} algorythm - Setting : algorithm keyCode to use for hash computation
+ * @property events - computation and settings for events integrity
+ * @property accesses - computation and settings for accesses integrity
+ * @property attachments - settings, `Digest` header and checksumming upload storage for attachments
+ * @property {string} algorithm - the configured `integrity.algorithm` used for hash computation
  */
 const integrity = {
   events,

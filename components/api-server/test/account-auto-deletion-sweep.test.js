@@ -586,6 +586,110 @@ describe('[ADSW] account auto-deletion sweep', function () {
     assert.equal(left ?? null, null, 'session removed');
   });
 
+  // Mutation caught: a record of the account under another name was
+  // overwritten (a running erasure taken over, its history lost).
+  it('[ADSW14E] a record of the account under another name: refused while it moves, then taken over with its history, every step run again', async function () {
+    const u = await freshUser();
+    const store = await getErasuresLocal();
+    const deletion = new Deletion(null, storageLayer, config);
+    const other = {
+      userId: u.id,
+      username: 'adsw14e' + Date.now(),
+      trigger: 'date',
+      startedAt: 1000,
+      updatedAt: Date.now(),
+      doneSteps: ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles'],
+      seriesNamespaces: null,
+      attempts: 2,
+      lastError: 'deleteHFData: earlier failure'
+    };
+    await store.put(other);
+    await assert.rejects(deletion.eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' }), /already in progress/);
+    assert.deepEqual(await store.get(u.id), other, 'the running erasure keeps its record');
+    assert.equal(await exists(u), true, 'nothing erased');
+
+    await ageRecord(u);
+    const fault = await injectFault('before');
+    try {
+      await assert.rejects(deletion.eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' }));
+    } finally {
+      fault.restore();
+    }
+    const record = await store.get(u.id);
+    assert.equal(record.username, u.username);
+    assert.equal(record.startedAt, 1000, 'started when the first erasure started');
+    assert.equal(record.attempts, 3);
+    assert.equal(record.trigger, 'date', 'what decided the first erasure');
+    assert.deepEqual(record.doneSteps, ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData', 'deleteAttachments'], 'run again under the new name');
+
+    await ageRecord(u);
+    await deletion.eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' });
+    await assertFullyErased(u);
+  });
+
+  // Mutations caught: the recorded names left out of the check for another
+  // holder (that holder's series dropped); the recorded namespaces not merged
+  // into the drop (a free name's series left); the old name's namespace not
+  // carried (its series left).
+  it('[ADSW14F] taking over a record under another name: a recorded namespace another account holds now is left alone, a free one is dropped', async function () {
+    if (seriesConnection() == null) this.skip();
+    const u = await freshUser();
+    const holder = await freshUser();
+    const freeName = 'adsw14f' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+    // the old name, no longer an alias of the account (removed since), still holds points
+    const oldName = 'adsw14fold' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+    await writeSeries(holder.username);
+    await writeSeries(freeName);
+    await writeSeries(oldName);
+    const store = await getErasuresLocal();
+    await store.put({
+      userId: u.id,
+      username: oldName,
+      trigger: 'date',
+      startedAt: 1000,
+      updatedAt: Date.now() - 16 * 60 * 1000,
+      doneSteps: ['runTeardownSteps', 'recordAccountDeleted', 'deleteUserFiles', 'deleteHFData'],
+      seriesNamespaces: [`user.${holder.username}`, `user.${freeName}`],
+      attempts: 1,
+      lastError: 'deleteAttachments: earlier failure'
+    });
+    await new Deletion(null, storageLayer, config).eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' });
+    await assertFullyErased(u);
+    assert.equal(await hasSeries(holder.username), true, 'the series of the account holding a recorded name now survive');
+    assert.ok(await exists(holder));
+    assert.equal(await hasSeries(freeName), false, 'the series of a recorded name nobody holds are dropped');
+    assert.equal(await hasSeries(oldName), false, 'the series of the name the record was taken under are dropped');
+  });
+
+  // Mutation caught: the names another account holds looked up once, when the
+  // erasure starts (the newcomer's series dropped by the last step).
+  it('[ADSW14G] a name the erasure freed, registered by another account before the last step: that account\'s series survive', async function () {
+    if (seriesConnection() == null) this.skip();
+    const u = await freshUser();
+    await writeSeries(u.username);
+    let newcomer = null;
+    const original = Deletion.prototype.retainManagedData;
+    // between the removal of the account (the name is free) and the last drop of its series
+    const stub = sinon.stub(Deletion.prototype, 'retainManagedData').callsFake(async function (context, params, result, next) {
+      if (context.user.id === u.id) {
+        const newcomerId = 'acswnew' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '').slice(-12);
+        newcomer = await getNewFixture().user(u.username, { id: newcomerId, password: PASSWORD, email: 'new-' + u.username + '@acsw.example.com' });
+        await writeSeries(u.username);
+      }
+      return await original.call(this, context, params, result, next);
+    });
+    try {
+      await new Deletion(null, storageLayer, config).eraseAccount({ id: u.id, username: u.username }, { trigger: 'admin' });
+    } finally {
+      stub.restore();
+    }
+    assert.ok(newcomer != null, 'the name was registered again during the erasure');
+    assert.equal(await usersRepository.getUserIdForUsername(u.username), newcomer.attrs.id);
+    assert.equal(await hasSeries(u.username), true, 'the newcomer\'s series survive');
+    assert.equal(await (await getErasuresLocal()).get(u.id), null, 'the erasure completed');
+    assert.equal(await usersRepository.usersIndex.getUsername(u.id), null);
+  });
+
   it('[ADSW19] auth.delete records its erasure too: one that fails after the removal of the account is completed by the sweep, feature off included', async function () {
     // auth.delete binds its steps when registered: registered with the fault
     // in place, on the application coreRequest serves (initCore's)

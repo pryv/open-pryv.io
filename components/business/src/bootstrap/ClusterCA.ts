@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
  * filesystem (never in PlatformDB). Every subsequent invocation signs a
  * node cert for the new core being provisioned.
  *
- * We shell out to openssl for the actual X.509 work — keygen + CSR + sign —
+ * We shell out to openssl for the actual X.509 work (keygen + CSR + sign)
  * because Node's built-in `crypto` module can generate keys and parse
  * certificates but cannot sign them. The openssl binary is a standard
  * system dep on any Pryv.io host (already required for TLS in production).
@@ -34,13 +34,6 @@ const DEFAULT_NODE_VALIDITY_DAYS = 365; // 1 year
 const CA_SUBJECT = '/CN=pryv-cluster-ca';
 
 class ClusterCA {
-  /**
-   * @param opts.dir - directory where ca.key and ca.crt live.
-   *   The private key never leaves this directory; 0600 permissions are
-   *   enforced. Callers are responsible for backing this directory up.
-   * @param [opts.caValidityDays=3650]
-   * @param [opts.nodeValidityDays=365]
-   */
   dir: string;
   caKeyPath: string;
   caCertPath: string;
@@ -48,6 +41,14 @@ class ClusterCA {
   caValidityDays: number;
   nodeValidityDays: number;
 
+  /**
+   * @param opts.dir - directory where ca.key, ca.crt and ca.srl live.
+   *   The private key never leaves this directory; it is written with 0600
+   *   permissions (the directory, when created here, with 0700). Callers are
+   *   responsible for backing this directory up.
+   * @param [opts.caValidityDays=3650]
+   * @param [opts.nodeValidityDays=365]
+   */
   constructor ({ dir, caValidityDays = DEFAULT_CA_VALIDITY_DAYS, nodeValidityDays = DEFAULT_NODE_VALIDITY_DAYS }: { dir: string; caValidityDays?: number; nodeValidityDays?: number; }) {
     if (!dir) throw new Error('ClusterCA: dir is required');
     this.dir = dir;
@@ -59,9 +60,9 @@ class ClusterCA {
   }
 
   /**
-   * Generate the cluster CA if it doesn't already exist. Safe to call
-   * repeatedly. Returns an object describing whether the CA was newly
-   * created on this call.
+   * Generate the cluster CA if ca.key or ca.crt is missing. Safe to call
+   * repeatedly. Returns whether the CA was created by this call, and the
+   * CA cert path.
    */
   ensure () {
     if (fs.existsSync(this.caKeyPath) && fs.existsSync(this.caCertPath)) {
@@ -106,9 +107,11 @@ class ClusterCA {
   }
 
   /**
-   * Issue a node cert signed by the cluster CA. The cert's SAN covers both
-   * the core's hostname (for hostname-based peer verification) and its IP
-   * (for direct-IP deployments and loopback dev setups).
+   * Issue a node cert signed by the cluster CA (created first if missing).
+   * The cert's SAN covers the core id, its hostname (for hostname-based
+   * peer verification) and its IP when given (for direct-IP deployments and
+   * loopback dev setups). Throws on a core id, hostname or IP that is not
+   * one valid name or address.
    *
    * Returns the cert and private key as PEM strings. Nothing is written to
    * the CA directory except a serial-number bookkeeping file (openssl needs
