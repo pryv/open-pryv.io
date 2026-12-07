@@ -30,6 +30,8 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
   let alice, bob, carol, originalFetch, fixtures, cmc, mall;
   // Requests that never answer while set: (path, parsed body) => boolean.
   let cutWhen = null;
+  // Requests delivered whose answer is lost while set (same signature).
+  let loseAnswerWhen = null;
 
   before(async function () {
     await initTests();
@@ -43,7 +45,13 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
       try { path = resolveSupertestPath(new URL(url)); } catch (_e) { /* not a URL of this core */ }
       let body = null;
       try { body = init?.body != null ? JSON.parse(init.body) : null; } catch (_e) { /* not JSON */ }
-      if (path != null && cutWhen != null && cutWhen(path.split('?')[0], body, (init?.method ?? 'GET').toUpperCase())) return never();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (path != null && cutWhen != null && cutWhen(path.split('?')[0], body, method)) return never();
+      // Delivered, but its answer lost on the way back (a connection cut).
+      if (path != null && loseAnswerWhen != null && loseAnswerWhen(path.split('?')[0], body, method)) {
+        await shim(url, init);
+        throw new TypeError('fetch failed');
+      }
       return shim(url, init);
     };
     fixtures = getNewFixture();
@@ -54,6 +62,7 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
 
   after(async function () {
     cutWhen = null;
+    loseAnswerWhen = null;
     if (originalFetch != null) globalThis.fetch = originalFetch;
     if (fixtures != null) {
       try { await fixtures.clean(); } catch (_e) { /* best-effort */ }
@@ -79,7 +88,7 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
     return actor;
   }
 
-  async function invite (studyId) {
+  async function invite (studyId, mode) {
     const triggerStreamId = ':_cmc:apps:my-app:' + studyId;
     await ensureStream(alice.streamsPath, alice.token, { id: triggerStreamId, parentId: ':_cmc:apps:my-app', name: studyId });
     const res = await coreRequest.post(alice.eventsPath).set('Authorization', alice.token).send({
@@ -88,6 +97,7 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
       content: {
         to: null,
         capabilityRequested: true,
+        ...(mode != null ? { capability: { mode } } : {}),
         request: {
           title: { en: studyId },
           description: { en: 'an accept finished after a cut' },
@@ -148,20 +158,26 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
     return res.body?.events ?? [];
   }
 
-  async function aliceRetryRecords () {
-    const rows = await mall.events.get(alice.id, { streams: [{ any: [':_cmc:_internal:retries'] }], limit: 200 });
+  async function retryRecordsOf (actor) {
+    const rows = await mall.events.get(actor.id, { streams: [{ any: [':_cmc:_internal:retries'] }], limit: 200 });
     return rows.filter((e) => e.type === 'cmc-internal/retry-cmc')
-      .map((e) => ({ ...e, opened: cmc.retryQueue.openRecord(alice.id, e).record.content }));
+      .map((e) => ({ ...e, opened: cmc.retryQueue.openRecord(actor.id, e).record.content }));
   }
+  const aliceRetryRecords = () => retryRecordsOf(alice);
 
   /** One pass of alice's retry loop as the designated worker runs it, its clock past the resume delay. */
-  async function runAliceLoop () {
+  function runAliceLoop () {
+    return runLoopOf(alice, cmc.dispatch.INCOMING_ACCEPT_RESUME_AFTER_MS + 1000);
+  }
+
+  /** One pass of `actor`'s retry loop as the designated worker runs it, its clock `aheadMs` from now. */
+  async function runLoopOf (actor, aheadMs) {
     const { cmcSelfIdentityFor } = require('api-server/src/methods/helpers/cmcMemberSweep.ts');
     const helpers = require('api-server/src/methods/helpers/cmcCounterpartyVerifier.ts');
     const { claimSingleUseAccept } = require('api-server/src/methods/helpers/cmcAcceptClaim.ts');
     const { peerFetch } = require('business/src/outbound/peerFetch.ts');
     return await cmc.retryQueue.runRetryLoop({
-      userId: alice.id,
+      userId: actor.id,
       deps: {
         mall,
         dispatch: cmc.dispatch.dispatch,
@@ -175,7 +191,7 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
           claimAccept: claimSingleUseAccept,
           enqueueRetries: false,
         },
-        now: () => Date.now() + cmc.dispatch.INCOMING_ACCEPT_RESUME_AFTER_MS + 1000,
+        now: () => Date.now() + aheadMs,
       },
     });
   }
@@ -217,6 +233,59 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
     assert.strictEqual((await aliceRetryRecords()).filter((r) => r.opened.status === 'pending').length, 0);
   });
 
+  it('[CAR3] open link: the requester cut before its back-channel and the accepter\'s answer lost; the redelivery, answered "already accepted by you", keeps the grant; one loop pass on the requester pairs it', async function () {
+    const { capabilityUrl, capabilityId } = await invite('resumed-3', 'open-link');
+    // The requester's back-channel post to bob never answers (its handling
+    // stops there, after the relationship and the inbox copy), and bob's
+    // delivery of the accept lands but its answer is lost: bob retries.
+    cutWhen = (path, body, method) => method === 'POST' && path === bob.eventsPath && body?.type === 'consent/back-channel-cmc';
+    loseAnswerWhen = (path, body, method) => method === 'POST' && path === alice.eventsPath && body?.type === 'consent/accept-cmc';
+    let trigger, acceptEventId;
+    try {
+      acceptEventId = await accept(bob, capabilityUrl, 'resumed-3');
+      trigger = await settledTrigger(bob, acceptEventId);
+    } finally {
+      loseAnswerWhen = null;
+    }
+    assert.strictEqual(trigger.status, 'failed', JSON.stringify(trigger));
+    assert.strictEqual(trigger.failure?.reason, 'cmc-handler-delivery-failed', 'retryable: ' + JSON.stringify(trigger));
+    const minted = await coreRequest.get('/' + bob.username + '/accesses').set('Authorization', bob.token);
+    const grantId = (minted.body?.accesses || []).find((a) => a.name === trigger.accessName)?.id;
+    assert.ok(typeof grantId === 'string', 'the grant is in place: ' + JSON.stringify(trigger));
+    const rels = await aliceRelationships(capabilityId);
+    assert.strictEqual(rels.length, 1, 'the requester holds the relationship');
+    assert.strictEqual((await capabilityOf(capabilityUrl)).state, 'open');
+
+    // Bob's redelivery: the link answers "already accepted by you" (the
+    // relationship exists); the grant is kept and the pairing awaited.
+    const bobRetry = await runLoopOf(bob, 60_000);
+    assert.strictEqual(bobRetry.rescheduled, 1, JSON.stringify(bobRetry));
+    const bobRecords = (await retryRecordsOf(bob)).filter((r) => r.opened.status === 'pending');
+    assert.strictEqual(bobRecords.length, 1);
+    assert.strictEqual(bobRecords[0].opened.lastFailureReason, 'cmc-handler-accept-awaiting-pairing');
+    const kept = await grantOf(bob, grantId);
+    assert.ok(kept != null, 'the grant is kept');
+    assert.strictEqual(kept.clientData?.cmc?.backChannelApiEndpoint ?? null, null, 'not paired yet');
+
+    // The requester's loop finishes the cut handling: the back-channel reaches the kept grant.
+    cutWhen = null;
+    const pass = await runAliceLoop();
+    assert.strictEqual(pass.succeeded, 1, JSON.stringify(pass));
+    const grant = await grantOf(bob, grantId);
+    assert.ok(typeof grant?.clientData?.cmc?.backChannelApiEndpoint === 'string', 'paired: ' + JSON.stringify(grant?.clientData?.cmc));
+    assert.strictEqual((await aliceRelationships(capabilityId)).length, 1, 'one relationship');
+    const copies = (await aliceInboxAccepts()).filter((e) => e.content?.backChannelAccessId === rels[0].id);
+    assert.strictEqual(copies.length, 1, 'one inbox copy');
+    assert.strictEqual((await capabilityOf(capabilityUrl)).state, 'open', 'an open link stays open');
+
+    // Bob's next attempt finds its grant paired: completed, grant kept.
+    const bobDone = await runLoopOf(bob, 30 * 60_000);
+    assert.strictEqual(bobDone.succeeded, 1, JSON.stringify(bobDone));
+    const finalTrigger = await coreRequest.get(bob.eventsPath + '/' + acceptEventId).set('Authorization', bob.token);
+    assert.strictEqual(finalTrigger.body?.event?.content?.status, 'completed', JSON.stringify(finalTrigger.body?.event?.content));
+    assert.ok((await grantOf(bob, grantId)) != null, 'the paired grant stays');
+  });
+
   it('[CAR2] cut before its relationship was made, another account taking the link meanwhile: one relationship only, the cut accept refused as consumed when run again', async function () {
     const { capabilityUrl, capabilityId } = await invite('resumed-2');
     // The requester's check of bob's grant never answers: bob's accept stops
@@ -247,7 +316,7 @@ describe('[CMCAR] cmc: an accept whose handling is cut is finished by the retry 
     const pass = await runAliceLoop();
     assert.strictEqual(pass.failedPermanent, 1, JSON.stringify(pass));
     const records = await aliceRetryRecords();
-    const bobs = records.filter((r) => r.opened.originalContent?.from?.username === bob.username || r.content?.originalContent?.from?.username === bob.username);
+    const bobs = records.filter((r) => [r.opened.originalContent, r.content?.originalContent].some((c) => c?.from?.username === bob.username && c?.capabilityId === capabilityId));
     assert.strictEqual(bobs.length, 1, JSON.stringify(records.map((r) => r.content)));
     assert.strictEqual(bobs[0].content.status, 'failed-permanent');
     assert.strictEqual(bobs[0].content.lastFailureReason, 'cmc-capability-consumed');

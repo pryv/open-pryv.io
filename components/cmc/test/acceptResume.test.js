@@ -187,10 +187,10 @@ function liveDispatch (s, mall, fetch, extra) {
 }
 
 /** One pass of the retry loop, `atMs` its clock, on a restarted process. */
-function loopPass (s, mall, fetch, atMs) {
+function loopPass (s, mall, fetch, atMs, extra = {}) {
   return retryQueue.runRetryLoop({
     userId: USER,
-    deps: { mall, dispatch: dispatchMod.dispatch, dispatchDeps: dispatchDeps(mall, fetch, { enqueueRetries: false }), now: () => atMs },
+    deps: { mall, dispatch: dispatchMod.dispatch, dispatchDeps: dispatchDeps(mall, fetch, { enqueueRetries: false, ...extra }), now: () => atMs },
   });
 }
 
@@ -251,6 +251,20 @@ describe('[CMCRES] cmc: an accept whose handling is cut is finished by the retry
     assert.equal(c.lastFailureReason, CmcErrorIds.INCOMING_ACCEPT_GRANT_UNREADABLE);
     assert.deepEqual(c.lastFailureDetail, { cause: 'http-503' });
     assert.ok(c.nextAttemptAfter < t0 + RESUME_AFTER_MS, 'on the normal schedule');
+    // The re-armed record still holds the accept: its snapshot opens with the
+    // grant token, and a loop pass, once due, finishes the accept.
+    assert.equal(c.originalEventId, 'accept-1');
+    assert.equal(c.originalContent.grantedAccess.apiEndpoint, GRANTED);
+    const rearmedPosted = [];
+    const rearmedRun = processOver(s, { posted: rearmedPosted });
+    const rearmedPass = await loopPass(s, rearmedRun.mall, rearmedRun.fetch, c.nextAttemptAfter + 1);
+    assert.equal(rearmedPass.succeeded, 1, JSON.stringify(rearmedPass));
+    assert.equal(relationships(s).length, 1);
+    assert.equal(mirrors(s).length, 1);
+    assert.equal(rearmedPosted.filter((x) => x.body.type === C.ET_BACK_CHANNEL).length, 1);
+    assert.equal(retryRecords(s).length, 1);
+    assert.equal(retryRecords(s)[0].content.status, 'succeeded');
+    assert.equal(s.capability.clientData.cmc.capability.state, 'consumed');
 
     // Refused for good: settled.
     const refused = store('single-use');
@@ -288,6 +302,44 @@ describe('[CMCRES] cmc: an accept whose handling is cut is finished by the retry
     assert.ok(warns.some((m) => m.includes('resumes a cut accept')), JSON.stringify(warns));
   });
 
+  it('[CD43] a live handling still running when the loop runs the same accept (held at its back-channel post): the same writes twice, one relationship, at most a second inbox copy, both settled', async () => {
+    const s = store('single-use');
+    const posted = [];
+    const live = processOver(s, { posted });
+    let reached;
+    const atPost = new Promise((resolve) => { reached = resolve; });
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const heldFetch = async (url, init) => {
+      if (JSON.parse(init.body).type === C.ET_BACK_CHANNEL) { reached(); await held; }
+      return live.fetch(url, init);
+    };
+    const liveRun = liveDispatch(s, live.mall, heldFetch);
+    await atPost;
+
+    // The loop runs the pending record beside it.
+    const loop = processOver(s, { posted });
+    const pass = await loopPass(s, loop.mall, loop.fetch, Date.now() + RESUME_AFTER_MS + 1000);
+    assert.equal(pass.succeeded, 1, JSON.stringify(pass));
+    release();
+    assert.equal((await liveRun).status, 'completed');
+
+    const rels = relationships(s);
+    assert.equal(rels.length, 1, 'one relationship');
+    assert.ok(mirrors(s).length >= 1 && mirrors(s).length <= 2, 'at most a second inbox copy: ' + mirrors(s).length);
+    for (const m of mirrors(s)) assert.equal(m.content.backChannelAccessId, rels[0].id);
+    const toAccepter = posted.filter((x) => x.body.type === C.ET_BACK_CHANNEL);
+    assert.equal(toAccepter.length, 2, 'posted by both runs');
+    assert.deepEqual(toAccepter[1].body, toAccepter[0].body, 'the same body');
+    assert.equal(s.capability.clientData.cmc.capability.consumedBy, consumedByRef(rels[0].id));
+    assert.equal(s.capabilityWrites.length, 1, 'consumed once');
+    assert.equal(s.events.get('invite-1').content.status, 'accepted');
+    assert.equal(s.events.get('accept-1').content.status, 'completed');
+    const records = retryRecords(s);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].content.status, 'succeeded');
+  });
+
   for (const mode of ['single-use', 'open-link']) {
     it('[CD42] a process cut after each of its writes in turn, then a restart running the loop: always one relationship, one inbox copy, the back-channel delivered, the record settled (' + mode + ')', async () => {
       // The writes of an uncut handling, to cut after each of them.
@@ -319,16 +371,26 @@ describe('[CMCRES] cmc: an accept whose handling is cut is finished by the retry
         const label = mode + ', cut after ' + plan[k - 1] + ' (' + k + ')';
         const s = store(mode);
         const posted = [];
+        // The link's claim, as the core wires it: a live accept had it taken by
+        // the write hook (never asked here), a re-run asks it itself.
+        const claims = [];
+        const claimAccept = async (...a) => { claims.push(a); return true; };
         const cutProcess = processOver(s, { cutAfter: k, posted });
-        const live = liveDispatch(s, cutProcess.mall, cutProcess.fetch);
+        const live = liveDispatch(s, cutProcess.mall, cutProcess.fetch, { claimAccept });
         await Promise.race([cutProcess.cut, live]);
         assert.deepEqual(cutProcess.writes, plan.slice(0, k), label + ': the cut process followed the plan');
+        assert.deepEqual(claims, [], label + ': the live handling asks no claim');
 
         // The restarted core: a new process over the same store, its loop
         // running once the record is due.
         const restarted = processOver(s, { posted });
-        const pass = await loopPass(s, restarted.mall, restarted.fetch, Date.now() + RESUME_AFTER_MS + 1000);
+        const pass = await loopPass(s, restarted.mall, restarted.fetch, Date.now() + RESUME_AFTER_MS + 1000, { claimAccept });
         assert.equal(pass.succeeded, 1, label + ': ' + JSON.stringify(pass));
+        if (mode === 'single-use') {
+          assert.deepEqual(claims, [[USER, 'cap-xyz', 'alice|' + ACCEPTER_HOST]], label + ': the re-run asked the claim once, in its accepter\'s name');
+        } else {
+          assert.deepEqual(claims, [], label + ': an open link has no claim');
+        }
 
         const rels = relationships(s);
         assert.equal(rels.length, 1, label + ': one relationship');
