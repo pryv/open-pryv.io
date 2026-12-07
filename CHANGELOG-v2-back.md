@@ -16,6 +16,27 @@
   which waits for an issuance in progress; the ticks skip while it runs, and a tick that read the stored
   certificate while a forced renew started skips too, instead of ordering the same names again on its stale
   reading. Tests `[ACSF1]`, `[ACSF2]`.
+- **Account erasure: a record of the account under another name** (the account renamed during or after an
+  erasure that did not finish) was overwritten: a running erasure was taken over (it stopped at its next
+  update) and its history lost. It is now refused while that erasure moves, then taken over as the same-name
+  one is, with its start time, attempts and series namespaces; every step runs again under the new name, and
+  the series of the recorded namespaces are dropped with the account's own (unless another account holds that
+  name now). Test `[ADSW14E]`.
+- **Join tokens (`TokenStore`): the writes run under an exclusive lock file** (`<tokens file>.lock`, broken after
+  30 s): two acks with one token in two API workers could both consume it. Tests `[TKLK1]`-`[TKLK3]`.
+- **Registration email challenge: verifying twice puts the proof back only where no new challenge was created
+  meanwhile** (`setAccessStateIfAbsent`); it could overwrite that new challenge. Test `[EMCH14]`.
+- `integrity.accesses.set` removes an `integrity` already on the object before anything else, as
+  `integrity.events.set` does. No stored row changes: the engines call it only while integrity is on.
+- Attachment checksums are always sha256, whatever `integrity.algorithm`: the comments, the configuration
+  comment and the `integrity.algorithm` refusal message no longer say the setting covers attachments.
+- Removed, no caller: `observability.recordError`, `mfa` `createMFAService` / `getMFAService` (and the factory's
+  unit test), `MethodContext.retrieveUser()` and `MethodContext.streams`, `Platform.setAvailable` (and its test
+  `[MC06B]`; nothing may mark a joined core unavailable, since `available: false` is what lets
+  `revoke-token --ip` delete a core's pre-registration).
+- Comments: cleartext telemetry to a DNS name is refused even when it resolves to private space (kept: a name
+  can resolve differently when the data is sent); the managed-storage orphan pass drops an id whose checks fail
+  from its candidates (kept: it only delays an adoption).
 
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
 

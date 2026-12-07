@@ -41,6 +41,26 @@
   core, or another forced renew), then orders its own; it ran beside it. Behind a slow DNS-01 issuance the route
   can answer `400` "timed out" (its wait for the master is 180 s) while the master still issues the certificate
   afterwards: check the certificate before forcing again.
+- **`POST /system/admin/certs/force-renew` with a `hostname` other than the platform's certificate name answers
+  `400` (behaviour change)**; the certificate name itself, or no `hostname`, renews as before. Another name was
+  issued without the platform's other names and with the default challenge, and stored where nothing reads it
+  (a certificate served by no core, and ACME quota spent).
+- **Registration in forced external-id mode (`externalId.mode: "forced"`): an id another account of this core
+  claims between the check and the account write refuses the registration (`409 external-id-already-claimed`)
+  with everything it reserved given back.** The account was created unlinked (`externalIdLinked: false`), which
+  forced mode exists to prevent. The id is now linked before the account is written in that mode.
+- **Operator tool `bin/backup.js`: a restore stops when the backup holds events and the storage engine cannot
+  import them** (no `events.importAll`), instead of restoring the account without its events and saying
+  nothing. The PostgreSQL and SQLite engines import them.
+- **Operator tool `bin/backup.js`: `--include-ephemeral` is ignored, with a warning**, and left out of the help.
+  It never had an effect (sessions and password-reset requests are not backed up); it will be refused in a
+  later release.
+- **Operator tool `bin/bootstrap.js new-core --replace` with another `--ip`**: the previous IP is removed from
+  `lsc.<domain>` unless another core has it; it stayed listed. The join tokens `--replace` revokes are not given
+  back when issuing fails (stated in the help and in `SINGLE-TO-MULTIPLE.md`).
+- **Username change (documented, unchanged): renaming an account back to one of its former usernames is
+  refused as taken** (`409 item-already-exists`): a former username stays an alias of the account, so the
+  accesses issued under it keep working.
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
