@@ -29,7 +29,9 @@
   number `-3.5` is. It was refused 400 as not a number.
 - **Observability: a cleartext telemetry endpoint at an IPv4-mapped IPv6 address of host-local space**
   (`http://[::ffff:127.0.0.1]:4318`) is accepted, as its IPv4 address is. The URL parser writes it in hex
-  (`::ffff:7f00:1`), which the check did not read, so it was refused (fail-closed, no leak).
+  (`::ffff:7f00:1`), which the check did not read, so it was refused (fail-closed, no leak). Only a real
+  IPv4-mapped address is read so: `[::ffff:fe80:1]` (mapped `254.128.0.1`) and a three-group tail such as
+  `[::ffff:fe80:0:1]` are refused; they were accepted as link-local (not routable, no practical leak).
 - **`accesses.create` by an app access carrying `selfAudit: allowed`: a child asking `selfAudit: forbidden` is
   accepted**, as it only narrows the child (an app access with no `selfAudit` setting already accepted it). It
   was refused 403.

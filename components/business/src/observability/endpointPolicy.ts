@@ -69,7 +69,7 @@ function isHostLocal (hostname: string): boolean {
     const lo = parseInt(mappedHex[2], 16);
     return isHostLocal([hi >> 8, hi & 0xff, lo >> 8, lo & 0xff].join('.'));
   }
-  const mapped = /^::ffff:(.+)$/.exec(host);
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host);
   if (mapped != null) return isHostLocal(mapped[1]);
 
   return false;

@@ -634,6 +634,10 @@ describe('[OBSU] observability choke point', function () {
       assert.strictEqual(isHostLocal('::ffff:127.0.0.1'), true);
       assert.strictEqual(isHostLocal('[::ffff:7f00:1]'), true);
       assert.strictEqual(isHostLocal('::ffff:808:808'), false);
+      // A tail of three groups is not IPv4-mapped (it is not a local address
+      // either, whatever its first group looks like).
+      assert.strictEqual(isHostLocal('::ffff:fe80:0:1'), false);
+      assert.strictEqual(isHostLocal('::ffff:fd00:0:1'), false);
     });
 
     it('[OBSS] the emitter refuses a cleartext remote endpoint at startup', function () {
