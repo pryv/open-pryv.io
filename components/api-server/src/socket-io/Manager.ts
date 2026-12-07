@@ -73,6 +73,17 @@ function socketIOLimit (name: SocketIOLimitName): number {
   return SOCKET_IO_LIMIT_DEFAULTS[name];
 }
 
+/**
+ * Prepare a scope's raw query by its kind, the same way at subscription and
+ * on every later re-preparation (an `accesses` scope keeps its `accessIds`
+ * and gets a streams filter only when it asked for one).
+ */
+async function prepareScopeByKind (context: MethodContext, kind: string, query: RawScopeQuery): Promise<EventMatchQuery> {
+  if (kind === 'events' || kind === 'streams') return await prepareScopeQuery(context, query);
+  if (kind === 'accesses') return await prepareAccessScopeQuery(context, query);
+  throw errors.invalidRequestStructure(`scope kind '${kind}' is not yet supported`);
+}
+
 function tooManyRequestsData (message: string) {
   return commonMeta.setCommonMeta({ error: errorHandling.getPublicErrorData(errors.tooManyRequests(message)) });
 }
@@ -581,7 +592,7 @@ class Connection {
         this.reprepareAgain = false;
         for (const [key, s] of [...this.scopes]) {
           try {
-            s.prepared = await prepareScopeQuery(this.methodContext, s.rawQuery);
+            s.prepared = await prepareScopeByKind(this.methodContext, s.kind, s.rawQuery);
           } catch (err) {
             // Out of permission (or its stream gone): drop it. Any other
             // failure keeps the scope as it was until the next pass.
@@ -670,14 +681,7 @@ class Connection {
     this.checkRoomForScopes(specs);
     const prepared: Array<{ key: string; kind: string; rawQuery: RawScopeQuery; prepared: EventMatchQuery }> = [];
     for (const { key, kind, query } of specs) {
-      let preparedQuery;
-      if (kind === 'events' || kind === 'streams') {
-        preparedQuery = await prepareScopeQuery(this.methodContext, query);
-      } else if (kind === 'accesses') {
-        preparedQuery = await prepareAccessScopeQuery(this.methodContext, query);
-      } else {
-        throw errors.invalidRequestStructure(`scope kind '${kind}' is not yet supported`);
-      }
+      const preparedQuery = await prepareScopeByKind(this.methodContext, kind, query);
       prepared.push({ key, kind, rawQuery: query, prepared: preparedQuery });
     }
     this.checkRoomForScopes(specs);

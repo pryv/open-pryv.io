@@ -68,7 +68,7 @@ export default function (action: string) {
     schema.properties.attachments = { type: 'array' };
     // whitelist for properties that can be updated
     schema.alterableProperties = ['streamIds', 'time', 'duration', 'type',
-      'content', 'references', 'description', 'clientData', 'trashed'];
+      'content', 'description', 'clientData', 'trashed'];
   }
 
   switch (action) {

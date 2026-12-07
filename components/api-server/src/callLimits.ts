@@ -189,7 +189,9 @@ function jsonShapeProblem (value: unknown, limits: { maxDepth: number; maxObject
  * The timer runs on socket traffic, so a call whose work is silent for longer
  * (no response byte yet) is cut too while the work carries on: the default
  * stays well above the slowest calls and above the worker ingress's own 60 s
- * upstream timer, so that one still answers its 504.
+ * upstream timer, so that one still answers its 504. An adapter route whose
+ * `idleTimeoutMs` is longer raises the timeout of its own requests'
+ * connections while they run (see adapterIngress.ts).
  */
 const RESPONSE_IDLE_TIMEOUT_DEFAULT_MS = 120000;
 

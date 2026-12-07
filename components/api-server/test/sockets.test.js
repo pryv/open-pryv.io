@@ -771,6 +771,48 @@ describe('[SK01] Socket.IO', function () {
       });
     });
 
+    it('[SNAC3] an accesses-kind scope on given access ids keeps its filter after the scopes are resolved again', function () {
+      const createApp = (name) => new Promise((resolve, reject) => {
+        superagent.post(server.url + '/' + user.username + '/accesses').set('Authorization', token)
+          .send({ name, type: 'app', permissions: [{ streamId: inScopeStream, level: 'read' }] })
+          .end((err, res) => err ? reject(err) : resolve(res.body.access));
+      });
+      const rename = (accessId, name) => new Promise((resolve, reject) => {
+        superagent.put(server.url + '/' + user.username + '/accesses/' + accessId).set('Authorization', token)
+          .send({ name })
+          .end((err) => err ? reject(err) : resolve());
+      });
+      const emit = (con, name, payload) => new Promise((resolve, reject) => {
+        con.emit(name, payload, (err, res) => {
+          const error = err ?? res?.error;
+          return error != null ? reject(new Error(JSON.stringify(error))) : resolve(res);
+        });
+      });
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      return (async () => {
+        const watched = await createApp('snac3-watched-' + Date.now());
+        const other = await createApp('snac3-other-' + Date.now());
+        const con = ioCons.con1 = connect(namespace, { auth: token });
+        const received = [];
+        con.on('notificationsChanged', (payload) => received.push(payload.keys));
+        await new Promise((resolve) => con.once('connect', resolve));
+        await emit(con, 'subscribe', { key: 'ac', kind: 'accesses', query: { accessIds: [watched.id] } });
+        // A stream change resolves every scope of the connection again.
+        await emit(con, 'streams.create', { name: 'snac3-' + Date.now(), parentId: inScopeStream });
+        await wait(300);
+        await rename(other.id, 'snac3-other-renamed-' + Date.now());
+        await wait(400);
+        assert.deepStrictEqual(received, [], 'a change of an access not listed must not be delivered');
+        // A deletion names the access by the id it was created with.
+        await new Promise((resolve, reject) => {
+          superagent.del(server.url + '/' + user.username + '/accesses/' + watched.id).set('Authorization', token)
+            .end((err) => err ? reject(err) : resolve());
+        });
+        await wait(400);
+        assert.deepStrictEqual(received, [['ac']]);
+      })();
+    });
+
     it('[SNSK5] a scope on a stream covers a child stream created after subscribing', function () {
       ioCons.con1 = connect(namespace, { auth: token });
       const childId = 'snsk5-' + Date.now();

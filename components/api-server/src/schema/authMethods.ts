@@ -126,9 +126,9 @@ const registrationSchema = {
           message: ErrorMessages[ErrorIds.InvalidLanguage],
           code: ErrorIds.InvalidLanguage
         }
-      },
-      additionalProperties: true
-    }
+      }
+    },
+    additionalProperties: true
   }),
   result: object({
     username: string(),
@@ -251,7 +251,7 @@ export { __ex_emailChallengeVerify as emailChallengeVerify };
  * Append validation of custom system streams for registration method
  */
 type ValidationSchemaLike = { required: string[]; properties: Record<string, unknown>; messages: Record<string, unknown> };
-type SystemStreamLike = { isRequiredInValidation?: boolean; regexValidation?: string; regexError?: string; [k: string]: unknown };
+type SystemStreamLike = { isRequiredInValidation?: boolean; regexValidation?: string; regexError?: { message?: string; code?: string }; [k: string]: unknown };
 function loadCustomValidationSettings (validationSchema: ValidationSchemaLike) {
   // iterate account stream settings and APPEND validation with relevant properties
   // etc additional required fields or regex validation
@@ -260,7 +260,7 @@ function loadCustomValidationSettings (validationSchema: ValidationSchemaLike) {
     // if streamIdWithPrefix is set as required - add required validation
     const streamId = accountStreams.toFieldName(streamIdWithPrefix);
     if (systemStream.isRequiredInValidation &&
-            !validationSchema.required.includes(streamIdWithPrefix)) {
+            !validationSchema.required.includes(streamId)) {
       validationSchema.required.push(streamId);
       // the error message of required property by z-schema is still obscure
     }

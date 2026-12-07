@@ -28,7 +28,8 @@ const { execSync } = require('child_process');
 //      structurally UNREACHABLE in a released container: '.git' is excluded by
 //      '.dockerignore' and the image ships no 'git' binary. Do not rely on it
 //      to make a release self-describe.
-//   3. The placeholder '1.2.3' when the file held it, else 'unset'.
+//   3. The placeholder '1.2.3' when the file held it, else 'unset' (an empty
+//      file counts as no file).
 //
 // Because of (2), the file is effectively the single source of truth for the
 // API version. The release commit sets the committed '.api-version' to the
@@ -55,7 +56,8 @@ class ProjectVersion {
   //
   version () {
     const version = this.readStaticVersion();
-    if (version != null && version !== '1.2.3') { return version; }
+    // An empty file counts as no file (an empty API-Version header helps no one).
+    if (version != null && version !== '' && version !== '1.2.3') { return version; }
     let versionFromGitTag: string | null = null;
     try {
       const options = { stdio: 'pipe' }; // in order to mute stderr from console stdout. https://stackoverflow.com/a/45578119/3967660

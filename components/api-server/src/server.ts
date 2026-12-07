@@ -328,7 +328,7 @@ class Server {
     logger.info(`client address attribution: X-Forwarded-For trusted from ${trustedProxiesSummary()} (http.trustedProxies)`);
     // Warning if ignoring forbidden updates
     if (config.get('updates:ignoreProtectedFields')) {
-      logger.warn('Server configuration has "ignoreProtectedFieldUpdates" set to true: ' +
+      logger.warn('Server configuration has "updates.ignoreProtectedFields" set to true: ' +
         'This means updates to protected fields will be ignored and operations will succeed. ' +
         'We recommend turning this off, but please be aware of the implications for your code.');
     }

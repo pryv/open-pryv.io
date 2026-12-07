@@ -308,7 +308,7 @@ class Application {
       this.customAuthStepFn = this.loadCustomExtension();
       this.customAuthStepLoaded = true;
     }
-    logger.debug('getCustomAuth from: ' + from + ' => ' + (this.customAuthStepFn !== null));
+    logger.debug('getCustomAuth from: ' + from + ' => ' + (this.customAuthStepFn != null));
     return this.customAuthStepFn;
   }
 
@@ -336,9 +336,9 @@ class Application {
     if (customAuthStep) {
       logger.debug('Loaded CustomAuthStepFn');
       return customAuthStep.fn;
-    } else {
-      logger.debug('No CustomAuthStepFn');
     }
+    logger.debug('No CustomAuthStepFn');
+    return null;
   }
 }
 

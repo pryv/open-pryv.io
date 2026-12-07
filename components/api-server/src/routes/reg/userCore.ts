@@ -35,7 +35,7 @@ export type UserCorePlatform = {
 export type UserCoreResolution =
   | { kind: 'local' }
   | { kind: 'remote'; coreUrl: string }
-  | { kind: 'unavailable'; reason: 'core-unresolvable' | 'storage-error'; detail: string };
+  | { kind: 'unavailable'; reason: 'core-unresolvable' | 'storage-error'; detail: string; error?: unknown };
 
 /**
  * Is `url` something we can actually send a request to? `coreIdToUrl` answers
@@ -67,7 +67,9 @@ export async function resolveUserCore (
   try {
     userCoreId = platform.isSingleCore ? null : await platform.getUserCore(username);
   } catch (err: unknown) {
-    return { kind: 'unavailable', reason: 'storage-error', detail: (err as Error)?.message ?? String(err) };
+    // `error` lets a caller tell a platform database that did not answer
+    // (retry later) from another failure.
+    return { kind: 'unavailable', reason: 'storage-error', detail: (err as Error)?.message ?? String(err), error: err };
   }
   const isLocal = platform.isSingleCore || userCoreId == null || userCoreId === platform.coreId;
   if (isLocal) return { kind: 'local' };
