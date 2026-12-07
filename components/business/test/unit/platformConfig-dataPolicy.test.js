@@ -61,8 +61,8 @@ const R = 'restart';
 const L = 'live';
 const OWNER = ['stepUp', 'ownerOnly'];
 const KEYS = {
-  'versioning.forceKeepHistory': [R, OWNER],
-  'versioning.deletionMode': [R, OWNER],
+  'versioning.forceKeepHistory': [L, OWNER],
+  'versioning.deletionMode': [L, OWNER],
   'uploads.maxSizeMb': [R, []],
   'uploads.maxFiles': [R, []],
   'webhooks.minIntervalMs': [L, []],
@@ -71,7 +71,6 @@ const KEYS = {
   'webhooks.maxPerUser': [L, []],
   'webhooks.maxScopes': [L, []],
   'webhooks.requestTimeoutMs': [L, []],
-  'webhooks.allowedPrivateHosts': [L, OWNER],
   'accessTracking.isActive': [R, ['stepUp']],
   'user-account.delete': [L, OWNER],
   'updates.ignoreProtectedFields': [L, []],
@@ -81,18 +80,18 @@ const KEYS = {
   'accountErasure.ledger.retentionDays': [L, OWNER],
   'account.maxEmails': [L, []],
   'account.emailVerification.tokenMaxAgeMs': [L, []],
-  'account.emailVerification.resendCooldownMs': [L, []],
+  'account.emailVerification.resendCooldownMs': [L, ['stepUp']],
   'account.emailVerification.codeMaxAttempts': [L, []],
   'account.emailVerification.codeFailuresPerDay': [L, []],
   'account.emailVerification.requireAtRegistration': [L, ['stepUp']],
   'account.emailVerification.registrationCodeMaxAgeMs': [L, []],
   'account.emailVerification.registrationCodeMaxAttempts': [L, []],
-  'account.emailVerification.registrationCodeResendCooldownMs': [L, []],
+  'account.emailVerification.registrationCodeResendCooldownMs': [L, ['stepUp']],
   'account.emailVerification.registrationCodeDailyLimit': [L, []],
   'account.emailVerification.registrationCodeFailuresPerDay': [L, []],
   'account.emailVerification.registrationProofMaxAgeMs': [L, []],
-  'account.emailVerification.registrationCodesPerIpPerHour': [L, []],
-  'account.emailVerification.addressesPerAccountPerDay': [L, []],
+  'account.emailVerification.registrationCodesPerIpPerHour': [L, ['stepUp']],
+  'account.emailVerification.addressesPerAccountPerDay': [L, ['stepUp']],
   'account.storageUsed.intervalHours': [R, []],
   'account.autoDeletion.enabled': [L, OWNER],
   'account.autoDeletion.dryRun': [L, OWNER],
@@ -133,9 +132,14 @@ describe('[PCD] data policy in the platform store', function () {
     for (const bad of [0, 1025, 1.5, '50']) assert.ok(!ok('uploads.maxSizeMb', bad), String(bad));
     assert.ok(ok('webhooks.minIntervalMs', 1000));
     assert.ok(!ok('webhooks.minIntervalMs', 999), 'a webhook is called at most once a second');
-    assert.ok(ok('webhooks.allowedPrivateHosts', ['hooks.internal.example', '10.1.2.0/24']));
-    for (const bad of [['a b'], [''], ['x\n'], 'hooks.internal', ['a', 'a'], Array.from({ length: 101 }, (_, i) => 'h' + i)]) {
-      assert.ok(!ok('webhooks.allowedPrivateHosts', bad), JSON.stringify(bad).slice(0, 40));
+    // The limits of the unauthenticated mail paths: a row cannot turn them off.
+    for (const key of ['account.emailVerification.registrationCodesPerIpPerHour', 'account.emailVerification.addressesPerAccountPerDay']) {
+      assert.ok(!ok(key, 0), key + ' refuses 0');
+      assert.ok(ok(key, 1), key);
+    }
+    for (const key of ['account.emailVerification.resendCooldownMs', 'account.emailVerification.registrationCodeResendCooldownMs']) {
+      for (const bad of [0, 1, 9999]) assert.ok(!ok(key, bad), key + ' refuses ' + bad);
+      assert.ok(ok(key, 10000), key);
     }
     assert.ok(ok('user-account.delete', []));
     assert.ok(ok('user-account.delete', ['adminToken', 'personalToken']));
@@ -150,10 +154,10 @@ describe('[PCD] data policy in the platform store', function () {
     assert.ok(!ok('account.maxEmails', 21), 'the hard ceiling of emails');
   });
 
-  it('[PCD3] the erasure ledger\'s retention: a row lengthens it on a core, never shortens it there', async () => {
+  it('[PCD3] the erasure ledger\'s retention: a row applies on a core only when it keeps the records at least as long as the core\'s own value', async () => {
     const shorter = await load({}, { 'accountErasure.ledger.retentionDays': 365 });
     assert.deepEqual(shorter.keys, [], 'the default (1825 days) is this core\'s own value');
-    assert.match(shorter.notApplied.get('accountErasure.ledger.retentionDays').detail, /never shorten/);
+    assert.match(shorter.notApplied.get('accountErasure.ledger.retentionDays').detail, /at least as long/);
     assert.equal(shorter.config.get('accountErasure:ledger:retentionDays'), undefined, 'the local value stays');
     for (const value of [3650, 0]) {
       const longer = await load({ accountErasure: { ledger: { retentionDays: 1825 } } }, { 'accountErasure.ledger.retentionDays': value });
@@ -164,13 +168,18 @@ describe('[PCD] data policy in the platform store', function () {
     assert.deepEqual(forever.keys, [], 'a core that keeps them forever');
     const short = await load({ accountErasure: { ledger: { retentionDays: 30 } } }, { 'accountErasure.ledger.retentionDays': 365 });
     assert.deepEqual(short.keys, ['accountErasure.ledger.retentionDays'], 'a core with a shorter value of its own takes the longer one');
+    // Relative to the files, not to the value in force: a lower row (still at
+    // least the files') applies, and without the row the files' value is back.
+    const lowered = await load({ accountErasure: { ledger: { retentionDays: 1825 } } }, { 'accountErasure.ledger.retentionDays': 2000 });
+    assert.equal(lowered.config.get('accountErasure:ledger:retentionDays'), 2000, 'lowered from a longer row');
+    const removed = await load({ accountErasure: { ledger: { retentionDays: 1825 } } }, {});
+    assert.equal(removed.config.get('accountErasure:ledger:retentionDays'), 1825, 'the files\' value');
   });
 
   it('[PCD4] the checks of the areas: a value the boot would refuse is refused at write and not loaded', async () => {
     const problems = (local, key, value) => pc.crossCheckProblems(fakeConfig(local), key, value);
-    // An SSRF allow-list entry that opens everything.
-    assert.equal((await problems({}, 'webhooks.allowedPrivateHosts', ['0.0.0.0/0'])).length, 1);
-    assert.deepEqual(await problems({}, 'webhooks.allowedPrivateHosts', ['10.1.2.0/24']), []);
+    // A webhook call timeout the boot refuses cannot pass the schema; one it takes passes the check.
+    assert.deepEqual(await problems({}, 'webhooks.requestTimeoutMs', 2000), []);
     // Reminders in the wrong order, a preset outside the periods a user may choose.
     assert.equal((await problems({}, 'account.autoDeletion.reminders.leadDays', [1, 7])).length, 1);
     assert.equal((await problems({ account: { autoDeletion: { inactivity: { minDays: 90 } } } }, 'account.autoDeletion.inactivity.defaultDays', 30)).length, 1);
@@ -204,5 +213,37 @@ describe('[PCD] data policy in the platform store', function () {
     assert.deepEqual(keys, []);
     assert.equal(config.get('audit:platformTrail:retentionDays'), 2190);
     assert.equal(config.get('audit:active'), undefined);
+  });
+
+  it('[PCD6] the private hosts webhook calls may reach stay in each core\'s files: no row can be written, nor is one loaded', async () => {
+    const key = 'webhooks.allowedPrivateHosts';
+    assert.equal(pc.keyDef(key), null);
+    assert.match(pc.NOT_IN_STORE[key], /private network/);
+    await assert.rejects(pc.setEntry(memoryKv(), key, ['10.0.0.0/8'], BY), (err) => err instanceof pc.UnknownKeyError);
+    const { keys, config } = await load({ webhooks: { allowedPrivateHosts: ['hooks.internal.example'] } },
+      { [key]: ['0.0.0.0/1', '169.254.169.254'], 'webhooks.maxRetries': 3 });
+    assert.deepEqual(keys, ['webhooks.maxRetries'], 'the other webhook keys still load');
+    assert.deepEqual(config.get('webhooks:allowedPrivateHosts'), ['hooks.internal.example']);
+  });
+
+  it('[PCD7] a row cannot turn off the limits of the unauthenticated mail paths: 0 is refused at write and not loaded', async () => {
+    const ZERO = {
+      'account.emailVerification.registrationCodesPerIpPerHour': 0,
+      'account.emailVerification.addressesPerAccountPerDay': 0,
+      'account.emailVerification.resendCooldownMs': 0,
+      'account.emailVerification.registrationCodeResendCooldownMs': 0
+    };
+    for (const [key, value] of Object.entries(ZERO)) {
+      await assert.rejects(pc.setEntry(memoryKv(), key, value, BY), (err) => err instanceof pc.InvalidValueError, key);
+      assert.equal(SCHEMA[key].stepUp, true, key + ' needs a recent second factor');
+    }
+    // A row put straight into the store: refused by the schema at the load.
+    const files = { account: { emailVerification: { registrationCodesPerIpPerHour: 10, addressesPerAccountPerDay: 10, resendCooldownMs: 300000, registrationCodeResendCooldownMs: 60000 } } };
+    const { keys, config } = await load(files, ZERO);
+    assert.deepEqual(keys, [], 'no row of 0 is loaded');
+    for (const key of Object.keys(ZERO)) assert.notEqual(config.get(key.split('.').join(':')), 0, key);
+    // The files can still set 0.
+    const off = await load({ account: { emailVerification: { registrationCodesPerIpPerHour: 0 } } }, {});
+    assert.equal(off.config.get('account:emailVerification:registrationCodesPerIpPerHour'), 0);
   });
 });

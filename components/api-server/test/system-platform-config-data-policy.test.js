@@ -12,12 +12,19 @@ const require = createRequire(import.meta.url);
  * [PDX] the data policy held in the platform store, over HTTP: a key read at
  * use changes what the core does at once (observed through the reader the
  * core uses, or the API), a key read when the workers start asks their
- * restart; the owner gate and the second factor; the keys that stay in the
- * files (the record of the administrators' own acts, the proof of erasures)
- * cannot be written; the erasure ledger's retention is only lengthened.
+ * restart and is what the worker's start reads; the owner gate and the
+ * second factor; the keys that stay in the files (the record of the
+ * administrators' own acts, the proof of erasures, the private hosts webhook
+ * calls may reach) cannot be written; the erasure ledger's retention applies
+ * on a core only when it keeps the records at least as long as its files.
  */
 
-const { withInjectedConfig } = require('test-helpers');
+const http = require('node:http');
+const { withInjectedConfig, injectTestConfigSnapshot, listeningAgent } = require('test-helpers');
+const { buildUploadLimits } = require('api-server/src/middleware/uploads.ts');
+const { storageUsedIntervalMs } = require('api-server/src/methods/helpers/storageUsedJob.ts');
+const registerTrackingFunctions = require('api-server/src/methods/trackingFunctions.ts').default;
+const destination = require('business/src/webhooks/destination.ts');
 const roles = require('business/src/admin/roles.ts');
 const sessions = require('business/src/admin/sessions.ts');
 const platformConfig = require('business/src/platformConfig/index.ts');
@@ -36,15 +43,21 @@ const BASE = '/system/admin/platform-config';
 const PASSWORD = 'test-password-1';
 const APP_ID = 'pryv-test-no-cors';
 
-// Read when the workers start: a write asks their restart.
+/** Whether the access-usage recorder is registered, as a worker's start registers it. */
+async function trackingRegistered () {
+  let registered = false;
+  await registerTrackingFunctions({ register: () => { registered = true; } });
+  return registered;
+}
+
+// Read when the workers start: a write asks their restart. Each with what the
+// start of a worker reads (the JSON body parser: [PDX12]).
 const AT_RESTART = {
-  'versioning.forceKeepHistory': true,
-  'versioning.deletionMode': 'keep-authors',
-  'uploads.maxSizeMb': 20,
-  'uploads.maxFiles': 5,
-  'accessTracking.isActive': true,
-  'account.storageUsed.intervalHours': 12,
-  'account.autoDeletion.sweepIntervalMs': 3600000
+  'uploads.maxSizeMb': [20, (config) => buildUploadLimits(config.get('uploads:maxSizeMb'), config.get('uploads:maxFiles')).maxSizeMb],
+  'uploads.maxFiles': [5, (config) => buildUploadLimits(config.get('uploads:maxSizeMb'), config.get('uploads:maxFiles')).limits.files],
+  'accessTracking.isActive': [false, () => trackingRegistered()],
+  'account.storageUsed.intervalHours': [12, (config) => storageUsedIntervalMs(config) / 3600000],
+  'account.autoDeletion.sweepIntervalMs': [3600000, (config) => autoDeletionConfig(config).sweepIntervalMs]
 };
 
 describe('[PDX] data policy in the platform store', function () {
@@ -104,16 +117,19 @@ describe('[PDX] data policy in the platform store', function () {
     await fu.stream({ id: 's0', name: 'S0' });
     const login = await coreRequest.post('/' + username + '/auth/login').send({ username, password: PASSWORD, appId: APP_ID });
     assert.equal(login.status, 200, JSON.stringify(login.body));
-    return { username, token: login.body.token };
+    return { username, token: login.body.token, userId: fu.attrs.id };
   }
 
-  it('[PDX1] a key read when the workers start: written, then the cores to restart are listed until their workers restart', async () => {
-    for (const [key, value] of Object.entries(AT_RESTART)) {
+  it('[PDX1] a key read when the workers start: written, the cores to restart are listed until their workers restart, and what a worker\'s start reads is the row', async () => {
+    for (const [key, [value, atStart]] of Object.entries(AT_RESTART)) {
       await reset();
+      assert.notDeepEqual(await atStart(config), value, key + ': the test value differs from the files\'');
       const written = await set(key, value);
       assert.equal(written.appliesAt, 'restart', key);
       const list = await coreRequest.get(BASE).set('authorization', adminKey);
       assert.ok(list.body.restartPending.includes(coreId), key + ': ' + JSON.stringify(list.body.restartPending));
+      // The restarted worker loads the store before it runs these.
+      assert.deepEqual(await atStart(config), value, key + ' read at the start of a worker');
       await platformConfig.recordBoot(db, coreId, written.rev, false);
       assert.ok(!(await coreRequest.get(BASE).set('authorization', adminKey)).body.restartPending.includes(coreId), key);
     }
@@ -169,25 +185,43 @@ describe('[PDX] data policy in the platform store', function () {
     await set('webhooks.maxPerUser', 7);
     await set('webhooks.maxScopes', 3);
     assert.deepEqual(readWebhookLimits((k) => config.get(k)), { maxPerAccess: 1, maxPerUser: 7, maxScopes: 3 });
-    // The call settings: read from the `webhooks` block at each call.
-    await set('webhooks.requestTimeoutMs', 2000);
-    await set('webhooks.allowedPrivateHosts', ['hooks.internal.example']);
-    const block = config.get('webhooks');
-    assert.equal(block.requestTimeoutMs, 2000);
-    assert.deepEqual(block.allowedPrivateHosts, ['hooks.internal.example']);
-    assert.ok(block.runsSize != null, 'the other settings of the files stay');
+  });
+
+  it('[PDX5B] webhooks.requestTimeoutMs: the next call the core makes gives up after the row\'s time', async function () {
+    this.timeout(30000);
+    // A receiver that accepts the call and never answers. Reaching it on the
+    // loopback is allowed by the files (allowedPrivateHosts stays there).
+    const sockets = new Set();
+    const receiver = http.createServer(() => {});
+    receiver.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+    await new Promise((resolve) => receiver.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + receiver.address().port + '/pdx5b';
+    const restore = injectTestConfigSnapshot({ webhooks: { allowedPrivateHosts: ['127.0.0.1'] } });
+    try {
+      assert.equal(destination.currentSettings().timeoutMs, config.getLocal('webhooks:requestTimeoutMs'), 'the files\' value first');
+      await set('webhooks.requestTimeoutMs', 1000);
+      const t0 = Date.now();
+      await assert.rejects(destination.postWebhook(url, { pdx: 1 }), (err) => err instanceof destination.WebhookCallError && err.kind === 'timeout');
+      const elapsed = Date.now() - t0;
+      assert.ok(elapsed >= 900 && elapsed < 5000, 'gave up after the row\'s time: ' + elapsed + ' ms');
+      assert.ok(config.get('webhooks').runsSize != null, 'the other settings of the files stay');
+    } finally {
+      restore();
+      for (const s of sockets) s.destroy();
+      await new Promise((resolve) => receiver.close(resolve));
+    }
   });
 
   it('[PDX6] the account policy, the erasure and the managed data: read at use, at once', async () => {
     const LIVE = [
       ['updates.ignoreProtectedFields', true, () => config.get('updates').ignoreProtectedFields],
       ['account.emailVerification.tokenMaxAgeMs', 3600000, () => container.getVerificationTokenMaxAgeMs()],
-      ['account.emailVerification.resendCooldownMs', 1000, () => container.getResendCooldownMs()],
+      ['account.emailVerification.resendCooldownMs', 30000, () => container.getResendCooldownMs()],
       ['account.emailVerification.codeMaxAttempts', 3, () => verificationCode.getCodeMaxAttempts()],
       ['account.emailVerification.codeFailuresPerDay', 4, () => verificationCode.getCodeFailuresPerDay()],
       ['account.emailVerification.registrationCodeMaxAgeMs', 120000, () => registrationPolicy.getRegistrationCodeMaxAgeMs()],
       ['account.emailVerification.registrationCodeMaxAttempts', 2, () => registrationPolicy.getRegistrationCodeMaxAttempts()],
-      ['account.emailVerification.registrationCodeResendCooldownMs', 5000, () => registrationPolicy.getRegistrationCodeResendCooldownMs()],
+      ['account.emailVerification.registrationCodeResendCooldownMs', 30000, () => registrationPolicy.getRegistrationCodeResendCooldownMs()],
       ['account.emailVerification.registrationCodeDailyLimit', 3, () => registrationPolicy.getRegistrationCodeDailyLimit()],
       ['account.emailVerification.registrationCodeFailuresPerDay', 6, () => registrationPolicy.getRegistrationCodeFailuresPerDay()],
       ['account.emailVerification.registrationProofMaxAgeMs', 300000, () => registrationPolicy.getRegistrationProofMaxAgeMs()],
@@ -257,25 +291,35 @@ describe('[PDX] data policy in the platform store', function () {
     const row = list.body.entries.find((e) => e.key === 'accountErasure.ledger.retentionDays');
     assert.equal(row.source, 'local');
     assert.equal(row.value, 30);
-    assert.match(JSON.stringify(row.notApplied), /never shorten/);
+    assert.match(JSON.stringify(row.notApplied), /at least as long/);
     await set('accountErasure.ledger.retentionDays', 0);
     assert.equal(erasureLedgerConfig(config).retentionDays, 0, 'kept forever');
   });
 
-  it('[PDX9] what records the administrators\' own acts or proves erasures cannot be written: the platform trail\'s retention, the audit, the ledger', async () => {
+  it('[PDX9] what records the administrators\' own acts or proves erasures, and the private hosts webhook calls may reach, cannot be written', async () => {
+    const VALUES = { 'webhooks.allowedPrivateHosts': ['10.0.0.0/8'] };
     for (const key of ['audit.platformTrail.retentionDays', 'audit.platformTrail.pruneOnlyExported', 'audit.active', 'audit.onUserDelete',
-      'accountErasure.ledger.enabled', 'integrity.isActive.events', 'storages.contentIndexes']) {
-      const res = await put(key, key.endsWith('Days') ? 30 : false);
+      'accountErasure.ledger.enabled', 'integrity.isActive.events', 'storages.contentIndexes', 'webhooks.allowedPrivateHosts']) {
+      const res = await put(key, VALUES[key] ?? (key.endsWith('Days') ? 30 : false));
       assert.equal(res.status, 404, key + ': ' + JSON.stringify(res.body));
       assert.equal(res.body.error.id, 'unknown-resource', key);
     }
     assert.deepEqual(await platformConfig.listEntries(db), [], 'nothing written');
   });
 
-  it('[PDX10] the owner gate and the second factor: what a deletion keeps, who may delete, the private hosts, the auto-deletion, the managed data', async () => {
+  it('[PDX9B] a row of the private hosts put straight into the store is not loaded: a private receiver stays refused', async () => {
+    const files = config.get('webhooks:allowedPrivateHosts');
+    await db.setPlatformKv(platformConfig.ROW_PREFIX + 'webhooks.allowedPrivateHosts',
+      JSON.stringify({ value: ['10.0.0.0/8', '169.254.169.254'], updatedAt: Date.now(), updatedBy: { kind: 'cli', coreId } }));
+    await platformConfig.loadScope(config, db, coreId);
+    assert.deepEqual(config.get('webhooks:allowedPrivateHosts'), files, 'the files\' value stays');
+    assert.match(destination.webhookUrlProblem('http://10.1.2.3/hook') ?? '', /private/);
+    assert.match(destination.webhookUrlProblem('http://169.254.169.254/latest') ?? '', /private|link-local/);
+  });
+
+  it('[PDX10] the owner gate and the second factor: what a deletion keeps, who may delete, the auto-deletion, the managed data, the limits of the unauthenticated mail paths', async () => {
     const OWNER = {
       'versioning.deletionMode': 'keep-everything',
-      'webhooks.allowedPrivateHosts': ['hooks.internal.example'],
       'user-account.delete': ['adminToken'],
       'auth.usernameChangeLimit': 1,
       'accountErasure.ledger.retentionDays': 0,
@@ -294,9 +338,94 @@ describe('[PDX] data policy in the platform store', function () {
     assert.equal(stepUp.status, 403, JSON.stringify(stepUp.body));
     assert.equal(stepUp.body.error.data.stepUp, true);
     assert.equal((await put('accessTracking.isActive', true, operator)).status, 200);
+    // The limits of the unauthenticated mail paths: a recent second factor.
+    const LIMITS = {
+      'account.emailVerification.registrationCodesPerIpPerHour': 5,
+      'account.emailVerification.addressesPerAccountPerDay': 5,
+      'account.emailVerification.resendCooldownMs': 30000,
+      'account.emailVerification.registrationCodeResendCooldownMs': 30000
+    };
+    for (const [key, value] of Object.entries(LIMITS)) {
+      const refused = await put(key, value, stale);
+      assert.equal(refused.status, 403, key + ': ' + JSON.stringify(refused.body));
+      assert.equal(refused.body.error.data.stepUp, true, key);
+      assert.equal((await put(key, value, operator)).status, 200, key);
+      // A row cannot turn them off.
+      const off = await put(key, 0, operator);
+      assert.equal(off.status, 400, key + ': ' + JSON.stringify(off.body));
+    }
     const owner = await session('owner');
     for (const [key, value] of Object.entries(OWNER).filter(([k]) => !k.startsWith('managedStorage.'))) {
       assert.equal((await put(key, value, owner)).status, 200, key);
     }
+    // The managed data keys also need `managedStorage:write`, which the owner
+    // holds only where the managed store is mounted (the capability offered).
+    const managed = await put('managedStorage.retentionDays', 30, owner);
+    if (config.get('managedStorage:active') === true) {
+      assert.equal(managed.status, 200, JSON.stringify(managed.body));
+    } else {
+      assert.equal(managed.status, 403, JSON.stringify(managed.body));
+      assert.equal(managed.body.error.data?.permission, 'managedStorage:write', JSON.stringify(managed.body));
+    }
+  });
+
+  it('[PDX11] versioning: what an update and a deletion keep follows the row at the next change, in a worker whose stores were built before it', async () => {
+    // The stores of this core were built before the row (as an API worker's,
+    // built before it loads the store's values).
+    const mall = await require('mall').getMall();
+    const { username, token, userId } = await user();
+    const path = '/' + username + '/events';
+    const create = async () => {
+      const res = await coreRequest.post(path).set('authorization', token).send({ streamIds: ['s0'], type: 'note/txt', content: 'first' });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      const id = res.body.event.id;
+      const updated = await coreRequest.put(path + '/' + id).set('authorization', token).send({ content: 'second' });
+      assert.equal(updated.status, 200, JSON.stringify(updated.body));
+      return id;
+    };
+    const remove = async (id) => {
+      for (let i = 0; i < 2; i++) assert.equal((await coreRequest.delete(path + '/' + id).set('authorization', token)).status, 200);
+    };
+    const history = (id) => mall.events.getHistory(userId, id);
+
+    const files = await create();
+    assert.equal((await history(files)).length, 0, 'the files keep no history');
+
+    await set('versioning.forceKeepHistory', true);
+    const kept = await create();
+    assert.deepEqual((await history(kept)).map((v) => v.content), ['first'], 'the update kept the previous version');
+    // The files' deletion mode (keep-nothing): the deletion removes the history.
+    await remove(kept);
+    assert.equal((await history(kept)).length, 0, 'keep-nothing');
+
+    await set('versioning.deletionMode', 'keep-everything');
+    const everything = await create();
+    await remove(everything);
+    const versions = await history(everything);
+    // The versions before the update, the trashing and the deletion: all kept, content included.
+    assert.ok(versions.length >= 2, JSON.stringify(versions));
+    assert.ok(versions.some((v) => v.content === 'first'), JSON.stringify(versions));
+    assert.ok(versions.some((v) => v.content === 'second'), JSON.stringify(versions));
+
+    // Back to the files' values: the next change follows them.
+    await reset();
+    const back = await create();
+    assert.equal((await history(back)).length, 0, 'the files\' value back');
+  });
+
+  it('[PDX12] uploads.maxSizeMb: the JSON body parser, built at the first request, bounds JSON bodies by the row', async () => {
+    // Built before the row, as an API worker builds its app before it loads
+    // the store's values; the first request comes after.
+    const { expressAppInit } = require('api-server/src/expressApp.ts');
+    const front = await expressAppInit(globalThis.app.logging);
+    front.post('/pdx12', (req, res) => res.json({ length: JSON.stringify(req.body).length }));
+    await set('uploads.maxSizeMb', 1);
+    const request = await listeningAgent(front);
+    const body = (bytes) => ({ text: 'x'.repeat(bytes) });
+    const big = await request.post('/pdx12').set('content-type', 'application/json').send(body(2 * 1024 * 1024));
+    assert.equal(big.status, 413, 'a 2 MB JSON body over the row\'s 1 MB');
+    const small = await request.post('/pdx12').set('content-type', 'application/json').send(body(512 * 1024));
+    assert.equal(small.status, 200, JSON.stringify(small.body).slice(0, 200));
+    assert.ok(small.body.length > 512 * 1024);
   });
 });

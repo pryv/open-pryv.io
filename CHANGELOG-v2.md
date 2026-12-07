@@ -9,11 +9,13 @@ Operators: these settings can be changed once for the whole platform, from the p
 
 - **New keys of `/system/admin/platform-config`**, one per setting:
   - read when the workers start (`appliesAt: restart`, listed in `restartPending` until the core's workers
-    restart): `versioning.forceKeepHistory`, `versioning.deletionMode`, `uploads.maxSizeMb`,
-    `uploads.maxFiles`, `accessTracking.isActive`, `account.storageUsed.intervalHours`,
-    `account.autoDeletion.sweepIntervalMs`;
-  - read at use (`live`): `webhooks.minIntervalMs`, `maxRetries` (for the webhooks created after the
-    change), `maxPerAccess`, `maxPerUser`, `maxScopes`, `requestTimeoutMs`, `allowedPrivateHosts`;
+    restart): `uploads.maxSizeMb`, `uploads.maxFiles`, `accessTracking.isActive` (fully after the restart;
+    the sign-in recording and the auto-deletion triggers follow the row at once),
+    `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`;
+  - read at use (`live`): `versioning.forceKeepHistory` and `versioning.deletionMode` (the next update or
+    deletion); `webhooks.minIntervalMs`, `maxRetries` (for the webhooks created after the change),
+    `maxPerAccess`, `maxPerUser`, `maxScopes`, `requestTimeoutMs` (a webhooks service run on its own,
+    `webhooks.inProcess: false`, reads the files only);
     `user-account.delete`; `updates.ignoreProtectedFields`; `auth.usernameChangeLimit`;
     `account.maxEmails`; the `account.emailVerification.*` settings (lifetimes, cool-downs, code
     attempts and daily budgets, `requireAtRegistration`); the `account.autoDeletion.*` settings but the
@@ -21,31 +23,43 @@ Operators: these settings can be changed once for the whole platform, from the p
     `userOverride`, `allowUserOptOut`, `date.minLeadDays`, `reminders.leadDays`, `minNoticeDays`,
     `maxDeletionsPerPass`, `transfer.claimWindowDays`); `managedStorage.onUserDelete` and
     `managedStorage.retentionDays` (capability `managedStorage`); `accountErasure.ledger.retentionDays`.
-- **Owner only (`config:security`) with a recent second factor:** `versioning.*`, `webhooks.allowedPrivateHosts`,
-  `user-account.delete`, `auth.usernameChangeLimit`, every `account.autoDeletion.*` key, `managedStorage.*`,
+- **Owner only (`config:security`) with a recent second factor:** `versioning.*`, `user-account.delete`,
+  `auth.usernameChangeLimit`, every `account.autoDeletion.*` key, `managedStorage.*`,
   `accountErasure.ledger.retentionDays`. A recent second factor only: `accessTracking.isActive`,
-  `account.emailVerification.requireAtRegistration`. The others: `config:write`.
+  `account.emailVerification.requireAtRegistration`, and the limits of the unauthenticated mail paths
+  (`registrationCodesPerIpPerHour`, `addressesPerAccountPerDay`, `resendCooldownMs`,
+  `registrationCodeResendCooldownMs`). The others: `config:write`.
 - **Bounded values:** each key takes a whole number in a range, a boolean or one of a list (for example
   `uploads.maxSizeMb` 1 to 1024, `webhooks.minIntervalMs` at least 1000, `account.maxEmails` at most 20,
   `account.autoDeletion.sweepIntervalMs` at least one minute). `inactivity.defaultDays` and
   `managedStorage.retentionDays` take a number of days: "no preset" / "kept until purged" is the removal
   of the row (or null in the files).
-- **Checks of the area at a write and at each load:** a private-host entry the boot refuses (`0.0.0.0/0`),
-  reminders not in decreasing order, a preset outside the periods a user may choose, an inactivity preset
-  with access tracking off (either key), `requireAtRegistration: true` on a core that cannot send mail:
-  refused at write (400 `platform-config-cross-check`), and a row written elsewhere is not loaded on such a
-  core (`notApplied`).
-- **`accountErasure.ledger.retentionDays` from the store only lengthens the retention:** a core whose own
-  value (its files, or the default 1825 days) keeps the records longer does not apply a shorter row; 0
-  (forever) applies everywhere. A row never removes records a core keeps.
+- **A row cannot turn off the limits of the unauthenticated mail paths:** in the store,
+  `registrationCodesPerIpPerHour` and `addressesPerAccountPerDay` take at least 1, the two resend
+  cool-downs at least 10000 ms; 0 is refused at write (400) and a row of 0 put straight into the store is
+  not loaded. The files can still set 0.
+- **Checks of the area at a write and at each load:** reminders not in decreasing order, a preset outside
+  the periods a user may choose, an inactivity preset with access tracking off (either key),
+  `requireAtRegistration: true` on a core that cannot send mail: refused at write (400
+  `platform-config-cross-check`), and a row written elsewhere is not loaded on such a core (`notApplied`).
+- **`accountErasure.ledger.retentionDays` from the store:** a row applies on a core only when it keeps the
+  records at least as long as that core's own value (its files, or the default 1825 days); 0 (forever)
+  applies everywhere, and a core whose files say 0 applies only 0. The comparison is with each core's
+  files, not with the value in force: lowering the row shortens the retention in force (never below a
+  core's files' value), deleting it returns each core to its files' value, and the next pass of the sweep
+  then purges by that value the records the earlier row was keeping.
 - **Never in the store:** `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
   `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration
-  session cannot weaken the record of its own acts nor the proof of its erasures; `integrity.*` and
-  `storages.contentIndexes`, read when the storages start, before the platform store answers. A `PUT` of
-  them answers 404 `unknown-resource`.
+  session cannot weaken the record of its own acts nor the proof of its erasures;
+  `webhooks.allowedPrivateHosts`, which opens a core's private network (instance metadata included) to the
+  calls the core makes, and differs from core to core; `integrity.*` and `storages.contentIndexes`, read
+  when the storages start, before the platform store answers. A `PUT` of them answers 404
+  `unknown-resource`, and a row put straight into the store is not loaded.
 - **Behaviour change:** the JSON body parser of the API workers is built at their first request instead
   of when the worker starts, so `uploads.maxSizeMb` from the platform store also bounds JSON bodies after
-  a restart of the workers. The limit itself is unchanged.
+  a restart of the workers. The limit itself is unchanged. The local and managed stores read
+  `versioning.*` at each update and deletion instead of once when the worker starts (no change while the
+  value stays in the files).
 - **Operator action:** the `gitops` lockdown profile lists the new keys: copy it again on cores that use
   it (on a rollback to an earlier release, remove them). A core of an earlier release ignores the new rows.
 
@@ -58,7 +72,6 @@ printed log lines on stdout before their output, so `... --json | jq` failed. Ev
 `bin/mail.js`, `bin/breach-scope.js`, `bin/integrity-check.js`, `bin/dns-records.js`,
 `bin/oauth-client.js` and `bin/observability.js`). The logs stay visible in the terminal and in
 `docker exec` output; a script that read them from stdout reads them from stderr now.
-
 
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 

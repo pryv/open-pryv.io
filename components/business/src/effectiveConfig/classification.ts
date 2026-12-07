@@ -173,6 +173,7 @@ const RULE_TABLE: Array<[string, RuleClass, RuleScope]> = [
   ['updates.**', P, p],
   ['tcpBroker.**', P, c],
   ['webhooks.**', P, p],
+  ['webhooks.allowedPrivateHosts', P, p],
   ['versioning.**', P, p],
   ['user-account.**', P, p],
   ['account.**', P, p],

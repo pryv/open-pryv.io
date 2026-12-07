@@ -373,8 +373,9 @@ const MANAGED_STORAGE_KEYS: Record<string, KeyDef> = {
  * administrators' own acts or the proof of erasures (`audit.active`,
  * `audit.onUserDelete`, `accountErasure.ledger.enabled`; and the retention of
  * the platform trail, per core), what is read before the platform store
- * answers (`integrity.isActive.*`, `storages.contentIndexes`), and
- * `integrity.algorithm` (a change re-hashes every stored checksum).
+ * answers (`integrity.isActive.*`, `storages.contentIndexes`),
+ * `integrity.algorithm` (a change re-hashes every stored checksum) and
+ * `webhooks.allowedPrivateHosts` (opens a core's private network).
  */
 const GUARDED = Object.freeze({ stepUp: true, ownerOnly: true });
 const DATA = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
@@ -419,27 +420,42 @@ async function erasureLedgerProblems (config: { get: (key: string) => unknown })
 
 /**
  * The erasure ledger's retention: every core purges the shared records with
- * its own value, so a row may lengthen it on a core, never shorten it there
- * (shortening would erase the proof of erasures already made). 0 keeps them
- * forever. Reads this core's own value, the default included.
+ * its own value, so a row applies on a core only when it keeps the records at
+ * least as long as that core's own value (files, else the default); 0 keeps
+ * them forever. This is relative to the files, not to the value in force:
+ * lowering or removing a row brings a core back to its own value, and its
+ * next pass then purges what the row kept. Reads this core's own value.
  */
 function ledgerRetentionCheck (config: LocalReader, value: unknown): string | null {
   const read = typeof config.getLocal === 'function' ? config.getLocal.bind(config) : config.get.bind(config);
   const raw = read('accountErasure:ledger:retentionDays');
   const local = Number.isInteger(raw) && (raw as number) >= 0 ? raw as number : DEFAULT_RETENTION_DAYS;
   if (value === 0 || typeof value !== 'number') return null;
-  if (local === 0) return 'this core keeps the erasure records forever (its own files): a row may lengthen the retention, never shorten it';
-  return value < local ? `this core keeps the erasure records ${local} days (its own files): a row may lengthen the retention, never shorten it` : null;
+  if (local === 0) return 'this core keeps the erasure records forever (its own files): a row applies here only when it keeps them forever (0)';
+  return value < local ? `this core keeps the erasure records ${local} days (its own files): a row applies here only when it keeps them at least as long` : null;
 }
+
+/**
+ * The limits that keep the unauthenticated mail paths (registration codes,
+ * address verification) from becoming a mail relay: written with a recent
+ * second factor, and a row cannot turn them off (0 is refused at write and a
+ * row of 0 is not loaded, the schema being checked at each load). The files
+ * can still set 0. A cooldown below `MIN_COOLDOWN_MS` no longer slows a
+ * script asking for codes, while 10 seconds still lets a person ask again
+ * almost at once.
+ */
+const MIN_COOLDOWN_MS = 10000;
+const ABUSE_LIMIT = (schema: Record<string, unknown>): KeyDef => DATA(schema, { stepUp: true });
 
 const AUTO_DELETION = (schema: Record<string, unknown>, extra: Partial<KeyDef> = {}): KeyDef =>
   DATA(schema, { ...GUARDED, crossCheck: autoDeletionProblems, ...extra });
 
 const DATA_POLICY_KEYS: Record<string, KeyDef> = {
-  // Captured by the local store when the workers start (mall settings); what a
-  // deletion keeps applies to the deletions made after the restart.
-  'versioning.forceKeepHistory': DATA(BOOL, { appliesAt: 'restart', ...GUARDED }),
-  'versioning.deletionMode': DATA({ enum: ['keep-nothing', 'keep-authors', 'keep-everything'] }, { appliesAt: 'restart', ...GUARDED }),
+  // Read by the local and managed stores at each update and deletion (the
+  // mall's settings read the configuration at each access), and by
+  // events.get for the deletion records: the next change applies it.
+  'versioning.forceKeepHistory': DATA(BOOL, GUARDED),
+  'versioning.deletionMode': DATA({ enum: ['keep-nothing', 'keep-authors', 'keep-everything'] }, GUARDED),
   // The JSON body parser and the attachment parser are built once per worker.
   'uploads.maxSizeMb': DATA(INT(1, 1024), { appliesAt: 'restart' }),
   'uploads.maxFiles': DATA(INT(1, 100), { appliesAt: 'restart' }),
@@ -451,13 +467,7 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   'webhooks.maxPerUser': DATA(INT(0, 100000)),
   'webhooks.maxScopes': DATA(INT(0, 1000)),
   'webhooks.requestTimeoutMs': DATA(INT(1000, 120000), { crossCheck: webhooksProblems }),
-  // Private receivers the core may call (an SSRF allow-list).
-  'webhooks.allowedPrivateHosts': DATA({
-    type: 'array',
-    maxItems: 100,
-    uniqueItems: true,
-    items: { type: 'string', minLength: 1, maxLength: 260, pattern: '^[^\\s' + CONTROL + ']+$' }
-  }, { ...GUARDED, crossCheck: webhooksProblems }),
+  // `webhooks.allowedPrivateHosts` stays in each core's files (NOT_IN_STORE).
   // The access-usage recorder is registered when the API methods are.
   'accessTracking.isActive': DATA(BOOL, { appliesAt: 'restart', stepUp: true, crossCheck: autoDeletionProblems }),
   'user-account.delete': DATA({ type: 'array', maxItems: 2, uniqueItems: true, items: { enum: ['adminToken', 'personalToken'] } }, GUARDED),
@@ -468,18 +478,18 @@ const DATA_POLICY_KEYS: Record<string, KeyDef> = {
   'accountErasure.ledger.retentionDays': DATA(INT(0, MAX_DAYS), { ...GUARDED, localCheck: ledgerRetentionCheck, crossCheck: erasureLedgerProblems }),
   'account.maxEmails': DATA(INT(1, 20)),
   'account.emailVerification.tokenMaxAgeMs': DATA(INT(60000, 30 * DAY_MS)),
-  'account.emailVerification.resendCooldownMs': DATA(INT(0, DAY_MS)),
+  'account.emailVerification.resendCooldownMs': ABUSE_LIMIT(INT(MIN_COOLDOWN_MS, DAY_MS)),
   'account.emailVerification.codeMaxAttempts': DATA(INT(1, 20)),
   'account.emailVerification.codeFailuresPerDay': DATA(INT(1, 100)),
   'account.emailVerification.requireAtRegistration': DATA(BOOL, { stepUp: true, crossCheck: registrationGateProblems }),
   'account.emailVerification.registrationCodeMaxAgeMs': DATA(INT(60000, DAY_MS)),
   'account.emailVerification.registrationCodeMaxAttempts': DATA(INT(1, 20)),
-  'account.emailVerification.registrationCodeResendCooldownMs': DATA(INT(0, DAY_MS)),
+  'account.emailVerification.registrationCodeResendCooldownMs': ABUSE_LIMIT(INT(MIN_COOLDOWN_MS, DAY_MS)),
   'account.emailVerification.registrationCodeDailyLimit': DATA(INT(1, 1000)),
   'account.emailVerification.registrationCodeFailuresPerDay': DATA(INT(1, 1000)),
   'account.emailVerification.registrationProofMaxAgeMs': DATA(INT(60000, DAY_MS)),
-  'account.emailVerification.registrationCodesPerIpPerHour': DATA(INT(0, 10000)),
-  'account.emailVerification.addressesPerAccountPerDay': DATA(INT(0, 1000)),
+  'account.emailVerification.registrationCodesPerIpPerHour': ABUSE_LIMIT(INT(1, 10000)),
+  'account.emailVerification.addressesPerAccountPerDay': ABUSE_LIMIT(INT(1, 1000)),
   // The storage-size job is scheduled when the workers start; 0 turns it off.
   'account.storageUsed.intervalHours': DATA(INT(0, 8760), { appliesAt: 'restart' }),
   // Auto-deletion: read at each pass of the sweep (and each request of the
@@ -552,6 +562,7 @@ const YAML_PEER_AUTH = 'YAML-only by decision: governs core-to-core authenticati
 const YAML_STORE_ACCESS = 'YAML-only by decision: how a core reaches the platform store, read at boot before the platform store';
 const YAML_MOUNT = 'YAML-only by decision: mounts the managed store at boot, on every core alike';
 const YAML_EVIDENCE = 'YAML-only by decision: governs the record of the administrators\' own acts or the proof of erasures; a row written by an administration session could weaken it on every core';
+const YAML_PRIVATE_NETWORK = 'YAML-only by decision: opens a core\'s private network (instance metadata included) to the calls the core makes; each core\'s network differs, and a row written by an administration session would open it on every core';
 const YAML_REHASH = 'YAML-only by decision: changes how every stored checksum is computed (needs a migration), set on every core alike';
 const BEFORE_STORE = 'not in the store: read when the storages start, before the platform store answers (needs the boot cache, later)';
 const LIST_ITEMS = 'held by the list key in the schema: its items are written with it, never one by one';
@@ -577,6 +588,7 @@ const GROUPS: ReadonlyArray<[string, readonly string[]]> = [
     'updates.**', 'account.**'
   ]],
   [YAML_EVIDENCE, ['audit.active', 'audit.onUserDelete', 'accountErasure.ledger.enabled']],
+  [YAML_PRIVATE_NETWORK, ['webhooks.allowedPrivateHosts']],
   [YAML_REHASH, ['integrity.algorithm']],
   [BEFORE_STORE, ['integrity.**', 'storages.contentIndexes.**']],
   [BATCH_3, [

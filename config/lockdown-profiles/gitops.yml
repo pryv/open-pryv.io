@@ -108,7 +108,6 @@ admin:
         - user-account.delete
         - versioning.deletionMode
         - versioning.forceKeepHistory
-        - webhooks.allowedPrivateHosts
         - webhooks.maxPerAccess
         - webhooks.maxPerUser
         - webhooks.maxRetries

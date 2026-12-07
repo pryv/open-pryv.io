@@ -721,7 +721,8 @@ tcpBroker:
 # `runsSize` is a local buffer — PER-CORE is acceptable.
 # A value of the other settings written to the platform store replaces this
 # one on every core at once (`minIntervalMs` and `maxRetries` for the webhooks
-# created after it; `allowedPrivateHosts` owner only).
+# created after it), but `allowedPrivateHosts`, in these files only. A
+# webhooks service run on its own (`inProcess: false`) reads these files only.
 webhooks:
   minIntervalMs: 5000
   maxRetries: 5
@@ -742,7 +743,9 @@ webhooks:
   # broadcast or otherwise reserved (also as IPv4-mapped IPv6).
   # List here the receivers on a private network that may be called anyway:
   # host names (exact match), IPs or CIDR ranges, e.g.
-  # ['hooks.internal.example', '10.1.2.0/24'].
+  # ['hooks.internal.example', '10.1.2.0/24']. In the configuration files only
+  # (never through /system/admin/platform-config): it opens this core's private
+  # network to the calls the core makes.
   allowedPrivateHosts: []
   # A call without an answer within this delay counts as failed. Redirects are
   # not followed: a 3xx answer counts as failed too.
@@ -750,7 +753,7 @@ webhooks:
 
 # === PLATFORM-WIDE policy ===
 # A value written to the platform store (owner only) replaces this one on every
-# core once its workers restart.
+# core at once: read at each update and deletion.
 versioning:
   forceKeepHistory: false
   deletionMode: 'keep-nothing'
@@ -768,8 +771,12 @@ user-account:
 # account.autoDeletion.inactivity.defaultDays) may be written to the platform
 # store, which replaces it on every core: at once, except
 # storageUsed.intervalHours and autoDeletion.sweepIntervalMs (after a restart
-# of the workers). The autoDeletion settings are owner only. A core under
-# another rule pins them (platform.configStore.localOnly).
+# of the workers). The autoDeletion settings are owner only. The limits of the
+# unauthenticated mail paths (registrationCodesPerIpPerHour,
+# addressesPerAccountPerDay, resendCooldownMs,
+# registrationCodeResendCooldownMs) need a recent second factor and cannot be
+# turned off from the store (at least 1, and 10000 ms there); 0 stays possible
+# here. A core under another rule pins them (platform.configStore.localOnly).
 account:
   # Maximum number of emails an account may hold (primary included). The value
   # is clamped to a hard ceiling of 20 regardless of what is configured here.
@@ -935,8 +942,10 @@ accountErasure:
     # purges the shared ledger with its own value: the shortest one set on any
     # core applies to all, so set the same value everywhere. A value written
     # to the platform store (owner only) applies on a core only when it keeps
-    # the records longer than that core's own value (0: forever): a row
-    # lengthens the retention, it never shortens it.
+    # the records at least as long as this value (0: forever; a core at 0
+    # applies only 0). It is compared with this value, not with the value in
+    # force: lowering or deleting the row returns toward this value, and the
+    # next pass then purges by it the records the row was keeping.
     retentionDays: 1825
     # Key of the hashes (base64 of 32 bytes, YAML only like other secrets),
     # the same on every core. Empty: derived from auth.adminAccessKey. Set it
@@ -1199,8 +1208,10 @@ integrity:
   algorithm: sha256
 
 # === PLATFORM-WIDE policy ===
-# A value written to the platform store replaces this one on every core once
-# its workers restart (refused while an auto-deletion preset needs it).
+# A value written to the platform store replaces this one on every core:
+# fully once its workers restart (the per-method usage counters); the sign-in
+# recording and the auto-deletion triggers follow it at once. Refused while an
+# auto-deletion preset needs it.
 accessTracking:
   isActive: true
 

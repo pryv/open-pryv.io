@@ -4,24 +4,43 @@
 
 ### Platform configuration: data policy keys
 
-- `business/src/platformConfig/schema.ts`: 47 data policy keys (`versioning`, `uploads`, `webhooks`,
-  `accessTracking`, `user-account`, `updates`, `auth.usernameChangeLimit`, `account.*`,
-  `managedStorage.onUserDelete` / `retentionDays`, `accountErasure.ledger.retentionDays`), each after a
-  check of its readers (read per call, or captured when the workers start). Cross-checks with the areas'
-  boot checks: `describeWebhooksConfig`, `describeAutoDeletionConfig` (with access tracking, mail and the
-  account app), the mail capability for the registration gate, `describeErasureLedgerConfig`. A
-  `localCheck` on the ledger's retention keeps a row from shortening a core's own value.
+- `business/src/platformConfig/schema.ts`: 46 data policy keys (`versioning`, `uploads`, `webhooks` but
+  `allowedPrivateHosts`, `accessTracking`, `user-account`, `updates`, `auth.usernameChangeLimit`,
+  `account.*`, `managedStorage.onUserDelete` / `retentionDays`, `accountErasure.ledger.retentionDays`),
+  each after a check of its readers (read per call, or captured when the workers start). Cross-checks
+  with the areas' boot checks: `describeWebhooksConfig`, `describeAutoDeletionConfig` (with access
+  tracking, mail and the account app), the mail capability for the registration gate,
+  `describeErasureLedgerConfig`. A `localCheck` on the ledger's retention: a row applies on a core only
+  when it is at least that core's own value (files, or the default); compared with the files, not with
+  the value in force. The limits of the unauthenticated mail paths (`registrationCodesPerIpPerHour`,
+  `addressesPerAccountPerDay`, the two resend cool-downs) are `stepUp` with a schema floor (1, and
+  10000 ms), so a row can neither turn them off nor be loaded at 0.
 - `NOT_IN_STORE`: `audit.active`, `audit.onUserDelete` and `accountErasure.ledger.enabled` YAML-only by
-  decision (the record of the administrators' own acts, the proof of erasures); `integrity.*` and
-  `storages.contentIndexes` out (read when the storages start, before the scope load, in the master and
-  in the API workers: `app.initiate()` runs before `runPlatformConfigBoot`); `integrity.algorithm` gets
-  its own classification rule.
+  decision (the record of the administrators' own acts, the proof of erasures);
+  `webhooks.allowedPrivateHosts` YAML-only by decision (each core's private network, instance metadata
+  included), with its own classification rule; `integrity.*` and `storages.contentIndexes` out (read
+  when the storages start, before the scope load, in the master and in the API workers:
+  `app.initiate()` runs before `runPlatformConfigBoot`); `integrity.algorithm` gets its own
+  classification rule.
+- `versioning.*` read at use: the mall hands the local and managed stores a `versioning` object whose
+  properties read the configuration at each access (`mall/src/index.ts` `liveVersioningSettings`), and
+  the PostgreSQL and SQLite event stores compute what a deletion keeps and whether an update keeps the
+  previous version at each call (`storages/shared/DeletionModesFields.ts` `deletionSettingsOf`,
+  `keepsHistory`). An API worker builds its mall during `app.initiate()` (the attachment access
+  middleware of the events routes), before it loads the platform store's values, so a value captured at
+  the build never followed a row. The stores no longer carry `deletionSettings` / `keepHistory`
+  properties.
 - `api-server/src/expressApp.ts`: the JSON body parser is built at the first request (after the worker
   loaded the platform store's values), as the attachment parser already was.
 - `config/lockdown-profiles/gitops.yml`: the new keys.
-- Tests: `[PCD]` (business unit), `[PDX]` (api-server). `[PLCS7]` lists `auth.usernameChangeLimit` as a
-  replace-and-pin key, `[PLCSA]` `webhooks.allowedPrivateHosts` as an allow-list, `[PLCS11]` the ledger
-  retention's `localCheck`; `[CFC1]` fixture (`integrity.algorithm` has its own rule).
+- Tests: `[PCD]` (business unit; `[PCD6]` the private hosts stay in the files, `[PCD7]` the mail limits'
+  floor), `[PDX]` (api-server; `[PDX1]` checks what a worker's start reads for each restart key,
+  `[PDX5B]` a webhook call times out at the row's `requestTimeoutMs`, `[PDX9B]` a private-hosts row put in
+  the store is not loaded, `[PDX11]` an update and a deletion follow the `versioning` rows in stores built
+  before them, `[PDX12]` the JSON body parser bounded by the row). `[PLCS7]` lists
+  `auth.usernameChangeLimit` as a replace-and-pin key, `[PLCS11]` the ledger retention's `localCheck`;
+  `[CFC1]` fixture (`integrity.algorithm` and `webhooks.allowedPrivateHosts` have their own rule).
+  `[EGVI]` and `[CSV6]` turn versioning on through the configuration instead of a store property.
 
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
 

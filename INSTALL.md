@@ -294,7 +294,7 @@ The service information (`service.name`, `home`, `support`, `terms`, `eventTypes
 the sign-in pages and the lists of access requests (`auth.passwordResetPageURL`, `auth.emailVerificationPageURL`,
 `access.defaultAuthUrl`, `trustedAuthUrls`, `returnOrigins`, `logoHosts`), `oauth.consentUrl` and `oauth.logoHosts`,
 the portal (`portal.*`), the registration policy below and the data policy (`versioning.*`, `uploads.*`, the webhook
-limits and `webhooks.allowedPrivateHosts`, `accessTracking.isActive`, `user-account.delete`,
+limits and call timeout, `accessTracking.isActive`, `user-account.delete`,
 `updates.ignoreProtectedFields`, `auth.usernameChangeLimit`, the account policy `account.*` one key per setting,
 `managedStorage.onUserDelete` and `retentionDays`, `accountErasure.ledger.retentionDays`) can be set once for the
 whole platform, through the API (`/system/admin/platform-config`, the portal) or from a core's shell:
@@ -383,21 +383,31 @@ node bin/platform-config.js seed
   where users sign in, grant or follow a mailed link (`service.account`, `auth.*`, `access.defaultAuthUrl`,
   `oauth.consentUrl`), the allow-lists (`access.trustedAuthUrls`, `returnOrigins`, `logoHosts`, `oauth.logoHosts`) and
   the portal's address and origins (`portal.site`, `portal.url`, `portal.cors.allowedOrigins`), what a deletion keeps
-  (`versioning.*`), who may delete an account (`user-account.delete`), the private webhook receivers
-  (`webhooks.allowedPrivateHosts`), the auto-deletion settings (`account.autoDeletion.*`), what becomes of the managed
-  data of an erased account (`managedStorage.onUserDelete`, `retentionDays`), the erasure ledger's retention and
-  `auth.usernameChangeLimit`. A core that keeps its own value pins the key (`localOnly`).
-- Data policy keys read when the workers start (`appliesAt: restart`): `versioning.*`, `uploads.*`,
-  `accessTracking.isActive`, `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`. The others
-  apply at once (`webhooks.minIntervalMs` and `maxRetries` to the webhooks created after the change).
-- `accountErasure.ledger.retentionDays` from the store only lengthens the retention: a core whose own value (its files,
-  or the default of 1825 days) keeps the records longer does not apply a shorter row (`notApplied`), so a row never
-  erases records a core keeps. `inactivity.defaultDays` and `managedStorage.retentionDays` take a number of days in the
-  store: "none" is the removal of the row (the files' value).
+  (`versioning.*`), who may delete an account (`user-account.delete`), the auto-deletion settings
+  (`account.autoDeletion.*`), what becomes of the managed data of an erased account (`managedStorage.onUserDelete`,
+  `retentionDays`), the erasure ledger's retention and `auth.usernameChangeLimit`. A core that keeps its own value pins
+  the key (`localOnly`).
+- The limits of the unauthenticated mail paths (`account.emailVerification.registrationCodesPerIpPerHour`,
+  `addressesPerAccountPerDay`, `resendCooldownMs`, `registrationCodeResendCooldownMs`) need a recent second factor,
+  and a row cannot turn them off: at least 1 (the two budgets) and 10000 ms (the two cool-downs) in the store; a row
+  of 0 is refused, and not loaded if put straight into the store. The files can still set 0.
+- Data policy keys read when the workers start (`appliesAt: restart`): `uploads.*`, `accessTracking.isActive` (fully
+  after the restart; the sign-in recording and the auto-deletion triggers follow the row at once),
+  `account.storageUsed.intervalHours`, `account.autoDeletion.sweepIntervalMs`. The others apply at once (`versioning.*`
+  to the next update or deletion, `webhooks.minIntervalMs` and `maxRetries` to the webhooks created after the change).
+  A webhooks service run on its own (`webhooks.inProcess: false`) reads its files only.
+- `accountErasure.ledger.retentionDays` from the store applies on a core only when it keeps the records at least as
+  long as that core's own value (its files, or the default of 1825 days); otherwise the core keeps its value
+  (`notApplied`). The comparison is with each core's files, not with the value in force: lowering the row shortens the
+  retention in force (never below a core's files' value), deleting it returns each core to its files' value, and the
+  next pass of the sweep then purges by that value the records the earlier row was keeping. `inactivity.defaultDays`
+  and `managedStorage.retentionDays` take a number of days in the store: "none" is the removal of the row (the files'
+  value).
 - Never in the store, whatever the API: `audit.*` (the platform trail's retention and `pruneOnlyExported` included,
   `audit.active`, `audit.onUserDelete`) and `accountErasure.ledger.enabled`, so that an administration session cannot
-  weaken the record of its own acts nor the proof of its erasures; `integrity.*` and `storages.contentIndexes`, read
-  when the storages start, before the store answers. Set them in each core's files.
+  weaken the record of its own acts nor the proof of its erasures; `webhooks.allowedPrivateHosts`, which opens a core's
+  private network (instance metadata included) to webhook calls and differs from core to core; `integrity.*` and
+  `storages.contentIndexes`, read when the storages start, before the store answers. Set them in each core's files.
 - Slimming a core's files: `node bin/platform-config.js files-report` lists every key set in this core's files,
   environment or command line, with `removable` (its value is the default, or the store value this core applies:
   remove the line), `movable` (the store can hold it: `seed` or the portal, then remove the line) or `floor` (it
