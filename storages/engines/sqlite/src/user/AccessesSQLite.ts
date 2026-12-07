@@ -1003,19 +1003,53 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
    * modification stamps), both or none, only while it is at `serial` (null:
    * never updated). Answers the updated row, or null with nothing written:
    * the access is gone, or at another serial. One BEGIN IMMEDIATE
-   * transaction: the write lock is held from the read on.
+   * transaction: the write lock is held from the read on. An update that
+   * gives the access the name, type and device name of another live access
+   * is refused with the duplicate error of `insertOne`, nothing written.
    */
   updateVersioned (userOrUserId: UserOrId, target: { id: string, serial: number | null }, update: AccessUpdate, callback: Callback<AccessItem | null>): void {
+    const touchesNameKey = ['name', 'type', 'deviceName'].some((key) => [update, update.$set, update.$unset]
+      .some((sub) => sub != null && Object.prototype.hasOwnProperty.call(sub, key)));
     this._userDbAndWrite(userOrUserId, callback, (udb) => udb.db.transaction(() => {
       const { sql: where, params } = this.buildWhere({ id: target.id, serial: target.serial, deleted: null, headId: null }, udb.userId);
       const row = udb.db.prepare<DbRow>(`SELECT * FROM ${this.tableName} ${where}`.trim()).get(...params);
       const head = row == null ? null : this.rowToItem(row, udb.userId);
       if (head == null) return null;
       this._insertOneSync(udb, historyRowOf(head, target.id));
-      return this.integrityAccesses.isActive
+      const updated = this.integrityAccesses.isActive
         ? this._updateWithIntegritySync(udb, { id: target.id }, update)
         : this._findOneAndUpdateSync(udb, { id: target.id }, clearingIntegrity(update));
+      // Thrown inside the transaction: the history row and the update roll back.
+      if (updated != null && touchesNameKey) this._refuseDuplicateLiveSync(udb, updated, null);
+      return updated;
     }).immediate());
+  }
+
+  /**
+   * Throws the duplicate error PG's unique indexes would give when another
+   * live head access (not `item.id`) has the token (keyed hash `tokenHash`,
+   * when given) or the name, type and device name of `item`. Inside the
+   * caller's write transaction.
+   */
+  protected _refuseDuplicateLiveSync (udb: { db: SqliteDb, userId?: string | null }, item: Partial<AccessItem>, tokenHash: string | null): void {
+    const { sql: where, params } = this.buildWhere({ deleted: null, headId: null }, udb.userId);
+    const rows = udb.db.prepare<DbRow>(`SELECT * FROM ${this.tableName} ${where}`.trim()).all(...params);
+    for (const row of rows) {
+      const ex = Object.assign(JSON.parse(row.data || '{}'), { id: row.id }) as AccessItem & { tokenHash?: string };
+      if (ex.id === item.id) continue; // the row itself
+      const sameToken = ex.token != null ? ex.token === item.token : (ex.tokenHash != null && ex.tokenHash === tokenHash);
+      if (tokenHash != null && sameToken) {
+        throw duplicateIndexError(['token'], { token: '(hidden)' });
+      }
+      if (ex.name != null && ex.type != null &&
+          ex.name === item.name &&
+          ex.type === item.type &&
+          (ex.deviceName ?? null) === (item.deviceName ?? null)) {
+        throw duplicateIndexError(['name', 'type', 'deviceName'], {
+          name: item.name, type: item.type, deviceName: item.deviceName ?? null
+        });
+      }
+    }
   }
 
   async findHistory (userOrUserId: UserOrId, baseId: string): Promise<AccessItem[]> {
@@ -1156,24 +1190,7 @@ class AccessesSQLite extends BaseStorageSQLite<AccessItem> {
     // Compared on the stored form: the keyed hash of the token, no envelope opened.
     const preparedHash = prepared.token != null ? this.tokenProtection.hashAccessToken(userId, prepared.token) : null;
     this._userDbAndWrite(userId, duplicateAwareCallback, (udb) => udb.db.transaction(() => {
-      const { sql: where, params } = this.buildWhere({ deleted: null, headId: null }, userId);
-      const rows = udb.db.prepare<DbRow>(`SELECT * FROM ${this.tableName} ${where}`.trim()).all(...params);
-      for (const row of rows) {
-        const ex = Object.assign(JSON.parse(row.data || '{}'), { id: row.id }) as AccessItem & { tokenHash?: string };
-        if (ex.id === prepared.id) continue; // same row (should not happen, defensive)
-        const sameToken = ex.token != null ? ex.token === prepared.token : (ex.tokenHash != null && ex.tokenHash === preparedHash);
-        if (preparedHash != null && sameToken) {
-          throw duplicateIndexError(['token'], { token: '(hidden)' });
-        }
-        if (ex.name != null && ex.type != null &&
-            ex.name === prepared.name &&
-            ex.type === prepared.type &&
-            (ex.deviceName ?? null) === (prepared.deviceName ?? null)) {
-          throw duplicateIndexError(['name', 'type', 'deviceName'], {
-            name: prepared.name, type: prepared.type, deviceName: prepared.deviceName ?? null
-          });
-        }
-      }
+      this._refuseDuplicateLiveSync(udb, prepared, preparedHash);
       return this._insertOneSync(udb, prepared);
     }).immediate());
   }

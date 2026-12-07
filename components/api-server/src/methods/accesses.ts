@@ -1325,7 +1325,19 @@ export default async function produceAccessesApiMethods (api: { register (...arg
     // the write (the expiry chain reads a managing access's `expires` from
     // this cache).
     if (headWriteAttempted) cache.unsetAccessLogic(context.user.id, { id: baseId!, token: target.token });
-    if (failure != null) return next(errors.unexpectedError(failure));
+    if (failure != null) {
+      // A rename onto another live access: refused as accesses.create refuses it.
+      const dup = failure as { isDuplicateIndex?: (k: string) => boolean };
+      if (typeof dup.isDuplicateIndex === 'function' &&
+          dup.isDuplicateIndex('type') && dup.isDuplicateIndex('name') && dup.isDuplicateIndex('deviceName')) {
+        return next(errors.itemAlreadyExists('access', {
+          type: target.type,
+          name: Object.prototype.hasOwnProperty.call(update, 'name') ? update.name : target.name,
+          deviceName: Object.prototype.hasOwnProperty.call(update, 'deviceName') ? update.deviceName : target.deviceName
+        }));
+      }
+      return next(errors.unexpectedError(failure));
+    }
     next();
   }
 
