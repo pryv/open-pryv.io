@@ -28,6 +28,8 @@ const require = createRequire(import.meta.url);
 const { _internals } = require('./_internals.ts');
 const concurrentSafeWrite = require('./concurrentSafeWrite.ts');
 const integrityLogger = _internals.lazyLogger('sqlite-integrity');
+/** The baseStorage tables of the shared database (`DatabaseSQLite`), not of the per-user files. */
+const SHARED_TABLES = ['sessions', 'password_resets'];
 
 interface StorageLayerLike {
   connection?: unknown;
@@ -259,10 +261,14 @@ async function initStorageLayer (storageLayer: StorageLayerLike, _connection: un
   }
 
   storageLayer.clearCollection = async function (collectionName: string): Promise<void> {
-    // For each user known to the index, DELETE every row from the named
-    // table in their per-user baseStorage file. Used by
-    // `databaseFixture.cleanEverything()`. The shared database (sessions,
-    // password reset requests) is not touched.
+    // Used by `databaseFixture.cleanEverything()`. Sessions and password
+    // reset requests live in the shared database: every row goes, as on
+    // PostgreSQL. Any other table: DELETE every row from it in the per-user
+    // baseStorage file of each user known to the index.
+    if (SHARED_TABLES.includes(collectionName)) {
+      await concurrentSafeWrite.execute(() => { sharedDb.getDb().prepare(`DELETE FROM ${collectionName}`).run(); });
+      return;
+    }
     const userIds = await listKnownUserIdsForCleanup();
     for (const userId of userIds) {
       const udb = await openUserBaseStorageDbSafe(userId);
