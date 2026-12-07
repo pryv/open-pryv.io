@@ -70,8 +70,12 @@ export default function (expressApp: ExpressApp, app: AppLike) {
         const usersRepository = await getUsersRepository();
         const userId = await usersRepository.getUserIdForUsername(username);
         if (userId == null) {
-          // Same refusal as an unknown key: whether the account exists is not
-          // something this endpoint should disclose.
+          // An unknown account never gets here: the per-user context step
+          // mounted on every `/:username/*` path refuses it first (unknown
+          // user), as on any other per-user route. What gets here is a name
+          // that step resolved but that is not a username of this core's
+          // index (an address alias, or an account deleted meanwhile): it is
+          // refused like an unknown key.
           return next(errors.unknownResource('shared secret', ''));
         }
         req.context.user = { id: userId, username };

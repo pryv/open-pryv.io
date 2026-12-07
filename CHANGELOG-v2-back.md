@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Small corrections: startup warning, custom auth step, registration and event update schemas
+
+- The startup warning for `updates.ignoreProtectedFields` named a key that does not exist
+  (`ignoreProtectedFieldUpdates`); it now names the configuration key.
+- `getCustomAuthFunction` returned `undefined` instead of the documented `null` when no custom auth
+  step is configured, and its debug line then reported a step as loaded. Callers test `!= null`, so
+  no behaviour changed. Test `[GCAF1]`.
+- Registration schema: `additionalProperties: true` sat inside the `messages` map (read as messages
+  for a parameter of that name); it is now a schema keyword. Unknown properties were and are
+  accepted. The required-field check of custom account fields compared the prefixed stream id with
+  the field names, so it never matched (no duplicate was produced, `password` being the only field
+  required beforehand); it now compares field names. The `regexError` type is `{ message, code }`,
+  as configured.
+- Event update schema: `references` is no longer listed among the alterable properties; the event
+  schema has no such property, so an update carrying it was already refused by the validation.
+- `resolveUserCore`'s `storage-error` outcome carries the original error (`error`), so a caller can
+  tell a platform database that did not answer from another failure.
+
+### OAuth2: introspection grant, DPoP binding at the code exchange
+
+- Introspection reads the consent grant the session row names, falling back to the session index
+  row's copy, as the token exchange does. Test `[OSGL1]`.
+- The DPoP binding at the authorization-code exchange writes only the exchanging client's own
+  session access (`oauth:<clientId>`); `bindAccessDpop` takes the client id. Test `[OSGL2]`.
+
 ### Dependency: `pg` 8.18.0 to 8.22.0 (`pg-protocol` 1.11.0 to 1.16.1)
 
 - `pg-protocol` before 1.15.0 serialises every message of the process through shared buffers: a statement parameter

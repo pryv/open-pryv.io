@@ -50,7 +50,7 @@ export type TokenDeps = {
    * Storage-direct — wired in the api-server layer.
    */
   bindAccessDpop?: (params: {
-    userId: string; username: string; accessId: string; jkt: string;
+    userId: string; username: string; accessId: string; clientId: string; jkt: string;
   }) => Promise<void>;
   /** Required when grant_type=refresh_token is dispatched. */
   mintRefreshedAccess?: MintRefreshedAccess;

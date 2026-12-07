@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Fixes: socket.io accesses scopes, adapter routes timeouts and placement, empty API version
+
+- Socket.io: an `accesses`-kind subscription scope kept its filter only until the scopes were
+  resolved again (the periodic re-validation, every 30 s by default, or any stream or access change
+  of the account). It was then resolved as an events scope: `accessIds` was dropped and an
+  all-readable-streams filter added, so the subscriber was notified of changes of other accesses.
+  Scopes are now resolved again the way they were at subscription. Test `[SNAC3]`.
+- Adapter routes: a route whose `idleTimeoutMs` is longer than `http.responseIdleTimeoutMs`
+  (120 s by default) had its client connection cut at the server's idle timeout, with no answer,
+  while the upstream was silent. The client connection's timeout is now raised above the route's
+  for the request, so the upstream's late answer, or the route's own `504`, reaches the client.
+  Test `[ADIT1]`.
+- Adapter routes, per-user addresses: when the platform database did not answer the account
+  placement lookup (a leader change), the answer was `500 unexpected-error`; it is now
+  `503 api-unavailable` with `Retry-After`, as the API and the other ingresses answer it. Any other
+  lookup failure still answers `500`. Test `[ADPU1]`.
+- An empty (or blank) `.api-version` file gave an empty `API-Version` header and version; it now
+  counts as no file (git tag, else `unset`). Test `[AV4E]`.
+
+### Fixes: registry lookups and redirects, administrator calls
+
+- `GET /reg/{email}/username`, `GET /reg/{email}/uid` and `GET|POST /reg/{username}/server` answer
+  `503 api-unavailable` when the platform has no usable address for the account's core, instead of
+  redirecting to this core itself, to `null/` or to a relative path. Test `[MCCU1]`.
+- `GET /reg/admin/servers/{name}/users` lists the accounts of the core `name` names exactly (its id,
+  its url with or without the final slash, or that url's host); a fragment of a core url, such as the
+  platform domain, no longer lists the first matching core's accounts (and the audit record named
+  that core). Test `[MCCU2]`.
+- `POST /system/users/validate` (`uniqueFields`) and `PUT /system/users` (`user`, `fieldsToDelete`)
+  answer `400 invalid-parameters-format` for a value that is null or not an object, instead of `500`.
+  Tests `[GFNM1]`, `[GFNM2]`.
+
 ### Account auto-deletion reset and erasure ledger: the account transfer parts
 
 With the account transfer (below), the administrator reset of 2.0.0-rc.90 also handles a transfer:

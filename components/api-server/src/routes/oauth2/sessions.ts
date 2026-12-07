@@ -457,16 +457,16 @@ export function createSessions (env: GlueEnv) {
   // was pre-minted at /authorize/accept (the proof only appears at
   // /token). Storage-direct read-merge-update so other clientData
   // survives, then cluster-wide cache invalidation: the resource layer
-  // must see the binding on the very next request.
+  // must see the binding on the very next request. Only the client's own
+  // session access is bound, as the other session paths read it.
   // ---------------------------------------------------------------------
-  async function bindAccessDpop ({ userId, username, accessId, jkt }: {
-    userId: string; username: string; accessId: string; jkt: string;
+  async function bindAccessDpop ({ userId, username, accessId, clientId, jkt }: {
+    userId: string; username: string; accessId: string; clientId: string; jkt: string;
   }): Promise<void> {
     const accessesRepository = accessesRepo(storageLayer, 'oauth2.bindAccessDpop');
     const user = { id: userId, username };
-    const access = await fromCallback((cb: (e: unknown, r: DataGrant | null) => void) =>
-      accessesRepository.findOne(user, { id: accessId }, null, cb));
-    if (access == null) throw new Error('oauth2.bindAccessDpop: access not found: ' + accessId);
+    const access = await findOAuthSessionAccess(userId, username, accessId, clientId);
+    if (access == null) throw new Error('oauth2.bindAccessDpop: no session access of this client: ' + accessId);
     const existingClientData: Record<string, unknown> = (access.clientData != null && typeof access.clientData === 'object')
       ? { ...access.clientData }
       : {};

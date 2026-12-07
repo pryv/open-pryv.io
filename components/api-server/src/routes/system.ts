@@ -37,6 +37,11 @@ function shortText (v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 && v.length <= 256 ? v : undefined;
 }
 
+/** A map of field names to values from a request body: an object, not null nor an array. */
+function isFieldMap (v: unknown): boolean {
+  return v != null && typeof v === 'object' && !Array.isArray(v);
+}
+
 /**
  * What the record of an administration act served here names (see
  * methods/helpers/adminAudit.ts `adminRoute`): set by the handler, read once
@@ -530,6 +535,10 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       if (!USERNAME_RE.test(username)) {
         return res.status(400).json({ reservation: false, error: { id: 'invalid-parameters-format', message: `username: ${USERNAME_MIN_LENGTH} to ${USERNAME_MAX_LENGTH} lowercase letters, digits or dashes, starting and ending with a letter or digit` } });
       }
+      // The default above covers a missing map only: null or a non-object is refused.
+      if (!isFieldMap(uniqueFields)) {
+        return res.status(400).json({ reservation: false, error: { id: 'invalid-parameters-format', message: 'uniqueFields must be an object' } });
+      }
       const { getPlatform } = require('platform');
       const platform = await getPlatform();
 
@@ -658,6 +667,10 @@ export default function system (expressApp: Application, app: { systemAPI: { cal
       setAdminAct(res, { target: { username: shortText(username) }, diff: { updated: names(fieldsForUpdate), deleted: names(fieldsToDelete) } });
       if (!username) {
         return next(errors.invalidParametersFormat('Missing username'));
+      }
+      // The defaults above cover a missing map only: null or a non-object is refused.
+      if (!isFieldMap(fieldsForUpdate) || !isFieldMap(fieldsToDelete)) {
+        return next(errors.invalidParametersFormat('user and fieldsToDelete must be objects'));
       }
       // An administrator session changes the platform rows of this core's
       // accounts only (its grant may cover this core alone); the admin key

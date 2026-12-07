@@ -52,7 +52,9 @@ export function createIntrospect (_env: GlueEnv, sessions: SessionReads) {
     // The account's API base URL, without any credential: built on the
     // grant's alias when it has one, so an aliased grant never names the user.
     let apiBaseName = username;
-    const grantId = dataGrantAccessId ?? access.clientData?.oauth?.dataGrantId;
+    // The session row names its grant (authoritative over the index row's
+    // copy), as at the token exchange.
+    const grantId = access.clientData?.oauth?.dataGrantId ?? dataGrantAccessId;
     if (grantId != null) {
       try {
         const s = sessions.grantSubject(await sessions.readDataGrantHead(userId, username, grantId), userId);

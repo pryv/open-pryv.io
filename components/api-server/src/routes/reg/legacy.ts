@@ -22,6 +22,7 @@ const { clientIp } = require('middleware/src/clientIp.ts');
 const { redactUrl } = require('utils/src/redactUrl.ts');
 const { coreIdProblem } = require('platform/src/coreIdentity.ts');
 const { countEmailLookup } = require('./emailLookupBudget.ts');
+const { isUsableCoreUrl } = require('./userCore.ts') as typeof import('./userCore.ts');
 const { getLogger } = require('@pryv/boiler');
 const { adminKeyAct, adminRoute, setRouteAct } = require('../../methods/helpers/adminAudit.ts') as typeof import('../../methods/helpers/adminAudit.ts');
 const { isValidInvitationDescription, invitationsLimitError, MAX_DESCRIPTION_LENGTH } = require('../../methods/helpers/invitationRules.ts') as typeof import('../../methods/helpers/invitationRules.ts');
@@ -87,7 +88,8 @@ export default function (expressApp: ExpressApp, app: App) {
    *
    * Returns one of:
    *  - `{ username }`: resolved here
-   *  - `{ redirect: url }`: home core is elsewhere (slash-terminated url)
+   *  - `{ redirect: url }`: home core is elsewhere (slash-terminated url;
+   *    throws 503 when the platform has no usable url for it)
    *  - `{ notFound: true }`: no user owns this email (or token not
    *    resolvable locally even though it should be)
    */
@@ -108,7 +110,7 @@ export default function (expressApp: ExpressApp, app: App) {
       const homeCoreId = await platform.getUserCoreByPreHashedUsername(usernameOrToken);
       if (homeCoreId == null) return { notFound: true };
       if (homeCoreId !== platform.coreId) {
-        return { redirect: platform.coreIdToUrl(homeCoreId) };
+        return { redirect: usableCoreUrl(platform, homeCoreId) };
       }
     }
     const username = await platform.resolveLocalUsernameFromToken(usernameOrToken);
@@ -119,7 +121,8 @@ export default function (expressApp: ExpressApp, app: App) {
   /**
    * GET /:email/username: get username from email. Returns { username },
    * a 307 redirect to the user's home core (hashed multi-core), or 404
-   * `unknown-email`; 429 past the per-address email-lookup budget.
+   * `unknown-email`; 429 past the per-address email-lookup budget; 503
+   * `api-unavailable` when the home core has no known address.
    *
    * The 307 carries a `Location` header AND a JSON body (`{ server }`) so
    * non-redirect-following clients can act on it. The home core resolves
@@ -169,8 +172,9 @@ export default function (expressApp: ExpressApp, app: App) {
   // =====================================================================
 
   /**
-   * GET /:uid/server: redirect (302) to the core hosting this user, or 404
-   * `unknown-user`.
+   * GET /:uid/server: redirect (302) to the core hosting this user, 404
+   * `unknown-user`, or 503 `api-unavailable` when that core has no known
+   * address.
    */
   expressApp.get('/reg/:uid/server', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -193,7 +197,8 @@ export default function (expressApp: ExpressApp, app: App) {
   });
 
   /**
-   * POST /:uid/server: JSON response with server and alias, or 404 `unknown-user`.
+   * POST /:uid/server: JSON response with server and alias, 404
+   * `unknown-user`, or 503 `api-unavailable` as for GET.
    */
   expressApp.post('/reg/:uid/server', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -290,6 +295,9 @@ export default function (expressApp: ExpressApp, app: App) {
 
   /**
    * GET /admin/servers/:serverName/users: list users on a specific core.
+   * `serverName` names one core exactly: its id, its url (as listed by
+   * GET /admin/servers, with or without the final slash) or the host of that
+   * url; anything else answers an empty list.
    * A read of account data (their names): recorded in the platform trail,
    * with the core asked and how many accounts were answered.
    */
@@ -301,11 +309,11 @@ export default function (expressApp: ExpressApp, app: App) {
       const platform = await getPlatform();
       const allUserCores = await getPlatformDB().getAllUserCores();
 
-      // Find coreId matching this serverName (could be URL or coreId)
+      // The core this serverName names exactly (id, url or host of the url):
+      // a fragment shared by several core urls must not pick the first one.
       const cores = await platform.getAllCoreInfos();
       const matchingCore = cores.find((c: { id: string }) =>
-        c.id === serverName ||
-        platform.coreIdToUrl(c.id).includes(serverName)
+        c.id === serverName || coreUrlNames(platform.coreIdToUrl(c.id), String(serverName))
       );
 
       if (!matchingCore) {
@@ -420,6 +428,35 @@ export default function (expressApp: ExpressApp, app: App) {
   // Helper
   // =====================================================================
 
+  /**
+   * The base URL of the core `coreId`, slash-terminated, for a redirect or a
+   * `server` answer. Throws 503 `api-unavailable` when the platform has no
+   * usable address for it: `coreIdToUrl` answers '' for an invalid id,
+   * `"null/"` without any url, and THIS core's own url for another core whose
+   * url it does not know (no url row, no `dns.domain`), which would send the
+   * client back here in a loop.
+   */
+  function usableCoreUrl (platform: { coreId: string; coreIdToUrl: (id: string) => string }, coreId: string): string {
+    const url = platform.coreIdToUrl(coreId);
+    const isSelfFallback = coreId !== platform.coreId && url === platform.coreIdToUrl(platform.coreId);
+    if (!isUsableCoreUrl(url) || isSelfFallback) {
+      logger.warn('no usable url for core ' + JSON.stringify(coreId) + ' (set `core.url` on that core, or `dns.domain` platform-wide)');
+      throw errors.apiUnavailable('The core hosting this account has no known address: retry later.');
+    }
+    return url;
+  }
+
+  /**
+   * Does `name` name the core whose url is `coreUrl`: the url itself (with or
+   * without the final slash) or its host, case aside? Never a part of it.
+   */
+  function coreUrlNames (coreUrl: string, name: string): boolean {
+    if (!isUsableCoreUrl(coreUrl) || name.length === 0) return false;
+    const wanted = name.toLowerCase().replace(/\/$/, '');
+    if (coreUrl.toLowerCase().replace(/\/$/, '') === wanted) return true;
+    return new URL(coreUrl).host.toLowerCase() === wanted;
+  }
+
   async function getCoreUrlForUser (username: string) {
     const { getPlatform } = require('platform');
     const platform = await getPlatform();
@@ -427,7 +464,7 @@ export default function (expressApp: ExpressApp, app: App) {
     if (!platform.isSingleCore) {
       const coreId = await platform.getUserCore(username);
       if (coreId != null) {
-        return platform.coreIdToUrl(coreId);
+        return usableCoreUrl(platform, coreId);
       }
       // Multi-core + no user-core mapping → unknown user.
       return null;

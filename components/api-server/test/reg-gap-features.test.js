@@ -301,6 +301,21 @@ describe('[RGGF] Register gap features', () => {
       assert.strictEqual(res.body.reservation, false);
     });
 
+    it('[GFNM1] a uniqueFields that is not an object is refused with 400, nothing reserved', async () => {
+      const { getPlatform } = require('platform');
+      const platform = await getPlatform();
+      for (const uniqueFields of [null, 'abc', 12, ['a@example.com']]) {
+        const username = 'gfnm' + Date.now().toString(36) + Math.floor(Math.random() * 1000);
+        const res = await coreRequest.post('/system/users/validate')
+          .set('Authorization', adminAccessKey)
+          .send({ username, invitationToken: config.get('invitationTokens')?.[0] || 'any', uniqueFields });
+        assert.strictEqual(res.status, 400, JSON.stringify({ uniqueFields, body: res.body }));
+        assert.strictEqual(res.body.reservation, false);
+        assert.strictEqual(res.body.error.id, 'invalid-parameters-format');
+        assert.ok((await platform.getUsersUniqueField('username', username)) == null, 'no username row reserved');
+      }
+    });
+
     it('[GF43] must reject without admin auth', async () => {
       const res = await coreRequest.post('/system/users/validate')
         .send({ username: 'test', uniqueFields: {} });
@@ -358,6 +373,16 @@ describe('[RGGF] Register gap features', () => {
         .send({ username: updateTestUser, user: { email: free } });
       assert.strictEqual(ok.status, 200, JSON.stringify(ok.body));
       assert.strictEqual(await platform.getUsersUniqueField('email', free), platform.hashFor('username', updateTestUser));
+    });
+
+    it('[GFNM2] a user or fieldsToDelete that is not an object is refused with 400', async () => {
+      for (const body of [{ user: null }, { user: 'abc' }, { fieldsToDelete: null }, { user: ['x'] }]) {
+        const res = await coreRequest.put('/system/users')
+          .set('Authorization', adminAccessKey)
+          .send(Object.assign({ username: updateTestUser }, body));
+        assert.strictEqual(res.status, 400, JSON.stringify({ body, answer: res.body }));
+        assert.strictEqual(res.body.error.id, 'invalid-parameters-format');
+      }
     });
 
     it('[GF51] must reject without username', async () => {

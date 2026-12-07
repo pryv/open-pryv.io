@@ -186,7 +186,7 @@ describe('[OAUTH-TKN-DP] /oauth2/token — DPoP key binding', () => {
     assert.equal(res.statusCode, 200, JSON.stringify(res.body));
     assert.equal(res.body.token_type, 'DPoP');
     const jkt = computeJkt(key.publicJwk);
-    assert.deepEqual(bound, [{ userId: 'u-alice', username: 'alice', accessId: 'acc-u-alice', jkt }]);
+    assert.deepEqual(bound, [{ userId: 'u-alice', username: 'alice', accessId: 'acc-u-alice', clientId: 'myapp', jkt }]);
     const row = await getRefresh(platform, CORE_ID, res.body.refresh_token);
     assert.equal(row.jkt, jkt);
   });

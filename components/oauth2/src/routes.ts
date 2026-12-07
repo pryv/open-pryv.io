@@ -194,7 +194,7 @@ export type Deps = {
    * wire it wherever the auth flow deps are wired.
    */
   bindAccessDpop?: (params: {
-    userId: string; username: string; accessId: string; jkt: string;
+    userId: string; username: string; accessId: string; clientId: string; jkt: string;
   }) => Promise<void>;
   /**
    * Read back, from this core's storage, the access pre-minted at /accept
