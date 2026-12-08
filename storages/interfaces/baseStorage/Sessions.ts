@@ -24,8 +24,8 @@ export type SessionImportDoc = { _id?: string; id?: string; data: SessionData | 
 export interface Sessions {
   get (id: string, callback: Callback<SessionData | null>): void;
   /** Id of the live session whose data holds every criterion, or null. No
-   *  criteria, or a criterion valued `undefined`, match no session (see
-   *  {@link matchableCriteria}). */
+   *  criteria, or a criterion valued `undefined` or `null`, match no session
+   *  (see {@link matchableCriteria}). */
   getMatching (data: SessionData, callback: Callback<string | null>): void;
   generate (data: SessionData, options: Record<string, unknown> | null, callback: Callback<string>): void;
   // touch/destroy/clearAll/expireNow/remove payloads are engine-specific
@@ -46,14 +46,16 @@ export interface Sessions {
 
 /**
  * Whether `getMatching` criteria can match a session: at least one key, and
- * no key valued `undefined`. An `undefined` criterion is refused rather than
- * dropped: dropping it would widen the match to the sessions of another app
- * (or, all keys dropped, of any account).
+ * no key valued `undefined` or `null`. An `undefined` criterion is refused
+ * rather than dropped: dropping it would widen the match to the sessions of
+ * another app (or, all keys dropped, of any account). A `null` criterion is
+ * refused too, so that both engines answer alike: PostgreSQL containment
+ * would match a stored `null`, SQLite's `= NULL` matches nothing.
  */
 function matchableCriteria (data: Record<string, unknown> | null | undefined): boolean {
   if (data == null) return false;
   const keys = Object.keys(data);
-  return keys.length > 0 && keys.every((k) => data[k] !== undefined);
+  return keys.length > 0 && keys.every((k) => data[k] != null);
 }
 
 /**

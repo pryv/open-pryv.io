@@ -72,8 +72,9 @@ class SessionsPG {
   }
 
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
-    // No criteria, or an `undefined` one, match no session: JSON drops
-    // `undefined` values, and `@> '{}'` would match every account's.
+    // No criteria, or an `undefined` or `null` one, match no session: JSON
+    // drops `undefined` values, `@> '{}'` would match every account's, and
+    // `@> '{"k":null}'` would match where SQLite does not.
     if (!matchableCriteria(data)) return callback(null, null);
     this.db.query('SELECT id, id_enc, expires FROM sessions WHERE data @> $1 ORDER BY expires DESC, id LIMIT 1', [JSON.stringify(data)])
       .then((res: PgQueryResult) => {

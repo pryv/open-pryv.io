@@ -81,7 +81,7 @@ class SessionsSQLite {
 
   getMatching (data: Record<string, unknown>, callback: (err: Error | null, id?: string | null) => void): void {
     try {
-      // No criteria, or an `undefined` one, match no session (as on PostgreSQL).
+      // No criteria, or an `undefined` or `null` one, match no session (as on PostgreSQL).
       if (!matchableCriteria(data)) return callback(null, null);
       const keys = Object.keys(data);
       const where = keys.map((k) => `json_extract(data, '$.${k}') = ?`).join(' AND ');

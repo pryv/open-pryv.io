@@ -120,6 +120,21 @@ export default function conformanceTests (getSessions, cleanupFn) {
       });
     });
 
+    it('[SEGM3] getMatching() with a criterion valued null must return null, even for a session storing that null', (done) => {
+      sessions.generate({ username: 'match-null', appId: null }, null, (err, ownId) => {
+        if (err) return done(err);
+        sessions.getMatching({ username: 'match-null', appId: null }, (err2, id) => {
+          if (err2) return done(err2);
+          assert.strictEqual(id, null, 'null criterion');
+          sessions.getMatching({ username: 'match-null' }, (err3, idUser) => {
+            if (err3) return done(err3);
+            assert.strictEqual(idUser, ownId, 'the session itself is there');
+            sessions.destroy(ownId, done);
+          });
+        });
+      });
+    });
+
     it('[SE08] destroy() must remove the session', (done) => {
       sessions.destroy(sessionId, (err) => {
         if (err) return done(err);
