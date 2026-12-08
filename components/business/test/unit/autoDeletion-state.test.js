@@ -140,7 +140,7 @@ describe('[ADKS] account auto-deletion state', function () {
     assert.equal(await state.getIdentity('u1', key), null);
   });
 
-  it('[AREV3] the identity is written in envelope version 2, bound to its account; a first-version envelope is still read', async function () {
+  it('[AREV4] the identity is written in envelope version 2, bound to its account; a first-version envelope is still read', async function () {
     const storage = fakeStorage();
     const state = createAutoDeletionState(storage);
     const key = crypto.randomBytes(32);

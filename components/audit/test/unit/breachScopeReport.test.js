@@ -140,7 +140,7 @@ describe('[BSRP] breachScopeReport (pure module)', () => {
     assert.strictEqual(r.records.read.calls, 1); // error row excluded from record counting
   });
 
-  it('[BSRB] lists what the server did to the access, without counting it as a call of it', () => {
+  it('[BSRB1] lists what the server did to the access, without counting it as a call of it', () => {
     const row = { streamIds: ['access-' + BASE, 'action-accesses.deleted'], type: 'audit-log/access', time: 1999, content: { action: 'accesses.deleted', record: { accessId: BASE, cause: 'plugin' } } };
     const alone = buildReport([readRow()], { id: BASE, name: 'app', type: 'app', permissions: [] }, { accessId: BASE, type: 'app' }, meta());
     const r = buildReport([readRow(), row], { id: BASE, name: 'app', type: 'app', permissions: [] }, { accessId: BASE, type: 'app' }, meta());

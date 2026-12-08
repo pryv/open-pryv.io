@@ -294,7 +294,7 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     assert.equal(parsed.letsEncrypt, undefined);
   });
 
-  it('[BV41] writes cluster.peerKey, cluster.peerAuth and storages.engines.rqlite.auth.* when the bundle ships them (v4 bundle)', async () => {
+  it('[BV44] writes cluster.peerKey, cluster.peerAuth and storages.engines.rqlite.auth.* when the bundle ships them (v4 bundle)', async () => {
     const armored = makeArmoredBundle(path.join(tmp, 'issuer-ca-v4'), {
       platformSecrets: {
         auth: {
@@ -331,7 +331,7 @@ describe('[APPLYBUNDLE] applyBundle', function () {
     }), /cluster\.peerKey/);
   });
 
-  it('[BV42] writes no cluster credentials when the bundle has none (DNSless: no cluster block at all)', async () => {
+  it('[BV45] writes no cluster credentials when the bundle has none (DNSless: no cluster block at all)', async () => {
     const ca = new ClusterCA({ dir: path.join(tmp, 'issuer-ca-v4-none') });
     ca.ensure();
     const armored = makeArmoredBundleWithDomain(ca, '');

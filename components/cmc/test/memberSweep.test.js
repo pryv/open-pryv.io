@@ -411,7 +411,7 @@ describe('[CMCMR] cmc group accounts: offboarding', () => {
       return { id: 'sweep-1', type: C.ET_MEMBER_REVOKE, streamIds: [TEAM], content: { member: MEMBER, membershipAccessId: 'acc-membership', reason: 'revoke', records, status: 'pending' } };
     }
 
-    it('[MR10] the outcome and the residuals are stamped on the trigger; a residual fails it with a bounded detail; records added meanwhile are swept in the same run', async () => {
+    it('[MR35] the outcome and the residuals are stamped on the trigger; a residual fails it with a bounded detail; records added meanwhile are swept in the same run', async () => {
       const mall = fakeMall();
       const r1 = await seed(mall);
       mall.eventsMap.set('sweep-1', triggerFor([{ relationshipAccessId: 'acc-rel', counterparty: PATIENT, childAccessId: 'child-1', expires: NOW + 3600 }]));
@@ -464,7 +464,7 @@ describe('[CMCMR] cmc group accounts: offboarding', () => {
       }
     });
 
-    it('[MR11] a clean sweep completes; a snapshot record the ledger no longer holds is reported absent', async () => {
+    it('[MR36] a clean sweep completes; a snapshot record the ledger no longer holds is reported absent', async () => {
       const mall = fakeMall();
       await seed(mall);
       const r = await handleMemberRevoke({

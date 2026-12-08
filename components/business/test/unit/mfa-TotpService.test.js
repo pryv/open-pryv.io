@@ -75,7 +75,7 @@ describe('[MTOTP] TotpService', function () {
     );
   });
 
-  it('[AREV3] a secret is enrolled in envelope version 2; one stored in the first version also verifies', async function () {
+  it('[AREV5] a secret is enrolled in envelope version 2; one stored in the first version also verifies', async function () {
     const secretsKey = crypto.randomBytes(32).toString('base64');
     const svc = new TotpService({ secretsKey, digits: 6, periodSeconds: 30, driftSteps: 1 });
     const profile = new Profile();

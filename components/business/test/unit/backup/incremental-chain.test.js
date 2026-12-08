@@ -876,7 +876,7 @@ describe('[BKSM] run file table and chain cross-check', function () {
     await assert.rejects(() => createFilesystemBackupReader(pre).readManifest(), /\(snapshotBefore\)/);
   });
 
-  it('[BKSM3] the "bootstrapped" flag of chain.json does not lift the scope check: refused on a later run, and on the full run when its manifest names the chain', async function () {
+  it('[BKSMA] the "bootstrapped" flag of chain.json does not lift the scope check: refused on a later run, and on the full run when its manifest names the chain', async function () {
     // the plain chain, and the chain of runs written before file tables (no header identity)
     const plain = path.join(tmp, 'plain');
     await plainChain(plain);
@@ -1041,7 +1041,7 @@ describe('[BKSM] run file table and chain cross-check', function () {
     }
   });
 
-  it('[BKSM7] the writer refuses to write a file whose name the restore ignores', async function () {
+  it('[BKSMB] the writer refuses to write a file whose name the restore ignores', async function () {
     const writer = createFilesystemBackupWriter(path.join(tmp, 'w'), { compress: false, run: FULL });
     const uw = await writer.openUser('u1', 'alice');
     await assert.rejects(() => uw.writeAttachment('e1', '._f1', Readable.from([Buffer.from('x')])), /has a name the restore ignores as filesystem litter: refused/);

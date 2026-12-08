@@ -137,7 +137,7 @@ describe('[CLIM] bounded concurrency limiter', function () {
   });
 });
 
-describe('[CLIB] bcrypt calls share one limiter', function () {
+describe('[CLIBC] bcrypt calls share one limiter', function () {
   this.timeout(10000);
   afterEach(() => encryption.configureBcryptLimit(null));
 
