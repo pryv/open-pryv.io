@@ -176,6 +176,9 @@ export interface PlatformDB {
    * `username` its owner. The caller compares the values.
    */
   getUsersUniqueFieldAnyCase (field: string, value: string): Promise<Array<{ value: string, username: string }>>;
+  /** The rows whose key starts with `prefix`: exact and case-sensitive (`_`
+   *  and `%` are plain characters), as every prefix scan of the platform
+   *  engines. `prefix` must be non-empty (an empty one throws). */
   getAllWithPrefix (prefix: string): Promise<PlatformEntry[]>;
   /** The unique and indexed field rows owned by `username` (storage form), read without listing the others. */
   getAllForUser (username: string): Promise<PlatformEntry[]>;

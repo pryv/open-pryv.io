@@ -196,9 +196,11 @@ Operators: these settings can be changed once for the whole platform, from the p
   `[SRDUP]`, `[HBDUP]`.
 - Platform store: prefix scans are exact and case-sensitive on both platform engines. Deleting the
   mail templates of a type and language (`bin/mail.js templates delete <type> <lang>`) no longer
-  treats `_` or `%` in the type or language
-  as wildcards, and rqlite no longer matches keys that differ in letter case from the prefix. Tests
-  `[KPFX1]` to `[KPFX4]`.
+  treats `_` or `%` in the type or language as wildcards, and rqlite no longer matches keys that
+  differ in letter case from the prefix, in the scans of a caller's prefix as in the listings of a
+  fixed namespace (user cores, core infos, invitations, DNS records, certificates, observability
+  values, mail templates, an account's field rows, and the counter and access-state sweeps). Tests
+  `[KPFX1]` to `[KPFX5]`.
 - Filesystem file engine: deleting an attachment whose file is missing on disk now succeeds and
   removes it from the event, as on the s3 and PostgreSQL file engines. Test `[EFRM1]`.
 - `decrypt-backup.mjs` (shipped in encrypted backups): an incremental run whose `encryption.json` is

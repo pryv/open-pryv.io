@@ -972,6 +972,28 @@ export default function conformanceTests (getDB) {
         for (const key of ['kpfx/é', 'kpfx/é1', 'kpfx/é\u{1F600}', 'kpfx/ê', 'kpfx/e']) await db.setPlatformKv(key, 'x');
         assert.deepStrictEqual((await db.listPlatformKvKeys('kpfx/é')).sort(), ['kpfx/é', 'kpfx/é1', 'kpfx/é\u{1F600}']);
       });
+
+      it('[KPFX5] the scans of a fixed namespace leave out keys of that namespace in another case', async () => {
+        const json = JSON.stringify({ id: 'kpfx5', issuedAt: 1, expiresAt: 2, windowEndsAt: 0 });
+        for (const ns of ['USER-CORE/', 'CORE-INFO/', 'INVITATION/', 'DNS-RECORD/', 'TLS-CERT/', 'OBSERVABILITY/', 'ACCESS-STATE/', 'COUNTER/']) {
+          await db.setPlatformKv(ns + 'kpfx5', json);
+        }
+        await db.setPlatformKv('MAIL-TEMPLATE/kpfx5/en/html', 'p upper');
+        await db.setPlatformKv('USER-UNIQUE/email/kpfx5@x.y', 'kpfx5');
+        await db.setPlatformKv('USER-INDEXED/language/kpfx5', 'en');
+        assert.deepStrictEqual(await db.getAllUserCores(), []);
+        assert.deepStrictEqual(await db.getAllCoreInfos(), []);
+        assert.deepStrictEqual(await db.getAllInvitationTokens(), []);
+        assert.deepStrictEqual(await db.getAllDnsRecords(), []);
+        assert.deepStrictEqual(await db.listCertificates(), []);
+        assert.deepStrictEqual(await db.getAllObservabilityValues(), []);
+        assert.deepStrictEqual(await db.getAllMailTemplates(), []);
+        assert.deepStrictEqual(await db.getAllForUser('kpfx5'), []);
+        await db.sweepExpiredWindowedCounters(Date.now());
+        await db.sweepExpiredAccessStates(Date.now() + 1000);
+        assert.strictEqual(await db.getPlatformKv('COUNTER/kpfx5'), json, 'a counter of another case is not swept');
+        assert.strictEqual(await db.getPlatformKv('ACCESS-STATE/kpfx5'), json, 'an access state of another case is not swept');
+      });
     });
 
     describe('[ACCESSSTATE] setAccessState / setAccessStateIfAbsent / getAccessState / deleteAccessState / sweepExpiredAccessStates', () => {

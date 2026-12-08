@@ -526,9 +526,9 @@ class DBrqlite {
   async getAllForUser (username: string) {
     // Unique rows hold their owner as value; indexed rows end their key with it.
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE (key LIKE 'user-unique/%' AND value = ?) " +
-      "OR (key LIKE 'user-indexed/%' AND substr(key, -(length(?) + 1)) = '/' || ?)",
-      [username, username, username]
+      `SELECT key, value FROM keyValue WHERE (${KEY_PREFIX_RANGE} AND value = ?) ` +
+      `OR (${KEY_PREFIX_RANGE} AND substr(key, -(length(?) + 1)) = '/' || ?)`,
+      [...keyPrefixRange('user-unique/'), username, ...keyPrefixRange('user-indexed/'), username, username]
     );
     return rows.map(parseEntry);
   }
@@ -622,7 +622,8 @@ class DBrqlite {
 
   async getAllUserCores () {
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE key LIKE 'user-core/%'"
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange('user-core/')
     );
     return rows.map((row: Row) => ({
       username: row.key.slice('user-core/'.length),
@@ -693,7 +694,8 @@ class DBrqlite {
 
   async getAllCoreInfos () {
     const rows = await this.query(
-      "SELECT value FROM keyValue WHERE key LIKE 'core-info/%'"
+      `SELECT value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange('core-info/')
     );
     return rows.map((row: Row) => JSON.parse(row.value));
   }
@@ -720,7 +722,8 @@ class DBrqlite {
 
   async getAllInvitationTokens () {
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE key LIKE 'invitation/%'"
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange('invitation/')
     );
     return rows.map((row: Row) => ({
       id: row.key.slice('invitation/'.length),
@@ -762,8 +765,8 @@ class DBrqlite {
   async reassignInvitationConsumer (from: string, to: string): Promise<void> {
     await this.execute(
       `UPDATE keyValue SET value = json_set(value, '$.consumedBy', ?)
-       WHERE key LIKE 'invitation/%' AND json_extract(value, '$.consumedBy') = ?`,
-      [to, from]
+       WHERE ${KEY_PREFIX_RANGE} AND json_extract(value, '$.consumedBy') = ?`,
+      [to, ...keyPrefixRange('invitation/'), from]
     );
   }
 
@@ -806,7 +809,8 @@ class DBrqlite {
 
   async getAllDnsRecords () {
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE key LIKE 'dns-record/%'"
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange('dns-record/')
     );
     return rows.map((row: Row) => ({
       subdomain: row.key.slice('dns-record/'.length),
@@ -849,7 +853,8 @@ class DBrqlite {
 
   async listCertificates () {
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE key LIKE 'tls-cert/%'"
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange('tls-cert/')
     );
     return rows.map((row: Row) => {
       const cert = JSON.parse(row.value);
@@ -884,7 +889,8 @@ class DBrqlite {
 
   async getAllObservabilityValues () {
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE key LIKE 'observability/%'"
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange('observability/')
     );
     return rows.map((row: Row) => ({
       key: row.key.slice('observability/'.length),
@@ -915,7 +921,8 @@ class DBrqlite {
 
   async getAllMailTemplates () {
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE key LIKE 'mail-template/%'"
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange('mail-template/')
     );
     return rows.map((row: Row) => {
       // key shape: `mail-template/<type>/<lang>/<part>`; no segment contains
@@ -1073,15 +1080,16 @@ class DBrqlite {
 
   async sweepExpiredWindowedCounters (now = Date.now()): Promise<{ removed: number }> {
     const result = await this.execute(
-      'DELETE FROM keyValue WHERE key LIKE \'counter/%\' AND CAST(json_extract(value, \'$.windowEndsAt\') AS INTEGER) <= ?',
-      [now]
+      `DELETE FROM keyValue WHERE ${KEY_PREFIX_RANGE} AND CAST(json_extract(value, '$.windowEndsAt') AS INTEGER) <= ?`,
+      [...keyPrefixRange('counter/'), now]
     );
     return { removed: result?.rows_affected ?? 0 };
   }
 
   async sweepExpiredAccessStates (now = Date.now()) {
     const rows = await this.query(
-      "SELECT key, value FROM keyValue WHERE key LIKE 'access-state/%'"
+      `SELECT key, value FROM keyValue WHERE ${KEY_PREFIX_RANGE}`,
+      keyPrefixRange('access-state/')
     );
     let removed = 0;
     for (const row of rows) {
