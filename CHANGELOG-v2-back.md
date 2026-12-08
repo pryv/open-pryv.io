@@ -230,6 +230,30 @@
 - Removed: `LocalTransactionSQLite` (unused), and the transaction parameter mall
   `createWithAttachments` and `addAttachment` accepted and ignored (attachments are not part of a
   mall transaction). Test `[MATX1]`.
+- PostgreSQL password reset requests: two concurrent `generate` calls for one account left both
+  requests live; the delete of the previous request and the insert now run in one transaction under
+  a per-username advisory lock, so one request per account stays live, the newer one (SQLite already
+  serialised them). Conformance `[PRGC1]`, run on both engines.
+- PostgreSQL file storage: an attachment removed while being read made the stream end early as if
+  complete; the stream now reads the chunk count first and fails with an `unknown-resource` error
+  when a chunk is gone. It reads one chunk ahead at most (it read up to 16 MiB ahead). Conformance
+  `[EFRD1]` (whole content or an error), run on the PostgreSQL and filesystem engines.
+- SQLite events store: `update` answers `true` / `false`, as the `@pryv/datastore` contract and the
+  PostgreSQL engine do (it answered the event or null). Test `[LEVH6]`, both engines.
+- User storage updates: an update operator neither engine implements (`$pull`, `$push`, ...) is
+  refused with an error (`assertKnownUpdateOperators`, `interfaces/_shared/updatePath.ts`); both
+  engines dropped it and applied the rest. `$pull` leaves the `UpdateData` type. Conformance `[USU4]`.
+- Sessions `getMatching`: a criterion valued `null` matches no session on both engines
+  (`matchableCriteria`); PostgreSQL matched a session storing that null, SQLite never did. No caller
+  passes one. Conformance `[SEGM3]`.
+- SQLite events `deleteEvents` with a stream query: one `DELETE` statement (the full-text condition
+  is a rowid set SQLite builds first), so all the matching rows go or none; it deleted row by row
+  over a statement iterator left open across awaits. Tests `[SQDF1]`, `[SQDF2]`.
+- Doc and type corrections: the series connection interface declares the namespace argument every
+  engine takes (`options.database`, `dbName`); the streams `path` (and `event_streams.stream_path`)
+  is documented as set at insert, not recomputed on a move, and read by nothing but a new child's
+  path; the rqlite `-bootstrap-expect 1` comment says a later voting core joins only while the
+  cluster is reachable through the DNS record, and otherwise bootstraps a separate one-node cluster.
 
 ### Fixes: access-scope matching by base id, one usable-core-url check
 
