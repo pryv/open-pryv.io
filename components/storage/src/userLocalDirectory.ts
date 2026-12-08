@@ -19,7 +19,7 @@ const fsSync = require('fs');
 
 const { getConfig } = require('@pryv/boiler');
 
-export { init, ensureUserDirectory, ensureUserFile, getPathForUser, listUserIds, deleteUserDirectory, unmarkErased, hasErasedMarker, remarkErased, getBasePath, setBasePathTestOnly, isErased, isErasedAndGone, ErasedUserError, clearErasedTestOnly, forgetErasedTestOnly, USER_ERASED, ERASED_MARKER };
+export { init, ensureUserDirectory, ensureUserFile, getPathForUser, listUserIds, deleteUserDirectory, unmarkErased, hasErasedMarker, remarkErased, getBasePath, setBasePathTestOnly, isErased, isErasedAndGone, refuseErasedAccount, ErasedUserError, clearErasedTestOnly, forgetErasedTestOnly, USER_ERASED, ERASED_MARKER };
 
 let config: ConfigLike;
 let basePath: string | undefined;
@@ -85,6 +85,30 @@ function listenForErasures (): void {
 
 function isErased (userId: string): boolean {
   return erased.has(userId);
+}
+
+/**
+ * The erased-account check every file engine (filesystem, s3, PostgreSQL)
+ * runs before it stores a file: refused (`ErasedUserError`) for an account
+ * erased here, so an upload in flight during the erasure does not land after
+ * its files were purged. Erased: the account's kept directory carries the
+ * erased marker, or this process holds the erasure mark (it ran the erasure
+ * or heard of it) and the id is no account of the users index (a restore
+ * indexes it again, possibly in another process: the index, not the
+ * directory, tells it is an account again, as an engine storing files
+ * elsewhere leaves no directory).
+ */
+async function refuseErasedAccount (userId: string): Promise<void> {
+  listenForErasures();
+  if (await hasErasedMarker(userId)) throw new ErasedUserError(userId);
+  if (erased.has(userId) && !(await isIndexed(userId))) throw new ErasedUserError(userId);
+}
+
+async function isIndexed (userId: string): Promise<boolean> {
+  // Required here: the users index imports this module.
+  const { usersLocalIndex } = require('./usersLocalIndex.ts');
+  await usersLocalIndex.init();
+  return (await usersLocalIndex.getUsername(userId)) != null;
 }
 
 /**

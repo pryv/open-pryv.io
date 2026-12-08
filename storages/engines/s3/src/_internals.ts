@@ -23,12 +23,19 @@ export interface S3EngineConfig {
   keyPrefix?: string;
 }
 
+/** The part of the host's user local directory this engine uses. */
+export interface UserLocalDirectoryLike {
+  /** The erased-account check shared by every file engine (rejects `ErasedUserError`). */
+  refuseErasedAccount: (userId: string) => Promise<void>;
+}
+
 const registry: Record<string, unknown> = {};
 
 const _internals = {
   set (name: string, value: unknown): void { registry[name] = value; },
   get getLogger (): (name: string) => Logger { return registry.getLogger as (name: string) => Logger; },
-  get config (): S3EngineConfig { return registry.config as S3EngineConfig; }
+  get config (): S3EngineConfig { return registry.config as S3EngineConfig; },
+  get userLocalDirectory (): UserLocalDirectoryLike { return registry.userLocalDirectory as UserLocalDirectoryLike; }
 };
 
 export { _internals };

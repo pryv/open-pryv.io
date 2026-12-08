@@ -103,6 +103,9 @@ class EventPGFiles {
 
   async saveAttachmentFromStream (readableStream: ReadableT, userId: string, eventId: string, fileId?: string): Promise<string> {
     fileId = fileId || cuid();
+    // The erased-account check every file engine runs: an upload in flight
+    // during an erasure leaves no row behind the purge.
+    await (_internals.userLocalDirectory as { refuseErasedAccount: (userId: string) => Promise<void> }).refuseErasedAccount(userId);
     await this.db.withTransaction(async (client) => {
       let seq = 0;
       let pending: Buffer = Buffer.alloc(0);

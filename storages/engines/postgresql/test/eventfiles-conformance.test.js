@@ -26,6 +26,7 @@ describe('[PGEF] PostgreSQL EventFiles conformance', function () {
         _internals.set('getLogger', helpers.getLogger);
       }
       _internals.set('config', helpers.state.config);
+      if (_internals.userLocalDirectory == null) _internals.set('userLocalDirectory', require('storage/src/userLocalDirectory.ts'));
       ef = new EventPGFiles();
       await ef.init();
       return ef;
@@ -82,6 +83,24 @@ describe('[PGEF] PostgreSQL EventFiles conformance', function () {
       const chunks = [];
       for await (const chunk of readStream) chunks.push(chunk);
       assert.strictEqual(Buffer.concat(chunks).length, 0);
+    });
+
+    // The erased-account check every file engine runs, here with a stub.
+    it('[PGEF3] must refuse a save for an account the erased-account check refuses, writing no row', async () => {
+      const previous = _internals.userLocalDirectory;
+      _internals.set('userLocalDirectory', {
+        async refuseErasedAccount (id) {
+          if (id === userId) throw Object.assign(new Error('user directory erased: ' + id), { name: 'ErasedUserError', code: 'USER_ERASED' });
+        }
+      });
+      try {
+        await assert.rejects(ef.saveAttachmentFromStream(Readable.from([Buffer.from('late')]), userId, 'pgef-erased'),
+          (err) => err.code === 'USER_ERASED');
+      } finally {
+        _internals.set('userLocalDirectory', previous);
+      }
+      const rows = await ef.db.query('SELECT 1 FROM attachment_files WHERE user_id = $1 AND event_id = $2', [userId, 'pgef-erased']);
+      assert.strictEqual(rows.rows.length, 0);
     });
   });
 });

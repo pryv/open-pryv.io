@@ -93,11 +93,15 @@ class EventS3Files {
 
   async saveAttachmentFromStream (readableStream: Readable, userId: string, eventId: string, fileId?: string): Promise<string> {
     fileId = fileId || cuid();
+    const key = this.#attachmentKey(userId, eventId, fileId as string);
+    // The erased-account check every file engine runs: an upload in flight
+    // during an erasure leaves no object behind the purge.
+    await _internals.userLocalDirectory.refuseErasedAccount(userId);
     const upload = new Upload({
       client: this.client,
       params: {
         Bucket: this.bucket,
-        Key: this.#attachmentKey(userId, eventId, fileId as string),
+        Key: key,
         Body: readableStream
       }
     });

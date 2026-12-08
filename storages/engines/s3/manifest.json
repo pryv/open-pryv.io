@@ -2,7 +2,7 @@
   "storageTypes": ["fileStorage"],
   "interfaceVersions": { "fileStorage": 1 },
   "entrypoint": "src/index.ts",
-  "requiredInternals": [],
+  "requiredInternals": ["userLocalDirectory"],
   "configuration": {
     "fields": {
       "endpoint":        { "type": "string",  "default": null,   "description": "S3 endpoint URL (null = AWS default for the region; set for MinIO / Ceph RGW / other S3-compatible stores)" },

@@ -58,3 +58,41 @@ describe('[S3KS] S3 attachment keys from ids', function () {
     assert.strictEqual(sent[1].input.Prefix, 'prefix/user1/evt1/');
   });
 });
+
+// The erased-account check every file engine runs, here with a stub: a save
+// for an account it refuses sends nothing to the store.
+describe('[S3ER] S3 attachments of an erased account', function () {
+  const { _internals } = require('../src/_internals.ts');
+  let files, sent, previous;
+
+  beforeEach(function () {
+    const { EventS3Files } = require('../src/EventS3Files.ts');
+    files = new EventS3Files();
+    files.bucket = 'test-bucket';
+    files.keyPrefix = 'prefix/';
+    sent = [];
+    files.client = {
+      config: {},
+      async send (command) {
+        sent.push(command);
+        return {};
+      }
+    };
+    previous = _internals.userLocalDirectory;
+    _internals.set('userLocalDirectory', {
+      async refuseErasedAccount (userId) {
+        if (userId === 'erased-user') throw Object.assign(new Error('user directory erased: ' + userId), { name: 'ErasedUserError', code: 'USER_ERASED' });
+      }
+    });
+  });
+
+  afterEach(function () {
+    _internals.set('userLocalDirectory', previous);
+  });
+
+  it('[S3ER1] a save for an erased account is refused before any request', async function () {
+    await assert.rejects(() => files.saveAttachmentFromStream(Readable.from(['x']), 'erased-user', 'evt1', 'file1'),
+      (err) => err.code === 'USER_ERASED');
+    assert.deepStrictEqual(sent, []);
+  });
+});
