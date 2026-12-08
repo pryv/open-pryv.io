@@ -334,7 +334,10 @@ describe('[PGTD] DELETE /users/:username', () => {
             // the erasure is announced on the cache scope too, with the user id
             const erasures = delivered.filter((d) => d.scopeName.startsWith('cache') && d.eventName === 'user-erased');
             assert.ok(erasures.some((d) => d.payload.userId === userToDelete.attrs.id), 'erasure announced');
-            const cacheMessages = delivered.filter((d) => d.scopeName.startsWith('cache') && d.eventName !== 'user-erased');
+            // and its start, before the first step (the file engines' upload check)
+            const started = delivered.filter((d) => d.scopeName.startsWith('cache') && d.eventName === 'user-erasing');
+            assert.ok(started.some((d) => d.payload.userId === userToDelete.attrs.id), 'erasure start announced');
+            const cacheMessages = delivered.filter((d) => d.scopeName.startsWith('cache') && d.eventName !== 'user-erased' && d.eventName !== 'user-erasing');
             const busts = delivered.filter((d) => d.scopeName === 'cache.' + MESSAGES.UNSET_USER);
             assert.strictEqual(busts.length, cacheMessages.length, 'only name/user busts are sent');
             for (const b of busts) assert.strictEqual(b.eventName, MESSAGES.UNSET_USER);

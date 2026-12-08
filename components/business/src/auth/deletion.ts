@@ -703,10 +703,15 @@ class Deletion {
         }
       }
       context.erasure = record;
+      // Before any step: from the removal of the index entry (deleteUser) on,
+      // the file engines refuse the account's uploads, though its directory
+      // is wiped (and the erased mark set) only later, by deleteAuditData. On
+      // every attempt, a resumed one in another process included.
+      require('storage').userLocalDirectory.markErasing(context.user.id);
       this.#startHeartbeat(context);
     } catch (err: unknown) {
-      // Nothing is erased without its record: an erasure that fails half-way
-      // must be found again.
+      // Nothing is erased without its record (nor its mark): an erasure that
+      // fails half-way must be found again.
       this.logger.error(err, err);
       return next(errors.unexpectedError(err));
     }

@@ -254,6 +254,12 @@
   is documented as set at insert, not recomputed on a move, and read by nothing but a new child's
   path; the rqlite `-bootstrap-expect 1` comment says a later voting core joins only while the
   cluster is reachable through the DNS record, and otherwise bootstraps a separate one-node cluster.
+- Erasure and file engines: the erased-account check refused an upload only once `deleteAuditData`
+  had set the erased mark, so one landing after `deleteUser` (index entry and files removed) stayed.
+  The erasure now marks the account as being erased (`userLocalDirectory.markErasing`, told to the
+  other workers) when it holds its record, before any step and on every attempt; the check refuses
+  a marked id that the users index no longer holds. The mark never stops a directory from being
+  created, and an id indexed again (a restore) passes. Tests `[ERAF4]`, `[ERUR1]`, `[ERUR2]`.
 
 ### Fixes: access-scope matching by base id, one usable-core-url check
 

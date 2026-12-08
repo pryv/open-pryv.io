@@ -1,0 +1,108 @@
+/**
+ * @license
+ * Copyright (C) Pryv https://pryv.com
+ * This file is part of Pryv.io and released under BSD-Clause-3 License
+ * Refer to LICENSE file
+ */
+
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+
+/**
+ * [ERUR] a file upload landing while the account is being erased, after the
+ * step that removes the account (its index entry) and before the step that
+ * wipes its directory: the configured file engine refuses it, on a first
+ * erasure and on a resumed one (run by a process that did not start it).
+ */
+
+/* global initTests, initCore, getNewFixture, assert, cuid */
+
+const sinon = require('sinon');
+const { Readable } = require('node:stream');
+const { getConfig } = require('@pryv/boiler');
+const storage = require('storage');
+const { getStorageLayer } = require('storage');
+const { getEventFiles } = require('storage/src/eventFiles/getEventFiles.ts');
+const { Deletion } = require('business/src/auth/deletion.ts');
+const { getErasuresLocal } = require('business/src/auth/erasures.ts');
+
+const STALE_MS = 16 * 60 * 1000;
+
+describe('[ERUR] a late file upload racing an account erasure', function () {
+  this.timeout(120000);
+
+  let config, storageLayer, eventFiles;
+  const fixtures = [];
+  const userLocalDirectory = storage.userLocalDirectory;
+
+  before(async function () {
+    await initTests();
+    await initCore();
+    config = await getConfig();
+    storageLayer = await getStorageLayer();
+    eventFiles = await getEventFiles();
+  });
+
+  afterEach(function () {
+    sinon.restore();
+  });
+
+  after(async function () {
+    for (const f of fixtures) await f.clean();
+  });
+
+  async function newAccount () {
+    const fx = getNewFixture();
+    fixtures.push(fx);
+    const username = ('erur' + cuid().toLowerCase().replace(/[^a-z0-9]/g, '')).slice(0, 20);
+    const fu = await fx.user(username);
+    await fu.stream({ id: 'erur-' + cuid().slice(-10), name: 'ERUR ' + username });
+    return { id: fu.attrs.id, username };
+  }
+
+  // Runs an upload right after the account's removal (the step that follows
+  // it), then the step itself (or `fault` instead); the upload's outcome.
+  function uploadAfterRemoval (u, fault = null) {
+    const outcome = { done: false, err: null };
+    const step = sinon.stub(Deletion.prototype, 'deleteAuditDataStorageAgain').callsFake(async function (context, params, result, next) {
+      try {
+        await eventFiles.saveAttachmentFromStream(Readable.from([Buffer.from('late upload')]), u.id, 'erur-event');
+      } catch (err) {
+        outcome.err = err;
+      }
+      outcome.done = true;
+      if (fault != null) return next(fault);
+      return step.wrappedMethod.call(this, context, params, result, next);
+    });
+    return outcome;
+  }
+
+  it('[ERUR1] an upload after the account removal is refused, and the erasure completes leaving no file', async function () {
+    const u = await newAccount();
+    const outcome = uploadAfterRemoval(u);
+    assert.strictEqual(await new Deletion(null, storageLayer, config).eraseAccount(u, { teardown: false }), true);
+    assert.ok(outcome.done, 'the upload ran');
+    assert.strictEqual(outcome.err?.code, 'USER_ERASED', 'refused: ' + outcome.err);
+    assert.strictEqual(await eventFiles.getFileStorageInfos(u.id), 0);
+  });
+
+  it('[ERUR2] a resumed erasure, in a process that holds no mark of it, refuses the upload too and completes', async function () {
+    const u = await newAccount();
+    const first = uploadAfterRemoval(u, new Error('injected fault'));
+    await assert.rejects(new Deletion(null, storageLayer, config).eraseAccount(u, { teardown: false }), /injected fault/);
+    assert.strictEqual(first.err?.code, 'USER_ERASED', 'refused in the first attempt: ' + first.err);
+    sinon.restore();
+    // As a process that did not run the first attempt (a restart, another worker).
+    userLocalDirectory.forgetErasedTestOnly(u.id);
+    const erasures = await getErasuresLocal();
+    const record = await erasures.get(u.id);
+    assert.ok(record?.doneSteps.includes('deleteUser'), 'stopped after the account removal: ' + JSON.stringify(record));
+    await erasures.put({ ...record, updatedAt: record.updatedAt - STALE_MS });
+    const resumed = uploadAfterRemoval(u);
+    assert.strictEqual(await new Deletion(null, storageLayer, config).eraseAccount(u, { teardown: false, resumeOnly: true }), true);
+    assert.ok(resumed.done, 'the upload ran in the resumed erasure');
+    assert.strictEqual(resumed.err?.code, 'USER_ERASED', 'refused: ' + resumed.err);
+    assert.strictEqual(await erasures.get(u.id), null, 'the erasure completed');
+    assert.strictEqual(await eventFiles.getFileStorageInfos(u.id), 0);
+  });
+});

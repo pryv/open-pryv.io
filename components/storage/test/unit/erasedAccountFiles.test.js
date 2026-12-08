@@ -61,4 +61,21 @@ describe('[ERAF] erased-account check of the file engines', function () {
     assert.strictEqual(userLocalDirectory.isErased(id), true);
     await userLocalDirectory.refuseErasedAccount(id);
   });
+
+  it('[ERAF4] an erasure started: passes while indexed, refused once the index entry is gone, passes again once indexed again (a restore); the directory can still be created', async function () {
+    const id = newId();
+    const username = 'eraf' + cuid().slice(-8);
+    await index.addUser(username, id);
+    userLocalDirectory.markErasing(id);
+    await userLocalDirectory.refuseErasedAccount(id);
+    await index.deleteById(id);
+    await assert.rejects(userLocalDirectory.refuseErasedAccount(id), refused);
+    await assert.rejects(eventFiles.saveAttachmentFromStream(Readable.from([Buffer.from('late')]), id, 'erafevent'), refused);
+    assert.strictEqual(await eventFiles.getFileStorageInfos(id), 0);
+    await userLocalDirectory.ensureUserDirectory(id); // the erasure's own steps still open the account's files
+    await index.addUser(username, id);
+    await userLocalDirectory.unmarkErased(id);
+    await userLocalDirectory.refuseErasedAccount(id);
+    await userLocalDirectory.deleteUserDirectory(id);
+  });
 });
