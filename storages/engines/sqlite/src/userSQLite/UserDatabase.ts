@@ -822,7 +822,8 @@ UserDatabase.prototype.deleteEventHistory = async function (this: UserDatabaseIn
   });
 };
 
-UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance, params: GetParams): Promise<{ changes: number } | null> {
+/** @returns how many rows went, `{ changes }`, on every path (as on PostgreSQL) */
+UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance, params: GetParams): Promise<{ changes: number }> {
   const query = prepareEventsDeleteQuery(params);
   if (query.usesFullText) {
     this.logger.debug(`DELETE events one by one as the query reads the full-text index: ${query.sql}`);
@@ -831,23 +832,24 @@ UserDatabase.prototype.deleteEvents = async function (this: UserDatabaseInstance
     const selected = prepareEventsGetQuery(this.db, params);
     const selectEventsToBeDeleted = selected.bounded?.fallback ?? selected;
 
+    let changes = 0;
     for (const event of this.db.prepare(selectEventsToBeDeleted.sql).iterate(...selectEventsToBeDeleted.params) as Iterable<{ eventid: string }>) {
       this.logger.debug(`  > DELETE event: ${event.eventid}`);
       await concurrentSafeWrite.execute(() => {
-        this.eventQueries.deleteById.run(event.eventid);
+        changes += this.eventQueries.deleteById.run(event.eventid).changes;
       });
     }
     await rebuildTerms(this);
-    return null;
+    return { changes };
   }
   // else
-  let res: { changes: number } | null = null;
+  let changes = 0;
   this.logger.debug(`DELETE events: ${query.sql}`);
   await concurrentSafeWrite.execute(() => {
-    res = this.db.prepare(query.sql).run(...query.params);
+    changes = this.db.prepare(query.sql).run(...query.params).changes;
   });
-  if ((res as { changes: number } | null)?.changes) await rebuildTerms(this);
-  return res;
+  if (changes > 0) await rebuildTerms(this);
+  return { changes };
 };
 
 // -- Retention: removal of an oldest prefix (audit trails) --

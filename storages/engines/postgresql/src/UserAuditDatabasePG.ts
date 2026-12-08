@@ -130,13 +130,6 @@ class UserAuditDatabasePG {
     return this._streamRows(sql, values);
   }
 
-  getEventDeletionsStreamed (deletedSince: number): ReadableType {
-    return this._streamRows(
-      'SELECT * FROM audit_events WHERE user_id = $1 AND deleted >= $2 ORDER BY deleted DESC',
-      [this.userId, deletedSince]
-    );
-  }
-
   /**
    * Rows of a query as a real stream: a batch in memory at a time rather than
    * the whole matching set.
@@ -156,18 +149,20 @@ class UserAuditDatabasePG {
     return Readable.from(rows(), { objectMode: true });
   }
 
+  /** The head row of that id only, never a history version (as on SQLite). */
   async getOneEvent (eventId: string): Promise<AuditEvent | null> {
     const res = await this.db.query(
-      'SELECT * FROM audit_events WHERE user_id = $1 AND eventid = $2',
+      'SELECT * FROM audit_events WHERE user_id = $1 AND eventid = $2 AND head_id IS NULL',
       [this.userId, eventId]
     );
     if (res.rows.length === 0) return null;
     return fromDB(res.rows[0]);
   }
 
+  /** Every row of the trail, history versions and deleted rows included (as on SQLite). */
   async countEvents (): Promise<number> {
     const res = await this.db.query(
-      'SELECT count(*)::int AS count FROM audit_events WHERE user_id = $1 AND deleted IS NULL AND head_id IS NULL',
+      'SELECT count(*)::int AS count FROM audit_events WHERE user_id = $1',
       [this.userId]
     );
     return res.rows[0].count as number;
@@ -237,10 +232,12 @@ class UserAuditDatabasePG {
       idx++;
     }
 
-    await this.db.query(
+    const res = await this.db.query(
       `UPDATE audit_events SET ${setClauses.join(', ')} WHERE user_id = $1 AND eventid = $2`,
       values
     );
+    // No row of that id: null, as on SQLite.
+    if ((res as { rowCount?: number | null }).rowCount === 0) return null;
 
     return fromDB(Object.assign({}, row, { eventid: eventId }));
   }
@@ -803,10 +800,12 @@ function convertCondition (item: QueryItem, idx: number, values: unknown[]): { c
           const hasAny = Array.isArray(any) && any.length > 0;
           const hasNot = Array.isArray(not) && not.length > 0;
 
-          // An item holds `any` or `not`, never both (the SQLite engine
-          // refuses such an item): reading one of the two would widen the
-          // result.
-          if (hasAny && hasNot) return deny();
+          // An item holds `any` or `not`, never both: reading one of the two
+          // would widen the result. Refused with an error, as on SQLite.
+          if (hasAny && hasNot) {
+            values.length = valuesAtEntry;
+            throw new Error('Stream query item needs exactly one non-empty any or not');
+          }
           if (hasAny) {
             // '*' means every stream: no constraint from this item.
             if (!any.includes('*')) {

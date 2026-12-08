@@ -307,7 +307,6 @@ const PINS = {
         'exportAllEvents',
         'getAllAccesses',
         'getAllActions',
-        'getEventDeletionsStreamed',
         'getEventHistory',
         'getEvents',
         'getEventsStreamed',
