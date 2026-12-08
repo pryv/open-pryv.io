@@ -12,7 +12,7 @@ import type { JsonGuard, JsonSet } from '../../../../interfaces/_shared/jsonPath
 const require = createRequire(import.meta.url);
 
 const { DatabasePG } = require('../DatabasePG.ts');
-const { splitUpdatePath } = require('../../../../interfaces/_shared/updatePath.ts');
+const { splitUpdatePath, assertKnownUpdateOperators } = require('../../../../interfaces/_shared/updatePath.ts');
 const { assertCompareAndSet } = require('../../../../interfaces/_shared/jsonPath.ts');
 const { checkedColumn } = require('../columnNames.ts');
 
@@ -592,6 +592,7 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
   }
 
   _buildUpdateClauses (updatedData: UpdateData, startIdx: number): { setClauses: string[], unsetClauses: string[], incClauses: string[], params: unknown[], nextIdx: number } {
+    assertKnownUpdateOperators(updatedData);
     const input: UpdateData = Object.assign({}, updatedData);
     const setClauses: string[] = [];
     const unsetClauses: string[] = [];
@@ -610,7 +611,6 @@ class BaseStoragePG<T extends StoredItem = StoredItem> implements UserStorage<T>
     delete input.$min;
     const $max: Record<string, unknown> = input.$max || {};
     delete input.$max;
-    delete input.$pull; // Not supported: dropped without effect (no subclass handles it)
 
     // Remaining plain properties are treated as $set
     for (const [k, v] of Object.entries(input)) {

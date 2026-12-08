@@ -42,14 +42,14 @@ export type ItemList = Array<StoredItem | null>;
 export type Query = Record<string, unknown>;
 
 /** Mongo-style update: $set/$unset/$inc/$min/$max + bare fields (treated as $set).
- *  Key grammar (one level, `<field>.<entry>`): see `./updatePath.ts`. */
+ *  Any other `$` operator is refused. Key grammar (one level,
+ *  `<field>.<entry>`): see `./updatePath.ts`. */
 export type UpdateData = {
   $set?: Record<string, unknown>;
   $unset?: Record<string, unknown>;
   $inc?: Record<string, unknown>;
   $min?: Record<string, unknown>;
   $max?: Record<string, unknown>;
-  $pull?: unknown;
   [field: string]: unknown;
 };
 

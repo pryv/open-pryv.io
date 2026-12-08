@@ -236,6 +236,12 @@ export default function conformanceTests (getStorage, getUserId, cleanupFn) {
         await assert.rejects(call(storage.updateOne, { id: 'upd' }, { $set: { 'data.a.b': 1 } }));
         assert.deepStrictEqual(await read(), { keep: 1, drop: 2 });
       });
+
+      it('[USU4] an operator no engine implements ($pull, $push) is refused and leaves the item untouched', async () => {
+        await assert.rejects(call(storage.updateOne, { id: 'upd' }, { $set: { 'data.added': 3 }, $pull: { 'data.keep': 1 } }), /Unsupported update operator "\$pull"/);
+        await assert.rejects(call(storage.updateMany, { id: 'upd' }, { $push: { data: 1 } }), /Unsupported update operator "\$push"/);
+        assert.deepStrictEqual(await read(), { keep: 1, drop: 2 });
+      });
     });
 
     // The compareAndSetJson contract (interfaces/_shared/jsonPath.ts), the same

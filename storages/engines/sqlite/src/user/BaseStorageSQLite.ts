@@ -18,7 +18,7 @@ const require = createRequire(import.meta.url);
 
 const concurrentSafeWrite = require('../concurrentSafeWrite.ts');
 const { UserBaseStorageDb } = require('../userBaseStorage/UserBaseStorageDb.ts');
-const { splitUpdatePath } = require('../../../../interfaces/_shared/updatePath.ts');
+const { splitUpdatePath, assertKnownUpdateOperators } = require('../../../../interfaces/_shared/updatePath.ts');
 const { assertCompareAndSet } = require('../../../../interfaces/_shared/jsonPath.ts');
 
 type Options = FindOptions;
@@ -628,6 +628,7 @@ class BaseStorageSQLite<TItem extends SqliteStoredItem = SqliteStoredItem> imple
   // ---- Update merging ----
 
   protected applyUpdateToItem (item: SqliteStoredItem | null, updatedData: UpdateData): SqliteStoredItem {
+    assertKnownUpdateOperators(updatedData);
     const merged: SqliteStoredItem = Object.assign({}, item);
     const $set: Record<string, unknown> = updatedData.$set || {};
     const $unset: Record<string, unknown> = updatedData.$unset || {};
