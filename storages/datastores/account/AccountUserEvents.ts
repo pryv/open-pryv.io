@@ -169,6 +169,8 @@ function create (fieldStreamMap: Map<string, StreamConfig>, getStorage: () => Pr
       for (const [fieldName, field] of Object.entries(fields)) {
         const streamConfig = fieldStreamMap.get(fieldName);
         if (!streamConfig) continue;
+        // A cleared field (its value set to null) has no event, as for `getOne`.
+        if (field.value == null) continue;
         events.push(fieldToEvent(fieldName, field.value, streamConfig, field.time, field.createdBy, field.firstTime));
       }
       if (query?.includeDerived === true) {
@@ -249,7 +251,8 @@ function create (fieldStreamMap: Map<string, StreamConfig>, getStorage: () => Pr
 
     async delete (_userId: string, eventId: string): Promise<never> {
       // Account events represent current field values: deletion is blocked.
-      // To clear a field, use update with content = null.
+      // To clear a field, use update with content = null (the field then has
+      // no event in `get` nor `getOne`; its history keeps the earlier values).
       throw ds.errors.unsupportedOperation(
         'Account events cannot be deleted. Use update to change the value.',
         { eventId }

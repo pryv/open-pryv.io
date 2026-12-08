@@ -220,6 +220,15 @@ describe('[ACDS] Account DataStore adapter', () => {
       assert.strictEqual(value, 'de');
     });
 
+    it('[DS2K] a field cleared (updated to null) is absent from get(), as from getOne()', async () => {
+      await mockStorage.setAccountField(userId, 'language', 'en', 'test', 1000);
+      await mockStorage.setAccountField(userId, 'phone', 5, 'test', 1000);
+      await accountStore.events.update(userId, { id: 'phone', content: null, modifiedBy: 'test-access', modified: 1001 });
+      assert.strictEqual(await accountStore.events.getOne(userId, 'phone'), null);
+      const events = await accountStore.events.get(userId, {}, {});
+      assert.deepStrictEqual(events.map((e) => e.id), ['language']);
+    });
+
     it('[DS2G] delete is blocked (account events cannot be deleted)', async () => {
       await mockStorage.setAccountField(userId, 'email', 'x@y.com', 'test', 1000);
       await assert.rejects(
