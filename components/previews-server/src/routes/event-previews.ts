@@ -156,7 +156,12 @@ export default async function (expressApp: ExpressApp, initContextMiddleware: un
         width: (req.query.width || req.query.w) as unknown as number,
         height: (req.query.height || req.query.h) as unknown as number
       });
-      previewPath = await attachmentManagement.ensurePreviewPath(req.context.user, req.params.id, Math.max(targetSize.width, targetSize.height));
+      // One cached file per rendered geometry: two requests with the same
+      // longest side but different shapes (the default square crop and a
+      // width-referenced 2:1 preview, say) must not share a file.
+      const renderWidth = Math.round(targetSize.width);
+      const renderHeight = Math.round(targetSize.height);
+      previewPath = await attachmentManagement.ensurePreviewPath(req.context.user, req.params.id, renderWidth + 'x' + renderHeight);
       try {
         const cacheModified = await xattr.get(previewPath, Cache.EventModifiedXattrKey);
         const cacheSource = await xattr.get(previewPath, Cache.SourceAttachmentXattrKey);
@@ -168,7 +173,7 @@ export default async function (expressApp: ExpressApp, initContextMiddleware: un
         const outputPath: string = previewPath;
         try {
           await renderLimiter.run(() => sharp(attachmentPath, { pages: 1, limitInputPixels: maxInputPixels }) // pages: 1 extracts first frame (animated GIFs)
-            .resize(Math.round(targetSize.width), Math.round(targetSize.height))
+            .resize(renderWidth, renderHeight)
             .jpeg({ progressive: true })
             .toFile(outputPath));
         } catch (err) {
@@ -177,9 +182,15 @@ export default async function (expressApp: ExpressApp, initContextMiddleware: un
         await xattr.set(previewPath, Cache.EventModifiedXattrKey, event.modified.toString());
         await xattr.set(previewPath, Cache.SourceAttachmentXattrKey, source);
       }
+      // Update the last-accessed time before sending: a failure here is logged
+      // and never answers the request, which sendFile alone does from now on
+      // (an error raised once it started would race the image).
+      try {
+        await xattr.set(previewPath, Cache.LastAccessedXattrKey, timestamp.now().toString());
+      } catch (err) {
+        previewsLogger.warn('Could not stamp the last access of a cached preview', { eventId: id, error: (err as Error).message });
+      }
       res.sendFile(previewPath);
-      // update last accessed time (don't check result)
-      await xattr.set(previewPath, Cache.LastAccessedXattrKey, timestamp.now().toString());
     } catch (err) {
       next(err);
     }
@@ -211,7 +222,8 @@ export default async function (expressApp: ExpressApp, initContextMiddleware: un
   async function refreshSourceCopy (userId: string, eventId: string, attachmentId: string, source: string, attachmentPath: string): Promise<void> {
     const dirPath = path.dirname(attachmentPath);
     for (const name of await fs.promises.readdir(dirPath)) {
-      if (/^\d+\.jpg$/.test(name) && name !== path.basename(attachmentPath)) {
+      // `<width>x<height>.jpg`, and `<size>.jpg` as named by earlier versions
+      if (/^\d+(x\d+)?\.jpg$/.test(name) && name !== path.basename(attachmentPath)) {
         await fs.promises.rm(path.join(dirPath, name), { force: true });
       }
     }
@@ -273,9 +285,10 @@ export default async function (expressApp: ExpressApp, initContextMiddleware: un
     }
     return result;
   }
+  /** The smallest standard dimension at least `value`, else the biggest one. */
   function adjustToStandardDimension (value: number): number {
     for (let i = 0; i < StandardDimensionsLength; i++) {
-      if (value < StandardDimensions[i]) {
+      if (value <= StandardDimensions[i]) {
         return StandardDimensions[i];
       }
     }

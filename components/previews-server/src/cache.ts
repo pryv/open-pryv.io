@@ -42,13 +42,21 @@ class Cache {
    * @default 'user.pryv.sourceAttachment'
    */
   static SourceAttachmentXattrKey = 'user.pryv.sourceAttachment';
+  /** @static
+   * Seconds after which a leftover `.tmp` file is removed.
+   * @default 3600
+   */
+  static StaleTempFileAge = 3600;
   constructor (settings: CacheSettings) {
     this.settings = settings;
     this.cleanUpInProgress = false;
   }
 
   // Removes the cached files not accessed in the last `maxAge` seconds (per
-  // their last-accessed xattr; a file without one is logged and kept).
+  // their last-accessed xattr; a file without one is logged and kept), the
+  // `.tmp` files left by an interrupted write (once older than
+  // `StaleTempFileAge`, whatever `maxAge`), then the empty directories below
+  // the root.
   async cleanUp (): Promise<void> {
     if (this.cleanUpInProgress) {
       throw new Error('Clean-up is already in progress.');
@@ -69,6 +77,10 @@ class Cache {
         throw err;
       }
       for (const file of files) {
+        if (file.endsWith('.tmp')) {
+          await this.removeIfStaleTempFile(file);
+          continue;
+        }
         try {
           const value = await xattr.get(file, Cache.LastAccessedXattrKey);
           if (value != null && +value.toString() < cutoffTime) {
@@ -79,8 +91,53 @@ class Cache {
           this.settings.logger.warn(`Could not process file "${file}": ${err}`);
         }
       }
+      await this.removeEmptyDirs(this.settings.rootPath, true);
     } finally {
       this.cleanUpInProgress = false;
+    }
+  }
+
+  // A temporary file is written then renamed within one request; one that is
+  // still there after `StaleTempFileAge` seconds belongs to a write that died.
+  async removeIfStaleTempFile (file: string): Promise<void> {
+    try {
+      const stats = await fs.promises.stat(file);
+      if (stats.mtimeMs / 1000 < timestamp.now() - Cache.StaleTempFileAge) {
+        await fs.promises.rm(file, { force: true });
+      }
+    } catch (err) {
+      // renamed or removed meanwhile: nothing to do
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.settings.logger.warn(`Could not process file "${file}": ${err}`);
+    }
+  }
+
+  // Removes the empty directories below `dir` (and `dir` itself unless it is
+  // the root). `rmdir` refuses a directory that is not empty, so one a request
+  // has just written into is kept.
+  async removeEmptyDirs (dir: string, isRoot: boolean): Promise<void> {
+    let dirents: DirEntLike[];
+    try {
+      dirents = await readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      this.settings.logger.warn(`Could not process directory "${dir}": ${err}`);
+      return;
+    }
+    let remaining = dirents.length;
+    for (const dirent of dirents) {
+      if (!dirent.isDirectory()) continue;
+      const child = resolve(dir, dirent.name);
+      await this.removeEmptyDirs(child, false);
+      if (!fs.existsSync(child)) remaining--;
+    }
+    if (isRoot || remaining > 0) return;
+    try {
+      await fs.promises.rmdir(dir);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTEMPTY' || code === 'EEXIST') return;
+      this.settings.logger.warn(`Could not remove directory "${dir}": ${err}`);
     }
   }
 }

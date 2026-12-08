@@ -28,8 +28,9 @@ type UserLike = { id: string };
 
 /**
  * Creates the event's previews directory if needed and returns the path of the
- * file for `dimension` (`<dimension>.jpg`). Previews are JPEG only; dimension 0
- * is the local copy of the source attachment, whatever its format.
+ * file for `dimension` (`<dimension>.jpg`). Previews are JPEG only, named by
+ * their rendered size (`<width>x<height>`); dimension 0 is the local copy of
+ * the source attachment, whatever its format.
  */
 async function ensurePreviewPath (user: UserLike, eventId: string, dimension: string | number): Promise<string> {
   const dirPath = getEventPreviewsDir(user, eventId);
