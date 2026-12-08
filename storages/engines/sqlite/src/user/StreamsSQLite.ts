@@ -13,8 +13,10 @@ import type { DbRow } from './BaseStorageSQLite.ts';
 const require = createRequire(import.meta.url);
 
 /** Storage item for this collection: the canonical stored shape plus the
- *  materialized-path field (`path`, stripped on read) and the legacy
- *  `singleActivity` flag this engine still round-trips. */
+ *  `path` field (ancestor ids, stripped on read) and the legacy
+ *  `singleActivity` flag this engine still round-trips. `path` is set at
+ *  insert and not recomputed when a stream moves; nothing reads it but a new
+ *  child's path computation (same as the PostgreSQL engine). */
 type StreamItem = StoredStream & { path?: string; singleActivity?: boolean };
 type Options = FindOptions;
 type Update = UpdateData;

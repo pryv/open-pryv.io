@@ -13,8 +13,15 @@ import type { PgDbLike } from './BaseStoragePG.ts';
 const require = createRequire(import.meta.url);
 
 /** Storage item for this collection: the canonical stored shape plus the
- *  PG-only materialized-path column (`path`, stripped on read) and the
- *  legacy `singleActivity` flag this engine still round-trips. */
+ *  `path` column (ancestor ids, stripped on read) and the legacy
+ *  `singleActivity` flag this engine still round-trips.
+ *
+ *  `path` (and `event_streams.stream_path`, copied from it at event write) is
+ *  set when a stream is inserted and NOT recomputed when a stream moves
+ *  (`parentId` update): after a move it holds the old ancestry, and so does a
+ *  new child's. No query reads either value (the only read is a new child's
+ *  `_computePath`), so nothing depends on it today; do not build a path-based
+ *  query on it without maintaining it on moves first. */
 type StreamLike = StoredStream & { path?: string; singleActivity?: boolean };
 type StreamRow = Record<string, unknown>;
 type Update = UpdateData;
