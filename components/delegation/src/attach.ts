@@ -438,8 +438,13 @@ async function acceptAttach (deps: AcceptRefuseDeps, params: {
     if (peer.status >= 400 && peer.status < 500) {
       // 410: B withdrew it for good (expired, refused by its host, stale):
       // the mirror and the notify access minted above have nothing left to serve.
+      // 404 naming the relationship as unknown: B no longer holds it (cancelled
+      // or swept while the cancel did not reach A); removed the same way. Other
+      // 4xx (an auth refusal cannot be told apart from a transient one) keep it.
       // Best effort: a failed removal keeps the 410 answer (refuse removes it later).
-      if (peer.status === 410) await removeMirror(mall, params.aUserId, mirror);
+      if (peer.status === 410 || (peer.status === 404 && peerErrorId(peer.body) === DelegationErrorIds.NOT_FOUND)) {
+        await removeMirror(mall, params.aUserId, mirror);
+      }
       throw delegationError(DelegationErrorIds.INVITE_EXPIRED,
         'The delegation invite is no longer valid on the controlled account', 410, { peerStatus: peer.status });
     }
@@ -597,8 +602,14 @@ async function handleAcceptResponse (deps: ControlledSideDeps, params: {
     if (isDuplicateErr(err)) {
       const dup = await store.findMarkerAccess(mall, params.bUserId, params.relId, C.CLIENTDATA_KIND.CONTROL);
       if (dup?.apiEndpoint != null) {
-        const activatedAt = await healAnchorToActive(deps, params, anchor, dup.id, delegateIdPatch);
-        await askHost(deps, params, anchor, content, { controlId: dup.id, activated: true });
+        // Read again: the accept that minted it has likely flipped the anchor
+        // since the read above, and its activation (time, notify endpoint) is
+        // kept. The host is asked, and the activation undone on a failure,
+        // only when this call is the one that flips it.
+        const current = (await store.findAnchorByRelId(mall, params.bUserId, params.relId)) ?? anchor;
+        const healing = (current.content as AnchorContent).status !== C.STATUS.ACTIVE;
+        const activatedAt = await healAnchorToActive(deps, params, current, dup.id, delegateIdPatch);
+        if (healing) await askHost(deps, params, current, content, { controlId: dup.id, activated: true });
         return { controlApiEndpoint: dup.apiEndpoint, relId: params.relId, activatedAt };
       }
     }
@@ -819,12 +830,22 @@ async function cancelInvite (deps: CancelDeps, params: {
   const content = anchor.content as AnchorContent;
   if (content.status !== C.STATUS.INVITE) {
     throw delegationError(DelegationErrorIds.NOT_ACTIVE,
-      'This relationship is active; removing it requires a direct account login', 409);
+      content.status === C.STATUS.STALE
+        ? 'This relationship is no longer pending (its delegate account is gone); removing it requires a direct account login'
+        : 'This relationship is active; removing it requires a direct account login', 409);
   }
 
   const capability = await store.findMarkerAccess(mall, params.bUserId, content.relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
   if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
   await store.deleteAnchor(mall, params.bUserId, anchor);
+  // An accept running at the same time may have minted the control access
+  // (and flipped the anchor) after the read above: with the anchor gone that
+  // access would be left with nothing to list or end it. Looked up after the
+  // anchor delete, so an accept that mints later finds no anchor to flip and
+  // removes its own.
+  for (const control of await store.findMarkerAccesses(mall, params.bUserId, content.relId, C.CLIENTDATA_KIND.CONTROL)) {
+    await store.deleteAccessById(mall, params.bUserId, control.id);
+  }
 
   // Tell A's core to drop the mirror (best-effort).
   try {
@@ -922,6 +943,12 @@ async function listControlled (mall: MallLike, aUserId: string, now: number = Ma
  * may have minted. Best effort: a failed removal leaves it for refuse or the
  * next sweep.
  */
+/** The error id of a peer answer: `{ id }` (same core) or `{ error: { id } }` (an API error body). */
+function peerErrorId (body: unknown): unknown {
+  const b = body as { id?: unknown; error?: { id?: unknown } } | null | undefined;
+  return b?.id ?? b?.error?.id;
+}
+
 async function removeMirror (mall: MallLike, aUserId: string, mirror: store.EventLike): Promise<void> {
   try {
     await dropNotifyAccess(mall, aUserId, String(mirror.content?.relId));

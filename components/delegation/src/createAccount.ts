@@ -194,7 +194,8 @@ function isDelegationErr (e: unknown): e is DelegationError {
  * On a delivery/creation failure answered by the target core the
  * pre-provisioned notify access is swept so A is left with no dangling
  * half-relationship. A failure writing A's mirror after the target created
- * the account is not undone.
+ * the account is tried once more, then answered 502 (see `writeMirror`): the
+ * account on the target is not undone from here.
  */
 async function createAccount (deps: CreateAccountDeps, params: {
   aUserId: string;
@@ -278,7 +279,7 @@ async function createAccount (deps: CreateAccountDeps, params: {
     requestedAt: activatedAt,
     activatedAt,
   };
-  await store.createMirror(mall, params.aUserId, mirrorContent, now);
+  await writeMirror(mall, params.aUserId, mirrorContent, now);
 
   return {
     delegation: {
@@ -291,6 +292,29 @@ async function createAccount (deps: CreateAccountDeps, params: {
     // earlier release.
     ...emailOutcome(body),
   };
+}
+
+/**
+ * Write A's mirror of an account the target core has already created. A
+ * failed write is tried once more (unless the first one landed after all):
+ * the account and its relationship exist on the target, and without the
+ * mirror this account cannot reach it. A second failure answers
+ * `delegation-creation-failed` (502) without the storage detail; the notify
+ * access is kept, the new account's anchor names it (its owner can end the
+ * relationship).
+ */
+async function writeMirror (mall: MallLike, aUserId: string, content: MirrorContent, now: () => number): Promise<void> {
+  try {
+    await store.createMirror(mall, aUserId, content, now);
+    return;
+  } catch (_first) { /* tried once more below */ }
+  try {
+    if (await store.findMirrorByRelId(mall, aUserId, content.relId) != null) return;
+    await store.createMirror(mall, aUserId, content, now);
+  } catch (_second) {
+    throw delegationError(DelegationErrorIds.CREATION_FAILED,
+      'The account "' + content.controlled.username + '" was created but this account could not record it', 502);
+  }
 }
 
 /** Map a non-ok create-account peer response to the right DelegationError. */

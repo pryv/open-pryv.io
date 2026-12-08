@@ -40,11 +40,7 @@ import { DelegationErrorIds } from './errorIds.ts';
 import * as store from './store.ts';
 import type { MallLike, AccessRow } from './store.ts';
 import type { AnchorContent, MirrorContent } from './model.ts';
-import { DelegationError } from './attach.ts';
-
-function delegationError (id: string, message: string, httpStatus: number, data?: Record<string, unknown>): DelegationError {
-  return new DelegationError(id, message, httpStatus, data);
-}
+import { delegationError } from './delegationError.ts';
 
 /**
  * Refresh the delegate token marker of the access. An access deleted
@@ -263,8 +259,9 @@ async function handleIssueToken (deps: IssueTokenDeps, params: {
 /**
  * getToken: A-side wrapper. Loads the mirror's control endpoint server-side and
  * issues the PAT on B. On a peer 401/403 (the control access no longer
- * authorizes: the relationship was torn down on B) the mirror is flipped to
- * `stale` and `delegation-not-active` is surfaced.
+ * authorizes: the relationship was torn down on B), or a 410
+ * `delegation-not-active` (B holds no active record of it), the mirror is
+ * flipped to `stale` and `delegation-not-active` is surfaced.
  */
 async function getToken (deps: GetTokenDeps, params: {
   aUserId: string;
@@ -296,8 +293,11 @@ async function getToken (deps: GetTokenDeps, params: {
   }
 
   if (!peer.ok) {
-    if (peer.status === 401 || peer.status === 403) {
-      // The control credential is gone on B → lazy reconciliation: mark stale.
+    const peerBody = peer.body as { id?: unknown; error?: { id?: unknown } } | null | undefined;
+    const endedOnPeer = peer.status === 410 && (peerBody?.id ?? peerBody?.error?.id) === DelegationErrorIds.NOT_ACTIVE;
+    if (peer.status === 401 || peer.status === 403 || endedOnPeer) {
+      // The control credential is gone on B, or B answers the relationship
+      // ended (its record gone, or its delegate account found gone): mark stale.
       await store.updateMirrorContent(mall, params.aUserId, mirror, { status: C.STATUS.STALE });
       throw delegationError(DelegationErrorIds.NOT_ACTIVE,
         'This delegation relationship is no longer active on the controlled account', 410,

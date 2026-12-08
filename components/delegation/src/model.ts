@@ -97,10 +97,12 @@ type MirrorContent = {
  * discriminated by `kind` (see constants.CLIENTDATA_KIND).
  */
 type ClientDataDelegation =
-  | { kind: 'control'; relId: string; controlled?: ControlledRef }
+  | { kind: 'control'; relId: string; delegate?: DelegateRef }
   | { kind: 'delegate-pat'; relId: string; delegate?: DelegateRef }
   | { kind: 'invite-capability'; relId: string }
-  | { kind: 'notify'; relId: string };
+  | { kind: 'notify'; relId: string }
+  // Stamped on an access granted with a delegation-derived access (lineage).
+  | { kind: 'delegated-child'; relId: string; delegate?: DelegateRef; viaAccessId?: string };
 
 export type {
   DelegationStatus,

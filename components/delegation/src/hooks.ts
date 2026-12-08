@@ -175,11 +175,16 @@ function isDelegationDerivedAccess (access: AccessLike | null | undefined): bool
  * leave a grant that survives the end of the delegation, so only the account
  * owner may write it. The host leaves out the trigger types whose grant path
  * does record lineage (the CMC accept).
+ *
+ * Also wired on events.update, after the update prerequisites: there it
+ * refuses changing an event's type INTO a gated type (the same record as one
+ * written by events.create). An update that keeps the stored type passes.
  */
 function createDelegatedGrantGuardHook (deps: Deps, gatedEventTypes: ReadonlySet<string>, options: { exempt?: (access: unknown, type: string) => boolean } = {}): Middleware {
   return function delegationDelegatedGrantGuard (context, _params, _result, next) {
     const type = context?.newEvent?.type;
     if (typeof type !== 'string' || !gatedEventTypes.has(type)) return next();
+    if (context?.oldEvent != null && context.oldEvent.type === type) return next();
     const access = (context as LineageContext).access;
     if (!isDelegationDerivedAccess(access)) return next();
     // An access the caller declares exempt for this type: a membership of a
@@ -556,10 +561,11 @@ function createEventsDeleteGuardHook (deps: Deps): Middleware {
 
 /**
  * events.update hook: reject updating an event living in a `:_delegation:*`
- * stream. The pre-image is loaded onto `context.oldEvent` by
- * applyPrerequisitesForUpdate; this hook is wired after it. It judges the
- * stored event only (`context.oldEvent`), not the streams or type the update
- * sets.
+ * stream, and an update that would put an event there or give it a
+ * `delegation/*` type (the events.create rule, applied to the updated event).
+ * applyPrerequisitesForUpdate loads the stored event onto `context.oldEvent`
+ * and the updated one (stored event plus update) onto `context.newEvent`;
+ * this hook is wired after it.
  */
 function createEventsUpdateGuardHook (deps: Deps): Middleware {
   return function delegationEventsUpdateGuard (context, params, result, next) {
@@ -568,6 +574,15 @@ function createEventsUpdateGuardHook (deps: Deps): Middleware {
       return next(deps.errors.invalidOperation(
         'This event is managed by the account-delegation plugin and may not be updated',
         { id: DelegationErrorIds.MANAGED_RESOURCE }
+      ));
+    }
+    const updated = context?.newEvent;
+    const type = updated?.type;
+    if (streamIdsReferenceDelegation(updated?.streamIds) ||
+        (typeof type === 'string' && type.startsWith(C.ET_PREFIX))) {
+      return next(deps.errors.invalidOperation(
+        'Events in the account-delegation namespace are managed by the plugin and may not be written by user code',
+        { id: DelegationErrorIds.RESERVED_STREAM }
       ));
     }
     next();

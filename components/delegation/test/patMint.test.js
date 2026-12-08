@@ -483,6 +483,24 @@ describe('delegation PAT wrapper (getToken)', function () {
     assert.equal(mirror.content.status, C.STATUS.STALE, 'mirror reconciled to stale');
   });
 
+  it('[DGTS1] a peer 410 delegation-not-active flips the mirror to stale; another 410 keeps it active', async function () {
+    for (const [body, stale] of [
+      [{ id: 'delegation-not-active' }, true],
+      [{ error: { id: 'delegation-not-active' } }, true],
+      [{ id: 'other-gone' }, false],
+      [null, false],
+    ]) {
+      const mall = makeFakeMall();
+      await seedActiveMirror(mall);
+      const callControl = async () => ({ ok: false, status: 410, body });
+      await assert.rejects(
+        patMint.getToken({ mall, now: nowSeconds, callControl }, { aUserId: USER_A, controlledUsername: NAME_B }),
+        (e) => e.id === (stale ? 'delegation-not-active' : 'delegation-delivery-failed'));
+      const mirror = await store.findMirrorByControlled(mall, USER_A, NAME_B);
+      assert.equal(mirror.content.status, stale ? C.STATUS.STALE : C.STATUS.ACTIVE, JSON.stringify(body));
+    }
+  });
+
   it('[DPTC1] a control call that throws answers 503 without its detail: no control endpoint nor token reaches the caller', async function () {
     const mall = makeFakeMall();
     await seedActiveMirror(mall);

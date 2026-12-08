@@ -210,6 +210,10 @@ async function teardownAnchor (deps: DetachDeps, params: {
     const capability = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.INVITE_CAPABILITY);
     if (capability != null) await store.deleteAccessById(mall, params.bUserId, capability.id);
     await store.deleteAnchor(mall, params.bUserId, anchor);
+    // A control access an accept minted since the read above (see cancelInvite).
+    for (const control of await store.findMarkerAccesses(mall, params.bUserId, relId, C.CLIENTDATA_KIND.CONTROL)) {
+      await store.deleteAccessById(mall, params.bUserId, control.id);
+    }
     // Best-effort: tell A's core to drop the mirror (system cancel).
     try {
       const target = await deps.resolveTarget(delegateUsername);
@@ -221,7 +225,7 @@ async function teardownAnchor (deps: DetachDeps, params: {
           delegateUsername,
         });
       }
-    } catch (_e) { /* mirror lingers until lazy reconciliation */ }
+    } catch (_e) { /* the mirror lingers until it expires and is swept, or the delegate refuses it */ }
     return {};
   }
 
@@ -235,7 +239,17 @@ async function teardownAnchor (deps: DetachDeps, params: {
   const pat = await store.findMarkerAccess(mall, params.bUserId, relId, C.CLIENTDATA_KIND.DELEGATE_PAT);
   if (pat != null) {
     if (pat.token != null) {
-      try { await deps.destroySession(pat.token); } catch (_e) { /* access delete below is the authoritative kill */ }
+      // The access delete below is the authoritative kill. A session left
+      // alive would be reused by a later token issue to the same delegate
+      // (same app id), so a failure is reported.
+      try {
+        await deps.destroySession(pat.token);
+      } catch (err) {
+        // The session id is the token: never in the log, even quoted by the error.
+        deps.logger?.warn('delegation: the delegate token session could not be ended at detach', {
+          relId, error: String((err as Error)?.message || err).split(pat.token).join('<token>'),
+        });
+      }
     }
     await store.deleteAccessById(mall, params.bUserId, pat.id);
   }

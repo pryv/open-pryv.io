@@ -715,15 +715,18 @@ async function ignoreExists<T> (p: Promise<T>): Promise<T | undefined> {
   }
 }
 
+/**
+ * A removal of something already gone succeeds. Judged on the error id only:
+ * a message is no evidence (a storage failure may well say "unknown"), and
+ * what a caller then believes removed can be a live credential.
+ */
 async function ignoreNotFound<T> (p: Promise<T>): Promise<T | undefined> {
   try {
     return await p;
   } catch (err: unknown) {
-    const e = err as { id?: string; data?: { id?: string }; message?: string };
+    const e = err as { id?: string; data?: { id?: string } };
     const id = e?.id || e?.data?.id;
     if (id === 'unknown-resource' || id === 'unknown-referenced-resource') return undefined;
-    const msg = String(e?.message || err).toLowerCase();
-    if (msg.includes('not found') || msg.includes('unknown')) return undefined;
     throw err;
   }
 }

@@ -250,6 +250,47 @@ describe('delegation create-from-delegate', function () {
     assert.equal((await store.listMirrors(mall, USER_A)).length, 0, 'no mirror written');
   });
 
+  describe('[DCMW] the delegate\'s mirror write fails after the account was created', function () {
+    function failMirrorWrites (mall, times) {
+      const create = mall.events.create;
+      let failed = 0;
+      mall.events.create = async function (userId, params) {
+        if (userId === USER_A && params.type === C.ET_MIRROR && failed < times) {
+          failed++;
+          throw new Error('storage write failed at /var/secret/path');
+        }
+        return create.call(this, userId, params);
+      };
+    }
+
+    it('[DCMW1] a failed write is tried once more: the relationship is recorded', async function () {
+      const mall = makeFakeMall();
+      failMirrorWrites(mall, 1);
+      const { systemDeps } = makeProvisioning(mall);
+      const res = await createAccountMod.createAccount(createDeps(mall, systemDeps), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B });
+      assert.equal(res.delegation.status, C.STATUS.ACTIVE);
+      const mirror = await store.findMirrorByRelId(mall, USER_A, res.delegation.relId);
+      assert.equal(mirror?.content?.status, C.STATUS.ACTIVE);
+      assert.equal((await store.listMirrors(mall, USER_A)).length, 1, 'one mirror');
+    });
+
+    it('[DCMW2] a second failure answers 502 delegation-creation-failed without the storage detail, the notify access kept', async function () {
+      const mall = makeFakeMall();
+      failMirrorWrites(mall, 2);
+      const { record, systemDeps } = makeProvisioning(mall);
+      await assert.rejects(
+        createAccountMod.createAccount(createDeps(mall, systemDeps), { aUserId: USER_A, aUsername: NAME_A, username: NAME_B }),
+        (e) => {
+          assert.deepEqual([e.id, e.httpStatus], ['delegation-creation-failed', 502]);
+          assert.equal(e.message.includes('/var/secret'), false, e.message);
+          return true;
+        });
+      assert.deepEqual(record.rolledBack, [], 'the account on the target is not undone from here');
+      const notify = (await mall.accesses.get(USER_A)).filter((a) => a.clientData?.delegation?.kind === C.CLIENTDATA_KIND.NOTIFY);
+      assert.equal(notify.length, 1, 'the notify access the new account\'s anchor names is kept');
+    });
+  });
+
   it('rejects self-delegation', async function () {
     const mall = makeFakeMall();
     const { systemDeps } = makeProvisioning(mall);
