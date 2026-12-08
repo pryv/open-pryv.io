@@ -127,23 +127,34 @@ class EventPGFiles {
     return fileId as string;
   }
 
+  /**
+   * Stream an attachment chunk by chunk, one statement per chunk. The number
+   * of chunks is read first (a file is written in one transaction, so its
+   * rows appear together); a chunk missing during the read means the file was
+   * removed meanwhile, and the stream fails with an error instead of ending
+   * short. One chunk is read ahead at most.
+   */
   async getAttachmentStream (userId: string, eventId: string, fileId: string): Promise<ReadableT> {
     const head = await this.db.query(
-      'SELECT 1 FROM attachment_files WHERE user_id = $1 AND event_id = $2 AND file_id = $3 AND seq = 0',
+      'SELECT MAX(seq) AS last FROM attachment_files WHERE user_id = $1 AND event_id = $2 AND file_id = $3',
       [userId, eventId, fileId]);
-    if (head.rows.length === 0) {
+    if (head.rows[0]?.last == null) {
       throw errors.unknownResource('attachment', JSON.stringify({ userId, eventId, fileId }));
     }
+    const last = Number(head.rows[0].last);
     const db = this.db;
     return Readable.from((async function * () {
-      for (let seq = 0; ; seq++) {
+      for (let seq = 0; seq <= last; seq++) {
         const res = await db.query(
           'SELECT data FROM attachment_files WHERE user_id = $1 AND event_id = $2 AND file_id = $3 AND seq = $4',
           [userId, eventId, fileId, seq]);
-        if (res.rows.length === 0) return;
+        if (res.rows.length === 0) {
+          throw errors.unknownResource('attachment', JSON.stringify({ userId, eventId, fileId }),
+            new Error(`chunk ${seq} of ${last + 1} gone: the attachment was removed while being read`));
+        }
         yield res.rows[0].data as Buffer;
       }
-    })());
+    })(), { highWaterMark: 1 });
   }
 
   async removeAttachment (userId: string, eventId: string, fileId: string): Promise<void> {

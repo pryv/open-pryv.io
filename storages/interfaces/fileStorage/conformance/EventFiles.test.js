@@ -45,6 +45,35 @@ export default function conformanceTests (getEventFiles, cleanupFn) {
         const result = Buffer.concat(chunks).toString();
         assert.strictEqual(result, content);
       });
+
+      // A file removed while a reader streams it: the reader gets the whole
+      // file (the engine still holds it, e.g. an open file descriptor) or an
+      // error, never a stream that ends early as if the file were complete.
+      it('[EFRD1] a file removed mid-read must give the whole content or an error, never a short stream', async () => {
+        const content = require('node:crypto').randomBytes(6 * 1024 * 1024 + 1234);
+        const fileId = await ef.saveAttachmentFromStream(Readable.from([content]), userId, eventId);
+        const readStream = await ef.getAttachmentStream(userId, eventId, fileId);
+        const iterator = readStream[Symbol.asyncIterator]();
+        const first = await iterator.next();
+        assert.ok(!first.done, 'a first chunk is read');
+        const chunks = [first.value];
+        await ef.removeAttachment(userId, eventId, fileId);
+        let failed = null;
+        try {
+          for (;;) {
+            const { value, done } = await iterator.next();
+            if (done) break;
+            chunks.push(value);
+          }
+        } catch (err) {
+          failed = err;
+        }
+        const read = Buffer.concat(chunks);
+        if (failed == null) {
+          assert.strictEqual(read.length, content.length, 'the stream ended without error after ' + read.length + ' of ' + content.length + ' bytes');
+          assert.ok(read.equals(content), 'the content read is the content saved');
+        }
+      });
     });
 
     describe('removeAttachment()', () => {
